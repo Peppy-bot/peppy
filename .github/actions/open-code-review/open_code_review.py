@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""The OpenCodeReview review of a pull request of peppy or of platform.
+"""The OpenCodeReview review of a pull request of a repository of the
+superproject: each repository of a set (peppy, public-peppy-libs, the hubs and
+platform), infraops, landing-page and peppy-superproject (REVIEWED_REPOSITORIES).
 
 The action open-code-review (action.yml in this directory) runs `review` and
 uploads the files that it writes to an artifact of the run. The action
 open-code-review/post (post/action.yml) posts the result in a job of its own
 and runs `status`, which sets the status of the review on the head. The
-workflow `OpenCodeReview` of peppy
-(.github/workflows/open-code-review.yml) and the one of platform run it on each
-push of a pull request that is not a draft and on a change of its base branch,
-and on a comment that starts with `/open-code-review`, when the author of the
-pull request, or of the comment, has write access to the repository. The first
-job of the workflow runs the action open-code-review/author
-(author/action.yml), which runs `author`: it reads the permission of that
-author from GitHub (author/action.yml tells why). The review is the
-delegation mode of OpenCodeReview (OCR,
-https://github.com/alibaba/open-code-review):
+workflow `OpenCodeReview` of peppy (.github/workflows/open-code-review.yml) and
+the one of each other reviewed repository run it on each push of a pull
+request that is not a draft and on a change of its base branch, and on a
+comment that starts with `/open-code-review`, when the author of the pull
+request, or of the comment, has write access to the repository. The first job
+of the workflow runs the action open-code-review/author (author/action.yml),
+which runs `author`: it reads the permission of that author from GitHub
+(author/action.yml tells why). The review is the delegation mode of
+OpenCodeReview (OCR, https://github.com/alibaba/open-code-review):
 
 1. The OCR CLI selects the files of the pull request to review
    (`ocr delegate preview`) and gives the rules of each file
@@ -73,18 +74,26 @@ the skill, the prompt or the poster of its review:
   `pull_request_target` run from the default branch whatever the base branch
   of the pull request, and the one of a comment too. GitHub also checks the
   environment of the post job against the default branch, which is the
-  integration branch of peppy and of platform. The workflow of peppy runs the
-  action at the commit of the workflow, and the one of platform at the commit
-  of peppy `dev` that its lockfile pins. This script, the skill and the poster
-  come from trusted sources: peppy at the commit of the action, and OCR at a
-  pinned commit.
+  integration branch of each reviewed repository. The workflow of peppy runs
+  the action at the commit of the workflow, and the one of each other
+  repository at the commit of peppy `dev` that its lockfile pins. This
+  script, the skill and the poster come from trusted sources: peppy at the
+  commit of the action, and OCR at a pinned commit.
 - The OCR CLI runs in a checkout of the base branch, from which it reads the
   rules of the project (`.opencodereview/rule.json`). Its environment holds no
-  token, and the objects it reads are already local.
+  token, and the objects it reads are already local, but the commit of a
+  changed submodule: git asks the repository of the pull request for it, which
+  does not hold it, and that fetch fails.
 - OCR leaves out each changed file that the `.gitignore` of the head matches,
   and lists it nowhere. The script compares the files of the preview with
   those of the diff, and the summary comment names each file that OCR leaves
   out.
+- A changed submodule (a gitlink) is a commit of another repository, which
+  the checkouts do not hold, so no review can read it. The script excludes it
+  from the files to review with the reason `submodule` (without_submodules),
+  as OCR excludes a file that it cannot review. Each submodule of
+  peppy-superproject is a repository whose pull requests get their own
+  review.
 - The Claude CLI runs with the tools Read, Grep and Glob alone, in its
   restricted mode (claude_review.claude_command), in a directory that holds the
   base branch. The head, with each symbolic link as a plain file, and the
@@ -137,8 +146,7 @@ from claude_review import (
 )
 from merge_set import (
     BOT_LOGIN_SUFFIX,
-    PEPPY,
-    PLATFORM,
+    REPOSITORIES,
     WRITE_PERMISSIONS,
     ApiError,
     GitError,
@@ -150,12 +158,20 @@ from merge_set import (
     Repository,
     read_permission,
     parse_statuses,
-    repository_of_full_name,
     resolve,
 )
 
-# The repositories whose workflow `OpenCodeReview` runs the action.
-REVIEWED_REPOSITORIES = (PEPPY, PLATFORM)
+# The repositories of the superproject that no set spans. A pull request of
+# each merges alone, into `main`, its integration branch.
+INFRAOPS = Repository("infraops", "main", None)
+LANDING_PAGE = Repository("landing-page", "main", None)
+SUPERPROJECT = Repository(merge_set.REVIEW_REPOSITORY, "main", None)
+# The repositories whose workflow `OpenCodeReview` runs the action: each
+# repository of a set, and each other repository of the superproject.
+REVIEWED_REPOSITORIES = (*REPOSITORIES, INFRAOPS, LANDING_PAGE, SUPERPROJECT)
+REVIEWED_REPOSITORIES_BY_FULL_NAME = {
+    repository.full_name.casefold(): repository for repository in REVIEWED_REPOSITORIES
+}
 # The skill of OCR that the review follows; the action checks it out at the
 # commit of the OCR release that it pins.
 OCR_SKILL = "open-code-review-delegate"
@@ -281,10 +297,12 @@ class ReviewedPullRequest:
 
 def reviewed_repository(full_name: str) -> Repository:
     """The repository of the run, one of REVIEWED_REPOSITORIES."""
-    repository = repository_of_full_name(full_name)
-    if repository not in REVIEWED_REPOSITORIES:
-        names = " and ".join(item.full_name for item in REVIEWED_REPOSITORIES)
-        raise MergeSetError(f"this script reviews pull requests of {names} alone")
+    repository = REVIEWED_REPOSITORIES_BY_FULL_NAME.get(full_name.casefold())
+    if repository is None:
+        raise MergeSetError(
+            f"this script reviews the pull requests of the repositories of the "
+            f"superproject alone, not of `{full_name}`"
+        )
     return repository
 
 
@@ -352,9 +370,7 @@ def is_poster_summary(item: Mapping) -> bool:
     quotes the marker writes no summary."""
     body = item.get("body")
     return (
-        isinstance(body, str)
-        and SUMMARY_MARKER in body
-        and writer_app(item) == OCR_APP
+        isinstance(body, str) and SUMMARY_MARKER in body and writer_app(item) == OCR_APP
     )
 
 
@@ -430,11 +446,29 @@ class ChangedFile:
     path: str
     # The path at the base of a renamed or copied file; None for each other.
     old_path: str | None
+    # Whether the path is a submodule (a gitlink): at the head, or at the base
+    # for a deleted path.
+    submodule: bool = False
 
 
-def parse_name_status(text: str) -> tuple[ChangedFile, ...]:
-    """The files of `git diff --name-status -z`: a status, then one path, or
-    two for a rename (R) or a copy (C), each ended with a NUL."""
+# The mode that git gives to a gitlink, the commit of a submodule.
+GITLINK_MODE = "160000"
+# The form of the fields of a file in `git diff --raw`: a colon, the modes at
+# the base and at the head, the two objects and the status.
+RAW_DIFF_FIELDS = re.compile(
+    r":(?P<old_mode>[0-7]{6}) (?P<new_mode>[0-7]{6}) [0-9a-f]+ [0-9a-f]+ "
+    r"(?P<status>[A-Z][0-9]*)"
+)
+
+
+# The command of git that lists the changed files, which parse_raw_diff reads:
+# each with its modes, with full object names and a rename as one entry.
+RAW_DIFF_ARGUMENTS = ("diff", "--raw", "-z", "--no-abbrev", "--find-renames")
+
+
+def parse_raw_diff(text: str) -> tuple[ChangedFile, ...]:
+    """The files of `git diff --raw -z`: the fields of a file, then one path,
+    or two for a rename (R) or a copy (C), each ended with a NUL."""
     fields = text.split("\0")
     if fields[-1] != "":
         raise ReviewFailure("The list of the changed files of git is cut.")
@@ -442,12 +476,23 @@ def parse_name_status(text: str) -> tuple[ChangedFile, ...]:
     files = []
     index = 0
     while index < len(fields):
-        two_paths = fields[index][:1] in ("R", "C")
+        raw = RAW_DIFF_FIELDS.fullmatch(fields[index])
+        if raw is None:
+            raise ReviewFailure(
+                f"git lists a changed file in an unknown form: `{fields[index]}`."
+            )
+        status = raw["status"]
+        two_paths = status[0] in ("R", "C")
         end = index + (3 if two_paths else 2)
         if end > len(fields):
             raise ReviewFailure("The list of the changed files of git is cut.")
         paths = fields[index + 1 : end]
-        files.append(ChangedFile(paths[-1], paths[0] if two_paths else None))
+        mode = raw["old_mode"] if status == "D" else raw["new_mode"]
+        files.append(
+            ChangedFile(
+                paths[-1], paths[0] if two_paths else None, mode == GITLINK_MODE
+            )
+        )
         index = end
     return tuple(files)
 
@@ -511,16 +556,10 @@ def prepare(
     )
     workspace.check_out(repository, revisions.head, layout.head_of(repository))
     workspace.diff(repository, revisions.merge_base, revisions.head)
-    names = workspace.git(
-        repository,
-        "diff",
-        "--name-status",
-        "-z",
-        "--find-renames",
-        revisions.merge_base,
-        revisions.head,
+    files = workspace.git(
+        repository, *RAW_DIFF_ARGUMENTS, revisions.merge_base, revisions.head
     ).stdout
-    return parse_name_status(names)
+    return parse_raw_diff(files)
 
 
 def diff_path(layout: Layout, index: int) -> Path:
@@ -624,6 +663,28 @@ def omitted_paths(preview: Preview, changed: Sequence[ChangedFile]) -> tuple[str
     """The changed files that the preview does not list."""
     listed = set(preview.listed_paths)
     return tuple(file.path for file in changed if file.path not in listed)
+
+
+# The reason of the exclusion of a changed submodule from the files to review.
+SUBMODULE_REASON = "submodule"
+
+
+def without_submodules(preview: Preview, changed: Sequence[ChangedFile]) -> Preview:
+    """The preview, with each changed submodule that OCR gives to review moved
+    to the excluded files. OCR gives a gitlink to review as a file, but its
+    diff is two commits of another repository, which no checkout holds."""
+    submodules = {file.path for file in changed if file.submodule}
+    return Preview(
+        tuple(file for file in preview.files if file.path not in submodules),
+        (
+            *preview.excluded,
+            *(
+                ExcludedFile(file.path, file.status, SUBMODULE_REASON)
+                for file in preview.files
+                if file.path in submodules
+            ),
+        ),
+    )
 
 
 def delegate_document(text: str, fail: Failure) -> Mapping:
@@ -1390,7 +1451,7 @@ def nothing_to_review_message(preview: Preview, omitted: Sequence[str]) -> str:
     )
     total = len(preview.excluded) + len(omitted)
     return (
-        f"OCR excludes each of the {total} file(s) of this pull request "
+        f"The review excludes each of the {total} file(s) of this pull request "
         f"({counts}), so Claude reviews none."
     )
 
@@ -1516,10 +1577,9 @@ def poster_options(plan: PostPlan, summary: SummaryComment | None) -> dict:
 
 # The context of the commit status of the review on the head that it read. The
 # App OCR_APP posts the review and sets the status, as its bot user
-# OCR_APP_LOGIN, and the ruleset `OpenCodeReview` of platform requires the
-# status from that App. The secrets of the environment of the post job of the
-# workflow (OCR_APP_ENVIRONMENT) are the client ID and the private key of the
-# App (OCR_APP_SECRETS).
+# OCR_APP_LOGIN, and a ruleset requires the status from that App. The secrets of the environment of the post job of
+# the workflow (OCR_APP_ENVIRONMENT) are the client ID and the private key of
+# the App (OCR_APP_SECRETS).
 STATUS_CONTEXT = "open-code-review"
 OCR_APP = "peppy-open-code-review"
 OCR_APP_LOGIN = f"{OCR_APP}{BOT_LOGIN_SUFFIX}"
@@ -1808,7 +1868,9 @@ def review(
         reviewer_fingerprint(skill), pull_request.base_branch, revisions.merge_base
     )
     changed = prepare(workspace, repository, revisions)
-    preview = parse_preview(ocr(preview_arguments(revisions)), revisions)
+    preview = without_submodules(
+        parse_preview(ocr(preview_arguments(revisions)), revisions), changed
+    )
     omitted = omitted_paths(preview, changed)
     if not preview.files:
         return Outcome(
@@ -1868,6 +1930,13 @@ OPTIONS_COMMAND = (
 STATUS_COMMAND = (
     'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" status '
     f'--status "$RUNNER_TEMP/{STATUS_FILE}"'
+)
+# The workflow of each reviewed repository, which check/action.yml checks in
+# the checkout of the job.
+WORKFLOW_PATH = ".github/workflows/open-code-review.yml"
+CHECK_COMMAND = (
+    'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" check-workflow '
+    f'"$GITHUB_WORKSPACE/{WORKFLOW_PATH}"'
 )
 # The artifact of the run that carries the files of the review step from the
 # review job to the post job.
@@ -1936,41 +2005,189 @@ POST_ACTION_LINES = (
     "REVIEW_APP: ${{ steps.status-token.outputs.app-slug }}",
     "REVIEW_POSTED: ${{ steps.post.outcome }}",
 )
-# The lines that each workflow that runs the actions holds: the events of a
-# review (an edit of the pull request only when it changes the base branch),
-# the first job, which runs open-code-review/author, the review job that
-# needs its answer, with the permissions of its token (it reads the statuses
-# of the App, vouched_summary, and writes nothing) and the Claude login, the
-# post job that needs the review job, gets its result and its artifact, and
-# posts and sets the status from the environment of the App, and the names of
-# the workflow and of its runs, from which the merge-set bot reads the pull
-# request. `check-workflow` checks them.
+# What each workflow that runs the actions holds, which check-workflow checks:
+# test_open_code_review.py for the workflow of peppy, and the action
+# open-code-review/check in the CI of a repository whose workflow runs the
+# actions of peppy at `dev`.
+#
+# The names of the workflow and of its runs, from which the merge-set bot reads
+# the pull request.
 WORKFLOW_LINES = (
-    "types: [opened, synchronize, reopened, ready_for_review, edited]",
-    "&& (github.event.action != 'edited' || github.event.changes.base)",
     "name: OpenCodeReview",
     'run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.event.issue.number }}"',
-    f"&& startsWith(github.event.comment.body, '{COMMENT_COMMAND}')",
-    "runs-on: ubuntu-slim",
-    "review: ${{ steps.author.outputs.review }}",
-    "- id: author",
-    "needs: author",
-    "if: needs.author.outputs.review == 'true'",
-    "contents: read",
-    "pull-requests: read",
-    "statuses: read",
-    "claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
-    "artifact-id: ${{ steps.review.outputs.artifact-id }}",
-    "- id: review",
-    "needs: review",
-    "if: always() && needs.review.result != 'skipped'",
-    f"name: {OCR_APP_ENVIRONMENT}",
-    "deployment: false",
-    "review-result: ${{ needs.review.result }}",
-    "artifact-id: ${{ needs.review.outputs.artifact-id }}",
-    f"client-id: ${{{{ secrets.{OCR_APP_SECRETS[0]} }}}}",
-    f"private-key: ${{{{ secrets.{OCR_APP_SECRETS[1]} }}}}",
 )
+# The events of a review, each push of a pull request and an edit only when it
+# changes the base branch (the condition of the job `author`), and a comment;
+# and a token that each job gives its own permissions. The workflow holds this
+# block as it is, so that it has no other event.
+WORKFLOW_EVENTS = """on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+"""
+# The time limits of the jobs of the review and of the post: above the sum of
+# the limits of the steps of the actions, and for the post job below the 15
+# minutes of ubuntu-slim (test_open_code_review.py checks them).
+REVIEW_JOB_MINUTES = 120
+POST_JOB_MINUTES = 11
+# The jobs of the workflow, each with the action of peppy that it runs and the
+# lines that it holds. The first job takes the events of a review on the
+# smallest runner and reads the permission of the author. The review job needs
+# its answer, cancels the review in progress of the pull request, reads the
+# pull request and the statuses of the App (vouched_summary) and writes
+# nothing, and holds the Claude login. The post job runs after each review job
+# that ran, one at a time for each pull request, on the smallest runner, from
+# the environment of the App, and gets the result and the artifact of the
+# review job. The concurrency group of each job repeats its condition.
+WORKFLOW_JOBS = {
+    "author": (
+        "open-code-review/author",
+        (
+            "&& (github.event.action != 'edited' || github.event.changes.base)",
+            "&& !github.event.pull_request.draft",
+            "&& github.event.pull_request.user.type != 'Bot'",
+            "&& github.event.issue.pull_request",
+            "&& github.event.issue.state == 'open'",
+            "&& github.event.comment.user.type != 'Bot'",
+            f"&& startsWith(github.event.comment.body, '{COMMENT_COMMAND}')",
+            "runs-on: ubuntu-slim",
+            "permissions:",
+            "contents: read",
+            "review: ${{ steps.author.outputs.review }}",
+            "- id: author",
+        ),
+    ),
+    "review": (
+        "open-code-review",
+        (
+            "needs: author",
+            "if: needs.author.outputs.review == 'true'",
+            "needs.author.outputs.review == 'true'",
+            (
+                "&& format('open-code-review-{0}', github.event.pull_request.number "
+                "|| github.event.issue.number)"
+            ),
+            "cancel-in-progress: true",
+            f"timeout-minutes: {REVIEW_JOB_MINUTES}",
+            "permissions:",
+            "contents: read",
+            "pull-requests: read",
+            "statuses: read",
+            "artifact-id: ${{ steps.review.outputs.artifact-id }}",
+            "- id: review",
+            "claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+        ),
+    ),
+    "post": (
+        "open-code-review/post",
+        (
+            "needs: review",
+            "if: always() && needs.review.result != 'skipped'",
+            "needs.review.result != 'skipped'",
+            (
+                "&& format('open-code-review-post-{0}', github.event.pull_request.number "
+                "|| github.event.issue.number)"
+            ),
+            "cancel-in-progress: false",
+            "runs-on: ubuntu-slim",
+            f"timeout-minutes: {POST_JOB_MINUTES}",
+            "environment:",
+            f"name: {OCR_APP_ENVIRONMENT}",
+            "deployment: false",
+            "permissions: {}",
+            "review-result: ${{ needs.review.result }}",
+            "artifact-id: ${{ needs.review.outputs.artifact-id }}",
+            f"client-id: ${{{{ secrets.{OCR_APP_SECRETS[0]} }}}}",
+            f"private-key: ${{{{ secrets.{OCR_APP_SECRETS[1]} }}}}",
+        ),
+    ),
+}
+# What a job does not hold: the review job, which runs Claude, holds no key of
+# the App, and the post job, which holds the key, runs no Claude run.
+WORKFLOW_JOB_EXCLUSIONS = {
+    "review": ("environment:", *OCR_APP_SECRETS),
+    "post": ("CLAUDE_CODE_OAUTH_TOKEN",),
+}
+# A permission that writes. The App posts the review and sets the status, so
+# no token of a job writes: a status of GitHub Actions does not count, and the
+# review job runs Claude on the pull request.
+WRITE_PERMISSION = re.compile(
+    r"""(?m)^[ \t]*(permissions:[ \t]*["']?write-all["']?|[a-z-]+:[ \t]*["']?write["']?)"""
+    r"[ \t]*(?:#.*)?$"
+)
+WORKFLOW_JOB_NAME = re.compile(r"""(?m)^  ["']?([A-Za-z0-9_-]+)["']?:[ \t]*(?:#.*)?$""")
+
+
+def workflow_job_text(text: str, job: str) -> str | None:
+    """The lines of a job of a workflow, up to the next job; None when the
+    workflow has no such job."""
+    _, _, jobs = text.partition("\njobs:\n")
+    found = re.search(rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  \S+:\n|\Z)", jobs)
+    return None if found is None else found[1]
+
+
+def uses_action(job: str, action: str) -> bool:
+    """Whether a job runs the action of peppy: at the commit of the workflow
+    (`$/`) in peppy, or at `dev` in each other repository."""
+    path = f".github/actions/{action}"
+    lines = {line.strip().removeprefix("- ") for line in job.splitlines()}
+    return f"uses: $/{path}" in lines or f"uses: Peppy-bot/peppy/{path}@dev" in lines
+
+
+def workflow_problems(text: str) -> list[str]:
+    """What a workflow that runs the actions lacks or holds against
+    WORKFLOW_LINES, WORKFLOW_EVENTS, WORKFLOW_JOBS, WORKFLOW_JOB_EXCLUSIONS
+    and WRITE_PERMISSION; none when it agrees with each of them."""
+    lines = {line.strip() for line in text.splitlines()}
+    problems = [
+        f"it lacks the line `{line}`" for line in WORKFLOW_LINES if line not in lines
+    ]
+    if WORKFLOW_EVENTS not in text:
+        problems.append(
+            "its events and its permissions are not these alone:\n" + WORKFLOW_EVENTS
+        )
+    _, _, jobs = text.partition("\njobs:\n")
+    names = WORKFLOW_JOB_NAME.findall(jobs)
+    problems.extend(
+        f"it has the job `{name}`, which is not one of the jobs of the review"
+        for name in names
+        if name not in WORKFLOW_JOBS
+    )
+    for name, (action, required) in WORKFLOW_JOBS.items():
+        job = workflow_job_text(text, name)
+        if job is None:
+            problems.append(f"it lacks the job `{name}`")
+            continue
+        job_lines = {line.strip() for line in job.splitlines()}
+        if not uses_action(job, action):
+            problems.append(
+                f"the job `{name}` does not run the action {action} of peppy"
+            )
+        problems.extend(
+            f"the job `{name}` lacks the line `{line}`"
+            for line in required
+            if line not in job_lines
+        )
+        problems.extend(
+            f"the job `{name}` holds `{word}`"
+            for word in WORKFLOW_JOB_EXCLUSIONS.get(name, ())
+            if word in job
+        )
+    problems.extend(
+        f"it gives a token the permission `{found[1].strip()}`"
+        for found in WRITE_PERMISSION.finditer(text)
+    )
+    return problems
+
+
+def check_workflow(workflow: Path) -> int:
+    problems = workflow_problems(workflow.read_text())
+    for problem in problems:
+        claude_review.error(f"{workflow}: {problem}")
+    return 1 if problems else 0
 
 
 @dataclass(frozen=True)
@@ -2258,8 +2475,8 @@ def author_command() -> int:
 
 def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="The OpenCodeReview review of a pull request of peppy or "
-        "of platform."
+        description="The OpenCodeReview review of a pull request of a "
+        "repository of the superproject."
     )
     commands = parser.add_subparsers(
         dest="command", metavar="subcommand", required=True
@@ -2350,7 +2567,7 @@ def main(argv: Sequence[str]) -> int:
         case "author":
             return author_command()
         case "check-workflow":
-            return claude_review.check_workflow(arguments.workflow, WORKFLOW_LINES, ())
+            return check_workflow(arguments.workflow)
 
 
 if __name__ == "__main__":
