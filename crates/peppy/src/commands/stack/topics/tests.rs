@@ -332,6 +332,36 @@ fn a_key_no_daemon_reported_as_published_keeps_its_subscribers() {
     );
 }
 
+/// A subscriber keeps counting what it received from a publisher that
+/// stopped: when the daemon of that publisher answers with no instance that
+/// publishes on the key, the subscriber of the key has no row.
+#[test]
+fn a_key_its_core_node_answered_without_leaves_its_subscribers_out() {
+    let mut gathered = two_daemons();
+    // The camera on core_b stopped: its daemon publishes on no key now.
+    gathered.answers[1].published.clear();
+    let rows = plain_rows(&gathered);
+    assert!(
+        rows.iter().all(|row| row[0] != "frames"),
+        "no row of the frames of the camera that stopped: {rows:?}"
+    );
+    assert_eq!(rows.len(), 3, "the other rows stay: {rows:?}");
+
+    let json = TopicsReport::join(&gathered).render_json();
+    assert!(!json.contains(FRAMES_KEY), "{json}");
+}
+
+/// Two daemons that claim one core node name publish under it together: a
+/// key one of them publishes on keeps its subscribers.
+#[test]
+fn the_keys_of_two_daemons_of_one_core_node_are_published_together() {
+    let mut gathered = two_daemons();
+    let mut second_core_b = answer("core_b", Vec::new(), Vec::new());
+    second_core_b.instance_id = "core_b-daemon-2".to_string();
+    gathered.answers.push(second_core_b);
+    assert_eq!(plain_rows(&gathered), plain_rows(&two_daemons()));
+}
+
 #[test]
 fn the_table_has_its_headers_and_a_note_for_each_flagged_latency() {
     let gathered = two_daemons();

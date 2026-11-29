@@ -9,7 +9,7 @@
 //! joins the answers on the publish key expression, which names the
 //! publisher on both sides.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -200,16 +200,22 @@ struct TopicsReport<'a> {
 
 impl<'a> TopicsReport<'a> {
     /// Joins the answers of the daemons on the publish key expression. A key
-    /// a subscriber received from and no daemon reported as published, such
-    /// as one of a daemon that did not answer, keeps its subscribers with no
-    /// publisher. The topics come in the order of their names, then of their
+    /// a subscriber received from and no daemon reported as published keeps
+    /// its subscribers with no publisher when the core node of its publisher
+    /// gave no answer, or was not asked. When that core node answered, no
+    /// instance publishes on the key now, and its subscribers are left out.
+    /// The topics come in the order of their names, then of their
     /// publishers; the subscribers of a topic in the order of their
     /// instances.
     fn join(gathered: &'a Gathered) -> Self {
+        let published_by = published_keys_by_core_node(&gathered.answers);
         let mut subscribers: HashMap<&str, Vec<Subscriber<'a>>> = HashMap::new();
         for answer in &gathered.answers {
             for subscription in &answer.subscriptions {
                 for source in &subscription.sources {
+                    if is_published_no_more(source, &published_by) {
+                        continue;
+                    }
                     subscribers
                         .entry(source.keyexpr.as_str())
                         .or_default()
@@ -376,6 +382,35 @@ impl<'a> TopicsReport<'a> {
         })
         .to_string()
     }
+}
+
+/// The keys the instances of each core node that answered publish on, by the
+/// name of the core node. Two daemons that claim one name publish under it
+/// together.
+fn published_keys_by_core_node(answers: &[StackTopicsResponse]) -> HashMap<&str, HashSet<&str>> {
+    let mut published_by: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for answer in answers {
+        published_by
+            .entry(answer.core_node.as_str())
+            .or_default()
+            .extend(
+                answer
+                    .published
+                    .iter()
+                    .map(|published| published.keyexpr.as_str()),
+            );
+    }
+    published_by
+}
+
+/// Whether the core node of the publisher of `source` answered with no
+/// instance that publishes on its key: the publisher stopped, or publishes
+/// to that subscriber no more. A subscriber keeps counting what it received
+/// from a publisher that is gone.
+fn is_published_no_more(source: &TopicSource, published_by: &HashMap<&str, HashSet<&str>>) -> bool {
+    published_by
+        .get(source.from.core_node.as_str())
+        .is_some_and(|keys| !keys.contains(source.keyexpr.as_str()))
 }
 
 /// An instance with its core node, as a cell and a note name it.

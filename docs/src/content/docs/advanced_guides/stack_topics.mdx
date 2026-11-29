@@ -43,7 +43,7 @@ The command asks every live core node of the federation and joins the answers: a
 flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
-A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. The rows come in the order of the topic names.
+A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. The rows come in the order of the topic names. A subscriber keeps the counts of a producer that stopped, or that left the federation with its machine, but the table shows no row for it: a row needs a producer that the daemon of its core node still runs.
 
 - **`TOPIC`**: the name of the topic. A topic of a [contract](/advanced_guides/contract_implementation/) or of a [pairing](/advanced_guides/pairing/) names its document on a second line, and a pairing topic names the peer it goes to on a third one. The name is yellow while the topic is below its declared rate.
 - **`FROM`** / **`TO`**: the instance that publishes the topic and the instance that receives it, each with its core node.
@@ -233,7 +233,7 @@ The synthetic latency of each interface, measured with probes that carry no real
 }
 ```
 
-- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node`, `contract` or `pairing`. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer.
+- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node`, `contract` or `pairing`. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer, or that the command did not ask, as with `--core-node`.
 - **`publisher.state`**: `unchecked` for a topic with no declared rate, `pending` for one the daemon did not follow for one window yet, then `on-rate` or `below-rate`. `flagged` is `true` for `below-rate`. `published` and `received` are counts of messages; `rate_hz` is `null` while the table shows `-`.
 - **`delivery.clock`**: `no-sample`, `same-host`, `corrected` or `flagged`, as the `CLOCK` column. The times are in nanoseconds and are `null` with no latency; `uncertainty_ns` is set for `corrected`, and `note` for `flagged`.
 - **`unmeasured`**: the instances whose node gave no measurement, each with its `reason`.
