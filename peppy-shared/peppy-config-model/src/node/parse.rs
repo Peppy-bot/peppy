@@ -421,7 +421,7 @@ fn validate_topic_rates(interfaces: &Interfaces, parameters: &ParameterSchema) -
         };
         rate.validate_parameter_ref(parameters).map_err(|invalid| {
             ParsingError::InvalidRateParameterRef {
-                topic: crate::internal::rate::emitted_topic_label(topic.link_id(), topic.name()),
+                topic: topic.label(),
                 parameter: invalid.parameter,
                 reason: invalid.reason,
             }

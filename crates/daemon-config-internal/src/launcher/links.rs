@@ -171,9 +171,10 @@ fn validate_topic_rates(items: &[BindingValidationItem<'_>]) -> Vec<ParsingError
                 continue;
             };
             for rate in topic_rates.iter() {
-                let emitted = item.emitted_topics.iter().any(|topic| {
-                    topic.link_id() == rate.link_id.as_deref() && topic.name() == rate.name
-                });
+                let emitted = item
+                    .emitted_topics
+                    .iter()
+                    .any(|topic| rate.is_for(topic.link_id(), topic.name()));
                 if emitted {
                     continue;
                 }
@@ -190,15 +191,12 @@ fn validate_topic_rates(items: &[BindingValidationItem<'_>]) -> Vec<ParsingError
     errors
 }
 
-/// The topics a node emits, as a refusal lists them: each name, with the
-/// `link_id` of its entry when it has one.
+/// The topics a node emits, as a refusal lists them: each one as the rate of
+/// the refusal names its topic.
 fn emitted_topics_csv(emitted_topics: &[EmittedTopic]) -> String {
     emitted_topics
         .iter()
-        .map(|topic| match topic.link_id() {
-            Some(link_id) => format!("{} (link_id {link_id})", topic.name()),
-            None => topic.name().to_owned(),
-        })
+        .map(EmittedTopic::label)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -429,8 +427,8 @@ mod tests {
         let refused = |topic: &str| {
             format!(
                 "`framework.topic_rates` on instance `arm1` states a rate for the topic {topic}, \
-                 which its node does not emit; emitted topics: [joint_state, state (link_id \
-                 follower)]"
+                 which its node does not emit; emitted topics: [`joint_state`, `state` \
+                 (link_id `follower`)]"
             )
         };
         assert_eq!(

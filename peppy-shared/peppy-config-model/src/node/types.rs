@@ -780,6 +780,12 @@ impl EmittedTopic {
             Self::Native(native) => native.rate_hz.as_ref(),
         }
     }
+
+    /// The entry as a message names it: its name, with its `link_id` when it
+    /// has one.
+    pub fn label(&self) -> String {
+        crate::internal::rate::emitted_topic_label(self.link_id(), self.name())
+    }
 }
 
 /// A natively-declared exposed service (no `link_id`).

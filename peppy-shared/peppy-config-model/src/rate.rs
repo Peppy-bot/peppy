@@ -171,7 +171,7 @@ pub struct TopicRateOverride {
 
 impl TopicRateOverride {
     /// Whether this rate is for the `topics.emits` entry `(link_id, name)`.
-    fn is_for(&self, link_id: Option<&str>, name: &str) -> bool {
+    pub fn is_for(&self, link_id: Option<&str>, name: &str) -> bool {
         self.link_id.as_deref() == link_id && self.name == name
     }
 
