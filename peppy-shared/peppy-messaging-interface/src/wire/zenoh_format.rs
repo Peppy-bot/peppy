@@ -11,12 +11,22 @@ use crate::call_proof::{CallProof, CallProofDecodeError, SignedCall};
 use crate::types::{ClientPresence, CoreNodePresence, Payload, PresenceScope};
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, DEFAULT_LINK_ID, PairingRecipient, Segment, SenderTarget,
-    ServiceKind, ServiceWireReceiver, ServiceWireSender, TopicWireReceiver, TopicWireSender,
+    ServiceKind, ServiceWireReceiver, ServiceWireSender, TopicPublishKey, TopicWireReceiver,
+    TopicWireSender, WirePeer,
 };
+use config::runtime::ProducerRef;
 use std::fmt;
 
 /// Single-chunk wildcard. Matches exactly one path segment.
 pub(super) const SINGLE_CHUNK_WILDCARD: &str = "*";
+
+/// The segment that marks a topic key expression, after the four addressing
+/// slots.
+const TOPIC_ROOT: &str = "topic";
+
+/// How many segments a topic publish key expression has before the
+/// `link_id` of the recipient that a pairing emission adds.
+const TOPIC_PUBLISH_SEGMENTS: usize = 10;
 
 /// The value of an addressing slot the caller pinned, or the single-chunk
 /// wildcard when it left the slot open.
@@ -96,6 +106,58 @@ impl ZenohWireFormat {
             Some(peer) => format!("{key}/{}", peer.link_id),
             None => key,
         }
+    }
+
+    /// Reads every part of a topic publish key expression. Inverse of
+    /// [`Self::topic_publish`], and `None` for any other shape: a key with
+    /// another count of segments, a wildcard where a publisher writes a
+    /// value, a recipient on a target that is not a pairing, or none on one
+    /// that is.
+    pub(crate) fn parse_topic_publish(keyexpr: &str) -> Option<TopicPublishKey> {
+        let segments: Vec<&str> = keyexpr.split('/').collect();
+        let (shape, to_link_id) = match segments.as_slice() {
+            [shape @ .., to_link_id] if shape.len() == TOPIC_PUBLISH_SEGMENTS => {
+                (shape, Some(*to_link_id))
+            }
+            shape if shape.len() == TOPIC_PUBLISH_SEGMENTS => (shape, None),
+            _ => return None,
+        };
+        let [
+            to_core,
+            as_core,
+            to_inst,
+            as_inst,
+            TOPIC_ROOT,
+            discriminator,
+            name,
+            tag,
+            link_id,
+            topic,
+        ] = shape
+        else {
+            return None;
+        };
+        let target = SenderTarget::from_discriminator(discriminator, name, tag)?;
+        let to_peer = match (target.is_pairing(), to_link_id) {
+            (true, Some(to_link_id)) => Some(WirePeer::new(to_core, to_inst, to_link_id).ok()?),
+            (false, None)
+                if *to_core == SINGLE_CHUNK_WILDCARD && *to_inst == SINGLE_CHUNK_WILDCARD =>
+            {
+                None
+            }
+            _ => return None,
+        };
+        let is_written = |segment: &str| Segment::is_valid(segment);
+        if !is_written(as_core) || !is_written(as_inst) || !is_written(topic) {
+            return None;
+        }
+        Some(TopicPublishKey {
+            producer: ProducerRef::new(*as_core, *as_inst),
+            target,
+            link_id: Segment::try_link_id(link_id).ok()?.as_str().to_string(),
+            topic: (*topic).to_string(),
+            to_peer,
+        })
     }
 
     /// `{as_core}/{from_core|*}/{as_inst}/{from_inst|*}/topic/{discriminator|*}/{name|*}/{tag|*}/{link_id|*}/{to_topic}`,
@@ -536,32 +598,69 @@ pub(crate) struct ParsedTopicKey {
     pub(crate) link_id: String,
 }
 
-/// Topic-publish attachment marker. One byte on the wire: `0x01` marks a
-/// primary publish, `0x00` a secondary one. A caller that publishes one
-/// message under several `link_ids` marks one of the publishes primary and the
-/// others secondary. A subscriber that wildcards the `link_id` slot matches all
-/// of them and keeps only the primary
-/// ([`TopicWireReceiver::drops_secondary_publishes`]); a subscriber pinned to
-/// one `link_id` matches one publish and ignores the marker. A missing or empty
-/// attachment, or a first byte other than `0x00`, decodes as primary, so a
-/// publish without the marker is delivered, not dropped.
+/// The attachment of each message of a topic. [`TopicAttachment::LEN`] bytes on
+/// the wire, the integers little-endian:
+/// - byte 0: the version, [`TopicAttachment::VERSION`].
+/// - byte 1: the flags. Bit 0 marks a primary publish.
+/// - bytes 2 to 9: `stream_id`.
+/// - bytes 10 to 17: `seq`.
+/// - bytes 18 to 25: `send_wall_ns`.
+///
+/// A caller that publishes one message under several `link_ids` marks one of
+/// the publishes primary and the others secondary. A subscriber that
+/// wildcards the `link_id` slot matches all of them and keeps only the
+/// primary ([`TopicWireReceiver::drops_secondary_publishes`]); a subscriber
+/// pinned to one `link_id` matches one publish and ignores the marker.
+///
+/// `stream_id` names the stream of the publisher and `seq` counts its
+/// messages from zero, so a subscriber sees each message the transport lost
+/// as a gap. `send_wall_ns` is the wall time of the publisher at the publish,
+/// in nanoseconds since the Unix epoch, or `0` when its clock gave none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TopicAttachment {
     pub(crate) is_primary: bool,
+    pub(crate) stream_id: u64,
+    pub(crate) seq: u64,
+    pub(crate) send_wall_ns: u64,
 }
 
 impl TopicAttachment {
-    pub(crate) fn encode(self) -> bytes::Bytes {
-        bytes::Bytes::from_static(if self.is_primary {
-            &[0x01u8]
+    pub(crate) const VERSION: u8 = 1;
+    pub(crate) const LEN: usize = 26;
+    const PRIMARY_FLAG: u8 = 0b0000_0001;
+
+    pub(crate) fn encode(self) -> [u8; Self::LEN] {
+        let mut bytes = [0u8; Self::LEN];
+        bytes[0] = Self::VERSION;
+        bytes[1] = if self.is_primary {
+            Self::PRIMARY_FLAG
         } else {
-            &[0x00u8]
-        })
+            0
+        };
+        bytes[2..10].copy_from_slice(&self.stream_id.to_le_bytes());
+        bytes[10..18].copy_from_slice(&self.seq.to_le_bytes());
+        bytes[18..26].copy_from_slice(&self.send_wall_ns.to_le_bytes());
+        bytes
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Self {
-        let is_primary = bytes.first().is_none_or(|b| *b != 0x00);
-        Self { is_primary }
+    /// The attachment `bytes` hold, or `None` when they are not one of this
+    /// version: a message that some other publisher than a peppy session
+    /// sent. A subscriber delivers such a message and measures nothing of it.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; Self::LEN] = bytes.try_into().ok()?;
+        let [version, flags, fields @ ..] = bytes;
+        if *version != Self::VERSION {
+            return None;
+        }
+        let (stream_id, rest) = fields.split_first_chunk::<8>()?;
+        let (seq, rest) = rest.split_first_chunk::<8>()?;
+        let (send_wall_ns, _) = rest.split_first_chunk::<8>()?;
+        Some(Self {
+            is_primary: flags & Self::PRIMARY_FLAG != 0,
+            stream_id: u64::from_le_bytes(*stream_id),
+            seq: u64::from_le_bytes(*seq),
+            send_wall_ns: u64::from_le_bytes(*send_wall_ns),
+        })
     }
 }
 

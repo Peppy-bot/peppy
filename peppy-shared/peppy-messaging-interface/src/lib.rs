@@ -20,6 +20,7 @@ mod failure;
 mod probe;
 mod router_id;
 mod subscription_buffer;
+mod topic_stats;
 mod types;
 mod wire;
 #[cfg(feature = "zenoh")]
@@ -52,6 +53,12 @@ pub use router_id::RouterId;
 // they are opaque, non-constructible payloads of the public `ResponseToken` enum
 // (reached only through `ResponseToken`'s methods), so naming them directly is
 // not part of the crate's public surface.
+/// What a session measures of its topics: the handle that reads it, and the
+/// snapshot it gives.
+pub use topic_stats::{
+    DELIVERY_RING_CAPACITY, DeliverySamples, MAX_MEASURED_SOURCES, PublisherStats, SourceStats,
+    SubscriptionStats, TopicMeters, TopicStatsSnapshot,
+};
 pub use types::{
     ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBound, FeedbackBuffer,
     FeedbackOverflow, IncomingRequest, LivelinessEvent, LivelinessProbe, LivelinessToken,
@@ -67,7 +74,7 @@ pub use wire::{
     ActionWireReceiver, ActionWireSender, ContractIdentifier, DEFAULT_LINK_ID, NodeIdentifier,
     PairingIdentifier, PairingRecipient, Segment, SegmentError, SenderTarget, SenderTargetError,
     ServiceKind, ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver, ServiceWireSender,
-    TopicWireReceiver, TopicWireSender, WirePeer,
+    TopicPublishKey, TopicWireReceiver, TopicWireSender, WirePeer,
 };
 
 pub use adapters::mock::{MockAdapter, MockInstance};

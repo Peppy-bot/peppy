@@ -6,7 +6,6 @@
 use super::*;
 use crate::adapters::mock::MockAdapter;
 use crate::call_proof::{CallReceiver, CallSigning, ClientCredential, ClientKey, ClientPublicKey};
-use crate::wire::WirePeer;
 use crate::wire::test_support::{node, seg};
 use config::namespace::Namespace;
 use std::assert_matches;
@@ -1360,34 +1359,67 @@ fn parse_inbound_query_node_receiver_rejects_contract_shaped_query() {
 
 // ─── Topic attachment ────────────────────────────────────────────────────
 
-#[test]
-fn topic_attachment_roundtrips_through_its_marker_byte() {
-    for (is_primary, marker) in [(true, 0x01u8), (false, 0x00u8)] {
-        let encoded = TopicAttachment { is_primary }.encode();
-        assert_eq!(encoded.as_ref(), &[marker], "is_primary: {is_primary}");
-        assert_eq!(
-            TopicAttachment::decode(&encoded).is_primary,
-            is_primary,
-            "marker: {marker:#04x}"
-        );
+fn topic_attachment(is_primary: bool) -> TopicAttachment {
+    TopicAttachment {
+        is_primary,
+        stream_id: 0x0102_0304_0506_0708,
+        seq: 0x1112_1314_1516_1718,
+        send_wall_ns: 0x2122_2324_2526_2728,
     }
 }
 
 #[test]
-fn topic_attachment_missing_decodes_as_primary() {
-    // Defensive: a publish that drops or omits the attachment should not
-    // cause wildcard subscribers to silently drop every message. Missing
-    // attachment == primary so the failure mode is "duplicates", not
-    // "silence".
-    assert!(TopicAttachment::decode(&[]).is_primary);
+fn topic_attachment_roundtrips_through_its_fixed_layout() {
+    for is_primary in [true, false] {
+        let attachment = topic_attachment(is_primary);
+        let encoded = attachment.encode();
+        assert_eq!(encoded.len(), TopicAttachment::LEN);
+        assert_eq!(encoded[0], TopicAttachment::VERSION);
+        assert_eq!(encoded[1], u8::from(is_primary), "the primary flag");
+        assert_eq!(
+            encoded[2..10],
+            [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
+            "stream_id, little-endian"
+        );
+        assert_eq!(
+            encoded[10..18],
+            [0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11],
+            "seq, little-endian"
+        );
+        assert_eq!(
+            encoded[18..26],
+            [0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21],
+            "send_wall_ns, little-endian"
+        );
+        assert_eq!(TopicAttachment::decode(&encoded), Some(attachment));
+    }
 }
 
 #[test]
-fn topic_attachment_unknown_byte_decodes_as_primary() {
-    // Any byte other than the explicit 0x00 secondary marker decodes as
-    // primary, and bytes after the first are ignored.
-    assert!(TopicAttachment::decode(&[0xff]).is_primary);
-    assert!(TopicAttachment::decode(&[0x01, 0xaa]).is_primary);
+fn topic_attachment_of_another_size_or_version_does_not_decode() {
+    let encoded = topic_attachment(true).encode();
+    assert_eq!(TopicAttachment::decode(&[]), None);
+    assert_eq!(TopicAttachment::decode(&[0x01]), None);
+    assert_eq!(
+        TopicAttachment::decode(&encoded[..TopicAttachment::LEN - 1]),
+        None
+    );
+    let mut longer = encoded.to_vec();
+    longer.push(0);
+    assert_eq!(TopicAttachment::decode(&longer), None);
+    let mut other_version = encoded;
+    other_version[0] = TopicAttachment::VERSION + 1;
+    assert_eq!(TopicAttachment::decode(&other_version), None);
+}
+
+#[test]
+fn topic_attachment_ignores_the_flag_bits_it_does_not_know() {
+    let mut encoded = topic_attachment(false).encode();
+    encoded[1] = 0b1111_1110;
+    assert_eq!(
+        TopicAttachment::decode(&encoded),
+        Some(topic_attachment(false))
+    );
 }
 
 // ─── Service query attachment (kind only) ────────────────────────────────

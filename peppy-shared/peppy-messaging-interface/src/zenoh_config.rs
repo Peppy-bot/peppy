@@ -378,7 +378,8 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
         config["listen"] = json!({ "endpoints": { mode: spec.listen_endpoints } });
     }
 
-    // Stamp data at the producer so consumers can measure real delivery latency.
+    // Stamp data at the producer: the subscriber of a retaining topic orders
+    // the retained and the live messages of a publisher by this timestamp.
     // Stamping at the source keeps peer mode (no router in the direct path) on
     // par with router mode, where the client/router already stamps.
     config["timestamping"] = json!({ "enabled": { mode: true }, "drop_future_timestamp": false });

@@ -30,6 +30,7 @@ use crate::error::{Error, Result};
 #[cfg(feature = "router")]
 use crate::router_id::RouterId;
 use crate::subscription_buffer::{Buffering, queue_capacity, subscription_channel};
+use crate::topic_stats::{Measured, PublishStream, TopicMeters};
 use crate::types::{
     ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, IncomingRequest,
     LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Payload, PresenceScope,
@@ -156,6 +157,7 @@ impl Drop for ZenohdInstance {
 }
 
 use zenoh::Wait;
+use zenoh::bytes::ZBytes;
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::sample::{Sample, SampleFields, SampleKind};
 use zenoh_ext::{
@@ -201,6 +203,9 @@ pub struct ZenohAdapter {
     /// The publish keys the open session declared, and each retaining one's
     /// publisher. Emptied whenever the session starts or stops.
     declared: Mutex<DeclaredTopics<Arc<RetainingPublisher>>>,
+    /// What the session measures of its topics. Emptied whenever the session
+    /// starts or stops.
+    meters: TopicMeters,
     /// When true, [`start_session`](MessengerBackend::start_session) opens a
     /// reconnecting session (it re-renders the client config with
     /// `reconnect: true`).
@@ -260,6 +265,7 @@ impl ZenohAdapter {
             client_config,
             session: None,
             declared: Mutex::default(),
+            meters: TopicMeters::default(),
             reconnect_session: false,
         })
     }
@@ -290,6 +296,7 @@ impl ZenohAdapter {
             client_config,
             session: None,
             declared: Mutex::default(),
+            meters: TopicMeters::default(),
             reconnect_session: false,
         })
     }
@@ -370,6 +377,7 @@ impl ZenohAdapter {
             client_config,
             session: None,
             declared: Mutex::default(),
+            meters: TopicMeters::default(),
             reconnect_session: false,
         })
     }
@@ -817,12 +825,13 @@ impl MessengerBackend for ZenohAdapter {
         retention: TopicRetention,
         buffer: TopicBuffer,
     ) -> Result<Subscription> {
-        let drop_secondary = recv.drops_secondary_publishes();
         self.subscribe_keyexpr(
             ZenohWireFormat::topic_subscribe(recv),
             qos,
             Buffering::Topic(buffer),
-            drop_secondary,
+            Measured::Topic {
+                drops_secondary: recv.drops_secondary_publishes(),
+            },
             retention,
         )
         .await
@@ -837,7 +846,12 @@ impl MessengerBackend for ZenohAdapter {
     ) -> Result<()> {
         let keyexpr = ZenohWireFormat::topic_publish(sender);
         self.declared_topics().refuse_live_only(&keyexpr, qos)?;
-        self.publish_keyexpr(&keyexpr, payload, qos, is_primary)
+        let stream = self.meters.kept_stream(&keyexpr);
+        let route = PublishRoute::live(self.open_session()?, keyexpr, qos);
+        stream
+            .publish(is_primary, async |attachment| {
+                route.put(payload.into_zbytes(), attachment).await
+            })
             .await
     }
 
@@ -990,14 +1004,15 @@ impl MessengerBackend for ZenohAdapter {
         // topic subscribe but doesn't multi-publish per goal: feedback is
         // emitted under the single link_id chosen at goal time (see the
         // `action_feedback_publish` comment in `wire::zenoh_format`). So
-        // there are no secondaries to drop; pass `false`.
+        // there are no secondaries to drop, and a goal's feedback is not a
+        // topic the session measures.
         self.subscribe_keyexpr(
             ZenohWireFormat::action_feedback_subscribe(sender, goal_id),
             // A feedback buffer takes its own bound, so the QoS tier, which
             // only sizes a topic's queue, plays no part.
             SubscriberQoS::Standard,
             Buffering::Feedback(buffer),
-            false,
+            Measured::Feedback,
             TopicRetention::LiveOnly,
         )
         .await
@@ -1209,11 +1224,15 @@ impl ZenohAdapter {
         qos: PublisherQoS,
     ) -> Result<ZenohPublisher> {
         let session = self.open_session()?;
-        Ok(live_route(
-            session,
-            ZenohWireFormat::action_feedback_publish(recv, link_id, goal_id),
-            qos,
-        ))
+        Ok(ZenohPublisher {
+            route: PublishRoute::live(
+                session,
+                ZenohWireFormat::action_feedback_publish(recv, link_id, goal_id),
+                qos,
+            ),
+            // A goal's feedback is not a topic: no snapshot lists its stream.
+            stream: self.meters.unlisted_stream(),
+        })
     }
 
     fn declare_publisher_keyexpr(
@@ -1228,10 +1247,19 @@ impl ZenohAdapter {
             .declare(&topic, retention, qos, |depth| {
                 declare_retaining_publisher(session, &topic, depth, qos)
             })?;
-        Ok(match declared {
-            Some(publisher) => ZenohPublisher(PublishRoute::Retaining(publisher)),
-            None => live_route(session, topic, qos),
-        })
+        let stream = self.meters.declared_stream(&topic);
+        let route = match declared {
+            Some(publisher) => PublishRoute::Retaining(publisher),
+            None => PublishRoute::live(session, topic, qos),
+        };
+        Ok(ZenohPublisher { route, stream })
+    }
+
+    /// What the session measures of its topics. The handle reads the
+    /// measurements of the open session at any time, with no call to the
+    /// adapter.
+    pub fn topic_meters(&self) -> TopicMeters {
+        self.meters.clone()
     }
 
     fn open_session(&self) -> Result<&Arc<zenoh::Session>> {
@@ -1260,6 +1288,7 @@ impl ZenohAdapter {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.meters.clear();
     }
 
     /// Waits until a subscriber whose key expression matches `keyexpr` is known
@@ -1386,39 +1415,12 @@ impl ZenohAdapter {
         self.subscriber_match_wait(ZenohWireFormat::topic_publish(sender))
     }
 
-    async fn publish_keyexpr(
-        &self,
-        keyexpr: &str,
-        payload: Payload,
-        qos: PublisherQoS,
-        is_primary: bool,
-    ) -> Result<()> {
-        let session = self.open_session()?;
-        let zenoh_qos = ZenohQoS::from(qos);
-
-        // session.put() directly rather than declare_publisher() + put() + drop.
-        // This avoids the publisher declaration/undeclare lifecycle that causes
-        // routing interference between successive service polls with different
-        // targeting.
-        session
-            .put(keyexpr, payload.into_zbytes())
-            .attachment(TopicAttachment { is_primary }.encode())
-            .congestion_control(zenoh_qos.congestion_control)
-            .priority(zenoh_qos.priority)
-            .express(zenoh_qos.express)
-            .await
-            .map_err(|e| Error::PublishError {
-                topic: e.to_string(),
-            })?;
-        Ok(())
-    }
-
     async fn subscribe_keyexpr(
         &self,
         keyexpr: String,
         qos: SubscriberQoS,
         buffering: Buffering,
-        drop_secondary: bool,
+        measured: Measured,
         retention: TopicRetention,
     ) -> Result<Subscription> {
         let (sink, rx) = subscription_channel(
@@ -1426,6 +1428,7 @@ impl ZenohAdapter {
             queue_capacity(self.client_config.buffer_sizes.size_for(qos), retention),
             buffering,
         );
+        let intake = self.meters.intake(&keyexpr, measured, retention, &sink);
 
         let session = self.open_session()?;
 
@@ -1441,24 +1444,19 @@ impl ZenohAdapter {
                     key_expr,
                     payload,
                     attachment,
-                    timestamp,
                     ..
                 } = sample.into();
-                if drop_secondary {
-                    let raw = attachment.as_ref().map_or_default(|z| z.to_bytes());
-                    if !TopicAttachment::decode(raw.as_ref()).is_primary {
-                        return;
-                    }
-                }
-                // Producer-stamped send time (NTP64 → ns since the Unix epoch),
-                // present when session/router timestamping is enabled. Surfaced
-                // so consumers can measure real delivery latency.
-                let source_timestamp_nanos = timestamp.as_ref().map(|ts| ts.get_time().as_nanos());
                 let key_expr = key_expr.as_str();
+                // The message is counted when it arrives, before it waits for
+                // room in the buffer.
+                let attachment = attachment
+                    .as_ref()
+                    .and_then(|bytes| TopicAttachment::decode(&bytes.to_bytes()));
+                if !intake.takes(key_expr, attachment.as_ref()) {
+                    return;
+                }
                 match TopicMessage::from_zbytes(key_expr, payload) {
-                    Ok(message) => {
-                        sink.deliver(message.with_source_timestamp_nanos(source_timestamp_nanos));
-                    }
+                    Ok(message) => sink.deliver(message),
                     Err(err) => {
                         tracing::error!(
                             %key_expr,
@@ -1494,25 +1492,13 @@ impl ZenohAdapter {
     }
 }
 
-/// A live-only topic's publisher: each publish is one `session.put()`.
-fn live_route(session: &Arc<zenoh::Session>, topic: String, qos: PublisherQoS) -> ZenohPublisher {
-    ZenohPublisher(PublishRoute::Live {
-        session: Arc::clone(session),
-        topic,
-        qos: ZenohQoS::from(qos),
-    })
-}
-
-/// The session's publisher for one retaining topic.
+/// The session's publisher for one retaining topic. Each put runs under the
+/// order of the key's `PublishStream`: a message takes its timestamp, enters
+/// the cache and goes out before the next one starts, so the cache and every
+/// subscriber end on the same newest message.
 #[derive(Debug)]
 struct RetainingPublisher {
     publisher: AdvancedPublisher<'static>,
-    /// Held across each put: a message takes its timestamp, enters the cache
-    /// and goes out before the next one starts, so the cache and every
-    /// subscriber end on the same newest message. An async lock: a put that
-    /// waits for room in the network (congestion control `Block`) holds it
-    /// across its await and leaves the worker thread to other tasks.
-    put_order: tokio::sync::Mutex<()>,
 }
 
 /// Declares the publisher of a retaining topic. It keeps its newest `depth`
@@ -1541,12 +1527,7 @@ fn declare_retaining_publisher(
         )
         .publisher_detection()
         .wait()
-        .map(|publisher| {
-            Arc::new(RetainingPublisher {
-                publisher,
-                put_order: tokio::sync::Mutex::default(),
-            })
-        })
+        .map(|publisher| Arc::new(RetainingPublisher { publisher }))
         .map_err(|e| Error::PublisherCreationError(e.to_string()))
 }
 
@@ -1654,7 +1635,12 @@ fn process_inbound_query(
 /// [`ZenohAdapter::declare_topic_publisher`]. Its `publish` takes no adapter
 /// lock.
 #[derive(Debug)]
-pub struct ZenohPublisher(PublishRoute);
+pub struct ZenohPublisher {
+    route: PublishRoute,
+    /// Numbers and counts the messages of the publish key, in the order they
+    /// go out.
+    stream: Arc<PublishStream>,
+}
 
 #[derive(Debug)]
 enum PublishRoute {
@@ -1668,6 +1654,47 @@ enum PublishRoute {
     /// A retaining topic: the session's one publisher for the key, which
     /// keeps its newest messages for subscribers that join later.
     Retaining(Arc<RetainingPublisher>),
+}
+
+impl PublishRoute {
+    /// The route of a live-only key: each publish is one `session.put()`.
+    fn live(session: &Arc<zenoh::Session>, topic: String, qos: PublisherQoS) -> Self {
+        Self::Live {
+            session: Arc::clone(session),
+            topic,
+            qos: ZenohQoS::from(qos),
+        }
+    }
+
+    /// Puts one message on the wire with `attachment`.
+    async fn put(&self, payload: ZBytes, attachment: TopicAttachment) -> Result<()> {
+        let attachment = ZBytes::from(attachment.encode().as_slice());
+        let published = match self {
+            Self::Live {
+                session,
+                topic,
+                qos,
+            } => {
+                session
+                    .put(topic, payload)
+                    .attachment(attachment)
+                    .congestion_control(qos.congestion_control)
+                    .priority(qos.priority)
+                    .express(qos.express)
+                    .await
+            }
+            Self::Retaining(retaining) => {
+                retaining
+                    .publisher
+                    .put(payload)
+                    .attachment(attachment)
+                    .await
+            }
+        };
+        published.map_err(|e| Error::PublishError {
+            topic: e.to_string(),
+        })
+    }
 }
 
 /// In-flight wait for a matching subscriber, issued by
@@ -1735,33 +1762,11 @@ impl ZenohPublisher {
     pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
         // A pre-bound publisher has one keyexpr, so each publish is the only
         // one of its emit and is marked primary.
-        let attachment = TopicAttachment { is_primary: true }.encode();
-        let published = match &self.0 {
-            PublishRoute::Live {
-                session,
-                topic,
-                qos,
-            } => {
-                session
-                    .put(topic, payload)
-                    .attachment(attachment)
-                    .congestion_control(qos.congestion_control)
-                    .priority(qos.priority)
-                    .express(qos.express)
-                    .await
-            }
-            PublishRoute::Retaining(retaining) => {
-                let _in_order = retaining.put_order.lock().await;
-                retaining
-                    .publisher
-                    .put(payload)
-                    .attachment(attachment)
-                    .await
-            }
-        };
-        published.map_err(|e| Error::PublishError {
-            topic: e.to_string(),
-        })
+        self.stream
+            .publish(true, async |attachment| {
+                self.route.put(ZBytes::from(payload), attachment).await
+            })
+            .await
     }
 }
 
