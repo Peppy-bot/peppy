@@ -992,6 +992,26 @@ fn a_corrected_time_just_below_zero_is_zero_and_one_further_below_is_flagged() {
     }
 }
 
+/// The offset is a whole number of nanoseconds, so half of an odd round trip
+/// is rounded up: the uncertainty never says less than the offset can be
+/// wrong by.
+#[test]
+fn half_of_an_odd_round_trip_is_rounded_up() {
+    let clock = peer(0, 99_999);
+    assert_eq!(
+        delivery_latency(&[-50_000, 30_000], &clock),
+        DeliveryLatency::Corrected {
+            stats: LatencyStats {
+                p50_ns: 30_000,
+                p90_ns: 30_000,
+                mean_ns: 15_000,
+                count: 2,
+            },
+            uncertainty_ns: 50_000,
+        }
+    );
+}
+
 #[test]
 fn delivery_times_from_a_core_node_whose_clock_gives_no_answer_are_flagged() {
     let clock = ProducerClock::Unreachable {

@@ -8,7 +8,7 @@ use config::node::SetupTimeout;
 use core_node::test_support::{idle_topic_monitor, parked_restart_backoff};
 use core_node::{
     CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, ManualTime, ReplyBounds,
-    RestartBackoff, SliceOwnership, TimeSource,
+    RestartBackoff, SliceOwnership, TimeSource, TopicMonitorPolicy,
 };
 use daemon_config::consts::PeppyDirs;
 use node_stack::NodeStack;
@@ -468,9 +468,40 @@ pub(crate) async fn start_core_node_on_manual_time(
     restart_backoff: RestartBackoff,
     shutdown_grace_secs: u64,
 ) -> StartedCoreNode {
-    let mut args = default_node_arguments();
+    let mut args = manual_time_arguments();
     args.health_monitor = health_monitor;
     args.restart_backoff = restart_backoff;
+    start_mock_core_node(args, config_with_grace(shutdown_grace_secs)).await
+}
+
+/// A core node on a [`ManualTime`] whose topic monitors ask each instance
+/// for its topic measurements every `interval`. Its health monitors probe
+/// nothing within a test, so the only timer a test moves is the topic
+/// monitor's; its other bounds are out of reach.
+pub(crate) async fn start_core_node_with_topic_monitor(interval: Duration) -> StartedCoreNode {
+    let mut args = manual_time_arguments();
+    args.health_monitor = HealthMonitorPolicy {
+        interval: OUT_OF_REACH,
+        timeout: OUT_OF_REACH,
+        failure_threshold: NonZeroU32::new(3).expect("non-zero"),
+        kill_after: None,
+    };
+    args.topic_monitor = TopicMonitorPolicy {
+        interval,
+        timeout: OUT_OF_REACH,
+    };
+    start_mock_core_node(
+        args,
+        config_with_grace(config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS),
+    )
+    .await
+}
+
+/// The arguments of a core node whose supervision runs on a [`ManualTime`]
+/// and whose guard bounds, the ready wait, the setup budget and the bounds on
+/// the answers to its requests, are out of reach.
+fn manual_time_arguments() -> CoreNodeArguments {
+    let mut args = default_node_arguments();
     args.time_source = TimeSource::Manual(ManualTime::new());
     args.node_startup_timeout = OUT_OF_REACH;
     args.default_setup_timeout = SetupTimeout::MAX;
@@ -483,7 +514,7 @@ pub(crate) async fn start_core_node_on_manual_time(
         binding_update: OUT_OF_REACH,
         observation_update: OUT_OF_REACH,
     };
-    start_mock_core_node(args, config_with_grace(shutdown_grace_secs)).await
+    args
 }
 
 /// A daemon config whose cooperative-shutdown grace is `shutdown_grace_secs`.

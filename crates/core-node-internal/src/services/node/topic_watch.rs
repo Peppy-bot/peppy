@@ -554,13 +554,14 @@ pub(crate) fn delivery_latency(raw_ns: &[i64], clock: &ProducerClock) -> Deliver
         return DeliveryLatency::NoSample;
     }
     // The offset to add to each delivery time and how far it can be wrong,
-    // for a producer on another machine.
+    // for a producer on another machine: half the round trip, rounded up as
+    // the offset is rounded to a whole nanosecond.
     let correction = match clock {
         ProducerClock::SameHost => None,
         ProducerClock::Peer {
             offset_ns,
             round_trip_ns,
-        } => Some((*offset_ns, round_trip_ns / 2)),
+        } => Some((*offset_ns, round_trip_ns.div_ceil(2))),
         ProducerClock::Unreachable { core_node, reason } => {
             return DeliveryLatency::Flagged {
                 note: format!(

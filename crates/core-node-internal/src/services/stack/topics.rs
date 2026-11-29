@@ -357,3 +357,203 @@ impl MeasuredOffset {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::tests::started_mock_messenger;
+    use config::failure_kind::PeppyFailureKind;
+    use core_node_api::encoding::{ClockRequest, ClockResponse};
+    use node_stack::ManualTime;
+    use peppylib::clock::ClockSourceError;
+    use peppylib::messaging::Failure;
+    use peppylib::runtime::TaskHandle;
+    use std::collections::VecDeque;
+
+    const OWN: &str = "core_a";
+    const PEER: &str = "core_b";
+
+    /// The clock of this daemon, which reads the times a test wrote for it,
+    /// in order: two for each exchange, its start and its end.
+    struct ScriptedClock(Mutex<VecDeque<u64>>);
+
+    impl ScriptedClock {
+        fn reading(times: &[u64]) -> Arc<Self> {
+            Arc::new(Self(Mutex::new(times.iter().copied().collect())))
+        }
+
+        fn read(&self) -> usize {
+            self.0.lock().len()
+        }
+    }
+
+    impl ClockSource for ScriptedClock {
+        fn now_ns(&self) -> std::result::Result<u64, ClockSourceError> {
+            self.0.lock().pop_front().ok_or(ClockSourceError::NotReady)
+        }
+    }
+
+    /// Serves the `clock` service of the daemon of [`PEER`]: each request
+    /// takes the next of `answers`, the times at which the peer received it
+    /// and answered it on its own clock, or fails once they are used up.
+    async fn peer_clock(
+        messenger: &MessengerHandle,
+        answers: &[(u64, u64)],
+    ) -> TaskHandle<peppylib::PeppyResult<()>> {
+        let mut endpoint = ServiceMessenger::listen(
+            messenger,
+            PEER,
+            "peer_daemon",
+            SenderTarget::node(PEER, names::CORE_NODE_TAG).expect("a core node target"),
+            ServiceId::Clock.name(),
+        )
+        .await
+        .expect("the peer daemon listens");
+        let answers = Mutex::new(answers.iter().copied().collect::<VecDeque<_>>());
+        peppylib::runtime::spawn(async move {
+            endpoint
+                .handle_requests(move |request| {
+                    let next = answers.lock().pop_front();
+                    std::future::ready(answer_clock(&request, next))
+                })
+                .await
+        })
+    }
+
+    fn answer_clock(request: &ServiceRequestContext, times: Option<(u64, u64)>) -> ServiceAnswer {
+        let (received, answered) = times.ok_or_else(|| {
+            Failure::new(PeppyFailureKind::AttemptFailed, "the peer clock stopped")
+        })?;
+        let request = ClockRequest::decode(request.message().payload_bytes().as_ref())
+            .expect("a clock request");
+        ClockResponse::new(request.client_send_time, received, answered)
+            .encode()
+            .map_err(|error| Failure::new(PeppyFailureKind::AttemptFailed, error.to_string()))
+    }
+
+    fn peer_clocks(
+        messenger: &MessengerHandle,
+        local: Arc<ScriptedClock>,
+        time: &ManualTime,
+    ) -> PeerClocks {
+        PeerClocks::new(
+            messenger.clone(),
+            OWN,
+            "own_daemon",
+            local,
+            TimeSource::Manual(time.clone()),
+            Duration::from_secs(1),
+        )
+    }
+
+    /// Five exchanges with the clock of a peer that leads by 5000 ns. The
+    /// offset of each one is wrong by half the difference between its two
+    /// legs, so the exchange with the shortest round trip is the one kept.
+    #[tokio::test]
+    async fn the_offset_is_the_one_of_the_exchange_with_the_shortest_round_trip() {
+        let messenger = started_mock_messenger().await;
+        // Each exchange: sent at t0, received at t3 on this clock, and
+        // received and answered at one moment on the peer's clock.
+        let local = ScriptedClock::reading(&[
+            1_000, 1_900, // round trip 900
+            2_000, 2_400, // round trip 400
+            3_000, 3_100, // round trip 100
+            4_000, 4_700, // round trip 700
+            5_000, 5_300, // round trip 300
+        ]);
+        let _peer = peer_clock(
+            &messenger,
+            &[
+                (6_800, 6_800),   // offset 5350: a slow way out
+                (7_100, 7_100),   // offset 4900
+                (8_050, 8_050),   // offset 5000: the two legs take 50 each
+                (9_100, 9_100),   // offset 4750
+                (10_200, 10_200), // offset 5050
+            ],
+        )
+        .await;
+        let clocks = peer_clocks(&messenger, Arc::clone(&local), &ManualTime::new());
+        assert_eq!(
+            clocks.clock_of(PEER).await,
+            ProducerClock::Peer {
+                offset_ns: 5_000,
+                round_trip_ns: 100,
+            }
+        );
+        assert_eq!(local.read(), 0, "five exchanges read the clock ten times");
+    }
+
+    /// A measured offset is used for 30 s with no new exchange, and measured
+    /// again after that.
+    #[tokio::test]
+    async fn a_measured_offset_is_kept_for_its_lifetime() {
+        let messenger = started_mock_messenger().await;
+        let time = ManualTime::new();
+        let first = [
+            1_000, 1_100, 2_000, 2_100, 3_000, 3_100, 4_000, 4_100, 5_000, 5_100,
+        ];
+        let second = [9_000, 9_200];
+        let local = ScriptedClock::reading(&[first.as_slice(), second.as_slice()].concat());
+        let _peer = peer_clock(
+            &messenger,
+            &[
+                (1_050, 1_050),
+                (2_050, 2_050),
+                (3_050, 3_050),
+                (4_050, 4_050),
+                (5_050, 5_050),
+                // After the lifetime: the clock of the peer now leads by 700.
+                (9_800, 9_800),
+            ],
+        )
+        .await;
+        let clocks = peer_clocks(&messenger, Arc::clone(&local), &time);
+        let measured = ProducerClock::Peer {
+            offset_ns: 0,
+            round_trip_ns: 100,
+        };
+        assert_eq!(clocks.clock_of(PEER).await, measured);
+
+        time.advance(CLOCK_OFFSET_LIFETIME - Duration::from_nanos(1));
+        assert_eq!(clocks.clock_of(PEER).await, measured);
+        assert_eq!(
+            local.read(),
+            second.len(),
+            "no exchange inside the lifetime"
+        );
+
+        time.advance(Duration::from_nanos(1));
+        assert_eq!(
+            clocks.clock_of(PEER).await,
+            ProducerClock::Peer {
+                offset_ns: 700,
+                round_trip_ns: 200,
+            },
+            "one exchange answered, the four after it failed and are left out"
+        );
+    }
+
+    /// A peer whose clock gives no answer is unreachable, with the reason,
+    /// and is asked again at the next call.
+    #[tokio::test]
+    async fn a_peer_with_no_clock_is_unreachable_and_is_asked_again() {
+        let messenger = started_mock_messenger().await;
+        let local = ScriptedClock::reading(&[1_000, 2_000, 2_400]);
+        let clocks = peer_clocks(&messenger, Arc::clone(&local), &ManualTime::new());
+        let ProducerClock::Unreachable { core_node, reason } = clocks.clock_of(PEER).await else {
+            panic!("no daemon serves the clock of the peer");
+        };
+        assert_eq!(core_node, PEER);
+        assert!(!reason.is_empty());
+        assert_eq!(local.read(), 2, "one exchange was tried, and no other");
+
+        let _peer = peer_clock(&messenger, &[(2_700, 2_700)]).await;
+        assert_eq!(
+            clocks.clock_of(PEER).await,
+            ProducerClock::Peer {
+                offset_ns: 500,
+                round_trip_ns: 400,
+            }
+        );
+    }
+}
