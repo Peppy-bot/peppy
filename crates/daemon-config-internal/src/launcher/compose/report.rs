@@ -9,6 +9,7 @@ use super::copy::CopyRecord;
 use super::select::{PartMachines, UnitSelection};
 use config::AnyType;
 use config::node::RestartDeclaration;
+use config::rate::TopicRateOverrides;
 use config::runtime::{CopyName, Name};
 use std::collections::BTreeMap;
 
@@ -53,12 +54,17 @@ pub enum AppliedChange {
         old: LaunchVariables,
         new: LaunchVariables,
     },
+    /// The rates stated for the topics the instance emits.
+    TopicRates {
+        old: Option<TopicRateOverrides>,
+        new: TopicRateOverrides,
+    },
 }
 
 impl AppliedChange {
     /// The written field, `arguments.<key>`, `links.<slot>`,
-    /// `framework.clock`, `framework.restart`, `daemon_scopes.<target>` or
-    /// `env_from_launch`.
+    /// `framework.clock`, `framework.restart`, `framework.topic_rates`,
+    /// `daemon_scopes.<target>` or `env_from_launch`.
     pub fn field(&self) -> String {
         match self {
             Self::Argument { key, .. } => format!("arguments.{key}"),
@@ -71,6 +77,7 @@ impl AppliedChange {
             }
             Self::Restart { .. } => String::from("framework.restart"),
             Self::EnvFromLaunch { .. } => String::from("env_from_launch"),
+            Self::TopicRates { .. } => String::from("framework.topic_rates"),
         }
     }
 
@@ -85,6 +92,7 @@ impl AppliedChange {
             Self::DaemonScope { new, .. } => render(new),
             Self::Restart { new, .. } => new.launcher_spelling(),
             Self::EnvFromLaunch { new, .. } => render(new),
+            Self::TopicRates { new, .. } => render(new),
         }
     }
 
@@ -108,6 +116,9 @@ impl AppliedChange {
             }
             Self::EnvFromLaunch { old, new } => {
                 format!("{} -> {}", render(old), render(new))
+            }
+            Self::TopicRates { old, new } => {
+                format!("{} -> {}", render_option(old.as_ref()), render(new))
             }
         }
     }

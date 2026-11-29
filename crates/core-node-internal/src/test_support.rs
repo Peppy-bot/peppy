@@ -13,7 +13,7 @@ use daemon_config::consts::PeppyDirs;
 use daemon_config::repository::{ItemName, ItemTag, ManifestFingerprint};
 use tracing_subscriber::fmt::MakeWriter;
 
-use crate::RestartBackoff;
+use crate::{RestartBackoff, TopicMonitorPolicy};
 
 /// A backoff with no wait and no reset, for a test that needs the respawn to
 /// happen.
@@ -32,6 +32,16 @@ pub fn parked_restart_backoff() -> RestartBackoff {
         first_delay: Duration::from_hours(1),
         max_delay: Duration::from_hours(1),
         reset_after: Duration::MAX,
+    }
+}
+
+/// A topic monitor whose pause outlasts any test, so it asks no instance for
+/// its topic measurements: for a test of anything else. A test of the topic
+/// monitor sets its own cadence on a daemon on manual time.
+pub fn idle_topic_monitor() -> TopicMonitorPolicy {
+    TopicMonitorPolicy {
+        interval: Duration::from_hours(1),
+        timeout: Duration::from_hours(1),
     }
 }
 

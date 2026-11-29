@@ -39,6 +39,15 @@ pub enum ClockSourceError {
     NotReady,
 }
 
+impl From<ClockSourceError> for Error {
+    fn from(error: ClockSourceError) -> Self {
+        match error {
+            ClockSourceError::NotReady => Self::ClockNotReady,
+            ClockSourceError::Wall(reason) => Self::Io(std::io::Error::other(reason)),
+        }
+    }
+}
+
 /// Server-side abstraction over "what time is it". The `clock` service
 /// handler ([`handle_clock_request`]) and the periodic tick publishers go
 /// through this trait so a server can serve sim/replay timestamps without
@@ -164,6 +173,20 @@ pub struct ClockSync {
     pub raw: ClockResponse,
 }
 
+impl ClockSync {
+    /// The result of the exchange that the caller sent at `t0` and whose
+    /// `response` it received at `t3`, both on the caller's clock.
+    pub fn from_exchange(t0: u64, response: ClockResponse, t3: u64) -> Self {
+        let (offset_ns, round_trip_delay_ns) =
+            compute_sync(t0, response.server_recv_time, response.server_send_time, t3);
+        Self {
+            offset_ns,
+            round_trip_delay_ns,
+            raw: response,
+        }
+    }
+}
+
 pub async fn synchronize(
     node_runner: &NodeRunner,
     response_timeout: Option<Duration>,
@@ -172,15 +195,35 @@ pub async fn synchronize(
     let response =
         poll_bound_core_node(node_runner, &ClockRequest::new(t0), response_timeout).await?;
     let t3 = wall_now_ns()?;
+    Ok(ClockSync::from_exchange(t0, response, t3))
+}
 
-    let (offset_ns, round_trip_delay_ns) =
-        compute_sync(t0, response.server_recv_time, response.server_send_time, t3);
-
-    Ok(ClockSync {
-        offset_ns,
-        round_trip_delay_ns,
-        raw: response,
-    })
+/// One NTP-style exchange with the `clock` service of the daemon of
+/// `to_core_node`, as the caller `as_instance_id` bound to `bound_core_node`:
+/// what a daemon runs to compare its clock with the clock of another daemon.
+/// `local` stamps the two ends of the exchange on the caller's side, so the
+/// result reads `local + offset_ns ≈ to_core_node`. `response_timeout` bounds
+/// the wait for the answer; `None` waits with no bound of its own.
+pub async fn synchronize_with_core_node(
+    messenger: &crate::MessengerHandle,
+    bound_core_node: &str,
+    as_instance_id: &str,
+    to_core_node: &str,
+    local: &dyn ClockSource,
+    response_timeout: Option<Duration>,
+) -> Result<ClockSync> {
+    let t0 = local.now_ns()?;
+    let response = crate::core_node::transport::poll(
+        &ClockRequest::new(t0),
+        messenger,
+        bound_core_node,
+        as_instance_id,
+        to_core_node,
+        response_timeout,
+    )
+    .await?;
+    let t3 = local.now_ns()?;
+    Ok(ClockSync::from_exchange(t0, response, t3))
 }
 
 /// Subscription handle returned by [`subscribe`]. Each call to
@@ -262,10 +305,7 @@ impl PeppyClock {
                 source
             }
         };
-        source.now_ns().map_err(|error| match error {
-            ClockSourceError::NotReady => Error::ClockNotReady,
-            ClockSourceError::Wall(reason) => Error::Io(std::io::Error::other(reason)),
-        })
+        source.now_ns().map_err(Error::from)
     }
 }
 

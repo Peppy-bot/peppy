@@ -2534,11 +2534,14 @@ async fn a_health_kill_during_a_stop_is_skipped() {
             logged(&started, SILENT, &kill_line()).then_some(())
         })
         .await;
-        // The claimed instance's monitor ends at that probe, which leaves its
-        // exit watcher alone.
-        poll_until(WAIT, "the monitor of the claimed instance ends", || {
-            (started.node_stack.instance_tasks().live(&name(ID)) == 1).then_some(())
-        })
+        // The claimed instance's health monitor ends at that probe, which
+        // leaves its exit watcher and its topic monitor, whose pause no time
+        // of this test reaches.
+        poll_until(
+            WAIT,
+            "the health monitor of the claimed instance ends",
+            || (started.node_stack.instance_tasks().live(&name(ID)) == 2).then_some(()),
+        )
         .await;
         let lines = lines_for(&started, ID);
         assert!(

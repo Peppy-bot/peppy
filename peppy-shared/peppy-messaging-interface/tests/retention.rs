@@ -26,9 +26,9 @@ use std::assert_matches;
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    MessengerBackend, MessengerPublisher, Payload, PeppyMessagingInterfaceError, PublisherQoS,
-    SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, TopicWireSender, ZenohAdapter,
-    ZenohNetProtocol, ZenohdInstance,
+    DeliverySamples, MessengerBackend, MessengerPublisher, Payload, PeppyMessagingInterfaceError,
+    PublisherQoS, SourceStats, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer,
+    TopicWireSender, ZenohAdapter, ZenohNetProtocol, ZenohdInstance,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -860,4 +860,125 @@ async fn a_subscriber_that_reconnects_reads_the_current_value_then_live_values()
     );
     publish(&publisher, [4]).await;
     assert_eq!(next(&subscription, "the live value").await, 4);
+}
+
+/// The one source of the one subscription `session` measures.
+fn measured_source(session: &ZenohAdapter, topology: Topology) -> SourceStats {
+    let mut subscriptions = session
+        .topic_meters()
+        .snapshot(DeliverySamples::Included)
+        .subscriptions;
+    assert_eq!(subscriptions.len(), 1, "{topology:?}: {subscriptions:?}");
+    let mut sources = subscriptions.remove(0).sources;
+    assert_eq!(sources.len(), 1, "{topology:?}: {sources:?}");
+    sources.remove(0)
+}
+
+/// A declared publisher, the publish path of a node, counts each message it
+/// puts on the wire, and its subscriber counts each one it receives, with no
+/// loss and one delivery time each. The session measures a publisher and a
+/// subscription only while their handles live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declared_publisher_and_its_subscriber_measure_each_message() {
+    let _lock = ZENOH_SERIAL.lock().await;
+    let router = start_router().await;
+    for topology in TOPOLOGIES {
+        let topic = topic_in(topology, "measured_live");
+        let subscriber_session = open_session(&router, topology).await;
+        let subscription = subscribe(&subscriber_session, &topic, TopicRetention::LiveOnly).await;
+        let publisher_session = open_session(&router, topology).await;
+        let publisher = declare(
+            &publisher_session,
+            &sender(&topic),
+            PublisherQoS::Standard,
+            TopicRetention::LiveOnly,
+        )
+        .expect("declare the publisher");
+        wait_for_subscriber(&publisher_session, &topic).await;
+        publish(&publisher, 1..=3).await;
+        assert_eq!(
+            next_values(&subscription, 3, "the live values").await,
+            [1, 2, 3],
+            "{topology:?}"
+        );
+
+        let published = publisher_session
+            .topic_meters()
+            .snapshot(DeliverySamples::Omitted)
+            .publishers;
+        assert_eq!(published.len(), 1, "{topology:?}: {published:?}");
+        assert_eq!(published[0].published, 3, "{topology:?}");
+        let source = measured_source(&subscriber_session, topology);
+        assert_eq!(source.keyexpr, published[0].keyexpr, "{topology:?}");
+        assert_eq!(source.stream_id, published[0].stream_id, "{topology:?}");
+        assert_eq!(
+            (source.received, source.transport_lost),
+            (3, 0),
+            "{topology:?}"
+        );
+        assert_eq!(source.delivery_ns.len(), 3, "{topology:?}");
+
+        drop(subscription);
+        assert_eq!(
+            subscriber_session
+                .topic_meters()
+                .snapshot(DeliverySamples::Omitted)
+                .subscriptions,
+            Vec::new(),
+            "{topology:?}: a dropped subscription leaves the snapshot"
+        );
+        drop(publisher);
+        assert_eq!(
+            publisher_session
+                .topic_meters()
+                .snapshot(DeliverySamples::Omitted)
+                .publishers,
+            Vec::new(),
+            "{topology:?}: a dropped publisher leaves the snapshot"
+        );
+    }
+}
+
+/// A subscriber that joins a retaining topic late counts the messages its
+/// publisher replays, with no loss for the ones the publisher sent before
+/// and no delivery time: a retained message waited in its publisher. The
+/// live message after them is timed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replay_is_counted_with_no_loss_and_no_delivery_time() {
+    let _lock = ZENOH_SERIAL.lock().await;
+    let router = start_router().await;
+    for topology in TOPOLOGIES {
+        let topic = topic_in(topology, "measured_replay");
+        let publisher_session = open_session(&router, topology).await;
+        let publisher = declare(
+            &publisher_session,
+            &sender(&topic),
+            PublisherQoS::Standard,
+            latest(2),
+        )
+        .expect("declare the retaining publisher");
+        publish(&publisher, 1..=4).await;
+        routed(&router, topology, &topic, &[4]).await;
+
+        let subscriber_session = open_session(&router, topology).await;
+        let subscription = subscribe(&subscriber_session, &topic, latest(2)).await;
+        assert_eq!(
+            next_values(&subscription, 2, "the retained values").await,
+            [3, 4],
+            "{topology:?}"
+        );
+        let replayed = measured_source(&subscriber_session, topology);
+        assert_eq!(
+            (replayed.received, replayed.transport_lost),
+            (2, 0),
+            "{topology:?}"
+        );
+        assert_eq!(replayed.delivery_ns, Vec::<i64>::new(), "{topology:?}");
+
+        publish(&publisher, [5]).await;
+        assert_eq!(next(&subscription, "the live value").await, 5);
+        let live = measured_source(&subscriber_session, topology);
+        assert_eq!((live.received, live.transport_lost), (3, 0), "{topology:?}");
+        assert_eq!(live.delivery_ns.len(), 1, "{topology:?}");
+    }
 }

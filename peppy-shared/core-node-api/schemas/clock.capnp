@@ -30,27 +30,6 @@ struct ClockTick {
     time @0 :UInt64;
 }
 
-# Request to a node's `clock_offset` service. The node, on receipt, performs a
-# ClockRequest/ClockResponse exchange against the core node and reports the
-# result. The request itself is empty.
-struct ClockOffsetRequest {
-}
-
-# A node's measured clock offset relative to the core node, from an NTP-style
-# exchange. `offsetNs` is signed: `node_local + offsetNs ≈ core_node_time`.
-# `roundTripDelayNs` is the measured RTT, used to bound the offset's accuracy
-# and to self-diagnose (a large delay means a low-confidence offset).
-struct ClockOffsetResponse {
-    offsetNs @0 :Int64;
-    roundTripDelayNs @1 :UInt64;
-    # The clock domain the reporting instance reads, as `name@coreNode`, or
-    # empty for wall time. An offset is only meaningful against the timeline it
-    # was measured on, and an instance reading a simulated domain reports zero:
-    # every peer it may connect to reads that same domain, so their instants
-    # are already comparable.
-    domain @2 :Text;
-}
-
 # One clock domain a daemon hosts: a name, the machine its publisher runs on,
 # and the lifetime it was minted for. Two domains are the same timeline only
 # when all three agree, which is why the incarnation travels.

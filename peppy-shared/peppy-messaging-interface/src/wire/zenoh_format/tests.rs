@@ -6,7 +6,6 @@
 use super::*;
 use crate::adapters::mock::MockAdapter;
 use crate::call_proof::{CallReceiver, CallSigning, ClientCredential, ClientKey, ClientPublicKey};
-use crate::wire::WirePeer;
 use crate::wire::test_support::{node, seg};
 use config::namespace::Namespace;
 use std::assert_matches;
@@ -1360,34 +1359,89 @@ fn parse_inbound_query_node_receiver_rejects_contract_shaped_query() {
 
 // ─── Topic attachment ────────────────────────────────────────────────────
 
-#[test]
-fn topic_attachment_roundtrips_through_its_marker_byte() {
-    for (is_primary, marker) in [(true, 0x01u8), (false, 0x00u8)] {
-        let encoded = TopicAttachment { is_primary }.encode();
-        assert_eq!(encoded.as_ref(), &[marker], "is_primary: {is_primary}");
-        assert_eq!(
-            TopicAttachment::decode(&encoded).is_primary,
-            is_primary,
-            "marker: {marker:#04x}"
-        );
+fn topic_attachment(is_primary: bool) -> TopicAttachment {
+    TopicAttachment {
+        is_primary,
+        stream_id: 0x0102_0304_0506_0708,
+        seq: 0x1112_1314_1516_1718,
+        send_wall_ns: 0x2122_2324_2526_2728,
     }
 }
 
 #[test]
-fn topic_attachment_missing_decodes_as_primary() {
-    // Defensive: a publish that drops or omits the attachment should not
-    // cause wildcard subscribers to silently drop every message. Missing
-    // attachment == primary so the failure mode is "duplicates", not
-    // "silence".
-    assert!(TopicAttachment::decode(&[]).is_primary);
+fn topic_attachment_roundtrips_through_its_fixed_layout() {
+    for is_primary in [true, false] {
+        let attachment = topic_attachment(is_primary);
+        let encoded = attachment.encode();
+        assert_eq!(encoded.len(), TopicAttachment::LEN);
+        assert_eq!(encoded[0], u8::from(is_primary), "the marker");
+        assert_eq!(encoded[1], TopicAttachment::VERSION);
+        assert_eq!(
+            encoded[2..10],
+            [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
+            "stream_id, little-endian"
+        );
+        assert_eq!(
+            encoded[10..18],
+            [0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11],
+            "seq, little-endian"
+        );
+        assert_eq!(
+            encoded[18..26],
+            [0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21],
+            "send_wall_ns, little-endian"
+        );
+        assert_eq!(
+            ReadAttachment::read(Some(&encoded)),
+            ReadAttachment::Whole(attachment)
+        );
+    }
 }
 
+/// An attachment in another layout gives its marker alone: its first byte,
+/// whatever its length and its version. So a subscriber keeps one publish of
+/// a message from a publisher that writes a layout it does not know.
 #[test]
-fn topic_attachment_unknown_byte_decodes_as_primary() {
-    // Any byte other than the explicit 0x00 secondary marker decodes as
-    // primary, and bytes after the first are ignored.
-    assert!(TopicAttachment::decode(&[0xff]).is_primary);
-    assert!(TopicAttachment::decode(&[0x01, 0xaa]).is_primary);
+fn topic_attachment_of_another_layout_gives_its_marker_alone() {
+    for is_primary in [true, false] {
+        let encoded = topic_attachment(is_primary).encode();
+        let marker_alone = ReadAttachment::MarkerAlone { is_primary };
+        // One byte, the marker with nothing after it.
+        assert_eq!(ReadAttachment::read(Some(&encoded[..1])), marker_alone);
+        assert_eq!(
+            ReadAttachment::read(Some(&encoded[..TopicAttachment::LEN - 1])),
+            marker_alone
+        );
+        let mut longer = encoded.to_vec();
+        longer.push(0);
+        assert_eq!(ReadAttachment::read(Some(&longer)), marker_alone);
+        let mut other_version = encoded;
+        other_version[1] = TopicAttachment::VERSION + 1;
+        assert_eq!(ReadAttachment::read(Some(&other_version)), marker_alone);
+        assert_eq!(marker_alone.is_primary(), is_primary);
+    }
+}
+
+/// Only a first byte of `0x00` marks a secondary publish: a message with no
+/// attachment, an attachment with no byte and any other first byte are a
+/// primary publish, so a marker that cannot be read never loses a message.
+#[test]
+fn topic_attachment_marks_a_secondary_with_a_zero_first_byte_alone() {
+    let primary = ReadAttachment::MarkerAlone { is_primary: true };
+    assert_eq!(ReadAttachment::read(None), primary);
+    assert_eq!(ReadAttachment::read(Some(&[])), primary);
+    assert_eq!(ReadAttachment::read(Some(&[0x01])), primary);
+    assert_eq!(ReadAttachment::read(Some(&[0xFF, 0x02, 0x03])), primary);
+    assert_eq!(
+        ReadAttachment::read(Some(&[0x00, 0x02, 0x03])),
+        ReadAttachment::MarkerAlone { is_primary: false }
+    );
+    let mut whole = topic_attachment(true).encode();
+    whole[0] = 0x7F;
+    assert_eq!(
+        ReadAttachment::read(Some(&whole)),
+        ReadAttachment::Whole(topic_attachment(true))
+    );
 }
 
 // ─── Service query attachment (kind only) ────────────────────────────────

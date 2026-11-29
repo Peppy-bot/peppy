@@ -939,6 +939,7 @@ mod tests {
             slot_bindings: BTreeMap::new(),
             pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
+            flagged_topics: Vec::new(),
             restart_status: core_node_api::RestartStatus::default(),
         };
         let states = [

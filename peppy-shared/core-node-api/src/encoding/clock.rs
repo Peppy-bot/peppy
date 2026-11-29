@@ -76,88 +76,6 @@ impl ClockResponse {
     }
 }
 
-/// Request to a node's `clock_offset` service. Empty on the wire: the node
-/// performs the NTP exchange against the core node on receipt.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ClockOffsetRequest;
-
-impl ClockOffsetRequest {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn encode(&self) -> Result<Payload> {
-        let mut builder = Builder::new_default();
-        builder.init_root::<clock_capnp::clock_offset_request::Builder<'_>>();
-        encode_message(&builder)
-    }
-
-    pub fn decode(data: &[u8]) -> Result<Self> {
-        let reader = decode_message(data)?;
-        reader.get_root::<clock_capnp::clock_offset_request::Reader<'_>>()?;
-        Ok(Self)
-    }
-}
-
-/// A node's measured clock offset relative to the core node, from an NTP-style
-/// exchange. `offset_ns` is signed (`node_local + offset_ns ≈ core_node_time`);
-/// `round_trip_delay_ns` is the measured RTT, used to bound the offset's
-/// accuracy and self-diagnose low-confidence corrections.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClockOffsetResponse {
-    pub offset_ns: i64,
-    pub round_trip_delay_ns: u64,
-    /// The clock domain the reporting instance reads, as `name@core_node`, or
-    /// `None` for wall time. An offset means nothing without the timeline it
-    /// was measured on.
-    pub domain: Option<String>,
-}
-
-impl ClockOffsetResponse {
-    /// An offset measured against the reporting instance's daemon, on wall
-    /// time.
-    pub fn new(offset_ns: i64, round_trip_delay_ns: u64) -> Self {
-        Self {
-            offset_ns,
-            round_trip_delay_ns,
-            domain: None,
-        }
-    }
-
-    /// The answer from an instance reading a simulated domain: no offset,
-    /// because every peer it may hold a clock-dependent connection to reads
-    /// that same domain and stamps on the same timeline.
-    pub fn in_domain(round_trip_delay_ns: u64, domain: impl Into<String>) -> Self {
-        Self {
-            offset_ns: 0,
-            round_trip_delay_ns,
-            domain: Some(domain.into()),
-        }
-    }
-
-    pub fn encode(&self) -> Result<Payload> {
-        let mut builder = Builder::new_default();
-        {
-            let mut response =
-                builder.init_root::<clock_capnp::clock_offset_response::Builder<'_>>();
-            response.set_offset_ns(self.offset_ns);
-            response.set_round_trip_delay_ns(self.round_trip_delay_ns);
-            response.set_domain(self.domain.as_deref().unwrap_or(""));
-        }
-        encode_message(&builder)
-    }
-
-    pub fn decode(data: &[u8]) -> Result<Self> {
-        let reader = decode_message(data)?;
-        let response = reader.get_root::<clock_capnp::clock_offset_response::Reader<'_>>()?;
-        Ok(Self {
-            offset_ns: response.get_offset_ns(),
-            round_trip_delay_ns: response.get_round_trip_delay_ns(),
-            domain: super::optional_text(response.get_domain()?.to_str()?),
-        })
-    }
-}
-
 /// One-way snapshot tick published on the `clock` topic. Use [`ClockResponse`]
 /// (the request/response service) when you need to bound the staleness with an
 /// NTP-style round-trip exchange.
@@ -382,14 +300,6 @@ impl crate::encoding::Wire for ClockResponse {
     type Root = clock_capnp::clock_response::Owned;
 }
 
-impl crate::encoding::Wire for ClockOffsetRequest {
-    type Root = clock_capnp::clock_offset_request::Owned;
-}
-
-impl crate::encoding::Wire for ClockOffsetResponse {
-    type Root = clock_capnp::clock_offset_response::Owned;
-}
-
 impl crate::encoding::Wire for ClockTick {
     type Root = clock_capnp::clock_tick::Owned;
 }
@@ -397,35 +307,6 @@ impl crate::encoding::Wire for ClockTick {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn clock_offset_request_roundtrips() {
-        let req = ClockOffsetRequest::new();
-        let bytes = req.encode().expect("encode");
-        assert_eq!(ClockOffsetRequest::decode(&bytes).expect("decode"), req);
-    }
-
-    #[test]
-    fn clock_offset_response_roundtrips_positive_and_negative() {
-        for offset in [0i64, 1_234_567, -987_654] {
-            let resp = ClockOffsetResponse::new(offset, 42_000);
-            let bytes = resp.encode().expect("encode");
-            let decoded = ClockOffsetResponse::decode(&bytes).expect("decode");
-            assert_eq!(decoded, resp);
-            assert_eq!(decoded.domain, None);
-        }
-    }
-
-    /// An instance reading a simulated domain reports the domain and no
-    /// offset: its peers stamp on that same timeline.
-    #[test]
-    fn a_simulated_offset_carries_its_domain_and_no_correction() {
-        let resp = ClockOffsetResponse::in_domain(42_000, "robot@cn-sim");
-        let decoded = ClockOffsetResponse::decode(&resp.encode().expect("encode")).expect("decode");
-        assert_eq!(decoded, resp);
-        assert_eq!(decoded.offset_ns, 0);
-        assert_eq!(decoded.domain.as_deref(), Some("robot@cn-sim"));
-    }
 
     fn robot_domain() -> config::runtime::ClockDomainId {
         config::runtime::ClockDomainId::new(

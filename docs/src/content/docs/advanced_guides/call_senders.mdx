@@ -2,7 +2,7 @@
 title: The senders of the calls to a daemon
 description: How a daemon knows the true sender of each call that it receives, what the signature of a call proves and what it does not, and how the machines of a federation prove their calls to each other
 sidebar:
-  order: 24
+  order: 25
 ---
 
 Every call to a Peppy daemon (raw services, raw actions, and daemon interfaces like `robot_leases:v1` and `robot_membership:v1`) is cryptographically signed. The daemon enforces [daemon scopes](/advanced_guides/fleet/#scopes-and-raw-calls), raw-call restrictions, and CLI privileges against the **verified signature**, never trusting an unverified sender ID. A node cannot impersonate `peppy-cli` or another lease holder.

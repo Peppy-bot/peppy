@@ -624,7 +624,8 @@ fn rewrite_report(
                 | AppliedChange::Clock { .. }
                 | AppliedChange::DaemonScope { .. }
                 | AppliedChange::Restart { .. }
-                | AppliedChange::EnvFromLaunch { .. } => {}
+                | AppliedChange::EnvFromLaunch { .. }
+                | AppliedChange::TopicRates { .. } => {}
                 AppliedChange::LinkSet { old, new, .. } => {
                     if let Some(old) = old {
                         rewrite_link(old, rewrite).map_err(collide)?;
@@ -760,6 +761,9 @@ fn apply_write(
         AppliedChange::EnvFromLaunch { new, .. } => {
             instance.env_from_launch = new.clone();
         }
+        AppliedChange::TopicRates { new, .. } => {
+            instance.framework.topic_rates = Some(new.clone());
+        }
     }
     Ok(())
 }
@@ -869,6 +873,23 @@ pub(super) fn attach(
                     )));
                 }
             }
+            // An instance with no list and one with an empty list both
+            // state no rate, so a copy that writes either on the other
+            // changes nothing.
+            AppliedChange::TopicRates { new, .. } => {
+                let old = running.framework.topic_rates.as_ref();
+                let states_the_same = match old {
+                    Some(old) => old == new,
+                    None => new.is_empty(),
+                };
+                if !states_the_same {
+                    return Err(refusal(format!(
+                        "{field}: {} -> {}",
+                        render_option(old),
+                        render(new)
+                    )));
+                }
+            }
             // A copy's composition that sets a scope is refused before it
             // writes anything (`refuse_daemon_scopes`), so a composed copy
             // carries none: the arm holds the copy to what runs, as every
@@ -934,6 +955,9 @@ pub(super) fn against_running(
                 }
                 AppliedChange::EnvFromLaunch { old, .. } => {
                     *old = running.env_from_launch.clone();
+                }
+                AppliedChange::TopicRates { old, .. } => {
+                    old.clone_from(&running.framework.topic_rates);
                 }
                 AppliedChange::LinkAdded { .. } => {}
             }

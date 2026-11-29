@@ -6,7 +6,10 @@ use crate::commands::{CALLER_INSTANCE_ID, DomainLabels};
 use crate::context::AppContext;
 use crate::error::{Error, Result};
 use core_node_api::encoding::{CopyAction, CopyChange, LaunchIdentity, StackListRequest};
-use core_node_api::{InstanceState, NodeStage, SerializedEdge, SerializedInstance, SerializedNode};
+use core_node_api::{
+    FlaggedTopic, InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance,
+    SerializedNode,
+};
 use futures::future::join_all;
 
 use peppylib::{CoreNodePresenceMessenger, core_node::transport::poll};
@@ -46,13 +49,30 @@ struct StackSection {
     pub outcome: std::result::Result<(Vec<SerializedNode>, Vec<SerializedEdge>), String>,
 }
 
-/// Rendered `stack list` output plus the core nodes whose section failed.
-/// Callers own the failure policy: the CLI prints the output and exits
-/// non-zero on any failed name, tests assert on the fields directly.
+/// The rendered output of a command that asks each core node of the
+/// federation, `stack list` or `stack topics`, plus the core nodes that gave
+/// it no answer. Callers own the failure policy: the CLI prints the output
+/// and exits non-zero on any failed name, tests assert on the fields
+/// directly.
 #[derive(Debug)]
-pub struct StackListReport {
+pub struct FederationReport {
     pub output: String,
     pub failed_names: Vec<String>,
+}
+
+impl FederationReport {
+    /// Prints the output of `command`, and fails when a core node gave no
+    /// answer, after the output of the ones that did.
+    pub(super) fn print(self, command: &str) -> Result<()> {
+        print!("{}", self.output);
+        if self.failed_names.is_empty() {
+            return Ok(());
+        }
+        Err(Error::ExecutionFailed(format!(
+            "{command} failed for: {}",
+            self.failed_names.join(", ")
+        )))
+    }
 }
 
 pub(super) fn list_nodes(ctx: &Arc<AppContext>, json: bool) -> Result<()> {
@@ -66,18 +86,10 @@ pub(super) fn list_nodes(ctx: &Arc<AppContext>, json: bool) -> Result<()> {
             crate::terminal::stdout_width(),
         ))?
     };
-    print!("{}", report.output);
-    if report.failed_names.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::ExecutionFailed(format!(
-            "stack list failed for: {}",
-            report.failed_names.join(", ")
-        )))
-    }
+    report.print("stack list")
 }
 
-/// Like `list_nodes` but returns the `StackListReport` instead of printing
+/// Like `list_nodes` but returns the [`FederationReport`] instead of printing
 /// and deciding the exit status. `colorize` is passed in rather than read from
 /// the ambient terminal so the result is deterministic: the CLI passes
 /// [`crate::terminal::colors_enabled`], while integration tests pass `false`
@@ -88,9 +100,9 @@ pub async fn list_nodes_collecting(
     ctx: &Arc<AppContext>,
     colorize: bool,
     max_width: Option<usize>,
-) -> Result<StackListReport> {
+) -> Result<FederationReport> {
     let sections = collect_sections(ctx).await?;
-    Ok(StackListReport {
+    Ok(FederationReport {
         output: format_stack_list(&sections, colorize, max_width),
         failed_names: failed_names(&sections),
     })
@@ -98,9 +110,9 @@ pub async fn list_nodes_collecting(
 
 /// Like [`list_nodes_collecting`] but renders the sections as one JSON
 /// document (`render_stack_json`); colour and width do not apply to it.
-pub async fn list_nodes_json_collecting(ctx: &Arc<AppContext>) -> Result<StackListReport> {
+pub async fn list_nodes_json_collecting(ctx: &Arc<AppContext>) -> Result<FederationReport> {
     let sections = collect_sections(ctx).await?;
-    Ok(StackListReport {
+    Ok(FederationReport {
         output: render_stack_json(&sections),
         failed_names: failed_names(&sections),
     })
@@ -110,22 +122,7 @@ pub async fn list_nodes_json_collecting(ctx: &Arc<AppContext>) -> Result<StackLi
 /// local daemon first, in the order every report prints them.
 async fn collect_sections(ctx: &Arc<AppContext>) -> Result<Vec<StackSection>> {
     let conn = ctx.connect_to_daemon().await?;
-
-    let live = CoreNodePresenceMessenger::list_live(
-        conn.messenger,
-        conn.target_is_override
-            .then_some(conn.target_core_node.as_str()),
-        CoreNodePresenceMessenger::LIST_TIMEOUT,
-    )
-    .await?;
-    let targets = if conn.target_is_override {
-        vec![(
-            conn.target_core_node.clone(),
-            live_instance_count(&conn.target_core_node, live),
-        )]
-    } else {
-        ordered_targets(&conn.core_node_name, live)
-    };
+    let targets = listing_targets(&conn).await?;
 
     let sections = join_all(targets.into_iter().map(|(core_node, live_claimants)| {
         let messenger = conn.messenger;
@@ -200,8 +197,9 @@ fn failed_names(sections: &[StackSection]) -> Vec<String> {
 /// The report as one JSON document: one entry per core node carrying the
 /// section's identity facts, its `launch` and `reservation`, its `copies`,
 /// `copy_change` and `launch_copies`, and either the `stack` graph (`nodes`
-/// and `edges`, exactly as the daemon serialized them) or the query
-/// `error`; exactly one of the two is null.
+/// and `edges`, as the daemon serialized them, each instance with its
+/// `health` beside them) or the query `error`; exactly one of the two is
+/// null.
 fn render_stack_json(sections: &[StackSection]) -> String {
     let launch_json = |identity: &Option<LaunchIdentity>| match identity {
         Some(identity) => serde_json::json!({
@@ -215,7 +213,7 @@ fn render_stack_json(sections: &[StackSection]) -> String {
         .map(|section| {
             let (stack, error) = match &section.outcome {
                 Ok((nodes, edges)) => (
-                    serde_json::json!({ "nodes": nodes, "edges": edges }),
+                    serde_json::json!({ "nodes": nodes_json(nodes), "edges": edges }),
                     serde_json::Value::Null,
                 ),
                 Err(error) => (serde_json::Value::Null, serde_json::json!(error)),
@@ -236,6 +234,30 @@ fn render_stack_json(sections: &[StackSection]) -> String {
         })
         .collect();
     format!("{}\n", serde_json::json!({ "core_nodes": core_nodes }))
+}
+
+/// The core nodes a command that lists the federation asks, each with how
+/// many live daemons claim its name: the core node `--core-node` names,
+/// alone and whether a daemon claims it or not, or else the local daemon
+/// first and then each other live name. A core node no daemon answers for is
+/// asked too, so the command reports it and never passes over it.
+pub(super) async fn listing_targets(
+    conn: &crate::context::DaemonConnection<'_>,
+) -> Result<Vec<(String, usize)>> {
+    let live = CoreNodePresenceMessenger::list_live(
+        conn.messenger,
+        conn.target_is_override
+            .then_some(conn.target_core_node.as_str()),
+        CoreNodePresenceMessenger::LIST_TIMEOUT,
+    )
+    .await?;
+    if conn.target_is_override {
+        return Ok(vec![(
+            conn.target_core_node.clone(),
+            live_instance_count(&conn.target_core_node, live),
+        )]);
+    }
+    Ok(ordered_targets(&conn.core_node_name, live))
 }
 
 fn ordered_targets(
@@ -270,6 +292,33 @@ fn live_instance_count(core_node: &str, live: Vec<pmi::CoreNodePresence>) -> usi
 fn sort_graph(nodes: &mut [SerializedNode], edges: &mut [SerializedEdge]) {
     nodes.sort_by_cached_key(|node| (node.stage != NodeStage::Root, node.label()));
     edges.sort_by_cached_key(|edge| (edge.from.label(), edge.to.label()));
+}
+
+/// The nodes as the daemon serialized them, each instance with one more key:
+/// `health`, the word the HEALTH column shows for it (`healthy`, `degraded` or
+/// `unhealthy`), or `null` for an instance with no process. The instance
+/// keeps `healthy`, the result of its health checks alone, and
+/// `flagged_topics`, the topics the daemon judges below their declared rate.
+fn nodes_json(nodes: &[SerializedNode]) -> serde_json::Value {
+    let nodes: Vec<serde_json::Value> = nodes
+        .iter()
+        .map(|node| {
+            let instances: Vec<serde_json::Value> = node
+                .instances
+                .iter()
+                .map(|instance| {
+                    let mut json = serde_json::json!(instance);
+                    json["health"] =
+                        serde_json::json!(instance.health().map(InstanceHealth::as_str));
+                    json
+                })
+                .collect();
+            let mut json = serde_json::json!(node);
+            json["instances"] = serde_json::Value::Array(instances);
+            json
+        })
+        .collect();
+    serde_json::Value::Array(nodes)
 }
 
 /// Pure multi-core-node formatter for `peppy stack list`. Each distinct name
@@ -526,6 +575,11 @@ fn format_stack_body(
         render_bindings_table(&mut out, &binding_nodes, colorize, max_width);
     }
 
+    // The topics that make an instance `degraded`. Only rendered when some
+    // instance publishes a topic below its declared rate: one line per topic
+    // under its instance, with the measured and the declared rate.
+    write_flagged_topics(&mut out, nodes, colorize);
+
     // Per-instance endpoints. Only rendered when some tracked instance serves
     // one: one row per URL, under the label and kind the node's manifest
     // declares, so an operator finds them here rather than in the node.
@@ -582,14 +636,56 @@ fn format_stack_body(
     out
 }
 
+/// The topics each live instance publishes below its declared rate, under a
+/// `Flagged topics` heading: nothing when no instance has one. `peppy stack
+/// topics` shows every topic with its rates.
+fn write_flagged_topics(out: &mut String, nodes: &[SerializedNode], colorize: bool) {
+    use std::fmt::Write as _;
+
+    let degraded: Vec<(&SerializedInstance, &[FlaggedTopic])> = nodes
+        .iter()
+        .flat_map(|node| &node.instances)
+        .map(|instance| {
+            let shown =
+                crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics);
+            (instance, shown)
+        })
+        .filter(|(_, shown)| !shown.is_empty())
+        .collect();
+    if degraded.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "Flagged topics");
+    let _ = writeln!(out);
+    for (instance, shown) in degraded {
+        let _ = writeln!(
+            out,
+            "  {}",
+            paint(colorize, INSTANCE_COLOR, &instance.instance_id)
+        );
+        for flagged in shown {
+            let _ = writeln!(
+                out,
+                "    {}",
+                paint(
+                    colorize,
+                    HEALTH_DEGRADED_COLOR,
+                    &crate::commands::flagged_topic_line(flagged)
+                )
+            );
+        }
+    }
+    let _ = writeln!(out);
+}
+
 // The tables are tinted with the shared `stack` color palette so `stack list`
 // and `stack benchmark` color the same things the same way. `col_width` strips
 // these codes before measuring, so a colored cell occupies the same display
 // columns as its plain text and the box stays aligned.
 use crate::commands::colors::{
-    BINDING_COLOR, CORE_NODE_COLOR, COUNT_COLOR, ENDPOINT_LABEL_COLOR, HEALTH_HEALTHY_COLOR,
-    HEALTH_UNHEALTHY_COLOR, INSTANCE_COLOR, NODE_COLOR, STATUS_FAILED_COLOR, STATUS_FINISHED_COLOR,
-    STATUS_RUNNING_COLOR, STATUS_STARTING_COLOR, paint,
+    BINDING_COLOR, CORE_NODE_COLOR, COUNT_COLOR, ENDPOINT_LABEL_COLOR, HEALTH_DEGRADED_COLOR,
+    HEALTH_HEALTHY_COLOR, HEALTH_UNHEALTHY_COLOR, INSTANCE_COLOR, NODE_COLOR, STATUS_FAILED_COLOR,
+    STATUS_FINISHED_COLOR, STATUS_RUNNING_COLOR, STATUS_STARTING_COLOR, paint,
 };
 use crate::commands::table::{col_width, render_table, wrap};
 
@@ -847,20 +943,22 @@ fn format_instance_status(instance: &SerializedInstance, colorize: bool) -> Stri
     paint(colorize, color, &instance.state.to_string())
 }
 
-/// The instance's health for the HEALTH column. For a live instance this is the
-/// daemon's last `node_health` probe carried in [`SerializedInstance::healthy`]:
-/// green for `healthy`, red for `unhealthy`, so a failing instance stands out.
-/// An instance without a process (restarting/finished/failed) has no live health
-/// to report and renders a neutral, uncolored `-`.
+/// The instance's health for the HEALTH column, as
+/// [`SerializedInstance::health`] gives it: green for `healthy`, yellow for
+/// `degraded` (it publishes a topic below its declared rate), red for
+/// `unhealthy` (it answers no health check), so an instance with a fault
+/// stands out. An instance without a process (restarting/finished/failed) has
+/// no health to report and renders a neutral, uncolored `-`.
 fn format_instance_health(instance: &SerializedInstance, colorize: bool) -> String {
-    let label = crate::commands::instance_health_label(instance.state, instance.healthy);
-    if !instance.state.has_process() {
+    let health = instance.health();
+    let label = crate::commands::instance_health_label(health);
+    let Some(health) = health else {
         return label.to_string();
-    }
-    let color = if instance.healthy {
-        HEALTH_HEALTHY_COLOR
-    } else {
-        HEALTH_UNHEALTHY_COLOR
+    };
+    let color = match health {
+        InstanceHealth::Healthy => HEALTH_HEALTHY_COLOR,
+        InstanceHealth::Degraded => HEALTH_DEGRADED_COLOR,
+        InstanceHealth::Unhealthy => HEALTH_UNHEALTHY_COLOR,
     };
     paint(colorize, color, label)
 }
@@ -1259,6 +1357,14 @@ mod tests {
             "running"
         );
         assert_eq!(first["stack"]["nodes"][1]["instances"][0]["healthy"], true);
+        assert_eq!(
+            first["stack"]["nodes"][1]["instances"][0]["health"],
+            "healthy"
+        );
+        assert_eq!(
+            first["stack"]["nodes"][1]["instances"][0]["flagged_topics"],
+            serde_json::json!([])
+        );
         assert_eq!(first["stack"]["edges"], serde_json::json!([]));
 
         let second = &doc["core_nodes"][1];
@@ -2117,6 +2223,153 @@ mod tests {
             down_line.contains("unhealthy"),
             "failing instance should report unhealthy:\n{out}"
         );
+    }
+
+    fn flagged(topic: &str, measured_hz: f64) -> FlaggedTopic {
+        FlaggedTopic {
+            topic: topic.to_string(),
+            declared_hz: config::rate::RateHz::new(100.0).unwrap(),
+            measured_hz: config::rate::MeasuredHz::new(measured_hz).unwrap(),
+        }
+    }
+
+    /// An arm with one instance at its rates, one that publishes two topics
+    /// below their declared rate, and one that answers no health check while
+    /// a topic of it is flagged.
+    fn node_with_a_degraded_instance() -> SerializedNode {
+        SerializedNode {
+            instances: vec![
+                SerializedInstance::of("steady-1".to_string(), InstanceState::Running),
+                SerializedInstance {
+                    flagged_topics: vec![
+                        flagged("joint_state (contract arm:v1)", 31.24),
+                        flagged("wrench", 0.0),
+                    ],
+                    ..SerializedInstance::of("slow-1".to_string(), InstanceState::Running)
+                },
+                SerializedInstance {
+                    healthy: false,
+                    flagged_topics: vec![flagged("wrench", 0.0)],
+                    ..SerializedInstance::of("down-1".to_string(), InstanceState::Running)
+                },
+            ],
+            ..serialized_node("arm", "v1", NodeStage::Ready, &[])
+        }
+    }
+
+    /// The HEALTH cell of the row of `instance_id` in `out`.
+    fn health_cell(out: &str, instance_id: &str) -> String {
+        let section = bindings_section(out);
+        let row = section
+            .lines()
+            .find(|line| line.contains(instance_id))
+            .unwrap_or_else(|| panic!("no row for {instance_id}:\n{out}"));
+        let column = BINDING_HEADERS
+            .iter()
+            .position(|header| *header == "HEALTH")
+            .expect("a HEALTH column");
+        row.split('│')
+            .nth(column + 1)
+            .expect("a HEALTH cell")
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn an_instance_with_a_flagged_topic_is_degraded_and_a_silent_one_stays_unhealthy() {
+        let out = format_stack_body(&[node_with_a_degraded_instance()], &[], false, None);
+        assert_eq!(health_cell(&out, "steady-1"), "healthy");
+        assert_eq!(health_cell(&out, "slow-1"), "degraded");
+        assert_eq!(
+            health_cell(&out, "down-1"),
+            "unhealthy",
+            "liveness comes first"
+        );
+    }
+
+    #[test]
+    fn the_degraded_health_is_yellow() {
+        let out = format_stack_body(&[node_with_a_degraded_instance()], &[], true, None);
+        assert!(
+            out.contains(&paint(true, HEALTH_DEGRADED_COLOR, "degraded")),
+            "{out}"
+        );
+        assert_eq!(HEALTH_DEGRADED_COLOR, "\x1b[33m");
+        // Colorizing adds codes and changes no other byte.
+        assert_eq!(
+            strip_ansi(&out),
+            format_stack_body(&[node_with_a_degraded_instance()], &[], false, None)
+        );
+    }
+
+    /// The flagged topics of each degraded instance are listed under their
+    /// own heading, with the measured and the declared rate. An unhealthy
+    /// instance is not listed: its health already says the worse fault.
+    #[test]
+    fn the_panel_lists_the_flagged_topics_of_each_degraded_instance() {
+        let out = format_stack_body(&[node_with_a_degraded_instance()], &[], false, None);
+        let listed: Vec<&str> = out
+            .lines()
+            .skip_while(|line| *line != "Flagged topics")
+            .skip(2)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                "  slow-1",
+                "    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz",
+                "    wrench at 0 Hz, declared 100 Hz",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stack_with_no_flagged_topic_has_no_flagged_topics_section() {
+        let node = serialized_node(
+            "arm",
+            "v1",
+            NodeStage::Ready,
+            &[("arm-1", InstanceState::Running)],
+        );
+        let out = format_stack_body(&[node], &[], false, None);
+        assert!(!out.contains("Flagged topics"), "{out}");
+    }
+
+    #[test]
+    fn the_json_carries_the_health_and_the_flagged_topics_of_each_instance() {
+        let mut section = successful_section("core-a", "host-a");
+        if let Ok((nodes, _)) = &mut section.outcome {
+            nodes.clear();
+            nodes.push(SerializedNode {
+                instances: vec![
+                    SerializedInstance::of("done-1".to_string(), InstanceState::Finished),
+                    SerializedInstance::of("steady-1".to_string(), InstanceState::Running),
+                ],
+                ..node_with_a_degraded_instance()
+            });
+            nodes.push(node_with_a_degraded_instance());
+        }
+        let doc: serde_json::Value =
+            serde_json::from_str(&render_stack_json(&[section])).expect("valid JSON");
+        let nodes = &doc["core_nodes"][0]["stack"]["nodes"];
+        assert!(nodes[0]["instances"][0]["health"].is_null(), "no process");
+        assert_eq!(nodes[0]["instances"][1]["health"], "healthy");
+
+        let slow = &nodes[1]["instances"][1];
+        assert_eq!(slow["instance_id"], "slow-1");
+        assert_eq!(slow["health"], "degraded");
+        assert_eq!(slow["healthy"], true, "the health checks alone");
+        assert_eq!(
+            slow["flagged_topics"],
+            serde_json::json!([
+                { "topic": "joint_state (contract arm:v1)", "declared_hz": 100.0, "measured_hz": 31.24 },
+                { "topic": "wrench", "declared_hz": 100.0, "measured_hz": 0.0 },
+            ])
+        );
+        let down = &nodes[1]["instances"][2];
+        assert_eq!(down["health"], "unhealthy");
+        assert_eq!(down["healthy"], false);
     }
 
     #[test]

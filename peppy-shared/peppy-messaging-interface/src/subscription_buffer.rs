@@ -19,7 +19,7 @@
 
 use crate::types::{FeedbackBuffer, FeedbackOverflow, TopicBuffer, TopicMessage};
 use config::node::TopicRetention;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a subscription does with a message that arrives while its reader is
@@ -115,20 +115,30 @@ impl SubscriptionSink {
             Self::Feedback(sink) => sink.reader_gone(),
         }
     }
+
+    /// The count of the unread messages the buffer dropped because its reader
+    /// was behind. Only a keep-latest topic queue drops messages one at a
+    /// time; the count of every other buffer stays at zero.
+    pub(crate) fn dropped_count(&self) -> Arc<AtomicU64> {
+        match self {
+            Self::KeepLatest(queue) => Arc::clone(&queue.dropped),
+            Self::Backpressure(_) | Self::Feedback(_) => Arc::default(),
+        }
+    }
 }
 
 /// A bounded topic queue that never makes its sender wait: a message that
-/// arrives while the queue is full drops the oldest unread one. The first
-/// drop of a queue is logged once, with the keyexpr of its subscription.
+/// arrives while the queue is full drops the oldest unread one. The queue
+/// counts each message it drops, and logs the first one, with the keyexpr of
+/// its subscription.
 #[derive(Debug)]
 pub(crate) struct LatestQueue {
     tx: flume::Sender<TopicMessage>,
     /// A receiver of the queue's own, which takes the oldest unread message
     /// out to make room.
     oldest: flume::Receiver<TopicMessage>,
-    /// Set at the first message the queue drops, so the log names a
-    /// subscription once.
-    dropped_any: AtomicBool,
+    /// The unread messages the queue dropped.
+    dropped: Arc<AtomicU64>,
     keyexpr: String,
 }
 
@@ -142,7 +152,7 @@ impl LatestQueue {
         let queue = Self {
             tx,
             oldest: rx.clone(),
-            dropped_any: AtomicBool::new(false),
+            dropped: Arc::default(),
             keyexpr: keyexpr.to_string(),
         };
         (queue, rx)
@@ -171,8 +181,10 @@ impl LatestQueue {
         }
     }
 
+    /// Counts one dropped message. The first one is logged, so the log names
+    /// a subscription once.
     fn note_dropped(&self) {
-        if self.dropped_any.swap(true, Ordering::Relaxed) {
+        if self.dropped.fetch_add(1, Ordering::Relaxed) > 0 {
             return;
         }
         tracing::debug!(
@@ -514,6 +526,40 @@ mod tests {
             sink.deliver(message(index));
         }
         assert_eq!(drain(&rx), names(2..5));
+    }
+
+    #[test]
+    fn a_keep_latest_topic_counts_each_message_it_drops() {
+        let (sink, rx) = keep_latest_topic_channel(3);
+        let dropped = sink.dropped_count();
+        for index in 0..3 {
+            sink.deliver(message(index));
+        }
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            0,
+            "the queue is full, not over"
+        );
+        for index in 3..8 {
+            sink.deliver(message(index));
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 5);
+        assert_eq!(drain(&rx), names(5..8));
+        // Room the reader made is not a drop.
+        sink.deliver(message(8));
+        assert_eq!(dropped.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn a_buffer_that_waits_or_overflows_counts_no_dropped_message() {
+        let (backpressure, _rx) =
+            subscription_channel(KEYEXPR, 1, Buffering::Topic(TopicBuffer::Backpressure));
+        backpressure.deliver(message(0));
+        assert_eq!(backpressure.dropped_count().load(Ordering::Relaxed), 0);
+        let (feedback, _rx, _overflow) = feedback_channel(1);
+        feedback.deliver(message(0));
+        feedback.deliver(message(1));
+        assert_eq!(feedback.dropped_count().load(Ordering::Relaxed), 0);
     }
 
     #[test]

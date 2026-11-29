@@ -2,7 +2,7 @@
 title: Federation
 description: Run one Peppy stack across several machines. Declare core node links in a launcher, wire them with stack launch --place, and let producer links, pairings, and observations cross daemon boundaries.
 sidebar:
-  order: 18
+  order: 19
 ---
 
 import { Code } from '@astrojs/starlight/components';
@@ -253,6 +253,8 @@ Both slices report the same launch id and the same coordinator. That is what
 ties them together, and it is recorded on each slice rather than in the
 coordinator's memory, which is why a coordinator restart does not lose the
 launch.
+
+[`peppy stack topics`](/advanced_guides/stack_topics/) from either machine joins what both daemons measured: a topic published on one machine and read on the other has one row, with the rate on each side, the messages lost between the two, and the delivery latency corrected with the offset between the clocks of the producer and of the subscriber.
 
 ## What crosses a daemon boundary
 

@@ -3,6 +3,7 @@ use super::super::error::{Error, Result};
 use super::super::subscription_buffer::{
     Buffering, SubscriptionSink, queue_capacity, subscription_channel,
 };
+use super::super::topic_stats::{Intake, Measured, PublishStream, TopicMeters};
 use super::super::types::{
     AbortOnDrop, ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer,
     IncomingRequest, LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Messenger,
@@ -10,7 +11,7 @@ use super::super::types::{
     ReplyStream, ResponseToken, ServiceQueryable, ServiceReply, SubscriberBufferSizes,
     SubscriberQoS, Subscription, TopicBuffer, TopicMessage, service_query_lifetime,
 };
-use super::super::wire::zenoh_format::ZenohWireFormat;
+use super::super::wire::zenoh_format::{TopicAttachment, ZenohWireFormat};
 use super::super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
@@ -46,14 +47,14 @@ impl MockInstance {
     }
 }
 
-/// One active subscription entry. `drop_secondary` is set when the
-/// subscriber wildcards the `link_id` slot at the keyexpr level (the topic
-/// `from_link_id: None` case): `route_publish` drops non-primary fan-out
-/// for those entries so a multi-link `emit` yields one delivery.
+/// One active subscription entry. Its `intake` drops non-primary fan-out
+/// when the subscriber wildcards the `link_id` slot at the keyexpr level (the
+/// topic `from_link_id: None` case), so a multi-link `emit` yields one
+/// delivery, and it measures what a topic subscription receives.
 #[derive(Debug)]
 pub struct MockSubscription {
     sink: SubscriptionSink,
-    drop_secondary: bool,
+    intake: Intake,
     /// Cleared when the subscription's handle drops, the mock's undeclare: a
     /// clone of its receiver stops receiving at once, as it does when a Zenoh
     /// subscriber is undeclared.
@@ -66,12 +67,32 @@ impl MockSubscription {
     }
 }
 
-/// Undeclares a mock subscription when its [`Subscription`] handle drops.
-struct MockUndeclare(Arc<AtomicBool>);
+/// Undeclares a mock subscription when its [`Subscription`] handle drops: the
+/// subscription stops receiving and leaves the map, which drops its intake
+/// and with it what the session measured of the subscription.
+struct MockUndeclare {
+    subscriptions: SubscriptionMap,
+    /// The pattern the subscription is declared on, its key in the map.
+    pattern: String,
+    /// The flag of the subscription, which tells its entry from the others
+    /// of the pattern.
+    declared: Arc<AtomicBool>,
+}
 
 impl Drop for MockUndeclare {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.declared.store(false, Ordering::Release);
+        let mut subscriptions = self
+            .subscriptions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entries) = subscriptions.get_mut(&self.pattern) else {
+            return;
+        };
+        entries.retain(|entry| !Arc::ptr_eq(&entry.declared, &self.declared));
+        if entries.is_empty() {
+            subscriptions.remove(&self.pattern);
+        }
     }
 }
 
@@ -80,12 +101,15 @@ impl Drop for MockUndeclare {
 /// published.
 pub(crate) type SubscriptionMap = Arc<Mutex<HashMap<String, Vec<MockSubscription>>>>;
 
+/// A message as the mock routes it: with the attachment its publisher sent.
+type Published = (TopicMessage, TopicAttachment);
+
 /// The messages one retaining mock topic keeps: its newest `depth`, oldest
 /// first.
 #[derive(Debug, Clone)]
 struct RetainedMessages {
     depth: RetentionDepth,
-    messages: Arc<Mutex<VecDeque<TopicMessage>>>,
+    messages: Arc<Mutex<VecDeque<Published>>>,
 }
 
 impl RetainedMessages {
@@ -97,7 +121,7 @@ impl RetainedMessages {
     }
 
     /// Keeps `message` as the newest, dropping the oldest past the depth.
-    fn keep(&self, message: TopicMessage) {
+    fn keep(&self, message: Published) {
         let mut messages = self.messages.lock().unwrap();
         if messages.len() == self.depth.get() {
             messages.pop_front();
@@ -106,7 +130,7 @@ impl RetainedMessages {
     }
 
     /// The newest `depth` kept messages, oldest first.
-    fn newest(&self, depth: RetentionDepth) -> Vec<TopicMessage> {
+    fn newest(&self, depth: RetentionDepth) -> Vec<Published> {
         let messages = self.messages.lock().unwrap();
         let skipped = messages.len().saturating_sub(depth.get());
         messages.iter().skip(skipped).cloned().collect()
@@ -181,6 +205,9 @@ pub struct MockAdapter {
     /// declared them, which `queryables` does not keep.
     queryable_declarations: Arc<Mutex<Vec<String>>>,
     liveliness: LivelinessState,
+    /// What the session measures of its topics. Emptied whenever the session
+    /// starts or stops.
+    meters: TopicMeters,
 }
 
 impl MockAdapter {
@@ -189,6 +216,23 @@ impl MockAdapter {
     /// its services.
     pub fn queryable_declarations(&self) -> Vec<String> {
         self.queryable_declarations.lock().unwrap().clone()
+    }
+
+    /// What the session measures of its topics. The handle reads the
+    /// measurements of the open session at any time, with no call to the
+    /// adapter.
+    pub fn topic_meters(&self) -> TopicMeters {
+        self.meters.clone()
+    }
+
+    /// An adapter whose meters read `now_ns` for the wall time, for a test
+    /// that sets the time of each message.
+    #[cfg(test)]
+    fn on_test_clock(now_ns: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self {
+            meters: TopicMeters::on_test_clock(now_ns),
+            ..Self::default()
+        }
     }
 
     /// Clone of the shared subscription map. Exposed so matching-status
@@ -201,10 +245,10 @@ impl MockAdapter {
     }
 
     /// Mock counterpart of Zenoh's publisher matching status: does any LIVE
-    /// subscription intersect `sender`'s publish keyexpr? Dropped
-    /// subscriptions leave stale sinks in the map by design (see
-    /// `subscribe_keyexpr`); they are excluded here so a wait cannot match a
-    /// subscription that no longer receives.
+    /// subscription intersect `sender`'s publish keyexpr? A subscription
+    /// whose reader is gone stays in the map until its handle drops; it is
+    /// excluded here so a wait cannot match a subscription that no longer
+    /// receives.
     pub fn topic_has_matching_subscriber(map: &SubscriptionMap, sender: &TopicWireSender) -> bool {
         let publish_keyexpr = ZenohWireFormat::topic_publish(sender);
         let subscriptions = map.lock().unwrap();
@@ -219,6 +263,7 @@ impl MessengerBackend for MockAdapter {
     async fn start_session(&mut self) -> Result<()> {
         self.is_session_connected = true;
         self.declared.lock().unwrap().clear();
+        self.meters.clear();
         Ok(())
     }
 
@@ -231,6 +276,7 @@ impl MessengerBackend for MockAdapter {
 
         self.subscriptions.lock().unwrap().clear();
         self.declared.lock().unwrap().clear();
+        self.meters.clear();
         self.queryables.lock().unwrap().clear();
         self.queryable_declarations.lock().unwrap().clear();
 
@@ -262,12 +308,13 @@ impl MessengerBackend for MockAdapter {
         retention: TopicRetention,
         buffer: TopicBuffer,
     ) -> Result<Subscription> {
-        let drop_secondary = recv.drops_secondary_publishes();
         self.subscribe_keyexpr(
             &ZenohWireFormat::topic_subscribe(recv),
             qos,
             Buffering::Topic(buffer),
-            drop_secondary,
+            Measured::Topic {
+                drops_secondary: recv.drops_secondary_publishes(),
+            },
             retention,
         )
     }
@@ -396,14 +443,15 @@ impl MessengerBackend for MockAdapter {
         // Action feedback publishes exactly once per goal (see the wire
         // comment on `action_feedback_publish`), so there are no secondaries
         // to drop even though the subscribe keyexpr wildcards the link_id
-        // slot. See the matching note in `ZenohAdapter::subscribe_action_feedback`.
+        // slot, and a goal's feedback is not a topic the session measures.
+        // See the matching note in `ZenohAdapter::subscribe_action_feedback`.
         self.subscribe_keyexpr(
             &ZenohWireFormat::action_feedback_subscribe(sender, goal_id),
             // A feedback buffer takes its own bound, so the QoS tier, which
             // only sizes a topic's queue, plays no part.
             SubscriberQoS::Standard,
             Buffering::Feedback(buffer),
-            false,
+            Measured::Feedback,
             TopicRetention::LiveOnly,
         )
     }
@@ -755,6 +803,8 @@ impl MockAdapter {
         Ok(self.publisher(
             ZenohWireFormat::action_feedback_publish(recv, link_id, goal_id),
             None,
+            // A goal's feedback is not a topic: no snapshot lists its stream.
+            self.meters.unlisted_stream(),
         ))
     }
 
@@ -771,21 +821,29 @@ impl MockAdapter {
             .declare(&topic, retention, qos, |depth| {
                 Ok(RetainedMessages::new(depth))
             })?;
-        Ok(self.publisher(topic, retained))
+        let stream = self.meters.declared_stream(&topic);
+        Ok(self.publisher(topic, retained, stream))
     }
 
-    /// A publisher of `topic` that keeps `retained`, when the topic retains.
-    fn publisher(&self, topic: String, retained: Option<RetainedMessages>) -> MockPublisher {
+    /// A publisher of `topic` that numbers its messages through `stream` and
+    /// keeps `retained`, when the topic retains.
+    fn publisher(
+        &self,
+        topic: String,
+        retained: Option<RetainedMessages>,
+        stream: Arc<PublishStream>,
+    ) -> MockPublisher {
         MockPublisher {
             topic,
             subscriptions: Arc::clone(&self.subscriptions),
             retained,
+            stream,
         }
     }
 
     /// The messages a subscription of `pattern` replays at its declaration:
     /// the newest `depth` of every retaining topic the pattern intersects.
-    fn retained_messages(&self, pattern: &str, retention: TopicRetention) -> Vec<TopicMessage> {
+    fn retained_messages(&self, pattern: &str, retention: TopicRetention) -> Vec<Published> {
         let TopicRetention::Latest { depth } = retention else {
             return Vec::new();
         };
@@ -808,28 +866,34 @@ impl MockAdapter {
             return Err(Error::PublishError { topic });
         }
 
-        Self::route_publish(
-            &topic,
-            payload.into_bytes(),
-            is_primary,
-            &self.subscriptions,
-            None,
-        )
-        .await
+        let stream = self.meters.kept_stream(&topic);
+        stream
+            .publish(is_primary, async |attachment| {
+                Self::route_publish(
+                    &topic,
+                    payload.into_bytes(),
+                    attachment,
+                    &self.subscriptions,
+                    None,
+                )
+                .await
+            })
+            .await
     }
 
     /// Fans the message published on `topic` out to every subscription
     /// whose pattern intersects `topic`. Shared by
     /// [`MockAdapter::publish_keyexpr`] (which holds the adapter directly)
     /// and [`MockPublisher::publish`] (which clones the same `Arc`s for
-    /// lock-free per-topic publishing). `is_primary` is the wire-attachment
-    /// dedup marker: subscribers that wildcarded the `link_id` slot drop
-    /// non-primary fan-out. A retaining topic keeps the message in
-    /// `retained`.
+    /// lock-free per-topic publishing). `attachment` rides with the message
+    /// as it does on the wire: its marker makes the subscribers that
+    /// wildcarded the `link_id` slot drop non-primary fan-out, and each topic
+    /// subscription measures the message from it. A retaining topic keeps
+    /// the message in `retained`.
     async fn route_publish(
         topic: &str,
         payload: bytes::Bytes,
-        is_primary: bool,
+        attachment: TopicAttachment,
         subscriptions: &SubscriptionMap,
         retained: Option<&RetainedMessages>,
     ) -> Result<()> {
@@ -841,7 +905,7 @@ impl MockAdapter {
             // holds while it replays: it replays this message or receives it
             // live, never both.
             if let Some(retained) = retained {
-                retained.keep(message.clone());
+                retained.keep((message.clone(), attachment));
             }
             let mut matched = Vec::new();
             for (pattern, subs) in subscriptions.iter() {
@@ -849,7 +913,7 @@ impl MockAdapter {
                     continue;
                 }
                 for sub in subs {
-                    if !sub.receives() || (sub.drop_secondary && !is_primary) {
+                    if !sub.receives() || !sub.intake.takes(topic, attachment.into()) {
                         continue;
                     }
                     matched.push(sub.sink.clone());
@@ -886,7 +950,7 @@ impl MockAdapter {
         topic: &str,
         qos: SubscriberQoS,
         buffering: Buffering,
-        drop_secondary: bool,
+        measured: Measured,
         retention: TopicRetention,
     ) -> Result<Subscription> {
         if !self.is_session_connected {
@@ -907,25 +971,33 @@ impl MockAdapter {
                 queue_capacity(tier_size, retention).max(replay.len()),
                 buffering,
             );
-            for message in replay {
-                sink.deliver(message);
+            let intake = self.meters.intake(topic, measured, retention, &sink);
+            for (message, attachment) in replay {
+                if intake.takes(message.key_expr(), attachment.into()) {
+                    sink.deliver(message);
+                }
             }
             subscriptions
                 .entry(topic.to_string())
                 .or_default()
                 .push(MockSubscription {
                     sink,
-                    drop_secondary,
+                    intake,
                     declared: Arc::clone(&declared),
                 });
             rx
         };
 
         // The mock writes directly into the sink from `publish_keyexpr`, and
-        // the guard undeclares the subscription when its handle drops. The
-        // stale sink left in the subscriptions map is benign: routing and
-        // matching skip an undeclared subscription.
-        Ok(Subscription::new(rx, Box::new(MockUndeclare(declared))))
+        // the guard undeclares the subscription when its handle drops.
+        Ok(Subscription::new(
+            rx,
+            Box::new(MockUndeclare {
+                subscriptions: Arc::clone(&self.subscriptions),
+                pattern: topic.to_string(),
+                declared,
+            }),
+        ))
     }
 }
 
@@ -1020,20 +1092,27 @@ pub struct MockPublisher {
     subscriptions: SubscriptionMap,
     /// The topic's retained messages, when it retains.
     retained: Option<RetainedMessages>,
+    /// Numbers and counts the messages of the publish key, in the order they
+    /// are routed.
+    stream: Arc<PublishStream>,
 }
 
 impl MockPublisher {
     pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
         // Pre-bound publishers are single-link, so each publish is its own
         // emit's only sample, always primary, mirroring the Zenoh side.
-        MockAdapter::route_publish(
-            &self.topic,
-            payload,
-            true,
-            &self.subscriptions,
-            self.retained.as_ref(),
-        )
-        .await
+        self.stream
+            .publish(true, async |attachment| {
+                MockAdapter::route_publish(
+                    &self.topic,
+                    payload,
+                    attachment,
+                    &self.subscriptions,
+                    self.retained.as_ref(),
+                )
+                .await
+            })
+            .await
     }
 }
 
@@ -2052,18 +2131,18 @@ mod tests {
 
         use crate::declared::test_support::latest;
 
-        const TOPIC: &str = "robot_mode";
+        pub(super) const TOPIC: &str = "robot_mode";
 
-        fn target() -> SenderTarget {
+        pub(super) fn target() -> SenderTarget {
             SenderTarget::node("robot", "v1").expect("node target")
         }
 
-        fn sender_from(instance: &str) -> TopicWireSender {
+        pub(super) fn sender_from(instance: &str) -> TopicWireSender {
             TopicWireSender::new("pub_core", instance, target(), None, TOPIC).expect("sender")
         }
 
         /// A subscription to the topic from every publishing instance.
-        fn receiver() -> TopicWireReceiver {
+        pub(super) fn receiver() -> TopicWireReceiver {
             TopicWireReceiver::new(
                 "sub_core",
                 "sub_inst",
@@ -2082,7 +2161,10 @@ mod tests {
             adapter
         }
 
-        async fn publish(publisher: &MockPublisher, values: impl IntoIterator<Item = u64>) {
+        pub(super) async fn publish(
+            publisher: &MockPublisher,
+            values: impl IntoIterator<Item = u64>,
+        ) {
             for value in values {
                 publisher
                     .publish(bytes::Bytes::from(value.to_string()))
@@ -2093,7 +2175,7 @@ mod tests {
 
         /// The values waiting in `subscription`, in the order its reader gets
         /// them.
-        fn waiting(subscription: &Subscription) -> Vec<u64> {
+        pub(super) fn waiting(subscription: &Subscription) -> Vec<u64> {
             subscription
                 .rx
                 .try_iter()
@@ -2105,7 +2187,10 @@ mod tests {
                 .collect()
         }
 
-        async fn subscribe(adapter: &MockAdapter, retention: TopicRetention) -> Subscription {
+        pub(super) async fn subscribe(
+            adapter: &MockAdapter,
+            retention: TopicRetention,
+        ) -> Subscription {
             adapter
                 .subscribe_topic(
                     &receiver(),
@@ -2117,7 +2202,7 @@ mod tests {
                 .expect("subscribe")
         }
 
-        fn retaining_publisher(adapter: &MockAdapter, depth: usize) -> MockPublisher {
+        pub(super) fn retaining_publisher(adapter: &MockAdapter, depth: usize) -> MockPublisher {
             adapter
                 .declare_topic_publisher(
                     &sender_from("pub_inst"),
@@ -2313,6 +2398,300 @@ mod tests {
 
             assert!(waiting(&subscribe(&adapter, latest(3)).await).is_empty());
             retaining_publisher(&adapter, 3);
+        }
+    }
+    /// What a mock session measures of its topics.
+    mod measurement {
+        use super::retention::{
+            TOPIC, publish, receiver, retaining_publisher, sender_from, subscribe, waiting,
+        };
+        use super::*;
+        use crate::declared::test_support::latest;
+        use crate::{DeliverySamples, SourceStats, TopicStatsSnapshot};
+
+        fn live_publisher(adapter: &MockAdapter, instance: &str) -> MockPublisher {
+            adapter
+                .declare_topic_publisher(
+                    &sender_from(instance),
+                    PublisherQoS::Standard,
+                    TopicRetention::LiveOnly,
+                )
+                .expect("declare the publisher")
+        }
+
+        fn publish_key(instance: &str) -> String {
+            ZenohWireFormat::topic_publish(&sender_from(instance))
+        }
+
+        /// The first wall time of the stepping clock, well after the epoch.
+        const START_NS: u64 = 1_000_000_000;
+        /// How far the stepping clock moves at each read.
+        const STEP_NS: u64 = 10;
+
+        /// A connected adapter on a clock that moves by [`STEP_NS`] at each
+        /// read: a publisher stamps a message at one read and its subscriber
+        /// times the arrival at the next one, so each delivery takes
+        /// [`STEP_NS`].
+        async fn connected() -> MockAdapter {
+            let reads = std::sync::atomic::AtomicU64::new(0);
+            let mut adapter = MockAdapter::on_test_clock(move || {
+                START_NS + STEP_NS * reads.fetch_add(1, Ordering::Relaxed)
+            });
+            adapter.start_session().await.expect("session should start");
+            adapter
+        }
+
+        fn snapshot(adapter: &MockAdapter) -> TopicStatsSnapshot {
+            adapter.topic_meters().snapshot(DeliverySamples::Included)
+        }
+
+        /// The sources of the one subscription of `adapter`.
+        fn sources(adapter: &MockAdapter) -> Vec<SourceStats> {
+            let mut subscriptions = snapshot(adapter).subscriptions;
+            assert_eq!(
+                subscriptions.len(),
+                1,
+                "one subscription: {subscriptions:?}"
+            );
+            subscriptions.remove(0).sources
+        }
+
+        #[tokio::test]
+        async fn a_publisher_and_its_subscriber_count_each_message() {
+            let adapter = connected().await;
+            let publisher = live_publisher(&adapter, "pub_inst");
+            let subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, 1..=3).await;
+            assert_eq!(waiting(&subscription), vec![1, 2, 3]);
+
+            let measured = snapshot(&adapter);
+            assert_eq!(measured.publishers.len(), 1);
+            assert_eq!(measured.publishers[0].keyexpr, publish_key("pub_inst"));
+            assert_eq!(measured.publishers[0].published, 3);
+
+            assert_eq!(measured.subscriptions.len(), 1);
+            let subscribed = &measured.subscriptions[0];
+            assert_eq!(
+                subscribed.keyexpr,
+                ZenohWireFormat::topic_subscribe(&receiver())
+            );
+            assert_eq!(subscribed.queue_dropped, 0);
+            assert_eq!(subscribed.sources.len(), 1);
+            let source = &subscribed.sources[0];
+            assert_eq!(source.keyexpr, publish_key("pub_inst"));
+            assert_eq!(source.stream_id, measured.publishers[0].stream_id);
+            assert_eq!((source.received, source.transport_lost), (3, 0));
+            assert_eq!(
+                source.delivery_ns,
+                vec![STEP_NS.cast_signed(); 3],
+                "one delivery time a message"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_subscription_measures_each_publisher_apart() {
+            let adapter = connected().await;
+            let first = live_publisher(&adapter, "pub_a");
+            let second = live_publisher(&adapter, "pub_b");
+            let _subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&first, 1..=2).await;
+            publish(&second, [7]).await;
+
+            let received: Vec<(String, u64)> = sources(&adapter)
+                .into_iter()
+                .map(|source| (source.keyexpr, source.received))
+                .collect();
+            assert_eq!(
+                received,
+                vec![(publish_key("pub_a"), 2), (publish_key("pub_b"), 1)]
+            );
+        }
+
+        /// The messages a publisher sent before a subscriber joined are not
+        /// lost for it.
+        #[tokio::test]
+        async fn a_late_subscriber_counts_no_earlier_message_as_lost() {
+            let adapter = connected().await;
+            let publisher = live_publisher(&adapter, "pub_inst");
+            publish(&publisher, 1..=5).await;
+            let _subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, 6..=7).await;
+
+            let sources = sources(&adapter);
+            assert_eq!((sources[0].received, sources[0].transport_lost), (2, 0));
+        }
+
+        /// The handle of a subscription undeclares it when it drops: the
+        /// session then measures nothing of it, and a subscription declared
+        /// on the same key after it starts its own counts.
+        #[tokio::test]
+        async fn a_dropped_subscription_leaves_the_snapshot() {
+            let adapter = connected().await;
+            let publisher = live_publisher(&adapter, "pub_inst");
+            let subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, 1..=2).await;
+            assert_eq!(sources(&adapter)[0].received, 2);
+
+            drop(subscription);
+            assert_eq!(snapshot(&adapter).subscriptions, Vec::new());
+            assert!(
+                adapter.subscription_map().lock().unwrap().is_empty(),
+                "the subscription left the map"
+            );
+
+            let again = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, [3]).await;
+            assert_eq!(waiting(&again), vec![3]);
+            assert_eq!(sources(&adapter)[0].received, 1);
+        }
+
+        #[tokio::test]
+        async fn a_replayed_retained_message_is_counted_and_gives_no_delivery_time() {
+            let adapter = connected().await;
+            let publisher = retaining_publisher(&adapter, 2);
+            publish(&publisher, 1..=4).await;
+            let subscription = subscribe(&adapter, latest(2)).await;
+            assert_eq!(waiting(&subscription), vec![3, 4]);
+
+            let replayed = sources(&adapter);
+            assert_eq!((replayed[0].received, replayed[0].transport_lost), (2, 0));
+            assert_eq!(
+                replayed[0].delivery_ns,
+                Vec::<i64>::new(),
+                "a retained message waited in its publisher"
+            );
+
+            publish(&publisher, [5]).await;
+            let live = sources(&adapter);
+            assert_eq!((live[0].received, live[0].transport_lost), (3, 0));
+            assert_eq!(
+                live[0].delivery_ns,
+                vec![STEP_NS.cast_signed()],
+                "the live message is timed"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_keep_latest_subscription_reports_the_messages_its_queue_dropped() {
+            let adapter = connected().await;
+            let publisher = live_publisher(&adapter, "pub_inst");
+            let subscription = adapter
+                .subscribe_topic(
+                    &receiver(),
+                    SubscriberQoS::Standard,
+                    TopicRetention::LiveOnly,
+                    TopicBuffer::KeepLatest,
+                )
+                .await
+                .expect("subscribe");
+            let capacity = SubscriberBufferSizes::default().size_for(SubscriberQoS::Standard);
+            let over = 5;
+            publish(&publisher, 0..(capacity + over) as u64).await;
+
+            let measured = snapshot(&adapter);
+            assert_eq!(measured.subscriptions[0].queue_dropped, over as u64);
+            let source = &measured.subscriptions[0].sources[0];
+            assert_eq!(
+                (source.received, source.transport_lost),
+                ((capacity + over) as u64, 0),
+                "a message the queue dropped arrived: the transport lost none"
+            );
+            assert_eq!(waiting(&subscription).len(), capacity);
+        }
+
+        /// A wildcard subscriber drops the secondary publish of a message, and
+        /// counts only the primary one.
+        #[tokio::test]
+        async fn a_dropped_secondary_publish_is_not_counted() {
+            let mut adapter = connected().await;
+            let sender_on = |link_id: &str| {
+                TopicWireSender::new(
+                    "pub_core",
+                    "pub_inst",
+                    retention::target(),
+                    Some(link_id),
+                    TOPIC,
+                )
+                .expect("sender")
+            };
+            let _subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            let payload = || Payload::from_bytes(bytes::Bytes::from_static(b"1"));
+            adapter
+                .publish_topic(&sender_on("left"), payload(), PublisherQoS::Standard, true)
+                .await
+                .expect("primary publish");
+            adapter
+                .publish_topic(
+                    &sender_on("right"),
+                    payload(),
+                    PublisherQoS::Standard,
+                    false,
+                )
+                .await
+                .expect("secondary publish");
+
+            let measured = snapshot(&adapter);
+            assert_eq!(measured.publishers.len(), 2, "one stream a publish key");
+            let received: Vec<(String, u64)> = measured.subscriptions[0]
+                .sources
+                .iter()
+                .map(|source| (source.keyexpr.clone(), source.received))
+                .collect();
+            assert_eq!(
+                received,
+                vec![(ZenohWireFormat::topic_publish(&sender_on("left")), 1)]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_goal_feedback_stream_is_not_measured() {
+            use crate::wire::{ActionWireReceiver, ActionWireSender};
+
+            let adapter = connected().await;
+            let target = retention::target();
+            let receiver =
+                ActionWireReceiver::new("server_core", "server_inst", target.clone(), "move")
+                    .expect("receiver");
+            let sender = ActionWireSender::new(
+                "caller_core",
+                "caller_inst",
+                Some(&config::runtime::ProducerRef::new(
+                    "server_core",
+                    "server_inst",
+                )),
+                target,
+                "move",
+            )
+            .expect("sender");
+            let subscription = adapter
+                .subscribe_action_feedback(
+                    &sender,
+                    "g7",
+                    FeedbackBuffer::new(crate::FeedbackBound::new(
+                        std::num::NonZeroUsize::new(8).expect("a bound above zero"),
+                    )),
+                )
+                .await
+                .expect("subscribe feedback");
+            let publisher = adapter
+                .declare_action_feedback_publisher(&receiver, "_", "g7", PublisherQoS::Standard)
+                .expect("declare the feedback publisher");
+            publish(&publisher, [50]).await;
+            assert_eq!(waiting(&subscription), vec![50]);
+
+            assert_eq!(snapshot(&adapter), TopicStatsSnapshot::default());
+        }
+
+        #[tokio::test]
+        async fn stopping_the_session_forgets_what_it_measured() {
+            let mut adapter = connected().await;
+            let publisher = live_publisher(&adapter, "pub_inst");
+            let _subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, [1]).await;
+            assert_eq!(snapshot(&adapter).publishers.len(), 1);
+
+            adapter.stop_session().await.expect("session should stop");
+            assert_eq!(snapshot(&adapter), TopicStatsSnapshot::default());
         }
     }
 }

@@ -1,5 +1,4 @@
 pub mod binding_update;
-pub mod clock_offset;
 pub mod daemon_watchdog;
 pub mod endpoints;
 pub mod health;
@@ -8,6 +7,7 @@ pub mod peer_update;
 pub mod ready;
 pub mod shutdown;
 pub mod slot_update;
+pub mod topic_stats;
 
 use crate::messaging::{SenderTarget, ServiceRequestContext};
 use crate::runtime::TaskHandle;

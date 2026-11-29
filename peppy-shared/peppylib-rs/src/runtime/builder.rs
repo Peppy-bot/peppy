@@ -10,13 +10,13 @@ use crate::runtime::TaskHandle;
 use crate::runtime::node_runner::NodeRunner;
 use crate::runtime::processor::Processor;
 use crate::services::binding_update::listen_for_binding_update;
-use crate::services::clock_offset::listen_for_clock_offset;
 use crate::services::endpoints::listen_for_node_endpoints;
 use crate::services::health::listen_for_node_health;
 use crate::services::observation_update::listen_for_observation_update;
 use crate::services::peer_update::listen_for_peer_update;
 use crate::services::ready::listen_for_node_ready;
 use crate::services::shutdown::listen_for_shutdown;
+use crate::services::topic_stats::listen_for_node_topic_stats;
 use config::consts::{DEFAULT_MESSAGING_HOST, DEFAULT_MESSAGING_PORT, NODE_CONFIG_FILE};
 use config::node::NodeConfig;
 
@@ -980,16 +980,21 @@ async fn run_post_setup_services(
     )
     .await?;
 
-    // `clock_offset` lets `peppy stack benchmark` read this node's measured
-    // offset to the core node to normalize cross-host topic timestamps. It runs
-    // an on-demand clock exchange; no user code is involved.
-    let clock_offset_handle =
-        listen_for_clock_offset(Arc::clone(&node_runner), as_identity).await?;
+    // `node_topic_stats` gives the daemon what this node measured of the
+    // topics it publishes and subscribes to. It reads counters; no user code
+    // is involved.
+    let topic_stats_handle = listen_for_node_topic_stats(
+        node_runner.messenger(),
+        processor.bound_core_node(),
+        processor.bound_instance_id(),
+        as_identity,
+    )
+    .await?;
 
     let mut handles = vec![
         ready_handle,
         health_handle,
-        clock_offset_handle,
+        topic_stats_handle,
         peer_update_handle,
         observation_update_handle,
         binding_update_handle,

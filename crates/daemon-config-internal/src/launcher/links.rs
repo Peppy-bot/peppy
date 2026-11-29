@@ -17,6 +17,9 @@
 //!     omitted key on a `zero_or_more` slot) keeps using it, because one
 //!     spelling per fact is the point;
 //!
+//!   - a rate in `framework.topic_rates` for a topic the node of the instance
+//!     does not emit is [`ParsingError::TopicRateUnknownTopic`];
+//!
 //!   - a clock-dependent connection whose endpoints read different clocks is
 //!     [`ParsingError::ClockMismatch`], checked once every binding, pairing
 //!     and observation of the plan has resolved.
@@ -30,9 +33,9 @@ use super::compose::CopyMembership;
 use super::types::Placements;
 use crate::error::{
     BINDING_EMPTIABLE_KEY, LinkUnknownSlot, OBSERVER_EMPTIABLE_KEY, PARTICIPANT_EMPTIABLE_KEY,
-    ParsingError, VacancyRefusal,
+    ParsingError, TopicRateUnknownTopic, VacancyRefusal,
 };
-use config::node::{Cardinality, DependsOn};
+use config::node::{Cardinality, DependsOn, EmittedTopic};
 use std::collections::BTreeMap;
 
 use super::bindings::{BindingValidationItem, validate_bindings};
@@ -68,6 +71,7 @@ pub fn validate_link_plan(
         errors: validate_link_slots(binding_items),
         ..ValidatedLinkPlan::default()
     };
+    out.errors.extend(validate_topic_rates(binding_items));
     if !out.errors.is_empty() {
         return out;
     }
@@ -154,6 +158,47 @@ fn validate_link_slots(items: &[BindingValidationItem<'_>]) -> Vec<ParsingError>
     }
 
     errors
+}
+
+/// Checks that each rate an instance states in `framework.topic_rates` names
+/// a topic its node emits: a `topics.emits` entry with the same `link_id`,
+/// or none for both, and the same `name`.
+fn validate_topic_rates(items: &[BindingValidationItem<'_>]) -> Vec<ParsingError> {
+    let mut errors = Vec::new();
+    for item in items {
+        for instance in item.instances {
+            let Some(topic_rates) = &instance.framework.topic_rates else {
+                continue;
+            };
+            for rate in topic_rates.iter() {
+                let emitted = item
+                    .emitted_topics
+                    .iter()
+                    .any(|topic| rate.is_for(topic.link_id(), topic.name()));
+                if emitted {
+                    continue;
+                }
+                errors.push(ParsingError::TopicRateUnknownTopic(Box::new(
+                    TopicRateUnknownTopic {
+                        owner_instance_id: instance.instance_id.to_string(),
+                        topic: rate.topic_label(),
+                        emitted_topics: emitted_topics_csv(item.emitted_topics),
+                    },
+                )));
+            }
+        }
+    }
+    errors
+}
+
+/// The topics a node emits, as a refusal lists them: each one as the rate of
+/// the refusal names its topic.
+fn emitted_topics_csv(emitted_topics: &[EmittedTopic]) -> String {
+    emitted_topics
+        .iter()
+        .map(EmittedTopic::label)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Clone, Copy)]
@@ -287,6 +332,7 @@ mod tests {
     use super::super::types::DeploymentInstance;
     use super::*;
     use config::runtime::{CoreNodeName, Name};
+    use std::assert_matches;
 
     fn parse_instances(json5: &str) -> Vec<DeploymentInstance> {
         serde_json5::from_str(json5).expect("instances fixture should parse")
@@ -306,6 +352,7 @@ mod tests {
             instances,
             depends_on,
             implements: &[],
+            emitted_topics: &[],
             addressing: SETS_READ_WHOLE,
         }
     }
@@ -340,6 +387,98 @@ mod tests {
         assert_eq!(info.link, "ghost_slot");
         // All three families are listed, sorted.
         assert_eq!(info.declared_link_ids, "arm, main, watch");
+    }
+
+    fn parse_emitted_topics(json5: &str) -> Vec<EmittedTopic> {
+        serde_json5::from_str(json5).expect("emitted topics fixture should parse")
+    }
+
+    /// A rate names a `topics.emits` entry by its `link_id`, or none, and its
+    /// `name`: a rate for any other topic is refused with the topics the node
+    /// emits.
+    #[test]
+    fn a_rate_for_a_topic_the_node_does_not_emit_is_refused() {
+        let emitted_topics = parse_emitted_topics(
+            r#"[
+                { name: "joint_state", description: "A test member." },
+                { link_id: "follower", name: "state" },
+            ]"#,
+        );
+        let instances = parse_instances(
+            r#"[{
+                instance_id: "arm1",
+                framework: { topic_rates: [
+                    { name: "joint_state", rate_hz: 100 },
+                    { link_id: "follower", name: "state", rate_hz: 100 },
+                    { name: "state", rate_hz: 100 },
+                    { link_id: "leader", name: "state", rate_hz: 100 },
+                    { link_id: "follower", name: "joint_state", rate_hz: 100 },
+                ] },
+            }]"#,
+        );
+        let item = BindingValidationItem {
+            emitted_topics: &emitted_topics,
+            ..item(&instances, None)
+        };
+        let messages: Vec<String> = validate_topic_rates(&[item])
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let refused = |topic: &str| {
+            format!(
+                "`framework.topic_rates` on instance `arm1` states a rate for the topic {topic}, \
+                 which its node does not emit; emitted topics: [`joint_state`, `state` \
+                 (link_id `follower`)]"
+            )
+        };
+        assert_eq!(
+            messages,
+            [
+                refused("`state`"),
+                refused("`state` (link_id `leader`)"),
+                refused("`joint_state` (link_id `follower`)"),
+            ]
+        );
+    }
+
+    /// The check of a plan runs the rate check: a launch and a preflight both
+    /// refuse a rate for a topic the node does not emit.
+    #[test]
+    fn the_link_plan_refuses_a_rate_for_a_topic_the_node_does_not_emit() {
+        let emitted_topics =
+            parse_emitted_topics(r#"[{ name: "joint_state", description: "A test member." }]"#);
+        let instances = parse_instances(
+            r#"[{
+                instance_id: "arm1",
+                framework: { topic_rates: [{ name: "wrench", rate_hz: 500 }] },
+            }]"#,
+        );
+        let item = BindingValidationItem {
+            emitted_topics: &emitted_topics,
+            ..item(&instances, None)
+        };
+        let plan = validate_link_plan(
+            &[item],
+            &[],
+            &AlreadyPairedSlots::new(),
+            &ExternallyCoveredSlots::new(),
+            &Placements::all_on(CoreNodeName::new("core_a").expect("a core node name")),
+            &CopyMembership::default(),
+            &ResolvedClocks::default(),
+        );
+        assert_matches!(
+            plan.errors.as_slice(),
+            [ParsingError::TopicRateUnknownTopic(refusal)]
+                if refusal.owner_instance_id == "arm1" && refusal.topic == "`wrench`",
+            "unexpected errors: {:?}",
+            plan.errors
+        );
+    }
+
+    #[test]
+    fn an_instance_that_states_no_rate_passes_the_rate_check() {
+        let instances = parse_instances(r#"[{ instance_id: "arm1" }]"#);
+        assert!(validate_topic_rates(&[item(&instances, None)]).is_empty());
     }
 
     /// A daemon target is a slot of the manifest that the daemon binds
@@ -588,6 +727,7 @@ mod tests {
                 instances: &cons_instances,
                 depends_on: Some(&depends_on),
                 implements: &[],
+                emitted_topics: &[],
                 addressing: &addressing,
             },
             item(&prod_instances, None),

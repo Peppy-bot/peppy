@@ -9,6 +9,7 @@ mod launch;
 mod list;
 mod reset;
 pub(crate) mod state;
+mod topics;
 
 pub(crate) use action::{StackChangeDefaults, StackChangeTimeouts, listen_for_stack_action};
 pub(crate) use benchmark::listen_for_stack_benchmark;
@@ -22,6 +23,9 @@ pub(crate) use list::listen_for_stack_list;
 pub use reset::stack_reset_timeout;
 pub(crate) use reset::{clear_stack_slice, listen_for_stack_reset};
 pub(crate) use state::ActiveLaunch;
+pub(crate) use topics::{
+    PeerClocks, StackTopicsContext, listen_for_instance_clock, listen_for_stack_topics,
+};
 
 use crate::error::peer_failure;
 use crate::services::action_loop::WorkStop;

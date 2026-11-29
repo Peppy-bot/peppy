@@ -1,7 +1,8 @@
 use config::validate_named_items;
 use config::{
     description::Description,
-    node::{MessageFormat, NativeEmittedTopic, QoSProfile, TopicRetention},
+    node::{MessageFormat, NativeEmittedTopic, QoSProfile, TopicRate, TopicRetention},
+    rate::RateHz,
     runtime::Name,
     schema::PeppySchema,
 };
@@ -58,6 +59,11 @@ pub struct PairingTopic {
     pub name: String,
     pub description: Description,
     pub qos_profile: QoSProfile,
+    /// The rate at which the emitting role publishes the topic to a peer, in
+    /// hertz. A pairing has no parameters, so the rate is a number; a node
+    /// states another one in its `topics.emits` entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_hz: Option<RateHz>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_format: Option<MessageFormat>,
 }
@@ -71,6 +77,7 @@ impl PairingTopic {
             description: self.description.clone(),
             qos_profile: self.qos_profile.clone(),
             retention: TopicRetention::LiveOnly,
+            rate_hz: self.rate_hz.map(TopicRate::Hz),
             message_format: self.message_format.clone(),
         }
     }
@@ -86,6 +93,8 @@ struct RawPairingTopic {
     description: Description,
     #[serde(default)]
     qos_profile: QoSProfile,
+    #[serde(default)]
+    rate_hz: Option<RateHz>,
     #[serde(default)]
     message_format: Option<MessageFormat>,
     #[serde(default, deserialize_with = "config::node::deserialize_present")]
@@ -107,6 +116,7 @@ impl TryFrom<RawPairingTopic> for PairingTopic {
             name: raw.name,
             description: raw.description,
             qos_profile: raw.qos_profile,
+            rate_hz: raw.rate_hz,
             message_format: raw.message_format,
         })
     }
@@ -293,6 +303,59 @@ mod tests {
             ),
             "error: {err}"
         );
+    }
+
+    #[test]
+    fn a_pairing_topic_states_its_rate_as_a_number() {
+        let json5 = r#"{
+            peppy_schema: "pairing/v1",
+            manifest: { name: "arm_link", tag: "v1", description: ["A test pairing."] },
+            roles: ["leader", "follower"],
+            topics: [
+                { emitted_by: "follower", name: "state", description: "A test topic.", rate_hz: 100 },
+                { emitted_by: "leader", name: "command", description: "A test topic." }
+            ]
+        }"#;
+        let pairing: PeppyPairing = serde_json5::from_str(json5).expect("should parse");
+        let rates: Vec<(&str, Option<f64>)> = pairing
+            .topics
+            .iter()
+            .map(|topic| (topic.name.as_str(), topic.rate_hz.map(RateHz::get)))
+            .collect();
+        assert_eq!(rates, [("state", Some(100.0)), ("command", None)]);
+
+        // The topic keeps its rate in the shape of a native topic, and the
+        // document writes it again only where it states one.
+        assert_eq!(
+            pairing.topics[0].as_native().rate_hz,
+            Some(TopicRate::Hz(RateHz::new(100.0).unwrap()))
+        );
+        assert_eq!(pairing.topics[1].as_native().rate_hz, None);
+        let written = serde_json5::to_string(&pairing).expect("should serialize");
+        assert_eq!(written.matches("rate_hz").count(), 1, "{written}");
+        let again: PeppyPairing = serde_json5::from_str(&written).expect("should parse again");
+        assert_eq!(again, pairing);
+    }
+
+    /// A pairing has no parameters, so its rate is a number.
+    #[test]
+    fn a_pairing_topic_refuses_a_rate_that_is_no_number_above_zero() {
+        for rate in ["0", "-1", "\"${parameters:state_rate_hz}\""] {
+            let json5 = format!(
+                r#"{{
+                peppy_schema: "pairing/v1",
+                manifest: {{ name: "arm_link", tag: "v1", description: ["A test pairing."] }},
+                roles: ["leader", "follower"],
+                topics: [
+                    {{ emitted_by: "follower", name: "state", description: "A test topic.", rate_hz: {rate} }}
+                ]
+            }}"#
+            );
+            let error = serde_json5::from_str::<PeppyPairing>(&json5)
+                .expect_err(rate)
+                .to_string();
+            assert!(error.contains("a rate"), "{rate}: {error}");
+        }
     }
 
     #[test]

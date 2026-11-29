@@ -9,6 +9,10 @@ use super::pairing::{PairFailure, plan_requested_pairs};
 use super::stack_log::{StackLog, StackLogEvent};
 use super::stop::{DoomedInstance, StopOutcome};
 use super::supervisor::{RestartTarget, RunOutcome, log_next_attempt, spawn_next_attempt};
+use super::topic_monitor::{
+    MeasuredNode, TopicMonitorParams, TopicMonitoring, spawn_topic_monitor,
+};
+use super::topic_watch::{ClockHost, DocumentRates, InstanceTopics, InstanceWatch};
 use super::{FeedbackLine, RelationshipCoordinators};
 use crate::Result;
 use crate::services::credentials::DaemonKeys;
@@ -262,6 +266,9 @@ pub(crate) struct NodeRunServiceConfig {
     pub default_setup_timeout: SetupTimeout,
     pub peppy_dirs: PeppyDirs,
     pub health_monitor: HealthMonitorPolicy,
+    /// The topic monitors of the daemon, which each started instance gets one
+    /// of.
+    pub topic_monitoring: TopicMonitoring,
     pub restart_backoff: RestartBackoff,
     pub daemon_defaults: DaemonDefaults,
     /// Daemon-shutdown signal. Cancelled at the start of a clean shutdown so the
@@ -285,6 +292,7 @@ pub(crate) struct NodeRunActionContext {
     pub(crate) default_setup_timeout: SetupTimeout,
     pub(crate) peppy_dirs: PeppyDirs,
     pub(crate) health_monitor: HealthMonitorPolicy,
+    pub(crate) topic_monitoring: TopicMonitoring,
     pub(crate) restart_backoff: RestartBackoff,
     pub(crate) daemon_defaults: DaemonDefaults,
     pub(crate) shutdown_token: CancellationToken,
@@ -352,6 +360,7 @@ pub(crate) async fn listen_for_node_run(
             default_setup_timeout: config.default_setup_timeout,
             peppy_dirs: config.peppy_dirs,
             health_monitor: config.health_monitor,
+            topic_monitoring: config.topic_monitoring,
             restart_backoff: config.restart_backoff,
             daemon_defaults: config.daemon_defaults,
             shutdown_token: config.shutdown_token,
@@ -1573,7 +1582,9 @@ async fn process_node_run(
     //  - Native (Linux): `None`: Apptainer shares the host network namespace,
     //    so `127.0.0.1` already reaches the host router and the node follows the
     //    daemon's messaging topology exactly like a process node.
-    let container_gateway = if is_container {
+    // A container in a VM also stamps its messages with the clock of the VM,
+    // which the topic monitor measures.
+    let (container_gateway, clock_host) = if is_container {
         // Both halves are blocking work (building the facade probes the host
         // runtime, and the refusal below reads the execution environment's
         // config off disk), so they share one trip to the blocking pool rather
@@ -1627,9 +1638,14 @@ async fn process_node_run(
             }
         };
 
-        apptainer.host_gateway()
+        let clock_host = if apptainer.runs_in_a_vm() {
+            ClockHost::Vm
+        } else {
+            ClockHost::Machine
+        };
+        (apptainer.host_gateway(), clock_host)
     } else {
-        None
+        (None, ClockHost::Machine)
     };
 
     // Build the config the spawned process receives: a copy of `runtime_config`
@@ -1958,8 +1974,8 @@ async fn process_node_run(
                 .record_watchers(instance_id_str, &lifecycle_watchers);
 
             // Cancelled by the exit watcher once the node's process
-            // exits on its own, which ends the health monitor's probes
-            // of that process.
+            // exits on its own, which ends the probes of the health
+            // monitor and of the topic monitor of that process.
             let instance_done = CancellationToken::new();
             let stack_log = StackLog::for_instance(
                 &ctx.action.peppy_dirs,
@@ -1977,6 +1993,49 @@ async fn process_node_run(
                     attempt: respawn.attempt.get(),
                 });
             }
+
+            // The topics the instance publishes and reads, with the rate
+            // declared for each one: from the manifest, the documents the
+            // code of the node was generated from, the arguments of the
+            // instance and the rates its launcher states. Its monitor
+            // starts before the exit watcher, so it follows the watch of
+            // this process before an exit can start the next one.
+            let topics = InstanceTopics::resolve(
+                &node_config,
+                &DocumentRates::read(entity_handle.read().documents()),
+                &runtime_config.node_instance.arguments,
+                &goal.instance_plan.topic_rates,
+            );
+            spawn_topic_monitor(TopicMonitorParams {
+                node: MeasuredNode {
+                    messenger: ctx.action.messenger.clone(),
+                    core_node_name: ctx.action.core_node_name.clone(),
+                    caller_instance_id: ctx.action.caller_instance_id.clone(),
+                    node_name: runtime_config.node_name.as_str().to_owned(),
+                    node_tag: tag.clone(),
+                    instance_id: instance_id.clone(),
+                },
+                node_stack: Arc::clone(&ctx.action.node_stack),
+                stack_log: stack_log.clone(),
+                monitoring: ctx.action.topic_monitoring.clone(),
+                watch: InstanceWatch::new(
+                    config::runtime::ProducerRef::new(
+                        runtime_config.bound_core_node.as_str(),
+                        instance_id.as_str(),
+                    ),
+                    runtime_config.node_name.as_str(),
+                    &tag,
+                    topics,
+                    clock_host,
+                ),
+                pairing_slots: node_config
+                    .manifest
+                    .depends_on
+                    .as_ref()
+                    .map_or_default(|depends_on| depends_on.pairings.clone()),
+                shutdown_token: ctx.action.shutdown_token.clone(),
+                instance_done: instance_done.clone(),
+            });
 
             spawn_exit_watcher(ExitWatcherParams {
                 child: committed_child,
@@ -2002,7 +2061,7 @@ async fn process_node_run(
                 target_instance_id: instance_id.clone(),
                 node_tag: tag.clone(),
                 node_stack: Arc::clone(&ctx.action.node_stack),
-                stack_log: stack_log.clone(),
+                stack_log,
                 policy: ctx.action.health_monitor,
                 shutdown_token: ctx.action.shutdown_token.clone(),
                 instance_done,
