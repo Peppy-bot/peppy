@@ -67,6 +67,32 @@ fn a_window_measures_from_the_count_at_its_start() {
     assert_eq!(window.rate(), Some(measured(20.0)));
 }
 
+/// The window of a topic declared at one message a day lasts 5 days. The
+/// daemon reads a count each second, and the window keeps one count for each
+/// of its parts at the most, so its memory does not grow with its length,
+/// and it still measures the rate over its length.
+#[test]
+fn a_window_of_days_keeps_a_bounded_number_of_counts() {
+    const DAY_SECS: u64 = 86_400;
+    let window_length = rate_window(Some(hertz(1.0 / 86_400.0)));
+    assert_eq!(window_length, Duration::from_secs(5 * DAY_SECS));
+    let mut window = RateWindow::new(window_length);
+    let mut most_kept = 0;
+    // Two messages a second for 6 days, one count each second.
+    for second in 0..=6 * DAY_SECS {
+        let rate = observe(&mut window, second, second * 2);
+        most_kept = most_kept.max(window.kept.len());
+        if second >= 5 * DAY_SECS {
+            assert_eq!(rate, Some(measured(2.0)), "{second}");
+        }
+    }
+    let parts = usize::try_from(WINDOW_PARTS).expect("a small number");
+    assert!(
+        most_kept <= parts + 2,
+        "the window kept {most_kept} counts at the most"
+    );
+}
+
 /// A node that gave no answer for some turns leaves a gap: the rate is then
 /// measured from the last count before the start of the window, over the
 /// time that really passed.
@@ -95,7 +121,7 @@ fn a_stream_that_starts_again_is_measured_from_its_new_count() {
             None,
             "{case}"
         );
-        assert_eq!(window.counts.len(), 1, "{case}");
+        assert_eq!(window.kept.len(), 1, "{case}");
     }
 }
 

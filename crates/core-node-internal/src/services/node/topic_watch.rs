@@ -376,13 +376,22 @@ struct CountAt {
     count: u64,
 }
 
+/// How many parts a window is cut in: it keeps one count for each part at
+/// the most, so the memory of a window does not grow with its length, and it
+/// measures over its length plus one part at the most.
+const WINDOW_PARTS: u64 = 64;
+
 /// The counts of one stream of messages that give its rate over a window.
 #[derive(Debug)]
 struct RateWindow {
     window_ns: u64,
-    /// The newest counts, oldest first: the ones inside the window, and one
-    /// at its start or before it to measure from.
-    counts: VecDeque<CountAt>,
+    /// The counts the window measures from, oldest first: the ones inside
+    /// the window, and one at its start or before it. Two of them are one
+    /// part of the window apart at the least, so the window of a slow topic,
+    /// which lasts days, keeps no more counts than a window of 5 seconds.
+    kept: VecDeque<CountAt>,
+    /// The newest count.
+    newest: Option<CountAt>,
     stream_id: Option<u64>,
 }
 
@@ -390,7 +399,8 @@ impl RateWindow {
     fn new(window: Duration) -> Self {
         Self {
             window_ns: config::duration::saturating_nanos(window),
-            counts: VecDeque::new(),
+            kept: VecDeque::new(),
+            newest: None,
             stream_id: None,
         }
     }
@@ -402,19 +412,31 @@ impl RateWindow {
     /// id, a lower count or an earlier time, is measured from this count on.
     fn observe(&mut self, at_ns: u64, count: u64, stream_id: Option<u64>) -> Option<MeasuredHz> {
         if self.starts_again(at_ns, count, stream_id) {
-            self.counts.clear();
+            self.kept.clear();
         }
         self.stream_id = stream_id.or(self.stream_id);
-        self.counts.push_back(CountAt { at_ns, count });
+        let newest = CountAt { at_ns, count };
+        self.newest = Some(newest);
+
+        // A count is kept once the last kept one is one part of the window
+        // old. `starts_again` leaves no kept count later than this one.
+        let part_ns = self.window_ns / WINDOW_PARTS;
+        if self
+            .kept
+            .back()
+            .is_none_or(|last_kept| at_ns - last_kept.at_ns >= part_ns)
+        {
+            self.kept.push_back(newest);
+        }
 
         // Keeps one count at the start of the window or before it.
         if let Some(window_start) = at_ns.checked_sub(self.window_ns) {
             while self
-                .counts
+                .kept
                 .get(1)
                 .is_some_and(|second| second.at_ns <= window_start)
             {
-                self.counts.pop_front();
+                self.kept.pop_front();
             }
         }
         self.rate()
@@ -423,8 +445,8 @@ impl RateWindow {
     /// The rate over the window that ends at the newest count, when the
     /// counts span one.
     fn rate(&self) -> Option<MeasuredHz> {
-        let last = self.counts.back()?;
-        let from = self.counts.front()?;
+        let last = self.newest?;
+        let from = self.kept.front()?;
         let window_start = last.at_ns.checked_sub(self.window_ns)?;
         if from.at_ns > window_start {
             return None;
@@ -433,7 +455,7 @@ impl RateWindow {
     }
 
     fn starts_again(&self, at_ns: u64, count: u64, stream_id: Option<u64>) -> bool {
-        let Some(last) = self.counts.back() else {
+        let Some(last) = self.newest else {
             return false;
         };
         let new_stream = matches!(
