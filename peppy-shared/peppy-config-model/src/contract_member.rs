@@ -11,8 +11,10 @@ use crate::internal::failure_kind::{
 use crate::internal::mark::Marks;
 use crate::internal::node::{
     ActionTopicEndpoint, GoalServiceEndpoint, InterfaceKind, MessageFormat, NativeEmittedTopic,
-    NativeExposedAction, NativeExposedService, QoSProfile, ResultServiceEndpoint, TopicRetention,
+    NativeExposedAction, NativeExposedService, QoSProfile, ResultServiceEndpoint, TopicRate,
+    TopicRetention,
 };
+use crate::internal::rate::RateHz;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -27,6 +29,11 @@ pub struct ContractTopic {
     pub qos_profile: QoSProfile,
     #[serde(default, skip_serializing_if = "TopicRetention::is_live_only")]
     pub retention: TopicRetention,
+    /// The rate at which a producer that implements the contract publishes
+    /// the topic, in hertz. A contract has no parameters, so the rate is a
+    /// number; a producer states another one in its `topics.emits` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_hz: Option<RateHz>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_format: Option<MessageFormat>,
     #[serde(default, skip_serializing_if = "Marks::is_empty")]
@@ -137,6 +144,7 @@ impl ContractMembers {
                     description,
                     qos_profile,
                     retention,
+                    rate_hz,
                     message_format,
                     marks: topic_marks,
                 } = topic;
@@ -146,6 +154,7 @@ impl ContractMembers {
                     description,
                     qos_profile,
                     retention,
+                    rate_hz: rate_hz.map(TopicRate::Hz),
                     message_format,
                 }
             })
@@ -212,6 +221,9 @@ impl ContractMembers {
                 description: topic.description.clone(),
                 qos_profile: topic.qos_profile.clone(),
                 retention: topic.retention,
+                // `new` builds each topic of a contract with a number for
+                // its rate, never with a reference to a parameter.
+                rate_hz: topic.rate_hz.as_ref().and_then(TopicRate::written_hz),
                 message_format: topic.message_format.clone(),
                 marks: self.marks.of(InterfaceKind::Topic, &topic.name),
             })

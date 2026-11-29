@@ -318,17 +318,29 @@ methods! {
             response: ClockListResponse,
             schema: "clock.capnp",
         }
-        /// Framework service every spawned node exposes.
-        /// The daemon polls it during `peppy stack benchmark` to measure each
-        /// producer's clock offset and normalize cross-host timestamps.
-        ClockOffset {
-            name: "clock_offset",
+        /// What this daemon measured of the topics of the instances it runs:
+        /// the rate, the losses and the delivery latency of each one, and
+        /// each topic below its declared rate. `peppy stack topics` asks
+        /// every live daemon and joins the answers.
+        StackTopics {
+            name: "stack_topics",
+            host: CoreNodeDaemon,
+            summary: "Report the rate, the losses and the delivery latency of each topic of this daemon's instances.",
+            request: StackTopicsRequest,
+            response: StackTopicsResponse,
+            schema: "topics.capnp",
+        }
+        /// Framework service every spawned node exposes. The daemon polls it
+        /// on a fixed cadence to check the rate of each topic, and when it
+        /// answers `stack_topics`.
+        NodeTopicStats {
+            name: "node_topic_stats",
             host: SpawnedNode,
             summary: "Framework service every spawned node exposes; the daemon polls it \
-                      during `peppy stack benchmark` to normalize cross-host timestamps.",
-            request: ClockOffsetRequest,
-            response: ClockOffsetResponse,
-            schema: "clock.capnp",
+                      for what the node measured of the topics it publishes and subscribes to.",
+            request: NodeTopicStatsRequest,
+            response: NodeTopicStatsResponse,
+            schema: "topics.capnp",
         }
     }
     actions {
@@ -470,12 +482,13 @@ pub const SCHEMA_SOURCES: &[(&str, &str)] = &[
     ("launch.capnp", include_str!("../schemas/launch.capnp")),
     ("node.capnp", include_str!("../schemas/node.capnp")),
     ("repo.capnp", include_str!("../schemas/repo.capnp")),
+    ("topics.capnp", include_str!("../schemas/topics.capnp")),
 ];
 
 /// Version of the wire protocol described by this registry. Feeds the AsyncAPI
 /// document's `info.version`. Bump the minor on additive methods/fields, the
 /// major on breaking wire changes.
-pub const WIRE_API_VERSION: &str = "0.5.0";
+pub const WIRE_API_VERSION: &str = "1.0.0";
 
 /// Version of this crate, for provenance only (not the wire version).
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

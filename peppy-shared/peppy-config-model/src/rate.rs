@@ -1,0 +1,321 @@
+//! The rate at which a producer publishes a topic.
+//!
+//! A topic declares its rate as `rate_hz`. The daemon measures the rate of
+//! each topic of a running stack and flags a topic whose measured rate is
+//! below the declared one. A topic that declares no rate is not checked.
+//!
+//! The rate of a topic comes from the first of these that states one: the
+//! launcher, for one instance ([`TopicRateOverrides`]); the `topics.emits`
+//! entry of the node; the contract or the pairing document that declares the
+//! topic.
+
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::fmt;
+
+/// A declared rate in hertz: a finite number above zero. It serializes as
+/// that number.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct RateHz(f64);
+
+/// Sound because a rate is never `NaN`, the one `f64` that is not equal to
+/// itself.
+impl Eq for RateHz {}
+
+impl RateHz {
+    /// The rate of `hz` hertz, refused when `hz` is not a finite number above
+    /// zero.
+    pub fn new(hz: f64) -> Result<Self, RateOutOfRange> {
+        if hz.is_finite() && hz > 0.0 {
+            return Ok(Self(hz));
+        }
+        Err(RateOutOfRange {
+            written: hz.to_string(),
+        })
+    }
+
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl fmt::Display for RateHz {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} Hz", self.0)
+    }
+}
+
+/// A written rate that is not a finite number of hertz above zero.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a rate is a finite number of hertz above zero, got {written}")]
+pub struct RateOutOfRange {
+    written: String,
+}
+
+impl RateOutOfRange {
+    /// The refused value as it was written.
+    pub fn written(&self) -> &str {
+        &self.written
+    }
+}
+
+/// The rate a launcher states for one topic an instance emits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicRateOverride {
+    /// The `link_id` of the `topics.emits` entry of the node, or none for a
+    /// topic the node declares itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<String>,
+    /// The name of the topic in that entry.
+    pub name: String,
+    pub rate_hz: RateHz,
+}
+
+impl TopicRateOverride {
+    /// Whether this rate is for the `topics.emits` entry `(link_id, name)`.
+    fn is_for(&self, link_id: Option<&str>, name: &str) -> bool {
+        self.link_id.as_deref() == link_id && self.name == name
+    }
+
+    /// The topic as a message names it: its name, with the `link_id` of its
+    /// entry when it has one.
+    pub fn topic_label(&self) -> String {
+        match &self.link_id {
+            Some(link_id) => format!("`{}` (link_id `{link_id}`)", self.name),
+            None => format!("`{}`", self.name),
+        }
+    }
+}
+
+/// The rates a launcher states for the topics one instance emits: at most
+/// one for each topic. Each one takes the place of the rate the node, the
+/// contract or the pairing declares for that topic.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct TopicRateOverrides(Vec<TopicRateOverride>);
+
+impl TopicRateOverrides {
+    /// The rates `rates`, refused when two of them are for one topic.
+    pub fn new(rates: Vec<TopicRateOverride>) -> Result<Self, DuplicateTopicRate> {
+        for (index, rate) in rates.iter().enumerate() {
+            let earlier = &rates[..index];
+            if earlier
+                .iter()
+                .any(|other| other.is_for(rate.link_id.as_deref(), &rate.name))
+            {
+                return Err(DuplicateTopicRate {
+                    topic: rate.topic_label(),
+                });
+            }
+        }
+        Ok(Self(rates))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &TopicRateOverride> {
+        self.0.iter()
+    }
+
+    /// The rate stated for the `topics.emits` entry `(link_id, name)`, when
+    /// one is.
+    pub fn rate_of(&self, link_id: Option<&str>, name: &str) -> Option<RateHz> {
+        self.0
+            .iter()
+            .find(|rate| rate.is_for(link_id, name))
+            .map(|rate| rate.rate_hz)
+    }
+}
+
+/// Two rates stated for one topic of an instance.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the topic {topic} has two rates: state one `rate_hz` for a topic")]
+pub struct DuplicateTopicRate {
+    topic: String,
+}
+
+impl<'de> Deserialize<'de> for TopicRateOverrides {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(Vec::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for RateHz {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(WrittenRate)
+    }
+}
+
+/// Reads a rate from the number it is written as, whole or not.
+struct WrittenRate;
+
+impl de::Visitor<'_> for WrittenRate {
+    type Value = RateHz;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a rate: a finite number of hertz above zero")
+    }
+
+    fn visit_f64<E: de::Error>(self, hz: f64) -> Result<RateHz, E> {
+        RateHz::new(hz).map_err(E::custom)
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a written whole number of hertz is far below the 2^53 a float holds exactly"
+    )]
+    fn visit_u64<E: de::Error>(self, hz: u64) -> Result<RateHz, E> {
+        self.visit_f64(hz as f64)
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a written whole number of hertz is far below the 2^53 a float holds exactly"
+    )]
+    fn visit_i64<E: de::Error>(self, hz: i64) -> Result<RateHz, E> {
+        self.visit_f64(hz as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(written: &str) -> Result<RateHz, String> {
+        serde_json5::from_str(written).map_err(|error| error.to_string())
+    }
+
+    fn rate(hz: f64) -> RateHz {
+        RateHz::new(hz).expect("a rate above zero")
+    }
+
+    #[test]
+    fn a_whole_or_a_fractional_number_above_zero_is_a_rate() {
+        assert_eq!(parse("100"), Ok(rate(100.0)));
+        assert_eq!(parse("29.97"), Ok(rate(29.97)));
+        assert_eq!(parse("0.2"), Ok(rate(0.2)));
+        assert_eq!(parse("1e3"), Ok(rate(1000.0)));
+    }
+
+    #[test]
+    fn zero_a_negative_number_and_a_number_that_is_not_finite_are_refused() {
+        for written in ["0", "0.0", "-5", "-0.5", "Infinity", "-Infinity", "NaN"] {
+            let error = parse(written).expect_err(written);
+            assert!(
+                error.contains("a rate is a finite number of hertz above zero"),
+                "{written}: {error}"
+            );
+        }
+        assert_eq!(
+            RateHz::new(-5.0).expect_err("a negative rate").written(),
+            "-5"
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_is_refused() {
+        for written in ["\"100\"", "true", "null", "[100]", "{hz: 100}"] {
+            let error = parse(written).expect_err(written);
+            assert!(error.contains("a rate"), "{written}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_rate_serializes_as_its_number() {
+        assert_eq!(serde_json::to_string(&rate(100.0)).unwrap(), "100.0");
+        assert_eq!(serde_json::to_string(&rate(29.97)).unwrap(), "29.97");
+        let written = serde_json::to_string(&rate(0.2)).unwrap();
+        assert_eq!(serde_json::from_str::<RateHz>(&written).unwrap(), rate(0.2));
+    }
+
+    #[test]
+    fn a_rate_displays_with_its_unit() {
+        assert_eq!(rate(100.0).to_string(), "100 Hz");
+        assert_eq!(rate(29.97).to_string(), "29.97 Hz");
+    }
+
+    #[test]
+    fn rates_compare_as_their_numbers() {
+        assert_eq!(rate(30.0), rate(30.0));
+        assert!(rate(30.0) < rate(60.0));
+    }
+
+    fn parse_overrides(written: &str) -> Result<TopicRateOverrides, String> {
+        serde_json5::from_str(written).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_launcher_states_the_rate_of_a_native_and_of_a_linked_topic() {
+        let overrides = parse_overrides(
+            r#"[
+                { name: "frames", rate_hz: 30 },
+                { link_id: "arm", name: "state", rate_hz: 100 },
+                { link_id: "gripper", name: "state", rate_hz: 50 },
+            ]"#,
+        )
+        .expect("the rates should parse");
+        assert_eq!(overrides.rate_of(None, "frames"), Some(rate(30.0)));
+        assert_eq!(overrides.rate_of(Some("arm"), "state"), Some(rate(100.0)));
+        assert_eq!(
+            overrides.rate_of(Some("gripper"), "state"),
+            Some(rate(50.0))
+        );
+        assert_eq!(overrides.rate_of(None, "state"), None);
+        assert_eq!(overrides.rate_of(Some("arm"), "frames"), None);
+        assert_eq!(overrides.iter().count(), 3);
+        assert!(!overrides.is_empty());
+        assert!(TopicRateOverrides::default().is_empty());
+    }
+
+    #[test]
+    fn two_rates_for_one_topic_are_refused() {
+        for (written, topic) in [
+            (
+                r#"[{ name: "frames", rate_hz: 30 }, { name: "frames", rate_hz: 60 }]"#,
+                "`frames`",
+            ),
+            (
+                r#"[{ link_id: "arm", name: "state", rate_hz: 100 },
+                    { name: "state", rate_hz: 5 },
+                    { link_id: "arm", name: "state", rate_hz: 100 }]"#,
+                "`state` (link_id `arm`)",
+            ),
+        ] {
+            let error = parse_overrides(written).expect_err(written);
+            assert!(
+                error.contains(&format!("the topic {topic} has two rates")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stated_rate_takes_a_name_a_rate_and_no_other_key() {
+        for written in [
+            r"[{ rate_hz: 30 }]",
+            r#"[{ name: "frames" }]"#,
+            r#"[{ name: "frames", rate_hz: 0 }]"#,
+            r#"[{ name: "frames", rate_hz: "${parameters:fps}" }]"#,
+            r#"[{ name: "frames", rate_hz: 30, qos_profile: "reliable" }]"#,
+        ] {
+            parse_overrides(written).expect_err(written);
+        }
+    }
+
+    #[test]
+    fn stated_rates_serialize_as_their_list() {
+        let overrides = parse_overrides(
+            r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 100 }]"#,
+        )
+        .expect("the rates should parse");
+        let written = serde_json::to_string(&overrides).unwrap();
+        assert_eq!(
+            written,
+            r#"[{"name":"frames","rate_hz":30.0},{"link_id":"arm","name":"state","rate_hz":100.0}]"#
+        );
+        assert_eq!(parse_overrides(&written), Ok(overrides));
+    }
+}

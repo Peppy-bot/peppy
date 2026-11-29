@@ -65,5 +65,5 @@ pub use registry::{ActionGoal, ActionId, LaunchScoped, ServiceId, ServiceRequest
 // `capnp_generated`; re-export them here so those paths resolve.
 pub(crate) use capnp_generated::{
     benchmark_capnp, clock_capnp, datastore_capnp, federation_capnp, health_capnp, info_capnp,
-    launch_capnp, node_capnp, repo_capnp,
+    launch_capnp, node_capnp, repo_capnp, topics_capnp,
 };

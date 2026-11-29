@@ -5,6 +5,7 @@ use super::refine::{
 use super::restart::RestartDeclaration;
 use super::retention::TopicRetention;
 use super::setup_timeout::SetupTimeout;
+use super::topic_rate::TopicRate;
 use crate::{
     common::{ParameterSchema, ParameterSpec, resolve_parameter_path, type_token_name},
     error::ParsingError,
@@ -664,7 +665,8 @@ pub enum QoSProfile {
 /// contract-backed. `topics.emits` and `topics.consumes` additionally admit
 /// pairing slots (`depends_on.pairings` for emits and consumes,
 /// `depends_on.pairing_observers` for consumes), whose member shapes come from
-/// the pairing document instead.
+/// the pairing document instead. A `topics.emits` entry is a [`LinkedTopic`],
+/// which also takes the rate at which the node publishes the topic.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LinkedEntry<R> {
@@ -674,8 +676,21 @@ pub struct LinkedEntry<R> {
     pub refine: Option<R>,
 }
 
-/// A document-backed `topics.emits` entry.
-pub type LinkedTopic = LinkedEntry<Box<TopicRefinement>>;
+/// A document-backed `topics.emits` entry: a [`LinkedEntry`] of a topic, and
+/// the rate at which this node publishes it. The document declares the shape,
+/// the QoS and the retention of the topic, and may declare a rate. The node
+/// knows its own rate, so a `rate_hz` here takes the place of the one of the
+/// document.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LinkedTopic {
+    pub link_id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refine: Option<Box<TopicRefinement>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_hz: Option<TopicRate>,
+}
+
 /// A document-backed `services.exposes` entry.
 pub type LinkedService = LinkedEntry<Box<ServiceRefinement>>;
 /// A document-backed `actions.exposes` entry.
@@ -734,6 +749,11 @@ pub struct NativeEmittedTopic {
     pub qos_profile: QoSProfile,
     #[serde(default, skip_serializing_if = "TopicRetention::is_live_only")]
     pub retention: TopicRetention,
+    /// The rate at which the producer publishes the topic. The daemon flags
+    /// the topic when it measures a lower rate; with no rate, it does not
+    /// check the topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_hz: Option<TopicRate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_format: Option<MessageFormat>,
 }
@@ -749,6 +769,17 @@ pub struct NativeEmittedTopic {
 pub enum EmittedTopic {
     Linked(LinkedTopic),
     Native(NativeEmittedTopic),
+}
+
+impl EmittedTopic {
+    /// The rate the entry declares for the topic, when it declares one. For a
+    /// document-backed entry, it takes the place of the rate of the document.
+    pub fn rate_hz(&self) -> Option<&TopicRate> {
+        match self {
+            Self::Linked(linked) => linked.rate_hz.as_ref(),
+            Self::Native(native) => native.rate_hz.as_ref(),
+        }
+    }
 }
 
 /// A natively-declared exposed service (no `link_id`).
@@ -809,10 +840,11 @@ pub enum ExposedAction {
 /// The wrap mode before the native type says how the `Native` variant holds
 /// its payload: `plain` stores the struct inline, `boxed` stores it behind a
 /// `Box` (for payloads large enough to trip `clippy::large_enum_variant`).
-/// The refinement type after it is the kind-specific `refine` block a
-/// document-backed entry of this section may carry; a native entry
-/// carrying one is rejected, since it owns its shape and sets `$length`
-/// directly.
+/// The linked type and the refinement type after it are the document-backed
+/// entry of this section and the kind-specific `refine` block it may carry;
+/// a native entry carrying one is rejected, since it owns its shape and sets
+/// `$length` directly. The fields after `both`, when the section has some,
+/// are the ones an entry of either form takes.
 macro_rules! impl_produced_entry {
     (@native_field default $value:expr) => {
         $value.unwrap_or_default()
@@ -832,8 +864,9 @@ macro_rules! impl_produced_entry {
     (@native_wrap boxed $value:expr) => {
         Box::new($value)
     };
-    ($entry:ident, $wrap:tt $native:ident, $refine:ty, $section:literal,
-     { $($field:ident : $ty:ty => $mode:tt),+ $(,)? }) => {
+    ($entry:ident, $wrap:tt $native:ident, $linked:ident, $refine:ty, $section:literal,
+     { $($field:ident : $ty:ty => $mode:tt),+ $(,)? }
+     $(, both { $($both:ident : $both_ty:ty),+ $(,)? })?) => {
         impl $entry {
             /// Interface name: the document member selector for
             /// document-backed entries, the declared name for native ones.
@@ -853,7 +886,7 @@ macro_rules! impl_produced_entry {
                 }
             }
 
-            pub fn as_linked(&self) -> Option<&LinkedEntry<$refine>> {
+            pub fn as_linked(&self) -> Option<&$linked> {
                 match self {
                     Self::Linked(e) => Some(e),
                     Self::Native(_) => None,
@@ -902,6 +935,7 @@ macro_rules! impl_produced_entry {
                     refine: Option<$refine>,
                     description: Option<Description>,
                     $($field: $ty,)+
+                    $($($both: $both_ty,)+)?
                 }
 
                 let raw = Raw::deserialize(deserializer)?;
@@ -922,7 +956,12 @@ macro_rules! impl_produced_entry {
                                 $((stringify!($field), raw.$field.is_some()),)+
                             ],
                         )?;
-                        Ok(Self::Linked(LinkedEntry { link_id, name, refine: raw.refine }))
+                        Ok(Self::Linked($linked {
+                            link_id,
+                            name,
+                            refine: raw.refine,
+                            $($($both: raw.$both,)+)?
+                        }))
                     }
                     None => {
                         reject_refine_on_native($entry::SECTION, &name, raw.refine.is_some())?;
@@ -932,6 +971,7 @@ macro_rules! impl_produced_entry {
                             name,
                             description,
                             $($field: impl_produced_entry!(@native_field $mode raw.$field),)+
+                            $($($both: raw.$both,)+)?
                         })))
                     }
                 }
@@ -940,16 +980,18 @@ macro_rules! impl_produced_entry {
     };
 }
 
-impl_produced_entry!(EmittedTopic, plain NativeEmittedTopic, Box<TopicRefinement>, "topics.emits", {
+impl_produced_entry!(EmittedTopic, plain NativeEmittedTopic, LinkedTopic, Box<TopicRefinement>, "topics.emits", {
     qos_profile: Option<QoSProfile> => default,
     retention: Option<TopicRetention> => default,
     message_format: Option<MessageFormat> => keep,
+}, both {
+    rate_hz: Option<TopicRate>,
 });
-impl_produced_entry!(ExposedService, plain NativeExposedService, Box<ServiceRefinement>, "services.exposes", {
+impl_produced_entry!(ExposedService, plain NativeExposedService, LinkedService, Box<ServiceRefinement>, "services.exposes", {
     request_message_format: Option<MessageFormat> => keep,
     response_message_format: Option<MessageFormat> => keep,
 });
-impl_produced_entry!(ExposedAction, boxed NativeExposedAction, Box<ActionRefinement>, "actions.exposes", {
+impl_produced_entry!(ExposedAction, boxed NativeExposedAction, LinkedAction, Box<ActionRefinement>, "actions.exposes", {
     goal_service: Option<GoalServiceEndpoint> => keep,
     feedback_topic: Option<ActionTopicEndpoint> => keep,
     result_service: Option<ResultServiceEndpoint> => keep,
@@ -1048,8 +1090,8 @@ pub struct ConsumedTopic {
     pub refine: Option<Box<TopicRefinement>>,
 }
 
-/// A `topics.consumes` entry as written. `retention` is read only to refuse
-/// it by name.
+/// A `topics.consumes` entry as written. `retention` and `rate_hz` are read
+/// only to refuse them by name.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConsumedTopic {
@@ -1061,6 +1103,8 @@ struct RawConsumedTopic {
     refine: Option<Box<TopicRefinement>>,
     #[serde(default, deserialize_with = "deserialize_present")]
     retention: Option<()>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    rate_hz: Option<()>,
 }
 
 /// Reads a key as present, whatever its value, `null` included. For a key a
@@ -1081,6 +1125,14 @@ impl TryFrom<RawConsumedTopic> for ConsumedTopic {
                 "consumed topic `{}` (link_id `{}`) must not carry `retention`: the topic's \
                  producer declares it, in its `topics.emits` entry or its contract, and a \
                  pairing topic is live only",
+                raw.name, raw.link_id
+            ));
+        }
+        if raw.rate_hz.is_some() {
+            return Err(format!(
+                "consumed topic `{}` (link_id `{}`) must not carry `rate_hz`: the topic's \
+                 producer declares the rate at which it publishes, in its `topics.emits` entry, \
+                 its contract or its pairing",
                 raw.name, raw.link_id
             ));
         }
@@ -2322,14 +2374,14 @@ impl Interfaces {
 
     /// The `topics.emits` entries, empty when the section or the list is
     /// absent. The five accessors below read their sections the same way.
-    fn emitted_topics(&self) -> &[EmittedTopic] {
+    pub fn emitted_topics(&self) -> &[EmittedTopic] {
         self.topics
             .as_ref()
             .and_then(|topics| topics.emits.as_deref())
             .unwrap_or_default()
     }
 
-    fn consumed_topics(&self) -> &[ConsumedTopic] {
+    pub fn consumed_topics(&self) -> &[ConsumedTopic] {
         self.topics
             .as_ref()
             .and_then(|topics| topics.consumes.as_deref())
@@ -2487,6 +2539,12 @@ impl<T: Normalize> Normalize for Box<T> {
 }
 
 impl<R: Normalize> Normalize for LinkedEntry<R> {
+    fn normalize(&mut self) {
+        normalize_opt(&mut self.refine);
+    }
+}
+
+impl Normalize for LinkedTopic {
     fn normalize(&mut self) {
         normalize_opt(&mut self.refine);
     }
@@ -2722,6 +2780,26 @@ mod tests {
                 "consumed topic `video_stream` (link_id `camera`) must not carry `retention`: \
                  the topic's producer declares it, in its `topics.emits` entry or its contract, \
                  and a pairing topic is live only"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn consumed_topic_refuses_a_rate() {
+        let error = serde_json5::from_str::<ConsumedTopic>(
+            r#"{ link_id: "camera", name: "video_stream", rate_hz: 30 }"#,
+        )
+        .expect_err("a topic's producer declares its rate");
+        serde_json5::from_str::<ConsumedTopic>(
+            r#"{ link_id: "camera", name: "video_stream", rate_hz: null }"#,
+        )
+        .expect_err("a null is a present key");
+        assert!(
+            error.to_string().contains(
+                "consumed topic `video_stream` (link_id `camera`) must not carry `rate_hz`: \
+                 the topic's producer declares the rate at which it publishes, in its \
+                 `topics.emits` entry, its contract or its pairing"
             ),
             "{error}"
         );
@@ -4115,6 +4193,97 @@ mod tests {
             )
             .contains(r#""retention":{"latest":1}"#)
         );
+    }
+
+    fn hertz(hz: f64) -> TopicRate {
+        TopicRate::Hz(crate::internal::rate::RateHz::new(hz).expect("a rate above zero"))
+    }
+
+    #[test]
+    fn an_emit_of_either_form_states_its_rate_as_a_number_or_as_a_parameter() {
+        let rate_of = |entry: &str| {
+            serde_json5::from_str::<EmittedTopic>(entry)
+                .expect("the emit should parse")
+                .rate_hz()
+                .cloned()
+        };
+
+        assert_eq!(
+            rate_of(r#"{ name: "joint_state", description: "A test member." }"#),
+            None
+        );
+        assert_eq!(
+            rate_of(r#"{ name: "joint_state", description: "A test member.", rate_hz: 100 }"#),
+            Some(hertz(100.0))
+        );
+        assert_eq!(
+            rate_of(
+                r#"{ name: "frames", description: "A test member.", rate_hz: "${parameters:fps}" }"#
+            ),
+            Some(TopicRate::Parameter("fps".to_owned()))
+        );
+        assert_eq!(rate_of(r#"{ link_id: "arm", name: "state" }"#), None);
+        assert_eq!(
+            rate_of(r#"{ link_id: "arm", name: "state", rate_hz: 29.97 }"#),
+            Some(hertz(29.97))
+        );
+        assert_eq!(
+            rate_of(r#"{ link_id: "arm", name: "state", rate_hz: "${parameters:state_rate_hz}" }"#),
+            Some(TopicRate::Parameter("state_rate_hz".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_emit_refuses_a_rate_that_is_no_rate() {
+        for entry in [
+            r#"{ name: "joint_state", description: "A test member.", rate_hz: 0 }"#,
+            r#"{ name: "joint_state", description: "A test member.", rate_hz: -5 }"#,
+            r#"{ name: "joint_state", description: "A test member.", rate_hz: "fast" }"#,
+            r#"{ link_id: "arm", name: "state", rate_hz: 0 }"#,
+            r#"{ link_id: "arm", name: "state", rate_hz: "${fps}" }"#,
+        ] {
+            let error = serde_json5::from_str::<EmittedTopic>(entry)
+                .expect_err(entry)
+                .to_string();
+            assert!(error.contains("a rate"), "{entry}: {error}");
+        }
+    }
+
+    /// An entry that states no rate serializes without the key, so the
+    /// manifest fingerprint of a node that states none does not change, and
+    /// an entry that states one keeps the form its author wrote.
+    #[test]
+    fn an_emit_serializes_its_rate_only_when_it_states_one() {
+        let serialized = |entry: &str| {
+            let parsed: EmittedTopic = serde_json5::from_str(entry).expect("should parse");
+            serde_json5::to_string(&parsed).expect("should serialize")
+        };
+
+        for unrated in [
+            r#"{ name: "joint_state", description: "A test member." }"#,
+            r#"{ link_id: "arm", name: "state" }"#,
+        ] {
+            let written = serialized(unrated);
+            assert!(!written.contains("rate_hz"), "{written}");
+        }
+        for (rated, expected) in [
+            (
+                r#"{ name: "joint_state", description: "A test member.", rate_hz: 100 }"#,
+                r#""rate_hz":100"#,
+            ),
+            (
+                r#"{ link_id: "arm", name: "state", rate_hz: "${parameters:fps}" }"#,
+                r#""rate_hz":"${parameters:fps}""#,
+            ),
+        ] {
+            let written = serialized(rated);
+            assert!(written.contains(expected), "{written}");
+            let again: EmittedTopic = serde_json5::from_str(&written).expect("should parse again");
+            assert_eq!(
+                again,
+                serde_json5::from_str::<EmittedTopic>(rated).expect("should parse")
+            );
+        }
     }
 
     #[test]

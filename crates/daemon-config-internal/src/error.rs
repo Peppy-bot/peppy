@@ -273,6 +273,22 @@ pub struct LinkUnknownSlot {
     pub declared_link_ids: String,
 }
 
+/// Payload for [`ParsingError::TopicRateUnknownTopic`]. A rate in the
+/// `framework.topic_rates` of an instance for a topic that is no
+/// `topics.emits` entry of its node: an entry is named by its `link_id`, or
+/// by none for a topic the node declares itself, and its `name`.
+#[derive(Debug, Clone, Error)]
+#[error(
+    "`framework.topic_rates` on instance `{owner_instance_id}` states a rate for the topic \
+     {topic}, which its node does not emit; emitted topics: [{emitted_topics}]"
+)]
+pub struct TopicRateUnknownTopic {
+    pub owner_instance_id: String,
+    /// The topic as the rate names it.
+    pub topic: String,
+    pub emitted_topics: String,
+}
+
 /// Payload for [`ParsingError::BindingSlotUnfulfilled`]. A declared
 /// `depends_on` slot of cardinality `one`, `zero_or_one` or `one_or_more`
 /// with no `links` entry. Only a `zero_or_more` slot may be left out (its
@@ -627,6 +643,10 @@ pub enum ParsingError {
     /// observer).
     #[error(transparent)]
     LinkUnknownSlot(Box<LinkUnknownSlot>),
+    /// A rate in `framework.topic_rates` for a topic the node of the instance
+    /// does not emit.
+    #[error(transparent)]
+    TopicRateUnknownTopic(Box<TopicRateUnknownTopic>),
     /// A `links:` key (or `--link KEY`) that names a daemon target of the
     /// instance's node, a `depends_on.daemon` entry, which the daemon that
     /// runs the instance binds itself.

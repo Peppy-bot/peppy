@@ -11,6 +11,7 @@ use crate::common::AnyType;
 use crate::consts::ALLOWED_CONFIG_CHARS;
 use crate::error::{ParsingError, Result};
 use crate::internal::node::SetupTimeout;
+use crate::internal::rate::TopicRateOverrides;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::{
@@ -526,6 +527,12 @@ pub struct NodeInstancePlan {
     /// reads its configuration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub daemon_scopes: DaemonScopes,
+    /// The rates the launcher states for topics the instance emits. The
+    /// spawning daemon checks each of these topics against its rate here,
+    /// which takes the place of the rate the node, the contract or the
+    /// pairing declares. The node does not read them.
+    #[serde(default, skip_serializing_if = "TopicRateOverrides::is_empty")]
+    pub topic_rates: TopicRateOverrides,
 }
 
 impl NodeInstancePlan {
@@ -539,6 +546,7 @@ impl NodeInstancePlan {
             clock: ClockBinding::Wall,
             slot_bindings: BTreeMap::new(),
             daemon_scopes: BTreeMap::new(),
+            topic_rates: TopicRateOverrides::default(),
         }
     }
 
@@ -924,6 +932,31 @@ mod tests {
         assert!(!encoded.contains("daemon_scopes"), "{encoded}");
         let decoded: NodeInstanceConfig = serde_json5::from_str(&encoded).unwrap();
         assert!(decoded.daemon_scopes.is_empty());
+    }
+
+    /// The rates a launcher states stay with the daemon that spawns the
+    /// instance: the plan carries them, and the configuration the node reads
+    /// does not. A plan with none writes no field.
+    #[test]
+    fn topic_rates_travel_in_the_plan_and_not_in_the_config() {
+        let rates: TopicRateOverrides = serde_json5::from_str(
+            r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 100 }]"#,
+        )
+        .expect("the rates should parse");
+        let rated = NodeInstancePlan {
+            topic_rates: rates.clone(),
+            ..plan(ClockBinding::Wall)
+        };
+        let encoded = serde_json5::to_string(&rated).unwrap();
+        let decoded: NodeInstancePlan = serde_json5::from_str(&encoded).unwrap();
+        assert_eq!(decoded.topic_rates, rates);
+
+        let config = serde_json5::to_string(&decoded.resolve()).unwrap();
+        assert!(!config.contains("topic_rates"), "{config}");
+        assert!(!config.contains("rate_hz"), "{config}");
+
+        let unrated = serde_json5::to_string(&plan(ClockBinding::Wall)).unwrap();
+        assert!(!unrated.contains("topic_rates"), "{unrated}");
     }
 
     /// Wall time is the absence of a binding on the wire, so a plan and a

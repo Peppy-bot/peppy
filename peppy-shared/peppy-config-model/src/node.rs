@@ -7,6 +7,7 @@ mod refine;
 mod restart;
 mod retention;
 mod setup_timeout;
+mod topic_rate;
 mod types;
 mod validation;
 
@@ -28,6 +29,7 @@ pub use retention::{
     MAX_RETENTION_DEPTH, RetentionDepth, RetentionDepthOutOfRange, TopicRetention,
 };
 pub use setup_timeout::{SetupTimeout, SetupTimeoutOutOfRange};
+pub use topic_rate::{InvalidRateParameter, TopicRate};
 pub use types::{
     ActionInterfaces, ActionTopicEndpoint, ArrayKind, ArraySchema, Cardinality, ConsumedAction,
     ConsumedService, ConsumedTopic, ContainerConfig, DaemonTargetDependency, DependsOn,
