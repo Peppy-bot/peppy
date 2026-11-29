@@ -6,9 +6,11 @@ description: >-
   the actions open-code-review, open-code-review/author and
   open-code-review/post need, at the commit of peppy of this action. The
   lockfile of a repository pins the four actions at the same commit of peppy
-  `dev`, so the CI of each repository whose workflow runs the actions, other
-  than peppy, runs this action after a checkout of its workflow:
-  test_open_code_review.py checks the workflow of peppy.
+  `dev`, so the CI of a repository whose workflow runs the actions of peppy
+  at `dev` runs this action after a checkout of its workflow, and
+  test_open_code_review.py checks the workflow of peppy. The check reads the
+  jobs, their permissions and the events of the workflow
+  (open_code_review.py workflow_problems).
 
 runs:
   using: composite

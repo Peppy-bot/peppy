@@ -476,6 +476,83 @@ class ChangedFiles(unittest.TestCase):
         )
 
 
+class ChangedFilesOfGit(unittest.TestCase):
+    """parse_raw_diff on the list that the git of the host gives."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.environment = {
+            **os.environ,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        self.git("init", "--quiet", "--initial-branch=main")
+
+    def git(self, *arguments):
+        return subprocess.run(
+            ["git", "-C", str(self.work), *arguments],
+            capture_output=True,
+            text=True,
+            env=self.environment,
+            check=True,
+        ).stdout
+
+    def write(self, path, content):
+        (self.work / path).write_text(content)
+        self.git("add", "--", path)
+
+    def add_gitlink(self, path, commit):
+        gitlink = f"{open_code_review.GITLINK_MODE},{commit},{path}"
+        self.git("update-index", "--add", "--cacheinfo", gitlink)
+
+    def commit(self):
+        self.git("commit", "--quiet", "--message", "A change")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_the_list_of_git_gives_each_file_and_each_submodule(self):
+        long_text = "".join(f"line {number}\n" for number in range(40))
+        self.write("a file.rs", "fn a() {}\n")
+        self.write("line\nbreak.rs", "fn b() {}\n")
+        self.write("old.rs", long_text)
+        self.write("becomes a submodule", "text\n")
+        self.add_gitlink("becomes a file", "1" * 40)
+        self.add_gitlink("moves", "2" * 40)
+        self.add_gitlink("gone", "3" * 40)
+        base = self.commit()
+        self.write("a file.rs", "fn a() { changed() }\n")
+        self.write("line\nbreak.rs", "fn b() { changed() }\n")
+        self.git("mv", "old.rs", "new.rs")
+        self.git("rm", "--quiet", "--cached", "becomes a submodule")
+        (self.work / "becomes a submodule").unlink()
+        self.add_gitlink("becomes a submodule", "4" * 40)
+        self.git("rm", "--quiet", "--cached", "becomes a file")
+        self.write("becomes a file", "text\n")
+        self.add_gitlink("moves", "5" * 40)
+        self.git("rm", "--quiet", "--cached", "gone")
+        head = self.commit()
+        changed = open_code_review.parse_raw_diff(
+            self.git(*open_code_review.RAW_DIFF_ARGUMENTS, base, head)
+        )
+        self.assertEqual(
+            sorted(changed, key=lambda file: file.path),
+            [
+                ChangedFile("a file.rs", None),
+                ChangedFile("becomes a file", None),
+                ChangedFile("becomes a submodule", None, submodule=True),
+                ChangedFile("gone", None, submodule=True),
+                ChangedFile("line\nbreak.rs", None),
+                ChangedFile("moves", None, submodule=True),
+                ChangedFile("new.rs", "old.rs"),
+            ],
+        )
+
+
 class Submodules(unittest.TestCase):
     def test_a_changed_submodule_to_review_is_excluded(self):
         preview = Preview(
@@ -2194,9 +2271,7 @@ class Statuses(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_the_login_of_the_app_is_the_one_of_its_bot(self):
-        self.assertEqual(
-            open_code_review.OCR_APP_LOGIN, "peppy-open-code-review[bot]"
-        )
+        self.assertEqual(open_code_review.OCR_APP_LOGIN, "peppy-open-code-review[bot]")
 
     def test_the_page_of_the_run_comes_from_the_variables_of_github(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -3130,9 +3205,11 @@ class PostActionContract(unittest.TestCase):
     def test_the_options_come_before_the_fixed_parameters_of_the_poster(self):
         """The options come from the plan of the job that runs Claude: no
         key of them takes the place of a parameter that the step fixes."""
-        call = step_text(POST_ACTION.read_text(), "Post the review").split(
-            "await runPostReviewComments({\n", 1
-        )[1].split("});", 1)[0]
+        call = (
+            step_text(POST_ACTION.read_text(), "Post the review")
+            .split("await runPostReviewComments({\n", 1)[1]
+            .split("});", 1)[0]
+        )
         parameters = [line.strip() for line in call.splitlines() if line.strip()]
         self.assertEqual(parameters[0], "...options,")
         self.assertEqual(
@@ -3283,14 +3360,44 @@ class CheckActionContract(unittest.TestCase):
         )
 
 
+def copied_workflow():
+    """The workflow of peppy as another repository holds it: with the actions
+    of peppy at `dev`."""
+    text = WORKFLOW.read_text()
+    for action in ("open-code-review/author", "open-code-review/post"):
+        text = text.replace(
+            f"uses: $/.github/actions/{action}\n",
+            f"uses: Peppy-bot/peppy/.github/actions/{action}@dev\n",
+        )
+    return text.replace(
+        "uses: $/.github/actions/open-code-review\n",
+        "uses: Peppy-bot/peppy/.github/actions/open-code-review@dev\n",
+    )
+
+
 class WorkflowContract(unittest.TestCase):
     def problems(self, text):
-        return claude_review.workflow_problems(
-            text, open_code_review.WORKFLOW_LINES, ()
-        )
+        return open_code_review.workflow_problems(text)
 
     def test_the_workflow_gives_what_the_action_needs(self):
         self.assertEqual(self.problems(WORKFLOW.read_text()), [])
+
+    def test_a_copy_that_runs_the_actions_of_peppy_at_dev_gives_what_they_need(self):
+        text = copied_workflow()
+        self.assertIn(
+            "uses: Peppy-bot/peppy/.github/actions/open-code-review@dev", text
+        )
+        self.assertNotIn("uses: $/", text)
+        self.assertEqual(self.problems(text), [])
+
+    def test_a_copy_that_runs_another_action_is_reported(self):
+        text = copied_workflow().replace(
+            "open-code-review/post@dev", "open-code-review/post@main"
+        )
+        self.assertEqual(
+            self.problems(text),
+            ["the job `post` does not run the action open-code-review/post of peppy"],
+        )
 
     def test_a_workflow_that_reviews_no_change_of_the_base_is_reported(self):
         text = WORKFLOW.read_text().replace(
@@ -3299,18 +3406,142 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(
             self.problems(text),
             [
-                "the line `types: [opened, synchronize, reopened, ready_for_review, edited]`"
+                "its events and its permissions are not these alone:\n"
+                + open_code_review.WORKFLOW_EVENTS
             ],
         )
 
+    def test_a_workflow_with_another_event_is_reported(self):
+        for old, new in (
+            ("  pull_request_target:\n", "  pull_request:\n"),
+            ("    types: [created]\n", "    types: [created]\n  push:\n"),
+            ("\npermissions: {}\n\njobs:", "\npermissions: read-all\n\njobs:"),
+        ):
+            with self.subTest(change=new):
+                text = WORKFLOW.read_text().replace(old, new, 1)
+                self.assertNotEqual(text, WORKFLOW.read_text())
+                self.assertIn(
+                    "its events and its permissions are not these alone:\n"
+                    + open_code_review.WORKFLOW_EVENTS,
+                    self.problems(text),
+                )
+
     def test_a_workflow_whose_post_job_creates_a_deployment_is_reported(self):
         text = WORKFLOW.read_text().replace("deployment: false", "deployment: true")
-        self.assertEqual(self.problems(text), ["the line `deployment: false`"])
+        self.assertEqual(
+            self.problems(text), ["the job `post` lacks the line `deployment: false`"]
+        )
 
     def test_a_workflow_with_no_key_of_the_app_is_reported(self):
         line = "private-key: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}"
         text = WORKFLOW.read_text().replace(line, "private-key: ${{ secrets.KEY }}")
-        self.assertEqual(self.problems(text), [f"the line `{line}`"])
+        self.assertEqual(
+            self.problems(text), [f"the job `post` lacks the line `{line}`"]
+        )
+
+    def test_a_permission_of_the_review_job_in_another_job_is_reported(self):
+        review = job_text(WORKFLOW.read_text(), "review")
+        moved = (
+            WORKFLOW.read_text()
+            .replace(
+                review,
+                review.replace("      pull-requests: read\n", ""),
+            )
+            .replace(
+                "    permissions:\n      contents: read\n    outputs:\n      review:",
+                "    permissions:\n      contents: read\n      pull-requests: read\n"
+                "    outputs:\n      review:",
+            )
+        )
+        self.assertIn("      pull-requests: read\n", job_text(moved, "author"))
+        self.assertEqual(
+            self.problems(moved),
+            ["the job `review` lacks the line `pull-requests: read`"],
+        )
+
+    def test_a_write_permission_is_reported(self):
+        for job, old, new in (
+            ("review", "      statuses: read\n", "      statuses: write\n"),
+            (
+                "post",
+                "    permissions: {}\n    steps:",
+                "    permissions: write-all\n    steps:",
+            ),
+            (
+                "author",
+                "      contents: read\n    outputs:",
+                "      contents: write\n    outputs:",
+            ),
+        ):
+            with self.subTest(job=job):
+                text = WORKFLOW.read_text()
+                found = job_text(text, job)
+                self.assertIn(old, found)
+                text = text.replace(found, found.replace(old, new))
+                granted = new.split("\n")[0].strip()
+                self.assertIn(
+                    f"it gives a token the permission `{granted}`", self.problems(text)
+                )
+
+    def test_a_job_with_another_limit_is_reported(self):
+        text = WORKFLOW.read_text().replace(
+            f"timeout-minutes: {open_code_review.REVIEW_JOB_MINUTES}\n",
+            "timeout-minutes: 3\n",
+        )
+        line = f"timeout-minutes: {open_code_review.REVIEW_JOB_MINUTES}"
+        self.assertEqual(
+            self.problems(text), [f"the job `review` lacks the line `{line}`"]
+        )
+
+    def test_a_job_that_is_not_one_of_the_review_is_reported(self):
+        text = WORKFLOW.read_text() + (
+            "\n  other:\n    runs-on: ubuntu-slim\n    steps:\n      - run: true\n"
+        )
+        self.assertEqual(
+            self.problems(text),
+            ["it has the job `other`, which is not one of the jobs of the review"],
+        )
+
+    def test_a_workflow_with_no_post_job_is_reported(self):
+        text = WORKFLOW.read_text()
+        text = text[: text.index("\n  post:\n")] + "\n"
+        self.assertIn("it lacks the job `post`", self.problems(text))
+
+    def test_the_key_of_the_app_in_the_review_job_is_reported(self):
+        text = WORKFLOW.read_text()
+        review = job_text(text, "review")
+        text = text.replace(
+            review,
+            review.replace(
+                "      - id: review\n",
+                "      - id: review\n        env:\n"
+                "          KEY: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}\n",
+            ),
+        )
+        self.assertEqual(
+            self.problems(text),
+            ["the job `review` holds `OPEN_CODE_REVIEW_PRIVATE_KEY`"],
+        )
+
+    def test_the_claude_login_in_the_post_job_is_reported(self):
+        text = WORKFLOW.read_text()
+        post = job_text(text, "post")
+        text = text.replace(
+            post,
+            post.replace(
+                "    permissions: {}\n",
+                "    permissions: {}\n    env:\n"
+                "      LOGIN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
+            ),
+        )
+        self.assertEqual(
+            self.problems(text), ["the job `post` holds `CLAUDE_CODE_OAUTH_TOKEN`"]
+        )
+
+    def test_the_limits_of_the_jobs_are_those_of_the_check(self):
+        text = WORKFLOW.read_text()
+        self.assertEqual(job_limit(text), open_code_review.REVIEW_JOB_MINUTES)
+        self.assertEqual(job_limit(text, "post"), open_code_review.POST_JOB_MINUTES)
 
     def test_no_token_of_a_job_sets_a_status(self):
         """A status of GitHub Actions is one that each workflow of the
@@ -3447,9 +3678,7 @@ class WorkflowContract(unittest.TestCase):
         status."""
         limit = job_limit(WORKFLOW.read_text(), "post")
         limits = step_limits(POST_ACTION.read_text())
-        self.assertGreater(
-            limit, worst_minutes(limits) + UNLIMITED_POST_STEPS_MINUTES
-        )
+        self.assertGreater(limit, worst_minutes(limits) + UNLIMITED_POST_STEPS_MINUTES)
         after_cancellation = TOKEN_STEP_MINUTES + worst_minutes(
             {name: minutes for name, minutes in limits.items() if name in STATUS_STEPS}
         )

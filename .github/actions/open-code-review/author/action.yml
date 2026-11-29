@@ -5,8 +5,8 @@ description: >-
   the author of the comment, for a comment, has write access to the
   repository (open_code_review.py author). For each event of a pull request,
   a push of another user or of a bot too, its author decides. The workflow
-  `OpenCodeReview` of each repository of the superproject runs it in a first
-  job on the smallest runner, and its review job and its concurrency group take
+  `OpenCodeReview` of a reviewed repository runs it in a first job on the
+  smallest runner, and its review job and its concurrency group take
   only an event for which it gives `true`. The association of the author that
   the event gives cannot tell it: GitHub gives a member whose membership of
   the organisation is private as a `CONTRIBUTOR` in an event. Each token of a

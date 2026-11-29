@@ -6,13 +6,12 @@ description: >-
   review read (open_code_review.py status), each with a token of the App
   `peppy-open-code-review`. The App writes the inline comments, the review and
   the summary comment, so GitHub shows them as `peppy-open-code-review[bot]`.
-  The ruleset `OpenCodeReview` of the organisation requires the status from
-  that App, and only this action sets one:
+  A ruleset requires the status from that App, and only this action sets one:
   the token of a job sets a status of GitHub Actions, which the ruleset does
   not count.
 
-  The workflow `OpenCodeReview` of each repository of the superproject runs it
-  in a job of its own on the smallest runner, after the review job, in the
+  The workflow `OpenCodeReview` of a reviewed repository runs it in a job of
+  its own on the smallest runner, after the review job, in the
   environment `open-code-review` of the repository, whose secrets are the
   client ID and the private key of the App. Only the integration branch
   reaches the environment, so a workflow of another branch cannot read the
