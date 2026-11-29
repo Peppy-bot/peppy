@@ -8,6 +8,11 @@
 //! it on a fixed cadence to check the rate of each topic, and when it answers
 //! `peppy stack topics`.
 //!
+//! The answer also holds the wall times at which the node took the request
+//! and answered it, on the clock that stamps its messages, so each request is
+//! also a clock exchange: the daemon measures with it the clock of a node
+//! that does not read the clock of its machine.
+//!
 //! Like `node_health`, this is framework plumbing: it reads counters and
 //! never invokes a user interface handler.
 
@@ -15,8 +20,8 @@ use std::time::Instant;
 
 use core_node_api::ServiceId;
 use core_node_api::encoding::{
-    NodePublisherStats, NodeSourceStats, NodeSubscriptionStats, NodeTopicStatsRequest,
-    NodeTopicStatsResponse,
+    AnswerWallTimes, NodePublisherStats, NodeSourceStats, NodeSubscriptionStats,
+    NodeTopicStatsRequest, NodeTopicStatsResponse,
 };
 use pmi::{DeliverySamples, TopicMeters, TopicStatsSnapshot};
 use tracing::debug;
@@ -63,6 +68,7 @@ fn answer_topic_stats(
     meters: &TopicMeters,
     started: Instant,
 ) -> ServiceAnswer {
+    let wall_received_ns = meters.wall_now_ns();
     let sender_instance_id = context.message().instance_id().to_string();
     let request = NodeTopicStatsRequest::decode(context.message().payload_bytes().as_ref())
         .map_err(|err| {
@@ -79,15 +85,23 @@ fn answer_topic_stats(
         DeliverySamples::Omitted
     };
     let taken_at_ns = config::duration::saturating_nanos(started.elapsed());
-    wire_answer(meters.snapshot(samples), taken_at_ns)
+    let snapshot = meters.snapshot(samples);
+    let wall_times = AnswerWallTimes::read(wall_received_ns, meters.wall_now_ns());
+    wire_answer(snapshot, taken_at_ns, wall_times)
         .encode()
         .map_err(|err| Failure::new(PeppyFailureKind::AttemptFailed, err.to_string()))
 }
 
-/// The answer that carries `snapshot`, taken at `taken_at_ns`.
-fn wire_answer(snapshot: TopicStatsSnapshot, taken_at_ns: u64) -> NodeTopicStatsResponse {
+/// The answer that carries `snapshot`, taken at `taken_at_ns`, for the
+/// request the node took and answered at `wall_times`.
+fn wire_answer(
+    snapshot: TopicStatsSnapshot,
+    taken_at_ns: u64,
+    wall_times: Option<AnswerWallTimes>,
+) -> NodeTopicStatsResponse {
     NodeTopicStatsResponse {
         taken_at_ns,
+        wall_times,
         publishers: snapshot
             .publishers
             .into_iter()
@@ -144,10 +158,12 @@ mod tests {
                 }],
             }],
         };
+        let wall_times = AnswerWallTimes::read(1_000_000_000, 1_000_000_250);
         assert_eq!(
-            wire_answer(snapshot, 5_000),
+            wire_answer(snapshot, 5_000, wall_times),
             NodeTopicStatsResponse {
                 taken_at_ns: 5_000,
+                wall_times,
                 publishers: vec![NodePublisherStats {
                     keyexpr: "publish/key".to_string(),
                     stream_id: 7,

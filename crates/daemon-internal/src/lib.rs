@@ -33,5 +33,6 @@ mod router_federation;
 mod serve;
 mod shutdown_signal;
 
+pub use core_node::STACK_TOPICS_ANSWER_BOUND;
 pub use error::Error as DaemonError;
 pub use serve::{ServeOptions, serve};

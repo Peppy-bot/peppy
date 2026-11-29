@@ -79,7 +79,8 @@ pub use stack::words::{
     AxisSelection, CopyReference, LaunchWord, OptionChoice, SelectionWord, WordError,
 };
 pub use topics::{
-    DeliveryLatency, LatencyStats, NodePublisherStats, NodeSourceStats, NodeSubscriptionStats,
+    AnswerWallTimes, ClockOffset, DeliveryLatency, InstanceClockRequest, InstanceClockResponse,
+    LatencyStats, NodePublisherStats, NodeSourceStats, NodeSubscriptionStats,
     NodeTopicStatsRequest, NodeTopicStatsResponse, PublishedTopic, RateCheck, StackTopicsRequest,
     StackTopicsResponse, TopicName, TopicOwnerKind, TopicSource, TopicSubscription,
     UnmeasuredInstance,

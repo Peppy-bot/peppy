@@ -417,7 +417,8 @@ impl CoreNode {
         let node_startup_timeout = arguments.node_startup_timeout;
         let default_setup_timeout = arguments.default_setup_timeout;
         let health_monitor = arguments.health_monitor;
-        let topic_monitoring = node::TopicMonitoring::new(arguments.topic_monitor);
+        let topic_monitoring =
+            node::TopicMonitoring::new(arguments.topic_monitor, Arc::new(WallClockSource));
         let restart_backoff = arguments.restart_backoff;
         let clock_publish_interval = arguments.clock_publish_interval;
         let heartbeat_interval = arguments.heartbeat_interval;
@@ -731,6 +732,15 @@ impl CoreNode {
                         self.topic_monitoring.policy.timeout,
                     ),
                 },
+            )
+            .boxed(),
+            ServiceId::InstanceClock => stack::listen_for_instance_clock(
+                &self.messenger,
+                ctx.core_node_name,
+                self.instance_id(),
+                self.node_name(),
+                self.node_stack.time().clone(),
+                self.topic_monitoring.watches.clone(),
             )
             .boxed(),
             ServiceId::ParticipantReserve => federation::listen_for_participant_reserve(

@@ -32,7 +32,14 @@ use crate::error::Result;
 
 use super::list::FederationReport;
 
+/// How long the command waits for each daemon: longer than a daemon of this
+/// build takes to answer, with time left for the request and the answer to
+/// travel between the machines.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const _: () = assert!(
+    REQUEST_TIMEOUT.as_nanos() > daemon::STACK_TOPICS_ANSWER_BOUND.as_nanos(),
+    "`peppy stack topics` waits longer than a daemon takes to answer `stack_topics`"
+);
 
 const HEADERS: [&str; 12] = [
     "TOPIC",

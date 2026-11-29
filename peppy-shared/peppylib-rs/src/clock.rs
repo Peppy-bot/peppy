@@ -176,7 +176,7 @@ pub struct ClockSync {
 impl ClockSync {
     /// The result of the exchange that the caller sent at `t0` and whose
     /// `response` it received at `t3`, both on the caller's clock.
-    fn from_exchange(t0: u64, response: ClockResponse, t3: u64) -> Self {
+    pub fn from_exchange(t0: u64, response: ClockResponse, t3: u64) -> Self {
         let (offset_ns, round_trip_delay_ns) =
             compute_sync(t0, response.server_recv_time, response.server_send_time, t3);
         Self {

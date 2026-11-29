@@ -40,7 +40,7 @@ The command asks every live core node of the federation and joins the answers: a
 │ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
 └───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
 
-flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the two machines are too far apart; synchronize them with PTP or NTP
+flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
 ```
 
 A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. The rows come in the order of the topic names.
@@ -159,10 +159,17 @@ A subscriber counts from its first message of each producer: the messages publis
 
 Each message carries the time of the wall clock of its producer at the moment it was published. The subscriber reads its own wall clock when the message arrives and keeps the difference for the last 128 messages of each producer. The `CLOCK` column says how the two clocks compare:
 
-- **`same-host`**: the producer and the subscriber run on the same core node, so one clock gave both times and the latency is exact.
-- **`corrected`**: they run on two core nodes. The daemon of the subscriber measures the offset between its clock and the clock of the daemon of the producer, in 5 exchanges of which it keeps the fastest, and corrects each delivery time with it. The value after `±` is how far the correction can be wrong: half the round trip of that exchange. The daemon keeps an offset for 30 seconds, then measures it again.
-- **`flagged`**: the delivery times cannot be trusted and the row has no latency. Across two core nodes, either the daemon of the producer gave no answer to the exchange, or a corrected time is below zero by more than the `±` value or above 5 seconds, which says the two clocks are too far apart: synchronize the machines with PTP or NTP. On one core node, a time below zero or above 5 seconds says the wall clock of the machine changed while the messages travelled. A line under the table gives the reason.
+- **`same-host`**: one clock gave both times, so the latency is exact. The producer and the subscriber run on the same core node, and both read the same clock: both read the clock of the machine, or both run in the VM in which the daemon runs its containers.
+- **`corrected`**: two clocks gave the times, and the daemon of the subscriber corrects each delivery time with the offset between them. The value after `±` is how far the correction can be wrong: half the round trip of each exchange that measured the offset, added up.
+- **`flagged`**: the delivery times cannot be trusted and the row has no latency. Either an offset that the correction needs has no measurement, or a corrected time is below zero by more than the `±` value or above 5 seconds, which says the two clocks are too far apart: synchronize the machines with PTP or NTP. With one clock, a time below zero or above 5 seconds says that clock changed while the messages travelled. A line under the table gives the reason.
 - **`-`**: the subscriber has no delivery time for this producer.
+
+The daemon of the subscriber knows two clocks of its own core node:
+
+- **The clock of the machine**, which a node reads when it runs as a process of the machine, or in a container that shares the kernel of the machine, as a container on Linux does.
+- **The clock of the VM** in which the daemon runs its containers on macOS. Each request of the daemon for the counts of a node is also a clock exchange, so the daemon measures the clock of the VM once a second from each node in it, and keeps the exchange with the shortest round trip of the last 30 seconds.
+
+For a producer on another core node, the daemon of the subscriber measures the offset between its clock and the clock of the daemon of the producer, in 5 exchanges of which it keeps the fastest, and keeps that offset for 30 seconds. It asks that daemon how the clock of the producer compares with its own: the clock of its machine, or the clock of its VM, which that daemon measured. The correction adds the two offsets.
 
 A [retaining topic](/advanced_guides/topics/#retaining-the-latest-value) replays its newest messages to a subscriber that starts late. Such a message waited in its producer, so it counts as received and gives no delivery time. The subscriber tells a replay by its place and reads no clock for it: the first messages it receives from a producer, as many as the topic retains, give no delivery time, and so does a message that arrives after a newer one.
 

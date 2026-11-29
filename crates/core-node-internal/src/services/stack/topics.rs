@@ -1,5 +1,7 @@
 //! The `stack_topics` service: what this daemon measured of the topics of the
-//! instances it runs.
+//! instances it runs. Beside it, the `instance_clock` service, which tells a
+//! peer daemon how the clock of one instance of this daemon compares with the
+//! clock of this daemon.
 //!
 //! One daemon answers only for itself. `peppy stack topics` asks every live
 //! daemon and joins the answers on the publish key expression, which is what
@@ -12,21 +14,31 @@
 //! node, sent when the service is called: the delivery times are the larger
 //! part of an answer, so the monitors do not ask for them.
 //!
-//! A delivery time is the wall time of the arrival less the wall time the
-//! producer stamped. A producer on another core node stamps with another
-//! clock, so this daemon measures the offset between its clock and the clock
-//! of the daemon of that core node ([`PeerClocks`]) and corrects each
-//! delivery time with it.
+//! A delivery time is the wall time of the arrival, on the clock of the
+//! subscriber, less the wall time the producer stamped, on its own clock. Two
+//! instances of this daemon on the clock of its machine, or two in the VM of
+//! its containers, read one clock. A node in the VM reads the clock of the
+//! VM, which the answers of its node measure (see `topic_monitor`). A
+//! producer on another core node reads a clock of that core node: this daemon
+//! measures the offset to the clock of the daemon there ([`PeerClocks`]), and
+//! asks that daemon how the clock of the producer compares with its own.
+//!
+//! A source whose producer is gone is left out: a producer of this daemon
+//! that it no longer follows, a producer on a core node that has no daemon
+//! now, and a producer that the daemon of its core node does not run.
 
 use crate::Result;
 use crate::services::current_host_name;
 use crate::services::node::common::unanswered;
 use crate::services::node::topic_monitor::{MeasuredNode, TopicMonitoring};
-use crate::services::node::topic_watch::ProducerClock;
+use crate::services::node::topic_watch::{
+    CLOCK_OFFSET_LIFETIME, Correction, StampClock, TopicWatches, unmeasured_vm_note,
+};
 use crate::services::response::into_service_answer;
-use config::runtime::Name;
+use config::runtime::{Name, ProducerRef};
 use core_node_api::encoding::{
-    NodeTopicStatsResponse, StackTopicsRequest, StackTopicsResponse, UnmeasuredInstance,
+    ClockOffset, InstanceClockRequest, InstanceClockResponse, NodeTopicStatsResponse,
+    StackTopicsRequest, StackTopicsResponse, UnmeasuredInstance,
 };
 use core_node_api::{ServiceId, names};
 use futures::future::join_all;
@@ -35,7 +47,7 @@ use parking_lot::Mutex;
 use peppylib::clock::{ClockSource, ClockSync, synchronize_with_core_node};
 use peppylib::messaging::{SenderTarget, ServiceAnswer, ServiceRequestContext};
 use peppylib::types::Payload;
-use peppylib::{MessengerHandle, ServiceMessenger};
+use peppylib::{CoreNodePresenceMessenger, MessengerHandle, ServiceMessenger};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,8 +59,6 @@ use tracing::debug;
 /// difference between the two legs of its round trip, so the daemon keeps the
 /// exchange with the shortest round trip: the one the least delayed.
 const CLOCK_EXCHANGES: u32 = 5;
-/// How long a measured offset is used before the daemon measures it again.
-const CLOCK_OFFSET_LIFETIME: Duration = Duration::from_secs(30);
 
 /// What the handler of `stack_topics` reads and calls.
 #[derive(Clone)]
@@ -107,52 +117,28 @@ async fn answer(request: &ServiceRequestContext, context: &StackTopicsContext) -
 /// answer of each node for what it receives.
 async fn stack_topics(context: &StackTopicsContext) -> StackTopicsResponse {
     let time = context.node_stack.time();
-    let measured = join_all(
-        context
-            .monitoring
-            .watches
-            .instance_ids()
-            .into_iter()
-            .map(|instance_id| measure_instance(context, time, instance_id)),
-    )
-    .await;
+    let watches = &context.monitoring.watches;
+    let (measured, live) = tokio::join!(
+        join_all(
+            watches
+                .instance_ids()
+                .into_iter()
+                .map(|instance_id| measure_instance(context, time, instance_id)),
+        ),
+        live_core_nodes(context),
+    );
 
-    let peers: BTreeSet<String> = measured
+    let producers: BTreeSet<ProducerRef> = measured
         .iter()
         .filter_map(|instance| {
             let answer = instance.answer.as_ref().ok()?;
-            context
-                .monitoring
-                .watches
-                .read(&instance.instance_id, |watch| {
-                    watch.peer_core_nodes(answer, &context.core_node_name)
-                })
+            watches.read(&instance.instance_id, |watch| watch.producers(answer))
         })
         .flatten()
         .collect();
-    let peer_clocks: HashMap<String, ProducerClock> =
-        join_all(peers.into_iter().map(async |peer: String| {
-            let clock = context.clocks.clock_of(&peer).await;
-            (peer, clock)
-        }))
-        .await
-        .into_iter()
-        .collect();
-    // The clock of each peer the answers name was asked just above. A peer
-    // with no clock here is one the daemon did not ask: its delivery times
-    // are never taken as exact.
-    let clock_of = |core_node: &str| {
-        if core_node == context.core_node_name {
-            return ProducerClock::SameHost;
-        }
-        peer_clocks
-            .get(core_node)
-            .cloned()
-            .unwrap_or_else(|| ProducerClock::Unreachable {
-                core_node: core_node.to_owned(),
-                reason: String::from("the daemon did not ask it"),
-            })
-    };
+    let producer_clocks = producer_clocks(context, producers, live.as_ref()).await;
+    let clock_of = |producer: &ProducerRef| producer_clocks.get(producer).cloned();
+    let now = time.now();
 
     let mut response = StackTopicsResponse {
         core_node: context.core_node_name.clone(),
@@ -164,29 +150,22 @@ async fn stack_topics(context: &StackTopicsContext) -> StackTopicsResponse {
     };
     for instance in measured {
         // An instance that stopped since it was listed has no watch left.
-        let Some((published, node_name, node_tag)) =
-            context
-                .monitoring
-                .watches
-                .read(&instance.instance_id, |watch| {
-                    (
-                        watch.published_topics(),
-                        watch.node_name().to_owned(),
-                        watch.node_tag().to_owned(),
-                    )
-                })
-        else {
+        let Some((published, node_name, node_tag)) = watches.read(&instance.instance_id, |watch| {
+            (
+                watch.published_topics(),
+                watch.node_name().to_owned(),
+                watch.node_tag().to_owned(),
+            )
+        }) else {
             continue;
         };
         response.published.extend(published);
         match instance.answer {
             Ok(answer) => {
-                let subscriptions = context
-                    .monitoring
-                    .watches
-                    .read(&instance.instance_id, |watch| {
-                        watch.subscriptions(&answer, &clock_of)
-                    });
+                let subscriptions = watches.read(&instance.instance_id, |watch| {
+                    let own = watch.stamp_clock(now, &context.core_node_name);
+                    watch.subscriptions(&answer, &own, &clock_of)
+                });
                 response
                     .subscriptions
                     .extend(subscriptions.unwrap_or_default());
@@ -239,6 +218,219 @@ async fn measure_instance(
     }
 }
 
+/// The core nodes that have a daemon now, as presence lists them, or `None`
+/// when presence gave no list: each core node then counts as live.
+async fn live_core_nodes(context: &StackTopicsContext) -> Option<BTreeSet<String>> {
+    match CoreNodePresenceMessenger::list_live(
+        &context.messenger,
+        None,
+        context.monitoring.policy.timeout,
+    )
+    .await
+    {
+        Ok(live) => Some(
+            live.into_iter()
+                .map(|presence| presence.core_node)
+                .collect(),
+        ),
+        Err(error) => {
+            debug!("`stack_topics`: presence gave no list of the live core nodes: {error}");
+            None
+        }
+    }
+}
+
+/// The clock that stamped the messages of each of `producers` that is still
+/// there, as this daemon compares it with its own. A producer that is gone
+/// has none: a producer of this daemon that it no longer follows, a producer
+/// on a core node that is not in `live`, and a producer that the daemon of its
+/// core node does not run.
+async fn producer_clocks(
+    context: &StackTopicsContext,
+    producers: BTreeSet<ProducerRef>,
+    live: Option<&BTreeSet<String>>,
+) -> HashMap<ProducerRef, StampClock> {
+    let own = context.core_node_name.as_str();
+    let now = context.node_stack.time().now();
+    let mut clocks = HashMap::new();
+    let mut remote = Vec::new();
+    for producer in producers {
+        if producer.core_node == own {
+            if let Some(clock) =
+                local_clock(&context.monitoring.watches, &producer.instance_id, now, own)
+            {
+                clocks.insert(producer, clock);
+            }
+            continue;
+        }
+        if live.is_some_and(|live| !live.contains(&producer.core_node)) {
+            continue;
+        }
+        remote.push(producer);
+    }
+
+    let peers: BTreeSet<String> = remote
+        .iter()
+        .map(|producer| producer.core_node.clone())
+        .collect();
+    let (peer_clocks, instance_clocks) = tokio::join!(
+        join_all(peers.into_iter().map(async |peer: String| {
+            let clock = context.clocks.clock_of(&peer).await;
+            (peer, clock)
+        })),
+        join_all(remote.into_iter().map(async |producer: ProducerRef| {
+            let instance_clock = ask_instance_clock(context, &producer).await;
+            (producer, instance_clock)
+        })),
+    );
+    let peer_clocks: HashMap<String, PeerClock> = peer_clocks.into_iter().collect();
+    for (producer, instance_clock) in instance_clocks {
+        let Some(peer_clock) = peer_clocks.get(&producer.core_node) else {
+            continue;
+        };
+        if let Some(clock) = remote_clock(&producer, peer_clock, instance_clock) {
+            clocks.insert(producer, clock);
+        }
+    }
+    clocks
+}
+
+/// The clock of the instance `instance_id` of this daemon, of the core node
+/// `own`, at `now`; `None` when the daemon no longer follows it.
+fn local_clock(
+    watches: &TopicWatches,
+    instance_id: &str,
+    now: Instant,
+    own: &str,
+) -> Option<StampClock> {
+    let instance_id = Name::new(instance_id).ok()?;
+    watches.read(&instance_id, |watch| watch.stamp_clock(now, own))
+}
+
+/// Asks the daemon of the core node of `producer` how the clock of the
+/// producer compares with its own clock.
+async fn ask_instance_clock(
+    context: &StackTopicsContext,
+    producer: &ProducerRef,
+) -> std::result::Result<InstanceClockResponse, String> {
+    let request = InstanceClockRequest {
+        instance_id: producer.instance_id.clone(),
+    };
+    context
+        .node_stack
+        .time()
+        .bounded(
+            context.monitoring.policy.timeout,
+            |budget| {
+                peppylib::core_node::transport::poll(
+                    &request,
+                    &context.messenger,
+                    &context.core_node_name,
+                    &context.instance_id,
+                    &producer.core_node,
+                    budget,
+                )
+            },
+            unanswered(None, ServiceId::InstanceClock.name()),
+        )
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The clock that stamped the messages of `producer`, an instance of another
+/// core node: the clock of that core node, as `peer_clock` measured it,
+/// corrected by what its daemon answered about the clock of the instance.
+/// `None` for an instance that the daemon does not run.
+fn remote_clock(
+    producer: &ProducerRef,
+    peer_clock: &PeerClock,
+    instance_clock: std::result::Result<InstanceClockResponse, String>,
+) -> Option<StampClock> {
+    let (core_node, instance_id) = (&producer.core_node, &producer.instance_id);
+    let peer = peer_clock
+        .as_ref()
+        .map(|offset| Correction::measured(*offset))
+        .map_err(|reason| {
+            format!(
+                "the clock of core node `{core_node}` gave no answer ({reason}), so the delivery \
+                 times cannot be corrected; synchronize the machines with PTP or NTP"
+            )
+        });
+    let comparison = match instance_clock {
+        Ok(InstanceClockResponse::NotRunning) => return None,
+        Ok(InstanceClockResponse::DaemonClock) => peer,
+        Ok(InstanceClockResponse::VmClock(offset)) => {
+            peer.map(|peer| peer.then(Correction::measured(offset)))
+        }
+        Ok(InstanceClockResponse::Unmeasured { reason }) => {
+            peer.and(Err(unmeasured_vm_note(core_node, instance_id, &reason)))
+        }
+        Err(reason) => peer.and(Err(format!(
+            "core node `{core_node}` gave no answer about the clock of instance `{instance_id}` \
+             ({reason}), so the delivery times cannot be corrected"
+        ))),
+    };
+    Some(StampClock::Remote(comparison))
+}
+
+/// Answers each `instance_clock` request with how the clock of the instance
+/// it names compares with the clock of this daemon, as the watch of the
+/// instance knows it at the time of the request on `time`.
+pub(crate) async fn listen_for_instance_clock(
+    messenger: &MessengerHandle,
+    core_node_name: &str,
+    instance_id: &str,
+    node_name: &str,
+    time: TimeSource,
+    watches: TopicWatches,
+) -> Result<JoinHandle<Result<()>>> {
+    let mut endpoint = ServiceMessenger::listen(
+        messenger,
+        core_node_name,
+        instance_id,
+        SenderTarget::node(node_name, names::CORE_NODE_TAG)?,
+        ServiceId::InstanceClock.name(),
+    )
+    .await?;
+
+    let handle = tokio::spawn(async move {
+        endpoint
+            .handle_requests(move |request| {
+                let answer = answer_instance_clock(&request, &watches, time.now());
+                std::future::ready(into_service_answer(answer))
+            })
+            .await
+            .map_err(Into::into)
+    });
+    Ok(handle)
+}
+
+fn answer_instance_clock(
+    request: &ServiceRequestContext,
+    watches: &TopicWatches,
+    now: Instant,
+) -> Result<Payload> {
+    let request = InstanceClockRequest::decode(request.message().payload_bytes().as_ref())?;
+    Ok(instance_clock(watches, &request.instance_id, now).encode()?)
+}
+
+/// How the clock of the instance `instance_id` compares with the clock of this
+/// daemon at `now`: an instance the daemon does not follow does not run here.
+fn instance_clock(
+    watches: &TopicWatches,
+    instance_id: &str,
+    now: Instant,
+) -> InstanceClockResponse {
+    Name::new(instance_id)
+        .ok()
+        .and_then(|instance_id| watches.read(&instance_id, |watch| watch.instance_clock(now)))
+        .unwrap_or(InstanceClockResponse::NotRunning)
+}
+
+/// The offset this daemon measured to the clock of a peer daemon, or why it
+/// has none.
+pub(crate) type PeerClock = std::result::Result<ClockOffset, String>;
+
 /// The offset between the clock of this daemon and the clock of each peer
 /// daemon it compares delivery times with. A measured offset is kept for
 /// [`CLOCK_OFFSET_LIFETIME`], so the daemon measures the clock of a peer when
@@ -262,8 +454,7 @@ struct PeerClocksInner {
 /// The offset to one peer daemon, and when the daemon measured it.
 #[derive(Debug, Clone, Copy)]
 struct MeasuredOffset {
-    offset_ns: i64,
-    round_trip_ns: u64,
+    offset: ClockOffset,
     at: Instant,
 }
 
@@ -287,33 +478,28 @@ impl PeerClocks {
         }))
     }
 
-    /// How the clock of the daemon of `peer` compares with the clock of this
-    /// daemon: the offset it measured in the last [`CLOCK_OFFSET_LIFETIME`],
-    /// or one it measures now. A peer whose clock gives no answer is not
-    /// kept, so the next call asks it again.
-    pub(crate) async fn clock_of(&self, peer: &str) -> ProducerClock {
+    /// The offset from the clock of this daemon to the clock of the daemon of
+    /// `peer`: the one it measured in the last [`CLOCK_OFFSET_LIFETIME`], or
+    /// one it measures now. A peer whose clock gives no answer is not kept, so
+    /// the next call asks it again.
+    pub(crate) async fn clock_of(&self, peer: &str) -> PeerClock {
         let now = self.0.time.now();
         let kept = self.0.measured.lock().get(peer).copied();
         if let Some(kept) = kept
             && now.saturating_duration_since(kept.at) < CLOCK_OFFSET_LIFETIME
         {
-            return kept.clock();
+            return Ok(kept.offset);
         }
-        match self.measure(peer).await {
-            Ok(sync) => {
-                let measured = MeasuredOffset {
-                    offset_ns: sync.offset_ns,
-                    round_trip_ns: sync.round_trip_delay_ns,
-                    at: now,
-                };
-                self.0.measured.lock().insert(peer.to_owned(), measured);
-                measured.clock()
-            }
-            Err(reason) => ProducerClock::Unreachable {
-                core_node: peer.to_owned(),
-                reason,
-            },
-        }
+        let sync = self.measure(peer).await?;
+        let offset = ClockOffset {
+            offset_ns: sync.offset_ns,
+            round_trip_ns: sync.round_trip_delay_ns,
+        };
+        self.0
+            .measured
+            .lock()
+            .insert(peer.to_owned(), MeasuredOffset { offset, at: now });
+        Ok(offset)
     }
 
     /// The clock exchange with the shortest round trip among
@@ -365,15 +551,6 @@ impl PeerClocks {
                 unanswered(None, ServiceId::Clock.name()),
             )
             .await
-    }
-}
-
-impl MeasuredOffset {
-    fn clock(self) -> ProducerClock {
-        ProducerClock::Peer {
-            offset_ns: self.offset_ns,
-            round_trip_ns: self.round_trip_ns,
-        }
     }
 }
 
@@ -494,10 +671,10 @@ mod tests {
         let clocks = peer_clocks(&messenger, Arc::clone(&local), &ManualTime::new());
         assert_eq!(
             clocks.clock_of(PEER).await,
-            ProducerClock::Peer {
+            Ok(ClockOffset {
                 offset_ns: 5_000,
                 round_trip_ns: 100,
-            }
+            })
         );
         assert_eq!(local.read(), 0, "five exchanges read the clock ten times");
     }
@@ -527,10 +704,10 @@ mod tests {
         )
         .await;
         let clocks = peer_clocks(&messenger, Arc::clone(&local), &time);
-        let measured = ProducerClock::Peer {
+        let measured = Ok(ClockOffset {
             offset_ns: 0,
             round_trip_ns: 100,
-        };
+        });
         assert_eq!(clocks.clock_of(PEER).await, measured);
 
         let one_tick = Duration::from_nanos(1);
@@ -545,10 +722,10 @@ mod tests {
         time.advance(one_tick);
         assert_eq!(
             clocks.clock_of(PEER).await,
-            ProducerClock::Peer {
+            Ok(ClockOffset {
                 offset_ns: 700,
                 round_trip_ns: 200,
-            },
+            }),
             "one exchange answered, and the one after it failed"
         );
     }
@@ -568,10 +745,10 @@ mod tests {
         let clocks = peer_clocks(&messenger, Arc::clone(&local), &ManualTime::new());
         assert_eq!(
             clocks.clock_of(PEER).await,
-            ProducerClock::Peer {
+            Ok(ClockOffset {
                 offset_ns: 500,
                 round_trip_ns: 200,
-            }
+            })
         );
         assert_eq!(
             local.read(),
@@ -620,10 +797,10 @@ mod tests {
         let clocks = peer_clocks(&messenger, Arc::clone(&local), &time);
         assert!(matches!(
             clocks.clock_of(PEER).await,
-            ProducerClock::Peer {
+            Ok(ClockOffset {
                 round_trip_ns: 200,
                 ..
-            }
+            })
         ));
         assert_eq!(
             local.read(),
@@ -639,20 +816,152 @@ mod tests {
         let messenger = started_mock_messenger().await;
         let local = ScriptedClock::reading(&[1_000, 2_000, 2_400]);
         let clocks = peer_clocks(&messenger, Arc::clone(&local), &ManualTime::new());
-        let ProducerClock::Unreachable { core_node, reason } = clocks.clock_of(PEER).await else {
+        let Err(reason) = clocks.clock_of(PEER).await else {
             panic!("no daemon serves the clock of the peer");
         };
-        assert_eq!(core_node, PEER);
         assert!(!reason.is_empty());
         assert_eq!(local.read(), 2, "one exchange was tried, and no other");
 
         let _peer = peer_clock(&messenger, &[(2_700, 2_700)]).await;
         assert_eq!(
             clocks.clock_of(PEER).await,
-            ProducerClock::Peer {
+            Ok(ClockOffset {
                 offset_ns: 500,
                 round_trip_ns: 400,
-            }
+            })
+        );
+    }
+
+    // ─── The clock of a producer of another core node ────────────────────
+
+    fn camera() -> ProducerRef {
+        ProducerRef::new(PEER, "camera_1")
+    }
+
+    fn peer_leading_by(offset_ns: i64) -> ClockOffset {
+        ClockOffset {
+            offset_ns,
+            round_trip_ns: 400,
+        }
+    }
+
+    /// A producer that reads the clock of its daemon reads the clock this
+    /// daemon measured; one in the VM of its daemon reads that clock plus
+    /// the offset of the VM, and the two uncertainties add up.
+    #[test]
+    fn the_clock_of_a_remote_producer_is_the_clock_of_its_daemon_then_of_its_vm() {
+        assert_eq!(
+            remote_clock(
+                &camera(),
+                &Ok(peer_leading_by(5_000)),
+                Ok(InstanceClockResponse::DaemonClock)
+            ),
+            Some(StampClock::Remote(Ok(Correction {
+                offset_ns: 5_000,
+                uncertainty_ns: 200,
+            })))
+        );
+        assert_eq!(
+            remote_clock(
+                &camera(),
+                &Ok(peer_leading_by(5_000)),
+                Ok(InstanceClockResponse::VmClock(ClockOffset {
+                    offset_ns: -40_000_000,
+                    round_trip_ns: 1_000_000,
+                }))
+            ),
+            Some(StampClock::Remote(Ok(Correction {
+                offset_ns: -39_995_000,
+                uncertainty_ns: 500_200,
+            })))
+        );
+    }
+
+    /// A producer that the daemon of its core node does not run is gone.
+    #[test]
+    fn a_remote_producer_that_its_daemon_does_not_run_is_gone() {
+        assert_eq!(
+            remote_clock(
+                &camera(),
+                &Ok(peer_leading_by(0)),
+                Ok(InstanceClockResponse::NotRunning)
+            ),
+            None
+        );
+    }
+
+    /// With no comparison, the note says which clock is missing: the clock
+    /// of the peer daemon first, as nothing is corrected without it.
+    #[test]
+    fn a_remote_producer_with_no_comparison_has_the_note_of_the_missing_clock() {
+        let note = |peer: &PeerClock, instance| match remote_clock(&camera(), peer, instance) {
+            Some(StampClock::Remote(Err(note))) => note,
+            other => panic!("no comparison, got {other:?}"),
+        };
+        let unreachable: PeerClock = Err("no answer in 2 s".to_owned());
+        assert_eq!(
+            note(&unreachable, Ok(InstanceClockResponse::DaemonClock)),
+            "the clock of core node `core_b` gave no answer (no answer in 2 s), so the delivery \
+             times cannot be corrected; synchronize the machines with PTP or NTP"
+        );
+        assert_eq!(
+            note(&unreachable, Err("no answer".to_owned())),
+            note(&unreachable, Ok(InstanceClockResponse::DaemonClock)),
+        );
+        assert_eq!(
+            note(
+                &Ok(peer_leading_by(0)),
+                Ok(InstanceClockResponse::Unmeasured {
+                    reason: "no answer of its node yet".to_owned(),
+                })
+            ),
+            "core node `core_b` has not measured the clock of the VM in which instance \
+             `camera_1` runs (no answer of its node yet), so the delivery times cannot be \
+             corrected"
+        );
+        assert_eq!(
+            note(&Ok(peer_leading_by(0)), Err("no answer in 2 s".to_owned())),
+            "core node `core_b` gave no answer about the clock of instance `camera_1` (no answer \
+             in 2 s), so the delivery times cannot be corrected"
+        );
+    }
+
+    // ─── The clock of an instance of this daemon ─────────────────────────
+
+    /// The daemon answers for an instance it follows from its watch, and an
+    /// instance it does not follow does not run on it.
+    #[test]
+    fn the_daemon_answers_for_the_clock_of_the_instances_it_follows() {
+        use crate::services::node::topic_watch::{ClockHost, InstanceTopics, InstanceWatch};
+        let watches = TopicWatches::default();
+        let watch = |instance_id: &str, clock_host| {
+            InstanceWatch::new(
+                ProducerRef::new(OWN, instance_id),
+                "camera",
+                "v1",
+                InstanceTopics::default(),
+                clock_host,
+            )
+        };
+        let name = |instance_id: &str| Name::new(instance_id).expect("a valid id");
+        let _native = watches.follow(name("native_1"), watch("native_1", ClockHost::Machine));
+        let _boxed = watches.follow(name("boxed_1"), watch("boxed_1", ClockHost::Vm));
+        let now = Instant::now();
+        assert_eq!(
+            instance_clock(&watches, "native_1", now),
+            InstanceClockResponse::DaemonClock
+        );
+        assert!(matches!(
+            instance_clock(&watches, "boxed_1", now),
+            InstanceClockResponse::Unmeasured { .. }
+        ));
+        assert_eq!(
+            instance_clock(&watches, "gone_1", now),
+            InstanceClockResponse::NotRunning
+        );
+        assert_eq!(
+            instance_clock(&watches, "not a valid id", now),
+            InstanceClockResponse::NotRunning
         );
     }
 }

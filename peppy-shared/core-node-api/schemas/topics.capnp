@@ -6,7 +6,10 @@
 # and answers `node_topic_stats` with what it measured. Each daemon reads the
 # nodes it runs, judges each topic against the rate declared for it, and
 # answers `stack_topics` for its own instances. `peppy stack topics` asks
-# every live daemon and joins the answers on the publish key expression.
+# every live daemon and joins the answers on the publish key expression. A
+# daemon answers `instance_clock` with how the clock of one of its instances
+# compares with its own clock, which another daemon needs to correct the
+# delivery times of the messages of that instance.
 # See docs/src/content/docs/advanced_guides/stack_topics.mdx.
 
 # ─── node_topic_stats ────────────────────────────────────────────────────
@@ -26,6 +29,13 @@ struct NodeTopicStatsResponse {
     publishers @1 :List(NodePublisherStats);
     # One entry for each topic subscription of the node.
     subscriptions @2 :List(NodeSubscriptionStats);
+    # The wall times at which the node took the request and answered it, in
+    # nanoseconds since the Unix epoch, on the clock that stamps its messages,
+    # or both 0 when that clock had no time to give. With the times at which
+    # the asker sent the request and received the answer, on its own clock,
+    # they are one clock exchange.
+    wallReceivedNs @3 :UInt64;
+    wallAnsweredNs @4 :UInt64;
 }
 
 struct NodePublisherStats {
@@ -66,6 +76,39 @@ struct NodeSourceStats {
     # two clocks are read as they are, so a value is negative when the clock
     # of the publisher leads. Empty when the request asked for no samples.
     deliveryNs @4 :List(Int64);
+}
+
+# ─── instance_clock ──────────────────────────────────────────────────────
+
+struct InstanceClockRequest {
+    # The id of an instance of the answering daemon.
+    instanceId @0 :Text;
+}
+
+# How the clock that stamps the messages of one instance compares with the
+# clock of the daemon that runs it, which the `clock` service of that daemon
+# serves.
+struct InstanceClockResponse {
+    union {
+        # The instance does not run on the answering daemon.
+        notRunning @0 :Void;
+        # The instance reads the clock of the machine of the daemon.
+        daemonClock @1 :Void;
+        # The instance runs in the VM of the containers of the daemon, whose
+        # clock the daemon measured.
+        vmClock @2 :ClockOffset;
+        # The instance runs in the VM of the containers of the daemon, and
+        # the daemon has no measurement of its clock: the reason.
+        unmeasured @3 :Text;
+    }
+}
+
+# A clock that reads the clock of the daemon plus `offsetNs`, measured in a
+# clock exchange that took `roundTripNs`: the offset is exact to within half
+# of it.
+struct ClockOffset {
+    offsetNs @0 :Int64;
+    roundTripNs @1 :UInt64;
 }
 
 # ─── stack_topics ────────────────────────────────────────────────────────
@@ -180,16 +223,17 @@ struct TopicSource {
 enum ClockConfidence {
     # No message gave a delivery time.
     noSample @0;
-    # The publisher runs on the core node of the subscriber: one clock stamped
-    # both ends, and the delivery times are exact.
+    # The publisher and the subscriber read one clock of one core node: the
+    # clock of its machine, or the clock of the VM of its containers. One clock
+    # stamped both ends, and the delivery times are exact.
     sameHost @1;
-    # The publisher runs on another core node, and the delivery times are
-    # corrected with the measured offset between the clocks of the two
-    # daemons. They are exact to within `uncertaintyNs`.
+    # Two clocks stamped the two ends, and the delivery times are corrected
+    # with the measured offset between them. They are exact to within
+    # `uncertaintyNs`.
     corrected @2;
-    # The delivery times are not usable: the clocks of the two machines are
-    # too far apart, or the clock of the other daemon gave no answer. The
-    # numbers are 0, and `note` says why.
+    # The delivery times are not usable: the two clocks are too far apart, or
+    # an offset the correction needs has no measurement. The numbers are 0, and
+    # `note` says why.
     flagged @3;
 }
 
@@ -202,8 +246,9 @@ struct DeliveryLatency {
     meanNs @3 :UInt64;
     # The delivery times the numbers are computed from.
     count @4 :UInt64;
-    # Half the round trip of the clock exchange between the two daemons: how
-    # far a corrected delivery time can be from the real one. 0 on one host.
+    # Half the round trip of each clock exchange that measured the offset,
+    # added up: how far a corrected delivery time can be from the real one. 0
+    # with one clock.
     uncertaintyNs @5 :UInt64;
     # Why the delivery times are flagged; empty otherwise.
     note @6 :Text;

@@ -8,6 +8,12 @@
 //! instance, which `stack list` shows as `degraded`, and writes one line of
 //! the stack log when a topic falls below its rate and one when it is back.
 //!
+//! Each request is also a clock exchange: the answer holds the wall times at
+//! which the node took and answered it, which the monitor compares with the
+//! wall times of the daemon when it sent the request and received the
+//! answer. The watch of a node in the VM of the containers keeps the
+//! exchanges, which measure the clock of the VM.
+//!
 //! The monitor never touches the liveness of the instance: a slow topic does
 //! not make the instance `unhealthy`, and never causes a kill or a restart. A
 //! request the node does not answer leaves the watch as it is; whether the
@@ -17,16 +23,19 @@
 
 use super::common::unanswered;
 use super::stack_log::{StackLog, StackLogEvent};
-use super::topic_watch::{InstanceWatch, RateEdge, TopicRateChange, TopicWatches};
+use super::topic_watch::{ClockExchange, InstanceWatch, RateEdge, TopicRateChange, TopicWatches};
 use config::node::PairingParticipantDependency;
 use config::runtime::Name;
 use core_node_api::ServiceId;
-use core_node_api::encoding::{NodeTopicStatsRequest, NodeTopicStatsResponse};
+use core_node_api::encoding::{
+    AnswerWallTimes, ClockOffset, ClockResponse, NodeTopicStatsRequest, NodeTopicStatsResponse,
+};
 use node_stack::{NodeStack, TimeSource, TrackedNodeInstance, pairing_slot_view};
+use peppylib::clock::{ClockSource, ClockSync};
 use peppylib::messaging::{ProducerRef, SenderTarget, ServiceTarget};
 use peppylib::{MessengerHandle, PeppyResult, ServiceMessenger};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
@@ -36,26 +45,51 @@ use tracing::debug;
 pub struct TopicMonitorPolicy {
     /// Pause between two requests to the same instance.
     pub interval: Duration,
-    /// Budget for one request to a node for its topic measurements, and for
-    /// one clock exchange with a peer daemon. A request with no answer
+    /// Budget for one request to a node for its topic measurements, for one
+    /// clock exchange with a peer daemon, and for one question to a peer
+    /// daemon about the clock of its instance. A request with no answer
     /// inside it gives no measurement.
     pub timeout: Duration,
 }
 
-/// The topic monitors of a daemon: their cadence, and the watches they share
-/// with `stack_topics`.
-#[derive(Debug, Clone)]
+impl TopicMonitorPolicy {
+    /// The longest the daemon takes to answer `stack_topics`: it asks each
+    /// node for its measurements and lists the live core nodes at once,
+    /// within one [`Self::timeout`]; then it measures the clock of each peer
+    /// daemon, which ends before two of them, while it asks each peer daemon
+    /// about the clock of each of its instances, within one.
+    pub const fn stack_topics_answer_bound(&self) -> Duration {
+        self.timeout.saturating_mul(3)
+    }
+}
+
+/// The topic monitors of a daemon: their cadence, the watches they share with
+/// `stack_topics`, and the wall clock of the daemon.
+#[derive(Clone)]
 pub(crate) struct TopicMonitoring {
     pub(crate) policy: TopicMonitorPolicy,
     pub(crate) watches: TopicWatches,
+    /// The wall clock of the machine of the daemon, which stamps the end of
+    /// the daemon of each clock exchange with a node.
+    pub(crate) wall: Arc<dyn ClockSource>,
 }
 
 impl TopicMonitoring {
-    pub(crate) fn new(policy: TopicMonitorPolicy) -> Self {
+    pub(crate) fn new(policy: TopicMonitorPolicy, wall: Arc<dyn ClockSource>) -> Self {
         Self {
             policy,
             watches: TopicWatches::default(),
+            wall,
         }
+    }
+}
+
+impl std::fmt::Debug for TopicMonitoring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopicMonitoring")
+            .field("policy", &self.policy)
+            .field("watches", &self.watches)
+            .finish_non_exhaustive()
     }
 }
 
@@ -107,6 +141,49 @@ impl MeasuredNode {
             reply.payload_bytes().as_ref(),
         )?)
     }
+
+    /// Asks the node for what it measured of its topics, as
+    /// [`Self::topic_stats`] does, and gives with the answer the clock
+    /// exchange the request made: `wall` stamps the moments the daemon sent
+    /// the request and received the answer, and `time` gives the moment of
+    /// the exchange on the time of the stack.
+    pub(crate) async fn topic_stats_with_exchange(
+        &self,
+        time: &TimeSource,
+        timeout: Duration,
+        wall: &dyn ClockSource,
+    ) -> PeppyResult<(NodeTopicStatsResponse, Option<ClockExchange>)> {
+        let sent_ns = wall.now_ns().ok();
+        let answer = self.topic_stats(false, time, timeout).await?;
+        let received_ns = wall.now_ns().ok();
+        let exchange = clock_exchange(sent_ns, answer.wall_times, received_ns, time.now());
+        Ok((answer, exchange))
+    }
+}
+
+/// The clock exchange of a request the daemon sent at `sent_ns` and whose
+/// answer it received at `received_ns`, on its wall clock, which the node took
+/// and answered at `node`, on the clock that stamps its messages. `None` when
+/// one of the clocks had no time to give.
+fn clock_exchange(
+    sent_ns: Option<u64>,
+    node: Option<AnswerWallTimes>,
+    received_ns: Option<u64>,
+    at: Instant,
+) -> Option<ClockExchange> {
+    let (sent_ns, node, received_ns) = (sent_ns?, node?, received_ns?);
+    let sync = ClockSync::from_exchange(
+        sent_ns,
+        ClockResponse::new(sent_ns, node.received_ns, node.answered_ns),
+        received_ns,
+    );
+    Some(ClockExchange {
+        at,
+        offset: ClockOffset {
+            offset_ns: sync.offset_ns,
+            round_trip_ns: sync.round_trip_delay_ns,
+        },
+    })
 }
 
 pub(crate) struct TopicMonitorParams {
@@ -148,7 +225,12 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
         node,
         node_stack,
         stack_log,
-        monitoring: TopicMonitoring { policy, watches },
+        monitoring:
+            TopicMonitoring {
+                policy,
+                watches,
+                wall,
+            },
         watch,
         pairing_slots,
         shutdown_token,
@@ -185,9 +267,9 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 biased;
                 () = shutdown_token.cancelled() => return,
                 () = instance_done.cancelled() => return,
-                answer = node.topic_stats(false, &time, policy.timeout) => answer,
+                answer = node.topic_stats_with_exchange(&time, policy.timeout, wall.as_ref()) => answer,
             };
-            let answer = match answer {
+            let (answer, exchange) = match answer {
                 Ok(answer) => answer,
                 Err(error) => {
                     debug!(
@@ -208,7 +290,9 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
             if !is_judged(&node_stack, instance) {
                 return;
             }
-            let Some(observed) = watches.observe(&node.instance_id, &answer, &pairing_slots) else {
+            let Some(observed) =
+                watches.observe(&node.instance_id, &answer, &pairing_slots, exchange)
+            else {
                 return;
             };
             instance.set_flagged_topics(observed.flagged);
@@ -284,11 +368,12 @@ impl Drop for ClearedAtTheEnd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::node::topic_watch::InstanceTopics;
+    use crate::services::node::topic_watch::{ClockHost, InstanceTopics};
     use crate::services::tests::started_mock_messenger;
     use daemon_config::consts::PeppyDirs;
     use log_export::LogExporter;
     use node_stack::ManualTime;
+    use peppylib::clock::WallClockSource;
 
     const CORE_NODE: &str = "core_a";
     const INSTANCE: &str = "arm_1";
@@ -354,6 +439,7 @@ mod tests {
                 "arm",
                 node_tag,
                 InstanceTopics::default(),
+                ClockHost::Machine,
             ),
             pairing_slots: Vec::new(),
             shutdown_token: CancellationToken::new(),
@@ -368,10 +454,13 @@ mod tests {
     }
 
     fn idle_monitoring() -> TopicMonitoring {
-        TopicMonitoring::new(TopicMonitorPolicy {
-            interval: Duration::from_secs(1),
-            timeout: Duration::from_secs(1),
-        })
+        TopicMonitoring::new(
+            TopicMonitorPolicy {
+                interval: Duration::from_secs(1),
+                timeout: Duration::from_secs(1),
+            },
+            Arc::new(WallClockSource),
+        )
     }
 
     /// The watch of a process is followed when its monitor is spawned, before
@@ -451,5 +540,39 @@ mod tests {
 
         assert!(monitoring.watches.instance_ids().is_empty());
         assert_eq!(node_stack.instance_tasks().live(&instance_id()), 0);
+    }
+
+    /// The daemon sent the request at 1000 and received the answer at 1300 on
+    /// its clock; the node took it at 6000 and answered it at 6100 on its own.
+    /// The node took 100 of the 300, so the round trip is 200, and the clock
+    /// of the node leads by 4900.
+    #[test]
+    fn an_answer_with_the_wall_times_of_the_node_is_one_clock_exchange() {
+        let at = Instant::now();
+        let node = AnswerWallTimes::read(6_000, 6_100);
+        assert_eq!(
+            clock_exchange(Some(1_000), node, Some(1_300), at),
+            Some(ClockExchange {
+                at,
+                offset: ClockOffset {
+                    offset_ns: 4_900,
+                    round_trip_ns: 200,
+                },
+            })
+        );
+    }
+
+    /// A clock with no time to give, on either side, makes no exchange.
+    #[test]
+    fn a_missing_wall_time_makes_no_clock_exchange() {
+        let at = Instant::now();
+        let node = AnswerWallTimes::read(6_000, 6_100);
+        for (sent, node, received) in [
+            (None, node, Some(1_300)),
+            (Some(1_000), None, Some(1_300)),
+            (Some(1_000), node, None),
+        ] {
+            assert_eq!(clock_exchange(sent, node, received, at), None);
+        }
     }
 }

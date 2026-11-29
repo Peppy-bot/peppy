@@ -113,6 +113,10 @@ async fn a_node_answers_with_what_it_measured_of_its_topics() {
     assert_eq!(source.stream_id, with_samples.publishers[0].stream_id);
     assert_eq!((source.received, source.transport_lost), (3, 0));
     assert_eq!(source.delivery_ns.len(), 3, "one delivery time a message");
+    assert!(
+        with_samples.wall_times.is_some(),
+        "the answer gives the wall times of the node, which make a clock exchange"
+    );
 
     publish(&publisher, 2).await;
     let without_samples = poll_topic_stats(&client, false).await;

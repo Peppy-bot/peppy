@@ -706,6 +706,13 @@ impl TopicMeters {
         listed.subscriptions.clear();
     }
 
+    /// The wall time of the clock that stamps and times the messages of the
+    /// session, in nanoseconds since the Unix epoch, or `0` when the clock has
+    /// no time to give.
+    pub fn wall_now_ns(&self) -> u64 {
+        self.clock.now_ns()
+    }
+
     /// What the session measured up to now. The streams no publisher holds
     /// any more and the subscriptions that were dropped are not in it.
     pub fn snapshot(&self, samples: DeliverySamples) -> TopicStatsSnapshot {

@@ -184,7 +184,8 @@ fn two_daemons() -> Gathered {
                 joint_state(),
                 ("core_a", "arm_1"),
                 DeliveryLatency::Flagged {
-                    note: "the clocks of the two machines are too far apart".to_string(),
+                    note: "the clocks of the producer and of the subscriber are too far apart"
+                        .to_string(),
                 },
             )],
         )],
@@ -346,7 +347,7 @@ fn the_table_has_its_headers_and_a_note_for_each_flagged_latency() {
         notes,
         vec![
             "flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: the \
-             clocks of the two machines are too far apart"
+             clocks of the producer and of the subscriber are too far apart"
         ]
     );
 }
@@ -473,7 +474,7 @@ fn the_json_groups_the_subscribers_of_each_key_under_its_publisher() {
                         "mean_ns": null,
                         "count": null,
                         "uncertainty_ns": null,
-                        "note": "the clocks of the two machines are too far apart",
+                        "note": "the clocks of the producer and of the subscriber are too far apart",
                     },
                 },
             ],

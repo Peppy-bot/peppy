@@ -24,15 +24,17 @@ use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::{NodeInstancePlan, ProducerRef};
 use core_node::{ManualTime, TimeSource};
 use core_node_api::encoding::{
-    ClockRequest, ClockResponse, DeliveryLatency, LatencyStats, NodeInfoRequest, NodeInfoResponse,
-    NodePublisherStats, NodeSourceStats, NodeStopRequest, NodeSubscriptionStats,
-    NodeTopicStatsRequest, NodeTopicStatsResponse, PairTarget, PublishedTopic, RateCheck,
-    StackTopicsRequest, StackTopicsResponse, TopicOwnerKind,
+    ClockOffset, ClockRequest, ClockResponse, DeliveryLatency, InstanceClockRequest,
+    InstanceClockResponse, LatencyStats, NodeInfoRequest, NodeInfoResponse, NodePublisherStats,
+    NodeSourceStats, NodeStopRequest, NodeSubscriptionStats, NodeTopicStatsRequest,
+    NodeTopicStatsResponse, PairTarget, PublishedTopic, RateCheck, StackTopicsRequest,
+    StackTopicsResponse, TopicOwnerKind,
 };
 use core_node_api::{FlaggedTopic, InstanceHealth, InstanceState, SerializedInstance, ServiceId};
 use node_stack::action_log::test_support::lines_without_time;
 use peppylib::core_node::transport::poll_node_stop;
 use peppylib::messaging::{Failure, SenderTarget, ServiceAnswer, ServiceRequestContext};
+use peppylib::{CoreNodePresenceMessenger, LivelinessToken};
 use pmi::TopicWireSender;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -209,6 +211,7 @@ fn arm_measured(core_node: &str, second: u64, joint_states: u64) -> NodeTopicSta
             published: joint_states,
         }],
         subscriptions: Vec::new(),
+        wall_times: None,
     }
 }
 
@@ -410,6 +413,7 @@ fn viewer_measured(
                 delivery_ns,
             }],
         }],
+        wall_times: None,
     }
 }
 
@@ -505,12 +509,72 @@ async fn stack_topics_reports_what_each_instance_publishes_and_receives() {
     );
 }
 
-/// A viewer that receives the joint state of an arm on another core node:
-/// what `stack_topics` reports for it.
+/// The daemon of [`PEER`] as the daemon of a test sees it: its presence,
+/// and its answer to each `instance_clock` request. Both end when it drops.
+struct PeerDaemon {
+    _presence: LivelinessToken,
+    _instance_clock: common::AbortOnDrop<peppylib::PeppyResult<()>>,
+}
+
+impl PeerDaemon {
+    /// A daemon of [`PEER`] that is live and answers `instance_clock` for
+    /// `arm_9` with `answer`.
+    async fn answering(started: &StartedCoreNode, answer: InstanceClockResponse) -> Self {
+        let presence =
+            CoreNodePresenceMessenger::declare(&started.caller_handle, PEER, "core_b_root")
+                .await
+                .expect("the peer daemon declares its presence");
+        let instance_clock =
+            peer_daemon_service(started, PEER, ServiceId::InstanceClock, move |request| {
+                let request =
+                    InstanceClockRequest::decode(request.message().payload_bytes().as_ref())
+                        .expect("an instance clock request");
+                assert_eq!(request.instance_id, "arm_9");
+                std::future::ready(answer.encode().map_err(|error| {
+                    Failure::new(PeppyFailureKind::AttemptFailed, error.to_string())
+                }))
+            })
+            .await;
+        Self {
+            _presence: presence,
+            _instance_clock: instance_clock,
+        }
+    }
+}
+
+/// Serves the `clock` service of the daemon of [`PEER`], on a clock that
+/// leads the clock of this daemon by `leads_ns`, and counts its requests. The
+/// peer answers each exchange at once.
+async fn peer_clock_leading_by(
+    started: &StartedCoreNode,
+    leads_ns: u64,
+) -> (
+    common::AbortOnDrop<peppylib::PeppyResult<()>>,
+    Arc<Mutex<usize>>,
+) {
+    let requests = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&requests);
+    let service = peer_daemon_service(started, PEER, ServiceId::Clock, move |request| {
+        *counted.lock().unwrap() += 1;
+        let request = ClockRequest::decode(request.message().payload_bytes().as_ref())
+            .expect("a clock request");
+        let peer_time = request.client_send_time + leads_ns;
+        std::future::ready(
+            ClockResponse::new(request.client_send_time, peer_time, peer_time)
+                .encode()
+                .map_err(|error| Failure::new(PeppyFailureKind::AttemptFailed, error.to_string())),
+        )
+    })
+    .await;
+    (service, requests)
+}
+
+/// What `stack_topics` reports for a viewer that receives the joint state of
+/// the arm `arm_9` on [`PEER`]: each subscription of the viewer.
 async fn reported_from_a_peer_arm(
     started: &StartedCoreNode,
     delivery_ns: Vec<i64>,
-) -> DeliveryLatency {
+) -> StackTopicsResponse {
     let arm_dir = add_node(started, &arm_manifest()).await;
     let viewer = ScriptedNode::default();
     let viewer_dir = add_node(started, &viewer_manifest()).await;
@@ -528,40 +592,31 @@ async fn reported_from_a_peer_arm(
     let topics = poll_core_node(started, &StackTopicsRequest::new()).await;
     drop((arm_dir, viewer_dir));
     assert_eq!(topics.published, Vec::new(), "the arm runs on the peer");
+    topics
+}
+
+/// The delivery latency `stack_topics` reports from the arm on [`PEER`].
+async fn delivery_from_a_peer_arm(
+    started: &StartedCoreNode,
+    delivery_ns: Vec<i64>,
+) -> DeliveryLatency {
+    let topics = reported_from_a_peer_arm(started, delivery_ns).await;
     let source = &topics.subscriptions[0].sources[0];
     assert_eq!(source.from, ProducerRef::new(PEER, "arm_9"));
     source.delivery.clone()
 }
 
-/// The delivery times of a topic from another core node are corrected with
-/// the offset between the clocks of the two daemons, which this daemon
-/// measures against the `clock` service of the other one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn delivery_times_from_another_core_node_are_corrected_with_its_clock() {
-    /// How far the clock of the peer leads the clock of this daemon.
-    const PEER_LEADS_NS: u64 = 3_600 * SECOND_NS;
-    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
-    // The peer daemon answers each exchange at once, on a clock one hour
-    // ahead: the offset this daemon measures is that hour, less at most half
-    // the round trip of the exchange.
-    let _peer_clock = peer_daemon_service(&started, PEER, ServiceId::Clock, |request| {
-        let request = ClockRequest::decode(request.message().payload_bytes().as_ref())
-            .expect("a clock request");
-        let peer_time = request.client_send_time + PEER_LEADS_NS;
-        std::future::ready(
-            ClockResponse::new(request.client_send_time, peer_time, peer_time)
-                .encode()
-                .map_err(|error| Failure::new(PeppyFailureKind::AttemptFailed, error.to_string())),
-        )
-    })
-    .await;
+const HOUR_NS: u64 = 3_600 * SECOND_NS;
 
-    // The producer stamped each message with a clock one hour ahead, so each
-    // raw delivery time is one hour too short. Corrected, each one is about
-    // 2 s: far above the error of the offset, whatever the speed of the host.
-    let hour_ns = i64::try_from(PEER_LEADS_NS).expect("an hour fits");
-    let raw_ns = 2 * i64::try_from(SECOND_NS).expect("a second fits") - hour_ns;
-    let delivery = reported_from_a_peer_arm(&started, vec![raw_ns; 3]).await;
+/// A delivery time of 2 s, as a clock that leads the clock of this daemon by
+/// `leads_ns` makes it look.
+fn two_seconds_stamped_ahead_by(leads_ns: u64) -> i64 {
+    let two_seconds = i64::try_from(2 * SECOND_NS).expect("two seconds fit");
+    two_seconds - i64::try_from(leads_ns).expect("the lead fits")
+}
+
+/// Asserts that `delivery` is corrected to 2 s, to within its uncertainty.
+fn assert_corrected_to_two_seconds(delivery: &DeliveryLatency) {
     let DeliveryLatency::Corrected {
         stats,
         uncertainty_ns,
@@ -572,9 +627,60 @@ async fn delivery_times_from_another_core_node_are_corrected_with_its_clock() {
     assert_eq!(stats.count, 3);
     let two_seconds = 2 * SECOND_NS;
     assert!(
-        stats.p50_ns <= two_seconds && two_seconds - stats.p50_ns <= uncertainty_ns,
-        "2 s less the error of the offset, which is at most {uncertainty_ns} ns: {stats:?}"
+        stats.p50_ns.abs_diff(two_seconds) <= *uncertainty_ns,
+        "2 s to within the error of the correction, which is at most {uncertainty_ns} ns: \
+         {stats:?}"
     );
+}
+
+/// The delivery times of a topic from another core node are corrected with
+/// the offset between the clocks of the two daemons, which this daemon
+/// measures against the `clock` service of the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delivery_times_from_another_core_node_are_corrected_with_its_clock() {
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let _peer = PeerDaemon::answering(&started, InstanceClockResponse::DaemonClock).await;
+    // The clock of the peer leads by one hour: the offset this daemon
+    // measures is that hour, less at most half the round trip of the
+    // exchange.
+    let _peer_clock = peer_clock_leading_by(&started, HOUR_NS).await;
+
+    // The producer stamped each message with the clock of its daemon, so each
+    // raw delivery time is one hour too short. Corrected, each one is about
+    // 2 s: far above the error of the offset, whatever the speed of the host.
+    let raw_ns = two_seconds_stamped_ahead_by(HOUR_NS);
+    assert_corrected_to_two_seconds(&delivery_from_a_peer_arm(&started, vec![raw_ns; 3]).await);
+}
+
+/// A producer in the VM of the containers of another core node stamps its
+/// messages with the clock of that VM: the delivery times are corrected with
+/// the offset to the clock of its daemon, then the offset of the VM that
+/// daemon measured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delivery_times_from_the_vm_of_another_core_node_are_corrected_with_both_clocks() {
+    /// How far the clock of the VM lags the clock of its daemon.
+    const VM_LAGS_NS: u64 = 40_000_000;
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let _peer = PeerDaemon::answering(
+        &started,
+        InstanceClockResponse::VmClock(ClockOffset {
+            offset_ns: -i64::try_from(VM_LAGS_NS).expect("the lag fits"),
+            round_trip_ns: 2_000_000,
+        }),
+    )
+    .await;
+    let _peer_clock = peer_clock_leading_by(&started, HOUR_NS).await;
+
+    let raw_ns = two_seconds_stamped_ahead_by(HOUR_NS - VM_LAGS_NS);
+    let delivery = delivery_from_a_peer_arm(&started, vec![raw_ns; 3]).await;
+    let DeliveryLatency::Corrected { uncertainty_ns, .. } = &delivery else {
+        panic!("the delivery times are corrected, got {delivery:?}");
+    };
+    assert!(
+        *uncertainty_ns >= 1_000_000,
+        "the uncertainty holds half the round trip of the VM: {uncertainty_ns} ns"
+    );
+    assert_corrected_to_two_seconds(&delivery);
 }
 
 /// With no answer from the clock of the other daemon, the delivery times
@@ -582,7 +688,8 @@ async fn delivery_times_from_another_core_node_are_corrected_with_its_clock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delivery_times_from_a_core_node_with_no_clock_are_flagged() {
     let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
-    let delivery = reported_from_a_peer_arm(&started, vec![1_000, 2_000]).await;
+    let _peer = PeerDaemon::answering(&started, InstanceClockResponse::DaemonClock).await;
+    let delivery = delivery_from_a_peer_arm(&started, vec![1_000, 2_000]).await;
     let DeliveryLatency::Flagged { note } = delivery else {
         panic!("the delivery times are flagged, got {delivery:?}");
     };
@@ -594,6 +701,48 @@ async fn delivery_times_from_a_core_node_with_no_clock_are_flagged() {
         note.ends_with("synchronize the machines with PTP or NTP"),
         "{note}"
     );
+}
+
+/// The producer of a source is on a core node that has no daemon now: the
+/// source is left out, and the daemon asks no clock of that core node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_from_a_core_node_with_no_daemon_is_left_out() {
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let (_peer_clock, clock_requests) = peer_clock_leading_by(&started, 0).await;
+    let topics = reported_from_a_peer_arm(&started, vec![1_000, 2_000]).await;
+    assert_eq!(topics.subscriptions, Vec::new());
+    assert_eq!(*clock_requests.lock().unwrap(), 0, "no clock was asked");
+}
+
+/// The daemon of the core node of the producer does not run it: the source
+/// is left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_whose_producer_its_daemon_does_not_run_is_left_out() {
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let _peer = PeerDaemon::answering(&started, InstanceClockResponse::NotRunning).await;
+    let _peer_clock = peer_clock_leading_by(&started, 0).await;
+    let topics = reported_from_a_peer_arm(&started, vec![1_000, 2_000]).await;
+    assert_eq!(topics.subscriptions, Vec::new());
+}
+
+/// The daemon answers `instance_clock` for the instances it runs: an
+/// instance of a node that runs as a process of the machine reads the clock
+/// of the daemon, and an instance it does not run is not running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_answers_for_the_clock_of_its_instances() {
+    let arm = ScriptedNode::default();
+    let (started, _arm_dir, _arm_probes, _arm_stats) = daemon_with_an_arm(&arm).await;
+    let ask = async |instance_id: &str| {
+        poll_core_node(
+            &started,
+            &InstanceClockRequest {
+                instance_id: instance_id.to_owned(),
+            },
+        )
+        .await
+    };
+    assert_eq!(ask(ARM_ID).await, InstanceClockResponse::DaemonClock);
+    assert_eq!(ask("gone_1").await, InstanceClockResponse::NotRunning);
 }
 
 /// The watch of an instance leaves with the instance: once it stopped, the
@@ -973,6 +1122,7 @@ async fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
             taken_at_ns: second * SECOND_NS,
             publishers: Vec::new(),
             subscriptions: Vec::new(),
+            wall_times: None,
         });
         turn(&started, 3).await;
     }

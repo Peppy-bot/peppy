@@ -994,6 +994,16 @@ impl Apptainer {
         }
     }
 
+    /// Whether a container runs in a VM, which reads a clock of its own:
+    /// `Backend::Lima`. A container of `Backend::Native` shares the kernel of
+    /// the host, and so its clock.
+    pub fn runs_in_a_vm(&self) -> bool {
+        match &self.backend {
+            Backend::Native { .. } => false,
+            Backend::Lima { .. } => true,
+        }
+    }
+
     /// Ensure that the given host paths are accessible inside the execution
     /// environment.
     ///

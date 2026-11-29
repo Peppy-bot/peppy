@@ -1,8 +1,9 @@
 //! Cap'n Proto encoding of the measurements of the topics of a running stack.
 //!
 //! See [`topics.capnp`](../../schemas/topics.capnp): what a node measured of
-//! its own topics (`node_topic_stats`), and what a daemon answers for the
-//! instances it runs (`stack_topics`).
+//! its own topics (`node_topic_stats`), how the clock of an instance compares
+//! with the clock of its daemon (`instance_clock`), and what a daemon answers
+//! for the instances it runs (`stack_topics`).
 
 use capnp::message::Builder;
 use config::rate::{MeasuredHz, RateHz};
@@ -52,6 +53,31 @@ pub struct NodeTopicStatsResponse {
     pub publishers: Vec<NodePublisherStats>,
     /// One entry for each topic subscription of the node.
     pub subscriptions: Vec<NodeSubscriptionStats>,
+    /// The wall times at which the node took the request and answered it,
+    /// on the clock that stamps its messages; `None` when that clock had no
+    /// time to give.
+    pub wall_times: Option<AnswerWallTimes>,
+}
+
+/// The wall times of the node at which it took one request and answered it,
+/// in nanoseconds since the Unix epoch. With the times at which the asker
+/// sent the request and received the answer, on its own clock, they are one
+/// clock exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnswerWallTimes {
+    pub received_ns: u64,
+    pub answered_ns: u64,
+}
+
+impl AnswerWallTimes {
+    /// The times a node read, or `None` when its clock gave no time for one
+    /// of them: a time of 0 is no time.
+    pub fn read(received_ns: u64, answered_ns: u64) -> Option<Self> {
+        (received_ns != 0 && answered_ns != 0).then_some(Self {
+            received_ns,
+            answered_ns,
+        })
+    }
 }
 
 /// What a node measured of the messages it publishes on one key.
@@ -103,6 +129,10 @@ impl NodeTopicStatsResponse {
             let mut response =
                 builder.init_root::<topics_capnp::node_topic_stats_response::Builder<'_>>();
             response.set_taken_at_ns(self.taken_at_ns);
+            if let Some(wall_times) = self.wall_times {
+                response.set_wall_received_ns(wall_times.received_ns);
+                response.set_wall_answered_ns(wall_times.answered_ns);
+            }
             {
                 let count = capnp_list_len(self.publishers.len(), "publishers")?;
                 let mut publishers = response.reborrow().init_publishers(count);
@@ -177,6 +207,105 @@ impl NodeTopicStatsResponse {
             taken_at_ns: response.get_taken_at_ns(),
             publishers,
             subscriptions,
+            wall_times: AnswerWallTimes::read(
+                response.get_wall_received_ns(),
+                response.get_wall_answered_ns(),
+            ),
+        })
+    }
+}
+
+// ─── instance_clock ──────────────────────────────────────────────────────
+
+/// Asks a daemon how the clock of one of its instances compares with its
+/// own clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceClockRequest {
+    /// The id of an instance of the answering daemon.
+    pub instance_id: String,
+}
+
+impl InstanceClockRequest {
+    pub fn encode(&self) -> Result<Payload> {
+        let mut builder = Builder::new_default();
+        builder
+            .init_root::<topics_capnp::instance_clock_request::Builder<'_>>()
+            .set_instance_id(&self.instance_id);
+        encode_message(&builder)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        let reader = decode_message(data)?;
+        let request = reader.get_root::<topics_capnp::instance_clock_request::Reader<'_>>()?;
+        Ok(Self {
+            instance_id: required_text(request.get_instance_id()?.to_str()?, "instance_id")?,
+        })
+    }
+}
+
+/// A clock that reads the clock of a daemon plus `offset_ns`, measured in a
+/// clock exchange that took `round_trip_ns`: the offset is exact to within
+/// half of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockOffset {
+    pub offset_ns: i64,
+    pub round_trip_ns: u64,
+}
+
+/// How the clock that stamps the messages of one instance compares with the
+/// clock of the daemon that runs it, which the `clock` service of that daemon
+/// serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstanceClockResponse {
+    /// The instance does not run on the answering daemon.
+    NotRunning,
+    /// The instance reads the clock of the machine of the daemon.
+    DaemonClock,
+    /// The instance runs in the VM of the containers of the daemon, whose
+    /// clock the daemon measured.
+    VmClock(ClockOffset),
+    /// The instance runs in the VM of the containers of the daemon, and the
+    /// daemon has no measurement of its clock, for `reason`.
+    Unmeasured { reason: String },
+}
+
+impl InstanceClockResponse {
+    pub fn encode(&self) -> Result<Payload> {
+        let mut builder = Builder::new_default();
+        {
+            let mut response =
+                builder.init_root::<topics_capnp::instance_clock_response::Builder<'_>>();
+            match self {
+                Self::NotRunning => response.set_not_running(()),
+                Self::DaemonClock => response.set_daemon_clock(()),
+                Self::VmClock(offset) => {
+                    let mut vm_clock = response.init_vm_clock();
+                    vm_clock.set_offset_ns(offset.offset_ns);
+                    vm_clock.set_round_trip_ns(offset.round_trip_ns);
+                }
+                Self::Unmeasured { reason } => response.set_unmeasured(reason),
+            }
+        }
+        encode_message(&builder)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        use topics_capnp::instance_clock_response::Which;
+        let reader = decode_message(data)?;
+        let response = reader.get_root::<topics_capnp::instance_clock_response::Reader<'_>>()?;
+        Ok(match response.which()? {
+            Which::NotRunning(()) => Self::NotRunning,
+            Which::DaemonClock(()) => Self::DaemonClock,
+            Which::VmClock(offset) => {
+                let offset = offset?;
+                Self::VmClock(ClockOffset {
+                    offset_ns: offset.get_offset_ns(),
+                    round_trip_ns: offset.get_round_trip_ns(),
+                })
+            }
+            Which::Unmeasured(reason) => Self::Unmeasured {
+                reason: required_text(reason?.to_str()?, "unmeasured")?,
+            },
         })
     }
 }
@@ -479,20 +608,21 @@ pub struct LatencyStats {
 pub enum DeliveryLatency {
     /// No message gave a delivery time.
     NoSample,
-    /// The publisher runs on the core node of the subscriber: one clock
-    /// stamped both ends, and the delivery times are exact.
+    /// The publisher and the subscriber read one clock of one core node: the
+    /// clock of its machine, or the clock of the VM of its containers. One
+    /// clock stamped both ends, and the delivery times are exact.
     SameHost(LatencyStats),
-    /// The publisher runs on another core node, and the delivery times are
-    /// corrected with the measured offset between the clocks of the two
-    /// daemons. A delivery time is exact to within `uncertainty_ns`, half
-    /// the round trip of the clock exchange.
+    /// Two clocks stamped the two ends, and the delivery times are corrected
+    /// with the measured offset between them. A delivery time is exact to
+    /// within `uncertainty_ns`: half the round trip of each clock exchange
+    /// that measured the offset, added up.
     Corrected {
         stats: LatencyStats,
         uncertainty_ns: u64,
     },
-    /// The delivery times are not usable, and `note` says why: the clocks of
-    /// the two machines are too far apart, or the clock of the other daemon
-    /// gave no answer.
+    /// The delivery times are not usable, and `note` says why: the two clocks
+    /// are too far apart, or an offset the correction needs has no
+    /// measurement.
     Flagged { note: String },
 }
 
@@ -749,6 +879,14 @@ impl crate::encoding::Wire for NodeTopicStatsResponse {
     type Root = topics_capnp::node_topic_stats_response::Owned;
 }
 
+impl crate::encoding::Wire for InstanceClockRequest {
+    type Root = topics_capnp::instance_clock_request::Owned;
+}
+
+impl crate::encoding::Wire for InstanceClockResponse {
+    type Root = topics_capnp::instance_clock_response::Owned;
+}
+
 impl crate::encoding::Wire for StackTopicsRequest {
     type Root = topics_capnp::stack_topics_request::Owned;
 }
@@ -874,6 +1012,10 @@ mod tests {
                     delivery_ns: vec![250, -500, i64::MAX, i64::MIN],
                 }],
             }],
+            wall_times: Some(AnswerWallTimes {
+                received_ns: 1_700_000_000_000_000_000,
+                answered_ns: u64::MAX,
+            }),
         };
         let bytes = answer.encode().expect("encode");
         assert_eq!(
@@ -890,6 +1032,59 @@ mod tests {
             NodeTopicStatsResponse::decode(&bytes).expect("decode"),
             answer
         );
+    }
+
+    /// A clock that gave no time for one of the two moments gives no wall
+    /// times: a time of 0 is no time.
+    #[test]
+    fn a_node_answer_with_a_wall_time_of_zero_has_no_wall_times() {
+        for (received_ns, answered_ns) in [(0, 0), (0, 5), (5, 0)] {
+            assert_eq!(AnswerWallTimes::read(received_ns, answered_ns), None);
+        }
+        assert_eq!(
+            AnswerWallTimes::read(4, 5),
+            Some(AnswerWallTimes {
+                received_ns: 4,
+                answered_ns: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn an_instance_clock_request_round_trips() {
+        let request = InstanceClockRequest {
+            instance_id: "camera_1".to_string(),
+        };
+        let bytes = request.encode().expect("encode");
+        assert_eq!(
+            InstanceClockRequest::decode(&bytes).expect("decode"),
+            request
+        );
+    }
+
+    #[test]
+    fn each_instance_clock_answer_round_trips() {
+        for answer in [
+            InstanceClockResponse::NotRunning,
+            InstanceClockResponse::DaemonClock,
+            InstanceClockResponse::VmClock(ClockOffset {
+                offset_ns: -40_000_000,
+                round_trip_ns: 900_000,
+            }),
+            InstanceClockResponse::VmClock(ClockOffset {
+                offset_ns: i64::MIN,
+                round_trip_ns: u64::MAX,
+            }),
+            InstanceClockResponse::Unmeasured {
+                reason: "no answer of the node yet".to_string(),
+            },
+        ] {
+            let bytes = answer.encode().expect("encode");
+            assert_eq!(
+                InstanceClockResponse::decode(&bytes).expect("decode"),
+                answer
+            );
+        }
     }
 
     #[test]

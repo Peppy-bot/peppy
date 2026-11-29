@@ -60,6 +60,7 @@ fn pinned_service_name(id: ServiceId) -> &'static str {
         ServiceId::RepoList => "repo_list",
         ServiceId::RepoRemove => "repo_remove",
         ServiceId::StackTopics => "stack_topics",
+        ServiceId::InstanceClock => "instance_clock",
         ServiceId::NodeTopicStats => "node_topic_stats",
     }
 }
@@ -242,6 +243,10 @@ fn spot_check_codec_roundtrip_and_registry_root() {
         (
             ServiceId::StackTopics.descriptor(),
             "topics.capnp:StackTopicsRequest",
+        ),
+        (
+            ServiceId::InstanceClock.descriptor(),
+            "topics.capnp:InstanceClockRequest",
         ),
         (
             ServiceId::NodeTopicStats.descriptor(),

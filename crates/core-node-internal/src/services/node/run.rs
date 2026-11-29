@@ -12,7 +12,7 @@ use super::supervisor::{RestartTarget, RunOutcome, log_next_attempt, spawn_next_
 use super::topic_monitor::{
     MeasuredNode, TopicMonitorParams, TopicMonitoring, spawn_topic_monitor,
 };
-use super::topic_watch::{DocumentRates, InstanceTopics, InstanceWatch};
+use super::topic_watch::{ClockHost, DocumentRates, InstanceTopics, InstanceWatch};
 use super::{FeedbackLine, RelationshipCoordinators};
 use crate::Result;
 use crate::services::credentials::DaemonKeys;
@@ -1582,7 +1582,9 @@ async fn process_node_run(
     //  - Native (Linux): `None`: Apptainer shares the host network namespace,
     //    so `127.0.0.1` already reaches the host router and the node follows the
     //    daemon's messaging topology exactly like a process node.
-    let container_gateway = if is_container {
+    // A container in a VM also stamps its messages with the clock of the VM,
+    // which the topic monitor measures.
+    let (container_gateway, clock_host) = if is_container {
         // Both halves are blocking work (building the facade probes the host
         // runtime, and the refusal below reads the execution environment's
         // config off disk), so they share one trip to the blocking pool rather
@@ -1636,9 +1638,14 @@ async fn process_node_run(
             }
         };
 
-        apptainer.host_gateway()
+        let clock_host = if apptainer.runs_in_a_vm() {
+            ClockHost::Vm
+        } else {
+            ClockHost::Machine
+        };
+        (apptainer.host_gateway(), clock_host)
     } else {
-        None
+        (None, ClockHost::Machine)
     };
 
     // Build the config the spawned process receives: a copy of `runtime_config`
@@ -2019,6 +2026,7 @@ async fn process_node_run(
                     runtime_config.node_name.as_str(),
                     &tag,
                     topics,
+                    clock_host,
                 ),
                 pairing_slots: node_config
                     .manifest

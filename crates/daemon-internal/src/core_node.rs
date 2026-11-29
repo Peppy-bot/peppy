@@ -61,6 +61,12 @@ const TOPIC_MONITOR: TopicMonitorPolicy = TopicMonitorPolicy {
     timeout: Duration::from_secs(2),
 };
 
+/// The longest the daemon takes to answer `stack_topics` (see
+/// `TopicMonitorPolicy::stack_topics_answer_bound`): `peppy stack topics`
+/// waits longer than this for each daemon, so a live daemon is never reported
+/// as one with no answer.
+pub const STACK_TOPICS_ANSWER_BOUND: Duration = TOPIC_MONITOR.stack_topics_answer_bound();
+
 // The kill follows the unhealthy edge (`spawn_health_monitor` asserts the
 // same for an injected policy), and the silence that kills outlasts the
 // router watchdog's worst-case recovery with the probes in flight when the

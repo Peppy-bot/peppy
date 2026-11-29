@@ -330,6 +330,18 @@ methods! {
             response: StackTopicsResponse,
             schema: "topics.capnp",
         }
+        /// How the clock that stamps the messages of one instance of this
+        /// daemon compares with the clock of the daemon. The daemon of a
+        /// subscriber on another core node asks it to correct the delivery
+        /// times of the messages of that instance.
+        InstanceClock {
+            name: "instance_clock",
+            host: CoreNodeDaemon,
+            summary: "Tell how the clock of one instance of this daemon compares with the clock of the daemon.",
+            request: InstanceClockRequest,
+            response: InstanceClockResponse,
+            schema: "topics.capnp",
+        }
         /// Framework service every spawned node exposes. The daemon polls it
         /// on a fixed cadence to check the rate of each topic, and when it
         /// answers `stack_topics`.

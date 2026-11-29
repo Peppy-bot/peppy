@@ -20,8 +20,9 @@ use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::Name;
 use config::runtime::ProducerRef;
 use core_node_api::encoding::{
-    DeliveryLatency, LatencyStats, NodeSubscriptionStats, NodeTopicStatsResponse, PublishedTopic,
-    RateCheck, TopicName, TopicOwnerKind, TopicSource, TopicSubscription,
+    ClockOffset, DeliveryLatency, InstanceClockResponse, LatencyStats, NodeSubscriptionStats,
+    NodeTopicStatsResponse, PublishedTopic, RateCheck, TopicName, TopicOwnerKind, TopicSource,
+    TopicSubscription,
 };
 use core_node_api::{FlaggedTopic, SerializedPairingSlot};
 use daemon_config::repository::{PinKind, PinnedDocument};
@@ -31,7 +32,7 @@ use pmi::{SenderTarget, TopicPublishKey, TopicWireSender, WirePeer};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The shortest window the rate of a topic is measured over.
 pub(crate) const MIN_RATE_WINDOW: Duration = Duration::from_secs(5);
@@ -48,6 +49,13 @@ pub(crate) const CLEAR_AT: f64 = 0.85;
 /// A delivery time above this is not a delivery time: the clocks that stamped
 /// its two ends disagree.
 const IMPLAUSIBLE_DELIVERY_NS: i128 = 5_000_000_000;
+/// How long a measured offset between two clocks is used: the offset to the
+/// clock of a peer daemon, and the offset to the clock of the VM of the
+/// containers, which the answers of each node in it measure.
+pub(crate) const CLOCK_OFFSET_LIFETIME: Duration = Duration::from_secs(30);
+/// How many clock exchanges with one node the daemon keeps at the most, so
+/// a monitor that asks more often than once a second keeps no more of them.
+const KEPT_CLOCK_EXCHANGES: usize = 64;
 
 /// The window the rate of a topic is measured over: [`MIN_RATE_WINDOW`], or
 /// [`WINDOW_PERIODS`] periods of the declared rate when that is longer.
@@ -552,52 +560,146 @@ pub(crate) struct TopicRateChange {
     pub(crate) flagged: FlaggedTopic,
 }
 
-/// How the clock that stamped the messages of a source compares with the
-/// clock of the daemon that reads their delivery times.
+/// The clock the node of an instance stamps its messages with, as the daemon
+/// that runs it knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClockHost {
+    /// The clock of the machine of the daemon: a node that runs as a process
+    /// of the machine, or in a container that shares its kernel.
+    Machine,
+    /// The clock of the VM in which the daemon runs its containers, as on
+    /// macOS: a clock of its own, which the daemon measures.
+    Vm,
+}
+
+/// How a clock compares with the clock of this daemon: it reads the clock of
+/// this daemon plus `offset_ns`, exact to within `uncertainty_ns`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Correction {
+    pub(crate) offset_ns: i64,
+    pub(crate) uncertainty_ns: u64,
+}
+
+impl Correction {
+    /// The clock of this daemon itself.
+    const NONE: Self = Self {
+        offset_ns: 0,
+        uncertainty_ns: 0,
+    };
+
+    /// The correction a clock exchange measured: exact to within half its
+    /// round trip, rounded up as the offset is rounded to a whole
+    /// nanosecond.
+    pub(crate) fn measured(offset: ClockOffset) -> Self {
+        Self {
+            offset_ns: offset.offset_ns,
+            uncertainty_ns: offset.round_trip_ns.div_ceil(2),
+        }
+    }
+
+    /// The correction of a clock that reads the clock `self` corrects, plus
+    /// `then`: the two offsets add up, and so do the two uncertainties.
+    pub(crate) fn then(self, then: Self) -> Self {
+        Self {
+            offset_ns: self.offset_ns.saturating_add(then.offset_ns),
+            uncertainty_ns: self.uncertainty_ns.saturating_add(then.uncertainty_ns),
+        }
+    }
+}
+
+/// How a clock compares with the clock of this daemon, or the note that says
+/// why the daemon cannot tell.
+pub(crate) type ClockComparison = Result<Correction, String>;
+
+/// The clock that stamped one end of a delivery, as this daemon knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProducerClock {
-    /// The producer runs on this daemon: one clock stamped both ends.
-    SameHost,
-    /// The producer runs on the daemon of another core node, whose clock
-    /// reads this daemon's clock plus `offset_ns`, measured in an exchange
-    /// that took `round_trip_ns`.
-    Peer { offset_ns: i64, round_trip_ns: u64 },
-    /// The clock of the daemon of the producer gave no answer, for `reason`.
-    Unreachable { core_node: String, reason: String },
+pub(crate) enum StampClock {
+    /// The clock of the machine of this daemon.
+    Machine,
+    /// The clock of the VM in which this daemon runs its containers.
+    Vm(ClockComparison),
+    /// A clock of another core node: of its machine, or of its VM.
+    Remote(ClockComparison),
+}
+
+impl StampClock {
+    /// Whether `self` and `other` are one clock: the clock of the machine of
+    /// this daemon, or the clock of its VM. Two clocks of other core nodes are
+    /// never taken as one.
+    fn is_the_clock_of(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Machine, Self::Machine) | (Self::Vm(_), Self::Vm(_))
+        )
+    }
+
+    fn comparison(&self) -> ClockComparison {
+        match self {
+            Self::Machine => Ok(Correction::NONE),
+            Self::Vm(comparison) | Self::Remote(comparison) => comparison.clone(),
+        }
+    }
+}
+
+/// How the delivery times of one source are read, from the two clocks that
+/// stamped their two ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeliveryClocks {
+    /// One clock stamped both ends: the delivery times are exact.
+    OneClock,
+    /// Two clocks: each delivery time is corrected by `offset_ns`, and is
+    /// exact to within `uncertainty_ns`.
+    Corrected(Correction),
+    /// The two clocks could not be compared, as `note` says.
+    Uncompared { note: String },
+}
+
+impl DeliveryClocks {
+    /// How the delivery times of the messages `producer` stamped and
+    /// `subscriber` timed are read. A delivery time is the time of the
+    /// subscriber less the time of the producer, so it is corrected by the
+    /// offset of the clock of the producer less the offset of the clock of the
+    /// subscriber.
+    pub(crate) fn of(producer: &StampClock, subscriber: &StampClock) -> Self {
+        if producer.is_the_clock_of(subscriber) {
+            return Self::OneClock;
+        }
+        match (producer.comparison(), subscriber.comparison()) {
+            (Ok(producer), Ok(subscriber)) => Self::Corrected(Correction {
+                offset_ns: producer.offset_ns.saturating_sub(subscriber.offset_ns),
+                uncertainty_ns: producer
+                    .uncertainty_ns
+                    .saturating_add(subscriber.uncertainty_ns),
+            }),
+            (Err(note), _) | (_, Err(note)) => Self::Uncompared { note },
+        }
+    }
 }
 
 /// The delivery latency the delivery times `raw_ns` of one source give: each
-/// one the wall time of the arrival, on the clock of this daemon, less the
-/// wall time the producer stamped, on the clock `clock` describes.
+/// one the wall time of the arrival, on the clock of the subscriber, less the
+/// wall time the producer stamped, on its own clock. `clocks` says how the
+/// two clocks compare.
 ///
-/// A delivery time across two machines is corrected with the offset between
-/// their clocks, which is exact to within half the round trip of the
-/// exchange that measured it. A corrected time below zero by no more than
-/// that is zero. One below it, or above 5 s, says the clocks disagree, and
-/// the delivery times are flagged with no number.
-pub(crate) fn delivery_latency(raw_ns: &[i64], clock: &ProducerClock) -> DeliveryLatency {
+/// A corrected delivery time is exact to within the uncertainty of the
+/// correction. A corrected time below zero by no more than that is zero. One
+/// below it, or above 5 s, says the clocks disagree, and the delivery times
+/// are flagged with no number.
+pub(crate) fn delivery_latency(raw_ns: &[i64], clocks: &DeliveryClocks) -> DeliveryLatency {
     if raw_ns.is_empty() {
         return DeliveryLatency::NoSample;
     }
-    // The offset to add to each delivery time and how far it can be wrong,
-    // for a producer on another machine: half the round trip, rounded up as
-    // the offset is rounded to a whole nanosecond.
-    let correction = match clock {
-        ProducerClock::SameHost => None,
-        ProducerClock::Peer {
-            offset_ns,
-            round_trip_ns,
-        } => Some((*offset_ns, round_trip_ns.div_ceil(2))),
-        ProducerClock::Unreachable { core_node, reason } => {
-            return DeliveryLatency::Flagged {
-                note: format!(
-                    "the clock of core node `{core_node}` gave no answer ({reason}), so the \
-                     delivery times cannot be corrected; synchronize the machines with PTP or NTP"
-                ),
-            };
+    let correction = match clocks {
+        DeliveryClocks::OneClock => None,
+        DeliveryClocks::Corrected(correction) => Some(*correction),
+        DeliveryClocks::Uncompared { note } => {
+            return DeliveryLatency::Flagged { note: note.clone() };
         }
     };
-    let (offset_ns, uncertainty_ns) = correction.unwrap_or((0, 0));
+    let Correction {
+        offset_ns,
+        uncertainty_ns,
+    } = correction.unwrap_or(Correction::NONE);
     let corrected: Option<Vec<u64>> = raw_ns
         .iter()
         .map(|raw| plausible_delivery_ns(i128::from(*raw) + i128::from(offset_ns), uncertainty_ns))
@@ -616,9 +718,9 @@ pub(crate) fn delivery_latency(raw_ns: &[i64], clock: &ProducerClock) -> Deliver
     };
     match correction {
         None => DeliveryLatency::SameHost(stats),
-        Some((_, uncertainty_ns)) => DeliveryLatency::Corrected {
+        Some(correction) => DeliveryLatency::Corrected {
             stats,
-            uncertainty_ns,
+            uncertainty_ns: correction.uncertainty_ns,
         },
     }
 }
@@ -633,19 +735,59 @@ fn plausible_delivery_ns(corrected_ns: i128, uncertainty_ns: u64) -> Option<u64>
     u64::try_from(corrected_ns.max(0)).ok()
 }
 
-/// Why delivery times that are no delivery times are flagged, for a producer
-/// on this machine or `across_machines`.
-fn implausible_note(across_machines: bool) -> String {
-    if across_machines {
+/// Why delivery times that are no delivery times are flagged, for times that
+/// were `corrected` from one clock to the other, or that one clock stamped.
+fn implausible_note(corrected: bool) -> String {
+    if corrected {
         return String::from(
             "some delivery times are below zero or above 5 s after the correction: the clocks of \
-             the two machines are too far apart; synchronize them with PTP or NTP",
+             the producer and of the subscriber are too far apart; synchronize them with PTP or \
+             NTP",
         );
     }
     String::from(
-        "some delivery times are below zero or above 5 s: the wall clock of this machine changed \
-         while the messages travelled",
+        "some delivery times are below zero or above 5 s: the clock that stamped both ends \
+         changed while the messages travelled",
     )
+}
+
+/// One clock exchange with the node of an instance: its offset, measured
+/// when the daemon received the answer, at `at` on the time of the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClockExchange {
+    pub(crate) at: Instant,
+    pub(crate) offset: ClockOffset,
+}
+
+/// The clock exchanges of the last answers of the node of an instance, oldest
+/// first: [`KEPT_CLOCK_EXCHANGES`] at the most, and none older than
+/// [`CLOCK_OFFSET_LIFETIME`] before the newest one.
+#[derive(Debug, Default)]
+struct ClockExchanges(VecDeque<ClockExchange>);
+
+impl ClockExchanges {
+    fn take(&mut self, exchange: ClockExchange) {
+        let kept = &mut self.0;
+        while kept.front().is_some_and(|oldest| {
+            exchange.at.saturating_duration_since(oldest.at) >= CLOCK_OFFSET_LIFETIME
+        }) || kept.len() >= KEPT_CLOCK_EXCHANGES
+        {
+            kept.pop_front();
+        }
+        kept.push_back(exchange);
+    }
+
+    /// The offset of the exchange with the shortest round trip among the ones
+    /// of the last [`CLOCK_OFFSET_LIFETIME`] before `now`: the offset of one
+    /// exchange is wrong by half the difference between the two legs of its
+    /// round trip, so the least delayed one is the closest.
+    fn best(&self, now: Instant) -> Option<ClockOffset> {
+        self.0
+            .iter()
+            .filter(|exchange| now.saturating_duration_since(exchange.at) < CLOCK_OFFSET_LIFETIME)
+            .min_by_key(|exchange| exchange.offset.round_trip_ns)
+            .map(|exchange| exchange.offset)
+    }
 }
 
 /// What the daemon follows of the topics of one instance.
@@ -659,16 +801,24 @@ pub(crate) struct InstanceWatch {
     published: BTreeMap<String, PublishedWatch>,
     /// The rate of what each subscription receives from each publish key.
     received: HashMap<ReceivedKey, RateWindow>,
+    /// The clock the node stamps its messages with.
+    clock_host: ClockHost,
+    /// The clock exchanges of the last answers of a node in the VM, which
+    /// measure the clock of the VM. Empty for a node on the clock of the
+    /// machine.
+    clock_exchanges: ClockExchanges,
 }
 
 impl InstanceWatch {
     /// The watch of the instance `producer` of the node
-    /// `node_name:node_tag`, which publishes and reads `topics`.
+    /// `node_name:node_tag`, which publishes and reads `topics`, and stamps
+    /// its messages with the clock of `clock_host`.
     pub(crate) fn new(
         producer: ProducerRef,
         node_name: &str,
         node_tag: &str,
         topics: InstanceTopics,
+        clock_host: ClockHost,
     ) -> Self {
         Self {
             producer,
@@ -677,6 +827,8 @@ impl InstanceWatch {
             topics,
             published: BTreeMap::new(),
             received: HashMap::new(),
+            clock_host,
+            clock_exchanges: ClockExchanges::default(),
         }
     }
 
@@ -816,6 +968,48 @@ impl InstanceWatch {
         Some((topic, key.producer))
     }
 
+    /// Takes the clock exchange of one answer of the node. Only the exchanges
+    /// of a node in the VM are kept: they measure the clock of the VM.
+    pub(crate) fn take_clock_exchange(&mut self, exchange: ClockExchange) {
+        if self.clock_host == ClockHost::Vm {
+            self.clock_exchanges.take(exchange);
+        }
+    }
+
+    /// How the clock of the instance compares with the clock of its daemon at
+    /// `now`, as the daemon answers `instance_clock` for it.
+    pub(crate) fn instance_clock(&self, now: Instant) -> InstanceClockResponse {
+        match self.clock_host {
+            ClockHost::Machine => InstanceClockResponse::DaemonClock,
+            ClockHost::Vm => match self.clock_exchanges.best(now) {
+                Some(offset) => InstanceClockResponse::VmClock(offset),
+                None => InstanceClockResponse::Unmeasured {
+                    reason: unmeasured_vm_reason(),
+                },
+            },
+        }
+    }
+
+    /// The clock that stamps the messages of the instance, as its daemon, of
+    /// the core node `core_node`, compares it with its own at `now`.
+    pub(crate) fn stamp_clock(&self, now: Instant, core_node: &str) -> StampClock {
+        match self.clock_host {
+            ClockHost::Machine => StampClock::Machine,
+            ClockHost::Vm => StampClock::Vm(
+                self.clock_exchanges
+                    .best(now)
+                    .map(Correction::measured)
+                    .ok_or_else(|| {
+                        unmeasured_vm_note(
+                            core_node,
+                            &self.producer.instance_id,
+                            &unmeasured_vm_reason(),
+                        )
+                    }),
+            ),
+        }
+    }
+
     /// The topics the instance publishes below their declared rate, in the
     /// order of their names.
     pub(crate) fn flagged(&self) -> Vec<FlaggedTopic> {
@@ -854,14 +1048,17 @@ impl InstanceWatch {
     }
 
     /// What the instance reads, as `answer` gives it: one entry for each
-    /// subscription that received a topic the instance reads. `clock_of`
-    /// gives how the clock of a producer's core node compares with the clock
-    /// of this daemon, which decides how far each delivery time is trusted.
-    /// The rate of a source is the one the last answers of the node gave.
+    /// subscription that received a topic the instance reads. `own` is the
+    /// clock the instance times its messages with, and `clock_of` gives the
+    /// clock a producer stamped its messages with, or `None` for a producer
+    /// that is gone, whose source is left out. The two clocks decide how far
+    /// each delivery time is trusted. The rate of a source is the one the
+    /// last answers of the node gave.
     pub(crate) fn subscriptions(
         &self,
         answer: &NodeTopicStatsResponse,
-        clock_of: &impl Fn(&str) -> ProducerClock,
+        own: &StampClock,
+        clock_of: &impl Fn(&ProducerRef) -> Option<StampClock>,
     ) -> Vec<TopicSubscription> {
         keyed_subscriptions(answer)
             .filter_map(|(subscription_key, subscription)| {
@@ -870,6 +1067,7 @@ impl InstanceWatch {
                     .iter()
                     .filter_map(|source| {
                         let (topic, from) = self.consumed_topic(&source.keyexpr)?;
+                        let producer_clock = clock_of(&from)?;
                         let rate_hz = self
                             .received
                             .get(&ReceivedKey {
@@ -877,7 +1075,7 @@ impl InstanceWatch {
                                 source_keyexpr: source.keyexpr.clone(),
                             })
                             .and_then(RateWindow::rate);
-                        let clock = clock_of(&from.core_node);
+                        let clocks = DeliveryClocks::of(&producer_clock, own);
                         Some(TopicSource {
                             keyexpr: source.keyexpr.clone(),
                             name: topic.name.clone(),
@@ -885,7 +1083,7 @@ impl InstanceWatch {
                             received: source.received,
                             rate_hz,
                             transport_lost: source.transport_lost,
-                            delivery: delivery_latency(&source.delivery_ns, &clock),
+                            delivery: delivery_latency(&source.delivery_ns, &clocks),
                         })
                     })
                     .collect();
@@ -903,26 +1101,40 @@ impl InstanceWatch {
             .collect()
     }
 
-    /// The core nodes, other than `own`, whose instances publish what
-    /// `answer` says the instance received: the ones whose clock the delivery
+    /// The instances that published what `answer` says the instance
+    /// received, in their order: the producers whose clocks the delivery
     /// times of the answer are compared with.
-    pub(crate) fn peer_core_nodes(
-        &self,
-        answer: &NodeTopicStatsResponse,
-        own: &str,
-    ) -> Vec<String> {
-        let mut peers: Vec<String> = answer
+    pub(crate) fn producers(&self, answer: &NodeTopicStatsResponse) -> Vec<ProducerRef> {
+        let mut producers: Vec<ProducerRef> = answer
             .subscriptions
             .iter()
             .flat_map(|subscription| &subscription.sources)
             .filter_map(|source| self.consumed_topic(&source.keyexpr))
-            .map(|(_, from)| from.core_node)
-            .filter(|core_node| core_node != own)
+            .map(|(_, from)| from)
             .collect();
-        peers.sort();
-        peers.dedup();
-        peers
+        producers.sort();
+        producers.dedup();
+        producers
     }
+}
+
+/// Why the delivery times of the messages of the instance `instance_id` of
+/// `core_node`, which runs in the VM of the containers of its daemon, cannot
+/// be corrected: the daemon has no measurement of the clock of the VM, for
+/// `reason`.
+pub(crate) fn unmeasured_vm_note(core_node: &str, instance_id: &str, reason: &str) -> String {
+    format!(
+        "core node `{core_node}` has not measured the clock of the VM in which instance \
+         `{instance_id}` runs ({reason}), so the delivery times cannot be corrected"
+    )
+}
+
+/// Why the clock of the VM of a node is not measured.
+fn unmeasured_vm_reason() -> String {
+    format!(
+        "no answer of its node in the last {} s gave the time of its clock",
+        CLOCK_OFFSET_LIFETIME.as_secs()
+    )
 }
 
 /// What tells one subscription of a node from its others: its key
@@ -1039,16 +1251,21 @@ impl TopicWatches {
     }
 
     /// Takes one answer of the node of `instance_id` into its watch, while
-    /// its pairing slots hold `pairing_slots`. `None` when the instance is
-    /// not followed.
+    /// its pairing slots hold `pairing_slots`, with the clock exchange the
+    /// answer made when it gave one. `None` when the instance is not
+    /// followed.
     pub(crate) fn observe(
         &self,
         instance_id: &Name,
         answer: &NodeTopicStatsResponse,
         pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
+        exchange: Option<ClockExchange>,
     ) -> Option<Observed> {
         let mut by_instance = self.by_instance.lock();
         let watch = &mut by_instance.get_mut(instance_id)?.watch;
+        if let Some(exchange) = exchange {
+            watch.take_clock_exchange(exchange);
+        }
         let changes = watch.observe(answer, pairing_slots);
         Some(Observed {
             changes,

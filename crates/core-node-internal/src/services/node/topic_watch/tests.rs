@@ -507,6 +507,7 @@ fn arm_watch() -> InstanceWatch {
         "arm_driver",
         "v1",
         arm_topics("{fps: 30, wrench_rate_hz: 1000}", "[]"),
+        ClockHost::Machine,
     )
 }
 
@@ -549,6 +550,7 @@ fn answer_at(second: u64, publishers: Vec<NodePublisherStats>) -> NodeTopicStats
         taken_at_ns: second * SECOND_NS,
         publishers,
         subscriptions: Vec::new(),
+        wall_times: None,
     }
 }
 
@@ -870,11 +872,13 @@ fn received_at(second: u64, frames: u64, deliveries_ns: Vec<i64>) -> NodeTopicSt
                 vec![source(WIDTH_KEY, second * 50, vec![2_000, 4_000])],
             ),
         ],
+        wall_times: None,
     }
 }
 
-fn same_host(_: &str) -> ProducerClock {
-    ProducerClock::SameHost
+/// The clock of each producer: the clock of this machine.
+fn on_this_machine() -> impl Fn(&ProducerRef) -> Option<StampClock> {
+    |_| Some(StampClock::Machine)
 }
 
 #[test]
@@ -884,7 +888,7 @@ fn the_subscriptions_hold_the_topics_the_instance_reads_and_no_other() {
         watch.observe(&received_at(second, second * 30, Vec::new()), &no_peer());
     }
     let fresh = received_at(7, 205, vec![1_000, 3_000, 2_000]);
-    let subscriptions = watch.subscriptions(&fresh, &same_host);
+    let subscriptions = watch.subscriptions(&fresh, &StampClock::Machine, &on_this_machine());
     assert_eq!(
         subscriptions.len(),
         2,
@@ -933,7 +937,11 @@ fn the_subscriptions_hold_the_topics_the_instance_reads_and_no_other() {
 fn a_source_has_no_rate_before_the_monitor_followed_it_for_one_window() {
     let mut watch = arm_watch();
     watch.observe(&received_at(0, 0, Vec::new()), &no_peer());
-    let subscriptions = watch.subscriptions(&received_at(1, 30, Vec::new()), &same_host);
+    let subscriptions = watch.subscriptions(
+        &received_at(1, 30, Vec::new()),
+        &StampClock::Machine,
+        &on_this_machine(),
+    );
     assert_eq!(subscriptions[0].sources[0].rate_hz, None);
     assert_eq!(
         subscriptions[0].sources[0].delivery,
@@ -959,13 +967,14 @@ fn two_subscriptions_on_one_key_expression_each_have_their_rate() {
                 vec![source(FRAMES_KEY, second * 10, Vec::new())],
             ),
         ],
+        wall_times: None,
     };
     let mut watch = arm_watch();
     for second in 0..=6 {
         watch.observe(&received(second), &no_peer());
     }
     let rates: Vec<Option<MeasuredHz>> = watch
-        .subscriptions(&received(7), &same_host)
+        .subscriptions(&received(7), &StampClock::Machine, &on_this_machine())
         .iter()
         .map(|subscription| subscription.sources[0].rate_hz)
         .collect();
@@ -973,20 +982,33 @@ fn two_subscriptions_on_one_key_expression_each_have_their_rate() {
 }
 
 #[test]
-fn the_delivery_times_of_a_source_are_read_against_the_clock_of_its_core_node() {
+fn the_producers_of_an_answer_are_the_instances_whose_topics_the_instance_reads() {
+    let watch = arm_watch();
+    let fresh = received_at(7, 205, Vec::new());
+    assert_eq!(
+        watch.producers(&fresh),
+        vec![
+            ProducerRef::new("core_a", "gripper_1"),
+            ProducerRef::new("core_b", "camera_1"),
+        ],
+        "the daemon's clock is no producer of the stack"
+    );
+}
+
+#[test]
+fn the_delivery_times_of_a_source_are_read_against_the_clock_of_its_producer() {
     let watch = arm_watch();
     let fresh = received_at(7, 205, vec![1_000_000, 1_200_000]);
-    assert_eq!(watch.peer_core_nodes(&fresh, "core_a"), vec!["core_b"]);
-    assert_eq!(watch.peer_core_nodes(&fresh, "core_b"), vec!["core_a"]);
-
-    let clock_of = |core_node: &str| match core_node {
-        "core_b" => ProducerClock::Peer {
-            offset_ns: -900_000,
-            round_trip_ns: 80_000,
-        },
-        _ => ProducerClock::SameHost,
+    let clock_of = |producer: &ProducerRef| {
+        Some(match producer.core_node.as_str() {
+            "core_b" => StampClock::Remote(Ok(Correction::measured(ClockOffset {
+                offset_ns: -900_000,
+                round_trip_ns: 80_000,
+            }))),
+            _ => StampClock::Machine,
+        })
     };
-    let subscriptions = watch.subscriptions(&fresh, &clock_of);
+    let subscriptions = watch.subscriptions(&fresh, &StampClock::Machine, &clock_of);
     assert_eq!(
         subscriptions[0].sources[0].delivery,
         DeliveryLatency::Corrected {
@@ -1007,21 +1029,20 @@ fn the_delivery_times_of_a_source_are_read_against_the_clock_of_its_core_node() 
 
 // ─── The delivery latency ────────────────────────────────────────────────
 
-fn peer(offset_ns: i64, round_trip_ns: u64) -> ProducerClock {
-    ProducerClock::Peer {
+fn peer(offset_ns: i64, round_trip_ns: u64) -> DeliveryClocks {
+    DeliveryClocks::Corrected(Correction::measured(ClockOffset {
         offset_ns,
         round_trip_ns,
-    }
+    }))
 }
 
 #[test]
 fn no_delivery_time_gives_no_sample_whatever_the_clock() {
     for clock in [
-        ProducerClock::SameHost,
+        DeliveryClocks::OneClock,
         peer(5, 10),
-        ProducerClock::Unreachable {
-            core_node: "core_b".to_owned(),
-            reason: "no answer".to_owned(),
+        DeliveryClocks::Uncompared {
+            note: "no answer".to_owned(),
         },
     ] {
         assert_eq!(delivery_latency(&[], &clock), DeliveryLatency::NoSample);
@@ -1031,7 +1052,7 @@ fn no_delivery_time_gives_no_sample_whatever_the_clock() {
 #[test]
 fn delivery_times_on_one_host_are_taken_as_they_are() {
     assert_eq!(
-        delivery_latency(&[400, 100, 300, 200, 0], &ProducerClock::SameHost),
+        delivery_latency(&[400, 100, 300, 200, 0], &DeliveryClocks::OneClock),
         DeliveryLatency::SameHost(LatencyStats {
             p50_ns: 200,
             p90_ns: 400,
@@ -1044,19 +1065,19 @@ fn delivery_times_on_one_host_are_taken_as_they_are() {
 /// One clock stamped both ends, so a delivery time below zero says the clock
 /// changed while the message travelled.
 #[test]
-fn a_delivery_time_below_zero_or_above_five_seconds_on_one_host_is_flagged() {
+fn a_delivery_time_below_zero_or_above_five_seconds_on_one_clock_is_flagged() {
     for raw_ns in [-1, 5_000_000_001] {
-        let latency = delivery_latency(&[200, raw_ns], &ProducerClock::SameHost);
+        let latency = delivery_latency(&[200, raw_ns], &DeliveryClocks::OneClock);
         let DeliveryLatency::Flagged { note } = latency else {
             panic!("{raw_ns} is no delivery time, got {latency:?}");
         };
         assert!(
-            note.contains("the wall clock of this machine changed"),
+            note.contains("the clock that stamped both ends changed"),
             "{note}"
         );
     }
     assert_eq!(
-        delivery_latency(&[5_000_000_000], &ProducerClock::SameHost).confidence(),
+        delivery_latency(&[5_000_000_000], &DeliveryClocks::OneClock).confidence(),
         "same-host",
         "exactly 5 s is still a delivery time"
     );
@@ -1105,7 +1126,7 @@ fn a_corrected_time_just_below_zero_is_zero_and_one_further_below_is_flagged() {
             panic!("{raw_ns} is no delivery time, got {latency:?}");
         };
         assert!(
-            note.contains("the clocks of the two machines are too far apart")
+            note.contains("the clocks of the producer and of the subscriber are too far apart")
                 && note.contains("PTP or NTP"),
             "{note}"
         );
@@ -1132,21 +1153,281 @@ fn half_of_an_odd_round_trip_is_rounded_up() {
     );
 }
 
+/// Two clocks that cannot be compared give no number: the note says why.
 #[test]
-fn delivery_times_from_a_core_node_whose_clock_gives_no_answer_are_flagged() {
-    let clock = ProducerClock::Unreachable {
-        core_node: "core_b".to_owned(),
-        reason: "the service `clock` gave no answer".to_owned(),
+fn delivery_times_whose_clocks_cannot_be_compared_are_flagged_with_the_reason() {
+    let clocks = DeliveryClocks::Uncompared {
+        note: "the clock of core node `core_b` gave no answer".to_owned(),
     };
     assert_eq!(
-        delivery_latency(&[200], &clock),
+        delivery_latency(&[200], &clocks),
         DeliveryLatency::Flagged {
-            note: "the clock of core node `core_b` gave no answer (the service `clock` gave no \
-                   answer), so the delivery times cannot be corrected; synchronize the machines \
-                   with PTP or NTP"
-                .to_owned(),
+            note: "the clock of core node `core_b` gave no answer".to_owned(),
         }
     );
+}
+
+// ─── The two clocks of a delivery ────────────────────────────────────────
+
+fn offset(offset_ns: i64, round_trip_ns: u64) -> ClockOffset {
+    ClockOffset {
+        offset_ns,
+        round_trip_ns,
+    }
+}
+
+fn vm(offset_ns: i64, round_trip_ns: u64) -> StampClock {
+    StampClock::Vm(Ok(Correction::measured(offset(offset_ns, round_trip_ns))))
+}
+
+fn remote(offset_ns: i64, round_trip_ns: u64) -> StampClock {
+    StampClock::Remote(Ok(Correction::measured(offset(offset_ns, round_trip_ns))))
+}
+
+/// Two instances of this daemon on the clock of its machine, or two in its
+/// VM, read one clock: their delivery times are exact, whatever the measured
+/// offset of the VM.
+#[test]
+fn two_ends_on_one_clock_of_this_daemon_need_no_correction() {
+    assert_eq!(
+        DeliveryClocks::of(&StampClock::Machine, &StampClock::Machine),
+        DeliveryClocks::OneClock
+    );
+    assert_eq!(
+        DeliveryClocks::of(&vm(-40_000_000, 900_000), &vm(-39_000_000, 300_000)),
+        DeliveryClocks::OneClock
+    );
+    assert_eq!(
+        DeliveryClocks::of(
+            &StampClock::Vm(Err("not measured".to_owned())),
+            &StampClock::Vm(Err("not measured".to_owned())),
+        ),
+        DeliveryClocks::OneClock,
+        "one clock needs no measurement"
+    );
+}
+
+/// A delivery time is the time of the subscriber less the time of the
+/// producer: it is corrected by the offset of the producer less the offset
+/// of the subscriber, and the two uncertainties add up.
+#[test]
+fn a_delivery_between_the_machine_and_its_vm_is_corrected_with_the_offset_of_the_vm() {
+    // The clock of the VM lags the clock of the machine by 40 ms.
+    let lagging_vm = vm(-40_000_000, 1_000_000);
+    assert_eq!(
+        DeliveryClocks::of(&StampClock::Machine, &lagging_vm),
+        DeliveryClocks::Corrected(Correction {
+            offset_ns: 40_000_000,
+            uncertainty_ns: 500_000,
+        }),
+        "a subscriber in the VM times each message 40 ms early"
+    );
+    assert_eq!(
+        DeliveryClocks::of(&lagging_vm, &StampClock::Machine),
+        DeliveryClocks::Corrected(Correction {
+            offset_ns: -40_000_000,
+            uncertainty_ns: 500_000,
+        }),
+        "a producer in the VM stamps each message 40 ms early"
+    );
+    assert_eq!(
+        DeliveryClocks::of(&remote(3_000, 200), &lagging_vm),
+        DeliveryClocks::Corrected(Correction {
+            offset_ns: 40_003_000,
+            uncertainty_ns: 500_100,
+        })
+    );
+}
+
+/// A delivery from a producer of another core node is never on one clock,
+/// even from its VM to the VM of this daemon.
+#[test]
+fn a_delivery_from_another_core_node_is_always_corrected() {
+    assert_eq!(
+        DeliveryClocks::of(&remote(-900_000, 80_000), &StampClock::Machine),
+        DeliveryClocks::Corrected(Correction {
+            offset_ns: -900_000,
+            uncertainty_ns: 40_000,
+        })
+    );
+    assert!(matches!(
+        DeliveryClocks::of(&remote(0, 0), &vm(0, 0)),
+        DeliveryClocks::Corrected(_)
+    ));
+}
+
+/// A clock that cannot be compared leaves the delivery times uncompared,
+/// with the note of the end that has no comparison.
+#[test]
+fn an_end_with_no_comparison_leaves_the_delivery_times_uncompared() {
+    let unmeasured = StampClock::Vm(Err("the VM is not measured".to_owned()));
+    let unreachable = StampClock::Remote(Err("the peer gave no answer".to_owned()));
+    for (producer, subscriber, note) in [
+        (&StampClock::Machine, &unmeasured, "the VM is not measured"),
+        (&unmeasured, &StampClock::Machine, "the VM is not measured"),
+        (
+            &unreachable,
+            &StampClock::Machine,
+            "the peer gave no answer",
+        ),
+        (&unreachable, &unmeasured, "the peer gave no answer"),
+    ] {
+        assert_eq!(
+            DeliveryClocks::of(producer, subscriber),
+            DeliveryClocks::Uncompared {
+                note: note.to_owned()
+            }
+        );
+    }
+}
+
+/// The correction of a clock behind another adds the two offsets and the
+/// two uncertainties.
+#[test]
+fn two_corrections_one_after_the_other_add_up() {
+    let peer = Correction::measured(offset(3_600_000_000_000, 401));
+    let vm_of_the_peer = Correction::measured(offset(-40_000_000, 1_000_000));
+    assert_eq!(
+        peer.then(vm_of_the_peer),
+        Correction {
+            offset_ns: 3_599_960_000_000,
+            uncertainty_ns: 201 + 500_000,
+        }
+    );
+    assert_eq!(
+        Correction::measured(offset(i64::MAX, u64::MAX))
+            .then(Correction::measured(offset(1, u64::MAX))),
+        Correction {
+            offset_ns: i64::MAX,
+            uncertainty_ns: u64::MAX,
+        },
+        "an offset out of range saturates"
+    );
+}
+
+// ─── The clock of an instance ────────────────────────────────────────────
+
+fn vm_watch() -> InstanceWatch {
+    InstanceWatch::new(
+        ProducerRef::new("core_a", "arm_1"),
+        "arm_driver",
+        "v1",
+        arm_topics("{fps: 30, wrench_rate_hz: 1000}", "[]"),
+        ClockHost::Vm,
+    )
+}
+
+fn exchange_at(start: Instant, second: u64, offset_ns: i64, round_trip_ns: u64) -> ClockExchange {
+    ClockExchange {
+        at: start + Duration::from_secs(second),
+        offset: offset(offset_ns, round_trip_ns),
+    }
+}
+
+/// A node on the clock of the machine reads the clock of its daemon: its
+/// exchanges are not kept, and the daemon answers that it reads its clock.
+#[test]
+fn an_instance_on_the_clock_of_the_machine_reads_the_clock_of_its_daemon() {
+    let start = Instant::now();
+    let mut watch = arm_watch();
+    watch.take_clock_exchange(exchange_at(start, 0, 5_000, 100));
+    assert_eq!(
+        watch.instance_clock(start),
+        InstanceClockResponse::DaemonClock
+    );
+    assert_eq!(watch.stamp_clock(start, "core_a"), StampClock::Machine);
+}
+
+/// The clock of a node in the VM is the offset of the exchange with the
+/// shortest round trip among the ones of the last 30 s.
+#[test]
+fn the_clock_of_an_instance_in_the_vm_is_its_least_delayed_recent_exchange() {
+    let start = Instant::now();
+    let mut watch = vm_watch();
+    for (second, offset_ns, round_trip_ns) in [
+        (0, -40_100_000, 300_000),
+        (1, -40_000_000, 100_000),
+        (2, -39_800_000, 900_000),
+    ] {
+        watch.take_clock_exchange(exchange_at(start, second, offset_ns, round_trip_ns));
+    }
+    let now = start + Duration::from_secs(2);
+    assert_eq!(
+        watch.instance_clock(now),
+        InstanceClockResponse::VmClock(offset(-40_000_000, 100_000))
+    );
+    assert_eq!(watch.stamp_clock(now, "core_a"), vm(-40_000_000, 100_000));
+
+    // 30 s after it, the best exchange is no longer used.
+    let later = start + Duration::from_secs(1) + CLOCK_OFFSET_LIFETIME;
+    assert_eq!(
+        watch.instance_clock(later),
+        InstanceClockResponse::VmClock(offset(-39_800_000, 900_000))
+    );
+}
+
+/// A node in the VM with no exchange in the last 30 s gives no comparison,
+/// with the reason.
+#[test]
+fn an_instance_in_the_vm_with_no_recent_exchange_is_unmeasured() {
+    let start = Instant::now();
+    let mut watch = vm_watch();
+    let InstanceClockResponse::Unmeasured { reason } = watch.instance_clock(start) else {
+        panic!("no exchange measured the VM");
+    };
+    assert_eq!(
+        reason,
+        "no answer of its node in the last 30 s gave the time of its clock"
+    );
+    assert_eq!(
+        watch.stamp_clock(start, "core_a"),
+        StampClock::Vm(Err(
+            "core node `core_a` has not measured the clock of the VM in which instance `arm_1` \
+             runs (no answer of its node in the last 30 s gave the time of its clock), so the \
+             delivery times cannot be corrected"
+                .to_owned()
+        ))
+    );
+
+    watch.take_clock_exchange(exchange_at(start, 0, 1_000, 50));
+    let stale = start + CLOCK_OFFSET_LIFETIME;
+    assert!(matches!(
+        watch.instance_clock(stale),
+        InstanceClockResponse::Unmeasured { .. }
+    ));
+}
+
+/// A node that answers more often than once a second keeps a bounded
+/// number of exchanges: the newest ones.
+#[test]
+fn a_watch_keeps_a_bounded_number_of_clock_exchanges() {
+    let start = Instant::now();
+    let mut exchanges = ClockExchanges::default();
+    // The best exchange first, then more exchanges than are kept, in the
+    // same second.
+    exchanges.take(exchange_at(start, 0, 1, 1));
+    for _ in 0..KEPT_CLOCK_EXCHANGES {
+        exchanges.take(exchange_at(start, 0, 2, 50));
+    }
+    assert_eq!(exchanges.0.len(), KEPT_CLOCK_EXCHANGES);
+    assert_eq!(exchanges.best(start), Some(offset(2, 50)));
+}
+
+/// A source whose producer is gone is left out, and a subscription with no
+/// source left is too.
+#[test]
+fn a_source_whose_producer_is_gone_is_left_out() {
+    let watch = arm_watch();
+    let fresh = received_at(7, 205, vec![1_000]);
+    let only_this_core_node =
+        |producer: &ProducerRef| (producer.core_node == "core_a").then_some(StampClock::Machine);
+    let subscriptions = watch.subscriptions(&fresh, &StampClock::Machine, &only_this_core_node);
+    let sources: Vec<&ProducerRef> = subscriptions
+        .iter()
+        .flat_map(|subscription| &subscription.sources)
+        .map(|source| &source.from)
+        .collect();
+    assert_eq!(sources, vec![&ProducerRef::new("core_a", "gripper_1")]);
 }
 
 // ─── The watches of a daemon ─────────────────────────────────────────────
@@ -1159,7 +1440,7 @@ fn arm_id() -> Name {
 fn a_followed_instance_takes_the_answers_of_its_node() {
     let watches = TopicWatches::default();
     assert_eq!(
-        watches.observe(&arm_id(), &answer_at(0, Vec::new()), &no_peer()),
+        watches.observe(&arm_id(), &answer_at(0, Vec::new()), &no_peer(), None),
         None,
         "an instance that is not followed takes no answer"
     );
@@ -1172,6 +1453,7 @@ fn a_followed_instance_takes_the_answers_of_its_node() {
             &arm_id(),
             &answer_at(second, vec![publisher(JOINT_STATE_KEY, second * 30)]),
             &no_peer(),
+            None,
         );
     }
     let observed = observed.expect("the instance is followed");
