@@ -2,16 +2,17 @@ name: OpenCodeReview
 description: >-
   Reviews the pull request of the event of the run in the delegation mode of
   OpenCodeReview (OCR, https://github.com/alibaba/open-code-review): the OCR
-  CLI selects the files and gives their rules, the Claude CLI reviews them by
-  the skill `open-code-review-delegate` of OCR with the Claude login of the
-  subscription, and the poster of the OCR GitHub Action posts the findings:
-  inline comments, and one summary comment that each run updates. For a pull
-  request into the integration branch of its repository, the output `status`
-  gives the commit status `open-code-review` of the head that the run read,
-  which tells whether that head has a review: the action
-  open-code-review/status sets it in a job of its own, with the token of the
-  App of the status, which this job never holds. The run never approves and
-  never requests changes. open_code_review.py gives the design.
+  CLI selects the files and gives their rules, and the Claude CLI reviews them
+  by the skill `open-code-review-delegate` of OCR with the Claude login of the
+  subscription. The run uploads the result to the artifact `open-code-review`
+  of the run: the findings, the cause of a review that did not complete, the
+  plan of the post job, and, for a pull request into the integration branch
+  of its repository, the record of the commit status `open-code-review` of the
+  head that the run read. The action
+  open-code-review/post posts the result and sets the status in a job of its
+  own, with tokens of the App `peppy-open-code-review`, which this job never
+  holds. The run never approves and never requests changes.
+  open_code_review.py gives the design.
 
   A workflow `OpenCodeReview` of peppy or of platform runs the action on
   `pull_request_target` (opened, synchronize, reopened, ready_for_review, and
@@ -19,8 +20,8 @@ description: >-
   when its first job, which runs open-code-review/author, says that the
   author of the event has write access to the repository. It runs the action
   in a job whose token has the permissions `contents: read`,
-  `pull-requests: write` and `statuses: read` (a push keeps a review only
-  when the App of the status set success on its head), with the run name
+  `pull-requests: read` and `statuses: read` (a push keeps a review only
+  when the App set success on its head), with the run name
   `OpenCodeReview of #<number>` that the merge-set bot reads.
   open_code_review.py check-workflow checks such a workflow. The job checks
   out nothing: the action brings its script, the merge-set bot that the
@@ -28,13 +29,13 @@ description: >-
   peppy that the workflow names.
 
   Each step that runs a command has a time limit, the `timeout` of its
-  command, so that a step at its limit fails and the post step then posts the
+  command, so that a step at its limit fails and the post job then posts the
   cause. A step of a composite action takes no `timeout-minutes`, so the
-  checkout of OCR and the post step have no limit of their own: the job holds
+  checkout of OCR and the upload have no limit of their own: the job holds
   them, with a `timeout-minutes` above the sum of the limits of the steps
-  (test_open_code_review.py checks it for peppy). The step that records the
-  status runs also after a cancellation, of the run or of the job at its
-  limit.
+  (test_open_code_review.py checks it for peppy). The upload runs also after
+  a failure or a cancellation, so that the post job gets the cause and the
+  status record of a review that did not complete.
 
 inputs:
   claude-code-oauth-token:
@@ -44,21 +45,20 @@ inputs:
     required: true
 
 outputs:
-  status:
+  artifact-id:
     description: >-
-      The status that the run reports on the head that it read, as JSON
-      (`head`, `state`, `description`), for the action
-      open-code-review/status; empty when the run gives no status: the pull
-      request goes into another branch, or the run stopped before it read the
-      pull request.
-    value: ${{ steps.status.outputs.status }}
+      The ID of the artifact `open-code-review` of the run, for the action
+      open-code-review/post; empty when the run wrote no file: it stopped
+      before the review step.
+    value: ${{ steps.upload.outputs.artifact-id }}
 
 runs:
   using: composite
   steps:
-    # The skill that Claude follows and the poster of the OCR GitHub Action,
-    # at the commit of the release of OCR whose CLI the next step installs.
-    - name: Check out the skill and the poster of OCR
+    # The skill that Claude follows, at the commit of the release of OCR whose
+    # CLI the next step installs. open-code-review/post checks out the poster
+    # at the same commit (test_open_code_review.py checks it).
+    - name: Check out the skill of OCR
       uses: actions/checkout@v7.0.1
       with:
         repository: alibaba/open-code-review
@@ -66,7 +66,6 @@ runs:
         path: open-code-review
         sparse-checkout: |
           /skills/open-code-review-delegate/SKILL.md
-          /scripts/github-actions/post-review-comments.js
         sparse-checkout-cone-mode: false
         persist-credentials: false
 
@@ -116,75 +115,24 @@ runs:
         REVIEW_WORKSPACE: ${{ runner.temp }}/open-code-review
       run: |
         timeout --kill-after=1m 80m \
-          python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --result "$RUNNER_TEMP/ocr-result.json" --errors "$RUNNER_TEMP/ocr-errors.log" --poster "$RUNNER_TEMP/ocr-poster.json" --status "$RUNNER_TEMP/ocr-status.json"
+          python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --result "$RUNNER_TEMP/ocr-result.json" --errors "$RUNNER_TEMP/ocr-errors.log" --plan "$RUNNER_TEMP/ocr-plan.json" --status "$RUNNER_TEMP/ocr-status.json"
 
-    # The poster posts the result, or the cause of a review that did not
-    # complete, with the options that the review step chose
-    # (open_code_review.py gives them). Incremental: a comment that overlaps
-    # an inline comment of an earlier run is not posted again. A run that
-    # stopped before the review step wrote the options (a step that failed
-    # or reached its time limit) gets a cause in a new comment. The poster
-    # ends with no error when it cannot write the summary comment, which
-    # holds the warnings and the findings that GitHub did not take inline:
-    # the step then fails, so that the run reports no review.
-    - name: Post the review
-      id: post
-      if: ${{ !cancelled() }}
-      uses: actions/github-script@v9.0.0
-      env:
-        REVIEW_PULL_REQUEST: ${{ github.event.pull_request.number || github.event.issue.number }}
-      with:
-        script: |
-          const fs = require('fs');
-          const { runPostReviewComments } = require(
-            `${process.env.GITHUB_WORKSPACE}/open-code-review/scripts/github-actions/post-review-comments.js`
-          );
-          const resultPath = `${process.env.RUNNER_TEMP}/ocr-result.json`;
-          const stderrPath = `${process.env.RUNNER_TEMP}/ocr-errors.log`;
-          const posterPath = `${process.env.RUNNER_TEMP}/ocr-poster.json`;
-          let options = { stickySummary: false };
-          if (fs.existsSync(posterPath)) {
-            options = JSON.parse(fs.readFileSync(posterPath, 'utf8'));
-          } else {
-            fs.writeFileSync(
-              stderrPath,
-              'The run stopped before the review completed: the log of the run gives the cause.\n'
-            );
-          }
-          const outputs = {};
-          const recordingCore = {
-            ...core,
-            setOutput: (name, value) => {
-              outputs[name] = value;
-              core.setOutput(name, value);
-            },
-          };
-          await runPostReviewComments({
-            github,
-            context,
-            core: recordingCore,
-            fs,
-            prNumber: Number(process.env.REVIEW_PULL_REQUEST),
-            resultPath,
-            stderrPath,
-            incremental: true,
-            appSlug: 'github-actions',
-            ...options,
-          });
-          if (!options.checkpointNoop && !outputs.summary_comment_url) {
-            core.setFailed('The poster wrote no summary comment: the log of the step gives the cause.');
-          }
-
-    # The status of the review on the head that the review step read: the
-    # one that it recorded when the post step posted the result or the cause,
-    # and a failure else. It runs after a cancellation too, so that a run that
-    # ended before its post step reports its failure.
-    - name: Record the status of the review
-      id: status
+    # The files that the review step wrote, for the post job: also after a
+    # failure, so that it posts the cause, and after a cancellation, so that
+    # it sets the status failure on the head. A run that stopped before the
+    # review step uploads nothing. A job that runs again replaces the
+    # artifact of its earlier attempt.
+    - name: Upload the result of the review
+      id: upload
       if: ${{ always() }}
-      shell: bash
-      env:
-        REVIEW_POSTED: ${{ steps.post.outcome }}
-      run: |
-        timeout --kill-after=1m 2m \
-          python3 "$GITHUB_ACTION_PATH/open_code_review.py" record-status --status "$RUNNER_TEMP/ocr-status.json"
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: open-code-review
+        path: |
+          ${{ runner.temp }}/ocr-result.json
+          ${{ runner.temp }}/ocr-errors.log
+          ${{ runner.temp }}/ocr-plan.json
+          ${{ runner.temp }}/ocr-status.json
+        if-no-files-found: ignore
+        overwrite: true
+        retention-days: 7

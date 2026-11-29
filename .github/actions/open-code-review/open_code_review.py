@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The OpenCodeReview review of a pull request of peppy or of platform.
 
-The action open-code-review (action.yml in this directory) runs `review`, posts
-its result and runs `record-status`, which gives the status of the review to
-the output of the action. The action open-code-review/status
-(status/action.yml) runs `status` in a job of its own, which sets that status
-on the head. The workflow `OpenCodeReview` of peppy
+The action open-code-review (action.yml in this directory) runs `review` and
+uploads the files that it writes to an artifact of the run. The action
+open-code-review/post (post/action.yml) posts the result in a job of its own
+and runs `status`, which sets the status of the review on the head. The
+workflow `OpenCodeReview` of peppy
 (.github/workflows/open-code-review.yml) and the one of platform run it on each
 push of a pull request that is not a draft and on a change of its base branch,
 and on a comment that starts with `/open-code-review`, when the author of the
@@ -25,7 +25,8 @@ https://github.com/alibaba/open-code-review):
    subscription.
 3. The script writes the findings in the JSON form of `ocr review --format
    json`, and the poster of the OCR GitHub Action posts them on the pull
-   request: inline comments, and one summary comment that each run updates.
+   request as the App `peppy-open-code-review`: inline comments, and one
+   summary comment that each run updates.
    The behavior changes, the findings on a file that is not to review and the
    files that the review does not read are the warnings of the summary.
 
@@ -41,15 +42,16 @@ each file to review, with no changed file that OCR leaves out, or when the
 head keeps an earlier review; and failure else, for a run that is cancelled
 too. The status tells that a review ran and was posted, not what it found.
 
-The App `peppy-open-code-review` sets the status, and a ruleset can require it
-from that App. The key of the App is a secret of the environment
-`open-code-review` of the repository, which only the integration branch
-reaches. The status job of the workflow uses the environment: it runs the
-script of the action and no Claude run, and reads the status that the review
-job gives as data. A workflow of another branch cannot read the key, and the
-token of a job (GitHub Actions) sets a status that the ruleset does not count,
-so a user with write access cannot set the status that counts. The review
-job holds no token that sets a status.
+The App `peppy-open-code-review` posts the review and sets the status, and a
+ruleset can require the status from that App. The key of the App is a secret
+of the environment `open-code-review` of the repository, which only the
+integration branch reaches. The post job of the workflow uses the
+environment: it runs the poster and the script of the action and no Claude
+run, and reads the files of the review job as data. A workflow of another
+branch cannot read the key, and the token of a job (GitHub Actions) sets a
+status that the ruleset does not count, so a user with write access cannot
+set the status that counts. The review job holds no token that writes to the
+pull request or sets a status.
 
 Each run spends the usage of the Claude login, which the Claude review of a set
 and the release also use, so a push that brings nothing new to review starts
@@ -58,8 +60,8 @@ checkpoint of the poster, a marker in the summary comment. A push whose head
 differs from that head by a clean merge of the base branch alone (the rule of
 merge_set for a commit that a hub run tested) keeps that review. A user with
 write access can edit the summary comment, so for a pull request that gets a
-status, a push keeps the review only when the App of the status also set the
-status success on the head of the checkpoint (vouched_summary). A comment, and
+status, a push keeps the review only when the App also set the status success
+on the head of the checkpoint (vouched_summary). A comment, and
 a pull request that opens, reopens, becomes ready for review or gets another
 base branch, gets a review in full.
 
@@ -70,7 +72,7 @@ the skill, the prompt or the poster of its review:
   user with write access changes: GitHub takes the workflow of a
   `pull_request_target` run from the default branch whatever the base branch
   of the pull request, and the one of a comment too. GitHub also checks the
-  environment of the status job against the default branch, which is the
+  environment of the post job against the default branch, which is the
   integration branch of peppy and of platform. The workflow of peppy runs the
   action at the commit of the workflow, and the one of platform at the commit
   of peppy `dev` that its lockfile pins. This script, the skill and the poster
@@ -162,16 +164,25 @@ DELEGATE_SCHEMA_VERSION = "1"
 OCR_TIMEOUT_SECONDS = 10 * 60
 # The command that starts a review in a comment on a pull request.
 COMMENT_COMMAND = "/open-code-review"
-# The files of the review step, which the post step reads: the result, the
-# cause of a review that does not complete, and the options of the poster; and
-# the status of the review, which the status step reads.
+# The files of the review step, which the review job uploads and the post job
+# reads: the result and the cause of a review that does not complete, which the
+# poster posts, the plan of the post job, and the status of the review, which
+# the status step sets. The options step of the post job writes the options of
+# the poster (OPTIONS_FILE) from the plan.
 RESULT_FILE = "ocr-result.json"
 ERRORS_FILE = "ocr-errors.log"
-POSTER_FILE = "ocr-poster.json"
+PLAN_FILE = "ocr-plan.json"
 STATUS_FILE = "ocr-status.json"
+OPTIONS_FILE = "ocr-poster.json"
 # The cause that the pull request gets for an error that is not a failure of
 # the review: the log of the run gives the error.
 STOPPED_CAUSE = "The review run stopped on an error: the log of the run gives it."
+# The cause that the pull request gets when the review job wrote no plan: it
+# stopped before its review step completed (a step that failed, a runner that
+# was lost).
+UNFINISHED_CAUSE = (
+    "The run stopped before the review completed: the log of the run gives the cause."
+)
 
 # A function that makes the exception of a document that does not agree with
 # its schema, from the detail of the problem.
@@ -299,9 +310,6 @@ SUMMARY_MARKER = "<!-- ocr-summary -->"
 ERROR_HEADING = "⚠️ **OpenCodeReview** encountered an error:"
 CHECKPOINT_MARKER = re.compile(r"<!-- ocr-checkpoint:v1 ([A-Za-z0-9+/]+={0,2}) -->")
 CHECKPOINT_VERSION = 1
-# The GitHub App of the token of the job (github.token), which writes the
-# summary comments.
-POSTER_APP = "github-actions"
 
 
 @dataclass(frozen=True)
@@ -346,7 +354,7 @@ def is_poster_summary(item: Mapping) -> bool:
     return (
         isinstance(body, str)
         and SUMMARY_MARKER in body
-        and writer_app(item) == POSTER_APP
+        and writer_app(item) == OCR_APP
     )
 
 
@@ -1399,51 +1407,124 @@ def nothing_to_review_result(
     )
 
 
-# The options of the poster, with the names of the parameters of
-# runPostReviewComments, for each outcome of the review step.
+# The plan of the post job --------------------------------------------------------
 
 
-def recorded_review_options(
-    fingerprint: str, base_branch: str, merge_base: str
-) -> dict:
-    """A result replaces the summary comment, and the poster records its head
-    in a checkpoint when the review is complete and each finding is posted."""
-    return {
-        "stickySummary": True,
-        "checkpointEnabled": True,
-        "checkpointFingerprint": fingerprint,
-        "checkpointBaseRef": base_branch,
-        "checkpointMergeBase": merge_base,
-    }
+@dataclass(frozen=True)
+class PostReview:
+    """Post the result: it replaces the summary comment, and the poster
+    records its head in a checkpoint when the review is complete and each
+    finding is posted. The checkpoint names the reviewer, the base branch and
+    the merge base of the review."""
+
+    fingerprint: str
+    base_branch: str
+    merge_base: str
 
 
-# The head keeps the review of the checkpoint: the poster leaves the summary
-# comment as it is.
-KEPT_REVIEW_OPTIONS = {"checkpointNoop": True}
+@dataclass(frozen=True)
+class KeepReview:
+    """The head keeps the review of the checkpoint: the poster leaves the
+    summary comment as it is."""
 
 
-def failure_options(summary: SummaryComment | None) -> dict:
-    """The cause of a review that did not complete replaces the summary
-    comment only when it holds the cause of an earlier run: the cause goes to
-    a new comment when the summary holds a review, when the pull request has
-    no summary, and when the run could not read it."""
-    return {"stickySummary": summary is not None and summary.holds_error}
+@dataclass(frozen=True)
+class PostCause:
+    """Post the cause of a review that did not complete, which the error file
+    holds."""
+
+
+# What the post job does with the files of the review step. The review step
+# writes it to PLAN_FILE; the post job parses it (parse_plan) and makes the
+# options of the poster from it when it posts (poster_options), so that no
+# file of the review job names a parameter of the poster.
+PostPlan = PostReview | KeepReview | PostCause
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+
+
+def plan_document(plan: PostPlan) -> dict:
+    match plan:
+        case PostReview(fingerprint, base_branch, merge_base):
+            return {
+                "plan": "review",
+                "fingerprint": fingerprint,
+                "base_branch": base_branch,
+                "merge_base": merge_base,
+            }
+        case KeepReview():
+            return {"plan": "keep"}
+        case PostCause():
+            return {"plan": "cause"}
+
+
+def parse_plan(text: str) -> PostPlan:
+    """The plan that the review step wrote, in one of the forms of
+    plan_document and no other."""
+    failure = MergeSetError("the plan of the review step has no form")
+    try:
+        document = json.loads(text)
+    except ValueError as error:
+        raise failure from error
+    if not isinstance(document, dict):
+        raise failure
+    match document:
+        case {"plan": "keep", **rest} if not rest:
+            return KeepReview()
+        case {"plan": "cause", **rest} if not rest:
+            return PostCause()
+        case {
+            "plan": "review",
+            "fingerprint": str(fingerprint),
+            "base_branch": str(base_branch),
+            "merge_base": str(merge_base),
+            **rest,
+        } if (
+            not rest
+            and FINGERPRINT.fullmatch(fingerprint)
+            and base_branch
+            and COMMIT.fullmatch(merge_base)
+        ):
+            return PostReview(fingerprint, base_branch, merge_base)
+    raise failure
+
+
+def poster_options(plan: PostPlan, summary: SummaryComment | None) -> dict:
+    """The options of the poster, with the names of the parameters of
+    runPostReviewComments, for the plan and the newest summary comment of the
+    App as the post job reads it. The cause of a review that did not complete
+    replaces the summary comment only when it holds the cause of an earlier
+    run: the cause goes to a new comment when the summary holds a review, when
+    the pull request has no summary, and when the post job could not read
+    it."""
+    match plan:
+        case PostReview(fingerprint, base_branch, merge_base):
+            return {
+                "stickySummary": True,
+                "checkpointEnabled": True,
+                "checkpointFingerprint": fingerprint,
+                "checkpointBaseRef": base_branch,
+                "checkpointMergeBase": merge_base,
+            }
+        case KeepReview():
+            return {"checkpointNoop": True}
+        case PostCause():
+            return {"stickySummary": summary is not None and summary.holds_error}
 
 
 # The commit status ---------------------------------------------------------------
 
 
 # The context of the commit status of the review on the head that it read. The
-# App STATUS_APP sets it, as its bot user STATUS_APP_LOGIN, and the ruleset
-# `OpenCodeReview` of platform requires the status from that App. The
-# secrets of the environment
-# of the status job of the workflow (STATUS_ENVIRONMENT) are the client ID and
-# the private key of the App (STATUS_SECRETS).
+# App OCR_APP posts the review and sets the status, as its bot user
+# OCR_APP_LOGIN, and the ruleset `OpenCodeReview` of platform requires the
+# status from that App. The secrets of the environment of the post job of the
+# workflow (OCR_APP_ENVIRONMENT) are the client ID and the private key of the
+# App (OCR_APP_SECRETS).
 STATUS_CONTEXT = "open-code-review"
-STATUS_APP = "peppy-open-code-review"
-STATUS_APP_LOGIN = f"{STATUS_APP}{BOT_LOGIN_SUFFIX}"
-STATUS_ENVIRONMENT = "open-code-review"
-STATUS_SECRETS = ("OPEN_CODE_REVIEW_CLIENT_ID", "OPEN_CODE_REVIEW_PRIVATE_KEY")
+OCR_APP = "peppy-open-code-review"
+OCR_APP_LOGIN = f"{OCR_APP}{BOT_LOGIN_SUFFIX}"
+OCR_APP_ENVIRONMENT = "open-code-review"
+OCR_APP_SECRETS = ("OPEN_CODE_REVIEW_CLIENT_ID", "OPEN_CODE_REVIEW_PRIVATE_KEY")
 
 
 class StatusState(Enum):
@@ -1475,7 +1556,7 @@ STOPPED_STATUS = ReviewStatus(
     "The review run stopped: the log of the run gives the cause.",
 )
 # The status of a run whose post step did not post the result or the cause:
-# the step failed, or the run was cancelled before it.
+# the step failed, or the review job was cancelled.
 UNPOSTED_STATUS = ReviewStatus(
     StatusState.FAILURE,
     "The review was not posted, or its run was cancelled: the run gives the cause.",
@@ -1536,9 +1617,9 @@ def answer_status(
 @dataclass(frozen=True)
 class StatusRecord:
     """The status of the review on the head that the run read. The review
-    step writes it to a file, the step `record-status` gives the status that
-    the run reports to the output of the review job, and the status job sets
-    that one."""
+    step writes it to a file, which the review job uploads, and the status
+    step of the post job sets the status that the run reports
+    (reported_status)."""
 
     head: str
     status: ReviewStatus
@@ -1553,8 +1634,7 @@ def status_record_document(record: StatusRecord) -> dict:
 
 
 def parse_status_record(text: str) -> StatusRecord:
-    """The status record of the review step, or the status that the review
-    job gives to the status job, in the same form."""
+    """The status record that the review step wrote."""
     try:
         document = json.loads(text)
         head = document["head"]
@@ -1594,7 +1674,7 @@ def gives_status(pull_request: PullRequest) -> bool:
 def app_status(
     api: GitHubApi, repository: Repository, head: str
 ) -> CommitStatus | None:
-    """The newest status `open-code-review` that the App of the status set on
+    """The newest status `open-code-review` that the App OCR_APP set on
     the head; None when it set none. A status of the same context from
     another creator does not count: a user with write access can set one."""
     statuses = parse_statuses(
@@ -1604,7 +1684,7 @@ def app_status(
         (
             status
             for status in statuses
-            if status.context == STATUS_CONTEXT and status.creator == STATUS_APP_LOGIN
+            if status.context == STATUS_CONTEXT and status.creator == OCR_APP_LOGIN
         ),
         None,
     )
@@ -1619,7 +1699,7 @@ def vouched_summary(
     """The summary comment, with its checkpoint only when a push can keep the
     review of the checkpoint. Each other event asks for a review in full. A
     user with write access can edit the summary comment, so for a pull
-    request that gets a status (gives_status), the App of the status must
+    request that gets a status (gives_status), the App OCR_APP must
     have set the status success on the head of the checkpoint too: a record
     that such a user cannot set. A read of the statuses that fails drops the
     checkpoint too: the run then reviews in full. A pull request into another
@@ -1645,7 +1725,7 @@ def vouched_summary(
         return summary
     print(
         f"The checkpoint names {head}, which has no status success of "
-        f"{STATUS_APP_LOGIN} (it has {'none' if status is None else status.state}): "
+        f"{OCR_APP_LOGIN} (it has {'none' if status is None else status.state}): "
         "the run reviews in full.",
         flush=True,
     )
@@ -1689,11 +1769,11 @@ ClaudeRunner = claude_review.ClaudeRunner
 
 @dataclass(frozen=True)
 class Outcome:
-    """The result to post, the options of the poster and the status of the
+    """The result to post, the plan of the post job and the status of the
     head; no result when the head keeps the review of the checkpoint."""
 
     result: dict | None
-    poster_options: dict
+    plan: PostPlan
     status: ReviewStatus
 
 
@@ -1723,8 +1803,8 @@ def review(
             "that review.",
             flush=True,
         )
-        return Outcome(None, KEPT_REVIEW_OPTIONS, kept_status(reviewed))
-    options = recorded_review_options(
+        return Outcome(None, KeepReview(), kept_status(reviewed))
+    plan = PostReview(
         reviewer_fingerprint(skill), pull_request.base_branch, revisions.merge_base
     )
     changed = prepare(workspace, repository, revisions)
@@ -1733,7 +1813,7 @@ def review(
     if not preview.files:
         return Outcome(
             nothing_to_review_result(preview, omitted, revisions.head),
-            options,
+            plan,
             nothing_to_review_status(omitted),
         )
     paths = preview.paths
@@ -1751,7 +1831,7 @@ def review(
     )
     return Outcome(
         review_result(answer, paths, omitted, revisions.head),
-        options,
+        plan,
         answer_status(answer, paths, omitted),
     )
 
@@ -1759,10 +1839,10 @@ def review(
 # The commands --------------------------------------------------------------------
 
 
-# The variables of the review step, of the step that records the status and of
-# the step that sets it. GitHub sets the others that the script reads:
-# GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_SERVER_URL,
-# GITHUB_RUN_ID and GITHUB_OUTPUT.
+# The variables of the review step, of the options step and of the status
+# step. GitHub sets the others that the script reads: GITHUB_EVENT_NAME,
+# GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID and
+# GITHUB_OUTPUT.
 STEP_VARIABLES = (
     "REVIEW_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -1770,66 +1850,101 @@ STEP_VARIABLES = (
     "REVIEW_SKILL",
     "REVIEW_WORKSPACE",
 )
-RECORD_VARIABLES = ("REVIEW_POSTED",)
-STATUS_VARIABLES = ("REVIEW_TOKEN", "REVIEW_APP", "REVIEW_STATUS")
+OPTIONS_VARIABLES = ("REVIEW_TOKEN",)
+STATUS_VARIABLES = ("REVIEW_TOKEN", "REVIEW_APP", "REVIEW_POSTED")
 SCRIPT = '"$GITHUB_ACTION_PATH/open_code_review.py"'
 # The commands of the steps of the actions. Each one follows the `timeout` of
 # its step on the line before.
 REVIEW_COMMAND = (
     f"python3 {SCRIPT} review "
     f'--result "$RUNNER_TEMP/{RESULT_FILE}" --errors "$RUNNER_TEMP/{ERRORS_FILE}" '
-    f'--poster "$RUNNER_TEMP/{POSTER_FILE}" --status "$RUNNER_TEMP/{STATUS_FILE}"'
+    f'--plan "$RUNNER_TEMP/{PLAN_FILE}" --status "$RUNNER_TEMP/{STATUS_FILE}"'
 )
-RECORD_COMMAND = f'python3 {SCRIPT} record-status --status "$RUNNER_TEMP/{STATUS_FILE}"'
-STATUS_COMMAND = 'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" status'
-# The lines that action.yml holds, so that its steps run the commands of this
-# script, give the variables that it reads, install the Claude CLI of the
-# Claude review of a set and read the files that it writes.
-# test_open_code_review.py checks the action against them with
-# claude_review.workflow_problems.
+OPTIONS_COMMAND = (
+    'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" options '
+    f'--plan "$RUNNER_TEMP/{PLAN_FILE}" --errors "$RUNNER_TEMP/{ERRORS_FILE}" '
+    f'--options "$RUNNER_TEMP/{OPTIONS_FILE}"'
+)
+STATUS_COMMAND = (
+    'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" status '
+    f'--status "$RUNNER_TEMP/{STATUS_FILE}"'
+)
+# The artifact of the run that carries the files of the review step from the
+# review job to the post job.
+RESULT_ARTIFACT = "open-code-review"
+# The lines that action.yml holds, so that its steps run the review command,
+# give the variables that it reads, install the Claude CLI of the Claude
+# review of a set, and upload each file that it writes, also after a failure
+# or a cancellation. test_open_code_review.py checks the action against them
+# with claude_review.workflow_problems.
 ACTION_LINES = (
     REVIEW_COMMAND,
-    RECORD_COMMAND,
     "REVIEW_TOKEN: ${{ github.token }}",
     "CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-code-oauth-token }}",
     f"CLAUDE_CLI_VERSION: {claude_review.CLAUDE_CLI_VERSION}",
-    "id: post",
-    "id: status",
+    "id: upload",
     "if: ${{ always() }}",
-    "REVIEW_POSTED: ${{ steps.post.outcome }}",
-    "value: ${{ steps.status.outputs.status }}",
-    "core: recordingCore,",
-    "if (!options.checkpointNoop && !outputs.summary_comment_url) {",
-    f"const resultPath = `${{process.env.RUNNER_TEMP}}/{RESULT_FILE}`;",
-    f"const stderrPath = `${{process.env.RUNNER_TEMP}}/{ERRORS_FILE}`;",
-    f"const posterPath = `${{process.env.RUNNER_TEMP}}/{POSTER_FILE}`;",
-    "options = JSON.parse(fs.readFileSync(posterPath, 'utf8'));",
-    "...options,",
+    f"name: {RESULT_ARTIFACT}",
+    *(
+        f"${{{{ runner.temp }}}}/{name}"
+        for name in (RESULT_FILE, ERRORS_FILE, PLAN_FILE, STATUS_FILE)
+    ),
+    "if-no-files-found: ignore",
+    "overwrite: true",
+    "value: ${{ steps.upload.outputs.artifact-id }}",
 )
-# The lines that status/action.yml holds: a token of the App of the status that
-# sets statuses on the repository of the run alone, and the command that sets
-# the status of the review job with it.
-STATUS_ACTION_LINES = (
+# The lines that post/action.yml holds: the download of the artifact of the
+# review job to the paths of the review step; a token of the App that writes
+# the pull requests of the repository of the run alone, with which the options
+# command reads the summary comment and the poster posts the files of the
+# review step as the App, for a review job that was not cancelled, with the
+# options that the options command wrote before its fixed parameters; and a
+# token of the App that sets the statuses of that repository alone, with which
+# the status command sets the status that the run reports, in each case.
+POST_ACTION_LINES = (
+    OPTIONS_COMMAND,
     STATUS_COMMAND,
-    "id: token",
+    "if: inputs.artifact-id != ''",
+    "artifact-ids: ${{ inputs.artifact-id }}",
+    "path: ${{ runner.temp }}",
+    "id: post-token",
+    "REVIEW_TOKEN: ${{ steps.post-token.outputs.token }}",
+    "id: post",
+    "if: inputs.review-result != 'cancelled'",
+    "id: status-token",
+    "if: ${{ always() }}",
     "client-id: ${{ inputs.client-id }}",
     "private-key: ${{ inputs.private-key }}",
     "owner: ${{ github.repository_owner }}",
     "repositories: ${{ github.event.repository.name }}",
+    "permission-pull-requests: write",
     "permission-statuses: write",
-    "REVIEW_TOKEN: ${{ steps.token.outputs.token }}",
-    "REVIEW_APP: ${{ steps.token.outputs.app-slug }}",
-    "REVIEW_STATUS: ${{ inputs.status }}",
+    "github-token: ${{ steps.post-token.outputs.token }}",
+    "REVIEW_APP: ${{ steps.post-token.outputs.app-slug }}",
+    "const appLogin = `${process.env.REVIEW_APP}[bot]`;",
+    "getAuthenticated: async () => ({ data: { login: appLogin } }),",
+    "github: poster,",
+    "appSlug: process.env.REVIEW_APP,",
+    "core: recordingCore,",
+    "if (!options.checkpointNoop && !outputs.summary_comment_url) {",
+    f"const resultPath = `${{process.env.RUNNER_TEMP}}/{RESULT_FILE}`;",
+    f"const stderrPath = `${{process.env.RUNNER_TEMP}}/{ERRORS_FILE}`;",
+    f"const optionsPath = `${{process.env.RUNNER_TEMP}}/{OPTIONS_FILE}`;",
+    "const options = JSON.parse(fs.readFileSync(optionsPath, 'utf8'));",
+    "...options,",
+    "REVIEW_TOKEN: ${{ steps.status-token.outputs.token }}",
+    "REVIEW_APP: ${{ steps.status-token.outputs.app-slug }}",
+    "REVIEW_POSTED: ${{ steps.post.outcome }}",
 )
-# The lines that each workflow that runs the action holds: the events of a
+# The lines that each workflow that runs the actions holds: the events of a
 # review (an edit of the pull request only when it changes the base branch),
 # the first job, which runs open-code-review/author, the review job that
 # needs its answer, with the permissions of its token (it reads the statuses
-# of the App, vouched_summary) and the Claude login,
-# the status job that needs the status of the review job and sets it from the
-# environment of the App of the status, and the names of the workflow and of
-# its runs, from which the merge-set bot reads the pull request.
-# `check-workflow` checks them.
+# of the App, vouched_summary, and writes nothing) and the Claude login, the
+# post job that needs the review job, gets its result and its artifact, and
+# posts and sets the status from the environment of the App, and the names of
+# the workflow and of its runs, from which the merge-set bot reads the pull
+# request. `check-workflow` checks them.
 WORKFLOW_LINES = (
     "types: [opened, synchronize, reopened, ready_for_review, edited]",
     "&& (github.event.action != 'edited' || github.event.changes.base)",
@@ -1842,18 +1957,19 @@ WORKFLOW_LINES = (
     "needs: author",
     "if: needs.author.outputs.review == 'true'",
     "contents: read",
-    "pull-requests: write",
+    "pull-requests: read",
     "statuses: read",
     "claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
-    "status: ${{ steps.review.outputs.status }}",
+    "artifact-id: ${{ steps.review.outputs.artifact-id }}",
     "- id: review",
     "needs: review",
-    "if: always() && needs.review.outputs.status != ''",
-    f"name: {STATUS_ENVIRONMENT}",
+    "if: always() && needs.review.result != 'skipped'",
+    f"name: {OCR_APP_ENVIRONMENT}",
     "deployment: false",
-    "status: ${{ needs.review.outputs.status }}",
-    f"client-id: ${{{{ secrets.{STATUS_SECRETS[0]} }}}}",
-    f"private-key: ${{{{ secrets.{STATUS_SECRETS[1]} }}}}",
+    "review-result: ${{ needs.review.result }}",
+    "artifact-id: ${{ needs.review.outputs.artifact-id }}",
+    f"client-id: ${{{{ secrets.{OCR_APP_SECRETS[0]} }}}}",
+    f"private-key: ${{{{ secrets.{OCR_APP_SECRETS[1]} }}}}",
 )
 
 
@@ -1922,9 +2038,9 @@ def write_json(path: Path, document: object) -> None:
 
 
 def write_status(path: Path, run: Run | None, status: ReviewStatus) -> None:
-    """Record the status for the step `record-status`. A run that did not
-    read the pull request, or that gives no status (gives_status), records
-    nothing, and the run then reports nothing."""
+    """Record the status for the status step of the post job. A run that did
+    not read the pull request, or that gives no status (gives_status),
+    records nothing, and the run then reports nothing."""
     if run is None or not gives_status(run.pull.pull_request):
         return
     record = StatusRecord(run.pull.pull_request.head_commit, status)
@@ -1947,17 +2063,17 @@ def start_review(run: Run, status: Path) -> None:
 
 
 def write_failure(
-    errors: Path, poster: Path, status: Path, cause: str, run: Run | None
+    errors: Path, plan: Path, status: Path, cause: str, run: Run | None
 ) -> None:
-    """Write the cause and the options of the poster, and record
-    FAILED_STATUS (write_status)."""
-    write_json(poster, failure_options(None if run is None else run.summary))
+    """Write the cause and the plan that posts it, and record FAILED_STATUS
+    (write_status)."""
+    write_json(plan, plan_document(PostCause()))
     write_text(errors, f"{cause}\n")
     write_status(status, run, FAILED_STATUS)
 
 
-def review_command(result: Path, errors: Path, poster: Path, status: Path) -> int:
-    """Run the review and write the options of the poster, the result and the
+def review_command(result: Path, errors: Path, plan: Path, status: Path) -> int:
+    """Run the review and write the plan of the post job, the result and the
     status record. A head that keeps an earlier review gets no result; a
     review that does not complete writes its cause to `errors`, which the
     poster posts on the pull request, and no result."""
@@ -1974,71 +2090,99 @@ def review_command(result: Path, errors: Path, poster: Path, status: Path) -> in
         # Each other error: the log gets it with its traceback, and the pull
         # request gets a cause that names no content.
         traceback.print_exc()
-        write_failure(errors, poster, status, STOPPED_CAUSE, run)
+        write_failure(errors, plan, status, STOPPED_CAUSE, run)
         return claude_review.error(str(failure) or type(failure).__name__)
     else:
-        write_json(poster, outcome.poster_options)
+        write_json(plan, plan_document(outcome.plan))
         if outcome.result is not None:
             write_json(result, outcome.result)
         write_status(status, run, outcome.status)
         return 0
-    write_failure(errors, poster, status, cause, run)
+    write_failure(errors, plan, status, cause, run)
     return claude_review.error(cause)
 
 
-def record_status_command(status: Path) -> int:
-    """Give the status that the run reports on the head that the review step
-    recorded (reported_status) to the output `status` of the step, in the
-    form of the record. A run with no record (it stopped before the review
-    step read the pull request, or it gives no status) gives no output, and
-    the status job then does not run."""
-    if not status.exists():
+def read_plan(plan: Path, errors: Path) -> PostPlan:
+    """The plan that the review step wrote; PostCause, with UNFINISHED_CAUSE
+    in `errors`, when the review job wrote none."""
+    if plan.exists():
+        return parse_plan(plan.read_text())
+    write_text(errors, f"{UNFINISHED_CAUSE}\n")
+    return PostCause()
+
+
+def summary_at_post(
+    api: GitHubApi, repository: Repository, number: int
+) -> SummaryComment | None:
+    """The newest summary comment of the App as the post job reads it: a post
+    job of an earlier review can write it after the review step read it."""
+    try:
+        return read_summary(api, repository, number)
+    except ApiError as failure:
         print(
-            "The review step recorded no status, so the run reports none.",
+            f"The summary comments could not be read ({failure}): the cause goes "
+            "to a new comment.",
             flush=True,
         )
-        return 0
+        return None
+
+
+def options_command(plan: Path, errors: Path, options: Path) -> int:
+    """Write the options of the poster (poster_options) for the plan that the
+    review step wrote, on the pull request of the event, with the token of the
+    poster (REVIEW_TOKEN). A plan of another form writes no options, and the
+    poster then does not run."""
+    environment = os.environ
     try:
-        record = parse_status_record(status.read_text())
-        posted = claude_review.required(os.environ, "REVIEW_POSTED")
+        event = parse_review_event(environment)
+        api = GitHubApi(claude_review.required(environment, "REVIEW_TOKEN"))
+        post_plan = read_plan(plan, errors)
     except MergeSetError as failure:
         return claude_review.error(str(failure))
-    reported = StatusRecord(record.head, reported_status(record, posted))
-    resolve.append_to_runner_file(
-        "GITHUB_OUTPUT",
-        f"status={json.dumps(status_record_document(reported))}\n",
-    )
+    summary = None
+    if isinstance(post_plan, PostCause):
+        summary = summary_at_post(api, event.repository, event.number)
+    write_json(options, poster_options(post_plan, summary))
     print(
-        f"The run reports the status {reported.status.state.value} on "
-        f"{reported.head}: {reported.status.description}",
+        f"The post job follows the plan `{plan_document(post_plan)['plan']}`.",
         flush=True,
     )
     return 0
 
 
-def status_command() -> int:
-    """Set the status that the review job gives (REVIEW_STATUS, in the form
-    of the record) on its head, with the token of the App of the status
-    (REVIEW_TOKEN). The status is data: it names its head, its state and its
-    description, and the step takes no other form. The token must be one of
-    STATUS_APP (REVIEW_APP, the slug of its App): a push keeps a review only
-    for a head with a status of that App (vouched_summary)."""
+def status_command(status: Path) -> int:
+    """Set the status that the run reports (reported_status) on the head that
+    the review step recorded in `status`, with the token of the App
+    (REVIEW_TOKEN). The record is data: it names its head, its state and its
+    description, and the step takes no other form. A run with no record (it
+    stopped before the review step read the pull request, or it gives no
+    status) sets none. The token must be one of OCR_APP (REVIEW_APP, the slug
+    of its App): a push keeps a review only for a head with a status of that
+    App (vouched_summary)."""
+    if not status.exists():
+        print(
+            "The review step recorded no status, so the run sets none.",
+            flush=True,
+        )
+        return 0
     environment = os.environ
     required = claude_review.required
     try:
         repository = reviewed_repository(required(environment, "GITHUB_REPOSITORY"))
-        reported = parse_status_record(required(environment, "REVIEW_STATUS"))
+        record = parse_status_record(status.read_text())
+        posted = required(environment, "REVIEW_POSTED")
         app = required(environment, "REVIEW_APP")
-        if app != STATUS_APP:
+        if app != OCR_APP:
             raise MergeSetError(
-                f"the token is one of the App `{app}`, not of `{STATUS_APP}`, whose "
+                f"the token is one of the App `{app}`, not of `{OCR_APP}`, whose "
                 "status the review reads"
             )
+        reported = reported_status(record, posted)
         post_status(
             GitHubApi(required(environment, "REVIEW_TOKEN")),
             repository,
-            reported.head,
-            reported.status,
+            record.head,
+            reported,
             run_url(environment),
         )
     except ApiError as failure:
@@ -2046,8 +2190,8 @@ def status_command() -> int:
     except MergeSetError as failure:
         return claude_review.error(str(failure))
     print(
-        f"The status `{STATUS_CONTEXT}` of {reported.head} is "
-        f"{reported.status.state.value}: {reported.status.description}",
+        f"The status `{STATUS_CONTEXT}` of {record.head} is "
+        f"{reported.state.value}: {reported.description}",
         flush=True,
     )
     return 0
@@ -2136,10 +2280,10 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
         help="The file that gets the cause of a review that does not complete.",
     )
     review_parser.add_argument(
-        "--poster",
+        "--plan",
         type=Path,
         required=True,
-        help="The file that gets the options of the poster, as JSON.",
+        help="The file that gets the plan of the post job, as JSON.",
     )
     review_parser.add_argument(
         "--status",
@@ -2147,19 +2291,37 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
         required=True,
         help="The file that gets the status of the review on its head.",
     )
-    record_parser = commands.add_parser(
-        "record-status",
-        help="Give the status that the run reports to the output `status` of the step.",
+    options_parser = commands.add_parser(
+        "options",
+        help="Write the options of the poster for the plan of the review step.",
     )
-    record_parser.add_argument(
+    options_parser.add_argument(
+        "--plan",
+        type=Path,
+        required=True,
+        help="The file in which the review step wrote the plan.",
+    )
+    options_parser.add_argument(
+        "--errors",
+        type=Path,
+        required=True,
+        help="The file of the cause, which gets one when the review job wrote no plan.",
+    )
+    options_parser.add_argument(
+        "--options",
+        type=Path,
+        required=True,
+        help="The file that gets the options of the poster, as JSON.",
+    )
+    status_parser = commands.add_parser(
+        "status",
+        help="Set the status that the run reports on the head of the review.",
+    )
+    status_parser.add_argument(
         "--status",
         type=Path,
         required=True,
         help="The file in which the review step recorded the status.",
-    )
-    commands.add_parser(
-        "status",
-        help="Set the status that the review job gives on its head.",
     )
     commands.add_parser(
         "author",
@@ -2179,12 +2341,12 @@ def main(argv: Sequence[str]) -> int:
     match arguments.command:
         case "review":
             return review_command(
-                arguments.result, arguments.errors, arguments.poster, arguments.status
+                arguments.result, arguments.errors, arguments.plan, arguments.status
             )
-        case "record-status":
-            return record_status_command(arguments.status)
+        case "options":
+            return options_command(arguments.plan, arguments.errors, arguments.options)
         case "status":
-            return status_command()
+            return status_command(arguments.status)
         case "author":
             return author_command()
         case "check-workflow":

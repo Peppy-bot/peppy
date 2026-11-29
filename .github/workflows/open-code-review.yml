@@ -6,9 +6,9 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # A second review of each pull request of peppy, in the delegation mode of
 # OpenCodeReview (OCR, https://github.com/alibaba/open-code-review), next to
 # the Claude review of a set: the action open-code-review of peppy
-# (.github/actions/open-code-review) reviews the pull request and posts the
-# findings, and the action open-code-review/status sets the commit status
-# `open-code-review` of the head with the App `peppy-open-code-review`. The
+# (.github/actions/open-code-review) reviews the pull request, and the action
+# open-code-review/post posts the findings and sets the commit status
+# `open-code-review` of the head, as the App `peppy-open-code-review`. The
 # run never approves and never requests changes, and no ruleset of peppy
 # requires the status. The actions serve platform too, from peppy `dev`.
 #
@@ -29,10 +29,10 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # from `dev`, the default branch, whatever the base branch of the pull
 # request: a branch that only a user with write access changes. OCR comes from
 # a pinned release. The review job reads the pull request as data: it runs
-# none of its code. The key of the App of the status is a secret of the
-# environment `open-code-review`, which only `dev` reaches (GitHub checks
-# these runs against the default branch), and only the status job, which runs
-# no Claude run, uses it.
+# none of its code, and its token writes nothing. The key of the App is a
+# secret of the environment `open-code-review`, which only `dev` reaches
+# (GitHub checks these runs against the default branch), and only the post
+# job, which runs no Claude run, uses it.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
@@ -90,49 +90,52 @@ jobs:
     # A small RunsOn runner: Claude reads and the job builds nothing.
     runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     # Above the sum of the time limits of the steps of the action: a step at
-    # its limit fails, and the post step then posts the cause. The job at its
-    # limit is cancelled, which skips the post step: the run then reports a
+    # its limit fails, and the post job then posts the cause. The job at its
+    # limit is cancelled: the post job then posts nothing and sets the status
     # failure. (test_open_code_review.py checks the limits.)
     timeout-minutes: 120
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
       statuses: read
     outputs:
-      status: ${{ steps.review.outputs.status }}
+      artifact-id: ${{ steps.review.outputs.artifact-id }}
     steps:
       - id: review
         uses: $/.github/actions/open-code-review
         with:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
-  # The status of the review on the head that it read, for a pull request
-  # into `dev` (the review job gives no status else), also when the review
-  # job failed or was cancelled. The statuses of a pull request go out in the
-  # order in which their review jobs end: the status job that enters the
+  # The post of the review and its status on the head that it read, also when
+  # the review job failed or was cancelled. The posts of a pull request go out
+  # in the order in which their review jobs end: the post job that enters the
   # group last waits for the one in progress, and takes the place of one that
-  # waits. The group repeats the condition of the job, so that a run that
-  # sets no status takes the place of no status job that waits.
-  status:
+  # waits, whose review read the pull request before its own. The group
+  # repeats the condition of the job, so that a run with no review takes the
+  # place of no post job that waits.
+  post:
     needs: review
-    if: always() && needs.review.outputs.status != ''
+    if: always() && needs.review.result != 'skipped'
     concurrency:
       group: >-
         ${{
-          needs.review.outputs.status != ''
-          && format('open-code-review-status-{0}', github.event.pull_request.number || github.event.issue.number)
-          || format('open-code-review-status-noop-{0}', github.run_id)
+          needs.review.result != 'skipped'
+          && format('open-code-review-post-{0}', github.event.pull_request.number || github.event.issue.number)
+          || format('open-code-review-post-noop-{0}', github.run_id)
         }}
       cancel-in-progress: false
     runs-on: ubuntu-slim
-    timeout-minutes: 5
+    # Below the 15 minutes of ubuntu-slim by the time of the steps that run after
+    # a cancellation, so that a post that does not end still sets the status.
+    timeout-minutes: 11
     environment:
       name: open-code-review
       deployment: false
     permissions: {}
     steps:
-      - uses: $/.github/actions/open-code-review/status
+      - uses: $/.github/actions/open-code-review/post
         with:
-          status: ${{ needs.review.outputs.status }}
+          review-result: ${{ needs.review.result }}
+          artifact-id: ${{ needs.review.outputs.artifact-id }}
           client-id: ${{ secrets.OPEN_CODE_REVIEW_CLIENT_ID }}
           private-key: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}
