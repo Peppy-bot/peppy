@@ -33,7 +33,7 @@ use rmcp::model::{
     ResourceContents, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
     UpdateTaskParams, object,
 };
-use rmcp::service::{RequestContext, SubscriptionContext, SubscriptionSendError};
+use rmcp::service::{RequestContext, SubscriptionContext, SubscriptionSendError, SubscriptionSink};
 use rmcp::task_manager::{TaskContext, TaskExit, TaskManager, TaskOptions};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -84,9 +84,10 @@ const TASK_TTL_GRACE_MS: u64 = 1_000;
 /// keeps the task once it has ended.
 const PROGRESS_TASK_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Capacity of the resource-updated event channel; a listener lagging this
-/// far behind skips to the newest events, which for latest-snapshot
-/// semantics loses nothing that a fresh read would not recover.
+/// Capacity of the event channel of an exposure, in events. The channel
+/// drops the oldest events of a subscription that is this far behind;
+/// [`ServerHandler::listen`] then tells the subscription of everything that
+/// its accepted filter covers.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 /// One validated call handed to a bridge: the canonical-JSON input the
@@ -1348,8 +1349,8 @@ impl ExposureSet {
 /// [`ServerHandler::listen`], and the client takes the acknowledgment as
 /// the start of the subscription. A receiver that `listen` subscribed
 /// itself would not get the events published between the two. This
-/// receiver gets each event published after the request arrived, and none
-/// from before it.
+/// receiver takes the events published from the arrival of the request, and
+/// none from before it.
 ///
 /// The endpoint subscribes one receiver for each request, whatever its
 /// method: rmcp reads the body that names the method after the layer ran.
@@ -1401,6 +1402,40 @@ async fn insert_events_since_arrival(
         .extensions_mut()
         .insert(EventsSinceArrival::subscribe(&events));
     request
+}
+
+/// The end of a subscription: its request ended, or its stream closed.
+#[derive(Debug)]
+struct SubscriptionEnded;
+
+/// Sends the notification of `event` to the subscription of `sink`, when
+/// the accepted filter of the subscription covers the event.
+async fn notify(sink: &SubscriptionSink, event: CatalogEvent) -> Result<(), SubscriptionEnded> {
+    let sent = match event {
+        CatalogEvent::ResourceUpdated { uri } => sink.notify_resource_updated(uri).await,
+        CatalogEvent::ResourceListChanged => sink.notify_resource_list_changed().await,
+    };
+    match sent {
+        Err(SubscriptionSendError::SubscriptionClosed | SubscriptionSendError::Service(_)) => {
+            Err(SubscriptionEnded)
+        }
+        // Any other error means that the accepted filter of the
+        // subscription does not cover this notification; other listeners
+        // may still want it.
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// Sends to the subscription of `sink` the notification of everything that
+/// its accepted filter covers: the change of the resource list, then the
+/// update of each resource. A client that reads again what each
+/// notification names has the state that the events it did not get led to.
+async fn notify_of_all_accepted(sink: &SubscriptionSink) -> Result<(), SubscriptionEnded> {
+    notify(sink, CatalogEvent::ResourceListChanged).await?;
+    for uri in sink.accepted().resource_subscriptions.iter().flatten() {
+        notify(sink, CatalogEvent::ResourceUpdated { uri: uri.clone() }).await?;
+    }
+    Ok(())
 }
 
 /// The whole task operation: the optional confirmation gate and the
@@ -2022,6 +2057,14 @@ impl ServerHandler for ExposureServer {
     /// arrival of its request (see `EventsSinceArrival`). A request that
     /// did not come through an [`ExposureSet`] has no receiver, and its
     /// subscription ends with an internal error.
+    ///
+    /// The event channel drops the oldest events of a subscription that is
+    /// `EVENT_CHANNEL_CAPACITY` events behind. When `listen` reads that
+    /// loss, the subscription gets the notification of everything that its
+    /// accepted filter covers (see `notify_of_all_accepted`). These
+    /// notifications cover also the events that the channel still holds, so
+    /// `listen` relays none of them, and continues with the events
+    /// published after it read the loss.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), McpError> {
         let Some(mut events) = EventsSinceArrival::take(context.request_context()) else {
             return Err(McpError::internal_error(
@@ -2035,24 +2078,21 @@ impl ServerHandler for ExposureServer {
                 () = context.cancelled() => return Ok(()),
                 received = events.recv() => received,
             };
-            let event = match received {
-                Ok(event) => event,
-                // Latest-snapshot semantics: a lagged listener re-reads and
-                // loses nothing.
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            let notified = match received {
+                Ok(event) => notify(&sink, event).await,
+                Err(broadcast::error::RecvError::Lagged(lost)) => {
+                    tracing::debug!(
+                        lost,
+                        "a subscription fell behind the events of its exposure"
+                    );
+                    // The notifications sent next cover each event that the
+                    // channel still holds, so the subscription skips them.
+                    events = events.resubscribe();
+                    notify_of_all_accepted(&sink).await
+                }
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             };
-            let sent = match event {
-                CatalogEvent::ResourceUpdated { uri } => sink.notify_resource_updated(uri).await,
-                CatalogEvent::ResourceListChanged => sink.notify_resource_list_changed().await,
-            };
-            // Any other error means that the accepted filter of the
-            // subscription does not cover this notification; other listeners
-            // may still want it.
-            if let Err(
-                SubscriptionSendError::SubscriptionClosed | SubscriptionSendError::Service(_),
-            ) = sent
-            {
+            if notified.is_err() {
                 return Ok(());
             }
         }
@@ -3235,7 +3275,7 @@ mod tests {
 
         /// A server of `bundle()` over a fleet the test edits, whose tools
         /// answer with the member they were routed to.
-        fn served() -> (ExposureServer, Arc<Mutex<Vec<FleetMember>>>) {
+        pub(super) fn served() -> (ExposureServer, Arc<Mutex<Vec<FleetMember>>>) {
             served_bundle(bundle())
         }
 
@@ -3919,10 +3959,11 @@ mod tests {
         );
     }
 
-    /// The start of a subscription, served over loopback HTTP to the real
-    /// rmcp client. Each test builds the route of the endpoint itself, so it
-    /// can act on a request between its arrival and rmcp.
-    mod subscription_start {
+    /// The relay of the events of an exposure to a subscription, served over
+    /// loopback HTTP to the real rmcp client. Each test builds the route of
+    /// the endpoint itself, so it can act on a request between its arrival
+    /// and rmcp.
+    mod subscription_relay {
         use super::*;
         use axum::middleware::map_request_with_state;
         use rmcp::model::{ClientConfig, ServerNotification};
@@ -3935,6 +3976,14 @@ mod tests {
         /// Bounds the waits that the answers of the server drive; it fires
         /// only when something is broken.
         const GUARD: Duration = Duration::from_secs(30);
+
+        /// The URI of a resource that no subscription of these tests
+        /// includes.
+        const UNSUBSCRIBED_URI: &str = "peppy://resource/alpha/wrist_left/camera.latest_frame";
+
+        /// The status resources of the two robots of the per-robot server.
+        const ALPHA_STATUS_URI: &str = "peppy://resource/alpha/robot.status";
+        const BRAVO_STATUS_URI: &str = "peppy://resource/bravo/robot.status";
 
         type Client = RunningService<RoleClient, ClientConfig>;
 
@@ -3997,63 +4046,68 @@ mod tests {
             }
         }
 
-        /// A subscription to the status resource alone.
-        async fn listen_to_status(client: &Client) -> Subscription {
-            client
-                .listen(
-                    SubscriptionFilter::builder()
-                        .resource_subscription(STATUS_URI)
-                        .build(),
-                )
-                .await
-                .expect("subscriptions/listen is acknowledged")
-        }
-
-        /// The server whose status a test publishes, and whether it
-        /// published.
+        /// What a test does while a `subscriptions/listen` request passes:
+        /// after the request arrived and before rmcp acknowledges the
+        /// subscription and calls `listen`. It also tells whether it did it.
         #[derive(Clone)]
-        struct StatusPublisher {
-            server: ExposureServer,
-            published: Arc<AtomicBool>,
+        struct ActionOnListen {
+            act: Arc<dyn Fn() + Send + Sync>,
+            acted: Arc<AtomicBool>,
         }
 
-        /// Publishes one status message while a `subscriptions/listen`
-        /// request passes: after the request arrived and before rmcp
-        /// acknowledges the subscription and calls `listen`.
-        async fn publish_status_on_listen(
-            State(publisher): State<StatusPublisher>,
-            request: Request,
-        ) -> Request {
+        async fn act_on_listen(State(action): State<ActionOnListen>, request: Request) -> Request {
             let is_listen = request
                 .headers()
                 .get("mcp-method")
                 .is_some_and(|method| method == "subscriptions/listen");
             if is_listen {
-                publish_status(&publisher.server, 42);
-                publisher.published.store(true, Ordering::SeqCst);
+                (action.act)();
+                action.acted.store(true, Ordering::SeqCst);
             }
             request
         }
 
-        #[tokio::test]
-        async fn a_subscription_is_told_of_an_update_published_before_its_acknowledgment() {
-            let server = built_server();
-            let publisher = StatusPublisher {
-                server: server.clone(),
-                published: Arc::new(AtomicBool::new(false)),
+        /// A subscription of `filter` to `server`, on whose request `act`
+        /// ran between the arrival of the request and rmcp.
+        async fn subscribed_while(
+            server: &ExposureServer,
+            filter: SubscriptionFilter,
+            act: impl Fn() + Send + Sync + 'static,
+        ) -> (Served, Subscription) {
+            let action = ActionOnListen {
+                act: Arc::new(act),
+                acted: Arc::new(AtomicBool::new(false)),
             };
             let shutdown = CancellationToken::new();
-            let rmcp_with_publish = any_service(server.clone().http_service(&shutdown)).layer(
-                map_request_with_state(publisher.clone(), publish_status_on_listen),
-            );
-            let route = with_events_since_arrival(rmcp_with_publish, server.state.events.clone());
-            let served = Served::start(&server, route, shutdown).await;
-
-            let mut subscription = listen_to_status(&served.client).await;
+            let rmcp_behind_the_action = any_service(server.clone().http_service(&shutdown))
+                .layer(map_request_with_state(action.clone(), act_on_listen));
+            let route =
+                with_events_since_arrival(rmcp_behind_the_action, server.state.events.clone());
+            let served = Served::start(server, route, shutdown).await;
+            let subscription = subscribe(&served.client, filter).await;
             assert!(
-                publisher.published.load(Ordering::SeqCst),
-                "the status was published during the request of the subscription"
+                action.acted.load(Ordering::SeqCst),
+                "the test acted during the request of the subscription"
             );
+            (served, subscription)
+        }
+
+        async fn subscribe(client: &Client, filter: SubscriptionFilter) -> Subscription {
+            client
+                .listen(filter)
+                .await
+                .expect("subscriptions/listen is acknowledged")
+        }
+
+        /// The filter of a subscription to the status resource alone.
+        fn status_alone() -> SubscriptionFilter {
+            SubscriptionFilter::builder()
+                .resource_subscription(STATUS_URI)
+                .build()
+        }
+
+        /// The event that the next notification of `subscription` relays.
+        async fn next_relayed_event(subscription: &mut Subscription) -> CatalogEvent {
             let notification = tokio::time::timeout(GUARD, subscription.next())
                 .await
                 .expect("a notification arrives")
@@ -4061,16 +4115,55 @@ mod tests {
                 .expect("the stream did not end");
             match notification {
                 ServerNotification::ResourceUpdatedNotification(updated) => {
-                    assert_eq!(updated.params.uri, STATUS_URI);
+                    CatalogEvent::ResourceUpdated {
+                        uri: updated.params.uri,
+                    }
                 }
-                other => panic!("expected a resource-updated notification, got {other:?}"),
+                ServerNotification::ResourceListChangedNotification(_) => {
+                    CatalogEvent::ResourceListChanged
+                }
+                other => panic!("expected the relay of an event, got {other:?}"),
             }
+        }
 
+        async fn end(mut subscription: Subscription, served: Served) {
             subscription
                 .cancel()
                 .await
                 .expect("the subscription cancels");
             served.stop().await;
+        }
+
+        /// Publishes as many updates of `uri` as the event channel holds, so
+        /// that each receiver of the channel loses the events published
+        /// before these.
+        fn push_the_earlier_events_out_of_the_channel(server: &ExposureServer, uri: &str) {
+            for _ in 0..EVENT_CHANNEL_CAPACITY {
+                server
+                    .state
+                    .events
+                    .send(CatalogEvent::ResourceUpdated {
+                        uri: uri.to_string(),
+                    })
+                    .expect("the request of the subscription holds a receiver");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_subscription_is_told_of_an_update_published_before_its_acknowledgment() {
+            let server = built_server();
+            let publisher = server.clone();
+            let (served, mut subscription) = subscribed_while(&server, status_alone(), move || {
+                publish_status(&publisher, 42);
+            })
+            .await;
+
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceUpdated { uri } if uri == STATUS_URI
+            );
+
+            end(subscription, served).await;
         }
 
         #[tokio::test]
@@ -4080,7 +4173,7 @@ mod tests {
             let route = any_service(server.clone().http_service(&shutdown));
             let served = Served::start(&server, route, shutdown).await;
 
-            let mut subscription = listen_to_status(&served.client).await;
+            let mut subscription = subscribe(&served.client, status_alone()).await;
             let ended = tokio::time::timeout(GUARD, subscription.next())
                 .await
                 .expect("the subscription ends");
@@ -4095,6 +4188,106 @@ mod tests {
             );
 
             served.stop().await;
+        }
+
+        /// The event channel drops the update of the status before `listen`
+        /// reads it, and holds only updates of a resource that the
+        /// subscription does not include.
+        #[tokio::test]
+        async fn a_subscription_that_fell_behind_is_told_of_the_resource_whose_update_it_lost() {
+            let server = built_server();
+            let publisher = server.clone();
+            let (served, mut subscription) = subscribed_while(&server, status_alone(), move || {
+                publish_status(&publisher, 42);
+                push_the_earlier_events_out_of_the_channel(&publisher, UNSUBSCRIBED_URI);
+            })
+            .await;
+
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceUpdated { uri } if uri == STATUS_URI
+            );
+
+            end(subscription, served).await;
+        }
+
+        /// The event channel drops the change of the resource list of a
+        /// per-robot surface before `listen` reads it. The subscription gets
+        /// the change of the list, then one update for each resource of its
+        /// filter, in the order of the filter.
+        #[tokio::test]
+        async fn a_subscription_that_fell_behind_is_told_of_the_list_change_it_lost_and_of_each_resource()
+         {
+            let (server, _members) = per_robot::served();
+            let publisher = server.clone();
+            let list_changes_and_both_statuses = SubscriptionFilter::builder()
+                .resources_list_changed()
+                .resource_subscriptions([ALPHA_STATUS_URI, BRAVO_STATUS_URI])
+                .build();
+            let (served, mut subscription) =
+                subscribed_while(&server, list_changes_and_both_statuses, move || {
+                    publisher.fleet().expect("a per-robot server").changed();
+                    push_the_earlier_events_out_of_the_channel(&publisher, UNSUBSCRIBED_URI);
+                })
+                .await;
+
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceListChanged
+            );
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceUpdated { uri } if uri == ALPHA_STATUS_URI
+            );
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceUpdated { uri } if uri == BRAVO_STATUS_URI
+            );
+
+            end(subscription, served).await;
+        }
+
+        /// The notifications of a subscription that fell behind cover the
+        /// events that the channel still holds, so `listen` relays none of
+        /// them. The channel holds updates of the status here, and the
+        /// subscription gets one notification of the status, then the event
+        /// published after `listen` read the loss.
+        #[tokio::test]
+        async fn a_subscription_that_fell_behind_skips_the_events_that_the_channel_still_holds() {
+            let server = built_server();
+            let publisher = server.clone();
+            let status_and_list_changes = SubscriptionFilter::builder()
+                .resources_list_changed()
+                .resource_subscription(STATUS_URI)
+                .build();
+            let (served, mut subscription) =
+                subscribed_while(&server, status_and_list_changes, move || {
+                    publish_status(&publisher, 42);
+                    push_the_earlier_events_out_of_the_channel(&publisher, STATUS_URI);
+                })
+                .await;
+
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceListChanged
+            );
+            // The first notification is on the wire, so `listen` left the
+            // events that the channel held: this one comes after them.
+            server
+                .state
+                .events
+                .send(CatalogEvent::ResourceListChanged)
+                .expect("the subscription holds a receiver");
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceUpdated { uri } if uri == STATUS_URI
+            );
+            assert_matches!(
+                next_relayed_event(&mut subscription).await,
+                CatalogEvent::ResourceListChanged
+            );
+
+            end(subscription, served).await;
         }
     }
 
