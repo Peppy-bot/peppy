@@ -52,8 +52,8 @@ pub use router_id::RouterId;
 /// What a session measures of its topics: the handle that reads it, and the
 /// snapshot it gives.
 pub use topic_stats::{
-    DELIVERY_RING_CAPACITY, DeliverySamples, MAX_MEASURED_SOURCES, PublisherStats, SourceStats,
-    SubscriptionStats, TopicMeters, TopicStatsSnapshot,
+    DELIVERY_RING_CAPACITY, DeliverySamples, MAX_MEASURED_SOURCES, PublisherStats, REORDER_WINDOW,
+    SourceStats, SubscriptionStats, TopicMeters, TopicStatsSnapshot,
 };
 // `ZenohResponseToken` / `MockResponseToken` are intentionally NOT re-exported:
 // they are opaque, non-constructible payloads of the public `ResponseToken` enum

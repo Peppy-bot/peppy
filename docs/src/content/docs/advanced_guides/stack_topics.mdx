@@ -50,7 +50,7 @@ A topic has one row for each instance that receives it, and one row with `-` in 
 - **`DECLARED`**: the rate the topic must hold (see [Declaring the rate of a topic](#declaring-the-rate-of-a-topic)); `-` for a topic with none.
 - **`PUBLISHED`**: the rate the producer publishes at. `below rate` under it marks a topic below its declared rate.
 - **`RECEIVED`**: the rate this subscriber receives at, over the last 5 seconds. For a topic that publishes one message a second or more, a rate below `PUBLISHED` says that messages are lost between the two instances.
-- **`LOST`**: the messages the producer published and this subscriber never received, since the subscriber started. See [The two losses](#the-two-losses).
+- **`LOST`**: the messages the producer published and this subscriber did not receive, since the subscriber started. See [The two losses](#the-two-losses).
 - **`DROPPED`**: the messages this subscriber received and its own queue dropped before the code of the node read them. The count is for the whole subscription, so the rows of one subscriber that reads several producers through one subscription show the same number.
 - **`P50`** / **`P90`** / **`MEAN`**: the delivery latency over the last 128 messages: the time from the moment the producer published a message to the moment the subscriber received it.
 - **`CLOCK`**: how far the delivery latency can be trusted. See [Delivery latency and clocks](#delivery-latency-and-clocks).
@@ -150,7 +150,7 @@ A slow topic changes nothing else. The health checks of the instance stay apart:
 
 A message can be lost at two places, and the table counts each one apart, because the two have different causes.
 
-- **`LOST`** counts the messages the transport did not deliver. Each producer numbers the messages it publishes on a topic, and a subscriber that sees a gap in the numbers adds the gap to its count. A topic with the `sensor_data` or the `standard` [QoS profile](/advanced_guides/topics/#emitting-a-topic) drops messages when the network or the subscriber cannot keep up, so a count that grows says the path between the two instances is too slow for the rate and the size of the messages.
+- **`LOST`** counts the messages the transport did not deliver. Each producer numbers the messages it publishes on a topic, and a subscriber that sees a gap in the numbers adds the gap to its count. A message that arrives after newer ones fills its gap and leaves the count, when it is one of the 64 numbers before the newest message: it was late, not lost. A topic with the `sensor_data` or the `standard` [QoS profile](/advanced_guides/topics/#emitting-a-topic) drops messages when the network or the subscriber cannot keep up, so a count that grows says the path between the two instances is too slow for the rate and the size of the messages.
 - **`DROPPED`** counts the messages that arrived and that the queue of the subscription dropped, because the code of the node did not read them before newer ones took their place. This is the normal behavior of a subscription that keeps the latest messages only. A count that grows says the subscriber reads more slowly than the producer publishes.
 
 A subscriber counts from its first message of each producer: the messages published before it started are not lost. When a producer starts again, its numbers start again too, and the subscriber follows the new numbers with no loss counted.

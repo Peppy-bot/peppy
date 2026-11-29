@@ -34,6 +34,11 @@ pub const DELIVERY_RING_CAPACITY: usize = 128;
 /// that receives from more keeps the ones it heard from last.
 pub const MAX_MEASURED_SOURCES: usize = 64;
 
+/// How many sequence numbers before the newest one a subscription keeps the
+/// gaps of. A message that arrives after newer ones, as one of these numbers,
+/// fills its gap and is not lost; a message further behind stays lost.
+pub const REORDER_WINDOW: u64 = 64;
+
 /// The wall clock a session stamps and times its messages with: the time in
 /// nanoseconds since the Unix epoch, or `0` when the clock has none to give. A
 /// message stamped `0` has no send time.
@@ -293,6 +298,9 @@ struct SourceMeter {
     expected_seq: u64,
     received: u64,
     transport_lost: u64,
+    /// The gaps among the [`REORDER_WINDOW`] sequence numbers before the
+    /// newest one.
+    gaps: GapWindow,
     deliveries: DeliveryRing,
     /// [`Sources::arrivals`] at the last message.
     last_arrival: u64,
@@ -320,6 +328,7 @@ impl SourceMeter {
             expected_seq: attachment.seq.saturating_add(1),
             received: 1,
             transport_lost: 0,
+            gaps: GapWindow::default(),
             deliveries: DeliveryRing::default(),
             last_arrival: arrival,
             possible_replays: replay_depth,
@@ -341,19 +350,33 @@ impl SourceMeter {
             // The publisher started a new stream, which this message begins.
             self.stream_id = attachment.stream_id;
             self.expected_seq = attachment.seq.saturating_add(1);
+            self.gaps = GapWindow::default();
             self.possible_replays = replay_depth;
             self.time(delivery_ns);
             return;
         }
-        // A message older than the expected one is a duplicate or arrives
-        // late, as a retained message replayed after a newer one does: it
-        // changes no count of lost messages and gives no delivery time.
         let Some(missing) = attachment.seq.checked_sub(self.expected_seq) else {
+            self.take_late(attachment.seq);
             return;
         };
         self.transport_lost = self.transport_lost.saturating_add(missing);
+        self.gaps.move_forward(missing);
         self.expected_seq = attachment.seq.saturating_add(1);
         self.time(delivery_ns);
+    }
+
+    /// Takes a message older than the expected one: a message the transport
+    /// delivered after newer ones, a duplicate, or a retained message
+    /// replayed after a newer one. A message that fills a gap is not lost.
+    /// None of them gives a delivery time, as a replay waited in its
+    /// publisher.
+    fn take_late(&mut self, seq: u64) {
+        // The expected sequence number follows a received one, so it is one
+        // at the least.
+        let newest = self.expected_seq - 1;
+        if self.gaps.fill(newest - seq) {
+            self.transport_lost = self.transport_lost.saturating_sub(1);
+        }
     }
 
     /// Keeps the delivery time of a message that moved the stream forward,
@@ -377,6 +400,49 @@ impl SourceMeter {
                 DeliverySamples::Omitted => Vec::new(),
             },
         }
+    }
+}
+
+/// Which of the [`REORDER_WINDOW`] sequence numbers before the newest one of a
+/// stream are missing: bit `i` is set while the message `i + 1` numbers
+/// before the newest one has not arrived. The numbers before the first
+/// message of a stream are not missing: the subscription joined after them.
+#[derive(Debug, Default, Clone, Copy)]
+struct GapWindow(u64);
+
+const _: () = assert!(REORDER_WINDOW == u64::BITS as u64);
+
+impl GapWindow {
+    /// Moves the window to a newer message, which arrived `missing` numbers
+    /// after the newest one before it: the numbers between the two are
+    /// missing.
+    fn move_forward(&mut self, missing: u64) {
+        let shifted = u32::try_from(missing.saturating_add(1))
+            .ok()
+            .and_then(|shift| self.0.checked_shl(shift))
+            .unwrap_or(0);
+        let new_gaps = u32::try_from(missing)
+            .ok()
+            .and_then(|missing| 1_u64.checked_shl(missing))
+            .map_or(u64::MAX, |bit| bit - 1);
+        self.0 = shifted | new_gaps;
+    }
+
+    /// Takes the message `behind` numbers before the newest one, and gives
+    /// whether it filled a gap. A message that is no gap of the window is a
+    /// duplicate, one from before the first message of the stream, or one
+    /// further behind than the window.
+    fn fill(&mut self, behind: u64) -> bool {
+        let Some(bit) = behind
+            .checked_sub(1)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| 1_u64.checked_shl(index))
+        else {
+            return false;
+        };
+        let was_missing = self.0 & bit != 0;
+        self.0 &= !bit;
+        was_missing
     }
 }
 
@@ -472,7 +538,9 @@ pub struct SourceStats {
     /// The messages that arrived.
     pub received: u64,
     /// The messages the publisher sent and the transport did not deliver,
-    /// counted from the gaps in the sequence numbers.
+    /// counted from the gaps in the sequence numbers. A message that arrives
+    /// after newer ones fills its gap, when it is one of the
+    /// [`REORDER_WINDOW`] numbers before the newest one.
     pub transport_lost: u64,
     /// The newest delivery times, oldest first, in nanoseconds: the wall time
     /// at which the message arrived less the wall time its publisher stamped.
@@ -771,17 +839,79 @@ mod tests {
         );
     }
 
+    /// Messages that the transport delivers out of order arrive in the end:
+    /// each one fills the gap it left, so none is lost.
     #[test]
-    fn an_old_sequence_number_changes_no_loss() {
+    fn a_message_that_arrives_after_newer_ones_is_not_lost() {
         let meter = live_meter();
-        record_seqs(&meter, 7, [0, 1, 4]);
-        // A duplicate, and a message that arrives after the gap it left.
-        record_seqs(&meter, 7, [1, 2]);
+        record_seqs(&meter, 7, [0, 1, 4, 2, 3]);
         let source = only_source(&meter);
         assert_eq!(source.received, 5);
-        assert_eq!(source.transport_lost, 2);
+        assert_eq!(source.transport_lost, 0);
         // The next message in order is still the one after the newest.
         record_seqs(&meter, 7, [5]);
+        assert_eq!(only_source(&meter).transport_lost, 0);
+    }
+
+    #[test]
+    fn a_duplicate_changes_no_loss() {
+        let meter = live_meter();
+        record_seqs(&meter, 7, [0, 1, 4]);
+        assert_eq!(only_source(&meter).transport_lost, 2);
+        // A duplicate of a message that arrived, of the newest one, then of a
+        // message that filled its gap.
+        record_seqs(&meter, 7, [1, 4, 2, 2]);
+        let source = only_source(&meter);
+        assert_eq!(source.received, 7);
+        assert_eq!(source.transport_lost, 1, "only message 3 is missing");
+    }
+
+    /// The gaps of the newest [`REORDER_WINDOW`] numbers are kept: a message
+    /// further behind the newest one than that stays lost.
+    #[test]
+    fn a_message_behind_the_reorder_window_stays_lost() {
+        let meter = live_meter();
+        let newest = REORDER_WINDOW + 1;
+        record_seqs(&meter, 7, [0, newest]);
+        assert_eq!(only_source(&meter).transport_lost, REORDER_WINDOW);
+        // Message 1 is the oldest number of the window, and message 0 arrived.
+        record_seqs(&meter, 7, [1]);
+        assert_eq!(only_source(&meter).transport_lost, REORDER_WINDOW - 1);
+        // Two newer messages move the window past message 2.
+        record_seqs(&meter, 7, [newest + 1, newest + 2, 2]);
+        let source = only_source(&meter);
+        assert_eq!(source.transport_lost, REORDER_WINDOW - 1);
+        // Message 3 is still in it.
+        record_seqs(&meter, 7, [3]);
+        assert_eq!(only_source(&meter).transport_lost, REORDER_WINDOW - 2);
+    }
+
+    /// A gap longer than the window counts each missing message, and keeps
+    /// the gaps of the window alone.
+    #[test]
+    fn a_gap_longer_than_the_reorder_window_keeps_the_newest_gaps() {
+        let meter = live_meter();
+        let newest = 3 * REORDER_WINDOW;
+        record_seqs(&meter, 7, [0, newest]);
+        assert_eq!(only_source(&meter).transport_lost, newest - 1);
+        record_seqs(&meter, 7, [newest - 1, newest - REORDER_WINDOW]);
+        assert_eq!(only_source(&meter).transport_lost, newest - 3);
+        record_seqs(&meter, 7, [newest - REORDER_WINDOW - 1, 1]);
+        assert_eq!(
+            only_source(&meter).transport_lost,
+            newest - 3,
+            "behind the window"
+        );
+    }
+
+    /// The gaps of a stream are its own: a new stream starts with none.
+    #[test]
+    fn a_new_stream_forgets_the_gaps_of_the_one_before() {
+        let meter = live_meter();
+        record_seqs(&meter, 7, [0, 3]);
+        record_seqs(&meter, 8, [5, 6]);
+        // Numbers of the new stream, before its first message.
+        record_seqs(&meter, 8, [1, 2]);
         assert_eq!(only_source(&meter).transport_lost, 2);
     }
 

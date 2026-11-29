@@ -57,7 +57,9 @@ struct NodeSourceStats {
     # The messages that arrived.
     received @2 :UInt64;
     # The messages the publisher sent and the transport did not deliver,
-    # counted from the gaps in the sequence numbers.
+    # counted from the gaps in the sequence numbers. A message that arrives
+    # after newer ones fills its gap, when it is one of the 64 numbers before
+    # the newest one.
     transportLost @3 :UInt64;
     # The newest delivery times, oldest first, in nanoseconds: the wall time
     # at which a message arrived less the wall time its publisher stamped. The
