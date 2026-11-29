@@ -374,7 +374,9 @@ pub struct SerializedInstance {
     /// The topics the instance publishes below their declared rate, as the
     /// daemon's topic monitor last judged them, in the order of their names.
     /// Empty for an instance with no such topic, and always on the wire so a
-    /// reader sees the list the daemon holds.
+    /// reader sees the list the daemon holds. A graph with no such key, as a
+    /// daemon of another build writes it, reads as an instance with none.
+    #[serde(default)]
     pub flagged_topics: Vec<FlaggedTopic>,
     /// The instance's restart policy and how its restarts went, its fields
     /// beside the others on the wire.
@@ -741,8 +743,9 @@ mod tests {
         let plain = SerializedInstance::of("arm_1".into(), InstanceState::Running);
         let json = serde_json::to_string(&plain).expect("serialize");
         assert!(json.contains(r#""flagged_topics":[]"#), "{json}");
-        let decoded: SerializedInstance = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(decoded, plain);
+        let absent: SerializedInstance =
+            serde_json::from_str(&without_key(&json, "flagged_topics")).expect("deserialize");
+        assert_eq!(absent, plain);
     }
 
     #[test]
