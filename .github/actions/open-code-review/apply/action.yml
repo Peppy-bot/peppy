@@ -1,0 +1,51 @@
+name: OpenCodeReview apply
+description: >-
+  Applies the open suggestions of the OpenCodeReview review of the pull
+  request of the run in one commit, when a user with write access to the
+  repository ticks the box of a summary comment of the App
+  `peppy-open-code-review` (open-code-review/suggestions.py apply). It makes
+  one commit of the suggestions on the head as the App, moves the branch of
+  the pull request to it with no force, resolves the thread of each
+  suggestion that it applied, and writes the result in place of the box. The
+  push starts a new review and the CI of the pull request.
+
+  The workflow `OpenCodeReview` of a reviewed repository runs it in the job
+  `apply`, for the edit of a comment of the App that holds a ticked box, on
+  the smallest runner, in the environment `open-code-review` of the
+  repository, whose secrets are the client ID and the private key of the
+  App. The job reads the pull request and its files through the API as data,
+  and runs none of its code and no Claude run. A pull request from a fork
+  gets no commit: the App cannot push to it.
+
+inputs:
+  client-id:
+    description: The client ID of the App, the secret OPEN_CODE_REVIEW_CLIENT_ID.
+    required: true
+  private-key:
+    description: The private key of the App, the secret OPEN_CODE_REVIEW_PRIVATE_KEY.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # A token that writes the files and the pull requests of the repository
+    # of the run alone. It has no permission `workflows`, so the commit
+    # changes no workflow. It ends with the job.
+    - name: Make the token of the commit
+      id: token
+      uses: actions/create-github-app-token@v3.3.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        permission-contents: write
+        permission-pull-requests: write
+
+    - name: Apply the open suggestions
+      shell: bash
+      env:
+        REVIEW_TOKEN: ${{ steps.token.outputs.token }}
+      run: |
+        timeout --kill-after=1m 6m \
+          python3 "$GITHUB_ACTION_PATH/../suggestions.py" apply

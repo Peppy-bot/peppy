@@ -30,6 +30,10 @@ OpenCodeReview (OCR, https://github.com/alibaba/open-code-review):
    summary comment that each run updates.
    The behavior changes, the findings on a file that is not to review and the
    files that the review does not read are the warnings of the summary.
+4. The action open-code-review/post then writes a box at the end of the
+   summary comment, and a tick of the box makes the action
+   open-code-review/apply apply the open suggestions of the review in one
+   commit on the branch of the pull request, as the App (suggestions.py).
 
 OCR runs no model of its own: its native mode sends its prompts to a model
 provider with an API token, and the Claude login of a subscription is for
@@ -46,9 +50,10 @@ too. The status tells that a review ran and was posted, not what it found.
 The App `peppy-open-code-review` posts the review and sets the status, and a
 ruleset can require the status from that App. The key of the App is a secret
 of the environment `open-code-review` of the repository, which only the
-integration branch reaches. The post job of the workflow uses the
-environment: it runs the poster and the script of the action and no Claude
-run, and reads the files of the review job as data. A workflow of another
+integration branch reaches. The post and apply jobs of the workflow use the
+environment: they run the poster and the scripts of the actions and no Claude
+run, and read the files of the review job and the files of the pull request as
+data. A workflow of another
 branch cannot read the key, and the token of a job (GitHub Actions) sets a
 status that the ruleset does not count, so a user with write access cannot
 set the status that counts. The review job holds no token that writes to the
@@ -328,6 +333,12 @@ SUMMARY_MARKER = "<!-- ocr-summary -->"
 ERROR_HEADING = "⚠️ **OpenCodeReview** encountered an error:"
 CHECKPOINT_MARKER = re.compile(r"<!-- ocr-checkpoint:v1 ([A-Za-z0-9+/]+={0,2}) -->")
 CHECKPOINT_VERSION = 1
+# The marker of the box at the end of the summary comment that applies the
+# open suggestions of the review in one commit (suggestions.py), and the box
+# as GitHub writes it when a user ticks it, which the job `apply` of the
+# workflow looks for.
+APPLY_MARKER = "<!-- ocr-apply -->"
+TICKED_APPLY_BOX = f"[x] {APPLY_MARKER}"
 
 
 @dataclass(frozen=True)
@@ -1931,6 +1942,12 @@ STATUS_COMMAND = (
     'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" status '
     f'--status "$RUNNER_TEMP/{STATUS_FILE}"'
 )
+# The commands of suggestions.py in the actions open-code-review/post and
+# open-code-review/apply, and the variable of their steps that it reads.
+SUGGESTIONS_SCRIPT = '"$GITHUB_ACTION_PATH/../suggestions.py"'
+OFFER_COMMAND = f"python3 {SUGGESTIONS_SCRIPT} offer"
+APPLY_COMMAND = f"python3 {SUGGESTIONS_SCRIPT} apply"
+SUGGESTIONS_VARIABLES = ("REVIEW_TOKEN",)
 # The workflow of each reviewed repository, which check/action.yml checks in
 # the checkout of the job.
 WORKFLOW_PATH = ".github/workflows/open-code-review.yml"
@@ -1967,9 +1984,12 @@ ACTION_LINES = (
 # the pull requests of the repository of the run alone, with which the options
 # command reads the summary comment and the poster posts the files of the
 # review step as the App, for a review job that was not cancelled, with the
-# options that the options command wrote before its fixed parameters; and a
-# token of the App that sets the statuses of that repository alone, with which
-# the status command sets the status that the run reports, in each case.
+# options that the options command wrote before its fixed parameters; a token
+# of the App that sets the statuses of that repository alone, with which the
+# status command sets the status that the run reports, in each case; and,
+# after a post, a token of the App that reads the contents and writes the pull
+# requests of that repository alone, with which the offer command writes the
+# box of the open suggestions.
 POST_ACTION_LINES = (
     OPTIONS_COMMAND,
     STATUS_COMMAND,
@@ -2004,6 +2024,25 @@ POST_ACTION_LINES = (
     "REVIEW_TOKEN: ${{ steps.status-token.outputs.token }}",
     "REVIEW_APP: ${{ steps.status-token.outputs.app-slug }}",
     "REVIEW_POSTED: ${{ steps.post.outcome }}",
+    OFFER_COMMAND,
+    "id: box-token",
+    "if: steps.post.outcome == 'success'",
+    "permission-contents: read",
+    "REVIEW_TOKEN: ${{ steps.box-token.outputs.token }}",
+)
+# The lines that apply/action.yml holds: a token of the App for the repository
+# of the run alone, which writes its contents and its pull requests, and the
+# command of the action with that token.
+APPLY_ACTION_LINES = (
+    APPLY_COMMAND,
+    "id: token",
+    "client-id: ${{ inputs.client-id }}",
+    "private-key: ${{ inputs.private-key }}",
+    "owner: ${{ github.repository_owner }}",
+    "repositories: ${{ github.event.repository.name }}",
+    "permission-contents: write",
+    "permission-pull-requests: write",
+    "REVIEW_TOKEN: ${{ steps.token.outputs.token }}",
 )
 # What each workflow that runs the actions holds, which check-workflow checks:
 # test_open_code_review.py for the workflow of peppy, and the action
@@ -2017,14 +2056,16 @@ WORKFLOW_LINES = (
     'run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.event.issue.number }}"',
 )
 # The events of a review, each push of a pull request and an edit only when it
-# changes the base branch (the condition of the job `author`), and a comment;
-# and a token that each job gives its own permissions. The workflow holds this
-# block as it is, so that it has no other event.
+# changes the base branch (the condition of the job `author`), and a comment
+# that is created; the edit of a comment, which ticks the box of the summary
+# comment (the condition of the job `apply`); and a token that each job gives
+# its own permissions. The workflow holds this block as it is, so that it has
+# no other event.
 WORKFLOW_EVENTS = """on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
   issue_comment:
-    types: [created]
+    types: [created, edited]
 
 permissions: {}
 """
@@ -2033,6 +2074,9 @@ permissions: {}
 # minutes of ubuntu-slim (test_open_code_review.py checks them).
 REVIEW_JOB_MINUTES = 120
 POST_JOB_MINUTES = 11
+# The time limit of the job of the commit: above the limit of the step of the
+# script of its action and the call of its token step.
+APPLY_JOB_MINUTES = 10
 # The jobs of the workflow, each with the action of peppy that it runs and the
 # lines that it holds. The first job takes the events of a review on the
 # smallest runner and reads the permission of the author. The review job needs
@@ -2041,7 +2085,22 @@ POST_JOB_MINUTES = 11
 # nothing, and holds the Claude login. The post job runs after each review job
 # that ran, one at a time for each pull request, on the smallest runner, from
 # the environment of the App, and gets the result and the artifact of the
-# review job. The concurrency group of each job repeats its condition.
+# review job. The apply job applies the suggestions when a user, not a bot,
+# ticks the box of a comment of the App, on the smallest runner, from the
+# environment of the App, one at a time for each pull request. The concurrency
+# group of each job repeats its condition.
+#
+# The lines of each job that holds the key of the App: the environment of the
+# App, no permission for the token of the job, and the secrets of the App for
+# its action.
+APP_JOB_LINES = (
+    "environment:",
+    f"name: {OCR_APP_ENVIRONMENT}",
+    "deployment: false",
+    "permissions: {}",
+    f"client-id: ${{{{ secrets.{OCR_APP_SECRETS[0]} }}}}",
+    f"private-key: ${{{{ secrets.{OCR_APP_SECRETS[1]} }}}}",
+)
 WORKFLOW_JOBS = {
     "author": (
         "open-code-review/author",
@@ -2049,6 +2108,7 @@ WORKFLOW_JOBS = {
             "&& (github.event.action != 'edited' || github.event.changes.base)",
             "&& !github.event.pull_request.draft",
             "&& github.event.pull_request.user.type != 'Bot'",
+            "&& github.event.action == 'created'",
             "&& github.event.issue.pull_request",
             "&& github.event.issue.state == 'open'",
             "&& github.event.comment.user.type != 'Bot'",
@@ -2094,22 +2154,35 @@ WORKFLOW_JOBS = {
             "cancel-in-progress: false",
             "runs-on: ubuntu-slim",
             f"timeout-minutes: {POST_JOB_MINUTES}",
-            "environment:",
-            f"name: {OCR_APP_ENVIRONMENT}",
-            "deployment: false",
-            "permissions: {}",
+            *APP_JOB_LINES,
             "review-result: ${{ needs.review.result }}",
             "artifact-id: ${{ needs.review.outputs.artifact-id }}",
-            f"client-id: ${{{{ secrets.{OCR_APP_SECRETS[0]} }}}}",
-            f"private-key: ${{{{ secrets.{OCR_APP_SECRETS[1]} }}}}",
+        ),
+    ),
+    "apply": (
+        "open-code-review/apply",
+        (
+            "github.event_name == 'issue_comment'",
+            "&& github.event.action == 'edited'",
+            "&& github.event.issue.pull_request",
+            "&& github.event.issue.state == 'open'",
+            "&& github.event.sender.type != 'Bot'",
+            f"&& github.event.comment.user.login == '{OCR_APP_LOGIN}'",
+            f"&& contains(github.event.comment.body, '{TICKED_APPLY_BOX}')",
+            "&& format('open-code-review-apply-{0}', github.event.issue.number)",
+            "cancel-in-progress: false",
+            "runs-on: ubuntu-slim",
+            f"timeout-minutes: {APPLY_JOB_MINUTES}",
+            *APP_JOB_LINES,
         ),
     ),
 }
 # What a job does not hold: the review job, which runs Claude, holds no key of
-# the App, and the post job, which holds the key, runs no Claude run.
+# the App, and each job that holds the key runs no Claude run.
 WORKFLOW_JOB_EXCLUSIONS = {
     "review": ("environment:", *OCR_APP_SECRETS),
     "post": ("CLAUDE_CODE_OAUTH_TOKEN",),
+    "apply": ("CLAUDE_CODE_OAUTH_TOKEN",),
 }
 # A permission that writes. The App posts the review and sets the status, so
 # no token of a job writes: a status of GitHub Actions does not count, and the

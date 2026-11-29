@@ -3054,6 +3054,9 @@ UNLIMITED_POST_STEPS = {
     "Make the token of the status",
 }
 UNLIMITED_POST_STEPS_MINUTES = 4
+# The last steps of the post job, which write the box of the open suggestions
+# after the status: the job limit need not hold them.
+BOX_STEPS = {"Make the token of the box", "Write the box of the open suggestions"}
 # The steps of the post job that run after a cancellation, also the one of
 # the job at its limit, and the time of the one call of its token step.
 STATUS_STEPS = {"Make the token of the status", "Set the status of the review"}
@@ -3197,6 +3200,7 @@ class PostActionContract(unittest.TestCase):
         for command in (
             open_code_review.OPTIONS_COMMAND,
             open_code_review.STATUS_COMMAND,
+            open_code_review.OFFER_COMMAND,
         ):
             with self.subTest(command=command):
                 text = POST_ACTION.read_text().replace(command, "true")
@@ -3232,20 +3236,25 @@ class PostActionContract(unittest.TestCase):
         text = POST_ACTION.read_text().replace(line, "")
         self.assertEqual(self.problems(text), [f"the line `{line}`"])
 
-    def test_each_token_has_one_permission_on_the_repository_of_the_run(self):
-        """The token of the poster sets no status, and the token of the
-        status writes no pull request."""
+    def test_each_token_has_its_permissions_on_the_repository_of_the_run(self):
+        """The token of the poster sets no status and reads no file, the
+        token of the status writes no pull request, and the token of the box
+        reads the files and changes none."""
         text = POST_ACTION.read_text()
         permissions = {
-            "Make the token of the poster": "permission-pull-requests: write",
-            "Make the token of the status": "permission-statuses: write",
+            "Make the token of the poster": ["permission-pull-requests: write"],
+            "Make the token of the status": ["permission-statuses: write"],
+            "Make the token of the box": [
+                "permission-contents: read",
+                "permission-pull-requests: write",
+            ],
         }
-        for name, permission in permissions.items():
+        for name, expected in permissions.items():
             with self.subTest(step=name):
                 step = step_text(text, name)
                 self.assertEqual(
                     re.findall(r"(?m)^        (permission-[a-z-]+: \w+)$", step),
-                    [permission],
+                    expected,
                 )
                 self.assertIn(
                     "        repositories: ${{ github.event.repository.name }}\n", step
@@ -3268,6 +3277,11 @@ class PostActionContract(unittest.TestCase):
             "        REVIEW_TOKEN: ${{ steps.status-token.outputs.token }}\n",
             step_text(text, "Set the status of the review"),
         )
+        self.assertEqual(text.count("steps.box-token.outputs.token"), 1)
+        self.assertIn(
+            "        REVIEW_TOKEN: ${{ steps.box-token.outputs.token }}\n",
+            step_text(text, "Write the box of the open suggestions"),
+        )
         self.assertNotIn("github.token", text)
 
     def test_a_cancelled_review_gets_no_post_and_each_run_a_status(self):
@@ -3282,6 +3296,10 @@ class PostActionContract(unittest.TestCase):
             "Post the review": "      if: inputs.review-result != 'cancelled'\n",
             "Make the token of the status": "      if: ${{ always() }}\n",
             "Set the status of the review": "      if: ${{ always() }}\n",
+            "Make the token of the box": "      if: steps.post.outcome == 'success'\n",
+            "Write the box of the open suggestions": (
+                "      if: steps.post.outcome == 'success'\n"
+            ),
         }
         for name, condition in conditions.items():
             with self.subTest(step=name):
@@ -3301,13 +3319,27 @@ class PostActionContract(unittest.TestCase):
             set(steps),
             {
                 *UNLIMITED_POST_STEPS,
+                *BOX_STEPS,
                 "Make the options of the poster",
                 "Set the status of the review",
             },
         )
         for name, minutes in steps.items():
             with self.subTest(step=name):
-                self.assertEqual(minutes is None, name in UNLIMITED_POST_STEPS)
+                self.assertEqual(
+                    minutes is None,
+                    name in UNLIMITED_POST_STEPS or name == "Make the token of the box",
+                )
+
+    def test_the_box_comes_after_the_status(self):
+        """The job sets the status first: the job limit can stop the box, and
+        the box then waits for the next post."""
+        steps = list(step_limits(POST_ACTION.read_text()))
+        self.assertEqual(steps[-len(BOX_STEPS) :], sorted(BOX_STEPS))
+        self.assertLess(
+            steps.index("Set the status of the review"),
+            steps.index("Make the token of the box"),
+        )
 
 
 class CheckActionContract(unittest.TestCase):
@@ -3360,11 +3392,19 @@ class CheckActionContract(unittest.TestCase):
         )
 
 
+# The jobs that hold the key of the App.
+APP_JOBS = ("post", "apply")
+
+
 def copied_workflow():
     """The workflow of peppy as another repository holds it: with the actions
     of peppy at `dev`."""
     text = WORKFLOW.read_text()
-    for action in ("open-code-review/author", "open-code-review/post"):
+    for action in (
+        "open-code-review/author",
+        "open-code-review/post",
+        "open-code-review/apply",
+    ):
         text = text.replace(
             f"uses: $/.github/actions/{action}\n",
             f"uses: Peppy-bot/peppy/.github/actions/{action}@dev\n",
@@ -3414,7 +3454,10 @@ class WorkflowContract(unittest.TestCase):
     def test_a_workflow_with_another_event_is_reported(self):
         for old, new in (
             ("  pull_request_target:\n", "  pull_request:\n"),
-            ("    types: [created]\n", "    types: [created]\n  push:\n"),
+            (
+                "    types: [created, edited]\n",
+                "    types: [created, edited]\n  push:\n",
+            ),
             ("\npermissions: {}\n\njobs:", "\npermissions: read-all\n\njobs:"),
         ):
             with self.subTest(change=new):
@@ -3426,18 +3469,53 @@ class WorkflowContract(unittest.TestCase):
                     self.problems(text),
                 )
 
-    def test_a_workflow_whose_post_job_creates_a_deployment_is_reported(self):
+    def test_a_workflow_whose_jobs_of_the_app_create_a_deployment_is_reported(self):
         text = WORKFLOW.read_text().replace("deployment: false", "deployment: true")
         self.assertEqual(
-            self.problems(text), ["the job `post` lacks the line `deployment: false`"]
+            self.problems(text),
+            [f"the job `{job}` lacks the line `deployment: false`" for job in APP_JOBS],
         )
 
     def test_a_workflow_with_no_key_of_the_app_is_reported(self):
         line = "private-key: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}"
         text = WORKFLOW.read_text().replace(line, "private-key: ${{ secrets.KEY }}")
         self.assertEqual(
-            self.problems(text), [f"the job `post` lacks the line `{line}`"]
+            self.problems(text),
+            [f"the job `{job}` lacks the line `{line}`" for job in APP_JOBS],
         )
+
+    def test_a_review_for_the_edit_of_a_comment_is_reported(self):
+        """An edit of a comment, such as the tick of the box of the summary
+        comment, starts no review."""
+        line = "        && github.event.action == 'created'\n"
+        text = WORKFLOW.read_text().replace(line, "")
+        self.assertEqual(
+            self.problems(text),
+            ["the job `author` lacks the line `&& github.event.action == 'created'`"],
+        )
+
+    def test_an_apply_job_for_another_comment_is_reported(self):
+        for line in (
+            "&& github.event.action == 'edited'",
+            "&& github.event.sender.type != 'Bot'",
+            "&& github.event.comment.user.login == 'peppy-open-code-review[bot]'",
+            "&& contains(github.event.comment.body, '[x] <!-- ocr-apply -->')",
+        ):
+            with self.subTest(line=line):
+                apply = job_text(WORKFLOW.read_text(), "apply")
+                text = WORKFLOW.read_text().replace(
+                    apply, apply.replace(f"      {line}\n", "")
+                )
+                self.assertEqual(
+                    self.problems(text), [f"the job `apply` lacks the line `{line}`"]
+                )
+
+    def test_the_condition_of_the_apply_job_is_the_one_of_its_group(self):
+        """An edit that ticks no box takes the place of no apply job that
+        waits."""
+        apply = job_text(WORKFLOW.read_text(), "apply")
+        group = condition_of(apply, "${{", "&& format('open-code-review-apply-{0}'")
+        self.assertEqual(group, condition_of(apply, "if: >-", "concurrency:"))
 
     def test_a_permission_of_the_review_job_in_another_job_is_reported(self):
         review = job_text(WORKFLOW.read_text(), "review")
@@ -3542,6 +3620,7 @@ class WorkflowContract(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertEqual(job_limit(text), open_code_review.REVIEW_JOB_MINUTES)
         self.assertEqual(job_limit(text, "post"), open_code_review.POST_JOB_MINUTES)
+        self.assertEqual(job_limit(text, "apply"), open_code_review.APPLY_JOB_MINUTES)
 
     def test_no_token_of_a_job_sets_a_status(self):
         """A status of GitHub Actions is one that each workflow of the
@@ -3677,7 +3756,11 @@ class WorkflowContract(unittest.TestCase):
         before the runner stops: a post that does not end still sets the
         status."""
         limit = job_limit(WORKFLOW.read_text(), "post")
-        limits = step_limits(POST_ACTION.read_text())
+        limits = {
+            name: minutes
+            for name, minutes in step_limits(POST_ACTION.read_text()).items()
+            if name not in BOX_STEPS
+        }
         self.assertGreater(limit, worst_minutes(limits) + UNLIMITED_POST_STEPS_MINUTES)
         after_cancellation = TOKEN_STEP_MINUTES + worst_minutes(
             {name: minutes for name, minutes in limits.items() if name in STATUS_STEPS}
