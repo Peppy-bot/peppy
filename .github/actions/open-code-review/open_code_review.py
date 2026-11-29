@@ -2115,9 +2115,10 @@ WORKFLOW_JOB_EXCLUSIONS = {
 # no token of a job writes: a status of GitHub Actions does not count, and the
 # review job runs Claude on the pull request.
 WRITE_PERMISSION = re.compile(
-    r"(?m)^\s*(permissions:\s*write-all|[a-z-]+:\s*write)\s*$"
+    r"""(?m)^[ \t]*(permissions:[ \t]*["']?write-all["']?|[a-z-]+:[ \t]*["']?write["']?)"""
+    r"[ \t]*(?:#.*)?$"
 )
-WORKFLOW_JOB_NAME = re.compile(r"(?m)^  ([A-Za-z0-9_-]+):\s*$")
+WORKFLOW_JOB_NAME = re.compile(r"""(?m)^  ["']?([A-Za-z0-9_-]+)["']?:[ \t]*(?:#.*)?$""")
 
 
 def workflow_job_text(text: str, job: str) -> str | None:
