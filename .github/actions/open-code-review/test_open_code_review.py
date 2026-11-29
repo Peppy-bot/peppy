@@ -51,7 +51,7 @@ from merge_set import PEPPY, PLATFORM, ApiError, GitMerges, MergeSetError
 from test_claude_review import SET_NAME, GitRepository
 
 ACTION = Path(__file__).resolve().parent / "action.yml"
-STATUS_ACTION = Path(__file__).resolve().parent / "status" / "action.yml"
+POST_ACTION = Path(__file__).resolve().parent / "post" / "action.yml"
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW = WORKFLOWS / "open-code-review.yml"
 MERGE_BASE = "a" * 40
@@ -221,8 +221,11 @@ ERROR_SUMMARY = (
 )
 
 
-def issue_comment(body, login="github-actions[bot]", kind="Bot", app="github-actions"):
-    """A comment of a pull request as the REST API lists it."""
+def issue_comment(
+    body, login="peppy-open-code-review[bot]", kind="Bot", app="peppy-open-code-review"
+):
+    """A comment of a pull request as the REST API lists it: by default, one
+    that the App of the review posted."""
     item = {"body": body, "user": {"login": login, "type": kind}}
     if app is not None:
         item["performed_via_github_app"] = {"slug": app}
@@ -1020,21 +1023,26 @@ class SummaryComments(unittest.TestCase):
         )
 
     def test_a_comment_of_another_writer_is_no_summary(self):
-        """The poster updates only a summary of the token of the job, so a
+        """The poster updates only a summary of the App of the review, so a
         quote of its marker is no summary."""
         for item in (
             issue_comment(ERROR_SUMMARY, login="alice", kind="User", app=None),
-            # A user who writes through the App of the job is still a user.
+            # A user who writes through the App of the review is still a user.
             issue_comment(ERROR_SUMMARY, login="alice", kind="User"),
             issue_comment(ERROR_SUMMARY, login="other[bot]", app="other"),
             issue_comment(ERROR_SUMMARY, login="other[bot]", app=None),
+            # The token of a job writes as GitHub Actions, which each workflow
+            # of the repository can do.
+            issue_comment(
+                ERROR_SUMMARY, login="github-actions[bot]", app="github-actions"
+            ),
             issue_comment("A summary with no marker."),
             {"body": ERROR_SUMMARY},
         ):
             with self.subTest(item=item):
                 self.assertIsNone(open_code_review.newest_summary([item], 42))
 
-    def test_the_token_of_the_job_writes_a_summary_also_with_no_app(self):
+    def test_the_bot_of_the_app_writes_a_summary_also_with_no_app(self):
         self.assertIsNotNone(
             open_code_review.newest_summary(
                 [issue_comment(ERROR_SUMMARY, app=None)], 42
@@ -1965,7 +1973,7 @@ class Statuses(unittest.TestCase):
 
     def test_the_login_of_the_app_is_the_one_of_its_bot(self):
         self.assertEqual(
-            open_code_review.STATUS_APP_LOGIN, "peppy-open-code-review[bot]"
+            open_code_review.OCR_APP_LOGIN, "peppy-open-code-review[bot]"
         )
 
     def test_the_page_of_the_run_comes_from_the_variables_of_github(self):
@@ -2404,103 +2412,27 @@ class AuthorCommand(unittest.TestCase):
         self.assertIn("Peppy-bot/peppy and Peppy-bot/platform alone", output)
 
 
-class RecordStatusCommand(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        self.status = self.root / "ocr-status.json"
-        self.output = self.root / "output"
-        self.output.touch()
-        self.environment = {
-            "GITHUB_OUTPUT": str(self.output),
-            "REVIEW_POSTED": "success",
-        }
-
-    def run_command(self):
-        output = io.StringIO()
-        with (
-            patch.dict(os.environ, self.environment, clear=True),
-            patch("sys.stdout", output),
-        ):
-            code = open_code_review.record_status_command(self.status)
-        return code, output.getvalue()
-
-    def record(self, status, head=HEAD):
-        self.status.write_text(
-            json.dumps(
-                open_code_review.status_record_document(StatusRecord(head, status))
-            )
-        )
-
-    def given_status(self):
-        """The status that the output of the step gives the status job."""
-        lines = self.output.read_text().splitlines()
-        self.assertEqual(len(lines), 1)
-        name, value = lines[0].split("=", 1)
-        self.assertEqual(name, "status")
-        return open_code_review.parse_status_record(value)
-
-    def test_the_status_of_the_record_goes_to_the_output_of_the_step(self):
-        self.record(open_code_review.REVIEWED_STATUS)
-        code, output = self.run_command()
-        self.assertEqual(code, 0)
-        self.assertEqual(
-            self.given_status(), StatusRecord(HEAD, open_code_review.REVIEWED_STATUS)
-        )
-        self.assertIn(f"reports the status success on {HEAD}", output)
-
-    def test_a_post_step_that_failed_fails_the_status(self):
-        self.record(open_code_review.REVIEWED_STATUS)
-        self.environment["REVIEW_POSTED"] = "failure"
-        self.run_command()
-        self.assertEqual(
-            self.given_status(), StatusRecord(HEAD, open_code_review.UNPOSTED_STATUS)
-        )
-
-    def test_a_run_with_no_record_gives_no_status(self):
-        code, output = self.run_command()
-        self.assertEqual(code, 0)
-        self.assertEqual(self.output.read_text(), "")
-        self.assertIn("recorded no status, so the run reports none", output)
-
-    def test_a_record_of_another_form_fails_the_step(self):
-        self.status.write_text("{}")
-        code, output = self.run_command()
-        self.assertEqual(code, 1)
-        self.assertEqual(self.output.read_text(), "")
-        self.assertIn("::error::the status record", output)
-
-    def test_the_step_names_the_post_step(self):
-        del self.environment["REVIEW_POSTED"]
-        self.record(open_code_review.REVIEWED_STATUS)
-        code, output = self.run_command()
-        self.assertEqual(code, 1)
-        self.assertIn("REVIEW_POSTED is not set", output)
-
-    def test_a_description_with_a_line_break_stays_one_output_line(self):
-        """GITHUB_OUTPUT reads one line for each output: JSON escapes the
-        line breaks."""
-        self.record(open_code_review.ReviewStatus(StatusState.FAILURE, "a\nstatus=b"))
-        self.run_command()
-        self.assertEqual(self.given_status().status.description, "a\nstatus=b")
-
-
 class StatusCommand(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.status = root / "ocr-status.json"
         self.api = FakeApi()
         self.environment = {
-            **FakeEnvironment(Path(directory.name)).values,
+            **FakeEnvironment(root).values,
             "REVIEW_TOKEN": "ghs_status_app",
             "REVIEW_APP": "peppy-open-code-review",
+            "REVIEW_POSTED": "success",
         }
-        self.give(open_code_review.REVIEWED_STATUS)
+        self.record(open_code_review.REVIEWED_STATUS)
 
-    def give(self, status, head=HEAD):
-        self.environment["REVIEW_STATUS"] = json.dumps(
-            open_code_review.status_record_document(StatusRecord(head, status))
+    def record(self, status, head=HEAD):
+        """The status record, as the review step writes it."""
+        self.status.write_text(
+            json.dumps(
+                open_code_review.status_record_document(StatusRecord(head, status))
+            )
         )
 
     def run_command(self):
@@ -2516,12 +2448,12 @@ class StatusCommand(unittest.TestCase):
             patch.object(open_code_review, "GitHubApi", client),
             patch("sys.stdout", output),
         ):
-            code = open_code_review.status_command()
+            code = open_code_review.status_command(self.status)
         return code, output.getvalue()
 
-    def test_the_status_of_the_review_job_goes_on_its_head(self):
+    def test_the_status_of_the_record_goes_on_its_head(self):
         head = "0123456789" * 4
-        self.give(open_code_review.REVIEWED_STATUS, head)
+        self.record(open_code_review.REVIEWED_STATUS, head)
         code, output = self.run_command()
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -2537,12 +2469,38 @@ class StatusCommand(unittest.TestCase):
         self.assertIn(f"The status `open-code-review` of {head} is success", output)
 
     def test_a_failure_goes_on_its_head_too(self):
-        self.give(open_code_review.UNPOSTED_STATUS)
+        self.record(open_code_review.FAILED_STATUS)
         self.run_command()
         self.assertEqual(
             [body for _, body in self.api.bodies],
-            [status_body(open_code_review.UNPOSTED_STATUS)],
+            [status_body(open_code_review.FAILED_STATUS)],
         )
+
+    def test_a_review_that_the_post_step_did_not_post_fails(self):
+        """The post step failed, or it did not run: the review job was
+        cancelled, or a step before it failed."""
+        for outcome in ("failure", "skipped", "cancelled"):
+            with self.subTest(outcome=outcome):
+                self.api = FakeApi()
+                self.environment["REVIEW_POSTED"] = outcome
+                code, _ = self.run_command()
+                self.assertEqual(code, 0)
+                self.assertEqual(
+                    [body for _, body in self.api.bodies],
+                    [status_body(open_code_review.UNPOSTED_STATUS)],
+                )
+
+    def test_a_run_with_no_record_sets_no_status(self):
+        """The review job stopped before its review step read the pull
+        request, or the pull request gets no status. The step needs no token
+        then: the token step of a run that read nothing can fail too."""
+        self.status.unlink()
+        for name in open_code_review.STATUS_VARIABLES:
+            self.environment.pop(name)
+        code, output = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.api.calls, [])
+        self.assertIn("recorded no status, so the run sets none", output)
 
     def test_a_status_that_github_refuses_fails_the_step(self):
         class RefusingApi(FakeApi):
@@ -2554,13 +2512,13 @@ class StatusCommand(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("::error::A call to GitHub failed: POST", output)
 
-    def test_a_status_of_another_form_sets_nothing(self):
+    def test_a_record_of_another_form_sets_nothing(self):
         for text in (
             "{}",
             json.dumps({"head": "main", "state": "success", "description": "x"}),
         ):
             with self.subTest(text=text):
-                self.environment["REVIEW_STATUS"] = text
+                self.status.write_text(text)
                 code, output = self.run_command()
                 self.assertEqual(code, 1)
                 self.assertEqual(self.api.calls, [])
@@ -2584,12 +2542,13 @@ class StatusCommand(unittest.TestCase):
         self.assertEqual(self.api.calls, [])
 
     def test_the_step_names_each_variable_that_it_reads(self):
-        for name in ("REVIEW_TOKEN", "REVIEW_APP", "REVIEW_STATUS"):
+        for name in ("REVIEW_TOKEN", "REVIEW_APP", "REVIEW_POSTED"):
             with self.subTest(variable=name):
                 kept = self.environment.pop(name)
                 code, output = self.run_command()
                 self.environment[name] = kept
                 self.assertEqual(code, 1)
+                self.assertEqual(self.api.calls, [])
                 self.assertIn(f"{name} is not set", output)
 
 
@@ -2661,23 +2620,48 @@ def worst_minutes(limits: dict[str, int | None]) -> int:
 
 
 # The steps of the actions that run another action: a step of a composite
-# action takes no `timeout-minutes`, so the job holds them. The checkout reads
-# two files, the post step the comments of the pull request, and the token
-# step makes one call.
-UNLIMITED_STEPS = {"Check out the skill and the poster of OCR", "Post the review"}
+# action takes no `timeout-minutes`, so the job holds them. In the review job,
+# the checkout reads one file and the upload sends four small files. In the
+# post job, the download reads them, the checkout reads one file, each token
+# step makes one call, and the post step reads and writes the comments of the
+# pull request.
+UNLIMITED_STEPS = {"Check out the skill of OCR", "Upload the result of the review"}
 UNLIMITED_STEPS_MINUTES = 15
-UNLIMITED_STATUS_STEPS = {"Make the status token"}
-UNLIMITED_STATUS_STEPS_MINUTES = 1
+UNLIMITED_POST_STEPS = {
+    "Download the result of the review",
+    "Check out the poster of OCR",
+    "Make the token of the poster",
+    "Post the review",
+    "Make the token of the status",
+}
+UNLIMITED_POST_STEPS_MINUTES = 10
 # An ubuntu-slim job stops after 15 minutes.
 SLIM_RUNNER_MINUTES = 15
+# The commit of OCR whose poster the post step was checked against: the
+# poster finds its earlier inline comments by the login that `GET /user`
+# gives (isBotComment of post-review-comments.js), which GitHub refuses for
+# the token of an App, and the post step gives it the login of the App for
+# that call. A new commit needs that check again before it goes here.
+CHECKED_POSTER_COMMIT = "f6379f71edba1e59dbc056e8f455df1f84396498"
+
+
+def step_text(text: str, name: str) -> str:
+    """The lines of a step of an action, up to the next step."""
+    return text.split(f"    - name: {name}\n", 1)[1].split("    - name:")[0]
+
+
+def checkout_ref(text: str, name: str) -> str:
+    """The commit of OCR that a checkout step of an action names."""
+    found = re.findall(r"(?m)^        ref: ([0-9a-f]{40})$", step_text(text, name))
+    if len(found) != 1:
+        raise AssertionError(f"the step `{name}` names not one commit")
+    return found[0]
 
 
 class ActionContract(unittest.TestCase):
     def problems(self, text):
         return claude_review.workflow_problems(
-            text,
-            open_code_review.ACTION_LINES,
-            (*open_code_review.STEP_VARIABLES, *open_code_review.RECORD_VARIABLES),
+            text, open_code_review.ACTION_LINES, open_code_review.STEP_VARIABLES
         )
 
     def test_the_action_gives_what_the_script_reads(self):
@@ -2690,7 +2674,7 @@ class ActionContract(unittest.TestCase):
         )
 
     def test_a_command_in_a_comment_is_reported(self):
-        line = open_code_review.RECORD_COMMAND
+        line = open_code_review.REVIEW_COMMAND
         text = ACTION.read_text().replace(line, f"# {line}")
         self.assertEqual(self.problems(text), [f"the line `{line}`"])
 
@@ -2699,6 +2683,11 @@ class ActionContract(unittest.TestCase):
         self.assertEqual(
             self.problems(text), ["the variable `REVIEW_SKILL` of the review step"]
         )
+
+    def test_an_action_that_uploads_no_status_record_is_reported(self):
+        line = "${{ runner.temp }}/ocr-status.json"
+        text = ACTION.read_text().replace(f"          {line}\n", "")
+        self.assertEqual(self.problems(text), [f"the line `{line}`"])
 
     def test_the_action_installs_the_cli_of_the_claude_review_of_a_set(self):
         text = ACTION.read_text().replace(
@@ -2711,7 +2700,7 @@ class ActionContract(unittest.TestCase):
         )
 
     def test_each_command_of_the_action_has_a_time_limit(self):
-        """A step at its limit fails, and the post step then posts the cause
+        """A step at its limit fails, and the post job then posts the cause
         and the run reports it."""
         steps = step_limits(ACTION.read_text())
         self.assertEqual(
@@ -2721,7 +2710,6 @@ class ActionContract(unittest.TestCase):
                 "Install the OCR CLI",
                 "Install the Claude CLI",
                 "Review the pull request",
-                "Record the status of the review",
             },
         )
         for name, minutes in steps.items():
@@ -2756,64 +2744,107 @@ class ActionContract(unittest.TestCase):
         self.assertIn("    value: ${{ steps.author.outputs.review }}\n", text)
         self.assertIn("        REVIEW_TOKEN: ${{ github.token }}\n", text)
 
-    def test_the_post_step_runs_after_a_failure_and_the_status_step_always(self):
-        """A run that is cancelled reports its failure."""
-        text = ACTION.read_text()
-        conditions = {
-            "Post the review": "      if: ${{ !cancelled() }}\n",
-            "Record the status of the review": "      if: ${{ always() }}\n",
-        }
-        for name, condition in conditions.items():
-            with self.subTest(step=name):
-                step = text.split(f"    - name: {name}\n", 1)[1].split("    - name:")[0]
-                self.assertIn(condition, step)
+    def test_the_upload_runs_always(self):
+        """A review job that failed or was cancelled gives the post job its
+        cause and its status record."""
+        upload = step_text(ACTION.read_text(), "Upload the result of the review")
+        self.assertIn("      if: ${{ always() }}\n", upload)
 
-    def test_no_step_of_the_review_job_holds_a_token_that_sets_a_status(self):
-        """The App of the status has its own job: the review job runs Claude."""
+    def test_the_review_job_holds_no_token_of_the_app_and_posts_nothing(self):
+        """The App has its own job: the review job runs Claude."""
         text = ACTION.read_text()
         self.assertNotIn("create-github-app-token", text)
         self.assertNotIn("private-key", text)
+        self.assertNotIn("github-script", text)
+        self.assertNotIn("post-review-comments.js", text)
 
 
-class StatusActionContract(unittest.TestCase):
+class PostActionContract(unittest.TestCase):
     def problems(self, text):
         return claude_review.workflow_problems(
-            text,
-            open_code_review.STATUS_ACTION_LINES,
-            open_code_review.STATUS_VARIABLES,
+            text, open_code_review.POST_ACTION_LINES, open_code_review.STATUS_VARIABLES
         )
 
-    def test_the_status_action_gives_what_the_script_reads(self):
-        self.assertEqual(self.problems(STATUS_ACTION.read_text()), [])
+    def test_the_post_action_gives_what_the_script_and_the_poster_read(self):
+        self.assertEqual(self.problems(POST_ACTION.read_text()), [])
 
-    def test_a_token_that_sets_more_than_statuses_is_reported(self):
-        text = STATUS_ACTION.read_text().replace(
-            "        permission-statuses: write\n", ""
-        )
-        self.assertEqual(self.problems(text), ["the line `permission-statuses: write`"])
-
-    def test_a_token_of_each_repository_of_the_installation_is_reported(self):
-        text = STATUS_ACTION.read_text().replace(
-            "        repositories: ${{ github.event.repository.name }}\n", ""
-        )
+    def test_a_post_action_with_no_status_command_is_reported(self):
+        text = POST_ACTION.read_text().replace(open_code_review.STATUS_COMMAND, "true")
         self.assertEqual(
-            self.problems(text),
-            ["the line `repositories: ${{ github.event.repository.name }}`"],
+            self.problems(text), [f"the line `{open_code_review.STATUS_COMMAND}`"]
         )
 
-    def test_the_token_of_the_app_goes_to_the_status_step_alone(self):
-        text = STATUS_ACTION.read_text()
-        self.assertEqual(text.count("steps.token.outputs.token"), 1)
+    def test_a_poster_with_no_login_of_the_app_is_reported(self):
+        line = "getAuthenticated: async () => ({ data: { login: appLogin } }),"
+        text = POST_ACTION.read_text().replace(line, "")
+        self.assertEqual(self.problems(text), [f"the line `{line}`"])
+
+    def test_each_token_has_one_permission_on_the_repository_of_the_run(self):
+        """The token of the poster sets no status, and the token of the
+        status writes no pull request."""
+        text = POST_ACTION.read_text()
+        permissions = {
+            "Make the token of the poster": "permission-pull-requests: write",
+            "Make the token of the status": "permission-statuses: write",
+        }
+        for name, permission in permissions.items():
+            with self.subTest(step=name):
+                step = step_text(text, name)
+                self.assertEqual(
+                    re.findall(r"(?m)^        (permission-[a-z-]+: \w+)$", step),
+                    [permission],
+                )
+                self.assertIn(
+                    "        repositories: ${{ github.event.repository.name }}\n", step
+                )
+                self.assertIn("        client-id: ${{ inputs.client-id }}\n", step)
+
+    def test_each_token_goes_to_its_step_alone(self):
+        text = POST_ACTION.read_text()
+        self.assertEqual(text.count("steps.post-token.outputs.token"), 1)
+        self.assertIn(
+            "        github-token: ${{ steps.post-token.outputs.token }}\n",
+            step_text(text, "Post the review"),
+        )
+        self.assertEqual(text.count("steps.status-token.outputs.token"), 1)
+        self.assertIn(
+            "        REVIEW_TOKEN: ${{ steps.status-token.outputs.token }}\n",
+            step_text(text, "Set the status of the review"),
+        )
         self.assertNotIn("github.token", text)
 
+    def test_a_cancelled_review_gets_no_post_and_each_run_a_status(self):
+        """A newer push cancelled the review job, or the run was cancelled:
+        the status step sets the status failure on its head."""
+        text = POST_ACTION.read_text()
+        conditions = {
+            "Download the result of the review": "      if: inputs.artifact-id != ''\n",
+            "Check out the poster of OCR": "      if: inputs.review-result != 'cancelled'\n",
+            "Make the token of the poster": "      if: inputs.review-result != 'cancelled'\n",
+            "Post the review": "      if: inputs.review-result != 'cancelled'\n",
+            "Make the token of the status": "      if: ${{ always() }}\n",
+            "Set the status of the review": "      if: ${{ always() }}\n",
+        }
+        for name, condition in conditions.items():
+            with self.subTest(step=name):
+                self.assertIn(condition, step_text(text, name))
+
+    def test_the_poster_is_the_one_that_the_post_step_was_checked_against(self):
+        """The poster and the skill come from one release of OCR, the one
+        whose CLI the review job installs."""
+        poster = checkout_ref(POST_ACTION.read_text(), "Check out the poster of OCR")
+        skill = checkout_ref(ACTION.read_text(), "Check out the skill of OCR")
+        self.assertEqual(poster, skill)
+        self.assertEqual(poster, CHECKED_POSTER_COMMIT)
+
     def test_the_status_step_has_a_time_limit(self):
-        steps = step_limits(STATUS_ACTION.read_text())
+        steps = step_limits(POST_ACTION.read_text())
         self.assertEqual(
-            set(steps), {*UNLIMITED_STATUS_STEPS, "Set the status of the review"}
+            set(steps), {*UNLIMITED_POST_STEPS, "Set the status of the review"}
         )
         for name, minutes in steps.items():
             with self.subTest(step=name):
-                self.assertEqual(minutes is None, name in UNLIMITED_STATUS_STEPS)
+                self.assertEqual(minutes is None, name in UNLIMITED_POST_STEPS)
 
 
 class WorkflowContract(unittest.TestCase):
@@ -2836,11 +2867,11 @@ class WorkflowContract(unittest.TestCase):
             ],
         )
 
-    def test_a_workflow_whose_status_job_creates_a_deployment_is_reported(self):
+    def test_a_workflow_whose_post_job_creates_a_deployment_is_reported(self):
         text = WORKFLOW.read_text().replace("deployment: false", "deployment: true")
         self.assertEqual(self.problems(text), ["the line `deployment: false`"])
 
-    def test_a_workflow_with_no_key_of_the_app_of_the_status_is_reported(self):
+    def test_a_workflow_with_no_key_of_the_app_is_reported(self):
         line = "private-key: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}"
         text = WORKFLOW.read_text().replace(line, "private-key: ${{ secrets.KEY }}")
         self.assertEqual(self.problems(text), [f"the line `{line}`"])
@@ -2849,6 +2880,14 @@ class WorkflowContract(unittest.TestCase):
         """A status of GitHub Actions is one that each workflow of the
         repository can set: the ruleset does not count it."""
         self.assertNotIn("statuses: write", WORKFLOW.read_text())
+
+    def test_no_token_of_a_job_writes_a_pull_request(self):
+        """The App posts the review, so GitHub shows its name on each comment,
+        and the review job, which runs Claude, writes nothing."""
+        self.assertNotIn("pull-requests: write", WORKFLOW.read_text())
+        self.assertIn(
+            "      pull-requests: read\n", job_text(WORKFLOW.read_text(), "review")
+        )
 
     def test_the_check_workflow_command_checks_the_file(self):
         with patch("sys.stdout", io.StringIO()):
@@ -2882,7 +2921,7 @@ class WorkflowContract(unittest.TestCase):
             "      - id: review\n        uses: $/.github/actions/open-code-review\n",
             text,
         )
-        self.assertIn("      - uses: $/.github/actions/open-code-review/status\n", text)
+        self.assertIn("      - uses: $/.github/actions/open-code-review/post\n", text)
 
     def test_the_condition_of_the_review_is_the_one_of_its_concurrency_group(self):
         """An event that starts no review cancels no review in progress."""
@@ -2924,42 +2963,54 @@ class WorkflowContract(unittest.TestCase):
                 ]
                 self.assertNotIn("author_association", "\n".join(code))
 
-    def test_the_condition_of_the_status_job_is_the_one_of_its_group(self):
-        """A run that sets no status takes the place of no status job that
-        waits in the group, and no job of the group is cancelled."""
-        status = job_text(WORKFLOW.read_text(), "status")
-        group = condition_of(status, "${{", "&& format('open-code-review-status-{0}'")
-        self.assertEqual(group, "needs.review.outputs.status != ''")
-        self.assertIn(f"    if: always() && {group}\n", status)
-        self.assertIn("    needs: review\n", status)
-        self.assertIn("      cancel-in-progress: false\n", status)
+    def test_the_condition_of_the_post_job_is_the_one_of_its_group(self):
+        """A run with no review takes the place of no post job that waits in
+        the group, and no job of the group is cancelled."""
+        post = job_text(WORKFLOW.read_text(), "post")
+        group = condition_of(post, "${{", "&& format('open-code-review-post-{0}'")
+        self.assertEqual(group, "needs.review.result != 'skipped'")
+        self.assertIn(f"    if: always() && {group}\n", post)
+        self.assertIn("    needs: review\n", post)
+        self.assertIn("      cancel-in-progress: false\n", post)
 
-    def test_the_status_job_holds_the_key_and_runs_no_review(self):
-        status = job_text(WORKFLOW.read_text(), "status")
-        self.assertIn("    runs-on: ubuntu-slim\n", status)
-        self.assertIn("    permissions: {}\n", status)
+    def test_the_post_job_gets_the_result_and_the_artifact_of_the_review(self):
+        post = job_text(WORKFLOW.read_text(), "post")
+        self.assertIn("          review-result: ${{ needs.review.result }}\n", post)
+        self.assertIn(
+            "          artifact-id: ${{ needs.review.outputs.artifact-id }}\n", post
+        )
+        review = job_text(WORKFLOW.read_text(), "review")
+        self.assertIn(
+            "      artifact-id: ${{ steps.review.outputs.artifact-id }}\n", review
+        )
+
+    def test_the_post_job_holds_the_key_and_runs_no_review(self):
+        post = job_text(WORKFLOW.read_text(), "post")
+        self.assertIn("    runs-on: ubuntu-slim\n", post)
+        self.assertIn("    permissions: {}\n", post)
         self.assertIn(
             "    environment:\n      name: open-code-review\n      deployment: false\n",
-            status,
+            post,
         )
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", post)
         review = job_text(WORKFLOW.read_text(), "review")
         self.assertNotIn("environment:", review)
         self.assertNotIn("OPEN_CODE_REVIEW_", review)
 
     def test_the_job_outlasts_the_time_limits_of_the_steps_of_the_action(self):
-        """The job at its limit is cancelled, which skips the post step: the
-        run then reports a failure."""
+        """The job at its limit is cancelled: the post job then posts nothing
+        and sets the status failure."""
         self.assertGreater(
             job_limit(WORKFLOW.read_text()),
             worst_minutes(step_limits(ACTION.read_text())) + UNLIMITED_STEPS_MINUTES,
         )
 
-    def test_the_status_job_outlasts_its_steps_within_its_runner(self):
-        limit = job_limit(WORKFLOW.read_text(), "status")
+    def test_the_post_job_outlasts_its_steps_within_its_runner(self):
+        limit = job_limit(WORKFLOW.read_text(), "post")
         self.assertGreater(
             limit,
-            worst_minutes(step_limits(STATUS_ACTION.read_text()))
-            + UNLIMITED_STATUS_STEPS_MINUTES,
+            worst_minutes(step_limits(POST_ACTION.read_text()))
+            + UNLIMITED_POST_STEPS_MINUTES,
         )
         self.assertLessEqual(limit, SLIM_RUNNER_MINUTES)
         self.assertLessEqual(
