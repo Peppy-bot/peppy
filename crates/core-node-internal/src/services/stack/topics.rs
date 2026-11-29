@@ -138,11 +138,20 @@ async fn stack_topics(context: &StackTopicsContext) -> StackTopicsResponse {
         .await
         .into_iter()
         .collect();
+    // The clock of each peer the answers name was asked just above. A peer
+    // with no clock here is one the daemon did not ask: its delivery times
+    // are never taken as exact.
     let clock_of = |core_node: &str| {
+        if core_node == context.core_node_name {
+            return ProducerClock::SameHost;
+        }
         peer_clocks
             .get(core_node)
             .cloned()
-            .unwrap_or(ProducerClock::SameHost)
+            .unwrap_or_else(|| ProducerClock::Unreachable {
+                core_node: core_node.to_owned(),
+                reason: String::from("the daemon did not ask it"),
+            })
     };
 
     let mut response = StackTopicsResponse {
@@ -309,8 +318,10 @@ impl PeerClocks {
 
     /// The clock exchange with the shortest round trip among
     /// [`CLOCK_EXCHANGES`] with the daemon of `peer`. A peer that does not
-    /// answer the first one is not asked again; an exchange that fails after
-    /// one that succeeded is left out.
+    /// answer an exchange is not asked again: with no answer to the first
+    /// one it has no clock to give, and after it the daemon keeps the best
+    /// of the exchanges it has. So one measurement waits for one answer that
+    /// does not come at the most.
     async fn measure(&self, peer: &str) -> std::result::Result<ClockSync, String> {
         let mut best = self
             .exchange(peer)
@@ -318,7 +329,7 @@ impl PeerClocks {
             .map_err(|error| error.to_string())?;
         for _ in 1..CLOCK_EXCHANGES {
             let Ok(sync) = self.exchange(peer).await else {
-                continue;
+                break;
             };
             if sync.round_trip_delay_ns < best.round_trip_delay_ns {
                 best = sync;
@@ -514,7 +525,8 @@ mod tests {
         };
         assert_eq!(clocks.clock_of(PEER).await, measured);
 
-        time.advance(CLOCK_OFFSET_LIFETIME - Duration::from_nanos(1));
+        let one_tick = Duration::from_nanos(1);
+        time.advance(CLOCK_OFFSET_LIFETIME.saturating_sub(one_tick));
         assert_eq!(clocks.clock_of(PEER).await, measured);
         assert_eq!(
             local.read(),
@@ -522,14 +534,41 @@ mod tests {
             "no exchange inside the lifetime"
         );
 
-        time.advance(Duration::from_nanos(1));
+        time.advance(one_tick);
         assert_eq!(
             clocks.clock_of(PEER).await,
             ProducerClock::Peer {
                 offset_ns: 700,
                 round_trip_ns: 200,
             },
-            "one exchange answered, the four after it failed and are left out"
+            "one exchange answered, and the one after it failed"
+        );
+    }
+
+    /// A peer that stops answering is not asked again: the measurement ends
+    /// at the first exchange with no answer and keeps the best one it has, so
+    /// it waits for one answer that does not come at the most.
+    #[tokio::test]
+    async fn a_peer_that_stops_answering_ends_the_measurement() {
+        let messenger = started_mock_messenger().await;
+        let local = ScriptedClock::reading(&[
+            1_000, 1_400, // round trip 400
+            2_000, 2_200, // round trip 200
+            3_000, 3_100, 4_000, 4_100, 5_000, 5_100,
+        ]);
+        let _peer = peer_clock(&messenger, &[(1_700, 1_700), (2_600, 2_600)]).await;
+        let clocks = peer_clocks(&messenger, Arc::clone(&local), &ManualTime::new());
+        assert_eq!(
+            clocks.clock_of(PEER).await,
+            ProducerClock::Peer {
+                offset_ns: 500,
+                round_trip_ns: 200,
+            }
+        );
+        assert_eq!(
+            local.read(),
+            5,
+            "two exchanges answered, the third one started, and no other was tried"
         );
     }
 

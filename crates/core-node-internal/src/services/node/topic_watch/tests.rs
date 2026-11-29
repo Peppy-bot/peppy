@@ -1,7 +1,7 @@
 use super::*;
 use config::node::NodeConfigParser;
 use config::runtime::PairedPeer;
-use core_node_api::encoding::{NodePublisherStats, NodeSourceStats, NodeSubscriptionStats};
+use core_node_api::encoding::{NodePublisherStats, NodeSourceStats};
 
 const SECOND_NS: u64 = 1_000_000_000;
 
@@ -22,6 +22,23 @@ fn the_window_is_five_seconds_or_five_periods_of_a_slow_topic() {
     assert_eq!(rate_window(Some(hertz(1.0))), Duration::from_secs(5));
     assert_eq!(rate_window(Some(hertz(0.5))), Duration::from_secs(10));
     assert_eq!(rate_window(Some(hertz(0.1))), Duration::from_secs(50));
+}
+
+/// The window of each rate a document can declare is a time a `Duration`
+/// holds: 5 seconds for the highest rate, and 5 periods of a thousand million
+/// seconds, to the precision of a float, for the lowest.
+#[test]
+fn the_window_of_the_lowest_and_of_the_highest_rate_is_a_duration() {
+    assert_eq!(
+        rate_window(Some(hertz(RateHz::MAX_HZ))),
+        Duration::from_secs(5)
+    );
+    let longest = rate_window(Some(hertz(RateHz::MIN_HZ)));
+    assert!(
+        Duration::from_secs(4_999_999_999) < longest
+            && longest <= Duration::from_secs(5_000_000_000),
+        "{longest:?}"
+    );
 }
 
 /// A window of 5 s that takes the count `count` at `second` seconds.
@@ -455,6 +472,8 @@ const JOINT_STATE_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_st
 const DIAGNOSTICS_KEY: &str = "*/core_a/*/arm_1/topic/node/arm_driver/v1/_/diagnostics";
 const STATE_TO_LEADER_KEY: &str =
     "core_b/core_a/leader_1/arm_1/topic/pairing/arm_link/v1/link/state/out";
+const FRAMES_OF_THE_ARM_KEY: &str = "*/core_a/*/arm_1/topic/node/arm_driver/v1/_/frames";
+const WRENCH_KEY: &str = "*/core_a/*/arm_1/topic/contract/arm/v1/_/wrench";
 
 fn arm_watch() -> InstanceWatch {
     InstanceWatch::new(
@@ -710,14 +729,58 @@ fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
         vec!["state (pairing arm_link:v1) to leader_1@core_b"]
     );
 
-    // The peer leaves: the key is forgotten, and its flag with it.
-    watch.observe(&answer_at(14, Vec::new()), &no_peer());
+    // The peer leaves: the key is forgotten, and its flag with it. The
+    // change says so, as the topic did not recover.
+    let unpaired = watch.observe(&answer_at(14, Vec::new()), &no_peer());
+    assert_eq!(
+        unpaired,
+        vec![TopicRateChange {
+            edge: RateEdge::PeerLeft,
+            flagged: FlaggedTopic {
+                topic: "state (pairing arm_link:v1) to leader_1@core_b".to_owned(),
+                declared_hz: hertz(250.0),
+                measured_hz: MeasuredHz::ZERO,
+            },
+        }]
+    );
     assert!(
         !watch
             .flagged()
             .iter()
             .any(|flagged| flagged.topic.starts_with("state"))
     );
+    assert_eq!(
+        watch.observe(&answer_at(15, Vec::new()), &no_peer()),
+        Vec::new(),
+        "one change for the peer that left"
+    );
+}
+
+/// A peer that leaves while its topic is at its rate changes nothing.
+#[test]
+fn a_peer_that_leaves_a_topic_at_its_rate_gives_no_change() {
+    let mut watch = arm_watch();
+    let paired = link_slot(&[("core_b", "leader_1", "out")]);
+    let at_their_rates = |second: u64| {
+        answer_at(
+            second,
+            vec![
+                publisher(JOINT_STATE_KEY, second * 100),
+                publisher(DIAGNOSTICS_KEY, second * 2),
+                publisher(STATE_TO_LEADER_KEY, second * 250),
+                publisher(FRAMES_OF_THE_ARM_KEY, second * 30),
+                publisher(WRENCH_KEY, second * 1000),
+            ],
+        )
+    };
+    for second in 0..8 {
+        assert_eq!(watch.observe(&at_their_rates(second), &paired), Vec::new());
+    }
+    assert_eq!(
+        published_on(&watch, STATE_TO_LEADER_KEY).check,
+        RateCheck::OnRate(hertz(250.0))
+    );
+    assert_eq!(watch.observe(&at_their_rates(8), &no_peer()), Vec::new());
 }
 
 #[test]
@@ -761,8 +824,8 @@ fn subscription(keyexpr: &str, sources: Vec<NodeSourceStats>) -> NodeSubscriptio
 }
 
 /// An answer at `second` in which the arm received `frames` frames from the
-/// camera on core_b, `width` widths from the gripper on core_a, and the
-/// ticks of the daemon's clock.
+/// camera on `core_b`, with the delivery times `deliveries_ns`, 50 widths a
+/// second from the gripper on `core_a`, and the ticks of the daemon's clock.
 fn received_at(second: u64, frames: u64, deliveries_ns: Vec<i64>) -> NodeTopicStatsResponse {
     NodeTopicStatsResponse {
         taken_at_ns: second * SECOND_NS,
@@ -850,6 +913,37 @@ fn a_source_has_no_rate_before_the_monitor_followed_it_for_one_window() {
         subscriptions[0].sources[0].delivery,
         DeliveryLatency::NoSample
     );
+}
+
+/// A node can hold two subscriptions on one key expression: each one keeps
+/// the rate of what it receives.
+#[test]
+fn two_subscriptions_on_one_key_expression_each_have_their_rate() {
+    const SUBSCRIPTION: &str = "core_a/core_b/arm_1/camera_1/topic/node/uvc_camera/v2/*/frames";
+    let received = |second: u64| NodeTopicStatsResponse {
+        taken_at_ns: second * SECOND_NS,
+        publishers: Vec::new(),
+        subscriptions: vec![
+            subscription(
+                SUBSCRIPTION,
+                vec![source(FRAMES_KEY, second * 30, Vec::new())],
+            ),
+            subscription(
+                SUBSCRIPTION,
+                vec![source(FRAMES_KEY, second * 10, Vec::new())],
+            ),
+        ],
+    };
+    let mut watch = arm_watch();
+    for second in 0..=6 {
+        watch.observe(&received(second), &no_peer());
+    }
+    let rates: Vec<Option<MeasuredHz>> = watch
+        .subscriptions(&received(7), &same_host)
+        .iter()
+        .map(|subscription| subscription.sources[0].rate_hz)
+        .collect();
+    assert_eq!(rates, vec![Some(measured(30.0)), Some(measured(10.0))]);
 }
 
 #[test]

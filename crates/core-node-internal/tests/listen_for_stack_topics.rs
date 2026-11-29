@@ -13,26 +13,28 @@
 mod common;
 
 use common::{
-    CALLER_INSTANCE_ID, StartedCoreNode, TEST_NODE_TAG, WAIT, core_node_target, mocks, never,
-    node_service_mock, peer_daemon_service, poll_core_node, run, send_node_add_then_build,
-    stack_log, start_core_node_with_topic_monitor, state_of, wait_for_supervision_end,
-    write_peppy_json5,
+    CALLER_INSTANCE_ID, StartedCoreNode, TEST_NODE_TAG, TIMEOUTS, TestPackagesCache, WAIT,
+    core_node_target, default_instance_plan, mocks, never, node_run_goal, node_service_mock,
+    peer_daemon_service, poll_core_node, run, run_plan, send_node_add_then_build,
+    send_node_run_goal_and_wait, stack_log, start_core_node_with_topic_monitor, state_of,
+    wait_for_state, wait_for_supervision_end, write_peppy_json5,
 };
 use config::failure_kind::PeppyFailureKind;
-use config::rate::{MeasuredHz, RateHz};
-use config::runtime::ProducerRef;
+use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
+use config::runtime::{NodeInstancePlan, ProducerRef};
 use core_node::{ManualTime, TimeSource};
 use core_node_api::encoding::{
     ClockRequest, ClockResponse, DeliveryLatency, LatencyStats, NodeInfoRequest, NodeInfoResponse,
     NodePublisherStats, NodeSourceStats, NodeStopRequest, NodeSubscriptionStats,
-    NodeTopicStatsRequest, NodeTopicStatsResponse, PublishedTopic, RateCheck, StackTopicsRequest,
-    StackTopicsResponse, TopicOwnerKind,
+    NodeTopicStatsRequest, NodeTopicStatsResponse, PairTarget, PublishedTopic, RateCheck,
+    StackTopicsRequest, StackTopicsResponse, TopicOwnerKind,
 };
 use core_node_api::{FlaggedTopic, InstanceHealth, InstanceState, SerializedInstance, ServiceId};
 use node_stack::action_log::test_support::lines_without_time;
 use peppylib::core_node::transport::poll_node_stop;
 use peppylib::messaging::{Failure, SenderTarget, ServiceAnswer, ServiceRequestContext};
 use pmi::TopicWireSender;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -609,8 +611,24 @@ async fn a_stopped_instance_leaves_the_report() {
         2
     );
 
+    let to_the_end_of_the_grace = async {
+        wait_for_the_stop_to_wait(&started).await;
+        time(&started).advance(stop_grace(&started));
+    };
+    tokio::join!(stop_the_arm(&started), to_the_end_of_the_grace);
+    wait_for_supervision_end(&started, ARM_ID).await;
+
+    let topics = poll_core_node(&started, &StackTopicsRequest::new()).await;
+    assert_eq!(topics.published, Vec::new());
+    assert_eq!(topics.unmeasured, Vec::new());
+}
+
+/// Stops the arm. The stop asks the node to shut down, which this node never
+/// answers, and then kills it at the end of [`stop_grace`], which only the
+/// test reaches.
+async fn stop_the_arm(started: &StartedCoreNode) {
     let request = NodeStopRequest::new(ARM_ID);
-    let stopped = poll_node_stop(
+    poll_node_stop(
         &request,
         &started.caller_handle,
         &started.core_node_name,
@@ -618,21 +636,377 @@ async fn a_stopped_instance_leaves_the_report() {
         core_node_target(&started.core_node_name),
         &started.core_node_name,
         core_node::node_stop_bound(started.node_stack.shutdown_grace()) + WAIT,
-    );
-    // The stop asks the node to shut down, which this node never answers, and
-    // then kills it at the end of the grace, which only the test reaches.
-    let grace = core_node::force_kill_deadline(started.node_stack.shutdown_grace());
-    let advance = async {
-        tokio::time::timeout(WAIT, time(&started).sleeping_for(grace))
+    )
+    .await
+    .expect("the instance stops");
+}
+
+/// How long a stop waits for its node to shut down before it kills it.
+fn stop_grace(started: &StartedCoreNode) -> Duration {
+    core_node::force_kill_deadline(started.node_stack.shutdown_grace())
+}
+
+/// Waits until a stop holds its instance: it asked the node to shut down and
+/// waits for the end of its grace.
+async fn wait_for_the_stop_to_wait(started: &StartedCoreNode) {
+    tokio::time::timeout(WAIT, time(started).sleeping_for(stop_grace(started)))
+        .await
+        .expect("the stop waits for its force-kill deadline");
+}
+
+/// Waits until the daemon follows no topic: the monitor of each instance
+/// ended and took its watch out.
+async fn wait_for_no_followed_topic(started: &StartedCoreNode) {
+    tokio::time::timeout(WAIT, async {
+        while !poll_core_node(started, &StackTopicsRequest::new())
             .await
-            .expect("the stop waits for its force-kill deadline");
-        time(&started).advance(grace);
+            .published
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the daemon follows no topic any more; stack log:\n{}",
+            stack_log(started)
+        )
+    });
+}
+
+/// A stop ends the judgment of its instance. The node of an instance that
+/// shuts down publishes no more while it still answers, so its counts stand
+/// still: the monitor reads them no more once the stop holds the instance,
+/// and writes no line for a topic that the stop itself made silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_judgment_of_its_instance() {
+    let arm = ScriptedNode::default();
+    let (started, _dir, _probes, _stats) = daemon_with_an_arm(&arm).await;
+    let mut joint_states = 0;
+    publish_for(&started, &arm, 0, 8, 100, &mut joint_states, 0).await;
+    let asked_before_the_stop = arm.asked_for_samples.lock().unwrap().len();
+
+    let while_the_stop_waits = async {
+        wait_for_the_stop_to_wait(&started).await;
+        // The node still answers, 12 seconds later, with the count it had.
+        arm.set(arm_measured(&started.core_node_name, 20, joint_states));
+        time(&started).advance(TOPIC_INTERVAL);
+        wait_for_no_followed_topic(&started).await;
+        assert_eq!(serialized(&started, ARM_ID).flagged_topics, Vec::new());
+        time(&started).advance(stop_grace(&started));
     };
-    let (stopped, ()) = tokio::join!(stopped, advance);
-    stopped.expect("the instance stops");
+    tokio::join!(stop_the_arm(&started), while_the_stop_waits);
     wait_for_supervision_end(&started, ARM_ID).await;
 
+    assert_eq!(topic_lines(&started), Vec::<String>::new());
+    assert_eq!(
+        arm.asked_for_samples.lock().unwrap().len(),
+        asked_before_the_stop,
+        "the monitor asked the node no more once the stop held the instance"
+    );
+}
+
+/// The flagged topics of an instance leave with its process: an instance
+/// with no process has no health and no flagged topic, in `stack list` and
+/// in `node info`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_flagged_topics_of_an_instance_leave_with_its_process() {
+    let arm = ScriptedNode::default();
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let _dir = add_node(&started, &arm_manifest()).await;
+    let _probes = mocks(&started, ARM, ARM_ID).await;
+    let _stats = arm.serve(&started, ARM, ARM_ID).await;
+    let pid = run(&started, ARM, ARM_ID, never()).await;
+    let mut joint_states = 0;
+    publish_for(&started, &arm, 0, 8, 30, &mut joint_states, 0).await;
+    assert_eq!(
+        serialized(&started, ARM_ID).health(),
+        Some(InstanceHealth::Degraded)
+    );
+
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .expect("run kill");
+    assert!(killed.success(), "the process of the arm is killed");
+    wait_for_state(&started, ARM_ID, InstanceState::Failed).await;
+    wait_for_supervision_end(&started, ARM_ID).await;
+
+    let instance = serialized(&started, ARM_ID);
+    assert_eq!(instance.health(), None);
+    assert_eq!(instance.flagged_topics, Vec::new());
+    let info = poll_core_node(
+        &started,
+        &NodeInfoRequest {
+            node_name: ARM.to_owned(),
+            node_tag: TEST_NODE_TAG.to_owned(),
+        },
+    )
+    .await;
+    let NodeInfoResponse::Found(info) = info else {
+        panic!("the arm is in the stack");
+    };
+    assert_eq!(info.instances[0].flagged_topics, Vec::new());
+    assert_eq!(
+        topic_lines(&started).len(),
+        1,
+        "the line of the fall, and no line of a recovery"
+    );
+}
+
+const ARM_CONTRACT: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "arm", tag: "v1", description: ["A test contract."] },
+    interfaces: { topics: [
+        { name: "joint_state", description: "A test topic.", rate_hz: 100,
+          message_format: { positions: { $type: "array", $items: "f64" } } },
+        { name: "wrench", description: "A test topic.", rate_hz: 500,
+          message_format: { force: "f64" } },
+    ] },
+}"#;
+
+const ARM_DRIVER: &str = "arm_driver";
+const ARM_DRIVER_ID: &str = "arm_driver_1";
+
+/// A driver that implements the contract `arm:v1`: it states no rate for
+/// the joint state, its own rate for the wrench, and declares two topics of
+/// its own.
+fn arm_driver_manifest() -> String {
+    format!(
+        r#"{{
+            peppy_schema: "node/v1",
+            manifest: {{
+                name: "{ARM_DRIVER}",
+                tag: "{TEST_NODE_TAG}",
+                description: ["A test node."],
+                implements: [{{ name: "arm", tag: "v1", link_id: "arm" }}],
+            }},
+            interfaces: {{ topics: {{ emits: [
+                {{ link_id: "arm", name: "joint_state" }},
+                {{ link_id: "arm", name: "wrench", rate_hz: 250 }},
+                {{ name: "diagnostics", description: "A test member.", rate_hz: 2 }},
+                {{ name: "events", description: "A test member." }},
+            ] }} }},
+            execution: {{ language: "rust", run_cmd: ["sleep", "300"] }},
+        }}"#
+    )
+}
+
+/// The rate declared for each topic of an instance comes from the launcher,
+/// then from the `topics.emits` entry of its node, then from the contract of
+/// the topic: the daemon gives each one to the watch of the instance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_declared_rate_comes_from_the_launcher_then_the_node_then_the_contract() {
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let contract_dir = TempDir::new().expect("contract dir");
+    let contract_path = contract_dir.path().join("arm.json5");
+    std::fs::write(&contract_path, ARM_CONTRACT).expect("write the contract");
+    TestPackagesCache::new()
+        .contract_fs_entry("arm", "v1", &contract_path, ARM_CONTRACT)
+        .write(&started.peppy_dirs);
+    let _dir = add_node(&started, &arm_driver_manifest()).await;
+    let _probes = mocks(&started, ARM_DRIVER, ARM_DRIVER_ID).await;
+    let driver = ScriptedNode::default();
+    let _stats = driver.serve(&started, ARM_DRIVER, ARM_DRIVER_ID).await;
+
+    // The launcher states a rate for a topic the node declares a rate for,
+    // and one for a topic the node declares none for.
+    let launcher_rates: TopicRateOverrides = serde_json5::from_str(
+        r#"[{ name: "diagnostics", rate_hz: 5 }, { name: "events", rate_hz: 50 }]"#,
+    )
+    .expect("the rates of the launcher");
+    let plan = NodeInstancePlan {
+        topic_rates: launcher_rates,
+        ..default_instance_plan(ARM_DRIVER_ID)
+    };
+    run_plan(&started, ARM_DRIVER, plan, never())
+        .await
+        .expect("node_run completes")
+        .completed();
+    turn(&started, 1).await;
+
     let topics = poll_core_node(&started, &StackTopicsRequest::new()).await;
-    assert_eq!(topics.published, Vec::new());
-    assert_eq!(topics.unmeasured, Vec::new());
+    let declared: Vec<(String, Option<RateHz>)> = topics
+        .published
+        .iter()
+        .map(|topic| (topic.name.to_string(), topic.check.declared()))
+        .collect();
+    assert_eq!(
+        declared,
+        vec![
+            (
+                "joint_state (contract arm:v1)".to_owned(),
+                Some(hertz(100.0))
+            ),
+            ("wrench (contract arm:v1)".to_owned(), Some(hertz(250.0))),
+            ("diagnostics".to_owned(), Some(hertz(5.0))),
+            ("events".to_owned(), Some(hertz(50.0))),
+        ]
+    );
+}
+
+const ARM_LINK_PAIRING: &str = r#"{
+    peppy_schema: "pairing/v1",
+    manifest: { name: "arm_link", tag: "v1", description: ["A test pairing."] },
+    roles: ["leader", "follower"],
+    topics: [
+        { emitted_by: "leader", name: "setpoints", description: "A test topic.",
+          message_format: { positions: { $type: "array", $items: "f64" } } },
+        { emitted_by: "follower", name: "state", description: "A test topic.", rate_hz: 250,
+          message_format: { positions: { $type: "array", $items: "f64" } } },
+    ],
+}"#;
+
+const LEADER: &str = "leader";
+const LEADER_ID: &str = "leader_1";
+const FOLLOWER: &str = "follower";
+
+/// A node that plays `role` of the pairing `arm_link:v1` on the slot `link`,
+/// which holds any number of peers.
+fn arm_link_manifest(node: &str, role: &str, emits: &str, consumes: &str) -> String {
+    format!(
+        r#"{{
+            peppy_schema: "node/v1",
+            manifest: {{
+                name: "{node}",
+                tag: "{TEST_NODE_TAG}",
+                description: ["A test node."],
+                depends_on: {{ pairings: [{{
+                    name: "arm_link", tag: "v1", role: "{role}",
+                    link_id: "link", cardinality: "zero_or_more"
+                }}] }},
+            }},
+            interfaces: {{ topics: {{
+                emits: [{{ link_id: "link", name: "{emits}" }}],
+                consumes: [{{ link_id: "link", name: "{consumes}" }}],
+            }} }},
+            execution: {{ language: "rust", run_cmd: ["sleep", "300"] }},
+        }}"#
+    )
+}
+
+/// The node of `instance_id`, which takes each set of peers the daemon sends
+/// it for its pairing slots.
+async fn takes_its_peers(
+    started: &StartedCoreNode,
+    node: &str,
+    instance_id: &str,
+) -> common::AbortOnDrop<peppylib::PeppyResult<()>> {
+    node_service_mock(
+        started,
+        node,
+        instance_id,
+        peppylib::messaging::PEER_UPDATE_SERVICE,
+        |request| std::future::ready(Ok(request.message().payload())),
+    )
+    .await
+}
+
+/// A pairing topic is judged only while its slot holds a peer. A follower
+/// with no peer publishes its state to nobody: the daemon follows no key
+/// for it and flags nothing. A follower paired with a leader publishes its
+/// state to that leader, at the rate the pairing declares: silent, it is
+/// flagged, and the flag names the peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pairing_topic_is_judged_only_while_its_slot_holds_a_peer() {
+    const FREE_ID: &str = "follower_free";
+    const PAIRED_ID: &str = "follower_paired";
+    let started = start_core_node_with_topic_monitor(TOPIC_INTERVAL).await;
+    let pairing_dir = TempDir::new().expect("pairing dir");
+    let pairing_path = pairing_dir.path().join("arm_link.json5");
+    std::fs::write(&pairing_path, ARM_LINK_PAIRING).expect("write the pairing");
+    TestPackagesCache::new()
+        .pairing_fs_entry("arm_link", "v1", &pairing_path, ARM_LINK_PAIRING)
+        .write(&started.peppy_dirs);
+
+    let _leader_dir = add_node(
+        &started,
+        &arm_link_manifest(LEADER, "leader", "setpoints", "state"),
+    )
+    .await;
+    let _leader_probes = mocks(&started, LEADER, LEADER_ID).await;
+    let _leader_pairs = takes_its_peers(&started, LEADER, LEADER_ID).await;
+    run(&started, LEADER, LEADER_ID, never()).await;
+
+    let _follower_dir = add_node(
+        &started,
+        &arm_link_manifest(FOLLOWER, "follower", "state", "setpoints"),
+    )
+    .await;
+    // Each follower answers with no publisher: it publishes nothing.
+    let followers = ScriptedNode::default();
+    let _free_probes = mocks(&started, FOLLOWER, FREE_ID).await;
+    let _free_stats = followers.serve(&started, FOLLOWER, FREE_ID).await;
+    run(&started, FOLLOWER, FREE_ID, never()).await;
+    let _paired_probes = mocks(&started, FOLLOWER, PAIRED_ID).await;
+    let _paired_stats = followers.serve(&started, FOLLOWER, PAIRED_ID).await;
+    let _paired_pairs = takes_its_peers(&started, FOLLOWER, PAIRED_ID).await;
+    send_node_run_goal_and_wait(
+        &started.caller_handle,
+        &started.core_node_name,
+        node_run_goal(
+            default_instance_plan(PAIRED_ID),
+            FOLLOWER,
+            TEST_NODE_TAG,
+            &TIMEOUTS,
+        )
+        .with_requested_pairs(BTreeMap::from([(
+            "link".to_owned(),
+            vec![PairTarget {
+                peer: ProducerRef::new(&started.core_node_name, LEADER_ID),
+                peer_link_id: Some("link".to_owned()),
+                remote_peer: None,
+            }],
+        )])),
+        &TIMEOUTS,
+    )
+    .await
+    .expect("node_run completes")
+    .end
+    .completed();
+
+    // The monitors of the leader and of the two followers.
+    for second in 0..8 {
+        wait_for_monitors(&started, 3).await;
+        followers.set(NodeTopicStatsResponse {
+            taken_at_ns: second * SECOND_NS,
+            publishers: Vec::new(),
+            subscriptions: Vec::new(),
+        });
+        turn(&started, 3).await;
+    }
+
+    let free = serialized(&started, FREE_ID);
+    assert_eq!(free.flagged_topics, Vec::new());
+    assert_eq!(free.health(), Some(InstanceHealth::Healthy));
+    let state_to_the_leader = format!(
+        "state (pairing arm_link:v1) to {LEADER_ID}@{}",
+        started.core_node_name
+    );
+    assert_eq!(
+        serialized(&started, PAIRED_ID).flagged_topics,
+        vec![FlaggedTopic {
+            topic: state_to_the_leader,
+            declared_hz: hertz(250.0),
+            measured_hz: MeasuredHz::ZERO,
+        }]
+    );
+
+    let topics = poll_core_node(&started, &StackTopicsRequest::new()).await;
+    let pairing_topics: Vec<(&str, Option<ProducerRef>)> = topics
+        .published
+        .iter()
+        .filter(|topic| topic.name.owner_kind == TopicOwnerKind::Pairing)
+        .map(|topic| (topic.instance_id.as_str(), topic.to_peer.clone()))
+        .collect();
+    assert_eq!(
+        pairing_topics,
+        vec![(
+            PAIRED_ID,
+            Some(ProducerRef::new(&started.core_node_name, LEADER_ID))
+        )],
+        "the key of the pair, and none for the follower with no peer; the node of the leader \
+         gives no measurement"
+    );
 }

@@ -20,8 +20,8 @@ use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::Name;
 use config::runtime::ProducerRef;
 use core_node_api::encoding::{
-    DeliveryLatency, LatencyStats, NodeTopicStatsResponse, PublishedTopic, RateCheck, TopicName,
-    TopicOwnerKind, TopicSource, TopicSubscription,
+    DeliveryLatency, LatencyStats, NodeSubscriptionStats, NodeTopicStatsResponse, PublishedTopic,
+    RateCheck, TopicName, TopicOwnerKind, TopicSource, TopicSubscription,
 };
 use core_node_api::{FlaggedTopic, SerializedPairingSlot};
 use daemon_config::repository::{PinKind, PinnedDocument};
@@ -37,7 +37,7 @@ use std::time::Duration;
 pub(crate) const MIN_RATE_WINDOW: Duration = Duration::from_secs(5);
 /// How many periods of its declared rate the window of a topic holds at the
 /// least, so a slow topic is judged on several messages.
-const WINDOW_PERIODS: f64 = 5.0;
+const WINDOW_PERIODS: u32 = 5;
 /// A topic is flagged when its measured rate is below this part of its
 /// declared rate.
 pub(crate) const FLAG_BELOW: f64 = 0.75;
@@ -55,7 +55,7 @@ pub(crate) fn rate_window(declared: Option<RateHz>) -> Duration {
     let Some(declared) = declared else {
         return MIN_RATE_WINDOW;
     };
-    MIN_RATE_WINDOW.max(Duration::from_secs_f64(WINDOW_PERIODS / declared.get()))
+    MIN_RATE_WINDOW.max(declared.period() * WINDOW_PERIODS)
 }
 
 /// A topic of the stack, as a person names it and as the wire addresses it.
@@ -270,7 +270,7 @@ impl InstanceTopics {
                 let (topic, pairing_link_id) = emitted_stack_topic(config, entry)?;
                 let declared = launcher_rates
                     .rate_of(entry.link_id(), entry.name())
-                    .or_else(|| entry.rate_hz().and_then(|rate| rate.resolve(arguments)))
+                    .or_else(|| entry.rate_hz()?.resolve(arguments))
                     .or_else(|| document_rates.rate_of(&topic.name));
                 Some(EmittedStackTopic {
                     topic,
@@ -452,6 +452,10 @@ pub(crate) enum RateEdge {
     /// The measured rate of a flagged topic is back at [`CLEAR_AT`] of the
     /// declared rate.
     Recovered,
+    /// The peer a flagged pairing topic is published to left its slot: the
+    /// instance publishes the topic to it no more, so the topic is judged no
+    /// more.
+    PeerLeft,
 }
 
 /// Follows the rate of one publish key, and judges it against the rate
@@ -631,9 +635,8 @@ pub(crate) struct InstanceWatch {
     topics: InstanceTopics,
     /// The keys the instance publishes its topics on now, by key expression.
     published: BTreeMap<String, PublishedWatch>,
-    /// The rate of what each subscription receives from each publish key, by
-    /// the key expressions of the subscription and of the source.
-    received: HashMap<(String, String), RateWindow>,
+    /// The rate of what each subscription receives from each publish key.
+    received: HashMap<ReceivedKey, RateWindow>,
 }
 
 impl InstanceWatch {
@@ -673,7 +676,7 @@ impl InstanceWatch {
         answer: &NodeTopicStatsResponse,
         pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
     ) -> Vec<TopicRateChange> {
-        self.follow_publish_keys(pairing_slots);
+        let mut changes = self.follow_publish_keys(pairing_slots);
         let published: HashMap<&str, (u64, u64)> = answer
             .publishers
             .iter()
@@ -684,7 +687,6 @@ impl InstanceWatch {
                 )
             })
             .collect();
-        let mut changes = Vec::new();
         for (keyexpr, watch) in &mut self.published {
             let (count, stream_id) = match published.get(keyexpr.as_str()) {
                 Some((count, stream_id)) => (*count, Some(*stream_id)),
@@ -717,8 +719,12 @@ impl InstanceWatch {
 
     /// Follows exactly the keys the instance publishes on while its pairing
     /// slots hold `pairing_slots`: a key of a peer that left is forgotten,
-    /// and a key of a peer that came starts its own window.
-    fn follow_publish_keys(&mut self, pairing_slots: &BTreeMap<String, SerializedPairingSlot>) {
+    /// and a key of a peer that came starts its own window. Gives the change
+    /// of each flagged topic whose key is forgotten.
+    fn follow_publish_keys(
+        &mut self,
+        pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
+    ) -> Vec<TopicRateChange> {
         let mut followed = BTreeMap::new();
         for (index, emitted) in self.topics.emitted.iter().enumerate() {
             for key in emitted.publish_keys(&self.producer, pairing_slots) {
@@ -734,7 +740,20 @@ impl InstanceWatch {
                 followed.insert(key.keyexpr, watch);
             }
         }
-        self.published = followed;
+        let forgotten = std::mem::replace(&mut self.published, followed);
+        forgotten
+            .into_values()
+            .filter_map(|watch| {
+                Some(TopicRateChange {
+                    edge: RateEdge::PeerLeft,
+                    flagged: FlaggedTopic {
+                        topic: topic_label(&self.topics.emitted[watch.emitted], &watch),
+                        declared_hz: watch.judge.declared?,
+                        measured_hz: watch.judge.below?,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// Follows the rate of what each subscription of `answer` receives from
@@ -742,12 +761,15 @@ impl InstanceWatch {
     /// sources the answer no longer has.
     fn observe_received(&mut self, answer: &NodeTopicStatsResponse) {
         let mut followed = HashMap::new();
-        for subscription in &answer.subscriptions {
+        for (subscription_key, subscription) in keyed_subscriptions(answer) {
             for source in &subscription.sources {
                 if self.consumed_topic(&source.keyexpr).is_none() {
                     continue;
                 }
-                let key = (subscription.keyexpr.clone(), source.keyexpr.clone());
+                let key = ReceivedKey {
+                    subscription: subscription_key.clone(),
+                    source_keyexpr: source.keyexpr.clone(),
+                };
                 let mut window = self
                     .received
                     .remove(&key)
@@ -819,10 +841,8 @@ impl InstanceWatch {
         answer: &NodeTopicStatsResponse,
         clock_of: &impl Fn(&str) -> ProducerClock,
     ) -> Vec<TopicSubscription> {
-        answer
-            .subscriptions
-            .iter()
-            .filter_map(|subscription| {
+        keyed_subscriptions(answer)
+            .filter_map(|(subscription_key, subscription)| {
                 let sources: Vec<TopicSource> = subscription
                     .sources
                     .iter()
@@ -830,7 +850,10 @@ impl InstanceWatch {
                         let (topic, from) = self.consumed_topic(&source.keyexpr)?;
                         let rate_hz = self
                             .received
-                            .get(&(subscription.keyexpr.clone(), source.keyexpr.clone()))
+                            .get(&ReceivedKey {
+                                subscription: subscription_key.clone(),
+                                source_keyexpr: source.keyexpr.clone(),
+                            })
                             .and_then(RateWindow::rate);
                         let clock = clock_of(&from.core_node);
                         Some(TopicSource {
@@ -880,6 +903,42 @@ impl InstanceWatch {
     }
 }
 
+/// What tells one subscription of a node from its others: its key
+/// expression, and its place among the subscriptions the node holds on that
+/// key expression, as a node can hold several.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SubscriptionKey {
+    keyexpr: String,
+    place: usize,
+}
+
+/// What tells apart the windows of what an instance receives: the
+/// subscription, and the publish key the messages come from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReceivedKey {
+    subscription: SubscriptionKey,
+    source_keyexpr: String,
+}
+
+/// Each subscription of `answer` with its key. A node lists the
+/// subscriptions of one key expression in the order it declared them, so the
+/// place of a subscription stays the same from one answer to the next while
+/// the node drops none of the ones before it.
+fn keyed_subscriptions(
+    answer: &NodeTopicStatsResponse,
+) -> impl Iterator<Item = (SubscriptionKey, &NodeSubscriptionStats)> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    answer.subscriptions.iter().map(move |subscription| {
+        let place = seen.entry(subscription.keyexpr.as_str()).or_default();
+        let key = SubscriptionKey {
+            keyexpr: subscription.keyexpr.clone(),
+            place: *place,
+        };
+        *place += 1;
+        (key, subscription)
+    })
+}
+
 /// The topic that `watch` follows on one key of `emitted`, as a person reads
 /// it: its name, with the peer a pairing topic is published to.
 fn topic_label(emitted: &EmittedStackTopic, watch: &PublishedWatch) -> String {
@@ -906,7 +965,7 @@ pub(crate) struct TopicWatches {
 /// from the watch of the process before.
 #[derive(Debug)]
 struct FollowedInstance {
-    following: u64,
+    generation: u64,
     watch: InstanceWatch,
 }
 
@@ -918,7 +977,7 @@ struct FollowedInstance {
 pub(crate) struct Following {
     watches: TopicWatches,
     instance_id: Name,
-    following: u64,
+    generation: u64,
 }
 
 impl Drop for Following {
@@ -926,7 +985,7 @@ impl Drop for Following {
         let mut by_instance = self.watches.by_instance.lock();
         if by_instance
             .get(&self.instance_id)
-            .is_some_and(|followed| followed.following == self.following)
+            .is_some_and(|followed| followed.generation == self.generation)
         {
             by_instance.remove(&self.instance_id);
         }
@@ -946,14 +1005,14 @@ impl TopicWatches {
     /// Follows `watch` as the watch of `instance_id`, in place of the one of
     /// an earlier process of the instance, until the returned guard drops.
     pub(crate) fn follow(&self, instance_id: Name, watch: InstanceWatch) -> Following {
-        let following = self.followed.fetch_add(1, Ordering::Relaxed);
+        let generation = self.followed.fetch_add(1, Ordering::Relaxed);
         self.by_instance
             .lock()
-            .insert(instance_id.clone(), FollowedInstance { following, watch });
+            .insert(instance_id.clone(), FollowedInstance { generation, watch });
         Following {
             watches: self.clone(),
             instance_id,
-            following,
+            generation,
         }
     }
 

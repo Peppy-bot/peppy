@@ -92,6 +92,10 @@ pub(crate) enum StackLogEvent {
         declared: RateHz,
         measured: MeasuredHz,
     },
+    /// The peer that the instance published `topic` to left its pairing
+    /// slot while the topic was below the rate `declared` for it, so the
+    /// daemon judges the topic no more.
+    TopicPeerLeft { topic: String, declared: RateHz },
 }
 
 impl StackLogEvent {
@@ -100,7 +104,8 @@ impl StackLogEvent {
             Self::Finished
             | Self::Recovered { .. }
             | Self::Restarted { .. }
-            | Self::TopicRateRecovered { .. } => Severity::Info,
+            | Self::TopicRateRecovered { .. }
+            | Self::TopicPeerLeft { .. } => Severity::Info,
             Self::Unhealthy { .. }
             | Self::Restarting { .. }
             | Self::HealthKill { .. }
@@ -172,6 +177,10 @@ impl StackLogEvent {
             } => format!(
                 "publishes topic `{topic}` at {measured}, at its declared rate of {declared} \
                  again"
+            ),
+            Self::TopicPeerLeft { topic, declared } => format!(
+                "publishes topic `{topic}` no more: its peer left while the topic was below \
+                 its declared rate of {declared}"
             ),
         }
     }
@@ -442,6 +451,16 @@ mod tests {
                 Severity::Info,
                 "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
                  arm:v1)` at 99.6 Hz, at its declared rate of 100 Hz again",
+            ),
+            (
+                StackLogEvent::TopicPeerLeft {
+                    topic: "state (pairing arm_link:v1) to leader_1@core_b".to_owned(),
+                    declared: RateHz::new(250.0).unwrap(),
+                },
+                Severity::Info,
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (pairing \
+                 arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was \
+                 below its declared rate of 250 Hz",
             ),
         ];
         for (event, _, _) in &events {

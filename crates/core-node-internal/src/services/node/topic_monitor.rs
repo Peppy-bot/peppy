@@ -11,7 +11,9 @@
 //! The monitor never touches the liveness of the instance: a slow topic does
 //! not make the instance `unhealthy`, and never causes a kill or a restart. A
 //! request the node does not answer leaves the watch as it is; whether the
-//! node is alive is for the health monitor to say.
+//! node is alive is for the health monitor to say. The monitor judges an
+//! instance only while its process runs and no stop claimed it, and an
+//! instance that no monitor judges has no flagged topic.
 
 use super::common::unanswered;
 use super::stack_log::{StackLog, StackLogEvent};
@@ -20,7 +22,7 @@ use config::node::PairingParticipantDependency;
 use config::runtime::Name;
 use core_node_api::ServiceId;
 use core_node_api::encoding::{NodeTopicStatsRequest, NodeTopicStatsResponse};
-use node_stack::{NodeStack, TimeSource, pairing_slot_view};
+use node_stack::{NodeStack, TimeSource, TrackedNodeInstance, pairing_slot_view};
 use peppylib::messaging::{ProducerRef, SenderTarget, ServiceTarget};
 use peppylib::{MessengerHandle, PeppyResult, ServiceMessenger};
 use std::sync::Arc;
@@ -128,15 +130,24 @@ pub(crate) struct TopicMonitorParams {
 /// measurements every [`TopicMonitorPolicy::interval`], on the time of the
 /// stack, and follows them in the watch of the instance.
 ///
-/// The task exits when the instance is no longer running in the stack, when
-/// `instance_done` is cancelled, or when `shutdown_token` is cancelled. The
-/// watch of the instance leaves the watches of the daemon with it.
+/// The task exits when the instance is no longer in the stack, when a stop
+/// claims it, when `instance_done` is cancelled, or when `shutdown_token` is
+/// cancelled. The watch of the instance leaves the watches of the daemon
+/// with it, and the instance then has no flagged topic: a topic is judged
+/// only while its process runs and no stop is in progress, as a node that
+/// shuts down publishes no more.
 pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
     let tasks = p.node_stack.instance_tasks().clone();
     let instance_id = p.node.instance_id.clone();
     tasks.spawn(&instance_id, async move {
         let time = p.node_stack.time().clone();
         let TopicMonitoring { policy, watches } = p.monitoring;
+        // The clone shares the stopping flag and the list of flagged topics
+        // of the process this monitor follows.
+        let Some(instance) = p.node_stack.find_by_instance_id(&p.node.instance_id) else {
+            return;
+        };
+        let _flagged_topics = ClearedAtTheEnd(&instance);
         let _following = watches.follow(p.node.instance_id.clone(), p.watch);
         loop {
             tokio::select! {
@@ -144,15 +155,9 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 () = p.instance_done.cancelled() => return,
                 () = time.sleep(policy.interval) => {}
             }
-            // The instance is resolved once per turn: the returned clone
-            // shares the list of flagged topics the turn writes.
-            let Some(instance) = p.node_stack.find_by_instance_id(&p.node.instance_id) else {
-                debug!(
-                    "Topic monitor: instance '{}' no longer in stack, exiting",
-                    p.node.instance_id
-                );
+            if !is_judged(&p.node_stack, &instance) {
                 return;
-            };
+            }
             let answer = tokio::select! {
                 biased;
                 () = p.shutdown_token.cancelled() => return,
@@ -175,6 +180,11 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 &p.pairing_slots,
                 &p.node_stack.live_pairs(),
             );
+            // A stop that claimed the instance while its node answered: the
+            // counts of a node that shuts down say nothing of its topics.
+            if !is_judged(&p.node_stack, &instance) {
+                return;
+            }
             let Some(observed) = watches.observe(&p.node.instance_id, &answer, &pairing_slots)
             else {
                 return;
@@ -193,6 +203,10 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                         declared: flagged.declared_hz,
                         measured: flagged.measured_hz,
                     },
+                    RateEdge::PeerLeft => StackLogEvent::TopicPeerLeft {
+                        topic: flagged.topic,
+                        declared: flagged.declared_hz,
+                    },
                 };
                 let line = format!(
                     "Topic monitor: instance '{}' of node '{}:{}' {}",
@@ -203,10 +217,38 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                 );
                 match change.edge {
                     RateEdge::FellBelow => tracing::warn!("{line}"),
-                    RateEdge::Recovered => tracing::info!("{line}"),
+                    RateEdge::Recovered | RateEdge::PeerLeft => tracing::info!("{line}"),
                 }
                 p.stack_log.record(&event);
             }
         }
     });
+}
+
+/// Whether the monitor of `instance` still judges its topics: the instance
+/// is in the stack, and no stop claimed it.
+fn is_judged(node_stack: &NodeStack, instance: &TrackedNodeInstance) -> bool {
+    if instance.is_stopping() {
+        return false;
+    }
+    let in_stack = node_stack
+        .find_by_instance_id(instance.instance_id())
+        .is_some();
+    if !in_stack {
+        debug!(
+            "Topic monitor: instance '{}' no longer in stack, exiting",
+            instance.instance_id()
+        );
+    }
+    in_stack
+}
+
+/// Empties the list of flagged topics of an instance when its monitor ends,
+/// so an instance whose topics no monitor judges shows none.
+struct ClearedAtTheEnd<'a>(&'a TrackedNodeInstance);
+
+impl Drop for ClearedAtTheEnd<'_> {
+    fn drop(&mut self) {
+        self.0.set_flagged_topics(Vec::new());
+    }
 }

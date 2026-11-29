@@ -4826,9 +4826,7 @@ mod tests {
             BTreeMap::new(),
         );
         slow.set_flagged_topics(vec![flagged_topic("frames")]);
-        // A clone of the slot, as a monitor holds it, writes the same list.
-        slow.clone()
-            .set_flagged_topics(vec![flagged_topic("frames"), flagged_topic("depth")]);
+        let held_by_a_monitor = slow.clone();
 
         let entity = NodeEntity::from_snapshot(
             sensor_config(),
@@ -4836,6 +4834,9 @@ mod tests {
             Some(PathBuf::from("/tmp/sensor.sif")),
             vec![plain, slow],
         );
+        // The clone of the slot that a monitor holds writes the list of the
+        // instance in the stack.
+        held_by_a_monitor.set_flagged_topics(vec![flagged_topic("frames"), flagged_topic("depth")]);
         let serialized = serialize_node_entity(&entity, "core_a");
         assert!(serialized.instances[0].flagged_topics.is_empty());
         assert_eq!(

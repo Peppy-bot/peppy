@@ -2053,8 +2053,7 @@ async fn process_node_run(
                     .manifest
                     .depends_on
                     .as_ref()
-                    .map(|depends_on| depends_on.pairings.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|depends_on| depends_on.pairings.clone()),
                 shutdown_token: ctx.action.shutdown_token.clone(),
                 instance_done,
             });
