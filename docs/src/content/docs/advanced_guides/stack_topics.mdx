@@ -1,0 +1,233 @@
+---
+title: Stack topics
+description: See the rate, the losses and the delivery latency of each topic of your running stack, and declare the rate a topic must hold
+sidebar:
+  order: 15
+---
+
+`peppy stack topics` shows what each topic of the **running** stack does: the rate its producer publishes at, the rate each subscriber receives at, the messages lost on the way, and how long a message takes to arrive. A topic that declares a rate and publishes below it is flagged, and its instance shows as `degraded` in `peppy stack list`.
+
+Use it to answer questions like "does this arm publish its joint state at the 100 Hz it promises?", "does the planner receive every frame of the camera?" and "how old is a message when its subscriber reads it?". The answer is there at all times: each node measures its topics from its start, so a slow topic shows while it is slow, with no test to run and no message added to the stack.
+
+## Running it
+
+The daemon must be running with a stack (see [Node stack](/guides/node_stack/)).
+
+```sh
+# Each topic of the stack, with one row for each of its subscribers.
+peppy stack topics
+
+# The same picture as one line of JSON.
+peppy stack topics --json
+```
+
+The command asks every live core node of the federation and joins the answers: a topic published on one machine and read on another has its publisher and its subscriber on one row. `--core-node <name>` asks that core node alone.
+
+## Reading the table
+
+```
+┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
+└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+
+flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the two machines are too far apart; synchronize them with PTP or NTP
+```
+
+A topic has one row for each instance that receives it, and one row with `-` in `TO` when no instance does. The rows come in the order of the topic names.
+
+- **`TOPIC`**: the name of the topic. A topic of a [contract](/advanced_guides/contract_implementation/) or of a [pairing](/advanced_guides/pairing/) names its document on a second line, and a pairing topic names the peer it goes to on a third one. The name is yellow while the topic is below its declared rate.
+- **`FROM`** / **`TO`**: the instance that publishes the topic and the instance that receives it, each with its core node.
+- **`DECLARED`**: the rate the topic must hold (see [Declaring the rate of a topic](#declaring-the-rate-of-a-topic)); `-` for a topic with none.
+- **`PUBLISHED`**: the rate the producer publishes at. `below rate` under it marks a topic below its declared rate.
+- **`RECEIVED`**: the rate this subscriber receives at. When it is below `PUBLISHED`, messages are lost between the two instances.
+- **`LOST`**: the messages the producer published and this subscriber never received, since the subscriber started. See [The two losses](#the-two-losses).
+- **`DROPPED`**: the messages this subscriber received and its own queue dropped before the code of the node read them. The count is for the whole subscription, so the rows of one subscriber that reads several producers through one subscription show the same number.
+- **`P50`** / **`P90`** / **`MEAN`**: the delivery latency over the last 128 messages: the time from the moment the producer published a message to the moment the subscriber received it.
+- **`CLOCK`**: how far the delivery latency can be trusted. See [Delivery latency and clocks](#delivery-latency-and-clocks).
+
+A rate is the count of messages over the last 5 seconds, or over the time of 5 messages at the declared rate when that is longer. It reads `-` until the daemon followed the topic for that long.
+
+Under the table, one line gives the reason of each `flagged` latency, one names each instance that gave no measurement, and one names each core node that gave no answer. With a core node that gave no answer, the command prints what the others said and exits non-zero.
+
+## Declaring the rate of a topic
+
+A topic declares the rate it must hold as `rate_hz`, a number of hertz above zero. With no `rate_hz`, the topic is measured and never flagged.
+
+The node declares it on the topic in `interfaces.topics.emits`:
+
+```json5
+interfaces: {
+  topics: {
+    emits: [
+      {
+        name: "joint_state",
+        description: "The position and the speed of each joint.",
+        qos_profile: "sensor_data",
+        rate_hz: 100,
+        message_format: { positions: { $type: "array", $items: "f64" } },
+      },
+    ],
+  },
+},
+```
+
+A [contract](/advanced_guides/contract_implementation/#1-the-contract-document) and a [pairing](/advanced_guides/pairing/#define-the-pairing) declare it the same way, on the topic in their `topics` list: each node that emits the topic then has that rate.
+
+When the rate depends on the device or on the deployment, three places take the place of the rate of the document, from the weakest to the strongest:
+
+1. **The contract or the pairing document**: `rate_hz` on the topic.
+2. **The node**: `rate_hz` on its `topics.emits` entry. On an entry of a contract or of a pairing, it stands beside `link_id` and `name`: `{ link_id: "arm", name: "joint_state", rate_hz: 250 }`.
+3. **The launcher**: [`framework.topic_rates`](/guides/launch_files/#framework-optional) on the instance.
+
+On a `topics.emits` entry, `rate_hz` is a number or a reference to a parameter of the node, `"${parameters:<path>}"`, for a node that takes its rate as a [parameter](/reference/parameters/):
+
+```json5
+interfaces: {
+  topics: {
+    emits: [{ link_id: "cam", name: "video_stream", rate_hz: "${parameters:video.frame_rate}" }],
+  },
+},
+execution: {
+  parameters: { video: { frame_rate: "u16" } },
+},
+```
+
+The parameter must be a number of the node, which `peppy node add` checks. Each instance then has the rate its own value gives. An instance whose value is not a number above zero, such as `0` for "as fast as possible", has no declared rate.
+
+A launcher states the rate of the topics of one instance in the `framework` of that instance, one entry for each topic: its `name`, the `link_id` of its `topics.emits` entry when it has one, and its `rate_hz` as a number.
+
+```json5
+instances: [
+  {
+    instance_id: "arm_inst",
+    framework: {
+      topic_rates: [
+        { name: "wrench", rate_hz: 500 },
+        { link_id: "arm", name: "joint_state", rate_hz: 250 },
+      ],
+    },
+  },
+],
+```
+
+The launch refuses a rate for a topic the node of the instance does not emit, and two rates for one topic.
+
+## A topic below its declared rate
+
+The daemon asks each instance for its counts once a second and compares the published rate of each topic that declares a rate with that rate:
+
+- **Below 75 %** of the declared rate, the topic is flagged.
+- **At 85 % or more**, a flagged topic is cleared. The gap between the two keeps a topic that hovers near one limit from changing state at each measurement.
+- **At its start**, a topic is not judged until the daemon followed it for one window: 5 seconds, or the time of 5 messages at the declared rate when that is longer. A topic that publishes nothing is then at 0 Hz and is flagged.
+- **A pairing topic** is judged only while its slot holds a peer. With no peer, its node has nobody to publish to.
+
+A flagged topic shows in three places:
+
+- `peppy stack topics` paints its name yellow and writes `below rate` under its published rate.
+- `peppy stack list` shows its instance as `degraded` in the [`HEALTH`](/guides/node_stack/#instance-health-and-lifecycle) column and lists the topic under `Flagged topics`. `peppy node info` shows the same.
+- The stack log gets one line when the topic falls below its rate and one when it recovers, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning and as an information record:
+
+  ```
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state` at 31.2 Hz, below its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state` at 98.7 Hz, at its declared rate of 100 Hz again
+  ```
+
+A slow topic changes nothing else. The health checks of the instance stay apart: a `degraded` instance is alive and answers them, and the daemon never kills or restarts an instance for the rate of a topic.
+
+## The two losses
+
+A message can be lost at two places, and the table counts each one apart, because the two have different causes.
+
+- **`LOST`** counts the messages the transport did not deliver. Each producer numbers the messages it publishes on a topic, and a subscriber that sees a gap in the numbers adds the gap to its count. A topic with the `sensor_data` or the `standard` [QoS profile](/advanced_guides/topics/#emitting-a-topic) drops messages when the network or the subscriber cannot keep up, so a count that grows says the path between the two instances is too slow for the rate and the size of the messages.
+- **`DROPPED`** counts the messages that arrived and that the queue of the subscription dropped, because the code of the node did not read them before newer ones took their place. This is the normal behavior of a subscription that keeps the latest messages only. A count that grows says the subscriber reads more slowly than the producer publishes.
+
+A subscriber counts from its first message of each producer: the messages published before it started are not lost. When a producer starts again, its numbers start again too, and the subscriber follows the new numbers with no loss counted.
+
+## Delivery latency and clocks
+
+Each message carries the time of the wall clock of its producer at the moment it was published. The subscriber reads its own wall clock when the message arrives and keeps the difference for the last 128 messages of each producer. The `CLOCK` column says how the two clocks compare:
+
+- **`same-host`**: the producer and the subscriber run on the same core node, so one clock gave both times and the latency is exact.
+- **`corrected`**: they run on two core nodes. The daemon of the subscriber measures the offset between its clock and the clock of the daemon of the producer, in 5 exchanges of which it keeps the fastest, and corrects each delivery time with it. The value after `±` is how far the correction can be wrong: half the round trip of that exchange. The daemon keeps an offset for 30 seconds, then measures it again.
+- **`flagged`**: the delivery times cannot be trusted and the row has no latency. Either the daemon of the producer gave no answer to the exchange, or a corrected time is below zero by more than the `±` value or above 5 seconds, which says the two clocks are too far apart. A line under the table gives the reason. Synchronize the machines with PTP or NTP.
+- **`-`**: the subscriber has no delivery time for this producer.
+
+A message that a [retaining topic](/advanced_guides/topics/#retaining-the-latest-value) replays to a subscriber that starts late was published before the subscriber existed, so it counts as received and gives no delivery time.
+
+## What the measurement costs
+
+The measurement is always on, and it is made to stay out of the way of the messages:
+
+- Each message carries 26 more bytes: the number of the message and the time it was published.
+- A producer keeps one counter for each topic, and a subscriber keeps a fixed amount of memory for each producer it receives from: its counters and its last 128 delivery times. A subscription measures 64 producers at most: with more, it keeps the ones it heard from last. It delivers the messages of each producer in every case.
+- A message that passes adds to a counter and writes one delivery time. The percentiles and the rates are computed when a command or the daemon asks for them.
+
+The synthetic latency of each interface, measured with probes that carry no real message, is what [`peppy stack benchmark`](/advanced_guides/stack_benchmark/) reports.
+
+## Machine-readable output
+
+`peppy stack topics --json` prints one line of JSON, with nothing else on standard output:
+
+```json
+{
+  "topics": [
+    {
+      "topic": "joint_state",
+      "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "publisher": {
+        "core_node": "core_a",
+        "instance_id": "arm_1",
+        "node": "arm_driver:v1",
+        "to_peer": null,
+        "published": 4200,
+        "rate_hz": 31.24,
+        "declared_hz": 100.0,
+        "state": "below-rate",
+        "flagged": true
+      },
+      "subscribers": [
+        {
+          "core_node": "core_a",
+          "instance_id": "planner_1",
+          "node": "planner:v1",
+          "received": 4200,
+          "rate_hz": 31.24,
+          "transport_lost": 0,
+          "queue_dropped": 0,
+          "delivery": {
+            "clock": "same-host",
+            "p50_ns": 210000,
+            "p90_ns": 420000,
+            "mean_ns": 260000,
+            "count": 128,
+            "uncertainty_ns": null,
+            "note": null
+          }
+        }
+      ]
+    }
+  ],
+  "unmeasured": [],
+  "unreachable": []
+}
+```
+
+- **`topics`**: one entry for each key a topic is published on, with its `publisher` and the list of its `subscribers`. `owner.kind` is `node`, `contract` or `pairing`. `publisher` is `null` for a topic whose producer runs on a core node that gave no answer.
+- **`publisher.state`**: `unchecked` for a topic with no declared rate, `pending` for one the daemon did not follow for one window yet, then `on-rate` or `below-rate`. `flagged` is `true` for `below-rate`. `published` and `received` are counts of messages; `rate_hz` is `null` while the table shows `-`.
+- **`delivery.clock`**: `no-sample`, `same-host`, `corrected` or `flagged`, as the `CLOCK` column. The times are in nanoseconds and are `null` with no latency; `uncertainty_ns` is set for `corrected`, and `note` for `flagged`.
+- **`unmeasured`**: the instances whose node gave no measurement, each with its `reason`.
+- **`unreachable`**: the names of the core nodes that gave no answer.
+
+`peppy stack list --json` gives the `health` and the `flagged_topics` of each instance (see [Checking node status](/guides/node_stack/#checking-node-status)).

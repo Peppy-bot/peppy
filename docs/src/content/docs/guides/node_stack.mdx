@@ -287,7 +287,7 @@ The `Instance bindings` table tracks four runtime columns for every instance:
   - `running`: started and active.
   - `restarting`: exited and waiting for its [restart policy](/guides/launch_files/#restart-policy) backoff timer. A failed restart returns to `restarting` until `max_restarts` is reached (or the daemon refuses the restart), leaving the instance `failed`.
   - `finished` / `failed`: terminal states after a clean exit (`finished`) or crash/kill (`failed`).
-- **`HEALTH`**: `healthy` or `unhealthy` for `running` instances; `-` when no process is running (`restarting`, `finished`, `failed`).
+- **`HEALTH`**: `healthy`, `degraded` or `unhealthy` for `running` instances; `-` when no process is running (`restarting`, `finished`, `failed`). A `degraded` instance answers its health checks and publishes a topic below its declared rate (see [Topic rates](#topic-rates)).
 - **`RESTARTS`**: number of times a restarted process reached `running`.
 - **`CLOCK`**: `wall`, or a simulated domain (`name@core_node`). See [System clock](/advanced_guides/system_clock/).
 
@@ -303,13 +303,28 @@ While an instance is `running`, the daemon probes it every **5 seconds** (3-seco
   - **Outage guard**: if two or more non-core instances are running on the daemon and *none* of them is healthy, the daemon assumes a local messaging outage and holds off killing instances until at least one responds again. A lone silent instance is still killed.
   - Under `never`, an `unhealthy` instance is never killed.
 
+#### Topic rates
+
+A topic can declare the rate it must hold, as `rate_hz`. While an instance is `running`, the daemon compares the rate it publishes each such topic at with that rate. An instance that publishes one below it shows as `degraded` (yellow), and a `Flagged topics` section under the tables lists each of these topics with its measured and its declared rate:
+
+```
+Flagged topics
+
+  arm_inst
+    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+```
+
+A `degraded` instance is never killed or restarted for it: the rate of a topic and the health checks are apart, and an instance that answers no health check shows as `unhealthy` whatever its topics do. [`peppy node info`](#inspecting-a-node-with-peppy-node-info) shows the same health, with one `below rate:` line under the instance for each of these topics. `peppy stack list --json` gives each instance its `health` (`healthy`, `degraded` or `unhealthy`, or `null` with no process), beside `healthy`, the result of its health checks alone, and its `flagged_topics`, each with `topic`, `declared_hz` and `measured_hz`.
+
+[`peppy stack topics`](/advanced_guides/stack_topics/) shows every topic of the stack with its rates, its losses and its delivery latency, and [Stack topics](/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) gives the rule that flags a topic.
+
 #### Exited processes and cleanup
 
 When a process exits on its own, the daemon detects the exit directly (no health check in between), kills any leftover children in its process group (up to 30 s for macOS Lima containers), and moves it to `restarting`, `finished`, or `failed` according to its restart policy.
 
 Instances are **never auto-removed** from the stack when `unhealthy`, `finished`, or `failed`, so you can inspect what happened. Clear them with [`peppy node stop`](#stopping-your-node) (also cancels a `restarting` instance), [`peppy node remove`](#removing-your-node), or a new launch. See [Starting a failed instance again](/guides/launch_files/#starting-a-failed-instance-again) for recovery steps.
 
-Every lifecycle event (health changes, exits, health kills, outage holds, and restarts) is recorded in `~/.peppy/stack_log.log` and exported when [OpenTelemetry log export](/advanced_guides/opentelemetry/) is enabled.
+Every lifecycle event (health changes, topics that fall below their declared rate or recover, exits, health kills, outage holds, and restarts) is recorded in `~/.peppy/stack_log.log` and exported when [OpenTelemetry log export](/advanced_guides/opentelemetry/) is enabled.
 
 ### Daemon shutdown and orphan prevention
 

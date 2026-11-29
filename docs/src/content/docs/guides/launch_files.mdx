@@ -355,6 +355,7 @@ Framework-level settings applied uniformly to every node:
 
 - `clock`: Timeline this instance reads (`wall` or a domain declared under [`framework.clocks`](#clock-domains)). Defaults to `wall`. Omit on an instance already declared as a domain's publisher. See [System clock](/advanced_guides/system_clock/#clock-domains).
 - `restart`: What the daemon does when the instance exits or stops answering health checks (`"never"`, `"on_failure"`, `"always"`, or `{ policy, max_restarts }`). Overrides the node's `framework.restart` and the launcher root's. See [Restart policy](#restart-policy).
+- `topic_rates`: The rate this instance must publish topics at, one `{ name, rate_hz }` entry for each topic, with the `link_id` of its `topics.emits` entry for a topic of a contract or of a pairing. Each rate takes the place of the one the node, the contract or the pairing declares, and the daemon flags a topic that the instance publishes below its rate. The launch refuses a rate for a topic the node does not emit. See [Declaring the rate of a topic](/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic).
 
 Unknown keys inside `framework` fail validation immediately.
 
@@ -732,7 +733,7 @@ The launcher's own top-level `adjustments` list takes the same entries, guarded 
 | Operation | Effect |
 |---|---|
 | `set_arguments` | Replaces the target's value for each named argument key, creating it when absent. Nested objects replace wholesale. |
-| `set_framework` | Replaces the target's value for each named [framework knob](#framework-optional), `clock` or `restart`; a knob the adjustment omits keeps its value. How the launcher, under the option that selects a simulated robot, binds the commander and recorder that robot shares with its physical twin to the [clock domain](#clock-domains) this selection runs on. |
+| `set_framework` | Replaces the target's value for each named [framework knob](#framework-optional), `clock`, `restart` or `topic_rates`; a knob the adjustment omits keeps its value. How the launcher, under the option that selects a simulated robot, binds the commander and recorder that robot shares with its physical twin to the [clock domain](#clock-domains) this selection runs on. |
 | `set_links` | Replaces the target's whole entry for each named slot, creating it when absent. The value uses the ordinary [links](#links-optional) grammar, including vacancies. |
 | `add_links` | Appends targets to each named slot's array binding, creating the binding when the slot has no entry. Refused when the slot holds a scalar or a vacancy: replacing is `set_links`'s job. Appending is what lets independent options each contribute bindings to one multi-cardinality slot, and what lets a [copy](#copies) that joins add its own instances to a running instance's set. |
 | `unset_links` | Drops each named slot's entry entirely, returning the slot to absent. |
