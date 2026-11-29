@@ -1,6 +1,7 @@
 //! The stack log: what became of each instance of the stack, and what the
 //! log export discarded.
 
+use super::topic_watch::{CLEAR_AT, FLAG_BELOW};
 use config::rate::{MeasuredHz, RateHz};
 use daemon_config::consts::PeppyDirs;
 use daemon_config::peppy_config::Severity;
@@ -168,15 +169,18 @@ impl StackLogEvent {
                 declared,
                 measured,
             } => format!(
-                "publishes topic `{topic}` at {measured}, below its declared rate of {declared}"
+                "publishes topic `{topic}` at {measured}, below {} of its declared rate of \
+                 {declared}",
+                percent(FLAG_BELOW)
             ),
             Self::TopicRateRecovered {
                 topic,
                 declared,
                 measured,
             } => format!(
-                "publishes topic `{topic}` at {measured}, at its declared rate of {declared} \
-                 again"
+                "publishes topic `{topic}` at {measured}, back at {} or more of its declared \
+                 rate of {declared}",
+                percent(CLEAR_AT)
             ),
             Self::TopicPeerLeft { topic, declared } => format!(
                 "publishes topic `{topic}` no more: its peer left while the topic was below \
@@ -184,6 +188,11 @@ impl StackLogEvent {
             ),
         }
     }
+}
+
+/// A part of a declared rate as the stack log prints it: `75 %`.
+fn percent(fraction: f64) -> String {
+    format!("{:.0} %", fraction * 100.0)
 }
 
 /// A duration as the stack log prints it: whole seconds, else milliseconds.
@@ -440,7 +449,7 @@ mod tests {
                 },
                 Severity::Warn,
                 "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
-                 arm:v1)` at 31.2 Hz, below its declared rate of 100 Hz",
+                 arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz",
             ),
             (
                 StackLogEvent::TopicRateRecovered {
@@ -450,7 +459,7 @@ mod tests {
                 },
                 Severity::Info,
                 "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
-                 arm:v1)` at 99.6 Hz, at its declared rate of 100 Hz again",
+                 arm:v1)` at 99.6 Hz, back at 85 % or more of its declared rate of 100 Hz",
             ),
             (
                 StackLogEvent::TopicPeerLeft {

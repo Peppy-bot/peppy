@@ -306,7 +306,7 @@ async fn a_topic_below_its_declared_rate_degrades_its_instance_until_it_recovers
     assert!(instance.healthy, "the health checks are a matter apart");
     let below = format!(
         "Instance '{ARM_ID}' of node '{ARM}:{TEST_NODE_TAG}' publishes topic `joint_state` at \
-         72 Hz, below its declared rate of 100 Hz"
+         72 Hz, below 75 % of its declared rate of 100 Hz"
     );
     assert_eq!(topic_lines(&started), vec![below.clone()]);
 
@@ -328,14 +328,14 @@ async fn a_topic_below_its_declared_rate_degrades_its_instance_until_it_recovers
     );
     assert_eq!(info.instances[0].health(), Some(InstanceHealth::Degraded));
 
-    // At its rate again: cleared at the first window at 85 % or more.
+    // Back near its rate: cleared at the first window at 85 % or more.
     publish_for(&started, &arm, 14, 6, 100, &mut joint_states, 0).await;
     let instance = serialized(&started, ARM_ID);
     assert_eq!(instance.flagged_topics, Vec::new());
     assert_eq!(instance.health(), Some(InstanceHealth::Healthy));
     let recovered = format!(
         "Instance '{ARM_ID}' of node '{ARM}:{TEST_NODE_TAG}' publishes topic `joint_state` at \
-         86 Hz, at its declared rate of 100 Hz again"
+         86 Hz, back at 85 % or more of its declared rate of 100 Hz"
     );
     assert_eq!(topic_lines(&started), vec![below, recovered]);
 
