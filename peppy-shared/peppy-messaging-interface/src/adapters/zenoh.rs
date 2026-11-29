@@ -38,7 +38,9 @@ use crate::types::{
     SubscriberBufferSizes, SubscriberQoS, TopicBuffer, TopicMessage, ZenohResponseToken,
     service_query_lifetime,
 };
-use crate::wire::zenoh_format::{ServiceReplyAttachment, TopicAttachment, ZenohWireFormat};
+use crate::wire::zenoh_format::{
+    ReadAttachment, ServiceReplyAttachment, TopicAttachment, ZenohWireFormat,
+};
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
@@ -1451,10 +1453,8 @@ impl ZenohAdapter {
                 let key_expr = key_expr.as_str();
                 // The message is counted when it arrives, before it waits for
                 // room in the buffer.
-                let attachment = attachment
-                    .as_ref()
-                    .and_then(|bytes| TopicAttachment::decode(&bytes.to_bytes()));
-                if !intake.takes(key_expr, attachment.as_ref()) {
+                let attachment = attachment.as_ref().map(ZBytes::to_bytes);
+                if !intake.takes(key_expr, ReadAttachment::read(attachment.as_deref())) {
                     return;
                 }
                 match TopicMessage::from_zbytes(key_expr, payload) {

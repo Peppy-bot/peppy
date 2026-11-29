@@ -1374,8 +1374,8 @@ fn topic_attachment_roundtrips_through_its_fixed_layout() {
         let attachment = topic_attachment(is_primary);
         let encoded = attachment.encode();
         assert_eq!(encoded.len(), TopicAttachment::LEN);
-        assert_eq!(encoded[0], TopicAttachment::VERSION);
-        assert_eq!(encoded[1], u8::from(is_primary), "the primary flag");
+        assert_eq!(encoded[0], u8::from(is_primary), "the marker");
+        assert_eq!(encoded[1], TopicAttachment::VERSION);
         assert_eq!(
             encoded[2..10],
             [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
@@ -1391,34 +1391,56 @@ fn topic_attachment_roundtrips_through_its_fixed_layout() {
             [0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21],
             "send_wall_ns, little-endian"
         );
-        assert_eq!(TopicAttachment::decode(&encoded), Some(attachment));
+        assert_eq!(
+            ReadAttachment::read(Some(&encoded)),
+            ReadAttachment::Whole(attachment)
+        );
     }
 }
 
+/// An attachment in another layout gives its marker alone: its first byte,
+/// whatever its length and its version. So a subscriber keeps one publish of
+/// a message from a publisher that writes a layout it does not know.
 #[test]
-fn topic_attachment_of_another_size_or_version_does_not_decode() {
-    let encoded = topic_attachment(true).encode();
-    assert_eq!(TopicAttachment::decode(&[]), None);
-    assert_eq!(TopicAttachment::decode(&[0x01]), None);
-    assert_eq!(
-        TopicAttachment::decode(&encoded[..TopicAttachment::LEN - 1]),
-        None
-    );
-    let mut longer = encoded.to_vec();
-    longer.push(0);
-    assert_eq!(TopicAttachment::decode(&longer), None);
-    let mut other_version = encoded;
-    other_version[0] = TopicAttachment::VERSION + 1;
-    assert_eq!(TopicAttachment::decode(&other_version), None);
+fn topic_attachment_of_another_layout_gives_its_marker_alone() {
+    for is_primary in [true, false] {
+        let encoded = topic_attachment(is_primary).encode();
+        let marker_alone = ReadAttachment::MarkerAlone { is_primary };
+        // One byte, the marker with nothing after it.
+        assert_eq!(ReadAttachment::read(Some(&encoded[..1])), marker_alone);
+        assert_eq!(
+            ReadAttachment::read(Some(&encoded[..TopicAttachment::LEN - 1])),
+            marker_alone
+        );
+        let mut longer = encoded.to_vec();
+        longer.push(0);
+        assert_eq!(ReadAttachment::read(Some(&longer)), marker_alone);
+        let mut other_version = encoded;
+        other_version[1] = TopicAttachment::VERSION + 1;
+        assert_eq!(ReadAttachment::read(Some(&other_version)), marker_alone);
+        assert_eq!(marker_alone.is_primary(), is_primary);
+    }
 }
 
+/// Only a first byte of `0x00` marks a secondary publish: a message with no
+/// attachment, an attachment with no byte and any other first byte are a
+/// primary publish, so a marker that cannot be read never loses a message.
 #[test]
-fn topic_attachment_ignores_the_flag_bits_it_does_not_know() {
-    let mut encoded = topic_attachment(false).encode();
-    encoded[1] = 0b1111_1110;
+fn topic_attachment_marks_a_secondary_with_a_zero_first_byte_alone() {
+    let primary = ReadAttachment::MarkerAlone { is_primary: true };
+    assert_eq!(ReadAttachment::read(None), primary);
+    assert_eq!(ReadAttachment::read(Some(&[])), primary);
+    assert_eq!(ReadAttachment::read(Some(&[0x01])), primary);
+    assert_eq!(ReadAttachment::read(Some(&[0xFF, 0x02, 0x03])), primary);
     assert_eq!(
-        TopicAttachment::decode(&encoded),
-        Some(topic_attachment(false))
+        ReadAttachment::read(Some(&[0x00, 0x02, 0x03])),
+        ReadAttachment::MarkerAlone { is_primary: false }
+    );
+    let mut whole = topic_attachment(true).encode();
+    whole[0] = 0x7F;
+    assert_eq!(
+        ReadAttachment::read(Some(&whole)),
+        ReadAttachment::Whole(topic_attachment(true))
     );
 }
 

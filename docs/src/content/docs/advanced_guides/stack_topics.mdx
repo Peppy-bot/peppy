@@ -170,7 +170,7 @@ A [retaining topic](/advanced_guides/topics/#retaining-the-latest-value) replays
 
 The measurement is always on, and it is made to stay out of the way of the messages:
 
-- Each message carries 26 more bytes: the number of the message and the time it was published.
+- Each message carries an attachment of 26 bytes: the stream of its producer, the number of the message and the time it was published. A message whose attachment has another layout, as a node built with another release of Peppy writes it, is delivered as the others and is not measured.
 - A producer keeps one counter for each topic, and a subscriber keeps a fixed amount of memory for each producer it receives from: its counters and its last 128 delivery times. A subscription measures 64 producers at most: with more, it keeps the ones it heard from last. It delivers the messages of each producer in every case.
 - A message that passes adds to a counter and writes one delivery time. The percentiles and the rates are computed when a command or the daemon asks for them.
 

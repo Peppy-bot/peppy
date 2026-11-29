@@ -19,7 +19,7 @@
 //! which [`TopicMeters::snapshot`] reads at any time.
 
 use crate::subscription_buffer::SubscriptionSink;
-use crate::wire::zenoh_format::TopicAttachment;
+use crate::wire::zenoh_format::{ReadAttachment, TopicAttachment};
 use config::node::TopicRetention;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -238,19 +238,17 @@ impl Intake {
     }
 
     /// Whether the subscription takes the message that arrived on
-    /// `source_keyexpr` with `attachment`, which it counts when it does. A
-    /// message with no attachment comes from another publisher than a peppy
-    /// session: it is taken, as a publish without the marker is not a
-    /// secondary, and nothing of it is measured.
-    pub(crate) fn takes(&self, source_keyexpr: &str, attachment: Option<&TopicAttachment>) -> bool {
-        let Some(attachment) = attachment else {
-            return true;
-        };
-        if self.drops_secondary && !attachment.is_primary {
+    /// `source_keyexpr` with `attachment`, which it counts when it does. The
+    /// marker of the attachment decides, in each of its layouts. A message
+    /// whose attachment the subscriber reads the marker of alone is taken or
+    /// dropped as the others, and nothing of it is measured.
+    pub(crate) fn takes(&self, source_keyexpr: &str, attachment: ReadAttachment) -> bool {
+        if self.drops_secondary && !attachment.is_primary() {
             return false;
         }
-        if let Some((meter, clock)) = &self.meter {
-            meter.record(source_keyexpr, attachment, clock.now_ns());
+        if let (Some((meter, clock)), ReadAttachment::Whole(attachment)) = (&self.meter, attachment)
+        {
+            meter.record(source_keyexpr, &attachment, clock.now_ns());
         }
         true
     }
@@ -986,8 +984,8 @@ mod tests {
     fn an_intake_that_keeps_primaries_drops_a_secondary_and_counts_nothing_of_it() {
         let meter = Arc::new(live_meter());
         let intake = Intake::of_topic(true, Arc::clone(&meter), fixed_clock());
-        assert!(intake.takes(SOURCE, Some(&attachment(7, 0, T0))));
-        assert!(!intake.takes(OTHER_SOURCE, Some(&secondary(0))));
+        assert!(intake.takes(SOURCE, attachment(7, 0, T0).into()));
+        assert!(!intake.takes(OTHER_SOURCE, secondary(0).into()));
         let source = only_source(&meter);
         assert_eq!((source.keyexpr.as_str(), source.received), (SOURCE, 1));
     }
@@ -996,7 +994,7 @@ mod tests {
     fn an_intake_pinned_to_one_link_takes_a_secondary() {
         let meter = Arc::new(live_meter());
         let intake = Intake::of_topic(false, Arc::clone(&meter), fixed_clock());
-        assert!(intake.takes(SOURCE, Some(&secondary(0))));
+        assert!(intake.takes(SOURCE, secondary(0).into()));
         assert_eq!(only_source(&meter).received, 1);
     }
 
@@ -1007,15 +1005,36 @@ mod tests {
     fn an_intake_takes_a_message_with_no_attachment_and_measures_nothing() {
         let meter = Arc::new(live_meter());
         let intake = Intake::of_topic(true, Arc::clone(&meter), fixed_clock());
-        assert!(intake.takes(SOURCE, None));
+        assert!(intake.takes(SOURCE, ReadAttachment::read(None)));
         assert_eq!(meter.stats(DeliverySamples::Included).sources, Vec::new());
+    }
+
+    /// A publisher that writes the attachment in another layout still marks
+    /// its secondary publishes in the first byte: the subscriber drops them,
+    /// takes the primary one, and measures nothing of a message it cannot
+    /// read the rest of.
+    #[test]
+    fn an_intake_reads_the_marker_of_an_attachment_in_another_layout() {
+        let meter = Arc::new(live_meter());
+        let intake = Intake::of_topic(true, Arc::clone(&meter), fixed_clock());
+        let one_byte_secondary = ReadAttachment::read(Some(&[0x00]));
+        let one_byte_primary = ReadAttachment::read(Some(&[0x01]));
+        assert!(!intake.takes(SOURCE, one_byte_secondary));
+        assert!(intake.takes(SOURCE, one_byte_primary));
+        assert_eq!(meter.stats(DeliverySamples::Included).sources, Vec::new());
+
+        let pinned = Intake::of_topic(false, Arc::clone(&meter), fixed_clock());
+        assert!(
+            pinned.takes(SOURCE, one_byte_secondary),
+            "a subscription pinned to one link takes a secondary"
+        );
     }
 
     #[test]
     fn a_feedback_intake_takes_every_message() {
         let intake = Intake::of_feedback();
-        assert!(intake.takes(SOURCE, Some(&secondary(0))));
-        assert!(intake.takes(SOURCE, None));
+        assert!(intake.takes(SOURCE, secondary(0).into()));
+        assert!(intake.takes(SOURCE, ReadAttachment::read(None)));
     }
 
     /// Publishes one message of `stream` and returns its attachment.
@@ -1211,9 +1230,9 @@ mod tests {
         );
         now.store(T0 + 70, Ordering::Relaxed);
         // The one message the topic retains: a replay.
-        assert!(intake.takes(SOURCE, Some(&attachment(7, 0, T0 - 5))));
+        assert!(intake.takes(SOURCE, attachment(7, 0, T0 - 5).into()));
         // The message after it, delivered in 30 ns.
-        assert!(intake.takes(SOURCE, Some(&attachment(7, 1, T0 + 40))));
+        assert!(intake.takes(SOURCE, attachment(7, 1, T0 + 40).into()));
         let snapshot = meters.snapshot(DeliverySamples::Included);
         let source = &snapshot.subscriptions[0].sources[0];
         assert_eq!(source.received, 2);

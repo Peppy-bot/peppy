@@ -913,7 +913,7 @@ impl MockAdapter {
                     continue;
                 }
                 for sub in subs {
-                    if !sub.receives() || !sub.intake.takes(topic, Some(&attachment)) {
+                    if !sub.receives() || !sub.intake.takes(topic, attachment.into()) {
                         continue;
                     }
                     matched.push(sub.sink.clone());
@@ -973,7 +973,7 @@ impl MockAdapter {
             );
             let intake = self.meters.intake(topic, measured, retention, &sink);
             for (message, attachment) in replay {
-                if intake.takes(message.key_expr(), Some(&attachment)) {
+                if intake.takes(message.key_expr(), attachment.into()) {
                     sink.deliver(message);
                 }
             }

@@ -600,8 +600,9 @@ pub(crate) struct ParsedTopicKey {
 
 /// The attachment of each message of a topic. [`TopicAttachment::LEN`] bytes on
 /// the wire, the integers little-endian:
-/// - byte 0: the version, [`TopicAttachment::VERSION`].
-/// - byte 1: the flags. Bit 0 marks a primary publish.
+/// - byte 0: the marker, `0x01` for a primary publish and `0x00` for a
+///   secondary one.
+/// - byte 1: the version, [`TopicAttachment::VERSION`].
 /// - bytes 2 to 9: `stream_id`.
 /// - bytes 10 to 17: `seq`.
 /// - bytes 18 to 25: `send_wall_ns`.
@@ -611,6 +612,12 @@ pub(crate) struct ParsedTopicKey {
 /// wildcards the `link_id` slot matches all of them and keeps only the
 /// primary ([`TopicWireReceiver::drops_secondary_publishes`]); a subscriber
 /// pinned to one `link_id` matches one publish and ignores the marker.
+///
+/// The marker is the first byte of the attachment in each of its layouts,
+/// and a subscriber reads it whatever the version and the length of the
+/// rest ([`ReadAttachment`]). So a subscriber keeps one publish of a message
+/// from a publisher whose layout it does not know, and loses only the
+/// measurement of that message.
 ///
 /// `stream_id` names the stream of the publisher and `seq` counts its
 /// messages from zero, so a subscriber sees each message the transport lost
@@ -627,28 +634,38 @@ pub(crate) struct TopicAttachment {
 impl TopicAttachment {
     pub(crate) const VERSION: u8 = 1;
     pub(crate) const LEN: usize = 26;
-    const PRIMARY_FLAG: u8 = 0b0000_0001;
+    const PRIMARY: u8 = 0x01;
+    const SECONDARY: u8 = 0x00;
 
     pub(crate) fn encode(self) -> [u8; Self::LEN] {
         let mut bytes = [0u8; Self::LEN];
-        bytes[0] = Self::VERSION;
-        bytes[1] = if self.is_primary {
-            Self::PRIMARY_FLAG
+        bytes[0] = if self.is_primary {
+            Self::PRIMARY
         } else {
-            0
+            Self::SECONDARY
         };
+        bytes[1] = Self::VERSION;
         bytes[2..10].copy_from_slice(&self.stream_id.to_le_bytes());
         bytes[10..18].copy_from_slice(&self.seq.to_le_bytes());
         bytes[18..26].copy_from_slice(&self.send_wall_ns.to_le_bytes());
         bytes
     }
 
-    /// The attachment `bytes` hold, or `None` when they are not one of this
-    /// version: a message that some other publisher than a peppy session
-    /// sent. A subscriber delivers such a message and measures nothing of it.
-    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+    /// Whether the attachment `bytes` marks a primary publish. Only a first
+    /// byte of `0x00` marks a secondary one: an attachment with no byte, or
+    /// with any other first byte, is a primary publish, so a marker that
+    /// cannot be read gives a duplicate and never a lost message.
+    fn marks_primary(bytes: &[u8]) -> bool {
+        bytes
+            .first()
+            .is_none_or(|marker| *marker != Self::SECONDARY)
+    }
+
+    /// The attachment `bytes` hold, or `None` when they do not have the
+    /// layout of this version.
+    fn decode(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; Self::LEN] = bytes.try_into().ok()?;
-        let [version, flags, fields @ ..] = bytes;
+        let [_, version, fields @ ..] = bytes;
         if *version != Self::VERSION {
             return None;
         }
@@ -656,11 +673,51 @@ impl TopicAttachment {
         let (seq, rest) = rest.split_first_chunk::<8>()?;
         let (send_wall_ns, _) = rest.split_first_chunk::<8>()?;
         Some(Self {
-            is_primary: flags & Self::PRIMARY_FLAG != 0,
+            is_primary: Self::marks_primary(bytes),
             stream_id: u64::from_le_bytes(*stream_id),
             seq: u64::from_le_bytes(*seq),
             send_wall_ns: u64::from_le_bytes(*send_wall_ns),
         })
+    }
+}
+
+/// What a subscriber reads off the attachment of a message of a topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadAttachment {
+    /// The attachment in the layout of this version, whole.
+    Whole(TopicAttachment),
+    /// No attachment, or one in another layout: the subscriber reads its
+    /// marker alone. A message with no attachment comes from another
+    /// publisher than a peppy session, and is a primary publish.
+    MarkerAlone { is_primary: bool },
+}
+
+impl ReadAttachment {
+    /// Reads the attachment `bytes` of a message, or `None` for a message
+    /// that carries none.
+    pub(crate) fn read(bytes: Option<&[u8]>) -> Self {
+        let Some(bytes) = bytes else {
+            return Self::MarkerAlone { is_primary: true };
+        };
+        match TopicAttachment::decode(bytes) {
+            Some(whole) => Self::Whole(whole),
+            None => Self::MarkerAlone {
+                is_primary: TopicAttachment::marks_primary(bytes),
+            },
+        }
+    }
+
+    pub(crate) fn is_primary(self) -> bool {
+        match self {
+            Self::Whole(attachment) => attachment.is_primary,
+            Self::MarkerAlone { is_primary } => is_primary,
+        }
+    }
+}
+
+impl From<TopicAttachment> for ReadAttachment {
+    fn from(whole: TopicAttachment) -> Self {
+        Self::Whole(whole)
     }
 }
 
