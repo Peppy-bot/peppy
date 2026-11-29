@@ -9,8 +9,9 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # (.github/actions/open-code-review) reviews the pull request, and the action
 # open-code-review/post posts the findings and sets the commit status
 # `open-code-review` of the head, as the App `peppy-open-code-review`. The
-# run never approves and never requests changes, and no ruleset of peppy
-# requires the status. The actions serve platform too, from peppy `dev`.
+# run never approves and never requests changes. The ruleset `OpenCodeReview`
+# of the organisation requires the status on `dev`. The actions serve each
+# other repository of the superproject too, from peppy `dev`.
 #
 # A review starts on each push of a pull request whose author has write access
 # to the repository (a push of another user or of a bot too), on a change of

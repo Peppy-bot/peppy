@@ -1,4 +1,5 @@
-"""Tests for the OpenCodeReview review of a pull request of peppy or of platform.
+"""Tests for the OpenCodeReview review of a pull request of a repository of the
+superproject.
 
 The decisions run on fixed input data. A whole review runs the git of the
 host against GitRepository of test_claude_review.py, a repository in a
@@ -55,6 +56,7 @@ from test_claude_review import SET_NAME, GitRepository
 
 ACTION = Path(__file__).resolve().parent / "action.yml"
 POST_ACTION = Path(__file__).resolve().parent / "post" / "action.yml"
+CHECK_ACTION = Path(__file__).resolve().parent / "check" / "action.yml"
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW = WORKFLOWS / "open-code-review.yml"
 MERGE_BASE = "a" * 40
@@ -338,24 +340,76 @@ class PullRequests(unittest.TestCase):
         self.assertEqual(api.calls, [("GET", "/repos/Peppy-bot/platform/pulls/42")])
         self.assertIs(pull.pull_request.repository, PLATFORM)
 
-    def test_the_repositories_of_the_workflow_are_reviewed_alone(self):
+    def test_each_repository_of_the_superproject_is_reviewed(self):
+        self.assertEqual(
+            [
+                repository.full_name
+                for repository in open_code_review.REVIEWED_REPOSITORIES
+            ],
+            [
+                *(
+                    f"Peppy-bot/{repository.name}"
+                    for repository in merge_set.REPOSITORIES
+                ),
+                "Peppy-bot/infraops",
+                "Peppy-bot/landing-page",
+                "Peppy-bot/peppy-superproject",
+            ],
+        )
+        for repository in open_code_review.REVIEWED_REPOSITORIES:
+            with self.subTest(repository=repository.name):
+                self.assertIs(
+                    open_code_review.reviewed_repository(repository.full_name),
+                    repository,
+                )
         self.assertIs(open_code_review.reviewed_repository("Peppy-bot/peppy"), PEPPY)
         self.assertIs(
-            open_code_review.reviewed_repository("Peppy-bot/platform"), PLATFORM
+            open_code_review.reviewed_repository("peppy-bot/Platform"), PLATFORM
         )
-        for full_name in ("someone/peppy", "Peppy-bot/nodes-hub", "Peppy-bot/x"):
-            with self.subTest(repository=full_name):
-                with self.assertRaisesRegex(
-                    MergeSetError, "Peppy-bot/peppy and Peppy-bot/platform alone"
-                ):
-                    open_code_review.reviewed_repository(full_name)
+
+    def test_a_repository_that_no_set_spans_merges_into_main(self):
+        for repository in (
+            open_code_review.INFRAOPS,
+            open_code_review.LANDING_PAGE,
+            open_code_review.SUPERPROJECT,
+        ):
+            with self.subTest(repository=repository.name):
+                self.assertEqual(repository.integration_branch, "main")
+                self.assertIsNone(
+                    merge_set.repository_of_full_name(repository.full_name)
+                )
+
+    def test_a_repository_out_of_the_superproject_is_not_reviewed(self):
+        for full_name in ("someone/peppy", "Peppy-bot/mujoco", "Peppy-bot/x"):
+            expected = (
+                "the repositories of the superproject alone, not of "
+                f"`{re.escape(full_name)}`"
+            )
+            with (
+                self.subTest(repository=full_name),
+                self.assertRaisesRegex(MergeSetError, expected),
+            ):
+                open_code_review.reviewed_repository(full_name)
+
+
+def raw_entry(old_mode, new_mode, status, *paths):
+    """A file of `git diff --raw -z --no-abbrev`."""
+    old_object = "0" * 40 if old_mode == "000000" else "1" * 40
+    new_object = "0" * 40 if new_mode == "000000" else "2" * 40
+    fields = f":{old_mode} {new_mode} {old_object} {new_object} {status}"
+    return "".join(f"{field}\0" for field in (fields, *paths))
 
 
 class ChangedFiles(unittest.TestCase):
     def test_the_list_of_git_gives_each_path_and_the_old_path_of_a_rename(self):
-        text = "M\0src/lib.rs\0R087\0old name.rs\0new name.rs\0D\0gone.rs\0C100\0a.rs\0b.rs\0"
+        text = (
+            raw_entry("100644", "100644", "M", "src/lib.rs")
+            + raw_entry("100644", "100644", "R087", "old name.rs", "new name.rs")
+            + raw_entry("100644", "000000", "D", "gone.rs")
+            + raw_entry("100755", "100755", "C100", "a.rs", "b.rs")
+        )
         self.assertEqual(
-            open_code_review.parse_name_status(text),
+            open_code_review.parse_raw_diff(text),
             (
                 ChangedFile("src/lib.rs", None),
                 ChangedFile("new name.rs", "old name.rs"),
@@ -364,13 +418,50 @@ class ChangedFiles(unittest.TestCase):
             ),
         )
 
+    def test_a_gitlink_at_the_head_is_a_submodule(self):
+        text = (
+            raw_entry("000000", "160000", "A", "added")
+            + raw_entry("160000", "160000", "M", "moved")
+            + raw_entry("100644", "160000", "T", "now a submodule")
+            + raw_entry("160000", "100644", "T", "now a file")
+            + raw_entry("120000", "120000", "M", "link")
+        )
+        self.assertEqual(
+            open_code_review.parse_raw_diff(text),
+            (
+                ChangedFile("added", None, submodule=True),
+                ChangedFile("moved", None, submodule=True),
+                ChangedFile("now a submodule", None, submodule=True),
+                ChangedFile("now a file", None),
+                ChangedFile("link", None),
+            ),
+        )
+
+    def test_a_deleted_gitlink_is_a_submodule(self):
+        self.assertEqual(
+            open_code_review.parse_raw_diff(raw_entry("160000", "000000", "D", "gone")),
+            (ChangedFile("gone", None, submodule=True),),
+        )
+
     def test_no_change_is_no_file(self):
-        self.assertEqual(open_code_review.parse_name_status(""), ())
+        self.assertEqual(open_code_review.parse_raw_diff(""), ())
 
     def test_a_list_that_is_cut_fails(self):
-        for text in ("M\0src/lib.rs", "R100\0old.rs\0"):
+        for text in (
+            raw_entry("100644", "100644", "M", "src/lib.rs").removesuffix("\0"),
+            raw_entry("100644", "100644", "R100", "old.rs"),
+            raw_entry("100644", "100644", "M"),
+        ):
             with self.subTest(text=text), self.assertRaises(ReviewFailure):
-                open_code_review.parse_name_status(text)
+                open_code_review.parse_raw_diff(text)
+
+    def test_a_file_in_another_form_fails(self):
+        for text in ("M\0src/lib.rs\0", ":100644 100644 1111 M\0src/lib.rs\0"):
+            with (
+                self.subTest(text=text),
+                self.assertRaisesRegex(ReviewFailure, "in an unknown form"),
+            ):
+                open_code_review.parse_raw_diff(text)
 
     def test_the_files_that_the_preview_does_not_list_are_omitted(self):
         changed = (
@@ -383,6 +474,45 @@ class ChangedFiles(unittest.TestCase):
             open_code_review.omitted_paths(PREVIEW, changed),
             ("build/out.rs", ".env.local"),
         )
+
+
+class Submodules(unittest.TestCase):
+    def test_a_changed_submodule_to_review_is_excluded(self):
+        preview = Preview(
+            (
+                ReviewableFile("peppy", "modified"),
+                ReviewableFile("src/lib.rs", "modified"),
+                ReviewableFile("hub", "added"),
+            ),
+            (ExcludedFile("README.md", "modified", "unsupported_ext"),),
+        )
+        changed = (
+            ChangedFile("peppy", None, submodule=True),
+            ChangedFile("src/lib.rs", None),
+            ChangedFile("hub", None, submodule=True),
+            ChangedFile("README.md", None),
+        )
+        reason = open_code_review.SUBMODULE_REASON
+        self.assertEqual(reason, "submodule")
+        self.assertEqual(
+            open_code_review.without_submodules(preview, changed),
+            Preview(
+                (ReviewableFile("src/lib.rs", "modified"),),
+                (
+                    ExcludedFile("README.md", "modified", "unsupported_ext"),
+                    ExcludedFile("peppy", "modified", reason),
+                    ExcludedFile("hub", "added", reason),
+                ),
+            ),
+        )
+
+    def test_a_preview_with_no_submodule_to_review_stays_as_it_is(self):
+        changed = (
+            ChangedFile("src/lib.rs", None),
+            ChangedFile("tool.py", None),
+            ChangedFile("README.md", None, submodule=True),
+        )
+        self.assertEqual(open_code_review.without_submodules(PREVIEW, changed), PREVIEW)
 
 
 class Previews(unittest.TestCase):
@@ -995,7 +1125,7 @@ class Results(unittest.TestCase):
         result = open_code_review.nothing_to_review_result(preview, ["gen.rs"], HEAD)
         self.assertEqual(
             result["message"],
-            "OCR excludes each of the 4 file(s) of this pull request "
+            "The review excludes each of the 4 file(s) of this pull request "
             "(`deleted`: 1, `omitted`: 1, `unsupported_ext`: 2), so Claude reviews "
             "none.",
         )
@@ -1589,6 +1719,45 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(outcome.status.state, StatusState.FAILURE)
         self.assertIn("OCR leaves out 4 changed file(s)", outcome.status.description)
 
+    def add_submodule(self, work):
+        """A change that adds the submodule `vendor/lib`: a gitlink to a
+        commit of another repository, which no checkout holds."""
+        gitlink = f"{open_code_review.GITLINK_MODE},{'5' * 40},vendor/lib"
+        self.repository.git(work, "update-index", "--add", "--cacheinfo", gitlink)
+        self.repository.git(work, "commit", "--quiet", "--message", "Add a submodule")
+
+    def test_a_changed_submodule_is_excluded_from_the_review(self):
+        self.push(self.add_submodule)
+        ocr = FakeOcr(
+            (("vendor/lib", "added"), ("src/lib.rs", "modified")),
+            excluded=OTHER_CHANGES,
+        )
+        claude = FakeClaude(answer(files=[file_state("src/lib.rs")]))
+        outcome = self.review(ocr, claude)
+        rules = ocr.calls[1]
+        self.assertEqual(rules[rules.index("--") + 1 :], ["src/lib.rs"])
+        prompt = claude.calls[0][0]
+        self.assertIn('"path": "vendor/lib",\n', prompt)
+        self.assertIn('"exclude_reason": "submodule"', prompt)
+        self.assertFalse((self.layout.changes / "2.diff").exists())
+        self.assertEqual(outcome.status, open_code_review.REVIEWED_STATUS)
+
+    def test_a_pull_request_whose_files_to_review_are_submodules_has_a_review(self):
+        self.push(self.add_submodule)
+        ocr = FakeOcr(
+            (("vendor/lib", "added"),),
+            excluded=(("src/lib.rs", "modified", "unsupported_ext"), *OTHER_CHANGES),
+        )
+        claude = FakeClaude(answer())
+        outcome = self.review(ocr, claude)
+        self.assertEqual((len(ocr.calls), claude.calls), (1, []))
+        self.assertEqual(
+            outcome.result["message"],
+            "The review excludes each of the 5 file(s) of this pull request "
+            "(`submodule`: 1, `unsupported_ext`: 4), so Claude reviews none.",
+        )
+        self.assertEqual(outcome.status, open_code_review.REVIEWED_STATUS)
+
     def test_each_file_to_review_has_its_diff(self):
         self.review(
             FakeOcr((("src/lib.rs", "modified"), ("CLAUDE.md", "added"))),
@@ -1708,7 +1877,7 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(claude.calls, [])
         self.assertEqual(
             result["message"],
-            "OCR excludes each of the 4 file(s) of this pull request "
+            "The review excludes each of the 4 file(s) of this pull request "
             "(`omitted`: 4), so Claude reviews none.",
         )
 
@@ -2190,10 +2359,10 @@ class Commands(unittest.TestCase):
                 self.assertFalse(self.result.exists())
                 self.assertIn(f"::error::{raised}", output)
 
-    def test_the_run_reviews_pull_requests_of_peppy_and_platform_alone(self):
+    def test_the_run_reviews_pull_requests_of_the_superproject_alone(self):
         environment = FakeEnvironment(self.root).values
         environment["GITHUB_REPOSITORY"] = "someone/peppy"
-        with self.assertRaisesRegex(MergeSetError, "Peppy-bot/peppy"):
+        with self.assertRaisesRegex(MergeSetError, "not of `someone/peppy`"):
             open_code_review.start_run(environment)
 
     def test_each_variable_of_the_step_is_required(self):
@@ -2450,7 +2619,10 @@ class AuthorCommand(unittest.TestCase):
         code, output = self.run_command(api)
         self.assertEqual(code, 1)
         self.assertEqual((api.calls, self.output.read_text()), ([], ""))
-        self.assertIn("Peppy-bot/peppy and Peppy-bot/platform alone", output)
+        self.assertIn(
+            "the repositories of the superproject alone, not of `someone/peppy`",
+            output,
+        )
 
 
 class OptionsCommand(unittest.TestCase):
@@ -2569,7 +2741,7 @@ class OptionsCommand(unittest.TestCase):
         self.write_plan(PostCause())
         for name, value in (
             ("REVIEW_TOKEN", None),
-            ("GITHUB_REPOSITORY", "Peppy-bot/nodes-hub"),
+            ("GITHUB_REPOSITORY", "Peppy-bot/mujoco"),
         ):
             with self.subTest(variable=name):
                 kept = self.environment[name]
@@ -2708,7 +2880,7 @@ class StatusCommand(unittest.TestCase):
         )
 
     def test_a_repository_that_runs_no_review_gets_no_status(self):
-        self.environment["GITHUB_REPOSITORY"] = "Peppy-bot/nodes-hub"
+        self.environment["GITHUB_REPOSITORY"] = "Peppy-bot/mujoco"
         code, _ = self.run_command()
         self.assertEqual(code, 1)
         self.assertEqual(self.api.calls, [])
@@ -3059,6 +3231,56 @@ class PostActionContract(unittest.TestCase):
         for name, minutes in steps.items():
             with self.subTest(step=name):
                 self.assertEqual(minutes is None, name in UNLIMITED_POST_STEPS)
+
+
+class CheckActionContract(unittest.TestCase):
+    def test_the_action_runs_the_check_with_a_limit(self):
+        text = CHECK_ACTION.read_text()
+        self.assertEqual(
+            claude_review.workflow_problems(
+                text, (open_code_review.CHECK_COMMAND,), ()
+            ),
+            [],
+        )
+        self.assertEqual(step_limits(text), {"Check the workflow OpenCodeReview": 2})
+
+    def test_the_action_checks_the_path_of_the_workflow_of_peppy(self):
+        self.assertEqual(
+            WORKFLOWS.parents[1] / open_code_review.WORKFLOW_PATH, WORKFLOW
+        )
+
+    def run_check(self, workflow_text):
+        """The command of the action in a checkout that holds `workflow_text`
+        as its workflow OpenCodeReview."""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            workflow = workspace / open_code_review.WORKFLOW_PATH
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(workflow_text)
+            return subprocess.run(
+                ["bash", "-c", open_code_review.CHECK_COMMAND],
+                capture_output=True,
+                text=True,
+                env={
+                    **os.environ,
+                    "GITHUB_ACTION_PATH": str(CHECK_ACTION.parent),
+                    "GITHUB_WORKSPACE": str(workspace),
+                },
+                check=False,
+            )
+
+    def test_the_command_passes_a_workflow_that_gives_what_the_actions_need(self):
+        checked = self.run_check(WORKFLOW.read_text())
+        self.assertEqual((checked.returncode, checked.stdout), (0, ""))
+
+    def test_the_command_fails_a_workflow_that_lacks_a_line(self):
+        checked = self.run_check(
+            WORKFLOW.read_text().replace("deployment: false", "deployment: true")
+        )
+        self.assertEqual(checked.returncode, 1)
+        self.assertIn(
+            "lacks the line `deployment: false`", checked.stdout + checked.stderr
+        )
 
 
 class WorkflowContract(unittest.TestCase):

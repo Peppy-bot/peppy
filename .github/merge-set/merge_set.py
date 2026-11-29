@@ -144,8 +144,8 @@ set workflow of peppy (merge-set.yml) for the branch of the event. The start
 and the end of each CI run, a re-run included, are such events, so the
 dashboard follows the state of the CI. So is the end of each run of the PR
 title check (pr-title), so the dashboard follows that check when a title
-changes, and the end of each run of the OpenCodeReview review of peppy and of
-platform, so it follows the `open-code-review` status that the review sets.
+changes, and the end of each run of the OpenCodeReview review of a repository
+of a set, so it follows the `open-code-review` status that the review sets.
 So are the reviews, so it follows the approvals. So is the end of each review
 run of peppy-superproject, so the dashboard follows a review that did not
 complete. When the event is a box that a user ticked, the relay also
@@ -1151,7 +1151,7 @@ CI_WORKFLOW = "Tests"
 # title can pass or fail that check.
 TITLE_CHECK_WORKFLOW = "pr-title"
 # The name of the workflow of the OpenCodeReview review of a pull request
-# (open-code-review.yml in peppy and in platform), whose ends the relay hands
+# (open-code-review.yml in each repository of a set), whose ends the relay hands
 # on: the review sets the `open-code-review` status of the head that it read.
 # The review runs on `pull_request_target` and on `issue_comment`, and GitHub
 # lists no pull request for either, so its `run-name` names the pull request

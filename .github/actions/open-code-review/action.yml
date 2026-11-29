@@ -14,7 +14,8 @@ description: >-
   holds. The run never approves and never requests changes.
   open_code_review.py gives the design.
 
-  A workflow `OpenCodeReview` of peppy or of platform runs the action on
+  The workflow `OpenCodeReview` of each repository of the superproject
+  (open_code_review.py REVIEWED_REPOSITORIES) runs the action on
   `pull_request_target` (opened, synchronize, reopened, ready_for_review, and
   edited for a change of the base branch) and on `issue_comment` (created),
   when its first job, which runs open-code-review/author, says that the
@@ -23,7 +24,8 @@ description: >-
   `pull-requests: read` and `statuses: read` (a push keeps a review only
   when the App set success on its head), with the run name
   `OpenCodeReview of #<number>` that the merge-set bot reads.
-  open_code_review.py check-workflow checks such a workflow. The job checks
+  open_code_review.py check-workflow checks such a workflow, and the action
+  open-code-review/check runs it in the CI of each repository. The job checks
   out nothing: the action brings its script, the merge-set bot that the
   script imports and the installer of the Claude CLI, from the commit of
   peppy that the workflow names.

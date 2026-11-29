@@ -1,0 +1,20 @@
+name: OpenCodeReview check
+description: >-
+  Checks the workflow `OpenCodeReview` of the repository of the run
+  (.github/workflows/open-code-review.yml in the checkout of the job) with
+  open_code_review.py check-workflow: the workflow must hold the lines that
+  the actions open-code-review, open-code-review/author and
+  open-code-review/post need, at the commit of peppy of this action. The
+  lockfile of a repository pins the four actions at the same commit of peppy
+  `dev`, so the CI of each repository whose workflow runs the actions, other
+  than peppy, runs this action after a checkout of its workflow:
+  test_open_code_review.py checks the workflow of peppy.
+
+runs:
+  using: composite
+  steps:
+    - name: Check the workflow OpenCodeReview
+      shell: bash
+      run: |
+        timeout --kill-after=1m 2m \
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" check-workflow "$GITHUB_WORKSPACE/.github/workflows/open-code-review.yml"
