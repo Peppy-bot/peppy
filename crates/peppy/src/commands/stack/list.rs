@@ -7,7 +7,8 @@ use crate::context::AppContext;
 use crate::error::{Error, Result};
 use core_node_api::encoding::{CopyAction, CopyChange, LaunchIdentity, StackListRequest};
 use core_node_api::{
-    InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance, SerializedNode,
+    FlaggedTopic, InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance,
+    SerializedNode,
 };
 use futures::future::join_all;
 
@@ -48,13 +49,30 @@ struct StackSection {
     pub outcome: std::result::Result<(Vec<SerializedNode>, Vec<SerializedEdge>), String>,
 }
 
-/// Rendered `stack list` output plus the core nodes whose section failed.
-/// Callers own the failure policy: the CLI prints the output and exits
-/// non-zero on any failed name, tests assert on the fields directly.
+/// The rendered output of a command that asks each core node of the
+/// federation, `stack list` or `stack topics`, plus the core nodes that gave
+/// it no answer. Callers own the failure policy: the CLI prints the output
+/// and exits non-zero on any failed name, tests assert on the fields
+/// directly.
 #[derive(Debug)]
-pub struct StackListReport {
+pub struct FederationReport {
     pub output: String,
     pub failed_names: Vec<String>,
+}
+
+impl FederationReport {
+    /// Prints the output of `command`, and fails when a core node gave no
+    /// answer, after the output of the ones that did.
+    pub(super) fn print(self, command: &str) -> Result<()> {
+        print!("{}", self.output);
+        if self.failed_names.is_empty() {
+            return Ok(());
+        }
+        Err(Error::ExecutionFailed(format!(
+            "{command} failed for: {}",
+            self.failed_names.join(", ")
+        )))
+    }
 }
 
 pub(super) fn list_nodes(ctx: &Arc<AppContext>, json: bool) -> Result<()> {
@@ -68,18 +86,10 @@ pub(super) fn list_nodes(ctx: &Arc<AppContext>, json: bool) -> Result<()> {
             crate::terminal::stdout_width(),
         ))?
     };
-    print!("{}", report.output);
-    if report.failed_names.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::ExecutionFailed(format!(
-            "stack list failed for: {}",
-            report.failed_names.join(", ")
-        )))
-    }
+    report.print("stack list")
 }
 
-/// Like `list_nodes` but returns the `StackListReport` instead of printing
+/// Like `list_nodes` but returns the [`FederationReport`] instead of printing
 /// and deciding the exit status. `colorize` is passed in rather than read from
 /// the ambient terminal so the result is deterministic: the CLI passes
 /// [`crate::terminal::colors_enabled`], while integration tests pass `false`
@@ -90,9 +100,9 @@ pub async fn list_nodes_collecting(
     ctx: &Arc<AppContext>,
     colorize: bool,
     max_width: Option<usize>,
-) -> Result<StackListReport> {
+) -> Result<FederationReport> {
     let sections = collect_sections(ctx).await?;
-    Ok(StackListReport {
+    Ok(FederationReport {
         output: format_stack_list(&sections, colorize, max_width),
         failed_names: failed_names(&sections),
     })
@@ -100,9 +110,9 @@ pub async fn list_nodes_collecting(
 
 /// Like [`list_nodes_collecting`] but renders the sections as one JSON
 /// document (`render_stack_json`); colour and width do not apply to it.
-pub async fn list_nodes_json_collecting(ctx: &Arc<AppContext>) -> Result<StackListReport> {
+pub async fn list_nodes_json_collecting(ctx: &Arc<AppContext>) -> Result<FederationReport> {
     let sections = collect_sections(ctx).await?;
-    Ok(StackListReport {
+    Ok(FederationReport {
         output: render_stack_json(&sections),
         failed_names: failed_names(&sections),
     })
@@ -112,22 +122,7 @@ pub async fn list_nodes_json_collecting(ctx: &Arc<AppContext>) -> Result<StackLi
 /// local daemon first, in the order every report prints them.
 async fn collect_sections(ctx: &Arc<AppContext>) -> Result<Vec<StackSection>> {
     let conn = ctx.connect_to_daemon().await?;
-
-    let live = CoreNodePresenceMessenger::list_live(
-        conn.messenger,
-        conn.target_is_override
-            .then_some(conn.target_core_node.as_str()),
-        CoreNodePresenceMessenger::LIST_TIMEOUT,
-    )
-    .await?;
-    let targets = if conn.target_is_override {
-        vec![(
-            conn.target_core_node.clone(),
-            live_instance_count(&conn.target_core_node, live),
-        )]
-    } else {
-        ordered_targets(&conn.core_node_name, live)
-    };
+    let targets = listing_targets(&conn).await?;
 
     let sections = join_all(targets.into_iter().map(|(core_node, live_claimants)| {
         let messenger = conn.messenger;
@@ -241,6 +236,30 @@ fn render_stack_json(sections: &[StackSection]) -> String {
     format!("{}\n", serde_json::json!({ "core_nodes": core_nodes }))
 }
 
+/// The core nodes a command that lists the federation asks, each with how
+/// many live daemons claim its name: the core node `--core-node` names,
+/// alone and whether a daemon claims it or not, or else the local daemon
+/// first and then each other live name. A core node no daemon answers for is
+/// asked too, so the command reports it and never passes over it.
+pub(super) async fn listing_targets(
+    conn: &crate::context::DaemonConnection<'_>,
+) -> Result<Vec<(String, usize)>> {
+    let live = CoreNodePresenceMessenger::list_live(
+        conn.messenger,
+        conn.target_is_override
+            .then_some(conn.target_core_node.as_str()),
+        CoreNodePresenceMessenger::LIST_TIMEOUT,
+    )
+    .await?;
+    if conn.target_is_override {
+        return Ok(vec![(
+            conn.target_core_node.clone(),
+            live_instance_count(&conn.target_core_node, live),
+        )]);
+    }
+    Ok(ordered_targets(&conn.core_node_name, live))
+}
+
 fn ordered_targets(
     local_core_node: &str,
     live: Vec<pmi::CoreNodePresence>,
@@ -275,12 +294,11 @@ fn sort_graph(nodes: &mut [SerializedNode], edges: &mut [SerializedEdge]) {
     edges.sort_by_cached_key(|edge| (edge.from.label(), edge.to.label()));
 }
 
-/// Pure multi-core-node formatter for `peppy stack list`. Each distinct name
 /// The nodes as the daemon serialized them, each instance with one more key:
 /// `health`, the word the HEALTH column shows for it (`healthy`, `degraded` or
 /// `unhealthy`), or `null` for an instance with no process. The instance
 /// keeps `healthy`, the result of its health checks alone, and
-/// `flagged_topics`, the topics that make it `degraded`.
+/// `flagged_topics`, the topics the daemon judges below their declared rate.
 fn nodes_json(nodes: &[SerializedNode]) -> serde_json::Value {
     let nodes: Vec<serde_json::Value> = nodes
         .iter()
@@ -303,6 +321,7 @@ fn nodes_json(nodes: &[SerializedNode]) -> serde_json::Value {
     serde_json::Value::Array(nodes)
 }
 
+/// Pure multi-core-node formatter for `peppy stack list`. Each distinct name
 /// keeps its graph, host annotation, duplicate-name warning, or query error in
 /// a separate outer panel.
 fn format_stack_list(
@@ -623,23 +642,28 @@ fn format_stack_body(
 fn write_flagged_topics(out: &mut String, nodes: &[SerializedNode], colorize: bool) {
     use std::fmt::Write as _;
 
-    let degraded: Vec<&SerializedInstance> = nodes
+    let degraded: Vec<(&SerializedInstance, &[FlaggedTopic])> = nodes
         .iter()
         .flat_map(|node| &node.instances)
-        .filter(|instance| instance.health() == Some(InstanceHealth::Degraded))
+        .map(|instance| {
+            let shown =
+                crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics);
+            (instance, shown)
+        })
+        .filter(|(_, shown)| !shown.is_empty())
         .collect();
     if degraded.is_empty() {
         return;
     }
     let _ = writeln!(out, "Flagged topics");
     let _ = writeln!(out);
-    for instance in degraded {
+    for (instance, shown) in degraded {
         let _ = writeln!(
             out,
             "  {}",
             paint(colorize, INSTANCE_COLOR, &instance.instance_id)
         );
-        for flagged in &instance.flagged_topics {
+        for flagged in shown {
             let _ = writeln!(
                 out,
                 "    {}",
@@ -2201,8 +2225,8 @@ mod tests {
         );
     }
 
-    fn flagged(topic: &str, measured_hz: f64) -> core_node_api::FlaggedTopic {
-        core_node_api::FlaggedTopic {
+    fn flagged(topic: &str, measured_hz: f64) -> FlaggedTopic {
+        FlaggedTopic {
             topic: topic.to_string(),
             declared_hz: config::rate::RateHz::new(100.0).unwrap(),
             measured_hz: config::rate::MeasuredHz::new(measured_hz).unwrap(),

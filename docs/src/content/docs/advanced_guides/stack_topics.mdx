@@ -49,19 +49,19 @@ A topic has one row for each instance that receives it, and one row with `-` in 
 - **`FROM`** / **`TO`**: the instance that publishes the topic and the instance that receives it, each with its core node.
 - **`DECLARED`**: the rate the topic must hold (see [Declaring the rate of a topic](#declaring-the-rate-of-a-topic)); `-` for a topic with none.
 - **`PUBLISHED`**: the rate the producer publishes at. `below rate` under it marks a topic below its declared rate.
-- **`RECEIVED`**: the rate this subscriber receives at. When it is below `PUBLISHED`, messages are lost between the two instances.
+- **`RECEIVED`**: the rate this subscriber receives at, over the last 5 seconds. For a topic that publishes one message a second or more, a rate below `PUBLISHED` says that messages are lost between the two instances.
 - **`LOST`**: the messages the producer published and this subscriber never received, since the subscriber started. See [The two losses](#the-two-losses).
 - **`DROPPED`**: the messages this subscriber received and its own queue dropped before the code of the node read them. The count is for the whole subscription, so the rows of one subscriber that reads several producers through one subscription show the same number.
 - **`P50`** / **`P90`** / **`MEAN`**: the delivery latency over the last 128 messages: the time from the moment the producer published a message to the moment the subscriber received it.
 - **`CLOCK`**: how far the delivery latency can be trusted. See [Delivery latency and clocks](#delivery-latency-and-clocks).
 
-A rate is the count of messages over the last 5 seconds, or over the time of 5 messages at the declared rate when that is longer. It reads `-` until the daemon followed the topic for that long.
+`PUBLISHED` is the count of messages over the window of the topic: the last 5 seconds, or the time of 5 messages at the declared rate when that is longer. `RECEIVED` is always over the last 5 seconds, so for a topic declared below 1 Hz it moves between zero and more than the published rate, and `LOST` is the column that tells a loss. A rate reads `-` until the daemon followed the topic for its window. A rate has three significant digits: `31.2 Hz`, `0.051 Hz`.
 
-Under the table, one line gives the reason of each `flagged` latency, one names each instance that gave no measurement, and one names each core node that gave no answer. With a core node that gave no answer, the command prints what the others said and exits non-zero.
+Under the table, one line gives the reason of each `flagged` latency, one names each instance that gave no measurement, and one names each core node that gave no answer, with the reason. With a core node that gave no answer, the command prints what the others said and exits non-zero.
 
 ## Declaring the rate of a topic
 
-A topic declares the rate it must hold as `rate_hz`, a number of hertz above zero. With no `rate_hz`, the topic is measured and never flagged.
+A topic declares the rate it must hold as `rate_hz`, a number of hertz above zero, from `1e-9` to `1e9`. With no `rate_hz`, the topic is measured and never flagged.
 
 The node declares it on the topic in `interfaces.topics.emits`:
 
@@ -102,7 +102,7 @@ execution: {
 },
 ```
 
-The parameter must be a number of the node, which `peppy node add` checks. Each instance then has the rate its own value gives. An instance whose value is not a number above zero, such as `0` for "as fast as possible", has no declared rate.
+The parameter must be a number of the node, which `peppy node add` checks. Each instance then has the rate its own value gives. For an instance whose value is not a rate, such as `0` for "as fast as possible", the entry of the node states no rate: the topic has the rate the launcher states for it, or else the rate of its contract or of its pairing, and no declared rate when none of them states one.
 
 A launcher states the rate of the topics of one instance in the `framework` of that instance, one entry for each topic: its `name`, the `link_id` of its `topics.emits` entry when it has one, and its `rate_hz` as a number.
 
@@ -129,17 +129,19 @@ The daemon asks each instance for its counts once a second and compares the publ
 - **Below 75 %** of the declared rate, the topic is flagged.
 - **At 85 % or more**, a flagged topic is cleared. The gap between the two keeps a topic that hovers near one limit from changing state at each measurement.
 - **At its start**, a topic is not judged until the daemon followed it for one window: 5 seconds, or the time of 5 messages at the declared rate when that is longer. A topic that publishes nothing is then at 0 Hz and is flagged.
-- **A pairing topic** is judged only while its slot holds a peer. With no peer, its node has nobody to publish to.
+- **A pairing topic** is judged only while its slot holds a peer, for each peer apart. With no peer, its node has nobody to publish to. A flagged topic whose peer leaves is judged no more and leaves the flagged topics of its instance.
+- **An instance that stops** is judged no more from the moment the stop starts: a node that shuts down publishes no more. An instance with no process has no flagged topic.
 
 A flagged topic shows in three places:
 
 - `peppy stack topics` paints its name yellow and writes `below rate` under its published rate.
-- `peppy stack list` shows its instance as `degraded` in the [`HEALTH`](/guides/node_stack/#instance-health-and-lifecycle) column and lists the topic under `Flagged topics`. `peppy node info` shows the same.
-- The stack log gets one line when the topic falls below its rate and one when it recovers, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning and as an information record:
+- `peppy stack list` shows its instance as `degraded` in the [`HEALTH`](/guides/node_stack/#instance-health-and-lifecycle) column and lists the topic under `Flagged topics`. `peppy node info` shows the same. An instance that answers no health check shows as `unhealthy`, with no flagged topic listed.
+- The stack log gets one line when the topic falls below its rate, which the [OpenTelemetry log export](/advanced_guides/opentelemetry/) sends as a warning, and one information line when it recovers, or when the peer of a flagged pairing topic leaves:
 
   ```
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state` at 31.2 Hz, below its declared rate of 100 Hz
-  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state` at 98.7 Hz, at its declared rate of 100 Hz again
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, at its declared rate of 100 Hz again
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
   ```
 
 A slow topic changes nothing else. The health checks of the instance stay apart: a `degraded` instance is alive and answers them, and the daemon never kills or restarts an instance for the rate of a topic.
@@ -159,10 +161,10 @@ Each message carries the time of the wall clock of its producer at the moment it
 
 - **`same-host`**: the producer and the subscriber run on the same core node, so one clock gave both times and the latency is exact.
 - **`corrected`**: they run on two core nodes. The daemon of the subscriber measures the offset between its clock and the clock of the daemon of the producer, in 5 exchanges of which it keeps the fastest, and corrects each delivery time with it. The value after `±` is how far the correction can be wrong: half the round trip of that exchange. The daemon keeps an offset for 30 seconds, then measures it again.
-- **`flagged`**: the delivery times cannot be trusted and the row has no latency. Either the daemon of the producer gave no answer to the exchange, or a corrected time is below zero by more than the `±` value or above 5 seconds, which says the two clocks are too far apart. A line under the table gives the reason. Synchronize the machines with PTP or NTP.
+- **`flagged`**: the delivery times cannot be trusted and the row has no latency. Across two core nodes, either the daemon of the producer gave no answer to the exchange, or a corrected time is below zero by more than the `±` value or above 5 seconds, which says the two clocks are too far apart: synchronize the machines with PTP or NTP. On one core node, a time below zero or above 5 seconds says the wall clock of the machine changed while the messages travelled. A line under the table gives the reason.
 - **`-`**: the subscriber has no delivery time for this producer.
 
-A message that a [retaining topic](/advanced_guides/topics/#retaining-the-latest-value) replays to a subscriber that starts late was published before the subscriber existed, so it counts as received and gives no delivery time.
+A [retaining topic](/advanced_guides/topics/#retaining-the-latest-value) replays its newest messages to a subscriber that starts late. Such a message waited in its producer, so it counts as received and gives no delivery time. The subscriber tells a replay by its place and reads no clock for it: the first messages it receives from a producer, as many as the topic retains, give no delivery time, and so does a message that arrives after a newer one.
 
 ## What the measurement costs
 
@@ -228,6 +230,6 @@ The synthetic latency of each interface, measured with probes that carry no real
 - **`publisher.state`**: `unchecked` for a topic with no declared rate, `pending` for one the daemon did not follow for one window yet, then `on-rate` or `below-rate`. `flagged` is `true` for `below-rate`. `published` and `received` are counts of messages; `rate_hz` is `null` while the table shows `-`.
 - **`delivery.clock`**: `no-sample`, `same-host`, `corrected` or `flagged`, as the `CLOCK` column. The times are in nanoseconds and are `null` with no latency; `uncertainty_ns` is set for `corrected`, and `note` for `flagged`.
 - **`unmeasured`**: the instances whose node gave no measurement, each with its `reason`.
-- **`unreachable`**: the names of the core nodes that gave no answer.
+- **`unreachable`**: the core nodes that gave no answer, each with its `core_node` and its `reason`.
 
 `peppy stack list --json` gives the `health` and the `flagged_topics` of each instance (see [Checking node status](/guides/node_stack/#checking-node-status)).

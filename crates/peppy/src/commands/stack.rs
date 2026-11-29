@@ -8,11 +8,12 @@ mod reset;
 mod resolve;
 mod topics;
 
-pub use list::{list_nodes_collecting, list_nodes_json_collecting};
+pub use list::{FederationReport, list_nodes_collecting, list_nodes_json_collecting};
 pub use resolve::{
     LaunchSelection, LauncherResolver, ResolvedLaunch, parse_selections, resolve_rendered,
     write_selection_records,
 };
+pub use topics::{TopicsOutput, topics_collecting};
 
 use std::path::PathBuf;
 use std::sync::Arc;

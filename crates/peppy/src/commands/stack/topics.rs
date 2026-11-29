@@ -5,8 +5,9 @@
 //! A topic is published by an instance on one daemon and read wherever its
 //! subscribers run, so no single daemon knows the whole picture. Each daemon
 //! answers for its own instances: what they publish, and what they receive
-//! from each publish key. This asks every live daemon and joins the answers
-//! on the publish key expression, which names the publisher on both sides.
+//! from each publish key. This asks the core nodes `stack list` asks and
+//! joins the answers on the publish key expression, which names the
+//! publisher on both sides.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,14 +21,16 @@ use core_node_api::encoding::{
 };
 use futures::future::join_all;
 use latency_report::format::fmt_duration;
-use peppylib::{CoreNodePresenceMessenger, core_node::transport::poll};
+use peppylib::core_node::transport::poll;
 
 use crate::commands::colors::{
     CORE_NODE_COLOR, HEALTH_DEGRADED_COLOR, INSTANCE_COLOR, NODE_COLOR, paint,
 };
 use crate::commands::table::render_table;
 use crate::context::AppContext;
-use crate::error::{Error, Result};
+use crate::error::Result;
+
+use super::list::FederationReport;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -51,49 +54,75 @@ const NO_VALUE: &str = "-";
 /// What marks a topic below its declared rate, under its published rate.
 const BELOW_RATE: &str = "below rate";
 
-/// What every live daemon reported, and the ones that did not answer.
+/// What each core node the command asked reported, and the ones that gave
+/// no answer.
 struct Gathered {
     answers: Vec<StackTopicsResponse>,
-    failed: Vec<String>,
+    failed: Vec<Unreachable>,
+}
+
+/// A core node that gave no answer, and why.
+struct Unreachable {
+    core_node: String,
+    reason: String,
+}
+
+/// How `stack topics` renders what it gathered.
+#[derive(Debug, Clone, Copy)]
+pub enum TopicsOutput {
+    /// The table, with colors when `colorize` is set, in at most `max_width`
+    /// columns when one is given.
+    Table {
+        colorize: bool,
+        max_width: Option<usize>,
+    },
+    /// One line of JSON.
+    Json,
 }
 
 pub(super) fn topics(ctx: &Arc<AppContext>, json: bool) -> Result<()> {
-    let gathered = crate::commands::block_on(gather(ctx))?;
-    let report = TopicsReport::join(&gathered);
-    if json {
-        println!("{}", report.render_json());
+    let output = if json {
+        TopicsOutput::Json
     } else {
-        print!(
-            "{}",
-            report.render_table(
-                crate::terminal::colors_enabled(),
-                crate::terminal::stdout_width(),
-            )
-        );
-    }
-    if gathered.failed.is_empty() {
-        return Ok(());
-    }
-    Err(Error::ExecutionFailed(format!(
-        "stack topics failed for: {}",
-        gathered.failed.join(", ")
-    )))
+        TopicsOutput::Table {
+            colorize: crate::terminal::colors_enabled(),
+            max_width: crate::terminal::stdout_width(),
+        }
+    };
+    crate::commands::block_on(topics_collecting(ctx, output))?.print("stack topics")
+}
+
+/// Like `topics` but returns the [`FederationReport`] instead of printing
+/// and deciding the exit status, as [`super::list_nodes_collecting`] does for
+/// `stack list`.
+pub async fn topics_collecting(
+    ctx: &Arc<AppContext>,
+    output: TopicsOutput,
+) -> Result<FederationReport> {
+    let gathered = gather(ctx).await?;
+    let report = TopicsReport::join(&gathered);
+    let output = match output {
+        TopicsOutput::Json => format!("{}\n", report.render_json()),
+        TopicsOutput::Table {
+            colorize,
+            max_width,
+        } => report.render_table(colorize, max_width),
+    };
+    Ok(FederationReport {
+        output,
+        failed_names: gathered
+            .failed
+            .iter()
+            .map(|unreachable| unreachable.core_node.clone())
+            .collect(),
+    })
 }
 
 async fn gather(ctx: &Arc<AppContext>) -> Result<Gathered> {
     let conn = ctx.connect_to_daemon().await?;
-    let live = CoreNodePresenceMessenger::list_live(
-        conn.messenger,
-        conn.target_is_override
-            .then_some(conn.target_core_node.as_str()),
-        CoreNodePresenceMessenger::LIST_TIMEOUT,
-    )
-    .await?;
-    let mut targets: Vec<String> = live.into_iter().map(|claim| claim.core_node).collect();
-    targets.sort();
-    targets.dedup();
+    let targets = super::list::listing_targets(&conn).await?;
 
-    let answers = join_all(targets.into_iter().map(|core_node| {
+    let answers = join_all(targets.into_iter().map(|(core_node, _)| {
         let messenger = conn.messenger;
         let caller = &conn.core_node_name;
         async move {
@@ -118,7 +147,10 @@ async fn gather(ctx: &Arc<AppContext>) -> Result<Gathered> {
     for (core_node, answer) in answers {
         match answer {
             Ok(response) => gathered.answers.push(response),
-            Err(_) => gathered.failed.push(core_node),
+            Err(error) => gathered.failed.push(Unreachable {
+                core_node,
+                reason: error.to_string(),
+            }),
         }
     }
     Ok(gathered)
@@ -156,7 +188,7 @@ impl KeyedTopic<'_> {
 struct TopicsReport<'a> {
     topics: Vec<KeyedTopic<'a>>,
     unmeasured: Vec<(&'a str, &'a UnmeasuredInstance)>,
-    unreachable: &'a [String],
+    unreachable: &'a [Unreachable],
 }
 
 impl<'a> TopicsReport<'a> {
@@ -295,8 +327,11 @@ impl<'a> TopicsReport<'a> {
                 instance.instance_id, instance.node_name, instance.node_tag, instance.reason
             ));
         }
-        for core_node in self.unreachable {
-            notes.push(format!("no answer from core node `{core_node}`"));
+        for unreachable in self.unreachable {
+            notes.push(format!(
+                "no answer from core node `{}`: {}",
+                unreachable.core_node, unreachable.reason
+            ));
         }
         notes
     }
@@ -317,10 +352,20 @@ impl<'a> TopicsReport<'a> {
                 })
             })
             .collect();
+        let unreachable: Vec<serde_json::Value> = self
+            .unreachable
+            .iter()
+            .map(|unreachable| {
+                serde_json::json!({
+                    "core_node": unreachable.core_node,
+                    "reason": unreachable.reason,
+                })
+            })
+            .collect();
         serde_json::json!({
             "topics": topics,
             "unmeasured": unmeasured,
-            "unreachable": self.unreachable,
+            "unreachable": unreachable,
         })
         .to_string()
     }

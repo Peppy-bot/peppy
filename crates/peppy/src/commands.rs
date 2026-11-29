@@ -101,6 +101,20 @@ pub(crate) fn instance_health_label(health: Option<InstanceHealth>) -> &'static 
     health.map_or("-", InstanceHealth::as_str)
 }
 
+/// The flagged topics `stack list` and `node info` show under an instance
+/// with `health`: the ones that make it `degraded`. An instance that answers
+/// no health check shows none, as its health already says the worse fault,
+/// and an instance with no process has none.
+pub(crate) fn shown_flagged_topics(
+    health: Option<InstanceHealth>,
+    flagged_topics: &[FlaggedTopic],
+) -> &[FlaggedTopic] {
+    match health {
+        Some(InstanceHealth::Degraded) => flagged_topics,
+        Some(InstanceHealth::Healthy | InstanceHealth::Unhealthy) | None => &[],
+    }
+}
+
 /// One line for each topic an instance publishes below its declared rate, as
 /// `stack list` and `node info` list them under the instance.
 pub(crate) fn flagged_topic_line(flagged: &FlaggedTopic) -> String {

@@ -12,8 +12,8 @@ fn hertz(hz: f64) -> RateHz {
     RateHz::new(hz).expect("a rate above zero")
 }
 
-fn measured(hz: f64) -> Option<MeasuredHz> {
-    Some(MeasuredHz::new(hz).expect("a rate from zero up"))
+fn measured(hz: f64) -> MeasuredHz {
+    MeasuredHz::new(hz).expect("a rate from zero up")
 }
 
 fn name(owner_kind: TopicOwnerKind, owner: &str, tag: &str, topic: &str) -> TopicName {
@@ -22,6 +22,14 @@ fn name(owner_kind: TopicOwnerKind, owner: &str, tag: &str, topic: &str) -> Topi
         owner_name: owner.to_string(),
         owner_tag: tag.to_string(),
         topic: topic.to_string(),
+    }
+}
+
+/// The core node `core_c`, whose daemon gave no answer.
+fn no_answer_from_core_c() -> Unreachable {
+    Unreachable {
+        core_node: "core_c".to_string(),
+        reason: "the service gave no answer".to_string(),
     }
 }
 
@@ -74,7 +82,7 @@ fn source(
         name,
         from: ProducerRef::new(from.0, from.1),
         received: 4_100,
-        rate_hz: measured(29.5),
+        rate_hz: Some(measured(29.5)),
         transport_lost: 7,
         delivery,
     }
@@ -127,7 +135,7 @@ fn two_daemons() -> Gathered {
                 joint_state(),
                 "arm_1",
                 "arm_driver",
-                measured(31.24),
+                Some(measured(31.24)),
                 RateCheck::BelowRate(hertz(100.0)),
             ),
             state,
@@ -165,7 +173,7 @@ fn two_daemons() -> Gathered {
             frames(),
             "camera_1",
             "uvc_camera",
-            measured(30.0),
+            Some(measured(30.0)),
             RateCheck::Unchecked,
         )],
         vec![subscription(
@@ -297,7 +305,7 @@ fn a_key_no_daemon_reported_as_published_keeps_its_subscribers() {
                 )],
             )],
         )],
-        failed: vec!["core_c".to_string()],
+        failed: vec![no_answer_from_core_c()],
     };
     assert_eq!(
         plain_rows(&gathered),
@@ -318,7 +326,7 @@ fn a_key_no_daemon_reported_as_published_keeps_its_subscribers() {
     );
     let table = TopicsReport::join(&gathered).render_table(false, None);
     assert!(
-        table.ends_with("no answer from core node `core_c`\n"),
+        table.ends_with("no answer from core node `core_c`: the service gave no answer\n"),
         "{table}"
     );
 }
@@ -506,7 +514,7 @@ fn the_json_names_what_gave_no_measurement() {
     });
     let gathered = Gathered {
         answers: vec![core_a],
-        failed: vec!["core_c".to_string()],
+        failed: vec![no_answer_from_core_c()],
     };
     let doc: serde_json::Value =
         serde_json::from_str(&TopicsReport::join(&gathered).render_json()).expect("valid JSON");
@@ -519,5 +527,8 @@ fn the_json_names_what_gave_no_measurement() {
             "reason": "no answer",
         }])
     );
-    assert_eq!(doc["unreachable"], serde_json::json!(["core_c"]));
+    assert_eq!(
+        doc["unreachable"],
+        serde_json::json!([{ "core_node": "core_c", "reason": "the service gave no answer" }])
+    );
 }

@@ -305,7 +305,7 @@ While an instance is `running`, the daemon probes it every **5 seconds** (3-seco
 
 #### Topic rates
 
-A topic can declare the rate it must hold, as `rate_hz`. While an instance is `running`, the daemon compares the rate it publishes each such topic at with that rate. An instance that publishes one below it shows as `degraded` (yellow), and a `Flagged topics` section under the tables lists each of these topics with its measured and its declared rate:
+A topic can declare the rate it must hold, as `rate_hz`. While an instance is `running`, the daemon compares the rate it publishes each such topic at with that rate. An instance that publishes one below it shows as `degraded` (yellow), and a `Flagged topics` section under the tables lists each of these topics with its measured and its declared rate. The daemon judges a topic only while the process of its instance runs and no stop of the instance is in progress, so an instance with no process has no flagged topic:
 
 ```
 Flagged topics

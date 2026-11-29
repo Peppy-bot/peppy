@@ -147,7 +147,9 @@ fn format_node_info(out: &mut String, response: &NodeInfo, max_width: Option<usi
                 restart_summary(instance, response.reported_at_ms)
             );
             // The topics that make the instance `degraded`, one line each.
-            for flagged in &instance.flagged_topics {
+            for flagged in
+                crate::commands::shown_flagged_topics(instance.health(), &instance.flagged_topics)
+            {
                 let _ = writeln!(
                     out,
                     "               below rate: {}",
@@ -661,6 +663,58 @@ mod tests {
             None,
         );
         out
+    }
+
+    /// An instance that publishes a topic below its declared rate is
+    /// `degraded`, with one `below rate:` line for each of these topics under
+    /// it. An instance that answers no health check, and one with no
+    /// process, show none: `stack list` shows the same for each.
+    #[test]
+    fn print_node_info_lists_the_flagged_topics_of_a_degraded_instance() {
+        let flagged = |topic: &str, measured_hz: f64| core_node_api::FlaggedTopic {
+            topic: topic.to_string(),
+            declared_hz: config::rate::RateHz::new(100.0).expect("a rate"),
+            measured_hz: config::rate::MeasuredHz::new(measured_hz).expect("a measured rate"),
+        };
+        let instance = |instance_id: &str, state: InstanceState, healthy: bool| NodeInstanceInfo {
+            instance_id: instance_id.to_string(),
+            state,
+            healthy,
+            flagged_topics: vec![
+                flagged("joint_state (contract arm:v1)", 31.24),
+                flagged("wrench", 0.0),
+            ],
+            ..sample_response().instances.remove(1)
+        };
+        let response = NodeInfo {
+            instances: vec![
+                instance("slow-1", InstanceState::Running, true),
+                instance("down-1", InstanceState::Running, false),
+                instance("gone-1", InstanceState::Failed, true),
+            ],
+            ..sample_response()
+        };
+        let mut out = String::new();
+        format_node_info(&mut out, &response, None);
+
+        let status: Vec<&str> = out
+            .lines()
+            .skip_while(|line| !line.starts_with("Instances:"))
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .map(|line| line.split("  restart").next().unwrap_or(line))
+            .collect();
+        assert_eq!(
+            status,
+            vec![
+                "           - slow-1  [running]  degraded",
+                "               below rate: joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz",
+                "               below rate: wrench at 0 Hz, declared 100 Hz",
+                "           - down-1  [running]  unhealthy",
+                "           - gone-1  [failed]  -",
+            ],
+            "{out}"
+        );
     }
 
     /// A native emitted topic's line states its QoS, and its retention when it

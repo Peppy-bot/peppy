@@ -123,7 +123,7 @@ The `qos_profile` sets the **publisher's** delivery behavior for this topic; con
 
 ### Declaring a rate
 
-A topic that must arrive at a known rate declares it as `rate_hz`, a number of hertz above zero, or `"${parameters:<path>}"` for a node that takes its rate as a parameter:
+A topic that must arrive at a known rate declares it as `rate_hz`, a number of hertz above zero (from `1e-9` to `1e9`), or `"${parameters:<path>}"` for a node that takes its rate as a parameter:
 
 ```json5
 {
