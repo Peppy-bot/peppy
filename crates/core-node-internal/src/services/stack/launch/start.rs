@@ -290,6 +290,7 @@ pub(in crate::services::stack) async fn start_node_instances(
                 clock: clocks.binding_for(instance_id),
                 slot_bindings,
                 daemon_scopes: instance.daemon_scopes.clone(),
+                topic_rates: instance.framework.topic_rates.clone().unwrap_or_default(),
                 ..config::runtime::NodeInstancePlan::new(instance.instance_id.clone())
             };
 

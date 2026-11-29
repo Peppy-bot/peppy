@@ -198,6 +198,7 @@ pub(in crate::services::stack) async fn start_node_directly(
         restart_backoff: ctx.timeouts.restart_backoff,
         daemon_defaults: ctx.daemon_defaults.clone(),
         shutdown_token: ctx.shutdown_token.clone(),
+        topic_monitoring: ctx.topic_monitoring.clone(),
         relationships: ctx.relationships.clone(),
         slice_ownership: Arc::clone(&ctx.slice_ownership),
     };
@@ -386,6 +387,7 @@ pub(in crate::services::stack) async fn validate_and_order_dependencies(
             instances: &p.deployment.instances,
             depends_on: p.config.manifest.depends_on.as_ref(),
             implements: &p.config.manifest.implements,
+            emitted_topics: p.config.interfaces.emitted_topics(),
             addressing: &p.addressing,
         })
         .collect();
@@ -396,6 +398,7 @@ pub(in crate::services::stack) async fn validate_and_order_dependencies(
             instances: &root_instances,
             depends_on: None,
             implements: &root_config.manifest.implements,
+            emitted_topics: root_config.interfaces.emitted_topics(),
             addressing: daemon_config::launcher::SETS_READ_WHOLE,
         });
     }

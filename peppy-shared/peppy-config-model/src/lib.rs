@@ -154,7 +154,8 @@ pub mod node {
 // -- rate --
 pub mod rate {
     pub use crate::internal::rate::{
-        DuplicateTopicRate, RateHz, RateOutOfRange, TopicRateOverride, TopicRateOverrides,
+        DuplicateTopicRate, MeasuredHz, NotAMeasuredRate, RateHz, RateOutOfRange,
+        TopicRateOverride, TopicRateOverrides,
     };
 }
 

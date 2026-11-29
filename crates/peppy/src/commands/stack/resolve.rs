@@ -854,6 +854,7 @@ fn check_link_plan(
             instances: &flat.deployments[checked.index].instances,
             depends_on: checked.manifest.config.manifest.depends_on.as_ref(),
             implements: &checked.manifest.config.manifest.implements,
+            emitted_topics: checked.manifest.config.interfaces.emitted_topics(),
             addressing: &checked.manifest.addressing,
         })
         .collect();

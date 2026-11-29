@@ -131,13 +131,13 @@ fn format_node_info(out: &mut String, response: &NodeInfo, max_width: Option<usi
     } else {
         let _ = writeln!(out, "Instances: {} tracked", response.instances.len());
         for instance in &response.instances {
-            // Health is the daemon's last `node_health` probe result, carried
-            // in `NodeInstanceInfo::healthy`; `healthy` until a probe is seen
-            // to fail. Shown alongside state so a running-but-failing instance
-            // stands out without a separate `stack list` round-trip. An instance
-            // without a process (restarting, finished or failed) has no live
-            // health, so it renders `-`.
-            let health = crate::commands::instance_health_label(instance.state, instance.healthy);
+            // The health the daemon last recorded: `unhealthy` once the
+            // instance answers no health check, `degraded` while it publishes
+            // a topic below its declared rate. Shown alongside state so such
+            // an instance stands out without a separate `stack list`
+            // round-trip. An instance without a process (restarting, finished
+            // or failed) has no health, so it renders `-`.
+            let health = crate::commands::instance_health_label(instance.health());
             let _ = writeln!(
                 out,
                 "           - {}  [{}]  {}  {}",
@@ -146,6 +146,14 @@ fn format_node_info(out: &mut String, response: &NodeInfo, max_width: Option<usi
                 health,
                 restart_summary(instance, response.reported_at_ms)
             );
+            // The topics that make the instance `degraded`, one line each.
+            for flagged in &instance.flagged_topics {
+                let _ = writeln!(
+                    out,
+                    "               below rate: {}",
+                    crate::commands::flagged_topic_line(flagged)
+                );
+            }
             // The endpoints the instance serves, one line per URL under the
             // label and kind its manifest declares.
             for endpoint in &instance.endpoints {
@@ -617,6 +625,7 @@ mod tests {
                             urls: vec!["http://127.0.0.1:8900/sensor/v1/mcp".to_string()],
                         },
                     ],
+                    flagged_topics: Vec::new(),
                     restart_status: RestartStatus::default(),
                 },
                 NodeInstanceInfo {
@@ -627,6 +636,7 @@ mod tests {
                     slot_bindings: std::collections::BTreeMap::new(),
                     pairing_slots: std::collections::BTreeMap::new(),
                     endpoints: Vec::new(),
+                    flagged_topics: Vec::new(),
                     restart_status: RestartStatus::default(),
                 },
             ],

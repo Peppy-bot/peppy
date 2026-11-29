@@ -5,7 +5,7 @@ use super::test_node_target;
 use auth::machine_proof::MachineCertificate;
 use config::consts::DEFAULT_MESSAGING_HOST;
 use config::node::SetupTimeout;
-use core_node::test_support::parked_restart_backoff;
+use core_node::test_support::{idle_topic_monitor, parked_restart_backoff};
 use core_node::{
     CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, ManualTime, ReplyBounds,
     RestartBackoff, SliceOwnership, TimeSource,
@@ -147,6 +147,7 @@ fn default_node_arguments() -> CoreNodeArguments {
             failure_threshold: NonZeroU32::new(3).expect("non-zero"),
             kill_after: None,
         },
+        topic_monitor: idle_topic_monitor(),
         restart_backoff: parked_restart_backoff(),
         // Faster than the production default (100 ms) so publish_clock tests
         // observe several ticks within a small fixed budget without flaking.

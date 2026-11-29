@@ -817,6 +817,9 @@ async fn validate_links_against_stack(
             instances: &s.instances,
             depends_on: None,
             implements: &s.implements,
+            // A running instance states no rate here, and `node run` gives
+            // its instance none, so no rate names an emitted topic.
+            emitted_topics: &[],
             addressing: SETS_READ_WHOLE,
         })
         .collect();
@@ -826,6 +829,7 @@ async fn validate_links_against_stack(
         instances: &synthetic_instances,
         depends_on: target_depends_on.as_ref(),
         implements: &target_implements,
+        emitted_topics: &[],
         addressing: SETS_READ_WHOLE,
     });
 

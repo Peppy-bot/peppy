@@ -23,8 +23,12 @@ use std::time::Duration;
 
 use config::node::EndpointKind;
 use config::runtime::{ClockDomainId, ClockIncarnation};
+#[cfg(test)]
+use core_node_api::InstanceState;
 use core_node_api::encoding::InstanceEndpoints;
-use core_node_api::{DaemonFailure, InstanceEndpoint, InstanceState, SerializedNodeGraph};
+use core_node_api::{
+    DaemonFailure, FlaggedTopic, InstanceEndpoint, InstanceHealth, SerializedNodeGraph,
+};
 
 use crate::{
     context::{AppContext, DaemonConnection},
@@ -86,23 +90,24 @@ pub(crate) const SCROLLING_OUTPUT_LINES: usize = 10;
 /// domain apart in a listing.
 pub(crate) const INCARNATION_LABEL_DIGITS: usize = 8;
 
-/// Single source of truth for the word `stack list` and `node info` print for
-/// an instance's health, so the two commands can never drift apart on it.
-fn health_label(healthy: bool) -> &'static str {
-    if healthy { "healthy" } else { "unhealthy" }
+/// The health cell for an instance. An instance without a process
+/// (`restarting`, `finished`, `failed`) has no health and renders a neutral
+/// `-`. A live one renders the word of its health: `healthy`, `degraded` when
+/// it publishes a topic below its declared rate, or `unhealthy` when it
+/// answers no health check. Shared by `stack list` and `node info`, which
+/// both take the health from [`InstanceHealth::of`], so the two never
+/// diverge.
+pub(crate) fn instance_health_label(health: Option<InstanceHealth>) -> &'static str {
+    health.map_or("-", InstanceHealth::as_str)
 }
 
-/// The health cell for an instance, accounting for its lifecycle state. An
-/// instance without a process (`restarting`, `finished`, `failed`) has no
-/// live health and renders a neutral `-`. Live instances render their probed
-/// health via [`health_label`]. Shared by `stack list` and `node info` so the
-/// two never diverge.
-pub(crate) fn instance_health_label(state: InstanceState, healthy: bool) -> &'static str {
-    if state.has_process() {
-        health_label(healthy)
-    } else {
-        "-"
-    }
+/// One line for each topic an instance publishes below its declared rate, as
+/// `stack list` and `node info` list them under the instance.
+pub(crate) fn flagged_topic_line(flagged: &FlaggedTopic) -> String {
+    format!(
+        "{} at {}, declared {}",
+        flagged.topic, flagged.measured_hz, flagged.declared_hz
+    )
 }
 
 /// How one listing names the clock domains in it, so that every row is
@@ -436,31 +441,54 @@ mod tests {
         );
     }
 
+    fn flagged_joint_state() -> FlaggedTopic {
+        FlaggedTopic {
+            topic: "joint_state (contract arm:v1)".to_string(),
+            declared_hz: config::rate::RateHz::new(100.0).unwrap(),
+            measured_hz: config::rate::MeasuredHz::new(31.24).unwrap(),
+        }
+    }
+
+    /// `stack list` and `node info` both render these words; pin them so they
+    /// cannot drift apart.
     #[test]
-    fn health_label_is_the_single_source_of_truth() {
-        // `stack list` and `node info` both render this; pin it so they cannot
-        // drift apart.
-        assert_eq!(health_label(true), "healthy");
-        assert_eq!(health_label(false), "unhealthy");
+    fn instance_health_label_is_the_word_of_the_health() {
+        let label = |state, healthy, flagged: &[FlaggedTopic]| {
+            instance_health_label(InstanceHealth::of(state, healthy, flagged))
+        };
+        assert_eq!(label(InstanceState::Running, true, &[]), "healthy");
+        assert_eq!(
+            label(InstanceState::Running, true, &[flagged_joint_state()]),
+            "degraded"
+        );
+        assert_eq!(label(InstanceState::Starting, false, &[]), "unhealthy");
+        assert_eq!(
+            label(InstanceState::Running, false, &[flagged_joint_state()]),
+            "unhealthy",
+            "liveness comes first"
+        );
     }
 
     #[test]
     fn instance_health_label_neutralizes_terminal_states() {
-        // Live instances report their probed health.
-        assert_eq!(
-            instance_health_label(InstanceState::Running, true),
-            "healthy"
-        );
-        assert_eq!(
-            instance_health_label(InstanceState::Starting, false),
-            "unhealthy"
-        );
         // Terminal instances have exited, so health is not applicable; the
         // stale `healthy` flag must never surface as a verdict.
-        assert_eq!(instance_health_label(InstanceState::Finished, true), "-");
-        assert_eq!(instance_health_label(InstanceState::Finished, false), "-");
-        assert_eq!(instance_health_label(InstanceState::Failed, true), "-");
-        assert_eq!(instance_health_label(InstanceState::Failed, false), "-");
+        for state in [InstanceState::Finished, InstanceState::Failed] {
+            for healthy in [true, false] {
+                assert_eq!(
+                    instance_health_label(InstanceHealth::of(state, healthy, &[])),
+                    "-"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_flagged_topic_line_names_the_topic_and_its_two_rates() {
+        assert_eq!(
+            flagged_topic_line(&flagged_joint_state()),
+            "joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz"
+        );
     }
 
     fn endpoint(label: &str, kind: EndpointKind, urls: &[&str]) -> InstanceEndpoint {

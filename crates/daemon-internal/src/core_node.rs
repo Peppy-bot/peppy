@@ -2,7 +2,10 @@ use crate::error::Error;
 use crate::log_export::LogExport;
 use crate::messaging_router::WATCHDOG_RECOVERY;
 use crate::serve::{ServeAsyncCommand, ServeAsyncHandle};
-use core_node::{CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, RestartBackoff};
+use core_node::{
+    CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, RestartBackoff,
+    TopicMonitorPolicy,
+};
 use daemon_config::consts::PeppyDirs;
 use pmi::Messenger;
 use std::num::NonZeroU32;
@@ -44,6 +47,18 @@ const HEALTH_MONITOR: HealthMonitorPolicy = HealthMonitorPolicy {
     timeout: Duration::from_secs(3),
     failure_threshold: NonZeroU32::new(3).unwrap(),
     kill_after: Some(KILL_AFTER_UNANSWERED),
+};
+
+/// Cadence of the per-node topic monitor (see
+/// `core_node::services::node::topic_monitor`). The monitor asks each running
+/// instance for what its node measured of its topics every `interval`,
+/// allowing `timeout` for the answer, which holds a few counters for each
+/// topic. One second gives five counts or more in the shortest window a rate
+/// is measured over (5 s), so a rate is known to within one part in five of
+/// the cadence.
+const TOPIC_MONITOR: TopicMonitorPolicy = TopicMonitorPolicy {
+    interval: Duration::from_secs(1),
+    timeout: Duration::from_secs(2),
 };
 
 // The kill follows the unhealthy edge (`spawn_health_monitor` asserts the
@@ -151,6 +166,7 @@ impl CoreNodeRunner {
             node_startup_timeout,
             default_setup_timeout,
             health_monitor: HEALTH_MONITOR,
+            topic_monitor: TOPIC_MONITOR,
             restart_backoff: RESTART_BACKOFF,
             // 10 Hz: high enough to correlate logs across nodes, low enough to
             // avoid flooding the bus.

@@ -45,6 +45,77 @@ impl fmt::Display for RateHz {
     }
 }
 
+/// A measured rate in hertz: a finite number from zero up. A topic that
+/// publishes nothing has the rate zero. It serializes as that number.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct MeasuredHz(f64);
+
+/// Sound because a measured rate is never `NaN`, the one `f64` that is not
+/// equal to itself.
+impl Eq for MeasuredHz {}
+
+impl MeasuredHz {
+    /// A topic that publishes nothing.
+    pub const ZERO: Self = Self(0.0);
+
+    /// The measured rate of `hz` hertz, refused when `hz` is not a finite
+    /// number from zero up.
+    pub fn new(hz: f64) -> Result<Self, NotAMeasuredRate> {
+        if hz.is_finite() && hz >= 0.0 {
+            return Ok(Self(hz));
+        }
+        Err(NotAMeasuredRate {
+            written: hz.to_string(),
+        })
+    }
+
+    /// The rate of `count` messages in `elapsed_ns` nanoseconds. `None` when
+    /// no time elapsed, which gives no rate.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a count of messages and a time in nanoseconds of one window are far below \
+                  the 2^53 a float holds exactly"
+    )]
+    pub fn of(count: u64, elapsed_ns: u64) -> Option<Self> {
+        if elapsed_ns == 0 {
+            return None;
+        }
+        Self::new(count as f64 * 1e9 / elapsed_ns as f64).ok()
+    }
+
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// Whether this rate is below `fraction` of `declared`.
+    pub fn is_below(self, fraction: f64, declared: RateHz) -> bool {
+        self.0 < fraction * declared.get()
+    }
+}
+
+impl fmt::Display for MeasuredHz {
+    /// The rate with at most one decimal, which is what a person compares
+    /// with a declared rate.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rounded = (self.0 * 10.0).round() / 10.0;
+        write!(f, "{rounded} Hz")
+    }
+}
+
+impl<'de> Deserialize<'de> for MeasuredHz {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// A number that is not a finite number of hertz from zero up.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a measured rate is a finite number of hertz from zero up, got {written}")]
+pub struct NotAMeasuredRate {
+    written: String,
+}
+
 /// A written rate that is not a finite number of hertz above zero.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("a rate is a finite number of hertz above zero, got {written}")]
@@ -241,6 +312,55 @@ mod tests {
     fn rates_compare_as_their_numbers() {
         assert_eq!(rate(30.0), rate(30.0));
         assert!(rate(30.0) < rate(60.0));
+    }
+
+    fn measured(hz: f64) -> MeasuredHz {
+        MeasuredHz::new(hz).expect("a rate from zero up")
+    }
+
+    #[test]
+    fn a_measured_rate_is_a_finite_number_from_zero_up() {
+        assert_eq!(measured(0.0), MeasuredHz::ZERO);
+        assert_eq!(measured(31.25).get(), 31.25);
+        for hz in [-0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            MeasuredHz::new(hz).expect_err("no measured rate");
+        }
+        assert_eq!(
+            MeasuredHz::new(-2.0).expect_err("negative").to_string(),
+            "a measured rate is a finite number of hertz from zero up, got -2"
+        );
+    }
+
+    #[test]
+    fn a_measured_rate_is_a_count_over_a_time() {
+        assert_eq!(MeasuredHz::of(500, 5_000_000_000), Some(measured(100.0)));
+        assert_eq!(MeasuredHz::of(0, 5_000_000_000), Some(MeasuredHz::ZERO));
+        assert_eq!(MeasuredHz::of(1, 4_000_000_000), Some(measured(0.25)));
+        assert_eq!(MeasuredHz::of(10, 0), None, "no time gives no rate");
+    }
+
+    #[test]
+    fn a_measured_rate_compares_with_a_fraction_of_a_declared_one() {
+        let declared = rate(100.0);
+        assert!(measured(74.9).is_below(0.75, declared));
+        assert!(!measured(75.0).is_below(0.75, declared));
+        assert!(measured(84.9).is_below(0.85, declared));
+        assert!(!measured(85.0).is_below(0.85, declared));
+        assert!(MeasuredHz::ZERO.is_below(0.75, declared));
+    }
+
+    #[test]
+    fn a_measured_rate_round_trips_and_displays_with_one_decimal() {
+        let written = serde_json::to_string(&measured(31.25)).unwrap();
+        assert_eq!(written, "31.25");
+        assert_eq!(
+            serde_json::from_str::<MeasuredHz>(&written).unwrap(),
+            measured(31.25)
+        );
+        serde_json::from_str::<MeasuredHz>("-1.0").expect_err("a negative rate");
+        assert_eq!(measured(31.25).to_string(), "31.3 Hz");
+        assert_eq!(measured(100.0).to_string(), "100 Hz");
+        assert_eq!(MeasuredHz::ZERO.to_string(), "0 Hz");
     }
 
     fn parse_overrides(written: &str) -> Result<TopicRateOverrides, String> {

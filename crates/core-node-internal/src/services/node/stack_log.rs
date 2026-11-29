@@ -1,6 +1,7 @@
 //! The stack log: what became of each instance of the stack, and what the
 //! log export discarded.
 
+use config::rate::{MeasuredHz, RateHz};
 use daemon_config::consts::PeppyDirs;
 use daemon_config::peppy_config::Severity;
 use log_export::{LogExporter, LogIdentity, LogKind};
@@ -77,16 +78,34 @@ pub(crate) enum StackLogEvent {
         unanswered_for: Duration,
         running: usize,
     },
+    /// The instance publishes `topic` at `measured`, below the rate
+    /// `declared` for it.
+    TopicBelowRate {
+        topic: String,
+        declared: RateHz,
+        measured: MeasuredHz,
+    },
+    /// The instance publishes `topic` at `measured`, which is at the rate
+    /// `declared` for it again.
+    TopicRateRecovered {
+        topic: String,
+        declared: RateHz,
+        measured: MeasuredHz,
+    },
 }
 
 impl StackLogEvent {
     fn severity(&self) -> Severity {
         match self {
-            Self::Finished | Self::Recovered { .. } | Self::Restarted { .. } => Severity::Info,
+            Self::Finished
+            | Self::Recovered { .. }
+            | Self::Restarted { .. }
+            | Self::TopicRateRecovered { .. } => Severity::Info,
             Self::Unhealthy { .. }
             | Self::Restarting { .. }
             | Self::HealthKill { .. }
-            | Self::HealthKillSkipped { .. } => Severity::Warn,
+            | Self::HealthKillSkipped { .. }
+            | Self::TopicBelowRate { .. } => Severity::Warn,
             Self::Failed { .. }
             | Self::StartFailed { .. }
             | Self::RestartRefused { .. }
@@ -138,6 +157,21 @@ impl StackLogEvent {
                  on this daemon other than the core node's own are unhealthy, which the daemon \
                  reads as a messaging outage",
                 render_duration(*unanswered_for)
+            ),
+            Self::TopicBelowRate {
+                topic,
+                declared,
+                measured,
+            } => format!(
+                "publishes topic `{topic}` at {measured}, below its declared rate of {declared}"
+            ),
+            Self::TopicRateRecovered {
+                topic,
+                declared,
+                measured,
+            } => format!(
+                "publishes topic `{topic}` at {measured}, at its declared rate of {declared} \
+                 again"
             ),
         }
     }
@@ -388,6 +422,26 @@ mod tests {
                 "Instance 'arm_inst' of node 'openarm_arm:v1' answered no health check for 60 s; \
                  not killed: all 2 running instances on this daemon other than the core node's \
                  own are unhealthy, which the daemon reads as a messaging outage",
+            ),
+            (
+                StackLogEvent::TopicBelowRate {
+                    topic: "state (contract arm:v1)".to_owned(),
+                    declared: RateHz::new(100.0).unwrap(),
+                    measured: MeasuredHz::new(31.24).unwrap(),
+                },
+                Severity::Warn,
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
+                 arm:v1)` at 31.2 Hz, below its declared rate of 100 Hz",
+            ),
+            (
+                StackLogEvent::TopicRateRecovered {
+                    topic: "state (contract arm:v1)".to_owned(),
+                    declared: RateHz::new(100.0).unwrap(),
+                    measured: MeasuredHz::new(99.6).unwrap(),
+                },
+                Severity::Info,
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
+                 arm:v1)` at 99.6 Hz, at its declared rate of 100 Hz again",
             ),
         ];
         for (event, _, _) in &events {

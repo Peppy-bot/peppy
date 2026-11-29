@@ -137,6 +137,7 @@ async fn handle_node_info_request_inner(
                     &live_pairs,
                 ),
                 endpoints: instance.endpoints().to_vec(),
+                flagged_topics: instance.flagged_topics(),
                 restart_status: instance.restart_status(),
             });
             run_log_paths.push(

@@ -281,6 +281,7 @@ pub fn default_arguments() -> CoreNodeArguments {
             failure_threshold: NonZeroU32::new(3).expect("non-zero"),
             kill_after: None,
         },
+        topic_monitor: core_node::test_support::idle_topic_monitor(),
         restart_backoff: core_node::test_support::parked_restart_backoff(),
         clock_publish_interval: Duration::from_millis(100),
         heartbeat_interval: Duration::from_secs(5),

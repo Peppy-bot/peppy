@@ -202,14 +202,15 @@ pub async fn synchronize(
 /// `to_core_node`, as the caller `as_instance_id` bound to `bound_core_node`:
 /// what a daemon runs to compare its clock with the clock of another daemon.
 /// `local` stamps the two ends of the exchange on the caller's side, so the
-/// result reads `local + offset_ns ≈ to_core_node`.
+/// result reads `local + offset_ns ≈ to_core_node`. `response_timeout` bounds
+/// the wait for the answer; `None` waits with no bound of its own.
 pub async fn synchronize_with_core_node(
     messenger: &crate::MessengerHandle,
     bound_core_node: &str,
     as_instance_id: &str,
     to_core_node: &str,
     local: &dyn ClockSource,
-    response_timeout: Duration,
+    response_timeout: Option<Duration>,
 ) -> Result<ClockSync> {
     let t0 = local.now_ns()?;
     let response = crate::core_node::transport::poll(

@@ -18,7 +18,9 @@ use crate::services::node::common::{encode_response_or_err, panic_message};
 use crate::services::node::gate::{
     Admission, ConcurrencyGate, finish_on_reset, reset_drain_budget,
 };
-use crate::services::node::{DaemonDefaults, HealthMonitorPolicy, RelationshipCoordinators};
+use crate::services::node::{
+    DaemonDefaults, HealthMonitorPolicy, RelationshipCoordinators, TopicMonitoring,
+};
 use crate::services::raw_calls::RawCallGate;
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::ActionId;
@@ -306,6 +308,9 @@ pub(crate) struct StackChangeDefaults {
     /// Daemon-shutdown signal, forwarded to each launched node's health monitor
     /// so it stops probing the instant a clean shutdown begins.
     pub shutdown_token: CancellationToken,
+    /// The topic monitors of the daemon, which each launched instance gets
+    /// one of.
+    pub topic_monitoring: TopicMonitoring,
     /// Which launch this daemon's slice belongs to. Shared with the federation
     /// endpoints so a reservation and the slice it produces are one authority.
     pub slice_ownership: Arc<SliceOwnership>,
@@ -343,6 +348,7 @@ pub(crate) async fn listen_for_stack_action(
         timeouts,
         daemon_defaults,
         shutdown_token,
+        topic_monitoring,
         slice_ownership,
         peppy_version,
     } = defaults;
@@ -359,6 +365,7 @@ pub(crate) async fn listen_for_stack_action(
             peppy_version,
             daemon_defaults,
             shutdown_token,
+            topic_monitoring,
             relationships,
         },
         gate: ConcurrencyGate::new(),
@@ -381,6 +388,7 @@ struct StackActionContext {
     timeouts: StackChangeTimeouts,
     daemon_defaults: DaemonDefaults,
     shutdown_token: CancellationToken,
+    topic_monitoring: TopicMonitoring,
     relationships: RelationshipCoordinators,
     slice_ownership: Arc<SliceOwnership>,
     peppy_version: String,
@@ -448,6 +456,8 @@ pub(super) struct StackChangeContext {
     pub(super) daemon_defaults: DaemonDefaults,
     /// Daemon-shutdown signal, forwarded to each launched node's health monitor.
     pub(super) shutdown_token: CancellationToken,
+    /// The topic monitors of the daemon, forwarded to each launched node.
+    pub(super) topic_monitoring: TopicMonitoring,
     /// The daemon authorities forwarded into each instance's relationship
     /// lifecycle work.
     pub(super) relationships: RelationshipCoordinators,
@@ -631,6 +641,7 @@ async fn handle_stack_request(
             peppy_version,
             daemon_defaults,
             shutdown_token,
+            topic_monitoring,
             relationships,
         } = action_context;
         // Compute the deadline once. `None` => no overall deadline (idle-only).
@@ -655,6 +666,7 @@ async fn handle_stack_request(
             idle_timeouts,
             daemon_defaults,
             shutdown_token,
+            topic_monitoring,
             relationships,
             slice_ownership,
             peppy_version,

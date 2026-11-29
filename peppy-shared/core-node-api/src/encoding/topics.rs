@@ -5,7 +5,7 @@
 //! instances it runs (`stack_topics`).
 
 use capnp::message::Builder;
-use config::rate::RateHz;
+use config::rate::{MeasuredHz, RateHz};
 use config::runtime::ProducerRef;
 
 use crate::topics_capnp;
@@ -209,7 +209,7 @@ impl StackTopicsRequest {
 /// picture of a federation is these answers from every live daemon, joined
 /// on the publish key expression, which is how `peppy stack topics` builds
 /// it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackTopicsResponse {
     /// The name of the answering daemon.
     pub core_node: String,
@@ -271,6 +271,25 @@ pub struct TopicName {
     pub owner_name: String,
     pub owner_tag: String,
     pub topic: String,
+}
+
+/// The topic as a person reads it: its name, and the contract or the pairing
+/// it belongs to. A topic a node declares itself is its name alone, since the
+/// node that publishes it stands beside it wherever a topic is shown.
+impl std::fmt::Display for TopicName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.owner_kind {
+            TopicOwnerKind::Node => f.write_str(&self.topic),
+            TopicOwnerKind::Contract | TopicOwnerKind::Pairing => write!(
+                f,
+                "{} ({} {}:{})",
+                self.topic,
+                self.owner_kind.as_str(),
+                self.owner_name,
+                self.owner_tag
+            ),
+        }
+    }
 }
 
 impl TopicName {
@@ -372,28 +391,27 @@ impl RateCheck {
 
 /// Writes a rate measured over the window of a topic; `None` is a rate the
 /// daemon does not know yet.
-fn write_rate(mut rate: topics_capnp::measured_rate::Builder<'_>, hz: Option<f64>) {
-    rate.set_known(hz.is_some());
-    rate.set_hz(hz.unwrap_or(0.0));
+fn write_rate(mut rate: topics_capnp::measured_rate::Builder<'_>, measured: Option<MeasuredHz>) {
+    rate.set_known(measured.is_some());
+    rate.set_hz(measured.map_or(0.0, MeasuredHz::get));
 }
 
 /// Inverse of [`write_rate`]. A known rate that is not a finite number of
 /// hertz from zero up is refused.
-fn read_rate(rate: topics_capnp::measured_rate::Reader<'_>, field: &str) -> Result<Option<f64>> {
+fn read_rate(
+    rate: topics_capnp::measured_rate::Reader<'_>,
+    field: &str,
+) -> Result<Option<MeasuredHz>> {
     if !rate.get_known() {
         return Ok(None);
     }
-    let hz = rate.get_hz();
-    if hz.is_finite() && hz >= 0.0 {
-        return Ok(Some(hz));
-    }
-    Err(crate::Error::Decoding(format!(
-        "`{field}` is not a rate: {hz}"
-    )))
+    MeasuredHz::new(rate.get_hz())
+        .map(Some)
+        .map_err(|error| crate::Error::Decoding(format!("`{field}`: {error}")))
 }
 
 /// One key an instance publishes a topic of the stack on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedTopic {
     /// The publish key expression, which a [`TopicSource`] of any daemon
     /// repeats.
@@ -411,12 +429,12 @@ pub struct PublishedTopic {
     pub published: u64,
     /// The rate measured over the window of the topic, in hertz; `None`
     /// while the daemon has not measured the topic for one full window.
-    pub rate_hz: Option<f64>,
+    pub rate_hz: Option<MeasuredHz>,
     pub check: RateCheck,
 }
 
 /// One subscription through which an instance reads a topic of the stack.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicSubscription {
     /// The subscribing instance.
     pub instance_id: String,
@@ -430,7 +448,7 @@ pub struct TopicSubscription {
 }
 
 /// What a subscription received from one publish key.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicSource {
     /// The publish key expression the messages arrived on.
     pub keyexpr: String,
@@ -441,7 +459,7 @@ pub struct TopicSource {
     pub received: u64,
     /// The rate measured over the window of the topic, in hertz; `None`
     /// while the daemon has not measured the source for one full window.
-    pub rate_hz: Option<f64>,
+    pub rate_hz: Option<MeasuredHz>,
     /// The messages the publisher sent and the transport did not deliver.
     pub transport_lost: u64,
     pub delivery: DeliveryLatency,
@@ -770,7 +788,11 @@ mod tests {
         }
     }
 
-    fn published(check: RateCheck, rate_hz: Option<f64>) -> PublishedTopic {
+    fn measured(hz: f64) -> Option<MeasuredHz> {
+        Some(MeasuredHz::new(hz).expect("a rate from zero up"))
+    }
+
+    fn published(check: RateCheck, rate_hz: Option<MeasuredHz>) -> PublishedTopic {
         PublishedTopic {
             keyexpr: KEY.to_string(),
             name: frames(),
@@ -790,7 +812,7 @@ mod tests {
             name: frames(),
             from: ProducerRef::new("core_a", "camera_1"),
             received: 4_100,
-            rate_hz: Some(29.5),
+            rate_hz: measured(29.5),
             transport_lost: 7,
             delivery,
         }
@@ -884,11 +906,11 @@ mod tests {
     #[test]
     fn each_rate_check_round_trips_with_its_declared_rate() {
         for (check, rate_hz) in [
-            (RateCheck::Unchecked, Some(12.5)),
+            (RateCheck::Unchecked, measured(12.5)),
             (RateCheck::Unchecked, None),
             (RateCheck::Pending(rate(100.0)), None),
-            (RateCheck::OnRate(rate(100.0)), Some(99.7)),
-            (RateCheck::BelowRate(rate(100.0)), Some(0.0)),
+            (RateCheck::OnRate(rate(100.0)), measured(99.7)),
+            (RateCheck::BelowRate(rate(100.0)), measured(0.0)),
         ] {
             let sent = response(vec![published(check, rate_hz)], Vec::new());
             assert_eq!(round_trip(&sent), sent, "{check:?}");
@@ -915,7 +937,7 @@ mod tests {
 
     #[test]
     fn a_pairing_topic_round_trips_with_the_peer_it_is_published_to() {
-        let mut topic = published(RateCheck::OnRate(rate(100.0)), Some(100.0));
+        let mut topic = published(RateCheck::OnRate(rate(100.0)), measured(100.0));
         topic.name = TopicName {
             owner_kind: TopicOwnerKind::Pairing,
             owner_name: "arm_link".to_string(),
@@ -952,6 +974,21 @@ mod tests {
         assert_eq!(flagged.confidence(), "flagged");
         assert_eq!(flagged.stats(), None);
 
+        assert_eq!(frames().to_string(), "frames");
+        let of = |owner_kind, owner_name: &str, topic: &str| TopicName {
+            owner_kind,
+            owner_name: owner_name.to_string(),
+            owner_tag: "v1".to_string(),
+            topic: topic.to_string(),
+        };
+        assert_eq!(
+            of(TopicOwnerKind::Contract, "arm", "state").to_string(),
+            "state (contract arm:v1)"
+        );
+        assert_eq!(
+            of(TopicOwnerKind::Pairing, "arm_link", "command").to_string(),
+            "command (pairing arm_link:v1)"
+        );
         assert_eq!(TopicOwnerKind::Node.as_str(), "node");
         assert_eq!(TopicOwnerKind::Contract.as_str(), "contract");
         assert_eq!(TopicOwnerKind::Pairing.as_str(), "pairing");
@@ -985,7 +1022,7 @@ mod tests {
     #[test]
     fn a_checked_state_with_no_declared_rate_is_refused() {
         let sent = response(
-            vec![published(RateCheck::OnRate(rate(100.0)), Some(99.0))],
+            vec![published(RateCheck::OnRate(rate(100.0)), measured(99.0))],
             Vec::new(),
         );
         let bytes = with_published_edited(&sent, |mut topic| topic.set_declared_hz(0.0));
@@ -1006,7 +1043,10 @@ mod tests {
 
     #[test]
     fn a_known_rate_that_is_no_rate_is_refused() {
-        let sent = response(vec![published(RateCheck::Unchecked, Some(1.0))], Vec::new());
+        let sent = response(
+            vec![published(RateCheck::Unchecked, measured(1.0))],
+            Vec::new(),
+        );
         for hz in [-1.0, f64::NAN, f64::INFINITY] {
             let bytes = with_published_edited(&sent, |topic| {
                 topic.init_rate().set_hz(hz);
@@ -1020,7 +1060,10 @@ mod tests {
                 rate.set_hz(hz);
             });
             let message = decoding_error(StackTopicsResponse::decode(&bytes));
-            assert!(message.contains("is not a rate"), "{hz}: {message}");
+            assert!(
+                message.contains("`published.rate`: a measured rate is"),
+                "{hz}: {message}"
+            );
         }
     }
 

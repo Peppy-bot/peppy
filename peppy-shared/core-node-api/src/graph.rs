@@ -14,6 +14,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::str::FromStr;
 
 use config::node::{Cardinality, EndpointKind, RestartDeclaration, RestartOrigin, RestartPolicy};
+use config::rate::{MeasuredHz, RateHz};
 use config::runtime::{ClockBinding, PairedPeer, SlotBindings};
 use serde::{Deserialize, Serialize};
 
@@ -370,10 +371,70 @@ pub struct SerializedInstance {
     /// so a reader sees the set the daemon holds.
     #[serde(default)]
     pub endpoints: Vec<InstanceEndpoint>,
+    /// The topics the instance publishes below their declared rate, as the
+    /// daemon's topic monitor last judged them, in the order of their names.
+    /// Empty for an instance with no such topic, and always on the wire so a
+    /// reader sees the list the daemon holds.
+    #[serde(default)]
+    pub flagged_topics: Vec<FlaggedTopic>,
     /// The instance's restart policy and how its restarts went, its fields
     /// beside the others on the wire.
     #[serde(flatten)]
     pub restart_status: RestartStatus,
+}
+
+/// A topic an instance publishes below the rate declared for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlaggedTopic {
+    /// The topic as a person reads it: its name, with the contract or the
+    /// pairing it belongs to, and the peer a pairing topic is published to.
+    pub topic: String,
+    pub declared_hz: RateHz,
+    /// The rate the daemon measured over the window of the topic.
+    pub measured_hz: MeasuredHz,
+}
+
+/// The health of an instance as `peppy stack list` shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceHealth {
+    /// The instance answers its health checks, and no topic is flagged.
+    Healthy,
+    /// The instance answers its health checks, and it publishes one topic or
+    /// more below its declared rate.
+    Degraded,
+    /// The instance does not answer its health checks.
+    Unhealthy,
+}
+
+impl InstanceHealth {
+    /// The health of an instance in `state` whose last health check gave
+    /// `healthy` and which publishes `flagged_topics` below their declared
+    /// rate, or `None` when it has no process to check. An instance that
+    /// answers no health check is unhealthy whatever its topics: liveness
+    /// comes first. The one rule `peppy stack list` and `peppy node info`
+    /// both read, so the two never show two healths for one instance.
+    pub fn of(
+        state: InstanceState,
+        healthy: bool,
+        flagged_topics: &[FlaggedTopic],
+    ) -> Option<Self> {
+        if !state.has_process() {
+            return None;
+        }
+        Some(match (healthy, flagged_topics.is_empty()) {
+            (false, _) => Self::Unhealthy,
+            (true, false) => Self::Degraded,
+            (true, true) => Self::Healthy,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Unhealthy => "unhealthy",
+        }
+    }
 }
 
 /// An instance's restart policy as the daemon resolved it and how its
@@ -425,8 +486,15 @@ impl SerializedInstance {
             slot_bindings: BTreeMap::new(),
             pairing_slots: BTreeMap::new(),
             endpoints: Vec::new(),
+            flagged_topics: Vec::new(),
             restart_status: RestartStatus::default(),
         }
+    }
+
+    /// The health of the instance as `peppy stack list` shows it, or `None`
+    /// when it has no process to check.
+    pub fn health(&self) -> Option<InstanceHealth> {
+        InstanceHealth::of(self.state, self.healthy, &self.flagged_topics)
     }
 }
 
@@ -599,6 +667,84 @@ mod tests {
                 .map(|(id, st)| SerializedInstance::of((*id).into(), *st))
                 .collect(),
         }
+    }
+
+    fn flagged(topic: &str) -> FlaggedTopic {
+        FlaggedTopic {
+            topic: topic.to_owned(),
+            declared_hz: RateHz::new(100.0).expect("a rate above zero"),
+            measured_hz: MeasuredHz::new(31.5).expect("a rate from zero up"),
+        }
+    }
+
+    /// Liveness comes first: an instance that answers no health check is
+    /// unhealthy whatever its topics, and a flagged topic makes a live one
+    /// degraded.
+    #[test]
+    fn the_health_of_an_instance_reads_liveness_then_its_flagged_topics() {
+        let instance = |healthy: bool, flagged_topics: Vec<FlaggedTopic>| SerializedInstance {
+            healthy,
+            flagged_topics,
+            ..SerializedInstance::of("arm_1".into(), InstanceState::Running)
+        };
+        assert_eq!(
+            instance(true, Vec::new()).health(),
+            Some(InstanceHealth::Healthy)
+        );
+        assert_eq!(
+            instance(true, vec![flagged("joint_state")]).health(),
+            Some(InstanceHealth::Degraded)
+        );
+        assert_eq!(
+            instance(false, Vec::new()).health(),
+            Some(InstanceHealth::Unhealthy)
+        );
+        assert_eq!(
+            instance(false, vec![flagged("joint_state")]).health(),
+            Some(InstanceHealth::Unhealthy)
+        );
+        assert_eq!(InstanceHealth::Healthy.as_str(), "healthy");
+        assert_eq!(InstanceHealth::Degraded.as_str(), "degraded");
+        assert_eq!(InstanceHealth::Unhealthy.as_str(), "unhealthy");
+    }
+
+    #[test]
+    fn an_instance_with_no_process_has_no_health() {
+        for state in [
+            InstanceState::Restarting,
+            InstanceState::Finished,
+            InstanceState::Failed,
+        ] {
+            assert_eq!(SerializedInstance::of("arm_1".into(), state).health(), None);
+        }
+        assert_eq!(
+            SerializedInstance::of("arm_1".into(), InstanceState::Starting).health(),
+            Some(InstanceHealth::Healthy)
+        );
+    }
+
+    #[test]
+    fn flagged_topics_round_trip_and_an_instance_with_none_writes_an_empty_list() {
+        let degraded = SerializedInstance {
+            flagged_topics: vec![flagged("joint_state"), flagged("state (contract arm:v1)")],
+            ..SerializedInstance::of("arm_1".into(), InstanceState::Running)
+        };
+        let json = serde_json::to_string(&degraded).expect("serialize");
+        assert!(
+            json.contains(
+                r#""flagged_topics":[{"topic":"joint_state","declared_hz":100.0,"measured_hz":31.5}"#
+            ),
+            "{json}"
+        );
+        let decoded: SerializedInstance = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, degraded);
+
+        let plain = SerializedInstance::of("arm_1".into(), InstanceState::Running);
+        let json = serde_json::to_string(&plain).expect("serialize");
+        assert!(json.contains(r#""flagged_topics":[]"#), "{json}");
+        let absent: SerializedInstance =
+            serde_json::from_str(&without_key(&json, "flagged_topics")).expect("deserialize");
+        assert_eq!(absent, plain);
     }
 
     #[test]

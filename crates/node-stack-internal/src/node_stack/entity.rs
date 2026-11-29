@@ -1,4 +1,4 @@
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ use core_node_api::encoding::{
     ArtifactPlatform, LaunchIdentity, NodeRunGoal, ObservationTargets, OciRepository,
 };
 use core_node_api::{
-    ExitCause, InstanceEndpoint, InstanceState, NodeStage as SerializedNodeStage, RestartStatus,
-    SerializedInstance, SerializedNode,
+    ExitCause, FlaggedTopic, InstanceEndpoint, InstanceState, NodeStage as SerializedNodeStage,
+    RestartStatus, SerializedInstance, SerializedNode,
 };
 use daemon_config::consts::PeppyDirs;
 use daemon_config::peppy_config::PackagesBaseUrl;
@@ -62,6 +62,7 @@ pub(super) fn serialize_node_entity(entity: &NodeEntity, core_node: &str) -> Ser
             .iter()
             .map(|i| SerializedInstance {
                 healthy: i.healthy(),
+                flagged_topics: i.flagged_topics(),
                 clock: i.clock().clone(),
                 slot_bindings: i.slot_bindings().clone(),
                 // Filled by the graph-level overlay in
@@ -2315,6 +2316,13 @@ pub struct TrackedNodeInstance {
     /// an entity write lock. `true` until a probe is observed to fail; surfaced
     /// by `stack list` so it reports health without a per-instance round-trip.
     healthy: Arc<AtomicBool>,
+    /// The topics the instance publishes below their declared rate, as the
+    /// daemon's topic monitor last judged them. Behind an `Arc` for the same
+    /// reason as `healthy`: the monitor writes it through the clone returned
+    /// by `NodeStack::find_by_instance_id`. Empty until the monitor flags a
+    /// topic; surfaced by `stack list`, which shows the instance as
+    /// `degraded`.
+    flagged_topics: Arc<Mutex<Vec<FlaggedTopic>>>,
     /// Set by the stop paths before they terminate this instance's process, so
     /// the process-exit watcher can tell a daemon-initiated stop (cooperative
     /// shutdown or force-kill) apart from a self-exit. When set, the watcher
@@ -2365,6 +2373,7 @@ impl TrackedNodeInstance {
             launch: None,
             copy: None,
             healthy: Arc::new(AtomicBool::new(true)),
+            flagged_topics: Arc::default(),
             stopping: Arc::new(AtomicBool::new(false)),
             shutdown_requests: 0,
             endpoints: Vec::new(),
@@ -2582,6 +2591,18 @@ impl TrackedNodeInstance {
         self.healthy.store(healthy, Ordering::Relaxed);
     }
 
+    /// The topics the instance publishes below their declared rate, as the
+    /// topic monitor last judged them. Empty until it flags one.
+    pub fn flagged_topics(&self) -> Vec<FlaggedTopic> {
+        self.flagged_topics.lock().clone()
+    }
+
+    /// Records the topics the topic monitor judges below their declared
+    /// rate. Takes `&self` for the same reason as [`Self::set_healthy`].
+    pub fn set_flagged_topics(&self, flagged_topics: Vec<FlaggedTopic>) {
+        *self.flagged_topics.lock() = flagged_topics;
+    }
+
     /// `true` once a stop path has claimed this instance for termination
     /// (see [`Self::mark_stopping`]): its exit is not recorded, and no restart
     /// starts it.
@@ -2747,8 +2768,9 @@ impl TrackedNodeInstance {
     /// Same-module mutator used by `NodeEntity::prepare_and_spawn` to start
     /// the next process of a `Restarting` instance: the slot is `Starting`
     /// again with a fresh incarnation, no pid, no endpoints, no start due, a
-    /// fresh health flag the last process's monitor cannot flip, and no
-    /// runtime config file (the spawn writes a new one).
+    /// fresh health flag and a fresh list of flagged topics that the monitors
+    /// of the last process cannot write, and no runtime config file (the
+    /// spawn writes a new one).
     fn begin_respawn(&mut self) {
         self.state = InstanceState::Starting;
         self.incarnation = next_incarnation();
@@ -2756,6 +2778,7 @@ impl TrackedNodeInstance {
         self.endpoints.clear();
         self.supervision.next_start = None;
         self.healthy = Arc::new(AtomicBool::new(true));
+        self.flagged_topics = Arc::default();
         if let Some(files) = self.spawn_files.take() {
             files.remove_config_and_key();
         }
@@ -4776,6 +4799,67 @@ mod tests {
         assert!(!token.is_cancelled());
         instance.mark_stopping();
         assert!(token.is_cancelled());
+    }
+
+    fn flagged_topic(topic: &str) -> FlaggedTopic {
+        FlaggedTopic {
+            topic: topic.to_owned(),
+            declared_hz: config::rate::RateHz::new(100.0).unwrap(),
+            measured_hz: config::rate::MeasuredHz::new(31.5).unwrap(),
+        }
+    }
+
+    /// `serialize_node_entity` copies the topics the topic monitor flagged
+    /// onto the `graph_json` wire, which is how `stack list` shows an
+    /// instance as degraded. A fresh instance has none.
+    #[test]
+    fn serialized_node_carries_the_flagged_topics_of_each_instance() {
+        let plain = TrackedNodeInstance::new(
+            Name::new("sensor-1").unwrap(),
+            InstanceState::Running,
+            BTreeMap::new(),
+        );
+        assert!(plain.flagged_topics().is_empty());
+        let slow = TrackedNodeInstance::new(
+            Name::new("sensor-2").unwrap(),
+            InstanceState::Running,
+            BTreeMap::new(),
+        );
+        slow.set_flagged_topics(vec![flagged_topic("frames")]);
+        // A clone of the slot, as a monitor holds it, writes the same list.
+        slow.clone()
+            .set_flagged_topics(vec![flagged_topic("frames"), flagged_topic("depth")]);
+
+        let entity = NodeEntity::from_snapshot(
+            sensor_config(),
+            PathBuf::from("/tmp/sensor/peppy.json5"),
+            Some(PathBuf::from("/tmp/sensor.sif")),
+            vec![plain, slow],
+        );
+        let serialized = serialize_node_entity(&entity, "core_a");
+        assert!(serialized.instances[0].flagged_topics.is_empty());
+        assert_eq!(
+            serialized.instances[1].flagged_topics,
+            vec![flagged_topic("frames"), flagged_topic("depth")]
+        );
+    }
+
+    /// A respawn starts with no flagged topic: the list of the previous
+    /// process does not carry over, and a monitor still holding the old list
+    /// writes to a detached one.
+    #[test]
+    fn a_respawn_starts_with_no_flagged_topic_on_a_fresh_list() {
+        let id = Name::new("waiting-9").unwrap();
+        let mut slot = waiting_instance(&id);
+        slot.set_flagged_topics(vec![flagged_topic("frames")]);
+        let previous = slot.clone();
+        slot.begin_respawn();
+        assert!(slot.flagged_topics().is_empty());
+        previous.set_flagged_topics(vec![flagged_topic("depth")]);
+        assert!(
+            slot.flagged_topics().is_empty(),
+            "the monitor of the last process cannot write the new list"
+        );
     }
 
     /// A respawn starts with a fresh health flag: the previous process's
