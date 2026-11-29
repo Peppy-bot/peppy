@@ -6,13 +6,14 @@
 //! ([`RateHz`]): they have no parameters.
 
 use crate::common::{AnyType, ParameterSchema, ParameterSpec, resolve_parameter_path};
-use crate::internal::rate::RateHz;
-use crate::{resolve_argument_path, type_token_name};
+use crate::internal::rate::{RateHz, WrittenRate};
+use crate::resolve_argument_path;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::collections::BTreeMap;
 use std::fmt;
 
 use super::TypeToken;
+use super::types::{PARAMETER_REFERENCE_OPEN, parameter_spec_display};
 
 /// The `rate_hz` of a `topics.emits` entry as it is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,17 +25,16 @@ pub enum TopicRate {
     Parameter(String),
 }
 
-/// What opens a reference to a parameter of the node.
-const PARAMETER_REFERENCE_OPEN: &str = "${parameters:";
-/// What closes it.
+/// What closes a reference to a parameter of the node, which
+/// [`PARAMETER_REFERENCE_OPEN`] opens.
 const PARAMETER_REFERENCE_CLOSE: &str = "}";
 
 impl TopicRate {
     /// The rate of an instance that runs with `arguments`: the written
     /// number, or the value of the parameter. `None` when the parameter gives
     /// no rate, because the instance has no value for it or because its value
-    /// is not a finite number above zero. A node that takes zero for "as fast
-    /// as possible" then declares no rate.
+    /// is not a number a [`RateHz`] holds. A node that takes zero for "as
+    /// fast as possible" then states no rate.
     pub fn resolve(&self, arguments: &BTreeMap<String, AnyType>) -> Option<RateHz> {
         match self {
             Self::Hz(rate) => Some(*rate),
@@ -70,16 +70,10 @@ impl TopicRate {
         match resolve_parameter_path(parameters, path) {
             None => Err(refusal("parameter not found in schema".to_owned())),
             Some(ParameterSpec::Primitive { kind, .. }) if is_number(kind) => Ok(()),
-            Some(ParameterSpec::Primitive { kind, .. }) => Err(refusal(format!(
+            Some(spec) => Err(refusal(format!(
                 "parameter must be a number, found \"{}\"",
-                type_token_name(kind)
+                parameter_spec_display(spec)
             ))),
-            Some(ParameterSpec::Array { .. }) => Err(refusal(
-                "parameter must be a number, found an array".to_owned(),
-            )),
-            Some(ParameterSpec::Group(_)) => Err(refusal(
-                "parameter must be a number, found a group".to_owned(),
-            )),
         }
     }
 }
@@ -128,18 +122,15 @@ fn number_of(value: &AnyType) -> Option<f64> {
 
 /// The dot path of the parameter that `written` refers to, when `written` is
 /// one whole reference: `${parameters:<name>}`, with a name of one or more
-/// segments joined by dots.
+/// segments joined by dots. Whether the node has such a parameter is for
+/// [`TopicRate::validate_parameter_ref`] to say.
 fn parameter_path(written: &str) -> Option<&str> {
     let path = written
         .strip_prefix(PARAMETER_REFERENCE_OPEN)?
         .strip_suffix(PARAMETER_REFERENCE_CLOSE)?;
-    let is_segment = |segment: &str| {
-        !segment.is_empty()
-            && segment
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    path.split('.').all(is_segment).then_some(path)
+    let is_one_reference = !path.contains(PARAMETER_REFERENCE_CLOSE);
+    let has_whole_segments = path.split('.').all(|segment| !segment.is_empty());
+    (is_one_reference && has_whole_segments).then_some(path)
 }
 
 impl fmt::Display for TopicRate {
@@ -173,41 +164,30 @@ impl<'de> Deserialize<'de> for TopicRate {
     }
 }
 
-/// Reads a rate from a number, or from a string that refers to a parameter.
+/// Reads a rate from a number, as [`WrittenRate`] reads it, or from a string
+/// that refers to a parameter.
 struct WrittenTopicRate;
-
-impl WrittenTopicRate {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a written whole number of hertz is far below the 2^53 a float holds exactly"
-    )]
-    fn hz<E: de::Error>(hz: impl Into<i128>) -> Result<TopicRate, E> {
-        RateHz::new(hz.into() as f64)
-            .map(TopicRate::Hz)
-            .map_err(E::custom)
-    }
-}
 
 impl de::Visitor<'_> for WrittenTopicRate {
     type Value = TopicRate;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "a rate: a finite number of hertz above zero, or the reference \
+            "a rate: a number of hertz above zero, or the reference \
              `${parameters:<name>}` to the parameter that holds it",
         )
     }
 
     fn visit_f64<E: de::Error>(self, hz: f64) -> Result<TopicRate, E> {
-        RateHz::new(hz).map(TopicRate::Hz).map_err(E::custom)
+        WrittenRate.visit_f64(hz).map(TopicRate::Hz)
     }
 
     fn visit_u64<E: de::Error>(self, hz: u64) -> Result<TopicRate, E> {
-        Self::hz(hz)
+        WrittenRate.visit_u64(hz).map(TopicRate::Hz)
     }
 
     fn visit_i64<E: de::Error>(self, hz: i64) -> Result<TopicRate, E> {
-        Self::hz(hz)
+        WrittenRate.visit_i64(hz).map(TopicRate::Hz)
     }
 
     fn visit_str<E: de::Error>(self, written: &str) -> Result<TopicRate, E> {
@@ -262,14 +242,19 @@ mod tests {
             parse("\"${parameters:video.fps}\""),
             Ok(parameter("video.fps"))
         );
+        assert_eq!(
+            parse("\"${parameters:frame-rate}\""),
+            Ok(parameter("frame-rate")),
+            "the schema of the node says whether it has the parameter"
+        );
     }
 
     #[test]
     fn a_number_that_is_no_rate_is_refused() {
-        for written in ["0", "-30", "Infinity", "NaN"] {
+        for written in ["0", "-30", "Infinity", "NaN", "1e-20", "1e19"] {
             let error = parse(written).expect_err(written);
             assert!(
-                error.contains("a rate is a finite number of hertz above zero"),
+                error.contains("a rate is a number of hertz above zero"),
                 "{written}: {error}"
             );
         }
@@ -372,8 +357,8 @@ mod tests {
             ("video.missing", "parameter not found in schema"),
             ("name", "parameter must be a number, found \"string\""),
             ("on", "parameter must be a number, found \"bool\""),
-            ("video", "parameter must be a number, found a group"),
-            ("gains", "parameter must be a number, found an array"),
+            ("video", "parameter must be a number, found \"object\""),
+            ("gains", "parameter must be a number, found \"array\""),
         ] {
             assert_eq!(
                 parameter(path).validate_parameter_ref(&parameters),

@@ -369,27 +369,24 @@ impl RateCheck {
     /// declared rate under a state that takes none, are refused.
     fn read(state: topics_capnp::RateState, declared_hz: f64) -> Result<Self> {
         use topics_capnp::RateState as W;
-        if state == W::Unchecked {
-            if declared_hz == 0.0 {
-                return Ok(Self::Unchecked);
-            }
-            return Err(crate::Error::Decoding(format!(
+        let checked = |check: fn(RateHz) -> Self| {
+            RateHz::new(declared_hz).map(check).map_err(|error| {
+                crate::Error::Decoding(format!("the declared rate of a checked topic: {error}"))
+            })
+        };
+        match state {
+            W::Unchecked if declared_hz == 0.0 => Ok(Self::Unchecked),
+            W::Unchecked => Err(crate::Error::Decoding(format!(
                 "a topic with the declared rate {declared_hz} is not unchecked"
-            )));
+            ))),
+            W::Pending => checked(Self::Pending),
+            W::OnRate => checked(Self::OnRate),
+            W::BelowRate => checked(Self::BelowRate),
         }
-        let declared = RateHz::new(declared_hz).map_err(|error| {
-            crate::Error::Decoding(format!("the declared rate of a checked topic: {error}"))
-        })?;
-        Ok(match state {
-            W::Unchecked => unreachable!("an unchecked topic returned above"),
-            W::Pending => Self::Pending(declared),
-            W::OnRate => Self::OnRate(declared),
-            W::BelowRate => Self::BelowRate(declared),
-        })
     }
 }
 
-/// Writes a rate measured over the window of a topic; `None` is a rate the
+/// Writes a rate measured over a window; `None` is a rate the
 /// daemon does not know yet.
 fn write_rate(mut rate: topics_capnp::measured_rate::Builder<'_>, measured: Option<MeasuredHz>) {
     rate.set_known(measured.is_some());
@@ -457,8 +454,9 @@ pub struct TopicSource {
     pub from: ProducerRef,
     /// The messages that arrived since the subscription was declared.
     pub received: u64,
-    /// The rate measured over the window of the topic, in hertz; `None`
-    /// while the daemon has not measured the source for one full window.
+    /// The rate at which the messages arrive, in hertz, over the last 5
+    /// seconds; `None` while the daemon has not followed the source for that
+    /// long.
     pub rate_hz: Option<MeasuredHz>,
     /// The messages the publisher sent and the transport did not deliver.
     pub transport_lost: u64,
@@ -788,8 +786,8 @@ mod tests {
         }
     }
 
-    fn measured(hz: f64) -> Option<MeasuredHz> {
-        Some(MeasuredHz::new(hz).expect("a rate from zero up"))
+    fn measured(hz: f64) -> MeasuredHz {
+        MeasuredHz::new(hz).expect("a rate from zero up")
     }
 
     fn published(check: RateCheck, rate_hz: Option<MeasuredHz>) -> PublishedTopic {
@@ -812,7 +810,7 @@ mod tests {
             name: frames(),
             from: ProducerRef::new("core_a", "camera_1"),
             received: 4_100,
-            rate_hz: measured(29.5),
+            rate_hz: Some(measured(29.5)),
             transport_lost: 7,
             delivery,
         }
@@ -906,11 +904,11 @@ mod tests {
     #[test]
     fn each_rate_check_round_trips_with_its_declared_rate() {
         for (check, rate_hz) in [
-            (RateCheck::Unchecked, measured(12.5)),
+            (RateCheck::Unchecked, Some(measured(12.5))),
             (RateCheck::Unchecked, None),
             (RateCheck::Pending(rate(100.0)), None),
-            (RateCheck::OnRate(rate(100.0)), measured(99.7)),
-            (RateCheck::BelowRate(rate(100.0)), measured(0.0)),
+            (RateCheck::OnRate(rate(100.0)), Some(measured(99.7))),
+            (RateCheck::BelowRate(rate(100.0)), Some(measured(0.0))),
         ] {
             let sent = response(vec![published(check, rate_hz)], Vec::new());
             assert_eq!(round_trip(&sent), sent, "{check:?}");
@@ -937,7 +935,7 @@ mod tests {
 
     #[test]
     fn a_pairing_topic_round_trips_with_the_peer_it_is_published_to() {
-        let mut topic = published(RateCheck::OnRate(rate(100.0)), measured(100.0));
+        let mut topic = published(RateCheck::OnRate(rate(100.0)), Some(measured(100.0)));
         topic.name = TopicName {
             owner_kind: TopicOwnerKind::Pairing,
             owner_name: "arm_link".to_string(),
@@ -1022,7 +1020,10 @@ mod tests {
     #[test]
     fn a_checked_state_with_no_declared_rate_is_refused() {
         let sent = response(
-            vec![published(RateCheck::OnRate(rate(100.0)), measured(99.0))],
+            vec![published(
+                RateCheck::OnRate(rate(100.0)),
+                Some(measured(99.0)),
+            )],
             Vec::new(),
         );
         let bytes = with_published_edited(&sent, |mut topic| topic.set_declared_hz(0.0));
@@ -1044,7 +1045,7 @@ mod tests {
     #[test]
     fn a_known_rate_that_is_no_rate_is_refused() {
         let sent = response(
-            vec![published(RateCheck::Unchecked, measured(1.0))],
+            vec![published(RateCheck::Unchecked, Some(measured(1.0)))],
             Vec::new(),
         );
         for hz in [-1.0, f64::NAN, f64::INFINITY] {

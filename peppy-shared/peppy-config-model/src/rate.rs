@@ -11,10 +11,11 @@
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::fmt;
+use std::time::Duration;
 
-/// A declared rate in hertz: a finite number above zero. It serializes as
-/// that number.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+/// A declared rate in hertz: a number from [`RateHz::MIN_HZ`] to
+/// [`RateHz::MAX_HZ`]. It serializes as that number.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct RateHz(f64);
 
@@ -23,10 +24,17 @@ pub struct RateHz(f64);
 impl Eq for RateHz {}
 
 impl RateHz {
-    /// The rate of `hz` hertz, refused when `hz` is not a finite number above
-    /// zero.
+    /// The lowest rate: one message in a thousand million seconds, about 32
+    /// years.
+    pub const MIN_HZ: f64 = 1e-9;
+    /// The highest rate: one message each nanosecond, the shortest time a
+    /// [`Duration`] tells apart.
+    pub const MAX_HZ: f64 = 1e9;
+
+    /// The rate of `hz` hertz, refused when `hz` is not a number from
+    /// [`Self::MIN_HZ`] to [`Self::MAX_HZ`].
     pub fn new(hz: f64) -> Result<Self, RateOutOfRange> {
-        if hz.is_finite() && hz > 0.0 {
+        if (Self::MIN_HZ..=Self::MAX_HZ).contains(&hz) {
             return Ok(Self(hz));
         }
         Err(RateOutOfRange {
@@ -36,6 +44,12 @@ impl RateHz {
 
     pub const fn get(self) -> f64 {
         self.0
+    }
+
+    /// The time between two messages at this rate: from one nanosecond to a
+    /// thousand million seconds, which a [`Duration`] holds.
+    pub fn period(self) -> Duration {
+        Duration::from_secs_f64(1.0 / self.0)
     }
 }
 
@@ -47,7 +61,7 @@ impl fmt::Display for RateHz {
 
 /// A measured rate in hertz: a finite number from zero up. A topic that
 /// publishes nothing has the rate zero. It serializes as that number.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct MeasuredHz(f64);
 
@@ -95,12 +109,26 @@ impl MeasuredHz {
 }
 
 impl fmt::Display for MeasuredHz {
-    /// The rate with at most one decimal, which is what a person compares
-    /// with a declared rate.
+    /// The rate with three significant digits, or as a whole number from
+    /// 100 Hz up: what a person compares with a declared rate, for a slow
+    /// topic as for a fast one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rounded = (self.0 * 10.0).round() / 10.0;
-        write!(f, "{rounded} Hz")
+        write!(f, "{} Hz", three_significant_digits(self.0))
     }
+}
+
+/// `hz`, a finite number from zero up, rounded to three significant digits,
+/// or to a whole number when it has three digits or more before the point.
+fn three_significant_digits(hz: f64) -> f64 {
+    if hz == 0.0 {
+        return 0.0;
+    }
+    // The digits before the point: 1 for a number from 1 up to 10, 0 or
+    // below for a number below 1.
+    let digits_before_point = hz.log10().floor() + 1.0;
+    let decimals = (3.0 - digits_before_point).max(0.0);
+    let scale = 10f64.powf(decimals);
+    (hz * scale).round() / scale
 }
 
 impl<'de> Deserialize<'de> for MeasuredHz {
@@ -116,18 +144,16 @@ pub struct NotAMeasuredRate {
     written: String,
 }
 
-/// A written rate that is not a finite number of hertz above zero.
+/// A written rate that is not a number of hertz from [`RateHz::MIN_HZ`] to
+/// [`RateHz::MAX_HZ`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("a rate is a finite number of hertz above zero, got {written}")]
+#[error(
+    "a rate is a number of hertz above zero, from {min} to {max}, got {written}",
+    min = RateHz::MIN_HZ,
+    max = RateHz::MAX_HZ
+)]
 pub struct RateOutOfRange {
     written: String,
-}
-
-impl RateOutOfRange {
-    /// The refused value as it was written.
-    pub fn written(&self) -> &str {
-        &self.written
-    }
 }
 
 /// The rate a launcher states for one topic an instance emits.
@@ -149,13 +175,18 @@ impl TopicRateOverride {
         self.link_id.as_deref() == link_id && self.name == name
     }
 
-    /// The topic as a message names it: its name, with the `link_id` of its
-    /// entry when it has one.
+    /// The topic as a message names it.
     pub fn topic_label(&self) -> String {
-        match &self.link_id {
-            Some(link_id) => format!("`{}` (link_id `{link_id}`)", self.name),
-            None => format!("`{}`", self.name),
-        }
+        emitted_topic_label(self.link_id.as_deref(), &self.name)
+    }
+}
+
+/// The `topics.emits` entry `(link_id, name)` as a message names it: its
+/// name, with the `link_id` of the entry when it has one.
+pub(crate) fn emitted_topic_label(link_id: Option<&str>, name: &str) -> String {
+    match link_id {
+        Some(link_id) => format!("`{name}` (link_id `{link_id}`)"),
+        None => format!("`{name}`"),
     }
 }
 
@@ -221,34 +252,38 @@ impl<'de> Deserialize<'de> for RateHz {
 }
 
 /// Reads a rate from the number it is written as, whole or not.
-struct WrittenRate;
+pub(crate) struct WrittenRate;
 
 impl de::Visitor<'_> for WrittenRate {
     type Value = RateHz;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a rate: a finite number of hertz above zero")
+        formatter.write_str("a rate: a number of hertz above zero")
     }
 
     fn visit_f64<E: de::Error>(self, hz: f64) -> Result<RateHz, E> {
         RateHz::new(hz).map_err(E::custom)
     }
 
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a written whole number of hertz is far below the 2^53 a float holds exactly"
-    )]
     fn visit_u64<E: de::Error>(self, hz: u64) -> Result<RateHz, E> {
-        self.visit_f64(hz as f64)
+        self.visit_f64(whole_hz(hz))
     }
 
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a written whole number of hertz is far below the 2^53 a float holds exactly"
-    )]
     fn visit_i64<E: de::Error>(self, hz: i64) -> Result<RateHz, E> {
-        self.visit_f64(hz as f64)
+        self.visit_f64(whole_hz(hz))
     }
+}
+
+/// A rate written as the whole number `hz`, as the number a [`RateHz`] is
+/// made of. A whole number too large for a float to hold exactly is far
+/// above [`RateHz::MAX_HZ`], and is refused as the float nearest to it.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a whole number that loses precision is above the highest rate, and is refused as \
+              the float nearest to it"
+)]
+fn whole_hz(hz: impl Into<i128>) -> f64 {
+    hz.into() as f64
 }
 
 #[cfg(test)]
@@ -276,14 +311,59 @@ mod tests {
         for written in ["0", "0.0", "-5", "-0.5", "Infinity", "-Infinity", "NaN"] {
             let error = parse(written).expect_err(written);
             assert!(
-                error.contains("a rate is a finite number of hertz above zero"),
+                error.contains(
+                    "a rate is a number of hertz above zero, from 0.000000001 to 1000000000"
+                ),
                 "{written}: {error}"
             );
         }
         assert_eq!(
-            RateHz::new(-5.0).expect_err("a negative rate").written(),
-            "-5"
+            RateHz::new(-5.0).expect_err("a negative rate").to_string(),
+            "a rate is a number of hertz above zero, from 0.000000001 to 1000000000, got -5"
         );
+    }
+
+    /// A rate has a period that a `Duration` holds: the lowest and the
+    /// highest rate are accepted, and a rate past either one is refused, a
+    /// whole number too large for a float included.
+    #[test]
+    fn a_rate_is_from_one_message_in_a_thousand_million_seconds_to_one_each_nanosecond() {
+        assert_eq!(parse("1e-9"), Ok(rate(RateHz::MIN_HZ)));
+        assert_eq!(parse("1e9"), Ok(rate(RateHz::MAX_HZ)));
+        assert_eq!(parse("1000000000"), Ok(rate(RateHz::MAX_HZ)));
+        for written in ["0.9e-9", "1e-20", "5e-324", "1000000001", "1e19", "1e300"] {
+            let error = parse(written).expect_err(written);
+            assert!(
+                error.contains("a rate is a number of hertz"),
+                "{written}: {error}"
+            );
+        }
+        // JSON5 itself refuses a whole number above the 64 bits it reads.
+        parse("10000000000000000000").expect_err("a whole number above 64 bits");
+    }
+
+    #[test]
+    fn the_period_of_a_rate_is_the_time_between_two_messages() {
+        assert_eq!(rate(100.0).period(), Duration::from_millis(10));
+        assert_eq!(rate(0.2).period(), Duration::from_secs(5));
+        assert_eq!(rate(RateHz::MAX_HZ).period(), Duration::from_nanos(1));
+        // The longest period, to the precision of a float.
+        let longest = rate(RateHz::MIN_HZ).period();
+        assert!(
+            Duration::from_secs(999_999_999) < longest
+                && longest <= Duration::from_secs(1_000_000_000),
+            "{longest:?}"
+        );
+    }
+
+    /// The plan of an instance travels as JSON5, which writes a float that is
+    /// a whole number with no point: each rate reads back as itself.
+    #[test]
+    fn each_rate_reads_back_from_json5() {
+        for hz in [RateHz::MIN_HZ, 0.07, 29.97, 100.0, RateHz::MAX_HZ] {
+            let written = serde_json5::to_string(&rate(hz)).expect("a written rate");
+            assert_eq!(parse(&written), Ok(rate(hz)), "{written}");
+        }
     }
 
     #[test]
@@ -306,12 +386,6 @@ mod tests {
     fn a_rate_displays_with_its_unit() {
         assert_eq!(rate(100.0).to_string(), "100 Hz");
         assert_eq!(rate(29.97).to_string(), "29.97 Hz");
-    }
-
-    #[test]
-    fn rates_compare_as_their_numbers() {
-        assert_eq!(rate(30.0), rate(30.0));
-        assert!(rate(30.0) < rate(60.0));
     }
 
     fn measured(hz: f64) -> MeasuredHz {
@@ -350,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn a_measured_rate_round_trips_and_displays_with_one_decimal() {
+    fn a_measured_rate_round_trips() {
         let written = serde_json::to_string(&measured(31.25)).unwrap();
         assert_eq!(written, "31.25");
         assert_eq!(
@@ -358,9 +432,30 @@ mod tests {
             measured(31.25)
         );
         serde_json::from_str::<MeasuredHz>("-1.0").expect_err("a negative rate");
-        assert_eq!(measured(31.25).to_string(), "31.3 Hz");
-        assert_eq!(measured(100.0).to_string(), "100 Hz");
-        assert_eq!(MeasuredHz::ZERO.to_string(), "0 Hz");
+    }
+
+    /// Three significant digits tell a slow topic from a silent one, and a
+    /// measured rate from the declared rate it is just below.
+    #[test]
+    fn a_measured_rate_displays_with_three_significant_digits() {
+        for (hz, shown) in [
+            (0.0, "0 Hz"),
+            (0.000_123_4, "0.000123 Hz"),
+            (0.051, "0.051 Hz"),
+            (0.07, "0.07 Hz"),
+            (0.999_9, "1 Hz"),
+            (1.0, "1 Hz"),
+            (9.996, "10 Hz"),
+            (29.97, "30 Hz"),
+            (31.24, "31.2 Hz"),
+            (31.25, "31.3 Hz"),
+            (99.96, "100 Hz"),
+            (100.0, "100 Hz"),
+            (999.6, "1000 Hz"),
+            (1234.5, "1235 Hz"),
+        ] {
+            assert_eq!(measured(hz).to_string(), shown, "{hz}");
+        }
     }
 
     fn parse_overrides(written: &str) -> Result<TopicRateOverrides, String> {

@@ -421,7 +421,7 @@ fn validate_topic_rates(interfaces: &Interfaces, parameters: &ParameterSchema) -
         };
         rate.validate_parameter_ref(parameters).map_err(|invalid| {
             ParsingError::InvalidRateParameterRef {
-                topic: topic.name().to_owned(),
+                topic: crate::internal::rate::emitted_topic_label(topic.link_id(), topic.name()),
                 parameter: invalid.parameter,
                 reason: invalid.reason,
             }
@@ -2410,29 +2410,32 @@ mod tests {
 
     #[test]
     fn a_rate_that_refers_to_no_number_of_the_parameters_is_refused() {
-        for (emit, parameter, reason) in [
+        for (emit, topic, parameter, reason) in [
             (
                 r#"{ link_id: "arm", name: "state", rate_hz: "${parameters:missing}" }"#,
+                "`state` (link_id `arm`)",
                 "missing",
                 "parameter not found in schema",
             ),
             (
                 r#"{ name: "frames", description: "A test member.", rate_hz: "${parameters:label}" }"#,
+                "`frames`",
                 "label",
                 "parameter must be a number, found \"string\"",
             ),
             (
                 r#"{ name: "frames", description: "A test member.", rate_hz: "${parameters:video}" }"#,
+                "`frames`",
                 "video",
-                "parameter must be a number, found a group",
+                "parameter must be a number, found \"object\"",
             ),
         ] {
             let json5 = node_emitting(r#"{ label: "string", video: { fps: "f64" } }"#, emit);
             let error = parse_error(&json5);
             assert_matches!(
                 &error,
-                ParsingError::InvalidRateParameterRef { parameter: p, reason: r, .. }
-                    if p == parameter && r == reason,
+                ParsingError::InvalidRateParameterRef { topic: t, parameter: p, reason: r }
+                    if t == topic && p == parameter && r == reason,
                 "expected InvalidRateParameterRef({parameter}), got: {error:?}"
             );
         }

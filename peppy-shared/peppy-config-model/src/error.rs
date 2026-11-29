@@ -435,7 +435,7 @@ pub enum ParsingError {
     #[error("Invalid parameter reference `${{parameters:{0}}}` in mount path: {1}")]
     InvalidMountPathParameterRef(String, String),
     #[error(
-        "Invalid parameter reference `${{parameters:{parameter}}}` in the `rate_hz` of the emitted topic `{topic}`: {reason}"
+        "Invalid parameter reference `${{parameters:{parameter}}}` in the `rate_hz` of the emitted topic {topic}: {reason}"
     )]
     InvalidRateParameterRef {
         topic: String,

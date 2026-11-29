@@ -116,8 +116,8 @@ enum RateState {
     belowRate @3;
 }
 
-# A rate measured over the window of the topic. `known` is false while the
-# daemon has not measured the topic for one full window, and `hz` is then 0.
+# A rate measured over a window. `known` is false while the daemon has not
+# measured for one full window, and `hz` is then 0.
 struct MeasuredRate {
     known @0 :Bool;
     hz @1 :Float64;
@@ -137,6 +137,8 @@ struct PublishedTopic {
     toInstanceId @6 :Text;
     # The messages the node put on the wire since it declared the publisher.
     published @7 :UInt64;
+    # The rate over the window of the topic: 5 seconds, or 5 periods of the
+    # declared rate when that is longer.
     rate @8 :MeasuredRate;
     # The rate declared for the topic, in hertz, or 0 when none is declared.
     declaredHz @9 :Float64;
@@ -165,6 +167,7 @@ struct TopicSource {
     fromInstanceId @3 :Text;
     # The messages that arrived since the subscription was declared.
     received @4 :UInt64;
+    # The rate over the last 5 seconds.
     rate @5 :MeasuredRate;
     # The messages the publisher sent and the transport did not deliver.
     transportLost @6 :UInt64;

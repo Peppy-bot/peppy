@@ -632,6 +632,19 @@ mod tests {
                     info.instances[1].pairing_slots.is_empty(),
                     "empty pairing_slots should round-trip as empty"
                 );
+                assert_eq!(
+                    info.instances[0].flagged_topics,
+                    vec![FlaggedTopic {
+                        topic: "state (contract arm:v1)".to_string(),
+                        declared_hz: config::rate::RateHz::new(100.0).unwrap(),
+                        measured_hz: config::rate::MeasuredHz::new(31.5).unwrap(),
+                    }],
+                    "the flagged topics round-trip with their two rates"
+                );
+                assert!(
+                    info.instances[1].flagged_topics.is_empty(),
+                    "an instance with no flagged topic round-trips the empty list"
+                );
                 assert!(
                     info.instances[0].healthy,
                     "healthy=true should round-trip for the first instance"

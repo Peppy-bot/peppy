@@ -2172,6 +2172,10 @@ pub struct ContainerConfig {
     pub lima_shell_extra_args: Option<Vec<String>>,
 }
 
+/// What opens a reference to a parameter of the node, in a mount path and in
+/// the `rate_hz` of an emitted topic. A `}` closes it.
+pub(super) const PARAMETER_REFERENCE_OPEN: &str = "${parameters:";
+
 /// Extract all `${parameters:...}` references from a mount path string.
 ///
 /// Returns the dot-path portion of each reference (e.g., `"device_path"` or
@@ -2179,8 +2183,8 @@ pub struct ContainerConfig {
 fn extract_parameter_refs(mount_path: &str) -> Vec<&str> {
     let mut refs = Vec::new();
     let mut remaining = mount_path;
-    while let Some(start) = remaining.find("${parameters:") {
-        let after_prefix = &remaining[start + "${parameters:".len()..];
+    while let Some(start) = remaining.find(PARAMETER_REFERENCE_OPEN) {
+        let after_prefix = &remaining[start + PARAMETER_REFERENCE_OPEN.len()..];
         let Some(end) = after_prefix.find('}') else {
             break;
         };
@@ -2206,7 +2210,7 @@ impl ContainerConfig {
             let src = mount.split(':').next().unwrap_or(mount);
             // Skip blocked-path check when the source contains parameter references
             // (the actual path is resolved at runtime).
-            if src.contains("${parameters:") {
+            if src.contains(PARAMETER_REFERENCE_OPEN) {
                 continue;
             }
             if is_blocked_mount_source(src) {
@@ -2261,8 +2265,9 @@ impl ContainerConfig {
     }
 }
 
-/// Human-readable display for a [`ParameterSpec`] used in mount-path error messages.
-fn parameter_spec_display(spec: &ParameterSpec) -> &'static str {
+/// Human-readable display for a [`ParameterSpec`], used in the error
+/// messages of a parameter reference.
+pub(super) fn parameter_spec_display(spec: &ParameterSpec) -> &'static str {
     match spec {
         ParameterSpec::Primitive { kind, .. } => type_token_name(kind),
         ParameterSpec::Array { .. } => "array",
