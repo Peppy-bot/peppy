@@ -320,14 +320,22 @@ impl PeerClocks {
     /// [`CLOCK_EXCHANGES`] with the daemon of `peer`. A peer that does not
     /// answer an exchange is not asked again: with no answer to the first
     /// one it has no clock to give, and after it the daemon keeps the best
-    /// of the exchanges it has. So one measurement waits for one answer that
-    /// does not come at the most.
+    /// of the exchanges it has. A peer that answers slowly is not asked
+    /// again either, once the measurement took the budget of one exchange.
+    /// So one measurement lasts less than the budgets of two exchanges, and
+    /// the answer to `stack_topics` does not wait longer for a slow peer.
     async fn measure(&self, peer: &str) -> std::result::Result<ClockSync, String> {
+        let inner = &self.0;
+        let started = inner.time.now();
         let mut best = self
             .exchange(peer)
             .await
             .map_err(|error| error.to_string())?;
         for _ in 1..CLOCK_EXCHANGES {
+            let took = inner.time.now().saturating_duration_since(started);
+            if took >= inner.exchange_timeout {
+                break;
+            }
             let Ok(sync) = self.exchange(peer).await else {
                 break;
             };
@@ -569,6 +577,58 @@ mod tests {
             local.read(),
             5,
             "two exchanges answered, the third one started, and no other was tried"
+        );
+    }
+
+    /// A peer that answers slowly is not asked for each of its exchanges: the
+    /// measurement ends once it took the budget of one exchange, and keeps
+    /// the best exchange it has.
+    #[tokio::test]
+    async fn a_slow_peer_ends_the_measurement_at_the_budget_of_one_exchange() {
+        /// How long the peer takes for each answer: the budget of one
+        /// exchange is 1 s, so the second answer comes after it.
+        const ANSWER_TIME: Duration = Duration::from_millis(600);
+        let messenger = started_mock_messenger().await;
+        let time = ManualTime::new();
+        let local = ScriptedClock::reading(&[
+            1_000, 1_400, // round trip 400
+            2_000, 2_200, // round trip 200
+            3_000, 3_100, 4_000, 4_100, 5_000, 5_100,
+        ]);
+        let mut endpoint = ServiceMessenger::listen(
+            &messenger,
+            PEER,
+            "peer_daemon",
+            SenderTarget::node(PEER, names::CORE_NODE_TAG).expect("a core node target"),
+            ServiceId::Clock.name(),
+        )
+        .await
+        .expect("the peer daemon listens");
+        let _peer = peppylib::runtime::spawn({
+            let time = time.clone();
+            async move {
+                endpoint
+                    .handle_requests(move |request| {
+                        // The time of the daemon moves while the peer answers.
+                        time.advance(ANSWER_TIME);
+                        std::future::ready(answer_clock(&request, Some((1_700, 1_700))))
+                    })
+                    .await
+            }
+        });
+
+        let clocks = peer_clocks(&messenger, Arc::clone(&local), &time);
+        assert!(matches!(
+            clocks.clock_of(PEER).await,
+            ProducerClock::Peer {
+                round_trip_ns: 200,
+                ..
+            }
+        ));
+        assert_eq!(
+            local.read(),
+            6,
+            "two exchanges, which took 1.2 s together, and no third one"
         );
     }
 
