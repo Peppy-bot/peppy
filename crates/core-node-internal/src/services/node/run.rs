@@ -1967,8 +1967,8 @@ async fn process_node_run(
                 .record_watchers(instance_id_str, &lifecycle_watchers);
 
             // Cancelled by the exit watcher once the node's process
-            // exits on its own, which ends the health monitor's probes
-            // of that process.
+            // exits on its own, which ends the probes of the health
+            // monitor and of the topic monitor of that process.
             let instance_done = CancellationToken::new();
             let stack_log = StackLog::for_instance(
                 &ctx.action.peppy_dirs,
@@ -1986,6 +1986,48 @@ async fn process_node_run(
                     attempt: respawn.attempt.get(),
                 });
             }
+
+            // The topics the instance publishes and reads, with the rate
+            // declared for each one: from the manifest, the documents the
+            // code of the node was generated from, the arguments of the
+            // instance and the rates its launcher states. Its monitor
+            // starts before the exit watcher, so it follows the watch of
+            // this process before an exit can start the next one.
+            let topics = InstanceTopics::resolve(
+                &node_config,
+                &DocumentRates::read(entity_handle.read().documents()),
+                &runtime_config.node_instance.arguments,
+                &goal.instance_plan.topic_rates,
+            );
+            spawn_topic_monitor(TopicMonitorParams {
+                node: MeasuredNode {
+                    messenger: ctx.action.messenger.clone(),
+                    core_node_name: ctx.action.core_node_name.clone(),
+                    caller_instance_id: ctx.action.caller_instance_id.clone(),
+                    node_name: runtime_config.node_name.as_str().to_owned(),
+                    node_tag: tag.clone(),
+                    instance_id: instance_id.clone(),
+                },
+                node_stack: Arc::clone(&ctx.action.node_stack),
+                stack_log: stack_log.clone(),
+                monitoring: ctx.action.topic_monitoring.clone(),
+                watch: InstanceWatch::new(
+                    config::runtime::ProducerRef::new(
+                        runtime_config.bound_core_node.as_str(),
+                        instance_id.as_str(),
+                    ),
+                    runtime_config.node_name.as_str(),
+                    &tag,
+                    topics,
+                ),
+                pairing_slots: node_config
+                    .manifest
+                    .depends_on
+                    .as_ref()
+                    .map_or_default(|depends_on| depends_on.pairings.clone()),
+                shutdown_token: ctx.action.shutdown_token.clone(),
+                instance_done: instance_done.clone(),
+            });
 
             spawn_exit_watcher(ExitWatcherParams {
                 child: committed_child,
@@ -2011,51 +2053,11 @@ async fn process_node_run(
                 target_instance_id: instance_id.clone(),
                 node_tag: tag.clone(),
                 node_stack: Arc::clone(&ctx.action.node_stack),
-                stack_log: stack_log.clone(),
+                stack_log,
                 policy: ctx.action.health_monitor,
                 shutdown_token: ctx.action.shutdown_token.clone(),
-                instance_done: instance_done.clone(),
-                restart_policy: restart.declaration.policy(),
-            });
-
-            // The topics the instance publishes and reads, with the rate
-            // declared for each one: from the manifest, the documents the
-            // code of the node was generated from, the arguments of the
-            // instance and the rates its launcher states.
-            let topics = InstanceTopics::resolve(
-                &node_config,
-                &DocumentRates::read(entity_handle.read().documents()),
-                &runtime_config.node_instance.arguments,
-                &goal.instance_plan.topic_rates,
-            );
-            spawn_topic_monitor(TopicMonitorParams {
-                node: MeasuredNode {
-                    messenger: ctx.action.messenger.clone(),
-                    core_node_name: ctx.action.core_node_name.clone(),
-                    caller_instance_id: ctx.action.caller_instance_id.clone(),
-                    node_name: runtime_config.node_name.as_str().to_owned(),
-                    node_tag: tag.clone(),
-                    instance_id: instance_id.clone(),
-                },
-                node_stack: Arc::clone(&ctx.action.node_stack),
-                stack_log,
-                monitoring: ctx.action.topic_monitoring.clone(),
-                watch: InstanceWatch::new(
-                    config::runtime::ProducerRef::new(
-                        runtime_config.bound_core_node.as_str(),
-                        instance_id.as_str(),
-                    ),
-                    runtime_config.node_name.as_str(),
-                    &tag,
-                    topics,
-                ),
-                pairing_slots: node_config
-                    .manifest
-                    .depends_on
-                    .as_ref()
-                    .map_or_default(|depends_on| depends_on.pairings.clone()),
-                shutdown_token: ctx.action.shutdown_token.clone(),
                 instance_done,
+                restart_policy: restart.declaration.policy(),
             });
 
             // The instance is Running: notify the observation

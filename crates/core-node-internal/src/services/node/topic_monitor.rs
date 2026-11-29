@@ -17,7 +17,7 @@
 
 use super::common::unanswered;
 use super::stack_log::{StackLog, StackLogEvent};
-use super::topic_watch::{InstanceWatch, RateEdge, TopicWatches};
+use super::topic_watch::{InstanceWatch, RateEdge, TopicRateChange, TopicWatches};
 use config::node::PairingParticipantDependency;
 use config::runtime::Name;
 use core_node_api::ServiceId;
@@ -130,6 +130,13 @@ pub(crate) struct TopicMonitorParams {
 /// measurements every [`TopicMonitorPolicy::interval`], on the time of the
 /// stack, and follows them in the watch of the instance.
 ///
+/// The caller spawns the monitor once the process committed, before the exit
+/// watcher of the process exists. The monitor takes the slot of the instance
+/// and follows its watch before it returns: no exit of the process, and so no
+/// restart that follows one, comes first, so the slot and the watch are the
+/// ones of this process. A task that took them when it first ran could take
+/// the slot of the next process and replace its watch.
+///
 /// The task exits when the instance is no longer in the stack, when a stop
 /// claims it, when `instance_done` is cancelled, or when `shutdown_token` is
 /// cancelled. The watch of the instance leaves the watches of the daemon
@@ -137,92 +144,113 @@ pub(crate) struct TopicMonitorParams {
 /// only while its process runs and no stop is in progress, as a node that
 /// shuts down publishes no more.
 pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
-    let tasks = p.node_stack.instance_tasks().clone();
-    let instance_id = p.node.instance_id.clone();
+    let TopicMonitorParams {
+        node,
+        node_stack,
+        stack_log,
+        monitoring: TopicMonitoring { policy, watches },
+        watch,
+        pairing_slots,
+        shutdown_token,
+        instance_done,
+    } = p;
+    debug_assert!(
+        !instance_done.is_cancelled(),
+        "the monitor of instance '{}' is spawned before its process can exit",
+        node.instance_id
+    );
+    // The clone shares the stopping flag and the list of flagged topics of
+    // the process this monitor follows.
+    let Some(instance) = node_stack.find_by_instance_id(&node.instance_id) else {
+        return;
+    };
+    let following = watches.follow(node.instance_id.clone(), watch);
+    let flagged_topics = ClearedAtTheEnd(instance);
+    let tasks = node_stack.instance_tasks().clone();
+    let instance_id = node.instance_id.clone();
     tasks.spawn(&instance_id, async move {
-        let time = p.node_stack.time().clone();
-        let TopicMonitoring { policy, watches } = p.monitoring;
-        // The clone shares the stopping flag and the list of flagged topics
-        // of the process this monitor follows.
-        let Some(instance) = p.node_stack.find_by_instance_id(&p.node.instance_id) else {
-            return;
-        };
-        let _flagged_topics = ClearedAtTheEnd(&instance);
-        let _following = watches.follow(p.node.instance_id.clone(), p.watch);
+        let _following = following;
+        let instance = &flagged_topics.0;
+        let time = node_stack.time().clone();
         loop {
             tokio::select! {
-                () = p.shutdown_token.cancelled() => return,
-                () = p.instance_done.cancelled() => return,
+                () = shutdown_token.cancelled() => return,
+                () = instance_done.cancelled() => return,
                 () = time.sleep(policy.interval) => {}
             }
-            if !is_judged(&p.node_stack, &instance) {
+            if !is_judged(&node_stack, instance) {
                 return;
             }
             let answer = tokio::select! {
                 biased;
-                () = p.shutdown_token.cancelled() => return,
-                () = p.instance_done.cancelled() => return,
-                answer = p.node.topic_stats(false, &time, policy.timeout) => answer,
+                () = shutdown_token.cancelled() => return,
+                () = instance_done.cancelled() => return,
+                answer = node.topic_stats(false, &time, policy.timeout) => answer,
             };
             let answer = match answer {
                 Ok(answer) => answer,
                 Err(error) => {
                     debug!(
                         "Topic monitor: instance '{}' gave no topic measurement: {error}",
-                        p.node.instance_id
+                        node.instance_id
                     );
                     continue;
                 }
             };
             let pairing_slots = pairing_slot_view(
-                &p.node.core_node_name,
-                p.node.instance_id.as_str(),
-                &p.pairing_slots,
-                &p.node_stack.live_pairs(),
+                &node.core_node_name,
+                node.instance_id.as_str(),
+                &pairing_slots,
+                &node_stack.live_pairs(),
             );
             // A stop that claimed the instance while its node answered: the
             // counts of a node that shuts down say nothing of its topics.
-            if !is_judged(&p.node_stack, &instance) {
+            if !is_judged(&node_stack, instance) {
                 return;
             }
-            let Some(observed) = watches.observe(&p.node.instance_id, &answer, &pairing_slots)
-            else {
+            let Some(observed) = watches.observe(&node.instance_id, &answer, &pairing_slots) else {
                 return;
             };
             instance.set_flagged_topics(observed.flagged);
             for change in observed.changes {
-                let flagged = change.flagged;
-                let event = match change.edge {
-                    RateEdge::FellBelow => StackLogEvent::TopicBelowRate {
-                        topic: flagged.topic,
-                        declared: flagged.declared_hz,
-                        measured: flagged.measured_hz,
-                    },
-                    RateEdge::Recovered => StackLogEvent::TopicRateRecovered {
-                        topic: flagged.topic,
-                        declared: flagged.declared_hz,
-                        measured: flagged.measured_hz,
-                    },
-                    RateEdge::PeerLeft => StackLogEvent::TopicPeerLeft {
-                        topic: flagged.topic,
-                        declared: flagged.declared_hz,
-                    },
-                };
-                let line = format!(
-                    "Topic monitor: instance '{}' of node '{}:{}' {}",
-                    p.node.instance_id,
-                    p.node.node_name,
-                    p.node.node_tag,
-                    p.stack_log.outcome(&event)
-                );
-                match change.edge {
-                    RateEdge::FellBelow => tracing::warn!("{line}"),
-                    RateEdge::Recovered | RateEdge::PeerLeft => tracing::info!("{line}"),
-                }
-                p.stack_log.record(&event);
+                record_rate_change(&node, &stack_log, change);
             }
         }
     });
+}
+
+/// Writes the line of the stack log that `change` of a topic of the instance
+/// of `node` gives, and traces it.
+fn record_rate_change(node: &MeasuredNode, stack_log: &StackLog, change: TopicRateChange) {
+    let flagged = change.flagged;
+    let event = match change.edge {
+        RateEdge::FellBelow => StackLogEvent::TopicBelowRate {
+            topic: flagged.topic,
+            declared: flagged.declared_hz,
+            measured: flagged.measured_hz,
+        },
+        RateEdge::Recovered => StackLogEvent::TopicRateRecovered {
+            topic: flagged.topic,
+            declared: flagged.declared_hz,
+            measured: flagged.measured_hz,
+        },
+        RateEdge::PeerLeft => StackLogEvent::TopicPeerLeft {
+            topic: flagged.topic,
+            declared: flagged.declared_hz,
+        },
+    };
+    let line = format!(
+        "Topic monitor: instance '{}' of node '{}:{}' {}",
+        node.instance_id,
+        node.node_name,
+        node.node_tag,
+        stack_log.outcome(&event)
+    );
+    match change.edge {
+        RateEdge::FellBelow => tracing::warn!("{line}"),
+        RateEdge::Recovered | RateEdge::PeerLeft => tracing::info!("{line}"),
+    }
+    stack_log.record(&event);
 }
 
 /// Whether the monitor of `instance` still judges its topics: the instance
@@ -245,10 +273,183 @@ fn is_judged(node_stack: &NodeStack, instance: &TrackedNodeInstance) -> bool {
 
 /// Empties the list of flagged topics of an instance when its monitor ends,
 /// so an instance whose topics no monitor judges shows none.
-struct ClearedAtTheEnd<'a>(&'a TrackedNodeInstance);
+struct ClearedAtTheEnd(TrackedNodeInstance);
 
-impl Drop for ClearedAtTheEnd<'_> {
+impl Drop for ClearedAtTheEnd {
     fn drop(&mut self) {
         self.0.set_flagged_topics(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::node::topic_watch::InstanceTopics;
+    use crate::services::tests::started_mock_messenger;
+    use daemon_config::consts::PeppyDirs;
+    use log_export::LogExporter;
+    use node_stack::ManualTime;
+
+    const CORE_NODE: &str = "core_a";
+    const INSTANCE: &str = "arm_1";
+    const ROOT_CONFIG: &str = r#"{
+        peppy_schema: "node/v1",
+        manifest: { name: "arm", tag: "v1", description: ["A test node."] },
+        interfaces: {},
+        execution: {
+            language: "rust",
+            parameters: {},
+            build_cmd: ["true"],
+            run_cmd: ["true"],
+        },
+    }"#;
+
+    /// A stack whose root instance is [`INSTANCE`], running from its start,
+    /// on a time that moves only when a test moves it.
+    fn stack_running_the_instance(root: &tempfile::TempDir) -> Arc<NodeStack> {
+        let root_config =
+            config::node::NodeConfigParser::from_content(ROOT_CONFIG).expect("the config parses");
+        Arc::new(
+            NodeStack::new(root_config, Some(instance_id()), root.path())
+                .with_time_source(TimeSource::Manual(ManualTime::new())),
+        )
+    }
+
+    fn instance_id() -> Name {
+        Name::new(INSTANCE).expect("a valid instance id")
+    }
+
+    /// The monitor of one process of [`INSTANCE`], whose watch names the
+    /// node with `node_tag` so a test tells the watches of two processes
+    /// apart.
+    async fn monitor(
+        root: &tempfile::TempDir,
+        node_stack: &Arc<NodeStack>,
+        monitoring: &TopicMonitoring,
+        node_tag: &str,
+        instance_done: &CancellationToken,
+    ) -> TopicMonitorParams {
+        TopicMonitorParams {
+            node: MeasuredNode {
+                messenger: started_mock_messenger().await,
+                core_node_name: CORE_NODE.to_owned(),
+                caller_instance_id: "core_root_inst".to_owned(),
+                node_name: "arm".to_owned(),
+                node_tag: node_tag.to_owned(),
+                instance_id: instance_id(),
+            },
+            node_stack: Arc::clone(node_stack),
+            stack_log: StackLog::for_instance(
+                &PeppyDirs::new(root.path()),
+                LogExporter::disabled(),
+                CORE_NODE,
+                INSTANCE,
+                "arm",
+                node_tag,
+                None,
+            ),
+            monitoring: monitoring.clone(),
+            watch: InstanceWatch::new(
+                ProducerRef::new(CORE_NODE, INSTANCE),
+                "arm",
+                node_tag,
+                InstanceTopics::default(),
+            ),
+            pairing_slots: Vec::new(),
+            shutdown_token: CancellationToken::new(),
+            instance_done: instance_done.clone(),
+        }
+    }
+
+    fn followed_tag(monitoring: &TopicMonitoring) -> Option<String> {
+        monitoring
+            .watches
+            .read(&instance_id(), |watch| watch.node_tag().to_owned())
+    }
+
+    fn idle_monitoring() -> TopicMonitoring {
+        TopicMonitoring::new(TopicMonitorPolicy {
+            interval: Duration::from_secs(1),
+            timeout: Duration::from_secs(1),
+        })
+    }
+
+    /// The watch of a process is followed when its monitor is spawned, before
+    /// the task of the monitor first runs.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_monitor_follows_the_watch_of_its_process_before_its_task_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let node_stack = stack_running_the_instance(&root);
+        let monitoring = idle_monitoring();
+        let params = monitor(
+            &root,
+            &node_stack,
+            &monitoring,
+            "v1",
+            &CancellationToken::new(),
+        )
+        .await;
+
+        spawn_topic_monitor(params);
+
+        assert_eq!(monitoring.watches.instance_ids(), vec![instance_id()]);
+        assert_eq!(node_stack.instance_tasks().live(&instance_id()), 1);
+    }
+
+    /// A process that exits before the task of its monitor first runs, and
+    /// whose instance starts again at once: the monitor of the next process
+    /// follows its own watch, and the end of the monitor of the process that
+    /// exited leaves it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_monitor_of_a_process_that_exited_leaves_the_watch_of_the_next_one() {
+        let root = tempfile::tempdir().unwrap();
+        let node_stack = stack_running_the_instance(&root);
+        let monitoring = idle_monitoring();
+        let exited = CancellationToken::new();
+        let first = monitor(&root, &node_stack, &monitoring, "first", &exited).await;
+        spawn_topic_monitor(first);
+        exited.cancel();
+        let next = monitor(
+            &root,
+            &node_stack,
+            &monitoring,
+            "next",
+            &CancellationToken::new(),
+        )
+        .await;
+        spawn_topic_monitor(next);
+
+        // The task of the first monitor runs now, sees its process gone and
+        // ends: one task of the instance is left, the one of the next.
+        let tasks = node_stack.instance_tasks();
+        while tasks.live(&instance_id()) > 1 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(followed_tag(&monitoring).as_deref(), Some("next"));
+    }
+
+    /// An instance that is no longer in the stack when its monitor is
+    /// spawned gets no watch and no task.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_instance_out_of_the_stack_gets_no_monitor() {
+        let root = tempfile::tempdir().unwrap();
+        let root_config =
+            config::node::NodeConfigParser::from_content(ROOT_CONFIG).expect("the config parses");
+        let node_stack = Arc::new(NodeStack::new(root_config, None, root.path()));
+        let monitoring = idle_monitoring();
+        let params = monitor(
+            &root,
+            &node_stack,
+            &monitoring,
+            "v1",
+            &CancellationToken::new(),
+        )
+        .await;
+
+        spawn_topic_monitor(params);
+
+        assert!(monitoring.watches.instance_ids().is_empty());
+        assert_eq!(node_stack.instance_tasks().live(&instance_id()), 0);
     }
 }
