@@ -349,6 +349,15 @@ fn apply_adjustment(
         });
         instance.framework.restart = Some(restart);
     }
+    if let Some(framework) = &step.adjustment.set_framework
+        && let Some(topic_rates) = &framework.topic_rates
+    {
+        record(AppliedChange::TopicRates {
+            old: instance.framework.topic_rates.clone(),
+            new: topic_rates.clone(),
+        });
+        instance.framework.topic_rates = Some(topic_rates.clone());
+    }
     if let Some(links) = &step.adjustment.set_links {
         for (slot, value) in links {
             record(AppliedChange::LinkSet {

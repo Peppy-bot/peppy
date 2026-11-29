@@ -25,6 +25,7 @@ fn add_emitted_topic(peppy_json5: &Path) {
         description: config::description::Description::new("A test topic.").unwrap(),
         qos_profile: QoSProfile::Standard,
         retention: TopicRetention::LiveOnly,
+        rate_hz: None,
         message_format: Some(message_format),
     }));
 

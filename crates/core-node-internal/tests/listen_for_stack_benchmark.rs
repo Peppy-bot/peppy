@@ -274,10 +274,9 @@ fn action_and_topic_consumer_config() -> &'static str {
 }
 
 /// Each edge kind is measured the way its kind calls for, in edge order: a
-/// topic edge yields a probe of its producer node followed by the delivery
-/// measurement, and an action edge yields one action probe. No producer
-/// instance runs, so every row is empty, but the measurement each row names
-/// does not depend on a reply.
+/// topic edge yields a probe of its producer node, and an action edge yields
+/// one action probe. No producer instance runs, so every row is empty, but
+/// the measurement each row names does not depend on a reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stack_benchmark_measures_each_edge_kind_its_own_way() {
     let started = start_core_node_with_mock_messenger().await;
@@ -312,11 +311,6 @@ async fn stack_benchmark_measures_each_edge_kind_its_own_way() {
                 MeasurementKind::NodeProbe
             ),
             (
-                "bench_topic",
-                InterfaceKind::Topic,
-                MeasurementKind::TopicDelivery
-            ),
-            (
                 "bench_act",
                 InterfaceKind::Action,
                 MeasurementKind::ActionProbe
@@ -345,9 +339,9 @@ async fn a_cancelled_benchmark_ends_cancelled_and_the_next_one_runs() {
         .push_config(consumer, Vec::new(), false, "/tmp/bench_consumer")
         .expect("push consumer");
 
-    // Each measurement of the topic edge waits, for a sample bound that the
-    // test does not reach, for an answer or for live traffic that no
-    // instance gives: only the cancel ends the benchmark.
+    // The measurement of the topic edge waits, for a sample bound that the
+    // test does not reach, for an answer that no instance gives: only the
+    // cancel ends the benchmark.
     let mut action_handle = send_daemon_goal(
         &started.caller_handle,
         &started.core_node_name,
@@ -402,7 +396,7 @@ async fn a_cancelled_benchmark_ends_cancelled_and_the_next_one_runs() {
     let (result, _) = run_benchmark_goal(&started, StackBenchmarkGoal::new(1, 0, 200)).await;
     assert_eq!(
         result.rows.len(),
-        3,
+        2,
         "the next benchmark measures every edge"
     );
 }

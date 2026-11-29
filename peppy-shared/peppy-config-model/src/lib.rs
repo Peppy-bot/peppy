@@ -41,6 +41,7 @@ mod internal {
     pub(crate) mod namespace;
     pub(crate) mod node;
     pub(crate) mod peppy_config;
+    pub(crate) mod rate;
     pub(crate) mod repo_node_id;
     pub(crate) mod runtime;
     pub(crate) mod schema;
@@ -134,19 +135,27 @@ pub mod node {
         DocumentKind, DocumentReference, EmittedTopic, EndpointDeclaration, EndpointDeclarations,
         EndpointKind, EndpointLabel, Execution, ExposedAction, ExposedService, FieldRefinement,
         FormatRefinement, FormatRuleViolation, GoalServiceEndpoint, ImplementsEntry, InterfaceKind,
-        Interfaces, LinkedAction, LinkedEntry, LinkedMember, LinkedService, LinkedTopic,
-        MAX_RETENTION_DEPTH, Manifest, MaxRestartsWithNever, MessageFormat, MessageSizeEstimate,
-        MissingDependencyPolicy, NativeEmittedTopic, NativeExposedAction, NativeExposedService,
-        NodeConfig, NodeConfigParser, NodeDependency, NodeFramework, ObjectKind, ObjectSchema,
-        PairingObserverDependency, PairingParticipantDependency, PeppygenLanguage, PrimitiveSchema,
-        QoSProfile, RefinementProblem, RefinementProblemKind, Refines, ResolvedRestart,
-        RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest, ResultServiceEndpoint,
-        ResultServiceRefinement, RetentionDepth, RetentionDepthOutOfRange, SchemaType,
-        ServiceInterfaces, ServiceRefinement, SetupTimeout, SetupTimeoutOutOfRange, Toolchain,
-        TopicInterfaces, TopicRefinement, TopicRetention, TypeToken,
+        Interfaces, InvalidRateParameter, LinkedAction, LinkedEntry, LinkedMember, LinkedService,
+        LinkedTopic, MAX_RETENTION_DEPTH, Manifest, MaxRestartsWithNever, MessageFormat,
+        MessageSizeEstimate, MissingDependencyPolicy, NativeEmittedTopic, NativeExposedAction,
+        NativeExposedService, NodeConfig, NodeConfigParser, NodeDependency, NodeFramework,
+        ObjectKind, ObjectSchema, PairingObserverDependency, PairingParticipantDependency,
+        PeppygenLanguage, PrimitiveSchema, QoSProfile, RefinementProblem, RefinementProblemKind,
+        Refines, ResolvedRestart, RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest,
+        ResultServiceEndpoint, ResultServiceRefinement, RetentionDepth, RetentionDepthOutOfRange,
+        SchemaType, ServiceInterfaces, ServiceRefinement, SetupTimeout, SetupTimeoutOutOfRange,
+        Toolchain, TopicInterfaces, TopicRate, TopicRefinement, TopicRetention, TypeToken,
         collect_contract_implementation_edges, collect_dependency_specs, deserialize_present,
         estimate_serialized_size, is_blocked_mount_source, load_standalone_node_config,
         node_implements, parse_max_restarts, refined, refined_ref, validate_dependency_specs,
+    };
+}
+
+// -- rate --
+pub mod rate {
+    pub use crate::internal::rate::{
+        DuplicateTopicRate, MeasuredHz, NotAMeasuredRate, RateHz, RateOutOfRange,
+        TopicRateOverride, TopicRateOverrides,
     };
 }
 

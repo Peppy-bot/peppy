@@ -593,6 +593,13 @@ impl MessengerHandle {
         Ok(probe.resolve().await)
     }
 
+    /// What the session of this handle measures of the topics it publishes
+    /// and subscribes to. Locks the messenger once to take the handle, which
+    /// then reads the measurements at any time without it.
+    pub async fn topic_meters(&self) -> pmi::TopicMeters {
+        self.messenger.lock().await.topic_meters()
+    }
+
     /// Pre-bind a per-topic publisher. Locks the messenger once at
     /// declaration to extract the per-adapter handle, then never again: the
     /// returned [`pmi::MessengerPublisher`] holds its own state (an

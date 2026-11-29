@@ -434,6 +434,14 @@ pub enum ParsingError {
     InvalidMountPath(String, String),
     #[error("Invalid parameter reference `${{parameters:{0}}}` in mount path: {1}")]
     InvalidMountPathParameterRef(String, String),
+    #[error(
+        "Invalid parameter reference `${{parameters:{parameter}}}` in the `rate_hz` of the emitted topic {topic}: {reason}"
+    )]
+    InvalidRateParameterRef {
+        topic: String,
+        parameter: String,
+        reason: String,
+    },
 
     // -- node dependency validation
     #[error(
@@ -469,7 +477,7 @@ pub enum ParsingError {
 
     // -- manifest.implements + produced-interface entries
     #[error(
-        "Document-backed entry `{name}` (link_id `{link_id}`) in `{section}` must not carry `{field}`: the contract or pairing document the slot resolves to declares the description, the shape and QoS, and a contract declares the retention; a document-backed entry carries `link_id`, `name`, and at most a `refine` block pinning the length of arrays the document leaves generic"
+        "Document-backed entry `{name}` (link_id `{link_id}`) in `{section}` must not carry `{field}`: the contract or pairing document the slot resolves to declares the description, the shape and QoS, and a contract declares the retention; a document-backed entry carries `link_id`, `name`, at most a `refine` block pinning the length of arrays the document leaves generic, and in `topics.emits` at most the `rate_hz` at which the node publishes the topic"
     )]
     LinkedEntryWithInlineShape {
         section: String,

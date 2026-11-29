@@ -14,8 +14,10 @@
 //!   producer node's always-on `node_health` framework service, with the reply
 //!   sized from the topic's message schema. It rides the same probe auto-answer
 //!   path, so no handler runs and the real topic key is never published.
-//! - Real topic latency is *observe-only*: we subscribe to the producer's live
-//!   traffic and never publish onto a real topic key.
+//!
+//! The rate, the losses and the delivery latency of the live messages of each
+//! topic are not measured here: every node measures them at all times, and
+//! `peppy stack topics` reports them (see `services::stack::topics`).
 
 use crate::Result;
 use crate::services::action_loop::{
@@ -28,23 +30,20 @@ use crate::services::node::resolve_contract_doc;
 use crate::services::raw_calls::RawCallGate;
 use config::duration::saturating_nanos;
 use config::node::{
-    DependsOn, MessageSizeEstimate, NodeConfig, QoSProfile, estimate_serialized_size,
-    node_implements,
+    DependsOn, MessageSizeEstimate, NodeConfig, estimate_serialized_size, node_implements,
 };
+use core_node_api::ActionId;
 use core_node_api::DaemonFailureKind;
 use core_node_api::encoding::{
-    BenchmarkFeedbackStep, ClockConfidence, ClockOffsetRequest, ClockOffsetResponse, InterfaceKind,
-    InterfaceLatency, MeasurementKind, StackBenchmarkFeedback, StackBenchmarkGoal,
-    StackBenchmarkGoalResponse, StackBenchmarkResult,
+    BenchmarkFeedbackStep, InterfaceKind, InterfaceLatency, MeasurementKind,
+    StackBenchmarkFeedback, StackBenchmarkGoal, StackBenchmarkGoalResponse, StackBenchmarkResult,
 };
-use core_node_api::{ActionId, ServiceId};
 use daemon_config::consts::PeppyDirs;
 use latency_report::stats::summarize;
 use node_stack::NodeStack;
-use peppylib::clock::wall_now_ns;
 use peppylib::messaging::{Failure, NODE_HEALTH_SERVICE, PendingGoal, SenderTarget, ServiceTarget};
 use peppylib::types::Payload;
-use peppylib::{ActionMessenger, MessengerHandle, PeppyResult, ServiceMessenger, TopicMessenger};
+use peppylib::{ActionMessenger, MessengerHandle, PeppyResult, ServiceMessenger};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,22 +56,6 @@ use tracing::debug;
 /// kind `busy` and "a stack benchmark is already in progress", without the
 /// remaining time.
 const BENCHMARK_GATE_TIMEOUT_SECS: u64 = 1800;
-/// Absolute floor below which a measured producer offset is treated as same-host
-/// regardless of the round trip: at this magnitude the clocks share a host and
-/// the one-way number is exact. The dominant same-host test is RTT-relative (see
-/// [`classify_clock`]); this floor only covers the degenerate case of a
-/// near-instant round trip whose half is itself under the threshold.
-const SAME_HOST_OFFSET_NS: u64 = 100_000;
-/// Number of NTP exchanges to take when measuring a producer's clock offset. The
-/// estimate is biased by half the round-trip *asymmetry*, so a single sample on a
-/// busy producer (or loaded host) is noisy; keeping the sample with the smallest
-/// round trip (the one least perturbed by scheduling/queue delay) is the
-/// standard NTP defense. See [`poll_producer_offset`].
-const OFFSET_SAMPLES: u32 = 5;
-/// A corrected one-way delta larger than this (or negative) is implausible and
-/// is suppressed: it means the clocks are not adequately synchronized.
-const IMPLAUSIBLE_DELIVERY_NS: i128 = 5_000_000_000;
-
 pub(crate) async fn listen_for_stack_benchmark(
     messenger: &MessengerHandle,
     core_node_name: &str,
@@ -120,9 +103,8 @@ struct BenchmarkActionContext {
     messenger: MessengerHandle,
     bound_core_node: String,
     core_instance_id: String,
-    /// Contract cache root, used to resolve a contract-backed topic's QoS
-    /// from its contract document (contract-backed entries carry no inline
-    /// QoS).
+    /// Contract cache root, used to resolve the contract document that gives
+    /// the message formats of a contract-backed entry, which size its probe.
     peppy_dirs: PeppyDirs,
 }
 
@@ -226,9 +208,6 @@ struct Edge {
     /// the node. `None` for a direct `depends_on.nodes` edge.
     origin: Option<(String, String)>,
     kind: InterfaceKind,
-    /// Producer-declared QoS for topic edges; the delivery subscription matches
-    /// it so it receives the producer's frames.
-    qos: QoSProfile,
     /// Estimated serialized size (bytes) of the real messages, so probes carry
     /// real-sized payloads instead of an empty sentinel. For service/action
     /// edges: the request and response message sizes. For topic edges: the
@@ -245,7 +224,7 @@ struct Edge {
 }
 
 impl Edge {
-    /// The wire target to probe/subscribe this edge through. Contract-backed
+    /// The wire target to probe this edge through. Contract-backed
     /// artifacts ride the contract-keyed path (`SenderTarget::contract`);
     /// native ones the node-keyed path (`SenderTarget::node`). Using the
     /// wrong one silently never matches on the wire.
@@ -320,16 +299,8 @@ fn resolve_link(
     Vec::new()
 }
 
-/// Producer-declared native QoS for `topic_name`, defaulting to
-/// [`QoSProfile::Standard`]. Node-dep edges resolve native entries only.
-fn producer_topic_qos(producer: Option<&NodeConfig>, topic_name: &str) -> QoSProfile {
-    producer
-        .and_then(|c| c.interfaces.native_emits().find(|e| e.name == topic_name))
-        .map_or_default(|e| e.qos_profile.clone())
-}
-
-/// Each config keyed by its `(name, tag)`, so the QoS and probe-size passes
-/// look a producer up the same way.
+/// Each config keyed by its `(name, tag)`, the way the probe-size pass looks
+/// a producer up.
 fn configs_by_identity(configs: &[NodeConfig]) -> HashMap<(&str, &str), &NodeConfig> {
     configs
         .iter()
@@ -339,13 +310,8 @@ fn configs_by_identity(configs: &[NodeConfig]) -> HashMap<(&str, &str), &NodeCon
 
 /// Walk every node's consumed interfaces and resolve each to one edge per
 /// producer. A direct node dep yields one edge; a contract dep yields one per
-/// implementing producer. Topic QoS for contract-implementation edges is left
-/// at the default here and resolved from the contract document by
-/// [`resolve_contract_topic_qos`] (the shape and qos of a contract-backed
-/// entry live in the contract document, not the producer's manifest).
+/// implementing producer.
 fn enumerate_edges(configs: &[NodeConfig]) -> Vec<Edge> {
-    let by_key = configs_by_identity(configs);
-
     let mut edges = Vec::new();
     for config in configs {
         let from_node = config.manifest.name.as_str().to_string();
@@ -354,14 +320,6 @@ fn enumerate_edges(configs: &[NodeConfig]) -> Vec<Edge> {
 
         let push_edges = |name: &str, link_id: &str, kind: InterfaceKind, edges: &mut Vec<Edge>| {
             for producer in resolve_link(depends_on, link_id, configs) {
-                let qos = if kind == InterfaceKind::Topic && producer.origin.is_none() {
-                    let p = by_key
-                        .get(&(producer.name.as_str(), producer.tag.as_str()))
-                        .copied();
-                    producer_topic_qos(p, name)
-                } else {
-                    QoSProfile::default()
-                };
                 edges.push(Edge {
                     from_node: from_node.clone(),
                     from_tag: from_tag.clone(),
@@ -371,7 +329,6 @@ fn enumerate_edges(configs: &[NodeConfig]) -> Vec<Edge> {
                     link_id: link_id.to_string(),
                     origin: producer.origin,
                     kind,
-                    qos,
                     // Filled in by resolve_probe_sizes.
                     probe_request_size: 0,
                     probe_response_size: 0,
@@ -400,65 +357,10 @@ fn enumerate_edges(configs: &[NodeConfig]) -> Vec<Edge> {
     edges
 }
 
-/// Contract documents resolved once per `(contract_name, contract_tag)` and
-/// shared across the QoS and probe-size passes of one benchmark run. A `None`
-/// entry records a resolution failure so it is not retried.
+/// Contract documents resolved once per `(contract_name, contract_tag)` for
+/// one benchmark run. A `None` entry records a resolution failure so it is not
+/// retried.
 type ContractDocCache = HashMap<(String, String), Option<peppy_codec::contract::PeppyContract>>;
-
-/// Fill in topic QoS for contract-implementation edges from the contract
-/// document. A contract-backed entry carries no inline QoS, so it lives in
-/// the `(contract_name, contract_tag)` document. On any cache miss / parse
-/// failure the edge keeps the default QoS and is left to measure on a
-/// best-effort basis rather than aborting the benchmark.
-fn resolve_contract_topic_qos(
-    edges: &mut [Edge],
-    cache: &mut ContractDocCache,
-    peppy_dirs: &PeppyDirs,
-    tx: &UnboundedSender<StackBenchmarkFeedback>,
-) {
-    for edge in edges.iter_mut() {
-        if edge.kind != InterfaceKind::Topic {
-            continue;
-        }
-        let Some((contract_name, contract_tag)) = edge.origin.clone() else {
-            continue;
-        };
-        let doc = cache
-            .entry((contract_name.clone(), contract_tag.clone()))
-            .or_insert_with(|| {
-                match resolve_contract_doc(
-                    peppy_dirs,
-                    &contract_name,
-                    &contract_tag,
-                    None,
-                    None,
-                    &|_| {},
-                ) {
-                    Ok(doc) => Some(doc),
-                    Err(e) => {
-                        emit_feedback(
-                            tx,
-                            BenchmarkFeedbackStep::Enumerating,
-                            format!(
-                                "Could not resolve QoS for `{contract_name}:{contract_tag}` \
-                                 (defaulting): {e}"
-                            ),
-                        );
-                        None
-                    }
-                }
-            });
-        if let Some(doc) = doc
-            && let Some(topic) = doc
-                .interfaces
-                .topics
-                .iter()
-                .find(|t| t.name == edge.interface)
-        {
-            edge.qos = topic.qos_profile.clone();
-        }
-    }
-}
 
 /// Estimate the real payload sizes for each edge from the producer's message
 /// schema, so probes can carry real-sized payloads. Service/action edges
@@ -663,7 +565,6 @@ async fn run_benchmark(
         .collect();
     let mut edges = enumerate_edges(&configs);
     let mut contract_cache = ContractDocCache::new();
-    resolve_contract_topic_qos(&mut edges, &mut contract_cache, &ctx.peppy_dirs, tx);
     resolve_probe_sizes(&mut edges, &configs, &mut contract_cache, &ctx.peppy_dirs);
 
     let topics = edges
@@ -708,24 +609,6 @@ async fn run_benchmark(
                 ))
                 .await?,
         );
-
-        // A topic edge yields two rows: a synthetic node-probe (handler-free
-        // round-trip with a topic-schema-sized reply) and the observe-only
-        // delivery measurement on live traffic.
-        if edge.kind == InterfaceKind::Topic {
-            emit_feedback(
-                tx,
-                BenchmarkFeedbackStep::TopicDelivery,
-                format!("Measuring delivery {}", edge_label(edge)),
-            );
-            rows.push(
-                cancel
-                    .run_until_cancelled(measure_topic_delivery(
-                        ctx, edge, warmup, samples, timeout,
-                    ))
-                    .await?,
-            );
-        }
     }
 
     emit_feedback(
@@ -747,7 +630,6 @@ fn edge_label(edge: &Edge) -> String {
 fn row_from_samples(
     edge: &Edge,
     measurement: MeasurementKind,
-    clock_confidence: ClockConfidence,
     samples_ns: Vec<u64>,
     note: Option<String>,
 ) -> InterfaceLatency {
@@ -762,7 +644,6 @@ fn row_from_samples(
         via_contract: edge.via_contract(),
         kind: edge.kind,
         measurement,
-        clock_confidence,
         p50_ns: summary.p50_ns,
         p90_ns: summary.p90_ns,
         mean_ns: summary.mean_ns,
@@ -833,7 +714,6 @@ async fn measure_probe(
             return row_from_samples(
                 edge,
                 measurement,
-                ClockConfidence::NotApplicable,
                 Vec::new(),
                 Some(format!("invalid target: {e}")),
             );
@@ -917,217 +797,7 @@ async fn measure_probe(
     } else {
         Some(payload_note(edge, honored_full))
     };
-    row_from_samples(edge, measurement, ClockConfidence::NotApplicable, out, note)
-}
-
-/// Poll a producer's `clock_offset` service to get its measured offset to the
-/// core node, used to normalize cross-host topic timestamps.
-///
-/// A single NTP exchange's offset is biased by half the round-trip *asymmetry*,
-/// which on a busy producer is hundreds of µs. We take [`OFFSET_SAMPLES`]
-/// exchanges and keep the one with the smallest round trip: the least-delayed
-/// sample is the least perturbed by scheduling/queue asymmetry, so its offset is
-/// the closest to the true clock difference. Returns the best `(offset_ns,
-/// round_trip_delay_ns)`, or `None` if every exchange failed.
-async fn poll_producer_offset(
-    ctx: &BenchmarkActionContext,
-    to_node: &str,
-    to_tag: &str,
-    timeout: Duration,
-) -> Option<ProducerClock> {
-    let target = SenderTarget::node(to_node, to_tag).ok()?;
-    let mut best: Option<ProducerClock> = None;
-    for _ in 0..OFFSET_SAMPLES {
-        let Ok(request) = ClockOffsetRequest::new().encode() else {
-            continue;
-        };
-        let reply = ServiceMessenger::poll(
-            &ctx.messenger,
-            &ctx.bound_core_node,
-            &ctx.core_instance_id,
-            target.clone(),
-            ServiceId::ClockOffset.name(),
-            ServiceTarget::Any, // the node's clock_offset endpoint lives on this daemon
-            request,
-            timeout,
-        )
-        .await;
-        let Ok(reply) = reply else { continue };
-        let Ok(decoded) = ClockOffsetResponse::decode(reply.payload_bytes().as_ref()) else {
-            continue;
-        };
-        let sample = ProducerClock {
-            offset_ns: decoded.offset_ns,
-            round_trip_delay_ns: decoded.round_trip_delay_ns,
-            domain: decoded.domain,
-        };
-        if best
-            .as_ref()
-            .is_none_or(|best| sample.round_trip_delay_ns < best.round_trip_delay_ns)
-        {
-            best = Some(sample);
-        }
-    }
-    best
-}
-
-/// What one producer's clock exchange reported: its measured offset and
-/// round trip, and the simulated domain it reads when it reads one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ProducerClock {
-    offset_ns: i64,
-    round_trip_delay_ns: u64,
-    domain: Option<String>,
-}
-
-fn classify_clock(
-    offset: Option<&ProducerClock>,
-    had_implausible: bool,
-) -> (ClockConfidence, Option<String>) {
-    if had_implausible {
-        return (
-            ClockConfidence::CrossHostFlagged,
-            Some(
-                "some deltas were negative or implausibly large (cross-host clock skew); \
-                 deploy PTP or NTP and rely on the probe numbers; see the guide"
-                    .to_string(),
-            ),
-        );
-    }
-    // A producer on a simulated domain stamps on that domain's timeline, which
-    // both endpoints of a clock-dependent connection read, so there is no host
-    // offset to correct and none was measured.
-    if let Some(ProducerClock {
-        domain: Some(domain),
-        ..
-    }) = &offset
-    {
-        return (
-            ClockConfidence::SharedClock,
-            Some(format!(
-                "both endpoints read clock {domain}, so the instants they stamp \
-                 are already on one timeline"
-            )),
-        );
-    }
-    match offset {
-        None => (
-            ClockConfidence::SameHost,
-            Some("producer clock offset unavailable; treated as same-host".to_string()),
-        ),
-        Some(ProducerClock {
-            offset_ns: o,
-            round_trip_delay_ns: rtt,
-            ..
-        }) => {
-            // The offset estimate is only accurate to ±(asymmetry)/2, and the
-            // asymmetry is bounded by the round trip, so an offset within half
-            // the RTT is indistinguishable from zero and means same-host. The
-            // absolute floor covers a near-instant round trip whose half is
-            // itself below the noise we expect from co-located clocks. Without
-            // this, a busy producer's hundreds-of-µs scheduling asymmetry
-            // misreads a same-host edge as cross-host `corrected`.
-            let same_host_bound = (rtt / 2).max(SAME_HOST_OFFSET_NS);
-            if o.unsigned_abs() <= same_host_bound {
-                (ClockConfidence::SameHost, None)
-            } else {
-                (ClockConfidence::CrossHostCorrected, None)
-            }
-        }
-    }
-}
-
-/// Observe-only real delivery latency: subscribe to the producer's topic and
-/// compute `receive − source − producer_offset`. Never publishes.
-async fn measure_topic_delivery(
-    ctx: &BenchmarkActionContext,
-    edge: &Edge,
-    warmup: u32,
-    samples: u32,
-    per_sample_timeout: Duration,
-) -> InterfaceLatency {
-    let offset = poll_producer_offset(ctx, &edge.to_node, &edge.to_tag, per_sample_timeout).await;
-
-    let target = match edge.target() {
-        Ok(t) => t,
-        Err(e) => {
-            return row_from_samples(
-                edge,
-                MeasurementKind::TopicDelivery,
-                ClockConfidence::NotApplicable,
-                Vec::new(),
-                Some(format!("invalid target: {e}")),
-            );
-        }
-    };
-
-    let mut subscription = match TopicMessenger::subscribe_target_scoped(
-        &ctx.messenger,
-        &ctx.bound_core_node,
-        &ctx.core_instance_id,
-        target,
-        &edge.interface,
-        edge.qos.clone(),
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(e) => {
-            return row_from_samples(
-                edge,
-                MeasurementKind::TopicDelivery,
-                ClockConfidence::NotApplicable,
-                Vec::new(),
-                Some(format!("subscribe failed: {e}")),
-            );
-        }
-    };
-
-    // Borrowed: `classify_clock` takes the exchange below. A producer on a
-    // simulated domain reports zero here, so the delta it corrects is its own.
-    let off = i128::from(offset.as_ref().map_or(0, |c| c.offset_ns));
-    let mut seen: u32 = 0;
-    let mut measured: u32 = 0;
-    let mut out = Vec::new();
-    let mut had_implausible = false;
-
-    while measured < samples {
-        match tokio::time::timeout(per_sample_timeout, subscription.on_next_message()).await {
-            Ok(Some(msg)) => {
-                // Every session enables timestamping for its own role (see
-                // `pmi::zenoh_config`), so a delivered sample is always stamped.
-                // A missing timestamp means a session disabled it out-of-band
-                // (e.g. a custom `ZENOH_SESSION_CONFIG`): an invariant break,
-                // surfaced loudly rather than silently dropped.
-                let src = msg.source_timestamp_nanos().expect(
-                    "delivery sample missing its producer timestamp; sessions enable timestamping",
-                );
-                seen += 1;
-                if seen <= warmup {
-                    continue;
-                }
-                let recv = wall_now_ns().unwrap_or(0);
-                let corrected = i128::from(recv) - i128::from(src) - off;
-                measured += 1;
-                // A negative delivery time, or one above the bound, is not a
-                // measurement.
-                match u64::try_from(corrected) {
-                    Ok(delivery_ns) if corrected <= IMPLAUSIBLE_DELIVERY_NS => {
-                        out.push(delivery_ns);
-                    }
-                    _ => had_implausible = true,
-                }
-            }
-            // Channel closed or no traffic within the window; stop observing.
-            Ok(None) | Err(_) => break,
-        }
-    }
-
-    let (confidence, mut note) = classify_clock(offset.as_ref(), had_implausible);
-    if out.is_empty() && !had_implausible {
-        note = Some("no live traffic observed within the timeout".to_string());
-    }
-    row_from_samples(edge, MeasurementKind::TopicDelivery, confidence, out, note)
+    row_from_samples(edge, measurement, out, note)
 }
 
 #[cfg(test)]
@@ -1257,82 +927,6 @@ mod tests {
         assert_eq!(edges[0].interface, "move_arm");
     }
 
-    /// A producer reading wall time: an offset and a round trip, no domain.
-    fn wall_clock(offset_ns: i64, round_trip_delay_ns: u64) -> ProducerClock {
-        ProducerClock {
-            offset_ns,
-            round_trip_delay_ns,
-            domain: None,
-        }
-    }
-
-    /// A producer reading a simulated domain. The offset it reports is zero by
-    /// construction, and the round trip is still measured.
-    fn domain_clock(domain: &str) -> ProducerClock {
-        ProducerClock {
-            offset_ns: 0,
-            round_trip_delay_ns: 1_000_000,
-            domain: Some(domain.to_string()),
-        }
-    }
-
-    #[test]
-    fn a_producer_on_a_simulated_domain_is_not_reported_as_same_host() {
-        // The zero a sim-bound instance answers with falls inside every
-        // same-host bound, so without the domain this edge claims the two
-        // endpoints share a machine, which is a claim about topology.
-        let (confidence, note) = classify_clock(Some(&domain_clock("robot@cn-sim")), false);
-        assert_eq!(confidence, ClockConfidence::SharedClock);
-        let note = note.expect("the row says why no offset applies");
-        assert!(
-            note.contains("robot@cn-sim"),
-            "the note names the timeline: {note}"
-        );
-    }
-
-    #[test]
-    fn an_implausible_delta_is_flagged_even_on_a_simulated_domain() {
-        assert_eq!(
-            classify_clock(Some(&domain_clock("robot@cn-sim")), true).0,
-            ClockConfidence::CrossHostFlagged
-        );
-    }
-
-    #[test]
-    fn classify_clock_treats_offset_within_half_rtt_as_same_host() {
-        // The regression: a busy same-host producer's single-sample offset
-        // (200µs) sits well inside half the round trip (1ms RTT → 500µs bound),
-        // so it must read same-host, not cross-host `corrected`.
-        let (confidence, note) = classify_clock(Some(&wall_clock(200_000, 1_000_000)), false);
-        assert_eq!(confidence, ClockConfidence::SameHost);
-        assert!(note.is_none());
-    }
-
-    #[test]
-    fn classify_clock_flags_offset_beyond_half_rtt_as_cross_host() {
-        // A 2ms offset on a 1ms round trip cannot come from asymmetry alone;
-        // it's a genuine clock difference, so correct it.
-        let (confidence, _) = classify_clock(Some(&wall_clock(2_000_000, 1_000_000)), false);
-        assert_eq!(confidence, ClockConfidence::CrossHostCorrected);
-    }
-
-    #[test]
-    fn classify_clock_absolute_floor_covers_near_instant_round_trip() {
-        // Tiny RTT (20µs → 10µs half) but a 50µs offset: the absolute floor
-        // keeps it same-host rather than over-reacting to sub-100µs noise.
-        let (confidence, _) = classify_clock(Some(&wall_clock(50_000, 20_000)), false);
-        assert_eq!(confidence, ClockConfidence::SameHost);
-    }
-
-    #[test]
-    fn classify_clock_implausible_is_flagged_and_unavailable_is_same_host() {
-        assert_eq!(
-            classify_clock(Some(&wall_clock(123, 456)), true).0,
-            ClockConfidence::CrossHostFlagged
-        );
-        assert_eq!(classify_clock(None, false).0, ClockConfidence::SameHost);
-    }
-
     #[test]
     fn human_bytes_uses_decimal_units() {
         assert_eq!(human_bytes(512), "512B");
@@ -1433,7 +1027,6 @@ mod tests {
             link_id: "l".into(),
             origin: None,
             kind: InterfaceKind::Service,
-            qos: QoSProfile::default(),
             probe_request_size: req,
             probe_response_size: resp,
             request_variable: req_var,

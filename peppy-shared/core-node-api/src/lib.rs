@@ -53,9 +53,10 @@ pub use env::FORBIDDEN_ENV_KEYS;
 pub use error::{Error, Result};
 pub use failure::{DaemonFailure, DaemonFailureKind, UnknownDaemonFailureKind};
 pub use graph::{
-    ExitCause, InstanceEndpoint, InstanceState, NodeNotFound, NodeStage, RestartStatus,
-    SerializedEdge, SerializedInstance, SerializedNode, SerializedNodeGraph, SerializedPairingSlot,
-    duplicate_instance_id_message, stop_command, unix_ms,
+    ExitCause, FlaggedTopic, InstanceEndpoint, InstanceHealth, InstanceState, NodeNotFound,
+    NodeStage, RestartStatus, SerializedEdge, SerializedInstance, SerializedNode,
+    SerializedNodeGraph, SerializedPairingSlot, duplicate_instance_id_message, stop_command,
+    unix_ms,
 };
 pub use payload::{EmptyPayloadError, NonEmptyPayload, Payload};
 pub use registry::{ActionGoal, ActionId, LaunchScoped, ServiceId, ServiceRequest, TopicId};
@@ -65,5 +66,5 @@ pub use registry::{ActionGoal, ActionId, LaunchScoped, ServiceId, ServiceRequest
 // `capnp_generated`; re-export them here so those paths resolve.
 pub(crate) use capnp_generated::{
     benchmark_capnp, clock_capnp, datastore_capnp, federation_capnp, health_capnp, info_capnp,
-    launch_capnp, node_capnp, repo_capnp,
+    launch_capnp, node_capnp, repo_capnp, topics_capnp,
 };

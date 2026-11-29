@@ -2,7 +2,7 @@
 title: OpenTelemetry log export
 description: Export the launch, add, build, run and stack logs of a daemon as OpenTelemetry log records over OTLP/HTTP
 sidebar:
-  order: 21
+  order: 22
 ---
 
 The daemon writes log files on its own machine: a launch log for each `peppy stack launch`, `build`, `join` and `remove`, an add log and a build log for each node, a run log for each instance, and the stack log. With `otlp_endpoint` set, the daemon also exports each line it writes to these files as an [OpenTelemetry](https://opentelemetry.io/) log record, over standard OTLP/HTTP, so the logs of every machine reach one place where they filter by node and by machine.
@@ -97,7 +97,7 @@ Each log file entry becomes one OpenTelemetry log record. Normally an entry is a
 | Add | `~/.peppy/logs/add/` | Steps printed by `peppy node add`, plus any failure error |
 | Build | `~/.peppy/logs/build/` | Build commands and their output |
 | Run | `~/.peppy/logs/run/` | Run commands and instance output |
-| Stack | `~/.peppy/stack_log.log` | Instance lifecycle events: unexpected exits (`finished` or `failed`), `healthy`/`unhealthy` transitions, health kills (and kills held for a messaging outage), restart events (scheduled, completed, failed to start, refused, or `max_restarts` reached), and export discard reports |
+| Stack | `~/.peppy/stack_log.log` | Instance lifecycle events: unexpected exits (`finished` or `failed`), `healthy`/`unhealthy` transitions, topics that fall below their [declared rate](/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) or recover, health kills (and kills held for a messaging outage), restart events (scheduled, completed, failed to start, refused, or `max_restarts` reached), and export discard reports |
 
 Intentional exits caused by `peppy node stop`, overwriting via `peppy node add`, stack launch/removal/reset, daemon shutdown, or `peppy node remove` (after it claims the instance) are not written to the stack log. An exit occurring during `peppy node remove`'s shutdown request before it claims the instance is still logged.
 
@@ -148,7 +148,7 @@ A line belongs to a node when its log does: every line of a build log and of a r
 Lines written by the daemon itself have fixed severities:
 
 - **`ERROR`**: errors, `failed` exits, `start failed`, `restart refused`, and `` `max_restarts` reached ``.
-- **`WARN`**: warnings, `unhealthy` instances, `restarting` events, health kills, and outage-held kills.
+- **`WARN`**: warnings, `unhealthy` instances, topics below their declared rate, `restarting` events, health kills, and outage-held kills.
 - **`INFO`**: all other daemon-written lines.
 
 For node and build output, the daemon parses the first word after any optional timestamp:

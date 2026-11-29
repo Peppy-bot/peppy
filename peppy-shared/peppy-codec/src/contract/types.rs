@@ -523,6 +523,67 @@ mod tests {
     }
 
     #[test]
+    fn a_contract_topic_states_its_rate_as_a_number() {
+        let json5 = r#"{
+            peppy_schema: "contract/v1",
+            manifest: { name: "robot_state", tag: "v1", description: ["A test contract."] },
+            interfaces: {
+                topics: [
+                    { name: "joint_state", description: "A test topic.", rate_hz: 100, message_format: { position: "f64" } },
+                    { name: "robot_mode", description: "A test topic.", message_format: { mode: "string" } },
+                ]
+            }
+        }"#;
+
+        let parsed: PeppyContract = serde_json5::from_str(json5).expect("should parse");
+        let rates: Vec<(&str, Option<String>)> = parsed
+            .interfaces
+            .topics
+            .iter()
+            .map(|topic| {
+                (
+                    topic.name.as_str(),
+                    topic.rate_hz.as_ref().map(ToString::to_string),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rates,
+            [
+                ("joint_state", Some("100 Hz".to_owned())),
+                ("robot_mode", None)
+            ]
+        );
+
+        // The document writes the rate again, and only where it states one.
+        let written = serde_json5::to_string(&parsed).expect("should serialize");
+        assert_eq!(written.matches("rate_hz").count(), 1, "{written}");
+        let again: PeppyContract = serde_json5::from_str(&written).expect("should parse again");
+        assert_eq!(again, parsed);
+    }
+
+    /// A contract has no parameters, so its rate is a number: a reference to
+    /// a parameter and a number that is no rate are refused.
+    #[test]
+    fn a_contract_topic_refuses_a_rate_that_is_no_number_above_zero() {
+        for rate in ["0", "-10", "\"${parameters:fps}\"", "\"fast\""] {
+            let json5 = format!(
+                r#"{{
+                peppy_schema: "contract/v1",
+                manifest: {{ name: "robot_state", tag: "v1", description: ["A test contract."] }},
+                interfaces: {{
+                    topics: [{{ name: "joint_state", description: "A test topic.", rate_hz: {rate} }}]
+                }}
+            }}"#
+            );
+            let error = serde_json5::from_str::<PeppyContract>(&json5)
+                .expect_err(rate)
+                .to_string();
+            assert!(error.contains("a rate"), "{rate}: {error}");
+        }
+    }
+
+    #[test]
     fn minimal_contract_with_only_manifest_parses() {
         let json5 = r#"{
             peppy_schema: "contract/v1",
@@ -1304,6 +1365,9 @@ mod tests {
                     description: Description::new("The frames of the camera.").unwrap(),
                     qos_profile: QoSProfile::SensorData,
                     retention: TopicRetention::latest(5).unwrap(),
+                    rate_hz: Some(config::node::TopicRate::Hz(
+                        config::rate::RateHz::new(30.0).unwrap(),
+                    )),
                     message_format: Some(MessageFormat(
                         [("width".to_string(), SchemaType::Type(TypeToken::U32))]
                             .into_iter()

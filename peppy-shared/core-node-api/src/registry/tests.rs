@@ -59,7 +59,9 @@ fn pinned_service_name(id: ServiceId) -> &'static str {
         ServiceId::RepoExclude => "repo_exclude",
         ServiceId::RepoList => "repo_list",
         ServiceId::RepoRemove => "repo_remove",
-        ServiceId::ClockOffset => "clock_offset",
+        ServiceId::StackTopics => "stack_topics",
+        ServiceId::InstanceClock => "instance_clock",
+        ServiceId::NodeTopicStats => "node_topic_stats",
     }
 }
 
@@ -223,7 +225,7 @@ fn spot_check_codec_roundtrip_and_registry_root() {
     roundtrip!(InfoRequest);
     roundtrip!(RepoListRequest);
     roundtrip!(StackResetRequest);
-    roundtrip!(ClockOffsetRequest);
+    roundtrip!(StackTopicsRequest);
     roundtrip!(RepoRefreshGoal);
 
     // Registry root points at exactly the named capnp struct (file:Type).
@@ -239,8 +241,16 @@ fn spot_check_codec_roundtrip_and_registry_root() {
             "node.capnp:StackResetRequest",
         ),
         (
-            ServiceId::ClockOffset.descriptor(),
-            "clock.capnp:ClockOffsetRequest",
+            ServiceId::StackTopics.descriptor(),
+            "topics.capnp:StackTopicsRequest",
+        ),
+        (
+            ServiceId::InstanceClock.descriptor(),
+            "topics.capnp:InstanceClockRequest",
+        ),
+        (
+            ServiceId::NodeTopicStats.descriptor(),
+            "topics.capnp:NodeTopicStatsRequest",
         ),
         (
             ActionId::RepoRefresh.descriptor(),

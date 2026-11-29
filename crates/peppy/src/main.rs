@@ -843,6 +843,25 @@ mod tests {
         );
     }
 
+    /// `stack topics --json` parses, and the flag is off by default.
+    #[test]
+    fn stack_topics_json_flag_parses() {
+        let cli = Cli::try_parse_from(["peppy", "stack", "topics", "--json"]).expect("parses");
+        assert_matches!(
+            cli.command,
+            Commands::Stack {
+                command: stack::StackCommands::Topics { json: true }
+            }
+        );
+        let cli = Cli::try_parse_from(["peppy", "stack", "topics"]).expect("parses");
+        assert_matches!(
+            cli.command,
+            Commands::Stack {
+                command: stack::StackCommands::Topics { json: false }
+            }
+        );
+    }
+
     #[test]
     fn core_node_flag_defaults_to_none() {
         let cli = Cli::try_parse_from(["peppy", "stack", "list"]).expect("plain parse");

@@ -20,6 +20,7 @@ mod failure;
 mod probe;
 mod router_id;
 mod subscription_buffer;
+mod topic_stats;
 mod types;
 mod wire;
 #[cfg(feature = "zenoh")]
@@ -48,6 +49,12 @@ pub use probe::{MAX_PROBE_REPLY_SIZE, build_sized_probe_request};
 /// Ungated: it is pure lexical parsing, so a caller can mint and persist one
 /// without pulling in the zenoh transport.
 pub use router_id::RouterId;
+/// What a session measures of its topics: the handle that reads it, and the
+/// snapshot it gives.
+pub use topic_stats::{
+    DELIVERY_RING_CAPACITY, DeliverySamples, MAX_MEASURED_SOURCES, PublisherStats, REORDER_WINDOW,
+    SourceStats, SubscriptionStats, TopicMeters, TopicStatsSnapshot,
+};
 // `ZenohResponseToken` / `MockResponseToken` are intentionally NOT re-exported:
 // they are opaque, non-constructible payloads of the public `ResponseToken` enum
 // (reached only through `ResponseToken`'s methods), so naming them directly is
@@ -67,7 +74,7 @@ pub use wire::{
     ActionWireReceiver, ActionWireSender, ContractIdentifier, DEFAULT_LINK_ID, NodeIdentifier,
     PairingIdentifier, PairingRecipient, Segment, SegmentError, SenderTarget, SenderTargetError,
     ServiceKind, ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver, ServiceWireSender,
-    TopicWireReceiver, TopicWireSender, WirePeer,
+    TopicPublishKey, TopicWireReceiver, TopicWireSender, WirePeer,
 };
 
 pub use adapters::mock::{MockAdapter, MockInstance};

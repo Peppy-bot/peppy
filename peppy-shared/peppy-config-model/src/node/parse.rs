@@ -2,6 +2,7 @@ use super::types::{
     DependsOn, DocumentKind, Execution, InterfaceKind, Interfaces, Manifest, NodeConfig,
 };
 use crate::{
+    common::ParameterSchema,
     consts::normalize_tag,
     error::{ParsingError, Result},
     internal::fingerprint::ManifestFingerprint,
@@ -411,6 +412,24 @@ fn validate_execution(execution: &Execution) -> Result<()> {
     Ok(())
 }
 
+/// Checks that each `rate_hz` of `topics.emits` that refers to a parameter
+/// names a number of `execution.parameters`.
+fn validate_topic_rates(interfaces: &Interfaces, parameters: &ParameterSchema) -> Result<()> {
+    for topic in interfaces.emitted_topics() {
+        let Some(rate) = topic.rate_hz() else {
+            continue;
+        };
+        rate.validate_parameter_ref(parameters).map_err(|invalid| {
+            ParsingError::InvalidRateParameterRef {
+                topic: topic.label(),
+                parameter: invalid.parameter,
+                reason: invalid.reason,
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// Parser responsible for extracting configuration from JSON5 documents
 #[derive(Debug)]
 pub struct NodeConfigParser;
@@ -430,6 +449,7 @@ impl NodeConfigParser {
         validate_manifest_links(&config.manifest)?;
         validate_document_pins(&config.manifest)?;
         validate_interfaces(&config.manifest, &config.interfaces)?;
+        validate_topic_rates(&config.interfaces, &config.execution.parameters)?;
         Ok(config)
     }
 }
@@ -2331,6 +2351,102 @@ mod tests {
                 ParsingError::LinkedEntryWithInlineShape { field, .. }
                     if field == "qos_profile",
             "expected LinkedEntryWithInlineShape, got: {error:?}"
+        );
+    }
+
+    /// A node with the parameters `execution_parameters` that emits the
+    /// topics `emits`.
+    fn node_emitting(execution_parameters: &str, emits: &str) -> String {
+        format!(
+            r#"{{
+            peppy_schema: "node/v1",
+            manifest: {{
+                name: "arm_driver",
+                tag: "v1",
+                description: ["A test node."],
+                implements: [{{ name: "arm", tag: "v1", link_id: "arm" }}],
+            }},
+            interfaces: {{ topics: {{ emits: [{emits}] }} }},
+            execution: {{
+                language: "rust",
+                run_cmd: ["./bin"],
+                parameters: {execution_parameters},
+            }},
+        }}"#
+        )
+    }
+
+    #[test]
+    fn a_rate_that_refers_to_a_number_of_the_parameters_parses() {
+        let json5 = node_emitting(
+            r#"{ state_rate_hz: "u32", video: { fps: { $type: "f64", $default: 30.0 } } }"#,
+            r#"
+                { link_id: "arm", name: "state", rate_hz: "${parameters:state_rate_hz}" },
+                { name: "frames", description: "A test member.", rate_hz: "${parameters:video.fps}" },
+                { name: "heartbeat", description: "A test member.", rate_hz: 2 },
+            "#,
+        );
+        let config = NodeConfigParser::from_content(&json5).expect("the rates should parse");
+        let rates: Vec<String> = config
+            .interfaces
+            .emitted_topics()
+            .iter()
+            .map(|topic| {
+                topic
+                    .rate_hz()
+                    .expect("each topic states a rate")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            rates,
+            [
+                "${parameters:state_rate_hz}",
+                "${parameters:video.fps}",
+                "2 Hz"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rate_that_refers_to_no_number_of_the_parameters_is_refused() {
+        for (emit, topic, parameter, reason) in [
+            (
+                r#"{ link_id: "arm", name: "state", rate_hz: "${parameters:missing}" }"#,
+                "`state` (link_id `arm`)",
+                "missing",
+                "parameter not found in schema",
+            ),
+            (
+                r#"{ name: "frames", description: "A test member.", rate_hz: "${parameters:label}" }"#,
+                "`frames`",
+                "label",
+                "parameter must be a number, found \"string\"",
+            ),
+            (
+                r#"{ name: "frames", description: "A test member.", rate_hz: "${parameters:video}" }"#,
+                "`frames`",
+                "video",
+                "parameter must be a number, found \"object\"",
+            ),
+        ] {
+            let json5 = node_emitting(r#"{ label: "string", video: { fps: "f64" } }"#, emit);
+            let error = parse_error(&json5);
+            assert_matches!(
+                &error,
+                ParsingError::InvalidRateParameterRef { topic: t, parameter: p, reason: r }
+                    if t == topic && p == parameter && r == reason,
+                "expected InvalidRateParameterRef({parameter}), got: {error:?}"
+            );
+        }
+        let error = parse_error(&node_emitting(
+            "{}",
+            r#"{ name: "frames", description: "A test member.", rate_hz: "${parameters:fps}" }"#,
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Invalid parameter reference `${parameters:fps}` in the `rate_hz` of the emitted \
+             topic `frames`: parameter not found in schema"
         );
     }
 

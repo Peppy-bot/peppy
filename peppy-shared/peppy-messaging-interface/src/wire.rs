@@ -320,6 +320,18 @@ impl SenderTarget {
         }
     }
 
+    /// The target a key expression names with `discriminator`, `name` and
+    /// `tag`: the inverse of [`Self::discriminator`]. `None` for another
+    /// discriminator, or for a name or a tag no target takes.
+    pub(crate) fn from_discriminator(discriminator: &str, name: &str, tag: &str) -> Option<Self> {
+        match discriminator {
+            CONTRACT_DISCRIMINATOR => Self::contract(name, tag).ok(),
+            NODE_DISCRIMINATOR => Self::node(name, tag).ok(),
+            PAIRING_DISCRIMINATOR => Self::pairing(name, tag).ok(),
+            _ => None,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Self::Contract(c) => c.name(),
@@ -440,6 +452,21 @@ impl WirePeer {
             link_id: Segment::try_link_id(link_id)?,
         })
     }
+
+    /// The core node of the instance.
+    pub fn core_node(&self) -> &str {
+        &self.core_node
+    }
+
+    /// The instance that holds this end of the pair.
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    /// The `link_id` of the instance's slot in the pair.
+    pub fn link_id(&self) -> &str {
+        &self.link_id
+    }
 }
 
 /// Publisher-side addressing for a topic emit. Fields are `pub(crate)` so
@@ -504,6 +531,41 @@ impl TopicWireSender {
             as_topic_name: Segment::try_from(as_topic_name)?,
             to_peer: Some(peer),
         })
+    }
+
+    /// The key expression this sender publishes on, as the measurements of a
+    /// session name it ([`crate::PublisherStats::keyexpr`] and
+    /// [`crate::SourceStats::keyexpr`]). It tells which measurements are this
+    /// sender's; a message goes out through a declared publisher.
+    pub fn publish_keyexpr(&self) -> String {
+        zenoh_format::ZenohWireFormat::topic_publish(self)
+    }
+}
+
+/// What the key expression of a topic message says about its publisher, as
+/// the measurements of a session name it ([`crate::PublisherStats::keyexpr`]
+/// and [`crate::SourceStats::keyexpr`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopicPublishKey {
+    /// The instance that publishes.
+    pub producer: ProducerRef,
+    /// The contract, the node or the pairing the topic belongs to.
+    pub target: SenderTarget,
+    /// The `link_id` the instance publishes under: the reserved default
+    /// ([`DEFAULT_LINK_ID`]) for a contract or a node, and the `link_id` of
+    /// its slot for a pairing.
+    pub link_id: String,
+    pub topic: String,
+    /// The peer a pairing emission is for; `None` on every other target.
+    pub to_peer: Option<WirePeer>,
+}
+
+impl TopicPublishKey {
+    /// Reads the key expression of a topic message, the inverse of
+    /// [`TopicWireSender::publish_keyexpr`]. `None` for a key expression of
+    /// another shape, such as the one of a goal's feedback.
+    pub fn parse(keyexpr: &str) -> Option<Self> {
+        zenoh_format::ZenohWireFormat::parse_topic_publish(keyexpr)
     }
 }
 

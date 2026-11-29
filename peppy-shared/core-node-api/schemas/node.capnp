@@ -707,6 +707,10 @@ struct NodeInstanceInfo {
     # When the next start is due, in milliseconds since the Unix epoch; 0 when
     # none is scheduled.
     nextStartMs @14 :UInt64;
+    # JSON-encoded `Vec<FlaggedTopic>` mirroring
+    # `SerializedInstance.flagged_topics`: the topics the instance publishes
+    # below their declared rate. Empty string when it has none.
+    flaggedTopicsJson @15 :Text;
 }
 
 # Why the last start of an instance ended: its process's exit, or a start

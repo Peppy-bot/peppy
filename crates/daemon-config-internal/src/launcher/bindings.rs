@@ -28,7 +28,7 @@ use crate::error::{
     BindingSlotUnfulfilled, BindingTargetMismatch, DuplicateInstanceIdAcrossStack, ParsingError,
     SlotKind,
 };
-use config::node::{Cardinality, DependsOn, ImplementsEntry};
+use config::node::{Cardinality, DependsOn, EmittedTopic, ImplementsEntry};
 use config::runtime::{BoundMember, BoundProducers, Name, ProducerRef, SlotBindings};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,6 +67,9 @@ pub struct BindingValidationItem<'a> {
     /// to decide whether this node can satisfy a consumer's contract
     /// slot.
     pub implements: &'a [ImplementsEntry],
+    /// The `topics.emits` entries of the node, which each rate an instance
+    /// states in `framework.topic_rates` must name.
+    pub emitted_topics: &'a [EmittedTopic],
     /// How this deployment's consumer reads the sets its slots hold.
     pub addressing: &'a MemberAddressing,
 }
@@ -675,6 +678,7 @@ mod tests {
             instances,
             depends_on,
             implements: &[],
+            emitted_topics: &[],
             addressing,
         }
     }
@@ -694,6 +698,7 @@ mod tests {
             instances,
             depends_on,
             implements,
+            emitted_topics: &[],
             addressing: SETS_READ_WHOLE,
         }
     }

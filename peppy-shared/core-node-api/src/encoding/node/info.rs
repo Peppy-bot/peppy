@@ -9,7 +9,8 @@ use config::node::{NodeConfig, RestartDeclaration, RestartOrigin};
 use config::runtime::{ClockBinding, SlotBindings};
 
 use crate::graph::{
-    ExitCause, InstanceEndpoint, InstanceState, NodeStage, RestartStatus, SerializedPairingSlot,
+    ExitCause, FlaggedTopic, InstanceEndpoint, InstanceHealth, InstanceState, NodeStage,
+    RestartStatus, SerializedPairingSlot,
 };
 use crate::node_capnp;
 use crate::{Payload, Result};
@@ -88,8 +89,20 @@ pub struct NodeInstanceInfo {
     /// [`crate::graph::SerializedInstance::endpoints`]. Empty for a node
     /// whose manifest declares none.
     pub endpoints: Vec<InstanceEndpoint>,
+    /// The topics the instance publishes below their declared rate, mirroring
+    /// [`crate::graph::SerializedInstance::flagged_topics`]. Empty for an
+    /// instance with no such topic.
+    pub flagged_topics: Vec<FlaggedTopic>,
     /// The instance's restart policy and how its restarts went.
     pub restart_status: RestartStatus,
+}
+
+impl NodeInstanceInfo {
+    /// The health of the instance as `peppy node info` shows it, the same
+    /// way `peppy stack list` does: `None` when it has no process to check.
+    pub fn health(&self) -> Option<InstanceHealth> {
+        InstanceHealth::of(self.state, self.healthy, &self.flagged_topics)
+    }
 }
 
 /// Body of a successful `node_info` lookup: carries all metadata about a
@@ -271,6 +284,11 @@ fn write_node_instance(
     write_exit_cause(entry.reborrow().init_last_exit(), status.last_exit.as_ref());
     entry.set_running_since_ms(status.running_since_ms.unwrap_or(0));
     entry.set_next_start_ms(status.next_start_ms.unwrap_or(0));
+    entry.set_flagged_topics_json(&serialize_instance_field(
+        &instance.flagged_topics,
+        "flagged_topics",
+        instance_id,
+    )?);
     Ok(())
 }
 
@@ -285,6 +303,8 @@ fn read_node_instance(
     let pairing_slots =
         deserialize_instance_field(entry.get_pairing_slots_json()?.to_str()?, "pairing_slots")?;
     let clock = deserialize_instance_field(entry.get_clock_json()?.to_str()?, "clock")?;
+    let flagged_topics =
+        deserialize_instance_field(entry.get_flagged_topics_json()?.to_str()?, "flagged_topics")?;
     let restart =
         read_restart_declaration(entry.get_restart()?.to_str()?, entry.get_max_restarts())?;
     let restart_origin = read_restart_origin(entry.get_restart_origin()?.to_str()?)?;
@@ -296,6 +316,7 @@ fn read_node_instance(
         pairing_slots,
         clock,
         endpoints: read_node_endpoints(entry.get_endpoints()?)?,
+        flagged_topics,
         restart_status: RestartStatus {
             restart,
             restart_origin,
@@ -539,6 +560,11 @@ mod tests {
                         ProducerRef::new("cn-sim", "sim_inst"),
                     ),
                     endpoints: crate::encoding::endpoints::sample_endpoints(),
+                    flagged_topics: vec![FlaggedTopic {
+                        topic: "state (contract arm:v1)".to_string(),
+                        declared_hz: config::rate::RateHz::new(100.0).unwrap(),
+                        measured_hz: config::rate::MeasuredHz::new(31.5).unwrap(),
+                    }],
                     restart_status: RestartStatus {
                         restart: RestartDeclaration::new(
                             RestartPolicy::OnFailure,
@@ -561,6 +587,7 @@ mod tests {
                     pairing_slots: BTreeMap::new(),
                     clock: ClockBinding::Wall,
                     endpoints: Vec::new(),
+                    flagged_topics: Vec::new(),
                     restart_status: RestartStatus::default(),
                 },
             ],
@@ -605,6 +632,19 @@ mod tests {
                     info.instances[1].pairing_slots.is_empty(),
                     "empty pairing_slots should round-trip as empty"
                 );
+                assert_eq!(
+                    info.instances[0].flagged_topics,
+                    vec![FlaggedTopic {
+                        topic: "state (contract arm:v1)".to_string(),
+                        declared_hz: config::rate::RateHz::new(100.0).unwrap(),
+                        measured_hz: config::rate::MeasuredHz::new(31.5).unwrap(),
+                    }],
+                    "the flagged topics round-trip with their two rates"
+                );
+                assert!(
+                    info.instances[1].flagged_topics.is_empty(),
+                    "an instance with no flagged topic round-trips the empty list"
+                );
                 assert!(
                     info.instances[0].healthy,
                     "healthy=true should round-trip for the first instance"
@@ -636,6 +676,7 @@ mod tests {
                 pairing_slots: BTreeMap::new(),
                 clock,
                 endpoints: Vec::new(),
+                flagged_topics: Vec::new(),
                 restart_status: RestartStatus::default(),
             };
         let info = NodeInfo {
@@ -788,6 +829,7 @@ mod tests {
             pairing_slots: BTreeMap::new(),
             clock: ClockBinding::Wall,
             endpoints: Vec::new(),
+            flagged_topics: Vec::new(),
             restart_status: RestartStatus {
                 restart: RestartDeclaration::new(RestartPolicy::Always, NonZeroU32::new(3))
                     .unwrap(),
@@ -866,6 +908,7 @@ mod tests {
             pairing_slots: BTreeMap::new(),
             clock: ClockBinding::Wall,
             endpoints: Vec::new(),
+            flagged_topics: Vec::new(),
             restart_status: RestartStatus {
                 restart: RestartDeclaration::policy_only(RestartPolicy::Always),
                 restart_origin: RestartOrigin::Instance,

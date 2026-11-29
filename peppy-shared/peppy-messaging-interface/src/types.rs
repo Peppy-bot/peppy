@@ -2,6 +2,7 @@ use super::adapters::mock::{MockAdapter, MockPublisher};
 use super::call_proof::{CallProof, SignedCall};
 use super::error::Result;
 use super::failure::Failure;
+use super::topic_stats::TopicMeters;
 use super::wire::zenoh_format::{ServiceReplyAttachment, ZenohWireFormat};
 use super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceReplyKind,
@@ -319,7 +320,8 @@ pub trait MessengerBackend {
     /// Publish a one-shot topic message. `is_primary` rides on the topic
     /// attachment (see `TopicAttachment` in `wire::zenoh_format`): a
     /// subscriber that wildcards the `link_id` slot drops a publish marked
-    /// secondary. Refused on a topic the session retains.
+    /// secondary. The session numbers the messages it publishes on one key as
+    /// one stream until it stops. Refused on a topic the session retains.
     fn publish_topic(
         &mut self,
         sender: &TopicWireSender,
@@ -1061,12 +1063,6 @@ pub struct TopicMessage {
     core_node: String,
     link_id: String,
     payload: Payload,
-    /// Producer-stamped send time, in nanoseconds since the Unix epoch, when the
-    /// transport carried one (Zenoh source timestamp with timestamping enabled).
-    /// `None` on paths that do not carry a wire timestamp (service replies, the
-    /// mock adapter, or when timestamping is disabled). Read by the live latency
-    /// benchmark to compute producer → consumer delivery latency.
-    source_timestamp_nanos: Option<u64>,
 }
 
 impl TopicMessage {
@@ -1078,7 +1074,6 @@ impl TopicMessage {
             core_node: parsed.core_node,
             link_id: parsed.link_id,
             payload: payload.into(),
-            source_timestamp_nanos: None,
         })
     }
 
@@ -1096,22 +1091,12 @@ impl TopicMessage {
             core_node,
             link_id: String::new(),
             payload: payload.into(),
-            source_timestamp_nanos: None,
         }
     }
 
     #[cfg(feature = "zenoh")]
     pub fn from_zbytes(key_expr: &str, zbytes: ZBytes) -> Result<Self> {
         Self::new(key_expr, Payload::from_zbytes(zbytes))
-    }
-
-    /// Attach a producer-stamped send time (ns since the Unix epoch), as carried
-    /// by the transport. Builder form so the subscribe path can set it after
-    /// parsing the keyexpr without widening the common constructors.
-    #[must_use]
-    pub fn with_source_timestamp_nanos(mut self, source_timestamp_nanos: Option<u64>) -> Self {
-        self.source_timestamp_nanos = source_timestamp_nanos;
-        self
     }
 
     pub fn instance_id(&self) -> &str {
@@ -1134,12 +1119,6 @@ impl TopicMessage {
 
     pub fn payload(&self) -> &Payload {
         &self.payload
-    }
-
-    /// Producer-stamped send time in nanoseconds since the Unix epoch, when the
-    /// transport carried one. See the field docs on [`TopicMessage`].
-    pub fn source_timestamp_nanos(&self) -> Option<u64> {
-        self.source_timestamp_nanos
     }
 
     pub fn into_payload(self) -> Payload {
@@ -1233,6 +1212,17 @@ impl Messenger {
         match &self.adapter {
             MessengerAdapter::Zenoh(adapter) => adapter.router_config_is_pinned(),
             MessengerAdapter::Mock(_) => false,
+        }
+    }
+
+    /// What the session measures of the topics it publishes and subscribes
+    /// to. The handle reads the measurements at any time, with no call to
+    /// the messenger.
+    pub fn topic_meters(&self) -> TopicMeters {
+        match &self.adapter {
+            #[cfg(feature = "zenoh")]
+            MessengerAdapter::Zenoh(adapter) => adapter.topic_meters(),
+            MessengerAdapter::Mock(adapter) => adapter.topic_meters(),
         }
     }
 
@@ -1648,7 +1638,6 @@ mod tests {
         assert_eq!(message.instance_id(), "caller_inst");
         assert_eq!(message.key_expr(), "");
         assert_eq!(message.link_id(), "");
-        assert_eq!(message.source_timestamp_nanos(), None);
         assert_eq!(message.payload().as_bytes().as_ref(), b"body");
     }
 

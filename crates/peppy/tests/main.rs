@@ -34,4 +34,5 @@ mod stack_copies;
 mod stack_launch;
 mod stack_list;
 mod stack_reset;
+mod stack_topics;
 mod version;

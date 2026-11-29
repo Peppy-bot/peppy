@@ -1,6 +1,8 @@
 //! The stack log: what became of each instance of the stack, and what the
 //! log export discarded.
 
+use super::topic_watch::{CLEAR_AT, FLAG_BELOW};
+use config::rate::{MeasuredHz, RateHz};
 use daemon_config::consts::PeppyDirs;
 use daemon_config::peppy_config::Severity;
 use log_export::{LogExporter, LogIdentity, LogKind};
@@ -77,16 +79,39 @@ pub(crate) enum StackLogEvent {
         unanswered_for: Duration,
         running: usize,
     },
+    /// The instance publishes `topic` at `measured`, below the rate
+    /// `declared` for it.
+    TopicBelowRate {
+        topic: String,
+        declared: RateHz,
+        measured: MeasuredHz,
+    },
+    /// The instance publishes `topic` at `measured`, which is at the rate
+    /// `declared` for it again.
+    TopicRateRecovered {
+        topic: String,
+        declared: RateHz,
+        measured: MeasuredHz,
+    },
+    /// The peer that the instance published `topic` to left its pairing
+    /// slot while the topic was below the rate `declared` for it, so the
+    /// daemon judges the topic no more.
+    TopicPeerLeft { topic: String, declared: RateHz },
 }
 
 impl StackLogEvent {
     fn severity(&self) -> Severity {
         match self {
-            Self::Finished | Self::Recovered { .. } | Self::Restarted { .. } => Severity::Info,
+            Self::Finished
+            | Self::Recovered { .. }
+            | Self::Restarted { .. }
+            | Self::TopicRateRecovered { .. }
+            | Self::TopicPeerLeft { .. } => Severity::Info,
             Self::Unhealthy { .. }
             | Self::Restarting { .. }
             | Self::HealthKill { .. }
-            | Self::HealthKillSkipped { .. } => Severity::Warn,
+            | Self::HealthKillSkipped { .. }
+            | Self::TopicBelowRate { .. } => Severity::Warn,
             Self::Failed { .. }
             | Self::StartFailed { .. }
             | Self::RestartRefused { .. }
@@ -139,8 +164,35 @@ impl StackLogEvent {
                  reads as a messaging outage",
                 render_duration(*unanswered_for)
             ),
+            Self::TopicBelowRate {
+                topic,
+                declared,
+                measured,
+            } => format!(
+                "publishes topic `{topic}` at {measured}, below {} of its declared rate of \
+                 {declared}",
+                percent(FLAG_BELOW)
+            ),
+            Self::TopicRateRecovered {
+                topic,
+                declared,
+                measured,
+            } => format!(
+                "publishes topic `{topic}` at {measured}, back at {} or more of its declared \
+                 rate of {declared}",
+                percent(CLEAR_AT)
+            ),
+            Self::TopicPeerLeft { topic, declared } => format!(
+                "publishes topic `{topic}` no more: its peer left while the topic was below \
+                 its declared rate of {declared}"
+            ),
         }
     }
+}
+
+/// A part of a declared rate as the stack log prints it: `75 %`.
+fn percent(fraction: f64) -> String {
+    format!("{:.0} %", fraction * 100.0)
 }
 
 /// A duration as the stack log prints it: whole seconds, else milliseconds.
@@ -388,6 +440,36 @@ mod tests {
                 "Instance 'arm_inst' of node 'openarm_arm:v1' answered no health check for 60 s; \
                  not killed: all 2 running instances on this daemon other than the core node's \
                  own are unhealthy, which the daemon reads as a messaging outage",
+            ),
+            (
+                StackLogEvent::TopicBelowRate {
+                    topic: "state (contract arm:v1)".to_owned(),
+                    declared: RateHz::new(100.0).unwrap(),
+                    measured: MeasuredHz::new(31.24).unwrap(),
+                },
+                Severity::Warn,
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
+                 arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz",
+            ),
+            (
+                StackLogEvent::TopicRateRecovered {
+                    topic: "state (contract arm:v1)".to_owned(),
+                    declared: RateHz::new(100.0).unwrap(),
+                    measured: MeasuredHz::new(99.6).unwrap(),
+                },
+                Severity::Info,
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (contract \
+                 arm:v1)` at 99.6 Hz, back at 85 % or more of its declared rate of 100 Hz",
+            ),
+            (
+                StackLogEvent::TopicPeerLeft {
+                    topic: "state (pairing arm_link:v1) to leader_1@core_b".to_owned(),
+                    declared: RateHz::new(250.0).unwrap(),
+                },
+                Severity::Info,
+                "Instance 'arm_inst' of node 'openarm_arm:v1' publishes topic `state (pairing \
+                 arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was \
+                 below its declared rate of 250 Hz",
             ),
         ];
         for (event, _, _) in &events {

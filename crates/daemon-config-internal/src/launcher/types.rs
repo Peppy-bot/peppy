@@ -10,6 +10,7 @@ use config::{
     consts::DEFAULT_LINK_ID_SENTINEL,
     description::DocumentDescription,
     node::RestartDeclaration,
+    rate::TopicRateOverrides,
     runtime::{CoreNodeName, Name, SELF_CORE_NODE},
     schema::PeppySchema,
 };
@@ -1224,6 +1225,12 @@ pub struct FrameworkOverrides {
     /// root's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<RestartDeclaration>,
+    /// The rate at which this instance publishes topics it emits, for the
+    /// ones this deployment knows better than the node, the contract or the
+    /// pairing that declares them: each rate here takes the place of theirs.
+    /// The daemon flags a topic whose measured rate is below its rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_rates: Option<TopicRateOverrides>,
 }
 
 /// The `instances` of one deployment, each read by [`read_instance`], so a

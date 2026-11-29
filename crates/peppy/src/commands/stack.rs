@@ -6,12 +6,14 @@ mod list;
 mod remove;
 mod reset;
 mod resolve;
+mod topics;
 
-pub use list::{list_nodes_collecting, list_nodes_json_collecting};
+pub use list::{FederationReport, list_nodes_collecting, list_nodes_json_collecting};
 pub use resolve::{
     LaunchSelection, LauncherResolver, ResolvedLaunch, parse_selections, resolve_rendered,
     write_selection_records,
 };
+pub use topics::{TopicsOutput, topics_collecting};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -153,10 +155,12 @@ pub enum StackCommands {
     /// Benchmark the latency of every interface wiring each node to its direct
     /// dependencies, measured against the already-running stack.
     ///
-    /// Service/action numbers are real-payload-sized messaging round-trips (the
-    /// user handler is never invoked); topic numbers are real producer→consumer
-    /// delivery latency on live traffic (exact on a single host; cross-host needs
-    /// PTP/NTP). Benchmarking never triggers a real handler or creates a goal.
+    /// Every number is a real-payload-sized messaging round-trip: to the
+    /// service, to the goal service of the action, or, for a topic, to the
+    /// framework of its producer node. The user handler is never invoked, and
+    /// benchmarking never publishes onto a real topic or creates a goal. For
+    /// the rate, the losses and the delivery latency of the live messages of
+    /// each topic, use `peppy stack topics`.
     Benchmark {
         /// Timed samples per interface (after warmup).
         #[arg(long, default_value_t = 200)]
@@ -164,9 +168,25 @@ pub enum StackCommands {
         /// Warmup samples per interface, discarded before measuring.
         #[arg(long, default_value_t = 20)]
         warmup: u32,
-        /// Per-sample probe/observe timeout in milliseconds.
+        /// Per-sample probe timeout in milliseconds.
         #[arg(long, default_value_t = 2000)]
         per_sample_timeout_ms: u64,
+    },
+    /// Show the rate, the losses and the delivery latency of each topic of
+    /// the running stack.
+    ///
+    /// Each node measures the topics it publishes and subscribes to at all
+    /// times. One row for each subscriber of each topic gives the rate
+    /// declared for the topic, the rate its producer publishes at, the rate
+    /// the subscriber receives at, the messages the transport lost, the
+    /// messages the queue of a subscriber that keeps only the latest ones
+    /// dropped, and the delivery latency. A topic whose published rate is
+    /// below its declared rate is marked `below rate`. Asks every live core
+    /// node of the federation.
+    Topics {
+        /// Print the topics as one line of JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -360,9 +380,13 @@ fn parse_launch_word(raw: &str) -> Result<LaunchWord, String> {
 impl StackCommands {
     /// Whether the command prints data that a program reads on standard
     /// output, so its log lines go to standard error: the flat launcher or
-    /// the records of `resolve`, and the document of `list --json`.
+    /// the records of `resolve`, and the document of `list --json` and of
+    /// `topics --json`.
     pub fn prints_data(&self) -> bool {
-        matches!(self, Self::Resolve { .. } | Self::List { json: true })
+        matches!(
+            self,
+            Self::Resolve { .. } | Self::List { json: true } | Self::Topics { json: true }
+        )
     }
 }
 
@@ -415,6 +439,7 @@ impl Command for StackCommand {
                 info!("Benchmarking stack...");
                 benchmark::benchmark(ctx, samples, warmup, per_sample_timeout_ms)
             }
+            StackCommands::Topics { json } => topics::topics(ctx, json),
         }
     }
 }

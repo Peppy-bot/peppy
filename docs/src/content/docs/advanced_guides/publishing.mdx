@@ -2,7 +2,7 @@
 title: Publishing nodes
 description: Push the prebuilt image of a container node to an OCI registry, and pull it on other machines instead of building it
 sidebar:
-  order: 25
+  order: 26
 ---
 
 A container node builds into a single Apptainer `.sif` image. Peppy can push that image to an OCI registry (GitHub Container Registry, Docker Hub, or a private registry) so other machines with that [`oci` repository](/advanced_guides/repositories/#oci-repositories) can download the image instead of rebuilding it from source. This saves minutes per build, especially on smaller devices like a Raspberry Pi.

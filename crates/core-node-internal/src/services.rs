@@ -22,8 +22,8 @@ pub use node::cache::git::{checkout_dir_for, materialized_checkout};
 pub use node::endpoints::{HostAddressSource, test_host_addresses};
 pub use node::{
     ExportDiscardLog, HealthMonitorPolicy, ManualTime, ReplyBounds, Report, RestartBackoff,
-    TEARDOWN_REAP_BUDGET, TimeSource, force_kill_deadline, node_remove_bound, node_stop_bound,
-    teardown_all_instances,
+    TEARDOWN_REAP_BUDGET, TimeSource, TopicMonitorPolicy, force_kill_deadline, node_remove_bound,
+    node_stop_bound, teardown_all_instances,
 };
 pub use presence::NAME_CLAIM_LINKED_SETTLE;
 pub use repo::oci::stored_node_manifest;
@@ -111,6 +111,9 @@ pub struct CoreNodeArguments {
     /// instance whose node declares no `execution.setup_timeout_secs`.
     pub default_setup_timeout: config::node::SetupTimeout,
     pub health_monitor: HealthMonitorPolicy,
+    /// The cadence at which the daemon reads what each instance measured of
+    /// its topics.
+    pub topic_monitor: TopicMonitorPolicy,
     /// The backoff of an instance's restarts.
     pub restart_backoff: RestartBackoff,
     pub clock_publish_interval: Duration,
@@ -212,6 +215,9 @@ pub struct CoreNode {
     node_startup_timeout: Duration,
     default_setup_timeout: config::node::SetupTimeout,
     health_monitor: HealthMonitorPolicy,
+    /// The topic monitors of the instances, and the watches they share with
+    /// `stack_topics`.
+    topic_monitoring: node::TopicMonitoring,
     restart_backoff: RestartBackoff,
     clock_publish_interval: Duration,
     heartbeat_interval: Duration,
@@ -383,7 +389,7 @@ struct ListenerCtx<'a> {
 /// not exist. Every variant is a documented decision surfaced by the
 /// exhaustive match in [`CoreNode::service_task`], not a silent gap.
 enum NotHostedHere {
-    /// Hosted by spawned nodes; the daemon is the caller (`clock_offset`).
+    /// Hosted by spawned nodes; the daemon is the caller (`node_topic_stats`).
     SpawnedNode,
 }
 
@@ -411,6 +417,8 @@ impl CoreNode {
         let node_startup_timeout = arguments.node_startup_timeout;
         let default_setup_timeout = arguments.default_setup_timeout;
         let health_monitor = arguments.health_monitor;
+        let topic_monitoring =
+            node::TopicMonitoring::new(arguments.topic_monitor, Arc::new(WallClockSource));
         let restart_backoff = arguments.restart_backoff;
         let clock_publish_interval = arguments.clock_publish_interval;
         let heartbeat_interval = arguments.heartbeat_interval;
@@ -493,6 +501,7 @@ impl CoreNode {
             node_startup_timeout,
             default_setup_timeout,
             health_monitor,
+            topic_monitoring,
             restart_backoff,
             clock_publish_interval,
             heartbeat_interval,
@@ -706,6 +715,34 @@ impl CoreNode {
                 Arc::clone(&self.slice_ownership),
             )
             .boxed(),
+            ServiceId::StackTopics => stack::listen_for_stack_topics(
+                self.node_name(),
+                stack::StackTopicsContext {
+                    messenger: self.messenger.clone(),
+                    core_node_name: ctx.core_node_name.to_owned(),
+                    instance_id: self.instance_id().to_owned(),
+                    node_stack: Arc::clone(&self.node_stack),
+                    monitoring: self.topic_monitoring.clone(),
+                    clocks: stack::PeerClocks::new(
+                        self.messenger.clone(),
+                        ctx.core_node_name,
+                        self.instance_id(),
+                        Arc::clone(&ctx.clock_source),
+                        self.node_stack.time().clone(),
+                        self.topic_monitoring.policy.timeout,
+                    ),
+                },
+            )
+            .boxed(),
+            ServiceId::InstanceClock => stack::listen_for_instance_clock(
+                &self.messenger,
+                ctx.core_node_name,
+                self.instance_id(),
+                self.node_name(),
+                self.node_stack.time().clone(),
+                self.topic_monitoring.watches.clone(),
+            )
+            .boxed(),
             ServiceId::ParticipantReserve => federation::listen_for_participant_reserve(
                 self.federation_context(ctx),
                 self.node_name(),
@@ -835,7 +872,7 @@ impl CoreNode {
                 ctx.raw_calls.clone(),
             )
             .boxed(),
-            ServiceId::ClockOffset => {
+            ServiceId::NodeTopicStats => {
                 return Err(NotHostedHere::SpawnedNode);
             }
         })
@@ -871,6 +908,7 @@ impl CoreNode {
                         Arc::clone(&self.keys),
                     ),
                     shutdown_token: self.shutdown_token.clone(),
+                    topic_monitoring: self.topic_monitoring.clone(),
                     slice_ownership: Arc::clone(&self.slice_ownership),
                     peppy_version: CORE_NODE_TAG.to_owned(),
                 },
@@ -922,6 +960,7 @@ impl CoreNode {
                     default_setup_timeout: self.default_setup_timeout,
                     peppy_dirs: self.peppy_dirs.clone(),
                     health_monitor: self.health_monitor,
+                    topic_monitoring: self.topic_monitoring.clone(),
                     restart_backoff: self.restart_backoff,
                     daemon_defaults: node::DaemonDefaults::from_peppy_config(
                         &self.peppy_config,

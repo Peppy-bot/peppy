@@ -10,8 +10,8 @@ mod zenoh_tests {
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        MessengerBackend, Payload, PresenceScope, PublisherQoS, RouterId, SubscriberBufferSizes,
-        SubscriberQoS, TopicBuffer, ZenohAdapter, ZenohNetProtocol,
+        DeliverySamples, MessengerBackend, Payload, PresenceScope, PublisherQoS, RouterId,
+        SubscriberBufferSizes, SubscriberQoS, TopicBuffer, ZenohAdapter, ZenohNetProtocol,
     };
     use std::assert_matches;
     use std::net::{Ipv4Addr, SocketAddr};
@@ -250,14 +250,12 @@ mod zenoh_tests {
         );
     }
 
-    /// Source timestamps must be present on delivered samples in BOTH peer and
-    /// router mode. The benchmark's `delivery` measurement reads
-    /// `source_timestamp_nanos()` off each sample, so a session that fails to
-    /// stamp its outgoing data silently zeroes those rows. `gossip=true`
-    /// exercises the direct peer path; `gossip=false` the
-    /// router relay.
-    async fn assert_topic_carries_source_timestamp(gossip: bool) {
-        const TOPIC: &str = "source_timestamp_topic";
+    /// A delivered message must be measured in BOTH peer and router mode: its
+    /// publisher counts it, and its subscriber reads the stream, the sequence
+    /// number and the send time off its attachment. `gossip=true` exercises
+    /// the direct peer path; `gossip=false` the router relay.
+    async fn assert_topic_is_measured(gossip: bool) {
+        const TOPIC: &str = "measured_topic";
         let _lock = ZENOH_SERIAL.lock().await;
 
         let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
@@ -317,32 +315,49 @@ mod zenoh_tests {
             .expect("publish");
         let msg = next_message(&subscription, "stamped").await;
         assert_eq!(msg.payload(), &Bytes::from_static(b"stamped"));
-        assert!(
-            msg.source_timestamp_nanos().is_some(),
-            "delivered sample must carry a source timestamp (gossip={gossip}): the producing \
-             session did not stamp its outgoing data, so delivery latency can't be measured"
+
+        let published = publisher.topic_meters().snapshot(DeliverySamples::Omitted);
+        assert_eq!(published.publishers.len(), 1, "gossip={gossip}");
+        assert_eq!(published.publishers[0].published, 1, "gossip={gossip}");
+
+        let received = subscriber
+            .topic_meters()
+            .snapshot(DeliverySamples::Included);
+        assert_eq!(received.subscriptions.len(), 1, "gossip={gossip}");
+        let sources = &received.subscriptions[0].sources;
+        assert_eq!(sources.len(), 1, "gossip={gossip}: {sources:?}");
+        assert_eq!(sources[0].keyexpr, published.publishers[0].keyexpr);
+        assert_eq!(sources[0].stream_id, published.publishers[0].stream_id);
+        assert_eq!(
+            (sources[0].received, sources[0].transport_lost),
+            (1, 0),
+            "gossip={gossip}"
+        );
+        assert_eq!(
+            sources[0].delivery_ns.len(),
+            1,
+            "the delivered message must carry its send time (gossip={gossip})"
         );
 
         // Keep the router alive until the end: client-mode delivery depends on it.
         drop(instance);
     }
 
-    /// Peer mode (gossip on → direct peer links) stamps outgoing samples under
-    /// the peer role. A peer session that enables timestamping under another
-    /// role delivers unstamped samples, which this test catches.
+    /// Peer mode (gossip on → direct peer links) carries the attachment of each
+    /// message from the publishing peer to the subscribing one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn peer_mode_samples_carry_source_timestamp() {
-        Box::pin(assert_topic_carries_source_timestamp(true)).await;
+    async fn peer_mode_messages_are_measured() {
+        Box::pin(assert_topic_is_measured(true)).await;
     }
 
-    /// Router mode (gossip off → client sessions relayed through zenohd) stamps
-    /// outgoing samples too. Companion to the peer-mode guard, pinning parity.
-    /// It is also the positive companion of
+    /// Router mode (gossip off → client sessions relayed through zenohd)
+    /// carries it too. Companion to the peer-mode guard, pinning parity. It is
+    /// also the positive companion of
     /// `peers_keep_delivering_after_router_stops`: with gossip off, delivery
     /// relays through the router, which stays alive for the whole test.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn router_mode_samples_carry_source_timestamp() {
-        Box::pin(assert_topic_carries_source_timestamp(false)).await;
+    async fn router_mode_messages_are_measured() {
+        Box::pin(assert_topic_is_measured(false)).await;
     }
 
     /// A peer session built with custom (tiny) subscriber buffers still delivers

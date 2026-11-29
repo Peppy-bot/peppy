@@ -17,7 +17,7 @@ use crate::encoding::{
 /// Default timed samples per interface when the goal sends 0 (Cap'n Proto
 /// leaves an unset `UInt32` at 0).
 pub const DEFAULT_SAMPLES: u32 = 200;
-/// Default per-sample probe/observe timeout in milliseconds when the goal sends 0.
+/// Default per-sample probe timeout in milliseconds when the goal sends 0.
 const DEFAULT_PER_SAMPLE_TIMEOUT_MS: u64 = 2_000;
 
 // ---------------------------------------------------------------------------
@@ -31,7 +31,7 @@ pub struct StackBenchmarkGoal {
     pub samples: u32,
     /// Warmup samples per interface, discarded before measuring (0 = none).
     pub warmup: u32,
-    /// Per-sample probe/observe timeout in milliseconds.
+    /// Per-sample probe timeout in milliseconds.
     pub per_sample_timeout_ms: u64,
 }
 
@@ -106,7 +106,6 @@ impl StackBenchmarkGoalResponse {
 pub enum BenchmarkFeedbackStep {
     Enumerating,
     Probing,
-    TopicDelivery,
     Aggregating,
 }
 
@@ -116,7 +115,6 @@ impl BenchmarkFeedbackStep {
         match self {
             Self::Enumerating => W::Enumerating,
             Self::Probing => W::Probing,
-            Self::TopicDelivery => W::TopicDelivery,
             Self::Aggregating => W::Aggregating,
         }
     }
@@ -126,7 +124,6 @@ impl BenchmarkFeedbackStep {
         match value {
             W::Enumerating => Self::Enumerating,
             W::Probing => Self::Probing,
-            W::TopicDelivery => Self::TopicDelivery,
             W::Aggregating => Self::Aggregating,
         }
     }
@@ -225,12 +222,12 @@ impl InterfaceKind {
     }
 }
 
-/// How a row's latency was measured.
+/// How a row's latency was measured. Each measurement is a synthetic
+/// round trip that runs no handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasurementKind {
     ServiceProbe,
     ActionProbe,
-    TopicDelivery,
     /// Synthetic round-trip for a topic edge: a `Probe` to the producer node's
     /// always-on framework service, reply sized from the topic's message
     /// schema. The real topic is never published and no handler runs.
@@ -242,18 +239,7 @@ impl MeasurementKind {
         match self {
             Self::ServiceProbe => "service-probe",
             Self::ActionProbe => "action-probe",
-            Self::TopicDelivery => "topic-delivery",
             Self::NodeProbe => "node-probe",
-        }
-    }
-
-    /// Whether this is a synthetic, handler-free round-trip probe (as opposed
-    /// to an observe-only measurement of real traffic). Drives which report
-    /// table a row lands in.
-    pub fn is_synthetic_probe(self) -> bool {
-        match self {
-            Self::ServiceProbe | Self::ActionProbe | Self::NodeProbe => true,
-            Self::TopicDelivery => false,
         }
     }
 
@@ -262,7 +248,6 @@ impl MeasurementKind {
         match self {
             Self::ServiceProbe => W::ServiceProbe,
             Self::ActionProbe => W::ActionProbe,
-            Self::TopicDelivery => W::TopicDelivery,
             Self::NodeProbe => W::NodeProbe,
         }
     }
@@ -272,52 +257,7 @@ impl MeasurementKind {
         match value {
             W::ServiceProbe => Self::ServiceProbe,
             W::ActionProbe => Self::ActionProbe,
-            W::TopicDelivery => Self::TopicDelivery,
             W::NodeProbe => Self::NodeProbe,
-        }
-    }
-}
-
-/// Confidence in a one-way (topic-delivery) measurement's clock alignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClockConfidence {
-    NotApplicable,
-    SameHost,
-    CrossHostCorrected,
-    CrossHostFlagged,
-    SharedClock,
-}
-
-impl ClockConfidence {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NotApplicable => "—",
-            Self::SameHost => "same-host",
-            Self::CrossHostCorrected => "corrected",
-            Self::CrossHostFlagged => "flagged",
-            Self::SharedClock => "shared-clock",
-        }
-    }
-
-    fn to_capnp(self) -> benchmark_capnp::ClockConfidence {
-        use benchmark_capnp::ClockConfidence as W;
-        match self {
-            Self::NotApplicable => W::NotApplicable,
-            Self::SameHost => W::SameHost,
-            Self::CrossHostCorrected => W::CrossHostCorrected,
-            Self::CrossHostFlagged => W::CrossHostFlagged,
-            Self::SharedClock => W::SharedClock,
-        }
-    }
-
-    fn from_capnp(value: benchmark_capnp::ClockConfidence) -> Self {
-        use benchmark_capnp::ClockConfidence as W;
-        match value {
-            W::NotApplicable => Self::NotApplicable,
-            W::SameHost => Self::SameHost,
-            W::CrossHostCorrected => Self::CrossHostCorrected,
-            W::CrossHostFlagged => Self::CrossHostFlagged,
-            W::SharedClock => Self::SharedClock,
         }
     }
 }
@@ -339,7 +279,6 @@ pub struct InterfaceLatency {
     pub via_contract: Option<String>,
     pub kind: InterfaceKind,
     pub measurement: MeasurementKind,
-    pub clock_confidence: ClockConfidence,
     pub p50_ns: u64,
     pub p90_ns: u64,
     pub mean_ns: u64,
@@ -399,7 +338,6 @@ impl StackBenchmarkResult {
                 }
                 r.set_kind(row.kind.to_capnp());
                 r.set_measurement(row.measurement.to_capnp());
-                r.set_clock_confidence(row.clock_confidence.to_capnp());
                 r.set_p50_ns(row.p50_ns);
                 r.set_p90_ns(row.p90_ns);
                 r.set_mean_ns(row.mean_ns);
@@ -441,7 +379,6 @@ impl StackBenchmarkResult {
                 via_contract: optional_text(r.get_via_contract()?.to_str()?),
                 kind: InterfaceKind::from_capnp(r.get_kind()?),
                 measurement: MeasurementKind::from_capnp(r.get_measurement()?),
-                clock_confidence: ClockConfidence::from_capnp(r.get_clock_confidence()?),
                 p50_ns: r.get_p50_ns(),
                 p90_ns: r.get_p90_ns(),
                 mean_ns: r.get_mean_ns(),
@@ -506,7 +443,6 @@ mod tests {
         for step in [
             BenchmarkFeedbackStep::Enumerating,
             BenchmarkFeedbackStep::Probing,
-            BenchmarkFeedbackStep::TopicDelivery,
             BenchmarkFeedbackStep::Aggregating,
         ] {
             let fb = StackBenchmarkFeedback::stdout("measuring", step);
@@ -530,8 +466,7 @@ mod tests {
             link_id: "prov".to_string(),
             via_contract: Some("camera_iface:v2".to_string()),
             kind: InterfaceKind::Topic,
-            measurement: MeasurementKind::TopicDelivery,
-            clock_confidence: ClockConfidence::SameHost,
+            measurement: MeasurementKind::NodeProbe,
             p50_ns: 1_000,
             p90_ns: 2_000,
             mean_ns: 1_200,
@@ -548,15 +483,14 @@ mod tests {
             InterfaceLatency {
                 kind: InterfaceKind::Service,
                 measurement: MeasurementKind::ServiceProbe,
-                clock_confidence: ClockConfidence::NotApplicable,
                 via_contract: None,
                 samples_ns: vec![],
                 note: None,
                 ..sample_row()
             },
             InterfaceLatency {
-                measurement: MeasurementKind::NodeProbe,
-                clock_confidence: ClockConfidence::NotApplicable,
+                kind: InterfaceKind::Action,
+                measurement: MeasurementKind::ActionProbe,
                 ..sample_row()
             },
         ]);
@@ -565,14 +499,6 @@ mod tests {
             StackBenchmarkResult::decode(&bytes).expect("decode"),
             result
         );
-    }
-
-    #[test]
-    fn synthetic_probe_classification_drives_table_split() {
-        assert!(MeasurementKind::ServiceProbe.is_synthetic_probe());
-        assert!(MeasurementKind::ActionProbe.is_synthetic_probe());
-        assert!(MeasurementKind::NodeProbe.is_synthetic_probe());
-        assert!(!MeasurementKind::TopicDelivery.is_synthetic_probe());
     }
 
     #[test]

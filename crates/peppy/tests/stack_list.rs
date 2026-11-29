@@ -44,6 +44,7 @@ fn make_consumer_depend_on_provider(
             description: config::description::Description::new("A test topic.").unwrap(),
             qos_profile: Default::default(),
             retention: Default::default(),
+            rate_hz: None,
             message_format: None,
         }));
     }

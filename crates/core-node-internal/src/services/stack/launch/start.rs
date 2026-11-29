@@ -279,19 +279,12 @@ pub(in crate::services::stack) async fn start_node_instances(
                 .get(instance.instance_id.as_str())
                 .cloned()
                 .unwrap_or_default();
-            // A PLAN, not an assembled config. `node_run` supplies the
-            // messaging endpoint, the bound core node, and the resolved
-            // framework values from the daemon that actually spawns the node,
-            // on this path exactly as on every other. One assembly site, and it
-            // is what lets a peer start a node this daemon planned.
-            let instance_plan = config::runtime::NodeInstancePlan {
-                copy: change.copy_of(instance.instance_id.as_str()),
-                arguments: instance.arguments.clone(),
-                clock: clocks.binding_for(instance_id),
+            let instance_plan = instance_plan(
+                instance,
+                change.copy_of(instance.instance_id.as_str()),
+                clocks.binding_for(instance_id),
                 slot_bindings,
-                daemon_scopes: instance.daemon_scopes.clone(),
-                ..config::runtime::NodeInstancePlan::new(instance.instance_id.clone())
-            };
+            );
 
             let local = core_node == ctx.bound_core_node;
             // The caller's forwarded environment and the kept launch values
@@ -452,6 +445,31 @@ async fn start_remotely(
             run.outcome.map_err(federated::RemoteGoalFailure::into_stop)
         }
         Err(failure) => Err(WorkStop::Failed(failure)),
+    }
+}
+
+/// The plan of `instance` as `node_run` takes it: what the launcher states
+/// for the instance, with the copy it is part of, the clock it reads and the
+/// bindings of its slots, which the launch resolved.
+///
+/// A plan, not an assembled config. `node_run` supplies the messaging
+/// endpoint, the bound core node, and the resolved framework values from the
+/// daemon that spawns the node, on this path as on every other. One assembly
+/// site, and it is what lets a peer start a node this daemon planned.
+fn instance_plan(
+    instance: &DeploymentInstance,
+    copy: Option<config::runtime::Name>,
+    clock: config::runtime::ClockBinding,
+    slot_bindings: config::runtime::SlotBindings,
+) -> config::runtime::NodeInstancePlan {
+    config::runtime::NodeInstancePlan {
+        copy,
+        arguments: instance.arguments.clone(),
+        clock,
+        slot_bindings,
+        daemon_scopes: instance.daemon_scopes.clone(),
+        topic_rates: instance.framework.topic_rates.clone().unwrap_or_default(),
+        ..config::runtime::NodeInstancePlan::new(instance.instance_id.clone())
     }
 }
 
@@ -744,5 +762,34 @@ mod tests {
             ),
             entries(&[])
         );
+    }
+
+    /// The plan of an instance carries what the launcher states for it: its
+    /// arguments, and the rates of its topics, none when it states none.
+    #[test]
+    fn the_plan_of_an_instance_carries_the_rates_its_launcher_states() {
+        let stated: config::rate::TopicRateOverrides =
+            serde_json5::from_str(r#"[{ link_id: "arm", name: "joint_state", rate_hz: 250 }]"#)
+                .expect("the rates of the launcher");
+        let mut with_rates = instance(&[], &[]);
+        with_rates.framework.topic_rates = Some(stated.clone());
+        with_rates.arguments = serde_json5::from_str("{ fps: 30 }").expect("arguments");
+        let plan = instance_plan(
+            &with_rates,
+            None,
+            config::runtime::ClockBinding::default(),
+            config::runtime::SlotBindings::default(),
+        );
+        assert_eq!(plan.instance_id, with_rates.instance_id);
+        assert_eq!(plan.topic_rates, stated);
+        assert_eq!(plan.arguments, with_rates.arguments);
+
+        let plain = instance_plan(
+            &instance(&[], &[]),
+            None,
+            config::runtime::ClockBinding::default(),
+            config::runtime::SlotBindings::default(),
+        );
+        assert!(plain.topic_rates.is_empty());
     }
 }

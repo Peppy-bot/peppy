@@ -2,7 +2,10 @@ use crate::error::Error;
 use crate::log_export::LogExport;
 use crate::messaging_router::WATCHDOG_RECOVERY;
 use crate::serve::{ServeAsyncCommand, ServeAsyncHandle};
-use core_node::{CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, RestartBackoff};
+use core_node::{
+    CoreNode, CoreNodeArguments, CoreNodeConfig, HealthMonitorPolicy, RestartBackoff,
+    TopicMonitorPolicy,
+};
 use daemon_config::consts::PeppyDirs;
 use pmi::Messenger;
 use std::num::NonZeroU32;
@@ -45,6 +48,24 @@ const HEALTH_MONITOR: HealthMonitorPolicy = HealthMonitorPolicy {
     failure_threshold: NonZeroU32::new(3).unwrap(),
     kill_after: Some(KILL_AFTER_UNANSWERED),
 };
+
+/// Cadence of the per-node topic monitor (see
+/// `core_node::services::node::topic_monitor`). The monitor asks each running
+/// instance for what its node measured of its topics every `interval`,
+/// allowing `timeout` for the answer, which holds a few counters for each
+/// topic. One second gives five counts or more in the shortest window a rate
+/// is measured over (5 s), so a rate is known to within one part in five of
+/// the cadence.
+const TOPIC_MONITOR: TopicMonitorPolicy = TopicMonitorPolicy {
+    interval: Duration::from_secs(1),
+    timeout: Duration::from_secs(2),
+};
+
+/// The longest the daemon takes to answer `stack_topics` (see
+/// `TopicMonitorPolicy::stack_topics_answer_bound`): `peppy stack topics`
+/// waits longer than this for each daemon, so a live daemon is never reported
+/// as one with no answer.
+pub const STACK_TOPICS_ANSWER_BOUND: Duration = TOPIC_MONITOR.stack_topics_answer_bound();
 
 // The kill follows the unhealthy edge (`spawn_health_monitor` asserts the
 // same for an injected policy), and the silence that kills outlasts the
@@ -151,6 +172,7 @@ impl CoreNodeRunner {
             node_startup_timeout,
             default_setup_timeout,
             health_monitor: HEALTH_MONITOR,
+            topic_monitor: TOPIC_MONITOR,
             restart_backoff: RESTART_BACKOFF,
             // 10 Hz: high enough to correlate logs across nodes, low enough to
             // avoid flooding the bus.

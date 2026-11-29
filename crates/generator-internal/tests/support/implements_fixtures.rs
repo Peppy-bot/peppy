@@ -23,6 +23,7 @@ pub(crate) fn make_video_stream_topic(distinguishing_field: &str) -> NativeEmitt
         description: config::description::Description::new("A test topic.").unwrap(),
         qos_profile: QoSProfile::SensorData,
         retention: TopicRetention::LiveOnly,
+        rate_hz: None,
         message_format: Some(MessageFormat(fields)),
     }
 }

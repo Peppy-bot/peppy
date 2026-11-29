@@ -11,10 +11,11 @@ mod info;
 mod node;
 mod repo;
 mod stack;
+mod topics;
 
 pub use clock::{
-    ClockConsumerInfo, ClockDomainInfo, ClockListRequest, ClockListResponse, ClockOffsetRequest,
-    ClockOffsetResponse, ClockRequest, ClockResponse, ClockTick,
+    ClockConsumerInfo, ClockDomainInfo, ClockListRequest, ClockListResponse, ClockRequest,
+    ClockResponse, ClockTick,
 };
 pub use datastore::{
     DatastoreGetRequest, DatastoreGetResponse, DatastoreKey, DatastoreKeyError, DatastoreListEntry,
@@ -58,9 +59,8 @@ pub use repo::{
     RepoRemoveRequest, RepoRemoveResponse, RepoSource, RepoSourceKind,
 };
 pub use stack::benchmark::{
-    BenchmarkFeedbackStep, ClockConfidence, DEFAULT_SAMPLES, InterfaceKind, InterfaceLatency,
-    MeasurementKind, StackBenchmarkFeedback, StackBenchmarkGoal, StackBenchmarkGoalResponse,
-    StackBenchmarkResult,
+    BenchmarkFeedbackStep, DEFAULT_SAMPLES, InterfaceKind, InterfaceLatency, MeasurementKind,
+    StackBenchmarkFeedback, StackBenchmarkGoal, StackBenchmarkGoalResponse, StackBenchmarkResult,
 };
 pub use stack::budgets::{DEFAULT_IDLE_TIMEOUT_SECS, StackBudgets};
 pub use stack::join::{ArgumentOverride, ArgumentOverrideError, GoalClient, StackJoinGoal};
@@ -77,6 +77,13 @@ pub use stack::remove::StackRemoveGoal;
 pub use stack::reset::{StackResetRequest, StackResetResponse};
 pub use stack::words::{
     AxisSelection, CopyReference, LaunchWord, OptionChoice, SelectionWord, WordError,
+};
+pub use topics::{
+    AnswerWallTimes, ClockOffset, DeliveryLatency, InstanceClockRequest, InstanceClockResponse,
+    LatencyStats, NodePublisherStats, NodeSourceStats, NodeSubscriptionStats,
+    NodeTopicStatsRequest, NodeTopicStatsResponse, PublishedTopic, RateCheck, StackTopicsRequest,
+    StackTopicsResponse, TopicName, TopicOwnerKind, TopicSource, TopicSubscription,
+    UnmeasuredInstance,
 };
 
 use capnp::introspect::Introspect;

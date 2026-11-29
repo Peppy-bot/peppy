@@ -391,3 +391,102 @@ fn node_from_validated_panics_on_reserved_sentinel() {
     // reserved wire sentinel must blow up rather than produce a bad target.
     let _ = NodeIdentifier::from_validated("_", "v1");
 }
+
+// ─── Topic publish key ───────────────────────────────────────────────────
+
+#[test]
+fn a_node_publish_key_reads_back_as_its_sender() {
+    let sender = TopicWireSender::new(
+        "core_a",
+        "camera_1",
+        node("uvc_camera", "v1"),
+        None,
+        "frames",
+    )
+    .expect("sender");
+    let keyexpr = sender.publish_keyexpr();
+    assert_eq!(
+        keyexpr,
+        "*/core_a/*/camera_1/topic/node/uvc_camera/v1/_/frames"
+    );
+    assert_eq!(
+        TopicPublishKey::parse(&keyexpr),
+        Some(TopicPublishKey {
+            producer: ProducerRef::new("core_a", "camera_1"),
+            target: node("uvc_camera", "v1"),
+            link_id: DEFAULT_LINK_ID.to_string(),
+            topic: "frames".to_string(),
+            to_peer: None,
+        })
+    );
+}
+
+#[test]
+fn a_contract_publish_key_reads_back_with_its_tag_as_the_wire_writes_it() {
+    let target = SenderTarget::contract("depth_camera", "v1-beta").expect("contract target");
+    let sender =
+        TopicWireSender::new("core_a", "camera_1", target.clone(), None, "depth").expect("sender");
+    let key = TopicPublishKey::parse(&sender.publish_keyexpr()).expect("a topic publish key");
+    assert_eq!(key.target, target);
+    assert_eq!(key.target.tag(), "v1_beta");
+    assert_eq!(key.to_peer, None);
+}
+
+#[test]
+fn a_pairing_publish_key_reads_back_with_the_peer_it_is_for() {
+    let pairing = SenderTarget::pairing("arm_link", "v1").expect("pairing target");
+    let peer = WirePeer::new("core_b", "follower_1", "leader").expect("peer");
+    let sender = TopicWireSender::to_peer(
+        "core_a",
+        "leader_1",
+        pairing.clone(),
+        "follower",
+        "command",
+        peer.clone(),
+    )
+    .expect("sender");
+    let keyexpr = sender.publish_keyexpr();
+    assert_eq!(
+        keyexpr,
+        "core_b/core_a/follower_1/leader_1/topic/pairing/arm_link/v1/follower/command/leader"
+    );
+    let key = TopicPublishKey::parse(&keyexpr).expect("a topic publish key");
+    assert_eq!(key.producer, ProducerRef::new("core_a", "leader_1"));
+    assert_eq!(key.target, pairing);
+    assert_eq!(key.link_id, "follower");
+    assert_eq!(key.topic, "command");
+    let to_peer = key.to_peer.expect("a pairing emission names its peer");
+    assert_eq!(to_peer, peer);
+    assert_eq!(
+        (
+            to_peer.core_node(),
+            to_peer.instance_id(),
+            to_peer.link_id()
+        ),
+        ("core_b", "follower_1", "leader")
+    );
+}
+
+#[test]
+fn a_key_of_another_shape_is_no_topic_publish_key() {
+    for keyexpr in [
+        "",
+        "*/core_a/*/camera_1/topic/node/uvc_camera/v1/_",
+        // A goal's feedback.
+        "*/core_a/*/arm_1/action/node/arm/v1/_/move/feedback/arm_1/g7",
+        // A service.
+        "core_a/*/camera_1/*/service/node/uvc_camera/v1/*/node_health",
+        // A subscription: its publisher slots are open.
+        "core_a/*/sub_1/*/topic/node/uvc_camera/v1/*/frames",
+        // An unknown discriminator.
+        "*/core_a/*/camera_1/topic/widget/uvc_camera/v1/_/frames",
+        // A recipient on a target that is not a pairing.
+        "core_b/core_a/sub_1/camera_1/topic/node/uvc_camera/v1/_/frames",
+        "*/core_a/*/camera_1/topic/node/uvc_camera/v1/_/frames/extra",
+        // A pairing emission that names no peer.
+        "*/core_a/*/leader_1/topic/pairing/arm_link/v1/follower/command",
+        "*/core_a/*/leader_1/topic/pairing/arm_link/v1/follower/command/leader",
+    ] {
+        assert_eq!(TopicPublishKey::parse(keyexpr), None, "{keyexpr}");
+    }
+}
