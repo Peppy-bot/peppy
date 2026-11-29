@@ -3,6 +3,8 @@ mod common;
 use common::test_node_target;
 use config::consts::{NODE_CONFIG_FILE, PEPPYGEN_OUTPUT_PATH, RUNTIME_CONFIG_VAR_NAME};
 use config::runtime::{Name, NodeInstanceConfig, RuntimeConfig};
+use core_node_api::ServiceId;
+use core_node_api::encoding::{NodeTopicStatsRequest, NodeTopicStatsResponse};
 use peppylib::PeppyError;
 use peppylib::encoding::health::{NodeHealthRequest, NodeHealthResponse};
 use peppylib::messaging::{
@@ -297,6 +299,24 @@ async fn daemon_runner_succeed() {
     .await
     .expect("health service should respond");
     NodeHealthResponse::decode(&health_response.payload()).expect("health response should decode");
+
+    // A node the builder runs serves what it measured of its topics, beside
+    // its health.
+    let topic_stats_request = NodeTopicStatsRequest {
+        delivery_samples: true,
+    }
+    .encode()
+    .expect("failed to encode topic stats request");
+    let topic_stats_response = poll_test_node(
+        &messenger,
+        ServiceId::NodeTopicStats.name(),
+        topic_stats_request,
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("topic stats service should respond");
+    NodeTopicStatsResponse::decode(&topic_stats_response.payload())
+        .expect("topic stats response should decode");
 
     let shutdown_payload = Payload::from_static(b"shutdown");
     let shutdown_response = poll_test_node(

@@ -796,7 +796,7 @@ impl MessengerBackend for ZenohAdapter {
             "Zenoh {} session connected to {}://{}:{}",
             mode, &self.client_config.protocol, &self.client_config.host, &self.client_config.port
         );
-        self.forget_declared_topics();
+        self.forget_topics_and_meters();
         self.session = Some(Arc::new(session));
         Ok(())
     }
@@ -804,7 +804,7 @@ impl MessengerBackend for ZenohAdapter {
     async fn stop_session(&mut self) -> Result<()> {
         // A retaining publisher no handle holds undeclares while the session
         // is still open.
-        self.forget_declared_topics();
+        self.forget_topics_and_meters();
         if let Some(session) = self.session.take() {
             // Close while zenohd is still alive so the undeclare-face
             // messages reach the router. Drop's later close becomes a
@@ -1283,7 +1283,9 @@ impl ZenohAdapter {
         self.declared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn forget_declared_topics(&mut self) {
+    /// Forgets the topics the session declared and what it measured of its
+    /// topics, as a session does when it starts and when it stops.
+    fn forget_topics_and_meters(&mut self) {
         self.declared
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1668,7 +1670,7 @@ impl PublishRoute {
 
     /// Puts one message on the wire with `attachment`.
     async fn put(&self, payload: ZBytes, attachment: TopicAttachment) -> Result<()> {
-        let attachment = ZBytes::from(attachment.encode().as_slice());
+        let attachment = ZBytes::from(attachment.encode());
         let published = match self {
             Self::Live {
                 session,

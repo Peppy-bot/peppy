@@ -67,12 +67,32 @@ impl MockSubscription {
     }
 }
 
-/// Undeclares a mock subscription when its [`Subscription`] handle drops.
-struct MockUndeclare(Arc<AtomicBool>);
+/// Undeclares a mock subscription when its [`Subscription`] handle drops: the
+/// subscription stops receiving and leaves the map, which drops its intake
+/// and with it what the session measured of the subscription.
+struct MockUndeclare {
+    subscriptions: SubscriptionMap,
+    /// The pattern the subscription is declared on, its key in the map.
+    pattern: String,
+    /// The flag of the subscription, which tells its entry from the others
+    /// of the pattern.
+    declared: Arc<AtomicBool>,
+}
 
 impl Drop for MockUndeclare {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.declared.store(false, Ordering::Release);
+        let mut subscriptions = self
+            .subscriptions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entries) = subscriptions.get_mut(&self.pattern) else {
+            return;
+        };
+        entries.retain(|entry| !Arc::ptr_eq(&entry.declared, &self.declared));
+        if entries.is_empty() {
+            subscriptions.remove(&self.pattern);
+        }
     }
 }
 
@@ -225,10 +245,10 @@ impl MockAdapter {
     }
 
     /// Mock counterpart of Zenoh's publisher matching status: does any LIVE
-    /// subscription intersect `sender`'s publish keyexpr? Dropped
-    /// subscriptions leave stale sinks in the map by design (see
-    /// `subscribe_keyexpr`); they are excluded here so a wait cannot match a
-    /// subscription that no longer receives.
+    /// subscription intersect `sender`'s publish keyexpr? A subscription
+    /// whose reader is gone stays in the map until its handle drops; it is
+    /// excluded here so a wait cannot match a subscription that no longer
+    /// receives.
     pub fn topic_has_matching_subscriber(map: &SubscriptionMap, sender: &TopicWireSender) -> bool {
         let publish_keyexpr = ZenohWireFormat::topic_publish(sender);
         let subscriptions = map.lock().unwrap();
@@ -969,10 +989,15 @@ impl MockAdapter {
         };
 
         // The mock writes directly into the sink from `publish_keyexpr`, and
-        // the guard undeclares the subscription when its handle drops. The
-        // stale sink left in the subscriptions map is benign: routing and
-        // matching skip an undeclared subscription.
-        Ok(Subscription::new(rx, Box::new(MockUndeclare(declared))))
+        // the guard undeclares the subscription when its handle drops.
+        Ok(Subscription::new(
+            rx,
+            Box::new(MockUndeclare {
+                subscriptions: Arc::clone(&self.subscriptions),
+                pattern: topic.to_string(),
+                declared,
+            }),
+        ))
     }
 }
 
@@ -2375,8 +2400,7 @@ mod tests {
             retaining_publisher(&adapter, 3);
         }
     }
-    /// What a mock session measures of its topics, mirroring the measurement
-    /// tests of `tests/zenoh.rs`.
+    /// What a mock session measures of its topics.
     mod measurement {
         use super::retention::{
             TOPIC, publish, receiver, retaining_publisher, sender_from, subscribe, waiting,
@@ -2495,6 +2519,30 @@ mod tests {
 
             let sources = sources(&adapter);
             assert_eq!((sources[0].received, sources[0].transport_lost), (2, 0));
+        }
+
+        /// The handle of a subscription undeclares it when it drops: the
+        /// session then measures nothing of it, and a subscription declared
+        /// on the same key after it starts its own counts.
+        #[tokio::test]
+        async fn a_dropped_subscription_leaves_the_snapshot() {
+            let adapter = connected().await;
+            let publisher = live_publisher(&adapter, "pub_inst");
+            let subscription = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, 1..=2).await;
+            assert_eq!(sources(&adapter)[0].received, 2);
+
+            drop(subscription);
+            assert_eq!(snapshot(&adapter).subscriptions, Vec::new());
+            assert!(
+                adapter.subscription_map().lock().unwrap().is_empty(),
+                "the subscription left the map"
+            );
+
+            let again = subscribe(&adapter, TopicRetention::LiveOnly).await;
+            publish(&publisher, [3]).await;
+            assert_eq!(waiting(&again), vec![3]);
+            assert_eq!(sources(&adapter)[0].received, 1);
         }
 
         #[tokio::test]

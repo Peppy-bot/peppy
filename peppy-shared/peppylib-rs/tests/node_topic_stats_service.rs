@@ -58,6 +58,22 @@ async fn publish(publisher: &TopicPublisher, count: usize) {
     }
 }
 
+/// A client, and the test node with its topic stats service started. The
+/// service runs while its handle, the last value, lives.
+async fn node_serving_its_topic_stats() -> (common::CoreNodeClient, MessengerHandle, impl Sized) {
+    let (client, shared_messenger) = get_client_server().await;
+    let node = MessengerHandle::from_shared(Arc::clone(&shared_messenger));
+    let service = listen_for_node_topic_stats(
+        &node,
+        TEST_CORE_NODE_NAME,
+        TEST_INSTANCE_ID,
+        test_node_target(TEST_NODE_NAME),
+    )
+    .await
+    .expect("failed to start the topic stats service");
+    (client, node, service)
+}
+
 async fn poll_topic_stats(
     client: &common::CoreNodeClient,
     delivery_samples: bool,
@@ -78,16 +94,7 @@ async fn poll_topic_stats(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_answers_with_what_it_measured_of_its_topics() {
-    let (client, shared_messenger) = get_client_server().await;
-    let node = MessengerHandle::from_shared(Arc::clone(&shared_messenger));
-    let _service = listen_for_node_topic_stats(
-        &node,
-        TEST_CORE_NODE_NAME,
-        TEST_INSTANCE_ID,
-        test_node_target(TEST_NODE_NAME),
-    )
-    .await
-    .expect("failed to start the topic stats service");
+    let (client, node, _service) = node_serving_its_topic_stats().await;
 
     let publisher = declare_publisher(&node).await;
     let _subscription = subscribe(&node).await;
@@ -121,16 +128,7 @@ async fn a_node_answers_with_what_it_measured_of_its_topics() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_with_no_topic_answers_with_an_empty_snapshot() {
-    let (client, shared_messenger) = get_client_server().await;
-    let node = MessengerHandle::from_shared(Arc::clone(&shared_messenger));
-    let _service = listen_for_node_topic_stats(
-        &node,
-        TEST_CORE_NODE_NAME,
-        TEST_INSTANCE_ID,
-        test_node_target(TEST_NODE_NAME),
-    )
-    .await
-    .expect("failed to start the topic stats service");
+    let (client, _node, _service) = node_serving_its_topic_stats().await;
 
     let answer = poll_topic_stats(&client, true).await;
     assert_eq!(answer.publishers, Vec::new());
@@ -139,16 +137,7 @@ async fn a_node_with_no_topic_answers_with_an_empty_snapshot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_that_does_not_decode_is_refused() {
-    let (client, shared_messenger) = get_client_server().await;
-    let node = MessengerHandle::from_shared(Arc::clone(&shared_messenger));
-    let _service = listen_for_node_topic_stats(
-        &node,
-        TEST_CORE_NODE_NAME,
-        TEST_INSTANCE_ID,
-        test_node_target(TEST_NODE_NAME),
-    )
-    .await
-    .expect("failed to start the topic stats service");
+    let (client, _node, _service) = node_serving_its_topic_stats().await;
 
     let refusal = client
         .poll_test_node(

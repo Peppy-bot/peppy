@@ -9,10 +9,11 @@
 //! transport lost, and the delivery time of the newest ones.
 //!
 //! The measurement runs for every topic at all times. One message costs its
-//! publisher one lock with no other holder, one clock read and one counter,
-//! and its subscriber one clock read, one lock and one write into a ring of
-//! a fixed size. Neither side allocates for a message of a publish key it
-//! already knows.
+//! publisher one lock with no other holder, one clock read, one counter and
+//! the buffer the transport takes the attachment in, and its subscriber one
+//! clock read, one lock and one write into a ring of a fixed size. A
+//! subscriber allocates nothing for a message of a publish key it already
+//! knows.
 //!
 //! [`TopicMeters`] is the list of the streams and the meters of one session,
 //! which [`TopicMeters::snapshot`] reads at any time.
@@ -123,24 +124,19 @@ impl PublishStream {
 #[derive(Debug)]
 pub(crate) struct SubscriptionMeter {
     keyexpr: String,
-    /// The wall time at which a subscription that replays retained messages
-    /// was declared. A message sent before it waited in its publisher, so it
-    /// gives no delivery time.
-    replays_sent_before_ns: Option<u64>,
+    /// How many retained messages each publisher replays to the
+    /// subscription: 0 for a subscription that receives live messages only.
+    replay_depth: u64,
     /// The unread messages the queue of the subscription dropped.
     queue_dropped: Arc<AtomicU64>,
     sources: Mutex<Sources>,
 }
 
 impl SubscriptionMeter {
-    fn new(
-        keyexpr: &str,
-        replays_sent_before_ns: Option<u64>,
-        queue_dropped: Arc<AtomicU64>,
-    ) -> Self {
+    fn new(keyexpr: &str, replay_depth: u64, queue_dropped: Arc<AtomicU64>) -> Self {
         Self {
             keyexpr: keyexpr.to_string(),
-            replays_sent_before_ns,
+            replay_depth,
             queue_dropped,
             sources: Mutex::default(),
         }
@@ -153,36 +149,19 @@ impl SubscriptionMeter {
         attachment: &TopicAttachment,
         recv_wall_ns: u64,
     ) {
-        let delivery_ns = self.delivery_ns(attachment.send_wall_ns, recv_wall_ns);
+        let delivery_ns = delivery_ns(attachment.send_wall_ns, recv_wall_ns);
         let mut sources = self.lock_sources();
         sources.arrivals += 1;
         let arrival = sources.arrivals;
         if let Some(source) = sources.by_keyexpr.get_mut(source_keyexpr) {
-            source.take(attachment, delivery_ns, arrival);
+            source.take(attachment, delivery_ns, arrival, self.replay_depth);
             return;
         }
         sources.make_room_for_one();
         sources.by_keyexpr.insert(
             source_keyexpr.into(),
-            SourceMeter::starting_at(attachment, delivery_ns, arrival),
+            SourceMeter::starting_at(attachment, delivery_ns, arrival, self.replay_depth),
         );
-    }
-
-    /// How long the message took from its publisher's stamp to its arrival,
-    /// on the two wall clocks as they are: negative when the publisher's
-    /// clock leads. `None` for a message with no send time, one that arrived
-    /// with no time to compare, and a replay of a retained message.
-    fn delivery_ns(&self, send_wall_ns: u64, recv_wall_ns: u64) -> Option<i64> {
-        if send_wall_ns == 0 || recv_wall_ns == 0 {
-            return None;
-        }
-        if self
-            .replays_sent_before_ns
-            .is_some_and(|declared| send_wall_ns < declared)
-        {
-            return None;
-        }
-        i64::try_from(i128::from(recv_wall_ns) - i128::from(send_wall_ns)).ok()
     }
 
     fn lock_sources(&self) -> MutexGuard<'_, Sources> {
@@ -203,6 +182,17 @@ impl SubscriptionMeter {
             sources,
         }
     }
+}
+
+/// How long a message took from its publisher's stamp to its arrival, on the
+/// two wall clocks as they are: negative when the publisher's clock leads.
+/// `None` for a message with no send time and for one that arrived with no
+/// time to compare.
+fn delivery_ns(send_wall_ns: u64, recv_wall_ns: u64) -> Option<i64> {
+    if send_wall_ns == 0 || recv_wall_ns == 0 {
+        return None;
+    }
+    i64::try_from(i128::from(recv_wall_ns) - i128::from(send_wall_ns)).ok()
 }
 
 /// Whether a subscription is one a session measures.
@@ -308,13 +298,25 @@ struct SourceMeter {
     deliveries: DeliveryRing,
     /// [`Sources::arrivals`] at the last message.
     last_arrival: u64,
+    /// How many of the next messages of the stream can be a replay of a
+    /// retained message, which waited in its publisher and so gives no
+    /// delivery time. The publisher replays its newest retained messages to
+    /// a subscription that hears from its stream for the first time, so the
+    /// first messages of a stream are the ones that can be a replay.
+    possible_replays: u64,
 }
 
 impl SourceMeter {
     /// The meter of a source whose first message the subscription received is
     /// `attachment`'s. The messages its stream sent before are not lost: the
     /// subscription joined late, or the message is a replay of a retained one.
-    fn starting_at(attachment: &TopicAttachment, delivery_ns: Option<i64>, arrival: u64) -> Self {
+    /// `replay_depth` is how many retained messages the publisher replays.
+    fn starting_at(
+        attachment: &TopicAttachment,
+        delivery_ns: Option<i64>,
+        arrival: u64,
+        replay_depth: u64,
+    ) -> Self {
         let mut source = Self {
             stream_id: attachment.stream_id,
             expected_seq: attachment.seq.saturating_add(1),
@@ -322,28 +324,48 @@ impl SourceMeter {
             transport_lost: 0,
             deliveries: DeliveryRing::default(),
             last_arrival: arrival,
+            possible_replays: replay_depth,
         };
-        source.deliveries.push_some(delivery_ns);
+        source.time(delivery_ns);
         source
     }
 
-    fn take(&mut self, attachment: &TopicAttachment, delivery_ns: Option<i64>, arrival: u64) {
+    fn take(
+        &mut self,
+        attachment: &TopicAttachment,
+        delivery_ns: Option<i64>,
+        arrival: u64,
+        replay_depth: u64,
+    ) {
         self.received += 1;
         self.last_arrival = arrival;
-        self.deliveries.push_some(delivery_ns);
         if attachment.stream_id != self.stream_id {
             // The publisher started a new stream, which this message begins.
             self.stream_id = attachment.stream_id;
             self.expected_seq = attachment.seq.saturating_add(1);
+            self.possible_replays = replay_depth;
+            self.time(delivery_ns);
             return;
         }
         // A message older than the expected one is a duplicate or arrives
-        // late: it changes no count of lost messages.
+        // late, as a retained message replayed after a newer one does: it
+        // changes no count of lost messages and gives no delivery time.
         let Some(missing) = attachment.seq.checked_sub(self.expected_seq) else {
             return;
         };
-        self.transport_lost += missing;
+        self.transport_lost = self.transport_lost.saturating_add(missing);
         self.expected_seq = attachment.seq.saturating_add(1);
+        self.time(delivery_ns);
+    }
+
+    /// Keeps the delivery time of a message that moved the stream forward,
+    /// unless the message can be a replay.
+    fn time(&mut self, delivery_ns: Option<i64>) {
+        if self.possible_replays > 0 {
+            self.possible_replays -= 1;
+            return;
+        }
+        self.deliveries.push_some(delivery_ns);
     }
 
     fn stats(&self, keyexpr: &str, samples: DeliverySamples) -> SourceStats {
@@ -481,6 +503,14 @@ struct Listed {
     subscriptions: Vec<Weak<SubscriptionMeter>>,
 }
 
+impl Listed {
+    /// The stream listed for `keyexpr`, when a publisher or the list still
+    /// holds it.
+    fn live_stream(&self, keyexpr: &str) -> Option<Arc<PublishStream>> {
+        self.streams.get(keyexpr).and_then(ListedStream::stream)
+    }
+}
+
 /// The streams, each with its publish key, and the meters that measure at one
 /// moment.
 struct Live {
@@ -533,9 +563,10 @@ impl TopicMeters {
     /// of the key shares while one of them lives.
     pub(crate) fn declared_stream(&self, keyexpr: &str) -> Arc<PublishStream> {
         let mut listed = self.lock();
-        if let Some(stream) = listed.streams.get(keyexpr).and_then(ListedStream::stream) {
+        if let Some(stream) = listed.live_stream(keyexpr) {
             return stream;
         }
+        listed.streams.retain(|_, stream| stream.stream().is_some());
         let stream = self.unlisted_stream();
         listed.streams.insert(
             keyexpr.to_string(),
@@ -545,13 +576,16 @@ impl TopicMeters {
     }
 
     /// The stream of the messages the session publishes on `keyexpr` with no
-    /// declared publisher.
+    /// declared publisher, which the list keeps until the session stops. A
+    /// stream that a declared publisher of the key holds becomes that stream.
     pub(crate) fn kept_stream(&self, keyexpr: &str) -> Arc<PublishStream> {
         let mut listed = self.lock();
-        if let Some(stream) = listed.streams.get(keyexpr).and_then(ListedStream::stream) {
-            return stream;
+        if let Some(ListedStream::Kept(stream)) = listed.streams.get(keyexpr) {
+            return Arc::clone(stream);
         }
-        let stream = self.unlisted_stream();
+        let stream = listed
+            .live_stream(keyexpr)
+            .unwrap_or_else(|| self.unlisted_stream());
         listed
             .streams
             .insert(keyexpr.to_string(), ListedStream::Kept(Arc::clone(&stream)));
@@ -571,31 +605,25 @@ impl TopicMeters {
         let Measured::Topic { drops_secondary } = measured else {
             return Intake::of_feedback();
         };
-        // A message sent before this moment waited in its publisher, so the
-        // meter takes it as a replay of a retained message.
-        let replays_sent_before_ns = match retention {
-            TopicRetention::Latest { .. } => Some(self.clock.now_ns()),
-            TopicRetention::LiveOnly => None,
+        let replay_depth = match retention {
+            TopicRetention::Latest { depth } => u64::try_from(depth.get()).unwrap_or(u64::MAX),
+            TopicRetention::LiveOnly => 0,
         };
-        let meter = self.subscription_meter(keyexpr, replays_sent_before_ns, sink.dropped_count());
+        let meter = self.subscription_meter(keyexpr, replay_depth, sink.dropped_count());
         Intake::of_topic(drops_secondary, meter, self.clock.clone())
     }
 
     /// The meter of a topic subscription declared on `keyexpr`, listed until
-    /// the subscription drops it. `replays_sent_before_ns` is the wall time
-    /// of the declaration when the subscription replays retained messages.
-    /// `queue_dropped` counts the unread messages its queue drops.
+    /// the subscription drops it. `replay_depth` is how many retained
+    /// messages each publisher replays to the subscription. `queue_dropped`
+    /// counts the unread messages its queue drops.
     fn subscription_meter(
         &self,
         keyexpr: &str,
-        replays_sent_before_ns: Option<u64>,
+        replay_depth: u64,
         queue_dropped: Arc<AtomicU64>,
     ) -> Arc<SubscriptionMeter> {
-        let meter = Arc::new(SubscriptionMeter::new(
-            keyexpr,
-            replays_sent_before_ns,
-            queue_dropped,
-        ));
+        let meter = Arc::new(SubscriptionMeter::new(keyexpr, replay_depth, queue_dropped));
         let mut listed = self.lock();
         listed
             .subscriptions
@@ -682,7 +710,7 @@ mod tests {
     }
 
     fn live_meter() -> SubscriptionMeter {
-        SubscriptionMeter::new(SUBSCRIPTION, None, Arc::default())
+        SubscriptionMeter::new(SUBSCRIPTION, 0, Arc::default())
     }
 
     /// Records the sequence numbers `seqs` of stream `stream_id` from
@@ -797,18 +825,87 @@ mod tests {
         assert_eq!(source.delivery_ns, Vec::<i64>::new());
     }
 
+    /// A subscription of a topic that retains 2 messages: a publisher
+    /// replays 2 messages at most, so the first 2 messages of its stream give
+    /// no delivery time.
+    fn retaining_meter() -> SubscriptionMeter {
+        SubscriptionMeter::new(SUBSCRIPTION, 2, Arc::default())
+    }
+
     #[test]
-    fn a_replay_of_a_retained_message_gives_no_delivery_time() {
-        let declared = T0 + 1_000;
-        let meter = SubscriptionMeter::new(SUBSCRIPTION, Some(declared), Arc::default());
-        // Sent before the subscription existed, replayed at its declaration.
-        meter.record(SOURCE, &attachment(7, 3, T0), declared + 10);
-        // Sent after it: a live message.
-        meter.record(SOURCE, &attachment(7, 4, declared + 20), declared + 50);
+    fn the_messages_that_can_be_a_replay_give_no_delivery_time() {
+        let meter = retaining_meter();
+        // The 2 retained messages, sent long before they arrive.
+        meter.record(SOURCE, &attachment(7, 3, T0), T0 + 9_000);
+        meter.record(SOURCE, &attachment(7, 4, T0 + 10), T0 + 9_001);
+        // The live messages after them.
+        meter.record(SOURCE, &attachment(7, 5, T0 + 9_020), T0 + 9_050);
+        meter.record(SOURCE, &attachment(7, 6, T0 + 9_100), T0 + 9_140);
         let source = only_source(&meter);
-        assert_eq!(source.received, 2);
+        assert_eq!(source.received, 4);
+        assert_eq!(source.transport_lost, 0);
+        assert_eq!(source.delivery_ns, vec![30, 40]);
+    }
+
+    /// The meter reads no clock to tell a replay, so the clock of a publisher
+    /// that leads or lags the clock of the subscriber changes nothing: the
+    /// same messages give a delivery time, as a raw difference of the two.
+    #[test]
+    fn a_replay_is_told_with_no_comparison_of_the_two_clocks() {
+        const HOUR_NS: u64 = 3_600_000_000_000;
+        let received_at = T0 + 2 * HOUR_NS;
+        for (publisher_clock, raw_ns) in [
+            (received_at + HOUR_NS, -HOUR_NS.cast_signed()),
+            (received_at - HOUR_NS, HOUR_NS.cast_signed()),
+        ] {
+            let meter = retaining_meter();
+            for seq in 0..3 {
+                meter.record(SOURCE, &attachment(7, seq, publisher_clock), received_at);
+            }
+            let source = only_source(&meter);
+            assert_eq!(source.received, 3);
+            assert_eq!(source.delivery_ns, vec![raw_ns], "{publisher_clock}");
+        }
+    }
+
+    /// A publisher that starts again replays the retained messages of its
+    /// new stream.
+    #[test]
+    fn a_new_stream_can_replay_again() {
+        let meter = retaining_meter();
+        for seq in 0..3 {
+            meter.record(SOURCE, &attachment(7, seq, T0), T0 + 5);
+        }
+        for seq in 0..3 {
+            meter.record(SOURCE, &attachment(8, seq, T0 + 100), T0 + 108);
+        }
+        assert_eq!(only_source(&meter).delivery_ns, vec![5, 8]);
+    }
+
+    /// A retained message that the publisher replays after a newer message
+    /// arrived is older than the expected one.
+    #[test]
+    fn a_message_older_than_the_expected_one_gives_no_delivery_time() {
+        let meter = live_meter();
+        meter.record(SOURCE, &attachment(7, 5, T0), T0 + 30);
+        meter.record(SOURCE, &attachment(7, 4, T0 - 9_000), T0 + 31);
+        meter.record(SOURCE, &attachment(7, 5, T0), T0 + 32);
+        let source = only_source(&meter);
+        assert_eq!(source.received, 3);
         assert_eq!(source.transport_lost, 0);
         assert_eq!(source.delivery_ns, vec![30]);
+    }
+
+    /// Sequence numbers at the end of the range count their gap and wrap no
+    /// counter.
+    #[test]
+    fn a_gap_at_the_end_of_the_sequence_range_saturates() {
+        let meter = live_meter();
+        record_seqs(&meter, 7, [0, u64::MAX - 1, u64::MAX]);
+        record_seqs(&meter, 8, [0, u64::MAX]);
+        let source = only_source(&meter);
+        assert_eq!(source.received, 5);
+        assert_eq!(source.transport_lost, u64::MAX);
     }
 
     #[test]
@@ -861,7 +958,7 @@ mod tests {
     #[test]
     fn a_subscription_reports_the_drops_of_its_queue() {
         let queue_dropped = Arc::new(AtomicU64::new(0));
-        let meter = SubscriptionMeter::new(SUBSCRIPTION, None, Arc::clone(&queue_dropped));
+        let meter = SubscriptionMeter::new(SUBSCRIPTION, 0, Arc::clone(&queue_dropped));
         queue_dropped.store(4, Ordering::Relaxed);
         let stats = meter.stats(DeliverySamples::Omitted);
         assert_eq!(stats.keyexpr, SUBSCRIPTION);
@@ -971,6 +1068,63 @@ mod tests {
         assert!(!sent.expect("an attachment").is_primary);
     }
 
+    /// The lock of a stream holds from the stamp of a message to the end of
+    /// its put: a second publish waits for the first put to end, so the
+    /// messages reach the wire in the order of their sequence numbers.
+    #[tokio::test]
+    async fn a_publish_waits_for_the_put_before_it() {
+        let stream = Arc::new(stream());
+        let (first_put_started, when_first_put_started) = tokio::sync::oneshot::channel();
+        let (end_first_put, first_put_can_end) = tokio::sync::oneshot::channel::<()>();
+        let first = tokio::spawn({
+            let stream = Arc::clone(&stream);
+            async move {
+                let mut seq = None;
+                stream
+                    .publish(true, async |attachment| {
+                        seq = Some(attachment.seq);
+                        first_put_started.send(()).expect("the test waits");
+                        first_put_can_end.await.map_err(|_| ())
+                    })
+                    .await
+                    .expect("the put succeeds");
+                seq.expect("the put received an attachment")
+            }
+        });
+        when_first_put_started.await.expect("the first put starts");
+
+        let mut second = std::pin::pin!(publish_one(&stream));
+        let mut polled_once = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            second.as_mut().poll(&mut polled_once).is_pending(),
+            "the second publish waits for the first put"
+        );
+        assert_eq!(stream.stats(SOURCE).published, 0);
+
+        end_first_put.send(()).expect("the first put waits");
+        assert_eq!(first.await.expect("the first publish ends"), 0);
+        assert_eq!(second.await.seq, 1);
+        assert_eq!(stream.stats(SOURCE).published, 2);
+    }
+
+    /// A key the session publishes on with and without a declared publisher
+    /// has one stream, which the list keeps after the publisher dropped.
+    #[tokio::test]
+    async fn a_key_published_with_no_publisher_keeps_the_stream_of_its_publisher() {
+        let meters = TopicMeters::default();
+        let declared = meters.declared_stream(SOURCE);
+        publish_one(&declared).await;
+        let kept = meters.kept_stream(SOURCE);
+        assert!(Arc::ptr_eq(&declared, &kept));
+        drop((declared, kept));
+        let again = meters.kept_stream(SOURCE);
+        assert_eq!(publish_one(&again).await.seq, 1, "the same stream goes on");
+        assert_eq!(
+            meters.snapshot(DeliverySamples::Omitted).publishers.len(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn the_publishers_of_one_key_share_one_stream() {
         let meters = TopicMeters::default();
@@ -1023,8 +1177,8 @@ mod tests {
     #[test]
     fn a_dropped_subscription_leaves_the_snapshot() {
         let meters = TopicMeters::default();
-        let kept = meters.subscription_meter(SUBSCRIPTION, None, Arc::default());
-        let dropped = meters.subscription_meter("core/*/gone/*/topic/x", None, Arc::default());
+        let kept = meters.subscription_meter(SUBSCRIPTION, 0, Arc::default());
+        let dropped = meters.subscription_meter("core/*/gone/*/topic/x", 0, Arc::default());
         record_seqs(&kept, 7, [0]);
         drop(dropped);
         let snapshot = meters.snapshot(DeliverySamples::Omitted);
@@ -1034,8 +1188,8 @@ mod tests {
     }
 
     /// The intake of a topic subscription times each message on the clock of
-    /// its meters, and takes a message sent before its declaration as a
-    /// replay when it replays retained messages.
+    /// its meters, and takes the first messages of a stream as a replay when
+    /// its topic retains messages, as many as the topic retains.
     #[test]
     fn an_intake_times_its_messages_on_the_clock_of_its_meters() {
         let now = Arc::new(AtomicU64::new(T0));
@@ -1056,9 +1210,9 @@ mod tests {
             &sink,
         );
         now.store(T0 + 70, Ordering::Relaxed);
-        // Sent before the declaration at T0: a replay.
+        // The one message the topic retains: a replay.
         assert!(intake.takes(SOURCE, Some(&attachment(7, 0, T0 - 5))));
-        // Sent after it, and delivered in 30 ns.
+        // The message after it, delivered in 30 ns.
         assert!(intake.takes(SOURCE, Some(&attachment(7, 1, T0 + 40))));
         let snapshot = meters.snapshot(DeliverySamples::Included);
         let source = &snapshot.subscriptions[0].sources[0];

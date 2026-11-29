@@ -108,8 +108,8 @@ impl TopicMessenger {
     /// daemon's `clock` / `daemon_heartbeat` (a daemon's node name IS its
     /// `core_node` name, so the target pins which daemon matches), the
     /// daemon's own name-collision watch (the point is to hear foreign
-    /// publishers), an external simulator's clock, and the benchmark
-    /// prober. Deliberately separate from [`Self::subscribe`]: consumer
+    /// publishers), and an external simulator's clock. Deliberately
+    /// separate from [`Self::subscribe`]: consumer
     /// dep slots only ever receive from explicitly bound producers, while
     /// infra topics have no binding to consult.
     pub async fn subscribe_target_scoped(
