@@ -31,6 +31,12 @@ description: >-
   recorded: the status of the review when the poster posted the result or
   the cause, and failure else.
 
+  After a post, the last step writes the box "Apply the N open suggestions
+  of OpenCodeReview in one commit" at the end of the summary comment
+  (open-code-review/suggestions.py offer). It comes after the status, so
+  that the job sets the status first, and it runs in the post job, so that
+  no other post of the pull request writes the summary comment meanwhile.
+
 inputs:
   review-result:
     description: >-
@@ -180,3 +186,27 @@ runs:
       run: |
         timeout --kill-after=1m 2m \
           python3 "$GITHUB_ACTION_PATH/../open_code_review.py" status --status "$RUNNER_TEMP/ocr-status.json"
+
+    # A token that reads the files and writes the pull requests of the
+    # repository of the run alone, for the box. It ends with the job.
+    - name: Make the token of the box
+      id: box-token
+      if: steps.post.outcome == 'success'
+      uses: actions/create-github-app-token@v3.3.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        permission-contents: read
+        permission-pull-requests: write
+
+    # The job limit can stop this step: the box then waits for the next post.
+    - name: Write the box of the open suggestions
+      if: steps.post.outcome == 'success'
+      shell: bash
+      env:
+        REVIEW_TOKEN: ${{ steps.box-token.outputs.token }}
+      run: |
+        timeout --kill-after=1m 2m \
+          python3 "$GITHUB_ACTION_PATH/../suggestions.py" offer
