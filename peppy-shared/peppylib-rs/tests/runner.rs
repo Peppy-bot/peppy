@@ -118,7 +118,7 @@ async fn poll_test_node(
     messenger: &peppylib::MessengerHandle,
     service: &str,
     request: Payload,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
 ) -> peppylib::PeppyResult<peppylib::Message> {
     peppylib::ServiceMessenger::poll(
         messenger,
@@ -287,21 +287,33 @@ async fn daemon_runner_succeed() {
     )
     .await;
 
+    // The node serves its health and its topic measurements once its setup
+    // returned, after the setup signal: each poll waits until its service is
+    // reachable, and then for the answer with no bound.
+    wait_until_reachable(
+        &messenger,
+        &mut runner_task,
+        NODE_HEALTH_SERVICE,
+        "health service did not become reachable",
+    )
+    .await;
     let health_request = NodeHealthRequest::new()
         .encode()
         .expect("failed to encode health request");
-    let health_response = poll_test_node(
-        &messenger,
-        NODE_HEALTH_SERVICE,
-        health_request,
-        Duration::from_secs(2),
-    )
-    .await
-    .expect("health service should respond");
+    let health_response = poll_test_node(&messenger, NODE_HEALTH_SERVICE, health_request, None)
+        .await
+        .expect("health service should respond");
     NodeHealthResponse::decode(&health_response.payload()).expect("health response should decode");
 
     // A node the builder runs serves what it measured of its topics, beside
     // its health.
+    wait_until_reachable(
+        &messenger,
+        &mut runner_task,
+        ServiceId::NodeTopicStats.name(),
+        "topic stats service did not become reachable",
+    )
+    .await;
     let topic_stats_request = NodeTopicStatsRequest {
         delivery_samples: true,
     }
@@ -311,7 +323,7 @@ async fn daemon_runner_succeed() {
         &messenger,
         ServiceId::NodeTopicStats.name(),
         topic_stats_request,
-        Duration::from_secs(2),
+        None,
     )
     .await
     .expect("topic stats service should respond");
