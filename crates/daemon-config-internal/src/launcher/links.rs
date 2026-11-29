@@ -334,6 +334,7 @@ mod tests {
     use super::super::types::DeploymentInstance;
     use super::*;
     use config::runtime::{CoreNodeName, Name};
+    use std::assert_matches;
 
     fn parse_instances(json5: &str) -> Vec<DeploymentInstance> {
         serde_json5::from_str(json5).expect("instances fixture should parse")
@@ -439,6 +440,40 @@ mod tests {
                 refused("`state` (link_id `leader`)"),
                 refused("`joint_state` (link_id `follower`)"),
             ]
+        );
+    }
+
+    /// The check of a plan runs the rate check: a launch and a preflight both
+    /// refuse a rate for a topic the node does not emit.
+    #[test]
+    fn the_link_plan_refuses_a_rate_for_a_topic_the_node_does_not_emit() {
+        let emitted_topics =
+            parse_emitted_topics(r#"[{ name: "joint_state", description: "A test member." }]"#);
+        let instances = parse_instances(
+            r#"[{
+                instance_id: "arm1",
+                framework: { topic_rates: [{ name: "wrench", rate_hz: 500 }] },
+            }]"#,
+        );
+        let item = BindingValidationItem {
+            emitted_topics: &emitted_topics,
+            ..item(&instances, None)
+        };
+        let plan = validate_link_plan(
+            &[item],
+            &[],
+            &AlreadyPairedSlots::new(),
+            &ExternallyCoveredSlots::new(),
+            &Placements::all_on(CoreNodeName::new("core_a").expect("a core node name")),
+            &CopyMembership::default(),
+            &ResolvedClocks::default(),
+        );
+        assert_matches!(
+            plan.errors.as_slice(),
+            [ParsingError::TopicRateUnknownTopic(refusal)]
+                if refusal.owner_instance_id == "arm1" && refusal.topic == "`wrench`",
+            "unexpected errors: {:?}",
+            plan.errors
         );
     }
 

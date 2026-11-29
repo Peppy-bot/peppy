@@ -873,9 +873,16 @@ pub(super) fn attach(
                     )));
                 }
             }
+            // An instance with no list and one with an empty list both
+            // state no rate, so a copy that writes either on the other
+            // changes nothing.
             AppliedChange::TopicRates { new, .. } => {
                 let old = running.framework.topic_rates.as_ref();
-                if old != Some(new) {
+                let states_the_same = match old {
+                    Some(old) => old == new,
+                    None => new.is_empty(),
+                };
+                if !states_the_same {
                     return Err(refusal(format!(
                         "{field}: {} -> {}",
                         render_option(old),
