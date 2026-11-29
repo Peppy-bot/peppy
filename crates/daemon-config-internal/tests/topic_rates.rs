@@ -342,6 +342,54 @@ fn join_refuses_changed_topic_rates() {
     );
 }
 
+/// The order of a list says nothing: a copy that states the rates of the
+/// running instance in another order changes nothing, and its join is
+/// admitted.
+#[test]
+fn join_admits_the_rates_of_the_instance_in_another_order() {
+    let directory = tempdir().unwrap();
+    let running =
+        r#"[{ name: "clock", rate_hz: 1000 }, { link_id: "sim", name: "state", rate_hz: 50 }]"#;
+    let reordered =
+        r#"[{ link_id: "sim", name: "state", rate_hz: 50 }, { name: "clock", rate_hz: 1000 }]"#;
+    let prepared = prepare(
+        directory.path(),
+        &fleet(
+            &format!("{{ topic_rates: {running} }}"),
+            &option_stating("reordered", reordered),
+            "",
+        ),
+    );
+    let launch = prepared.launch(&[], &[]).expect("the stack launches");
+    let joined = prepared
+        .join(
+            JoinRequest {
+                option: &name("reordered"),
+                name: &copy_name("alpha"),
+                words: &[],
+                arguments: &[],
+            },
+            RunningStack {
+                selection: &launch.selection,
+                launcher: &launch.launcher,
+            },
+        )
+        .expect("the same rates in another order change nothing");
+    let entry = joined
+        .report
+        .applied
+        .iter()
+        .find(|entry| entry.change.field() == "framework.topic_rates")
+        .expect("the report records the write");
+    assert_eq!(
+        entry.change,
+        AppliedChange::TopicRates {
+            old: Some(rates(running)),
+            new: rates(reordered),
+        }
+    );
+}
+
 /// An instance with no list and one with an empty list both state no rate:
 /// a copy that writes an empty list on an instance with none changes nothing,
 /// and its join is admitted.

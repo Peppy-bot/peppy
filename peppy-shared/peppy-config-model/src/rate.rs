@@ -193,9 +193,25 @@ pub(crate) fn emitted_topic_label(link_id: Option<&str>, name: &str) -> String {
 /// The rates a launcher states for the topics one instance emits: at most
 /// one for each topic. Each one takes the place of the rate the node, the
 /// contract or the pairing declares for that topic.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+///
+/// The list keeps the order the launcher writes it in, which says nothing:
+/// two lists are equal when they state the same rate for the same topics.
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(transparent)]
 pub struct TopicRateOverrides(Vec<TopicRateOverride>);
+
+impl PartialEq for TopicRateOverrides {
+    /// Neither list states two rates for one topic, so two lists of one
+    /// length in which each rate of one is a rate of the other are equal.
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().all(|rate| {
+                other.rate_of(rate.link_id.as_deref(), &rate.name) == Some(rate.rate_hz)
+            })
+    }
+}
+
+impl Eq for TopicRateOverrides {}
 
 impl TopicRateOverrides {
     /// The rates `rates`, refused when two of them are for one topic.
@@ -532,5 +548,42 @@ mod tests {
             r#"[{"name":"frames","rate_hz":30.0},{"link_id":"arm","name":"state","rate_hz":100.0}]"#
         );
         assert_eq!(parse_overrides(&written), Ok(overrides));
+    }
+
+    #[test]
+    fn two_lists_that_state_the_same_rates_in_another_order_are_equal() {
+        let stated = parse_overrides(
+            r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 100 }]"#,
+        )
+        .expect("the rates should parse");
+        let reordered = parse_overrides(
+            r#"[{ link_id: "arm", name: "state", rate_hz: 100 }, { name: "frames", rate_hz: 30 }]"#,
+        )
+        .expect("the rates should parse");
+        assert_eq!(stated, reordered);
+        assert_eq!(reordered, stated);
+    }
+
+    #[test]
+    fn two_lists_that_state_another_rate_or_other_topics_differ() {
+        let stated = parse_overrides(
+            r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 100 }]"#,
+        )
+        .expect("the rates should parse");
+        for other in [
+            // Another rate for one topic.
+            r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 50 }]"#,
+            // The same name under another `link_id`.
+            r#"[{ name: "frames", rate_hz: 30 }, { name: "state", rate_hz: 100 }]"#,
+            // One topic less, and one more.
+            r#"[{ name: "frames", rate_hz: 30 }]"#,
+            r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 100 },
+                { name: "depth", rate_hz: 15 }]"#,
+            "[]",
+        ] {
+            let other = parse_overrides(other).expect("the rates should parse");
+            assert_ne!(stated, other, "{other:?}");
+            assert_ne!(other, stated, "{other:?}");
+        }
     }
 }
