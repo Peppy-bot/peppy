@@ -6,9 +6,9 @@ description: >-
   by the skill `open-code-review-delegate` of OCR with the Claude login of the
   subscription. The run uploads the result to the artifact `open-code-review`
   of the run: the findings, the cause of a review that did not complete, the
-  options of the poster of the OCR GitHub Action, and, for a pull request into
-  the integration branch of its repository, the record of the commit status
-  `open-code-review` of the head that the run read. The action
+  plan of the post job, and, for a pull request into the integration branch
+  of its repository, the record of the commit status `open-code-review` of the
+  head that the run read. The action
   open-code-review/post posts the result and sets the status in a job of its
   own, with tokens of the App `peppy-open-code-review`, which this job never
   holds. The run never approves and never requests changes.
@@ -115,7 +115,7 @@ runs:
         REVIEW_WORKSPACE: ${{ runner.temp }}/open-code-review
       run: |
         timeout --kill-after=1m 80m \
-          python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --result "$RUNNER_TEMP/ocr-result.json" --errors "$RUNNER_TEMP/ocr-errors.log" --poster "$RUNNER_TEMP/ocr-poster.json" --status "$RUNNER_TEMP/ocr-status.json"
+          python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --result "$RUNNER_TEMP/ocr-result.json" --errors "$RUNNER_TEMP/ocr-errors.log" --plan "$RUNNER_TEMP/ocr-plan.json" --status "$RUNNER_TEMP/ocr-status.json"
 
     # The files that the review step wrote, for the post job: also after a
     # failure, so that it posts the cause, and after a cancellation, so that
@@ -131,8 +131,8 @@ runs:
         path: |
           ${{ runner.temp }}/ocr-result.json
           ${{ runner.temp }}/ocr-errors.log
-          ${{ runner.temp }}/ocr-poster.json
+          ${{ runner.temp }}/ocr-plan.json
           ${{ runner.temp }}/ocr-status.json
         if-no-files-found: ignore
         overwrite: true
-        retention-days: 1
+        retention-days: 7

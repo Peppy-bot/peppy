@@ -15,16 +15,17 @@ description: >-
   environment `open-code-review` of the repository, whose secrets are the
   client ID and the private key of the App. Only the integration branch
   reaches the environment, so a workflow of another branch cannot read the
-  key. The job runs no Claude run and no code of the pull request, and reads
-  the result as data: the review job, which runs Claude, never holds the key
-  or a token of the App.
+  key. The job runs no Claude run and no code of the pull request: the review
+  job, which runs Claude, never holds the key or a token of the App.
 
-  The poster posts the result, or the cause of a review that did not
-  complete, with the options that the review step chose (open_code_review.py
-  gives them). Incremental: a comment that overlaps an inline comment of an
-  earlier run is not posted again. A review job that stopped before its
-  review step wrote the options (a step that failed, a runner that was lost)
-  gets a cause in a new comment. A review job that was cancelled gets no
+  The files of the review job are data: open_code_review.py options parses
+  the plan of the review step and writes the options of the poster from it,
+  with the summary comment of the App as it is when the job posts, and the
+  poster takes no other parameter from them. The poster posts the result, or
+  the cause of a review that did not complete. Incremental: a comment that
+  overlaps an inline comment of an earlier run is not posted again. A review
+  job that wrote no plan (a step that failed before the review step completed,
+  a runner that was lost) gets a cause. A review job that was cancelled gets no
   post: a newer push cancelled it, or the run was cancelled. The status step
   runs in each case, and sets the status on the head that the review step
   recorded: the status of the review when the poster posted the result or
@@ -86,6 +87,17 @@ runs:
         repositories: ${{ github.event.repository.name }}
         permission-pull-requests: write
 
+    - name: Make the options of the poster
+      if: inputs.review-result != 'cancelled'
+      shell: bash
+      env:
+        REVIEW_TOKEN: ${{ steps.post-token.outputs.token }}
+      run: |
+        timeout --kill-after=1m 2m \
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" options --plan "$RUNNER_TEMP/ocr-plan.json" --errors "$RUNNER_TEMP/ocr-errors.log" --options "$RUNNER_TEMP/ocr-poster.json"
+
+    # The options come first, so that each parameter that the step fixes wins
+    # over a key of the same name.
     # The poster finds its earlier inline comments by the login that
     # `GET /user` gives, which GitHub refuses for an installation token: the
     # login of the bot of the App of the token is that answer. The poster
@@ -108,16 +120,8 @@ runs:
           );
           const resultPath = `${process.env.RUNNER_TEMP}/ocr-result.json`;
           const stderrPath = `${process.env.RUNNER_TEMP}/ocr-errors.log`;
-          const posterPath = `${process.env.RUNNER_TEMP}/ocr-poster.json`;
-          let options = { stickySummary: false };
-          if (fs.existsSync(posterPath)) {
-            options = JSON.parse(fs.readFileSync(posterPath, 'utf8'));
-          } else {
-            fs.writeFileSync(
-              stderrPath,
-              'The run stopped before the review completed: the log of the run gives the cause.\n'
-            );
-          }
+          const optionsPath = `${process.env.RUNNER_TEMP}/ocr-poster.json`;
+          const options = JSON.parse(fs.readFileSync(optionsPath, 'utf8'));
           const appLogin = `${process.env.REVIEW_APP}[bot]`;
           const poster = {
             ...github,
@@ -138,6 +142,7 @@ runs:
             },
           };
           await runPostReviewComments({
+            ...options,
             github: poster,
             context,
             core: recordingCore,
@@ -147,7 +152,6 @@ runs:
             stderrPath,
             incremental: true,
             appSlug: process.env.REVIEW_APP,
-            ...options,
           });
           if (!options.checkpointNoop && !outputs.summary_comment_url) {
             core.setFailed('The poster wrote no summary comment: the log of the step gives the cause.');

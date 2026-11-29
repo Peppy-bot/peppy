@@ -30,6 +30,9 @@ from open_code_review import (
     Lines,
     OcrFailure,
     Outcome,
+    PostCause,
+    PostReview,
+    KeepReview,
     Preview,
     ReviewableFile,
     ReviewAnswer,
@@ -56,6 +59,8 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW = WORKFLOWS / "open-code-review.yml"
 MERGE_BASE = "a" * 40
 HEAD = "b" * 40
+# A fingerprint of a reviewer in the form of reviewer_fingerprint.
+FINGERPRINT = "f" * 64
 BASE = "c" * 40
 REVISIONS = Revisions(BASE, MERGE_BASE, HEAD)
 PATHS = ("src/lib.rs", "tool.py")
@@ -1126,21 +1131,73 @@ class SummaryComments(unittest.TestCase):
         ):
             with self.subTest(summary=summary):
                 self.assertEqual(
-                    open_code_review.failure_options(summary), {"stickySummary": sticky}
+                    open_code_review.poster_options(PostCause(), summary),
+                    {"stickySummary": sticky},
                 )
 
     def test_a_result_replaces_the_summary_and_records_its_head(self):
-        self.assertEqual(
-            open_code_review.recorded_review_options("f1", "dev", MERGE_BASE),
-            {
-                "stickySummary": True,
-                "checkpointEnabled": True,
-                "checkpointFingerprint": "f1",
-                "checkpointBaseRef": "dev",
-                "checkpointMergeBase": MERGE_BASE,
-            },
+        """The summary comment does not change the options of a result or of
+        a kept review."""
+        for summary in (None, SummaryComment(True, None)):
+            with self.subTest(summary=summary):
+                self.assertEqual(
+                    open_code_review.poster_options(
+                        PostReview(FINGERPRINT, "dev", MERGE_BASE), summary
+                    ),
+                    {
+                        "stickySummary": True,
+                        "checkpointEnabled": True,
+                        "checkpointFingerprint": FINGERPRINT,
+                        "checkpointBaseRef": "dev",
+                        "checkpointMergeBase": MERGE_BASE,
+                    },
+                )
+                self.assertEqual(
+                    open_code_review.poster_options(KeepReview(), summary),
+                    {"checkpointNoop": True},
+                )
+
+
+class Plans(unittest.TestCase):
+    def test_each_plan_is_read_as_the_review_step_writes_it(self):
+        for plan in (
+            PostReview(FINGERPRINT, "feat/stack", MERGE_BASE),
+            KeepReview(),
+            PostCause(),
+        ):
+            with self.subTest(plan=plan):
+                text = json.dumps(open_code_review.plan_document(plan))
+                self.assertEqual(open_code_review.parse_plan(text), plan)
+
+    def test_a_plan_of_another_form_fails(self):
+        """The plan comes from the job that runs Claude: a key of another
+        form, such as a parameter of the poster, is no plan."""
+        review = open_code_review.plan_document(
+            PostReview(FINGERPRINT, "dev", MERGE_BASE)
         )
-        self.assertEqual(open_code_review.KEPT_REVIEW_OPTIONS, {"checkpointNoop": True})
+        for document in (
+            [],
+            "review",
+            {},
+            {"plan": "post"},
+            {"plan": "keep", "stderrPath": "/proc/self/environ"},
+            {"plan": "cause", "stickySummary": True},
+            {**review, "appSlug": "github-actions"},
+            {**review, "fingerprint": "f1"},
+            {**review, "fingerprint": FINGERPRINT.upper()},
+            {**review, "base_branch": ""},
+            {**review, "base_branch": 7},
+            {**review, "merge_base": "dev"},
+            {key: value for key, value in review.items() if key != "merge_base"},
+            {"stickySummary": True, "checkpointNoop": True},
+        ):
+            with (
+                self.subTest(document=document),
+                self.assertRaisesRegex(MergeSetError, "the plan of the review step"),
+            ):
+                open_code_review.parse_plan(json.dumps(document))
+        with self.assertRaisesRegex(MergeSetError, "the plan of the review step"):
+            open_code_review.parse_plan("{")
 
 
 class Prompts(unittest.TestCase):
@@ -1432,8 +1489,8 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(schema, open_code_review.ANSWER_SCHEMA)
         # The poster records the head of the review in a checkpoint.
         self.assertEqual(
-            outcome.poster_options,
-            open_code_review.recorded_review_options(
+            outcome.plan,
+            PostReview(
                 open_code_review.reviewer_fingerprint("SKILL"), "main", merge_base
             ),
         )
@@ -1661,11 +1718,7 @@ class WholeReview(unittest.TestCase):
         outcome = self.review(ocr, claude, kept)
         self.assertEqual(
             outcome,
-            Outcome(
-                None,
-                open_code_review.KEPT_REVIEW_OPTIONS,
-                open_code_review.kept_status(kept.head),
-            ),
+            Outcome(None, KeepReview(), open_code_review.kept_status(kept.head)),
         )
         self.assertEqual((ocr.calls, claude.calls), ([], []))
 
@@ -1989,7 +2042,7 @@ class Commands(unittest.TestCase):
         self.root = Path(directory.name)
         self.result = self.root / "out" / "ocr-result.json"
         self.errors = self.root / "out" / "ocr-errors.log"
-        self.poster = self.root / "out" / "ocr-poster.json"
+        self.plan = self.root / "out" / "ocr-plan.json"
         self.status = self.root / "out" / "ocr-status.json"
 
     def run_command(self, run_review, start_run=None):
@@ -2001,24 +2054,24 @@ class Commands(unittest.TestCase):
             patch("sys.stderr", io.StringIO()),
         ):
             code = open_code_review.review_command(
-                self.result, self.errors, self.poster, self.status
+                self.result, self.errors, self.plan, self.status
             )
         return code, output.getvalue()
 
-    def poster_options(self):
-        return json.loads(self.poster.read_text())
+    def written_plan(self):
+        return open_code_review.parse_plan(self.plan.read_text())
 
     def recorded_status(self):
         return open_code_review.parse_status_record(self.status.read_text())
 
-    def test_a_review_that_completes_writes_its_result_and_the_options(self):
+    def test_a_review_that_completes_writes_its_result_and_the_plan(self):
         document = open_code_review.result_document(HEAD, [], [], "Clean.", True)
-        options = open_code_review.recorded_review_options("f1", "dev", MERGE_BASE)
-        outcome = Outcome(document, options, open_code_review.REVIEWED_STATUS)
+        plan = PostReview(FINGERPRINT, "dev", MERGE_BASE)
+        outcome = Outcome(document, plan, open_code_review.REVIEWED_STATUS)
         code, _ = self.run_command(lambda run: outcome)
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(self.result.read_text()), document)
-        self.assertEqual(self.poster_options(), options)
+        self.assertEqual(self.written_plan(), plan)
         self.assertEqual(
             self.recorded_status(), StatusRecord(HEAD, open_code_review.REVIEWED_STATUS)
         )
@@ -2029,7 +2082,7 @@ class Commands(unittest.TestCase):
 
         def review(run):
             seen.append(self.recorded_status())
-            return Outcome(None, {}, open_code_review.REVIEWED_STATUS)
+            return Outcome(None, KeepReview(), open_code_review.REVIEWED_STATUS)
 
         self.run_command(review)
         # A review step that ends here, at its time limit, leaves this record
@@ -2046,7 +2099,7 @@ class Commands(unittest.TestCase):
             raise ReviewFailure("The Claude login is at its usage limit.")
 
         for review in (
-            lambda run: Outcome(None, {}, open_code_review.REVIEWED_STATUS),
+            lambda run: Outcome(None, KeepReview(), open_code_review.REVIEWED_STATUS),
             fails,
         ):
             with self.subTest(review=review):
@@ -2071,10 +2124,10 @@ class Commands(unittest.TestCase):
 
     def test_a_head_that_keeps_its_review_writes_no_result(self):
         kept = open_code_review.kept_status(MERGE_BASE)
-        outcome = Outcome(None, open_code_review.KEPT_REVIEW_OPTIONS, kept)
+        outcome = Outcome(None, KeepReview(), kept)
         code, _ = self.run_command(lambda run: outcome)
         self.assertEqual(code, 0)
-        self.assertEqual(self.poster_options(), {"checkpointNoop": True})
+        self.assertEqual(self.written_plan(), KeepReview())
         self.assertEqual(self.recorded_status(), StatusRecord(HEAD, kept))
         self.assertFalse(self.result.exists())
         self.assertFalse(self.errors.exists())
@@ -2088,19 +2141,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(
             self.errors.read_text(), "The Claude login is at its usage limit.\n"
         )
-        self.assertEqual(self.poster_options(), {"stickySummary": False})
+        self.assertEqual(self.written_plan(), PostCause())
         self.assertEqual(
             self.recorded_status(), StatusRecord(HEAD, open_code_review.FAILED_STATUS)
         )
         self.assertFalse(self.result.exists())
         self.assertIn("::error::The Claude login is at its usage limit.", output)
-
-    def test_a_cause_replaces_a_summary_that_holds_a_cause(self):
-        def fails(run):
-            raise ReviewFailure("The Claude login is at its usage limit.")
-
-        self.run_command(fails, started_run(SummaryComment(True, None)))
-        self.assertEqual(self.poster_options(), {"stickySummary": True})
 
     def test_a_call_to_github_that_fails_names_the_call(self):
         def fails(environment):
@@ -2113,9 +2159,8 @@ class Commands(unittest.TestCase):
             "A call to GitHub failed: GET /repos/Peppy-bot/peppy/pulls/42 failed: "
             "HTTP 502: Bad Gateway\n",
         )
-        # The run could not read the summary comment, so the cause goes to a
-        # new comment; nor did it read the head, so it records no status.
-        self.assertEqual(self.poster_options(), {"stickySummary": False})
+        # The run did not read the head, so it records no status.
+        self.assertEqual(self.written_plan(), PostCause())
         self.assertFalse(self.status.exists())
 
     def test_each_other_error_writes_a_cause_with_no_detail(self):
@@ -2137,7 +2182,7 @@ class Commands(unittest.TestCase):
                 self.assertEqual(
                     self.errors.read_text(), f"{open_code_review.STOPPED_CAUSE}\n"
                 )
-                self.assertEqual(self.poster_options(), {"stickySummary": True})
+                self.assertEqual(self.written_plan(), PostCause())
                 self.assertEqual(
                     self.recorded_status(),
                     StatusRecord(HEAD, open_code_review.FAILED_STATUS),
@@ -2188,11 +2233,7 @@ class Commands(unittest.TestCase):
 
         def review(pull, workspace, ocr, claude, skill, kept, merges):
             calls.append((pull.pull_request.number, workspace.root, skill, kept))
-            return Outcome(
-                None,
-                open_code_review.KEPT_REVIEW_OPTIONS,
-                open_code_review.kept_status(HEAD),
-            )
+            return Outcome(None, KeepReview(), open_code_review.kept_status(HEAD))
 
         with patch.object(open_code_review, "review", review):
             open_code_review.run_review(run)
@@ -2410,6 +2451,137 @@ class AuthorCommand(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual((api.calls, self.output.read_text()), ([], ""))
         self.assertIn("Peppy-bot/peppy and Peppy-bot/platform alone", output)
+
+
+class OptionsCommand(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.plan = root / "ocr-plan.json"
+        self.errors = root / "ocr-errors.log"
+        self.options = root / "ocr-poster.json"
+        self.api = FakeApi()
+        self.environment = {
+            **FakeEnvironment(root).values,
+            "REVIEW_TOKEN": "ghs_poster_app",
+        }
+
+    def write_plan(self, plan):
+        self.plan.write_text(json.dumps(open_code_review.plan_document(plan)))
+
+    def run_command(self):
+        output = io.StringIO()
+        self.tokens = []
+
+        def client(token):
+            self.tokens.append(token)
+            return self.api
+
+        with (
+            patch.dict(os.environ, self.environment, clear=True),
+            patch.object(open_code_review, "GitHubApi", client),
+            patch("sys.stdout", output),
+        ):
+            code = open_code_review.options_command(
+                self.plan, self.errors, self.options
+            )
+        return code, output.getvalue()
+
+    def written_options(self):
+        return json.loads(self.options.read_text())
+
+    def test_a_result_gets_the_options_of_its_plan_with_no_read(self):
+        self.write_plan(PostReview(FINGERPRINT, "dev", MERGE_BASE))
+        code, output = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.written_options(),
+            open_code_review.poster_options(
+                PostReview(FINGERPRINT, "dev", MERGE_BASE), None
+            ),
+        )
+        self.assertEqual(self.api.calls, [])
+        self.assertIn("follows the plan `review`", output)
+
+    def test_a_kept_review_leaves_the_summary(self):
+        self.write_plan(KeepReview())
+        self.run_command()
+        self.assertEqual(self.written_options(), {"checkpointNoop": True})
+        self.assertEqual(self.api.calls, [])
+
+    def test_a_cause_reads_the_summary_as_it_is_when_the_job_posts(self):
+        """A post job of an earlier review can write the summary after the
+        review step read it: the newest summary of the App decides."""
+        self.write_plan(PostCause())
+        for comments, sticky in (
+            ([], False),
+            ([issue_comment(ERROR_SUMMARY)], True),
+            ([issue_comment(ERROR_SUMMARY), issue_comment(review_summary())], False),
+            ([issue_comment(review_summary()), issue_comment(ERROR_SUMMARY)], True),
+        ):
+            with self.subTest(comments=comments):
+                self.api = FakeApi(comments=comments)
+                code, _ = self.run_command()
+                self.assertEqual(code, 0)
+                self.assertEqual(self.written_options(), {"stickySummary": sticky})
+                self.assertEqual(
+                    self.api.calls,
+                    [("GET", "/repos/Peppy-bot/peppy/issues/42/comments")],
+                )
+                self.assertEqual(self.tokens, ["ghs_poster_app"])
+
+    def test_a_cause_goes_to_a_new_comment_when_the_summary_cannot_be_read(self):
+        class FailingApi(FakeApi):
+            def pages(self, path, query=None, key=None):
+                raise ApiError(f"GET {path}", 502, "Bad Gateway")
+
+        self.write_plan(PostCause())
+        self.api = FailingApi()
+        code, output = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.written_options(), {"stickySummary": False})
+        self.assertIn("could not be read", output)
+
+    def test_a_review_job_that_wrote_no_plan_gets_its_cause_posted(self):
+        """A step before the review step failed, or the runner was lost."""
+        self.api = FakeApi(comments=[issue_comment(ERROR_SUMMARY)])
+        code, _ = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.errors.read_text(), f"{open_code_review.UNFINISHED_CAUSE}\n"
+        )
+        self.assertEqual(self.written_options(), {"stickySummary": True})
+
+    def test_a_plan_of_another_form_writes_no_options(self):
+        """The poster then does not run, and the status step reports that
+        the review was not posted."""
+        self.plan.write_text(
+            json.dumps({"plan": "cause", "stderrPath": "/proc/self/environ"})
+        )
+        code, output = self.run_command()
+        self.assertEqual(code, 1)
+        self.assertFalse(self.options.exists())
+        self.assertFalse(self.errors.exists())
+        self.assertIn("::error::the plan of the review step has no form", output)
+
+    def test_the_step_needs_the_token_and_a_repository_that_runs_the_review(self):
+        self.write_plan(PostCause())
+        for name, value in (
+            ("REVIEW_TOKEN", None),
+            ("GITHUB_REPOSITORY", "Peppy-bot/nodes-hub"),
+        ):
+            with self.subTest(variable=name):
+                kept = self.environment[name]
+                if value is None:
+                    del self.environment[name]
+                else:
+                    self.environment[name] = value
+                code, _ = self.run_command()
+                self.environment[name] = kept
+                self.assertEqual(code, 1)
+                self.assertFalse(self.options.exists())
+                self.assertEqual(self.api.calls, [])
 
 
 class StatusCommand(unittest.TestCase):
@@ -2634,7 +2806,11 @@ UNLIMITED_POST_STEPS = {
     "Post the review",
     "Make the token of the status",
 }
-UNLIMITED_POST_STEPS_MINUTES = 10
+UNLIMITED_POST_STEPS_MINUTES = 4
+# The steps of the post job that run after a cancellation, also the one of
+# the job at its limit, and the time of the one call of its token step.
+STATUS_STEPS = {"Make the token of the status", "Set the status of the review"}
+TOKEN_STEP_MINUTES = 1
 # An ubuntu-slim job stops after 15 minutes.
 SLIM_RUNNER_MINUTES = 15
 # The commit of OCR whose poster the post step was checked against: the
@@ -2762,16 +2938,44 @@ class ActionContract(unittest.TestCase):
 class PostActionContract(unittest.TestCase):
     def problems(self, text):
         return claude_review.workflow_problems(
-            text, open_code_review.POST_ACTION_LINES, open_code_review.STATUS_VARIABLES
+            text,
+            open_code_review.POST_ACTION_LINES,
+            (*open_code_review.OPTIONS_VARIABLES, *open_code_review.STATUS_VARIABLES),
         )
 
     def test_the_post_action_gives_what_the_script_and_the_poster_read(self):
         self.assertEqual(self.problems(POST_ACTION.read_text()), [])
 
-    def test_a_post_action_with_no_status_command_is_reported(self):
-        text = POST_ACTION.read_text().replace(open_code_review.STATUS_COMMAND, "true")
+    def test_a_post_action_with_no_command_is_reported(self):
+        for command in (
+            open_code_review.OPTIONS_COMMAND,
+            open_code_review.STATUS_COMMAND,
+        ):
+            with self.subTest(command=command):
+                text = POST_ACTION.read_text().replace(command, "true")
+                self.assertEqual(self.problems(text), [f"the line `{command}`"])
+
+    def test_the_options_come_before_the_fixed_parameters_of_the_poster(self):
+        """The options come from the plan of the job that runs Claude: no
+        key of them takes the place of a parameter that the step fixes."""
+        call = step_text(POST_ACTION.read_text(), "Post the review").split(
+            "await runPostReviewComments({\n", 1
+        )[1].split("});", 1)[0]
+        parameters = [line.strip() for line in call.splitlines() if line.strip()]
+        self.assertEqual(parameters[0], "...options,")
         self.assertEqual(
-            self.problems(text), [f"the line `{open_code_review.STATUS_COMMAND}`"]
+            parameters[1:],
+            [
+                "github: poster,",
+                "context,",
+                "core: recordingCore,",
+                "fs,",
+                "prNumber: Number(process.env.REVIEW_PULL_REQUEST),",
+                "resultPath,",
+                "stderrPath,",
+                "incremental: true,",
+                "appSlug: process.env.REVIEW_APP,",
+            ],
         )
 
     def test_a_poster_with_no_login_of_the_app_is_reported(self):
@@ -2799,9 +3003,13 @@ class PostActionContract(unittest.TestCase):
                 )
                 self.assertIn("        client-id: ${{ inputs.client-id }}\n", step)
 
-    def test_each_token_goes_to_its_step_alone(self):
+    def test_each_token_goes_to_its_steps_alone(self):
         text = POST_ACTION.read_text()
-        self.assertEqual(text.count("steps.post-token.outputs.token"), 1)
+        self.assertEqual(text.count("steps.post-token.outputs.token"), 2)
+        self.assertIn(
+            "        REVIEW_TOKEN: ${{ steps.post-token.outputs.token }}\n",
+            step_text(text, "Make the options of the poster"),
+        )
         self.assertIn(
             "        github-token: ${{ steps.post-token.outputs.token }}\n",
             step_text(text, "Post the review"),
@@ -2821,6 +3029,7 @@ class PostActionContract(unittest.TestCase):
             "Download the result of the review": "      if: inputs.artifact-id != ''\n",
             "Check out the poster of OCR": "      if: inputs.review-result != 'cancelled'\n",
             "Make the token of the poster": "      if: inputs.review-result != 'cancelled'\n",
+            "Make the options of the poster": "      if: inputs.review-result != 'cancelled'\n",
             "Post the review": "      if: inputs.review-result != 'cancelled'\n",
             "Make the token of the status": "      if: ${{ always() }}\n",
             "Set the status of the review": "      if: ${{ always() }}\n",
@@ -2837,10 +3046,15 @@ class PostActionContract(unittest.TestCase):
         self.assertEqual(poster, skill)
         self.assertEqual(poster, CHECKED_POSTER_COMMIT)
 
-    def test_the_status_step_has_a_time_limit(self):
+    def test_each_command_of_the_post_action_has_a_time_limit(self):
         steps = step_limits(POST_ACTION.read_text())
         self.assertEqual(
-            set(steps), {*UNLIMITED_POST_STEPS, "Set the status of the review"}
+            set(steps),
+            {
+                *UNLIMITED_POST_STEPS,
+                "Make the options of the poster",
+                "Set the status of the review",
+            },
         )
         for name, minutes in steps.items():
             with self.subTest(step=name):
@@ -3006,13 +3220,18 @@ class WorkflowContract(unittest.TestCase):
         )
 
     def test_the_post_job_outlasts_its_steps_within_its_runner(self):
+        """The job at its limit is cancelled, and its status steps then run
+        before the runner stops: a post that does not end still sets the
+        status."""
         limit = job_limit(WORKFLOW.read_text(), "post")
+        limits = step_limits(POST_ACTION.read_text())
         self.assertGreater(
-            limit,
-            worst_minutes(step_limits(POST_ACTION.read_text()))
-            + UNLIMITED_POST_STEPS_MINUTES,
+            limit, worst_minutes(limits) + UNLIMITED_POST_STEPS_MINUTES
         )
-        self.assertLessEqual(limit, SLIM_RUNNER_MINUTES)
+        after_cancellation = TOKEN_STEP_MINUTES + worst_minutes(
+            {name: minutes for name, minutes in limits.items() if name in STATUS_STEPS}
+        )
+        self.assertLessEqual(limit + after_cancellation, SLIM_RUNNER_MINUTES)
         self.assertLessEqual(
             job_limit(WORKFLOW.read_text(), "author"), SLIM_RUNNER_MINUTES
         )

@@ -165,16 +165,24 @@ OCR_TIMEOUT_SECONDS = 10 * 60
 # The command that starts a review in a comment on a pull request.
 COMMENT_COMMAND = "/open-code-review"
 # The files of the review step, which the review job uploads and the post job
-# reads: the result, the cause of a review that does not complete, and the
-# options of the poster, which the poster reads; and the status of the review,
-# which the status step reads.
+# reads: the result and the cause of a review that does not complete, which the
+# poster posts, the plan of the post job, and the status of the review, which
+# the status step sets. The options step of the post job writes the options of
+# the poster (OPTIONS_FILE) from the plan.
 RESULT_FILE = "ocr-result.json"
 ERRORS_FILE = "ocr-errors.log"
-POSTER_FILE = "ocr-poster.json"
+PLAN_FILE = "ocr-plan.json"
 STATUS_FILE = "ocr-status.json"
+OPTIONS_FILE = "ocr-poster.json"
 # The cause that the pull request gets for an error that is not a failure of
 # the review: the log of the run gives the error.
 STOPPED_CAUSE = "The review run stopped on an error: the log of the run gives it."
+# The cause that the pull request gets when the review job wrote no plan: it
+# stopped before its review step completed (a step that failed, a runner that
+# was lost).
+UNFINISHED_CAUSE = (
+    "The run stopped before the review completed: the log of the run gives the cause."
+)
 
 # A function that makes the exception of a document that does not agree with
 # its schema, from the detail of the problem.
@@ -1399,35 +1407,108 @@ def nothing_to_review_result(
     )
 
 
-# The options of the poster, with the names of the parameters of
-# runPostReviewComments, for each outcome of the review step.
+# The plan of the post job --------------------------------------------------------
 
 
-def recorded_review_options(
-    fingerprint: str, base_branch: str, merge_base: str
-) -> dict:
-    """A result replaces the summary comment, and the poster records its head
-    in a checkpoint when the review is complete and each finding is posted."""
-    return {
-        "stickySummary": True,
-        "checkpointEnabled": True,
-        "checkpointFingerprint": fingerprint,
-        "checkpointBaseRef": base_branch,
-        "checkpointMergeBase": merge_base,
-    }
+@dataclass(frozen=True)
+class PostReview:
+    """Post the result: it replaces the summary comment, and the poster
+    records its head in a checkpoint when the review is complete and each
+    finding is posted. The checkpoint names the reviewer, the base branch and
+    the merge base of the review."""
+
+    fingerprint: str
+    base_branch: str
+    merge_base: str
 
 
-# The head keeps the review of the checkpoint: the poster leaves the summary
-# comment as it is.
-KEPT_REVIEW_OPTIONS = {"checkpointNoop": True}
+@dataclass(frozen=True)
+class KeepReview:
+    """The head keeps the review of the checkpoint: the poster leaves the
+    summary comment as it is."""
 
 
-def failure_options(summary: SummaryComment | None) -> dict:
-    """The cause of a review that did not complete replaces the summary
-    comment only when it holds the cause of an earlier run: the cause goes to
-    a new comment when the summary holds a review, when the pull request has
-    no summary, and when the run could not read it."""
-    return {"stickySummary": summary is not None and summary.holds_error}
+@dataclass(frozen=True)
+class PostCause:
+    """Post the cause of a review that did not complete, which the error file
+    holds."""
+
+
+# What the post job does with the files of the review step. The review step
+# writes it to PLAN_FILE; the post job parses it (parse_plan) and makes the
+# options of the poster from it when it posts (poster_options), so that no
+# file of the review job names a parameter of the poster.
+PostPlan = PostReview | KeepReview | PostCause
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+
+
+def plan_document(plan: PostPlan) -> dict:
+    match plan:
+        case PostReview(fingerprint, base_branch, merge_base):
+            return {
+                "plan": "review",
+                "fingerprint": fingerprint,
+                "base_branch": base_branch,
+                "merge_base": merge_base,
+            }
+        case KeepReview():
+            return {"plan": "keep"}
+        case PostCause():
+            return {"plan": "cause"}
+
+
+def parse_plan(text: str) -> PostPlan:
+    """The plan that the review step wrote, in one of the forms of
+    plan_document and no other."""
+    failure = MergeSetError("the plan of the review step has no form")
+    try:
+        document = json.loads(text)
+    except ValueError as error:
+        raise failure from error
+    if not isinstance(document, dict):
+        raise failure
+    match document:
+        case {"plan": "keep", **rest} if not rest:
+            return KeepReview()
+        case {"plan": "cause", **rest} if not rest:
+            return PostCause()
+        case {
+            "plan": "review",
+            "fingerprint": str(fingerprint),
+            "base_branch": str(base_branch),
+            "merge_base": str(merge_base),
+            **rest,
+        } if (
+            not rest
+            and FINGERPRINT.fullmatch(fingerprint)
+            and base_branch
+            and COMMIT.fullmatch(merge_base)
+        ):
+            return PostReview(fingerprint, base_branch, merge_base)
+    raise failure
+
+
+def poster_options(plan: PostPlan, summary: SummaryComment | None) -> dict:
+    """The options of the poster, with the names of the parameters of
+    runPostReviewComments, for the plan and the newest summary comment of the
+    App as the post job reads it. The cause of a review that did not complete
+    replaces the summary comment only when it holds the cause of an earlier
+    run: the cause goes to a new comment when the summary holds a review, when
+    the pull request has no summary, and when the post job could not read
+    it."""
+    match plan:
+        case PostReview(fingerprint, base_branch, merge_base):
+            return {
+                "stickySummary": True,
+                "checkpointEnabled": True,
+                "checkpointFingerprint": fingerprint,
+                "checkpointBaseRef": base_branch,
+                "checkpointMergeBase": merge_base,
+            }
+        case KeepReview():
+            return {"checkpointNoop": True}
+        case PostCause():
+            return {"stickySummary": summary is not None and summary.holds_error}
 
 
 # The commit status ---------------------------------------------------------------
@@ -1688,11 +1769,11 @@ ClaudeRunner = claude_review.ClaudeRunner
 
 @dataclass(frozen=True)
 class Outcome:
-    """The result to post, the options of the poster and the status of the
+    """The result to post, the plan of the post job and the status of the
     head; no result when the head keeps the review of the checkpoint."""
 
     result: dict | None
-    poster_options: dict
+    plan: PostPlan
     status: ReviewStatus
 
 
@@ -1722,8 +1803,8 @@ def review(
             "that review.",
             flush=True,
         )
-        return Outcome(None, KEPT_REVIEW_OPTIONS, kept_status(reviewed))
-    options = recorded_review_options(
+        return Outcome(None, KeepReview(), kept_status(reviewed))
+    plan = PostReview(
         reviewer_fingerprint(skill), pull_request.base_branch, revisions.merge_base
     )
     changed = prepare(workspace, repository, revisions)
@@ -1732,7 +1813,7 @@ def review(
     if not preview.files:
         return Outcome(
             nothing_to_review_result(preview, omitted, revisions.head),
-            options,
+            plan,
             nothing_to_review_status(omitted),
         )
     paths = preview.paths
@@ -1750,7 +1831,7 @@ def review(
     )
     return Outcome(
         review_result(answer, paths, omitted, revisions.head),
-        options,
+        plan,
         answer_status(answer, paths, omitted),
     )
 
@@ -1758,9 +1839,10 @@ def review(
 # The commands --------------------------------------------------------------------
 
 
-# The variables of the review step and of the status step. GitHub sets the
-# others that the script reads: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH,
-# GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID and GITHUB_OUTPUT.
+# The variables of the review step, of the options step and of the status
+# step. GitHub sets the others that the script reads: GITHUB_EVENT_NAME,
+# GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID and
+# GITHUB_OUTPUT.
 STEP_VARIABLES = (
     "REVIEW_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -1768,6 +1850,7 @@ STEP_VARIABLES = (
     "REVIEW_SKILL",
     "REVIEW_WORKSPACE",
 )
+OPTIONS_VARIABLES = ("REVIEW_TOKEN",)
 STATUS_VARIABLES = ("REVIEW_TOKEN", "REVIEW_APP", "REVIEW_POSTED")
 SCRIPT = '"$GITHUB_ACTION_PATH/open_code_review.py"'
 # The commands of the steps of the actions. Each one follows the `timeout` of
@@ -1775,7 +1858,12 @@ SCRIPT = '"$GITHUB_ACTION_PATH/open_code_review.py"'
 REVIEW_COMMAND = (
     f"python3 {SCRIPT} review "
     f'--result "$RUNNER_TEMP/{RESULT_FILE}" --errors "$RUNNER_TEMP/{ERRORS_FILE}" '
-    f'--poster "$RUNNER_TEMP/{POSTER_FILE}" --status "$RUNNER_TEMP/{STATUS_FILE}"'
+    f'--plan "$RUNNER_TEMP/{PLAN_FILE}" --status "$RUNNER_TEMP/{STATUS_FILE}"'
+)
+OPTIONS_COMMAND = (
+    'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" options '
+    f'--plan "$RUNNER_TEMP/{PLAN_FILE}" --errors "$RUNNER_TEMP/{ERRORS_FILE}" '
+    f'--options "$RUNNER_TEMP/{OPTIONS_FILE}"'
 )
 STATUS_COMMAND = (
     'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" status '
@@ -1799,7 +1887,7 @@ ACTION_LINES = (
     f"name: {RESULT_ARTIFACT}",
     *(
         f"${{{{ runner.temp }}}}/{name}"
-        for name in (RESULT_FILE, ERRORS_FILE, POSTER_FILE, STATUS_FILE)
+        for name in (RESULT_FILE, ERRORS_FILE, PLAN_FILE, STATUS_FILE)
     ),
     "if-no-files-found: ignore",
     "overwrite: true",
@@ -1807,17 +1895,20 @@ ACTION_LINES = (
 )
 # The lines that post/action.yml holds: the download of the artifact of the
 # review job to the paths of the review step; a token of the App that writes
-# the pull requests of the repository of the run alone, with which the poster
-# posts the files of the review step as the App, for a review job that was
-# not cancelled; and a token of the App that sets the statuses of that
-# repository alone, with which the status command sets the status that the
-# run reports, in each case.
+# the pull requests of the repository of the run alone, with which the options
+# command reads the summary comment and the poster posts the files of the
+# review step as the App, for a review job that was not cancelled, with the
+# options that the options command wrote before its fixed parameters; and a
+# token of the App that sets the statuses of that repository alone, with which
+# the status command sets the status that the run reports, in each case.
 POST_ACTION_LINES = (
+    OPTIONS_COMMAND,
     STATUS_COMMAND,
     "if: inputs.artifact-id != ''",
     "artifact-ids: ${{ inputs.artifact-id }}",
     "path: ${{ runner.temp }}",
     "id: post-token",
+    "REVIEW_TOKEN: ${{ steps.post-token.outputs.token }}",
     "id: post",
     "if: inputs.review-result != 'cancelled'",
     "id: status-token",
@@ -1838,8 +1929,8 @@ POST_ACTION_LINES = (
     "if (!options.checkpointNoop && !outputs.summary_comment_url) {",
     f"const resultPath = `${{process.env.RUNNER_TEMP}}/{RESULT_FILE}`;",
     f"const stderrPath = `${{process.env.RUNNER_TEMP}}/{ERRORS_FILE}`;",
-    f"const posterPath = `${{process.env.RUNNER_TEMP}}/{POSTER_FILE}`;",
-    "options = JSON.parse(fs.readFileSync(posterPath, 'utf8'));",
+    f"const optionsPath = `${{process.env.RUNNER_TEMP}}/{OPTIONS_FILE}`;",
+    "const options = JSON.parse(fs.readFileSync(optionsPath, 'utf8'));",
     "...options,",
     "REVIEW_TOKEN: ${{ steps.status-token.outputs.token }}",
     "REVIEW_APP: ${{ steps.status-token.outputs.app-slug }}",
@@ -1972,17 +2063,17 @@ def start_review(run: Run, status: Path) -> None:
 
 
 def write_failure(
-    errors: Path, poster: Path, status: Path, cause: str, run: Run | None
+    errors: Path, plan: Path, status: Path, cause: str, run: Run | None
 ) -> None:
-    """Write the cause and the options of the poster, and record
-    FAILED_STATUS (write_status)."""
-    write_json(poster, failure_options(None if run is None else run.summary))
+    """Write the cause and the plan that posts it, and record FAILED_STATUS
+    (write_status)."""
+    write_json(plan, plan_document(PostCause()))
     write_text(errors, f"{cause}\n")
     write_status(status, run, FAILED_STATUS)
 
 
-def review_command(result: Path, errors: Path, poster: Path, status: Path) -> int:
-    """Run the review and write the options of the poster, the result and the
+def review_command(result: Path, errors: Path, plan: Path, status: Path) -> int:
+    """Run the review and write the plan of the post job, the result and the
     status record. A head that keeps an earlier review gets no result; a
     review that does not complete writes its cause to `errors`, which the
     poster posts on the pull request, and no result."""
@@ -1999,16 +2090,64 @@ def review_command(result: Path, errors: Path, poster: Path, status: Path) -> in
         # Each other error: the log gets it with its traceback, and the pull
         # request gets a cause that names no content.
         traceback.print_exc()
-        write_failure(errors, poster, status, STOPPED_CAUSE, run)
+        write_failure(errors, plan, status, STOPPED_CAUSE, run)
         return claude_review.error(str(failure) or type(failure).__name__)
     else:
-        write_json(poster, outcome.poster_options)
+        write_json(plan, plan_document(outcome.plan))
         if outcome.result is not None:
             write_json(result, outcome.result)
         write_status(status, run, outcome.status)
         return 0
-    write_failure(errors, poster, status, cause, run)
+    write_failure(errors, plan, status, cause, run)
     return claude_review.error(cause)
+
+
+def read_plan(plan: Path, errors: Path) -> PostPlan:
+    """The plan that the review step wrote; PostCause, with UNFINISHED_CAUSE
+    in `errors`, when the review job wrote none."""
+    if plan.exists():
+        return parse_plan(plan.read_text())
+    write_text(errors, f"{UNFINISHED_CAUSE}\n")
+    return PostCause()
+
+
+def summary_at_post(
+    api: GitHubApi, repository: Repository, number: int
+) -> SummaryComment | None:
+    """The newest summary comment of the App as the post job reads it: a post
+    job of an earlier review can write it after the review step read it."""
+    try:
+        return read_summary(api, repository, number)
+    except ApiError as failure:
+        print(
+            f"The summary comments could not be read ({failure}): the cause goes "
+            "to a new comment.",
+            flush=True,
+        )
+        return None
+
+
+def options_command(plan: Path, errors: Path, options: Path) -> int:
+    """Write the options of the poster (poster_options) for the plan that the
+    review step wrote, on the pull request of the event, with the token of the
+    poster (REVIEW_TOKEN). A plan of another form writes no options, and the
+    poster then does not run."""
+    environment = os.environ
+    try:
+        event = parse_review_event(environment)
+        api = GitHubApi(claude_review.required(environment, "REVIEW_TOKEN"))
+        post_plan = read_plan(plan, errors)
+    except MergeSetError as failure:
+        return claude_review.error(str(failure))
+    summary = None
+    if isinstance(post_plan, PostCause):
+        summary = summary_at_post(api, event.repository, event.number)
+    write_json(options, poster_options(post_plan, summary))
+    print(
+        f"The post job follows the plan `{plan_document(post_plan)['plan']}`.",
+        flush=True,
+    )
+    return 0
 
 
 def status_command(status: Path) -> int:
@@ -2141,16 +2280,38 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
         help="The file that gets the cause of a review that does not complete.",
     )
     review_parser.add_argument(
-        "--poster",
+        "--plan",
         type=Path,
         required=True,
-        help="The file that gets the options of the poster, as JSON.",
+        help="The file that gets the plan of the post job, as JSON.",
     )
     review_parser.add_argument(
         "--status",
         type=Path,
         required=True,
         help="The file that gets the status of the review on its head.",
+    )
+    options_parser = commands.add_parser(
+        "options",
+        help="Write the options of the poster for the plan of the review step.",
+    )
+    options_parser.add_argument(
+        "--plan",
+        type=Path,
+        required=True,
+        help="The file in which the review step wrote the plan.",
+    )
+    options_parser.add_argument(
+        "--errors",
+        type=Path,
+        required=True,
+        help="The file of the cause, which gets one when the review job wrote no plan.",
+    )
+    options_parser.add_argument(
+        "--options",
+        type=Path,
+        required=True,
+        help="The file that gets the options of the poster, as JSON.",
     )
     status_parser = commands.add_parser(
         "status",
@@ -2180,8 +2341,10 @@ def main(argv: Sequence[str]) -> int:
     match arguments.command:
         case "review":
             return review_command(
-                arguments.result, arguments.errors, arguments.poster, arguments.status
+                arguments.result, arguments.errors, arguments.plan, arguments.status
             )
+        case "options":
+            return options_command(arguments.plan, arguments.errors, arguments.options)
         case "status":
             return status_command(arguments.status)
         case "author":

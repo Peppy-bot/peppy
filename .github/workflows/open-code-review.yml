@@ -125,7 +125,9 @@ jobs:
         }}
       cancel-in-progress: false
     runs-on: ubuntu-slim
-    timeout-minutes: 15
+    # Below the 15 minutes of ubuntu-slim by the time of the steps that run after
+    # a cancellation, so that a post that does not end still sets the status.
+    timeout-minutes: 11
     environment:
       name: open-code-review
       deployment: false
