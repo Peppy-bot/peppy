@@ -1,6 +1,7 @@
 //! How long a link holds a message of a QoS profile that drops, over the real
 //! transport: a session with [`DropWait::Harness`] holds the message until the
-//! link has room, where a session with [`DropWait::Deployed`] drops it.
+//! link has room, for 1 s at most, where a session with
+//! [`DropWait::Deployed`] drops it after 1 ms.
 //!
 //! A link has no room for a message when its transmit queue is full and the
 //! task that writes the queue to the link does not run. Each case makes that

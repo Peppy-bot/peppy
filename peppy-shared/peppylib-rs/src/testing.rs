@@ -129,12 +129,13 @@ pub fn unique_test_instance_id() -> String {
 /// An external zenohd process on an ephemeral port, wrapped for tests: started
 /// with a real zenoh-open readiness probe (no sleeps), reaped on drop.
 ///
-/// The router and each session that [`connect`](Self::connect) opens hold a
-/// message of a QoS profile that drops (`sensor_data` and `standard`) until
-/// its link has room ([`DropWait::Harness`]), where a deployed one drops the
-/// message after 1 ms. So a host with no free core slows a test and takes no
-/// message from it. [`HarnessCore`] opens the session of its node the same
-/// way.
+/// The router and each session that [`connect`](Self::connect) opens give a
+/// message of a QoS profile that drops (`sensor_data` and `standard`) up to
+/// 1 s to find room on its link ([`DropWait::Harness`]), where a deployed one
+/// drops the message after 1 ms. So a host with no free core slows a test
+/// and takes no message from it. A publish to a link that gets no room at
+/// all waits the whole second, and the link then drops the message.
+/// [`HarnessCore`] opens the session of its node the same way.
 ///
 /// [`start`](Self::start) also holds the process-wide mesh-serialization guard
 /// for the router's lifetime, so tests that each own a router run one mesh at
@@ -201,8 +202,8 @@ impl EphemeralRouter {
 }
 
 /// Starts the router of a test mesh on `host`: a gossip-seeding router with
-/// the default subscriber buffers and no namespace, which holds each message
-/// it relays until the link has room ([`DropWait::Harness`]).
+/// the default subscriber buffers and no namespace, which gives each message
+/// it relays up to 1 s to find room on its link ([`DropWait::Harness`]).
 async fn start_harness_router(host: &str, port: Option<u16>) -> Result<ZenohdInstance> {
     ensure_test_fd_limit();
     let instance = ZenohAdapter::start_router_ephemeral_in_mode(
@@ -219,10 +220,10 @@ async fn start_harness_router(host: &str, port: Option<u16>) -> Result<ZenohdIns
 
 /// Opens a gossip-peer session of a test mesh against `host:port`, retrying
 /// the first-connect races a just-ready router can still lose. The session
-/// holds each message of a QoS profile that drops until its link has room
-/// ([`DropWait::Harness`]). The free-function form exists for tasks that
-/// captured a router's `(host, port)` pair rather than the router itself;
-/// [`EphemeralRouter::connect`] delegates here.
+/// gives each message of a QoS profile that drops up to 1 s to find room on
+/// its link ([`DropWait::Harness`]). The free-function form exists for tasks
+/// that captured a router's `(host, port)` pair rather than the router
+/// itself; [`EphemeralRouter::connect`] delegates here.
 pub async fn connect_messenger(host: &str, port: u16) -> Result<MessengerHandle> {
     let mut last_error = None;
     for attempt in 0..CONNECT_RETRIES {
@@ -1248,13 +1249,15 @@ pub struct ServiceReadiness {
 /// construction, config seeding, and typed observation clients.
 ///
 /// The node keeps the QoS its manifest declares for each topic. Its session
-/// holds each message of a profile that drops (`sensor_data` and `standard`)
-/// until the link has room ([`DropWait::Harness`]), as the sessions of an
-/// [`EphemeralRouter`] do, so the harness receives every message the node
-/// publishes and the node every message the harness sends, whatever the load
-/// of the host. One loss stays: a subscription with
-/// [`TopicBuffer::KeepLatest`], which each harness and mock subscription to
-/// the node is, drops its oldest unread message when its queue is full.
+/// gives each message of a profile that drops (`sensor_data` and `standard`)
+/// up to 1 s to find room on its link ([`DropWait::Harness`]), as the
+/// sessions of an [`EphemeralRouter`] do. So on a host with no free core the
+/// harness receives every message the node publishes, and the node every
+/// message the harness sends. Two losses stay. A link that gets no room for
+/// 1 s drops the message, which takes a reader that reads nothing for that
+/// long. And a subscription with [`TopicBuffer::KeepLatest`], which each
+/// harness and mock subscription to the node is, drops its oldest unread
+/// message when its queue is full.
 ///
 /// Teardown contract ([`shutdown`](Self::shutdown)): cancel the node's token →
 /// await `setup` bounded by the shutdown grace (propagating its error if it

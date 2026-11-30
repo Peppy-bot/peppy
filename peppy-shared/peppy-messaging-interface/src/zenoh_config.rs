@@ -43,9 +43,11 @@ pub enum DropWait {
     /// messages a link cannot carry in time.
     #[default]
     Deployed,
-    /// [`HARNESS_DROP_WAIT`]: a session or a router of a test harness holds a
-    /// message until its link has room, so the load of the host slows a test
-    /// and does not change the messages the test and its node receive.
+    /// [`HARNESS_DROP_WAIT`], 1 s: a session or a router of a test harness
+    /// waits that long for its link to have room, so the load of the host
+    /// slows a test and does not change the messages the test and its node
+    /// receive. A link that gets no room for the whole wait drops the
+    /// message, as a deployed one does.
     Harness,
 }
 

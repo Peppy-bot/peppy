@@ -171,7 +171,7 @@ The harness also exposes the running node directly: `node_runner()` (`h.node_run
 
 A node under the harness declares each topic with the `qos_profile` of its manifest, as it does in a stack. In a stack, a `sensor_data` or `standard` topic [drops a message](/advanced_guides/topics/#emitting-a-topic) that finds no room on its link within 1 millisecond. A link has no room while the task that sends its messages does not run, which is the case on a test host with no free core.
 
-The harness takes that loss out of your tests. Its router, its own session, the session of each mock and the session of the node under test each hold a `sensor_data` or `standard` message until its link has room, and the publish of the message waits with it, in the test and in the node alike. So the load of the host slows a test, and does not change the messages the test and the node receive: the node receives every message and every clock tick the test sends, and the test receives every message the node publishes.
+The harness takes that loss out of your tests. Its router, its own session, the session of each mock and the session of the node under test each give a `sensor_data` or `standard` message up to 1 second to find room on its link, and the publish of the message waits with it, in the test and in the node alike. So the load of the host slows a test, and does not change the messages the test and the node receive: the node receives every message and every clock tick the test sends, and the test receives every message the node publishes.
 
 Two limits remain:
 

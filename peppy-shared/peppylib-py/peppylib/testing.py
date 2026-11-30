@@ -249,16 +249,16 @@ async def acquire_mesh_serial() -> asyncio.Lock:
 
 
 async def _start_harness_router(host: str, port: int | None) -> ZenohdInstance:
-    """Start the router of a test mesh on ``host``: it holds each message it
-    relays until the link has room (``DropWait.Harness``)."""
+    """Start the router of a test mesh on ``host``: it gives each message it
+    relays up to 1 s to find room on its link (``DropWait.Harness``)."""
     return await ZenohdInstance.start_ephemeral(host, port, DropWait.Harness)
 
 
 async def connect_messenger(host: str, port: int) -> MessengerHandle:
     """Open a gossip-peer session of a test mesh against ``host:port``,
     retrying the first-connect races a just-ready router can still lose. The
-    session holds each message of a QoS profile that drops until its link has
-    room (``DropWait.Harness``)."""
+    session gives each message of a QoS profile that drops up to 1 s to find
+    room on its link (``DropWait.Harness``)."""
     for _ in range(_CONNECT_RETRIES - 1):
         try:
             return await MessengerHandle.from_host_port(host, port, DropWait.Harness)
@@ -272,11 +272,13 @@ class EphemeralRouter:
     with a real readiness probe (no sleeps), stopped by :meth:`shutdown` /
     ``async with``.
 
-    The router and each session that :meth:`connect` opens hold a message of
-    a QoS profile that drops (``sensor_data`` and ``standard``) until its link
-    has room (``DropWait.Harness``), where a deployed one drops the message
-    after 1 ms. So a host with no free core slows a test and takes no message
-    from it. :class:`HarnessCore` opens the session of its node the same way.
+    The router and each session that :meth:`connect` opens give a message of
+    a QoS profile that drops (``sensor_data`` and ``standard``) up to 1 s to
+    find room on its link (``DropWait.Harness``), where a deployed one drops
+    the message after 1 ms. So a host with no free core slows a test and
+    takes no message from it. A publish to a link that gets no room at all
+    waits the whole second, and the link then drops the message.
+    :class:`HarnessCore` opens the session of its node the same way.
 
     :meth:`start` also holds this loop's mesh-serialization lock for the
     router's lifetime, so concurrent harnesses on one loop run one mesh at a
@@ -1163,11 +1165,13 @@ class HarnessCore:
     observation clients.
 
     The node keeps the QoS its manifest declares for each topic. Its session
-    holds each message of a profile that drops (``sensor_data`` and
-    ``standard``) until the link has room (``DropWait.Harness``), as the
-    sessions of an :class:`EphemeralRouter` do, so the harness receives every
-    message the node publishes and the node every message the harness sends,
-    whatever the load of the host. One loss stays: a subscription with
+    gives each message of a profile that drops (``sensor_data`` and
+    ``standard``) up to 1 s to find room on its link (``DropWait.Harness``),
+    as the sessions of an :class:`EphemeralRouter` do. So on a host with no
+    free core the harness receives every message the node publishes, and the
+    node every message the harness sends. Two losses stay. A link that gets
+    no room for 1 s drops the message, which takes a reader that reads
+    nothing for that long. And a subscription with
     ``TopicBuffer.KeepLatest``, which each harness and mock subscription to
     the node is, drops its oldest unread message when its queue is full.
 

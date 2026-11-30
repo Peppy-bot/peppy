@@ -495,10 +495,10 @@ async fn harness_core_boots_node_observes_first_publish_and_converges() {
     router.shutdown().await.expect("router shutdown");
 }
 
-/// Every session of a harness holds a message of a QoS profile that drops
-/// until its link has room: the sessions a router opens, by either entry
-/// point, and the session of the node the harness boots. A node that runs
-/// with no harness keeps the wait of a deployed session.
+/// Every session of a harness gives a message of a QoS profile that drops
+/// the harness wait to find room on its link: the sessions a router opens,
+/// by either entry point, and the session of the node the harness boots. A
+/// node that runs with no harness keeps the wait of a deployed session.
 ///
 /// `pmi`'s `drop_wait` suite proves that a session with the harness wait
 /// loses no message while its link has no room.

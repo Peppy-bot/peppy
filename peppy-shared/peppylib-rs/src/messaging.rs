@@ -308,10 +308,10 @@ impl MessengerConnect {
 
     /// Set how long each link of the session holds a message of a QoS profile
     /// that drops (`sensor_data` and `standard`) before it drops the message.
-    /// Left unset, the session has [`pmi::DropWait::Deployed`]. A test
+    /// Left unset, the session has [`pmi::DropWait::Deployed`], 1 ms. A test
     /// harness opens each session of its mesh with
-    /// [`pmi::DropWait::Harness`], so no message of a test is lost to the
-    /// load of the host.
+    /// [`pmi::DropWait::Harness`], 1 s, so that a host with no free core
+    /// takes no message from a test.
     #[must_use]
     pub fn drop_wait(mut self, drop_wait: pmi::DropWait) -> Self {
         self.drop_wait = drop_wait;

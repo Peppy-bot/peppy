@@ -470,11 +470,11 @@ async def test_harness_core_shutdown_propagates_setup_error(tmp_path):
 async def test_each_session_of_a_harness_holds_a_message_until_its_link_has_room(
     tmp_path,
 ):
-    """Every session of a harness holds a message of a QoS profile that drops
-    until its link has room: the sessions a router opens, by either entry
-    point, and the session of the node the harness boots. A node that runs
-    with no harness keeps the wait of a deployed session. Mirrors the Rust
-    test of the same name."""
+    """Every session of a harness gives a message of a QoS profile that
+    drops the harness wait to find room on its link: the sessions a router
+    opens, by either entry point, and the session of the node the harness
+    boots. A node that runs with no harness keeps the wait of a deployed
+    session. Mirrors the Rust test of the same name."""
     from peppylib import NodeRunner
 
     async with await EphemeralRouter.start() as router:

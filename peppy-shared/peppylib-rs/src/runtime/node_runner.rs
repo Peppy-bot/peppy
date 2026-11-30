@@ -63,10 +63,10 @@ impl NodeRunner {
 
     /// A `NodeRunner` for a node that a test harness boots:
     /// [`with_cancellation_token`](Self::with_cancellation_token) over a
-    /// session that holds each message of a QoS profile that drops until its
-    /// link has room ([`pmi::DropWait::Harness`]), as each other session of
-    /// the harness does. The node declares each topic with the QoS of its
-    /// manifest, as a deployed node does.
+    /// session that gives each message of a QoS profile that drops up to 1 s
+    /// to find room on its link ([`pmi::DropWait::Harness`]), as each other
+    /// session of the harness does. The node declares each topic with the
+    /// QoS of its manifest, as a deployed node does.
     #[cfg(feature = "testing")]
     pub async fn in_harness(
         processor: Processor,

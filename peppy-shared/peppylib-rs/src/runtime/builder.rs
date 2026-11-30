@@ -577,8 +577,8 @@ where
     }
 
     /// [`create_node_runner`](Self::create_node_runner) for the node that a
-    /// test harness boots: the node's session holds each message of a QoS
-    /// profile that drops until its link has room, as
+    /// test harness boots: the node's session gives each message of a QoS
+    /// profile that drops up to 1 s to find room on its link, as
     /// [`NodeRunner::in_harness`] describes.
     #[cfg(feature = "testing")]
     pub(crate) async fn create_harness_node_runner(&self) -> Result<Arc<NodeRunner>> {

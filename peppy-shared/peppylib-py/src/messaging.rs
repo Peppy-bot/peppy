@@ -211,9 +211,11 @@ where
 
 /// How long a link holds a message of a QoS profile that drops (`sensor_data`
 /// and `standard`) before it drops the message, as `pmi::DropWait`:
-/// `Deployed` is zenoh's own wait, 1 ms, and `Harness` holds the message
-/// until the link has room, which is what each session and the router of a
-/// test harness run with.
+/// `Deployed` is zenoh's own wait, 1 ms, and `Harness` waits up to 1 s
+/// (`pmi::HARNESS_DROP_WAIT`) for the link to have room, which is what each
+/// session and the router of a test harness run with. A publish to a link
+/// that never gets room waits that whole second, and the link then drops
+/// the message.
 #[pyclass(name = "DropWait", eq, eq_int, from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PyDropWait {
