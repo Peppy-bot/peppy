@@ -36,7 +36,8 @@ is-doc-up-to-date = "is-doc-up-to-date"
 update-docs = "update-docs"
 test = "pytest tests/ -v"
 # The suite's two halves, which CI runs as separate jobs. `test-fast` is the
-# mocked tests, about a second for all of them. `test-install` is the
+# mocked tests, about a second for all of them, and the tests that run a
+# container with Docker, seconds each. `test-install` is the
 # install.sh tests: minutes, and they change the machine they run on, so they
 # skip unless PEPPY_DISPOSABLE_TEST_HOST=1 declares the machine disposable.
 test-fast = "pytest tests/ -v -m 'not install'"
