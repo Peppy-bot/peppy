@@ -101,29 +101,26 @@ hours to review the set first, from the time each of its open pull requests is
 ready for review. During that time the section shows the time left. A pull
 request that joins the set (a reopened one too), or that leaves the draft
 state, starts the 12 hours again, unless Claude reviewed each open pull
-request of the set: its authors or an admin then chose Claude, no wait
-applies, and the section says so. When a person who did not open a pull
-request of the set and has write access to its repository reviews one of them
-before the 12 hours end, a person reviews the set. Otherwise the authors can
-ask for the review of Claude when the 12 hours end, and the bot tells them in
-a comment, because an edit of the dashboard sends no notification; while a
-review that an admin asked for runs, the posts of that review tell them in its
-place. A review of a person after that does not take that right of the authors
-back, until the 12 hours start again: each review of a person before their new
-end counts. No event of GitHub comes when the time passes, so every 30
-minutes a schedule of AWS has the webhook function (webhook.py) start the
-workflow merge-set-wait.yml, which runs `wait-syncs`: it starts the sync of
-each set that waits, and of each set whose dashboard still counts down a wait
-that is over, so that a late run only puts the box of the authors off.
-The section always has the box that asks for the review. A tick asks for the
-review of every open pull request of the set, on whichever dashboard of the
-set it is. The bot acts on the box for the same users as on its other boxes,
-and for them the wait for a person applies, but not for a user with the admin
-role on every repository of the set: the box says so while the wait holds, and
-an admin can ask for the review at any time, also while a pull request of the
-set is a draft or after a person reviewed the set. When a review that an admin
-asked for posted on each open pull request of the set, no wait applies (see
-above), so the authors ask for the next rounds. It starts
+request of the set: its authors then chose Claude, no wait applies, and the
+section says so. When a person who did not open a pull request of the set and
+has write access to its repository reviews one of them before the 12 hours
+end, a person reviews the set. Otherwise the authors can ask for the review of
+Claude when the 12 hours end, and the bot tells them in a comment, because an
+edit of the dashboard sends no notification. A review of a person after that
+does not take that right of the authors back, until the 12 hours start again:
+each review of a person before their new end counts. No event of GitHub comes
+when the time passes, so every 30 minutes a schedule of AWS has the webhook
+function (webhook.py) start the workflow merge-set-wait.yml, which runs
+`wait-syncs`: it starts the sync of each set that waits, and of each set whose
+dashboard still counts down a wait that is over, so that a late run only puts
+the box of the authors off. While the set waits for a person, the section has
+no box. When the authors can ask for the review, the section has the box that
+asks for it. A tick asks for the review of every open pull request of the set,
+on whichever dashboard of the set it is. The bot acts on the box for the same
+users as on its other boxes, and answers a tick while the set waits for a
+person with the rule of the wait, for each user. During the wait, each pull
+request has the review of OpenCodeReview, which Claude makes on each push
+(.github/actions/open-code-review/). It starts
 the workflow `Claude review` of the private repository
 peppy-superproject (claude_review.py runs in it) when no pull request of the
 set has a conflict with its base and no review of the set is in progress, and
@@ -2318,7 +2315,7 @@ class PullRequestReview:
 
 # A person has this long to review a set of developers, from the time each of
 # its open pull requests is ready for review, before its authors can ask for
-# the review of Claude. An admin can ask for it at any time.
+# the review of Claude.
 PERSON_REVIEW_WAIT = timedelta(hours=12)
 
 # The workflow of peppy that starts the sync of each set whose dashboard
@@ -2351,15 +2348,16 @@ class PersonReview:
 
 @dataclass(frozen=True)
 class DraftWait:
-    """A pull request of the set is a draft, so the wait has not started."""
+    """A pull request of the set is a draft, so the wait has not started, and
+    no user can ask for the review of Claude."""
 
     drafts: tuple[PullRequest, ...]
 
 
 @dataclass(frozen=True)
 class PersonWait:
-    """A person can review the set until `ends_at`; until then only an admin
-    can ask for the review of Claude."""
+    """A person can review the set until `ends_at`; until then no user can
+    ask for the review of Claude."""
 
     ends_at: datetime
     left: timedelta
@@ -2368,8 +2366,8 @@ class PersonWait:
 @dataclass(frozen=True)
 class ReviewedByPerson:
     """A person reviewed the set before the end of the wait, so a person
-    reviews it, and only an admin can ask for the review of Claude. `review`
-    is the first such review."""
+    reviews it, and no user can ask for the review of Claude. `review` is the
+    first such review."""
 
     review: PersonReview
 
@@ -2492,27 +2490,14 @@ def section_subject(alone: bool) -> str:
     return "this pull request" if alone else "this set"
 
 
-def admins_text(pull_requests: Sequence[PullRequest], alone: bool) -> str:
-    """The users who can ask for the review of Claude at any time, as the
-    section of the Claude review of the open `pull_requests` calls them: an
-    admin of every repository of the set. The text names the repository of a
-    pull request that is alone, as the bot writes the same section on the
-    merged pull requests of the set, which are in other repositories."""
-    if not alone:
-        return "an admin of every repository of this set"
-    return f"an admin of {pull_requests[0].repository.name}"
-
-
-def wait_rule_text(alone: bool, admins: str) -> str:
-    """The rule of the wait for a person; `admins` names the users who can
-    ask for the review of Claude at any time (admins_text)."""
+def wait_rule_text(alone: bool) -> str:
+    """The rule of the wait for a person."""
     subject = section_subject(alone)
     ready = "it is" if alone else "each of its pull requests is"
     return (
         f"A person has {hours_text(PERSON_REVIEW_WAIT)} to review {subject} from "
         f"the time {ready} ready for review. Claude can review {subject} only if "
-        f"no person reviewed it in that time, or at any time when {admins} asks "
-        "for it."
+        "no person reviewed it in that time."
     )
 
 
@@ -2540,8 +2525,7 @@ def wait_state_text(
 class SetReview:
     """The Claude review of a set whose dashboard has its section."""
 
-    # Whether the authors of the set can ask for the review of Claude. An
-    # admin can ask for it with each offer.
+    # Whether the authors of the set can ask for the review of Claude.
     offer: ReviewOffer
     # Ordered as the open pull requests of the set.
     pull_requests: tuple[PullRequestReview, ...]
@@ -2567,26 +2551,23 @@ def counted(count: int, noun: str) -> str:
 
 
 def review_section(set_review: SetReview, alone: bool) -> list[str]:
-    """The section "Review by Claude" of a dashboard: why the authors can ask
-    for the review of Claude, or the wait for a person and where it is, then
-    the box and the state of the review. While the wait holds, the box is for
-    an admin."""
+    """The section "Review by Claude" of a dashboard: the wait for a person
+    and where it is while the set waits, with the review run that is in
+    progress, if any (a pull request that joins the set while a review runs
+    starts the wait again); else why the authors can ask for the review of
+    Claude, then the box and the state of the review."""
     offer = set_review.offer
-    admins = admins_text(
-        [review.pull_request for review in set_review.pull_requests], alone
-    )
-    if isinstance(offer, ClaudeOffered):
-        reason = offer_reason_lines(offer, alone, admins)
-        admins_while_waiting = None
-    else:
-        reason = [wait_rule_text(alone, admins), "", wait_line(offer, alone)]
-        admins_while_waiting = admins
+    heading = ["### Review by Claude", ""]
+    if not isinstance(offer, ClaudeOffered):
+        wait = [*heading, wait_rule_text(alone), "", wait_line(offer, alone)]
+        if not set_review.in_progress:
+            return wait
+        return [*wait, "", in_progress_line(set_review.run)]
     return [
-        "### Review by Claude",
+        *heading,
+        *offer_reason_lines(offer, alone),
         "",
-        *reason,
-        "",
-        *review_box_lines(set_review, alone, admins_while_waiting),
+        *review_box_lines(set_review, alone),
     ]
 
 
@@ -2600,12 +2581,11 @@ def wait_line(offer: DraftWait | PersonWait | ReviewedByPerson, alone: bool) -> 
     return f"{text} The bot updates this time every {minutes} minutes. {WAIT_MARKER}"
 
 
-def offer_reason_lines(offer: ClaudeOffered, alone: bool, admins: str) -> list[str]:
+def offer_reason_lines(offer: ClaudeOffered, alone: bool) -> list[str]:
     """Why the authors can ask for the review of Claude: no person reviewed
     the set before the end of the wait, or Claude reviewed each of its open
     pull requests. In that second case no wait applies, so the lines do not
-    give the rule of the wait. `admins` names the users who can ask for the
-    review at any time (admins_text)."""
+    give the rule of the wait."""
     subject = section_subject(alone)
     choice = (
         f"This is your choice: a person can also review and approve {subject} as usual."
@@ -2619,7 +2599,7 @@ def offer_reason_lines(offer: ClaudeOffered, alone: bool, admins: str) -> list[s
             )
         ]
     return [
-        wait_rule_text(alone, admins),
+        wait_rule_text(alone),
         "",
         (
             f"No person reviewed {subject} in that time, so Claude can review it "
@@ -2628,24 +2608,10 @@ def offer_reason_lines(offer: ClaudeOffered, alone: bool, admins: str) -> list[s
     ]
 
 
-def review_box_lines(
-    set_review: SetReview, alone: bool, admins_while_waiting: str | None
-) -> list[str]:
-    """Who ticks the box of the review of Claude, what a tick does, the box,
-    and the state of the review. A tick asks for the review of every open
-    pull request of the set. `admins_while_waiting` names the admins who
-    alone can tick the box while the wait for a person holds; None when the
-    authors can tick it."""
-    if admins_while_waiting is None:
-        asker = "To choose Claude, tick the box below."
-        tick = "tick the box"
-        box_suffix = ""
-    else:
-        asker = (
-            f"To ask for the review now, {admins_while_waiting} ticks the box below."
-        )
-        tick = f"ask {admins_while_waiting} to tick the box"
-        box_suffix = " now (admin only)"
+def review_box_lines(set_review: SetReview, alone: bool) -> list[str]:
+    """What a tick of the box of the review of Claude does, the box, and the
+    state of the review. A tick asks for the review of every open pull
+    request of the set."""
     pull_requests = counted(len(set_review.pull_requests), "pull request")
     posts_on = "this pull request" if alone else "each pull request of the set"
     approves = "this pull request" if alone else f"the {pull_requests}"
@@ -2656,31 +2622,34 @@ def review_box_lines(
     )
     return [
         (
-            f"{asker} Claude posts its findings on {posts_on}. Correct each "
-            f"finding or answer in its thread, then {tick} again. When no "
-            f"blocking finding is open, Claude approves {approves}."
+            "To choose Claude, tick the box below. Claude posts its findings on "
+            f"{posts_on}. Correct each finding or answer in its thread, then tick "
+            "the box again. When no blocking finding is open, Claude approves "
+            f"{approves}."
         ),
         "",
-        box_line(Action.REVIEW, box + box_suffix),
+        box_line(Action.REVIEW, box),
         "",
-        *review_state_lines(set_review, tick),
+        *review_state_lines(set_review),
     ]
 
 
-def review_state_lines(set_review: SetReview, tick: str) -> list[str]:
-    """The state of the review of Claude. `tick` is the phrase that tells
-    the reader to tick the box for a new review, or to ask an admin to tick
-    it (review_box_lines)."""
+def in_progress_line(run: ReviewRun) -> str:
+    return f"**Review in progress** in [this run]({run.url})."
+
+
+def review_state_lines(set_review: SetReview) -> list[str]:
+    """The state of the review of Claude."""
     run = set_review.run
     if set_review.in_progress:
-        return [f"**Review in progress** in [this run]({run.url})."]
+        return [in_progress_line(run)]
     if run is not None and not run.succeeded:
         cause = set_review.cause or (
             f"The run ended as `{run.conclusion}` before it gave a cause."
         )
         return [
             f"**Review not completed.** {cause} See [the run]({run.url}), and "
-            f"{tick} again."
+            "tick the box again."
         ]
     reviews = set_review.pull_requests
     if set_review.approved:
@@ -2705,7 +2674,7 @@ def review_state_lines(set_review: SetReview, tick: str) -> list[str]:
         )
         return [
             f"**{counted(total, 'open blocking finding')}** ({where}). Correct "
-            f"each finding or answer in its thread, then {tick} again."
+            "each finding or answer in its thread, then tick the box again."
         ]
     if any(review.reviewed for review in reviews):
         unapproved = ", ".join(
@@ -2713,7 +2682,7 @@ def review_state_lines(set_review: SetReview, tick: str) -> list[str]:
         )
         return [
             "**Not approved.** No blocking finding is open, but Claude did not "
-            f"read the head of {unapproved}: {tick} for a new review."
+            f"read the head of {unapproved}: tick the box for a new review."
         ]
     return ["**No review asked.**"]
 
@@ -2722,22 +2691,20 @@ def review_refusal_reasons(
     state: SetState,
     set_review: SetReview | None,
     mergeable: Mapping[str, bool | None],
-    asked_by_an_admin: bool,
 ) -> list[str]:
     """Why the bot does not start a review of the set; none when it starts
     one. `mergeable` tells, for each open pull request by label, whether it
     merges into its base without conflicts (None while GitHub computes it).
-    The wait for a person does not hold a review that an admin of every
-    repository of the set asked for (`asked_by_an_admin`)."""
+    While the set waits for a person, the bot starts no review, for each
+    user."""
     if set_review is None:
         return [
             "Claude reviews only a set whose every open pull request a member of "
             f"`{DEVELOPER_TEAM}` opened."
         ]
-    if not isinstance(set_review.offer, ClaudeOffered) and not asked_by_an_admin:
-        admins = admins_text(state.open_pull_requests(), state.is_alone)
+    if not isinstance(set_review.offer, ClaudeOffered):
         return [
-            f"{wait_rule_text(state.is_alone, admins)} "
+            f"{wait_rule_text(state.is_alone)} "
             f"{wait_state_text(set_review.offer, state.is_alone)}"
         ]
     if set_review.in_progress:
@@ -2815,15 +2782,11 @@ def wait_ended(set_review: SetReview, dashboards: Mapping[str, Dashboard]) -> bo
     were written, so that the bot tells the authors: one of them counts down
     the wait, and the authors can now ask for the review of Claude because no
     person reviewed the set before the end of the wait. When they can ask
-    because Claude reviewed each of its open pull requests, no wait ended.
-    While a review that an admin asked for runs, a tick of the authors gets
-    no review, so the bot does not tell them: the review posts on each pull
-    request of the set, and that tells them."""
+    because Claude reviewed each of its open pull requests, no wait ended."""
     offer = set_review.offer
     return (
         isinstance(offer, ClaudeOffered)
         and offer.wait_ended_at is not None
-        and not set_review.in_progress
         and any(counts_down(dashboard) for dashboard in dashboards.values())
     )
 
@@ -4383,23 +4346,6 @@ def rerun_out_of_date(
     )
 
 
-def first_admin_request(
-    gateway: GitHubGateway, state: SetState, requests: Sequence[Request]
-) -> Request | None:
-    """The first of the requests whose user has the admin role on every
-    repository of the set; None when no such user asked."""
-    return next(
-        (
-            request
-            for request in requests
-            if is_admin_of_the_set(
-                state, permissions_in_the_set(gateway, state, request.requester)
-            )
-        ),
-        None,
-    )
-
-
 def start_review(
     gateway: GitHubGateway,
     state: SetState,
@@ -4408,10 +4354,8 @@ def start_review(
 ) -> ReviewRun | None:
     """Start the Claude review of every open pull request of the set, or
     answer why not; the run it started, if any. The review is for the first
-    of the `requests` of an admin of every repository of the set, as the
-    wait for a person does not hold it, else for the first of them."""
-    admin_request = first_admin_request(gateway, state, requests)
-    request = admin_request or requests[0]
+    of the `requests`."""
+    request = requests[0]
     asked_on = request.dashboard.pull_request
     mergeable = {
         pull_request.label: computed_merge_state(
@@ -4423,7 +4367,6 @@ def start_review(
         state,
         read_set_review(gateway, state, started=None),
         mergeable,
-        asked_by_an_admin=admin_request is not None,
     )
     if not reasons:
         try:
@@ -4457,10 +4400,9 @@ def handle_requests(
     bot does not act for them, and the reports name the users it acts for
     alone. The re-run goes first. Both read the reports from before the
     re-run, so a merge asked for at the same time stops on the CI that the
-    re-run finds out of date. The review goes last, for the first admin of
-    every repository of the set who asked for it, if one did (see
-    start_review), and a set that is alone has the review box alone. Returns
-    the review run that it started, if any."""
+    re-run finds out of date. The review goes last, and a set that is alone
+    has the review box alone. Returns the review run that it started, if
+    any."""
     actions = (
         (Action.REVIEW,)
         if state.is_alone
@@ -4528,9 +4470,9 @@ def read_review_offer(
 ) -> ReviewOffer:
     """Whether the authors of the open pull requests of a set can ask for
     the review of Claude at `now`, whose reviews are in `reviews_of` by
-    label. When Claude reviewed each of them, the authors of the set or an
-    admin chose Claude, so no wait applies: a pull
-    request that leaves the draft state then does not start the wait again.
+    label. When Claude reviewed each of them, the authors of the set chose
+    Claude, so no wait applies: a pull request that leaves the draft state
+    then does not start the wait again.
     A pull request that joins the set and that Claude did not review starts
     the wait again."""
     if all(

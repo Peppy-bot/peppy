@@ -97,15 +97,11 @@ MERGED_BEFORE_THE_SET = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
 # When the wait for a person ends for a set whose pull requests opened at
 # OPENED_AT and were never drafts.
 WAIT_ENDS_AT = OPENED_AT + merge_set.PERSON_REVIEW_WAIT
-# The box of the review while the wait for a person holds, in the section of a
-# set of two pull requests.
-ADMIN_BOX_OF_TWO = (
-    "- [ ] <!-- merge-set:review --> Ask Claude to review the 2 pull requests "
-    "of this set now (admin only)"
-)
-# The box of the review when the authors can tick it, with its line end, so
-# that the box of an admin does not hold it: in the section of a set of two
-# pull requests, and of a pull request that is alone.
+# The mark of the box of the review, which the section of a set that waits for
+# a person does not have.
+REVIEW_MARK = "<!-- merge-set:review -->"
+# The box of the review, which the authors tick, with its line end: in the
+# section of a set of two pull requests, and of a pull request that is alone.
 AUTHOR_BOX_OF_TWO = (
     "- [ ] <!-- merge-set:review --> Ask Claude to review the 2 pull requests "
     "of this set\n"
@@ -3223,8 +3219,7 @@ class ReviewSection(unittest.TestCase):
             "### Review by Claude\n\n"
             "A person has 12 hours to review this set from the time each of its "
             "pull requests is ready for review. Claude can review this set only if "
-            "no person reviewed it in that time, or at any time when an admin of "
-            "every repository of this set asks for it.\n\n"
+            "no person reviewed it in that time.\n\n"
             "No person reviewed this set in that time, so Claude can review it and "
             "approve it. This is your choice: a person can also review and approve "
             "this set as usual.\n\n"
@@ -3244,8 +3239,7 @@ class ReviewSection(unittest.TestCase):
         self.assertIn(
             "A person has 12 hours to review this pull request from the time it is "
             "ready for review. Claude can review this pull request only if no "
-            "person reviewed it in that time, or at any time when an admin of "
-            "nodes-hub asks for it.\n\n"
+            "person reviewed it in that time.\n\n"
             "No person reviewed this pull request in that time, so Claude can "
             "review it and approve it. This is your choice: a person can also "
             "review and approve this pull request as usual.",
@@ -3270,83 +3264,70 @@ class ReviewSection(unittest.TestCase):
             alone,
         )
 
-    def test_while_a_person_can_review_the_section_counts_down_over_an_admin_box(
-        self,
-    ):
+    def test_while_a_person_can_review_the_section_counts_down_with_no_box(self):
         wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(hours=11, minutes=5))
         self.assertEqual(
             self.wait_section(wait),
             "### Review by Claude\n\n"
             "A person has 12 hours to review this set from the time each of its "
             "pull requests is ready for review. Claude can review this set only if "
-            "no person reviewed it in that time, or at any time when an admin of "
-            "every repository of this set asks for it.\n\n"
+            "no person reviewed it in that time.\n\n"
             "**11 h 5 min left**, until 2026-10-27 08:32 UTC. The bot updates "
-            "this time every 30 minutes. <!-- claude-review:wait -->\n\n"
-            "To ask for the review now, an admin of every repository of this set "
-            "ticks the box below. Claude posts its findings on each pull request "
-            "of the set. Correct each finding or answer in its thread, then ask "
-            "an admin of every repository of this set to tick the box again. When "
-            "no blocking finding is open, Claude approves the 2 pull requests.\n\n"
-            "- [ ] <!-- merge-set:review --> Ask Claude to review the 2 pull "
-            "requests of this set now (admin only)\n\n"
-            "**No review asked.**",
+            "this time every 30 minutes. <!-- claude-review:wait -->",
         )
 
-    def test_the_admin_box_of_a_pull_request_alone_is_for_an_admin_of_its_repository(
-        self,
-    ):
+    def test_while_a_person_can_review_a_pull_request_alone_it_has_no_box(self):
         wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(hours=1))
-        text = self.section(
-            set_review(pull_request_review(self.nodes), offer=wait), alone=True
-        )
-        self.assertIn(
-            "To ask for the review now, an admin of nodes-hub ticks the box below. "
-            "Claude posts its findings on this pull request. Correct each finding "
-            "or answer in its thread, then ask an admin of nodes-hub to tick the "
-            "box again.",
-            text,
-        )
-        self.assertIn(
-            "- [ ] <!-- merge-set:review --> Ask Claude to review this pull request "
-            "now (admin only)",
-            text,
+        self.assertEqual(
+            self.section(
+                set_review(pull_request_review(self.nodes), offer=wait), alone=True
+            ),
+            "### Review by Claude\n\n"
+            "A person has 12 hours to review this pull request from the time it is "
+            "ready for review. Claude can review this pull request only if no "
+            "person reviewed it in that time.\n\n"
+            "**1 h left**, until 2026-10-27 08:32 UTC. The bot updates this time "
+            "every 30 minutes. <!-- claude-review:wait -->",
         )
 
     def test_a_draft_holds_the_start_of_the_wait(self):
         drafts = (replace(self.peppy, draft=True), replace(self.nodes, draft=True))
         text = self.wait_section(merge_set.DraftWait(drafts))
-        self.assertIn(
-            f"\n\n{self.peppy.link}, {self.nodes.link} are drafts, so that time "
-            "has not started.\n\nTo ask for the review now, an admin of every "
-            "repository of this set ticks the box below.",
+        self.assertTrue(
+            text.endswith(
+                f"\n\n{self.peppy.link}, {self.nodes.link} are drafts, so that "
+                "time has not started."
+            ),
             text,
         )
-        self.assertIn(ADMIN_BOX_OF_TWO, text)
+        self.assertNotIn(REVIEW_MARK, text)
         self.assertNotIn(merge_set.WAIT_MARKER, text)
         one = self.wait_section(merge_set.DraftWait((self.nodes,)), alone=True)
-        self.assertIn(
-            f"\n\n{self.nodes.link} is a draft, so that time has not started.\n\n",
+        self.assertTrue(
+            one.endswith(
+                f"\n\n{self.nodes.link} is a draft, so that time has not started."
+            ),
             one,
         )
 
-    def test_a_review_of_a_person_in_the_wait_leaves_the_box_to_an_admin(self):
+    def test_a_review_of_a_person_in_the_wait_leaves_the_set_with_no_box(self):
         reviewed = merge_set.ReviewedByPerson(
             merge_set.PersonReview(self.nodes, "bob", OPENED_AT)
         )
         text = self.wait_section(reviewed)
-        self.assertIn(
-            f"\n\n`bob` reviewed {self.nodes.link}, so a person reviews this "
-            "set.\n\nTo ask for the review now, an admin of every repository of "
-            "this set ticks the box below.",
+        self.assertTrue(
+            text.endswith(
+                f"\n\n`bob` reviewed {self.nodes.link}, so a person reviews this set."
+            ),
             text,
         )
-        self.assertIn(ADMIN_BOX_OF_TWO, text)
+        self.assertNotIn(REVIEW_MARK, text)
         self.assertNotIn(merge_set.WAIT_MARKER, text)
-        self.assertIn(
-            f"\n\n`bob` reviewed {self.nodes.link}, so a person reviews this pull "
-            "request.\n\n",
-            self.wait_section(reviewed, alone=True),
+        self.assertTrue(
+            self.wait_section(reviewed, alone=True).endswith(
+                f"\n\n`bob` reviewed {self.nodes.link}, so a person reviews this "
+                "pull request."
+            )
         )
 
     def test_when_claude_reviewed_each_pull_request_the_section_gives_no_wait(self):
@@ -3384,12 +3365,15 @@ class ReviewSection(unittest.TestCase):
     def test_a_review_in_progress_shows_in_the_wait(self):
         run = merge_set.parse_review_run(review_run_item(5, status="in_progress"))
         wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(hours=1))
+        text = self.wait_section(wait, run=run)
         self.assertTrue(
-            self.wait_section(wait, run=run).endswith(
-                f"{ADMIN_BOX_OF_TWO}\n\n**Review in progress** in [this "
-                f"run]({run.url})."
-            )
+            text.endswith(
+                "every 30 minutes. <!-- claude-review:wait -->\n\n"
+                f"**Review in progress** in [this run]({run.url})."
+            ),
+            text,
         )
+        self.assertNotIn(REVIEW_MARK, text)
 
     def test_a_review_in_progress_links_its_run(self):
         run = merge_set.parse_review_run(review_run_item(5, status="in_progress"))
@@ -3529,74 +3513,65 @@ class ReviewRefusals(unittest.TestCase):
             pull_request_review(self.peppy), pull_request_review(self.nodes)
         )
 
-    def reasons(self, review, mergeable=None, state=None, asked_by_an_admin=False):
+    def reasons(self, review, mergeable=None, state=None):
         return merge_set.review_refusal_reasons(
             state or self.state,
             review,
             self.mergeable if mergeable is None else mergeable,
-            asked_by_an_admin=asked_by_an_admin,
         )
 
     def test_a_set_that_merges_cleanly_and_has_no_review_in_progress_starts_one(self):
         self.assertEqual(self.reasons(self.review), [])
 
     def test_a_set_that_does_not_offer_the_review_starts_none(self):
-        for asked_by_an_admin in (False, True):
-            with self.subTest(asked_by_an_admin=asked_by_an_admin):
-                self.assertEqual(
-                    self.reasons(None, asked_by_an_admin=asked_by_an_admin),
-                    [
-                        "Claude reviews only a set whose every open pull request a "
-                        "member of `peppy-devs` opened."
-                    ],
-                )
-
-    def test_a_set_that_waits_for_a_person_starts_no_review(self):
-        wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(minutes=40))
         self.assertEqual(
-            self.reasons(replace(self.review, offer=wait)),
+            self.reasons(None),
             [
-                "A person has 12 hours to review this set from the time each of its "
-                "pull requests is ready for review. Claude can review this set only "
-                "if no person reviewed it in that time, or at any time when an "
-                "admin of every repository of this set asks for it. **40 min "
-                "left**, until 2026-10-27 08:32 UTC."
+                "Claude reviews only a set whose every open pull request a member "
+                "of `peppy-devs` opened."
             ],
         )
 
-    def test_an_admin_starts_a_review_at_any_time_of_the_wait(self):
-        offers = (
-            merge_set.PersonWait(WAIT_ENDS_AT, timedelta(minutes=40)),
-            merge_set.DraftWait((replace(self.nodes, draft=True),)),
-            merge_set.ReviewedByPerson(
-                merge_set.PersonReview(self.nodes, "bob", OPENED_AT)
+    def test_a_set_that_waits_for_a_person_starts_no_review(self):
+        rule = (
+            "A person has 12 hours to review this set from the time each of its "
+            "pull requests is ready for review. Claude can review this set only "
+            "if no person reviewed it in that time."
+        )
+        cases = (
+            (
+                merge_set.PersonWait(WAIT_ENDS_AT, timedelta(minutes=40)),
+                "**40 min left**, until 2026-10-27 08:32 UTC.",
+            ),
+            (
+                merge_set.DraftWait((replace(self.nodes, draft=True),)),
+                f"{self.nodes.link} is a draft, so that time has not started.",
+            ),
+            (
+                merge_set.ReviewedByPerson(
+                    merge_set.PersonReview(self.nodes, "bob", OPENED_AT)
+                ),
+                f"`bob` reviewed {self.nodes.link}, so a person reviews this set.",
             ),
         )
-        for offer in offers:
+        for offer, state in cases:
             with self.subTest(offer=type(offer).__name__):
                 self.assertEqual(
-                    self.reasons(
-                        replace(self.review, offer=offer), asked_by_an_admin=True
-                    ),
-                    [],
+                    self.reasons(replace(self.review, offer=offer)),
+                    [f"{rule} {state}"],
                 )
 
-    def test_an_admin_in_the_wait_starts_no_review_that_the_set_holds(self):
+    def test_the_wait_for_a_person_is_the_reason_over_a_review_in_progress(self):
         wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(minutes=40))
         run = merge_set.parse_review_run(review_run_item(5, status="queued"))
-        self.assertEqual(
-            self.reasons(
-                replace(self.review, offer=wait, run=run), asked_by_an_admin=True
-            ),
-            [f"A review of this set is in progress in [this run]({run.url})."],
+        reasons = self.reasons(
+            replace(self.review, offer=wait, run=run),
+            mergeable={self.peppy.label: False, self.nodes.label: True},
         )
-        self.assertEqual(
-            self.reasons(
-                replace(self.review, offer=wait),
-                mergeable={self.peppy.label: False, self.nodes.label: True},
-                asked_by_an_admin=True,
-            ),
-            ["peppy#512 has conflicts with `dev`: resolve them."],
+        self.assertEqual(len(reasons), 1)
+        self.assertTrue(
+            reasons[0].endswith("**40 min left**, until 2026-10-27 08:32 UTC."),
+            reasons,
         )
 
     def test_a_review_in_progress_starts_no_other(self):
@@ -3792,6 +3767,14 @@ class FakeGitHub:
         marker = f"- [ ] <!-- merge-set:{action.value} -->"
         self.test.assertIn(marker, comment.body)
         comment.body = comment.body.replace(marker, marker.replace("[ ]", "[x]"))
+        comment.editor = login
+
+    def tick_by_hand(self, comment, action, login="alice"):
+        """`login` edits the comment and adds the ticked box of `action`,
+        which the comment does not have."""
+        mark = f"<!-- merge-set:{action.value} -->"
+        self.test.assertNotIn(mark, comment.body)
+        comment.body += f"\n- [x] {mark} Ask Claude to review\n"
         comment.editor = login
 
     # Reading back.
@@ -5451,190 +5434,47 @@ class SyncWait(unittest.TestCase):
             if comment.body.startswith(merge_set.DASHBOARD_MARKER)
         )
 
-    def test_the_dashboards_count_down_the_wait_over_the_box_of_an_admin(self):
+    def wait_refusal(self, login, left):
+        return (
+            f"@{login}, Claude did not start a review of the set `{SET_NAME}`, "
+            "because:\n\n- A person has 12 hours to review this set from the "
+            "time each of its pull requests is ready for review. Claude can "
+            f"review this set only if no person reviewed it in that time. {left}\n"
+        )
+
+    def test_the_dashboards_count_down_the_wait_with_no_box(self):
         sync(self.github)
         for pr in (self.peppy, self.nodes):
             with self.subTest(pr=pr.label):
                 body = self.github.dashboard_body(pr)
                 self.assertEqual(raw_text_lines(body), [])
-                self.assertIn(
-                    "\n**2 h left**, until 2026-10-27 08:32 UTC. The bot updates "
-                    f"this time every 30 minutes. {merge_set.WAIT_MARKER}\n",
-                    body,
-                )
-                self.assertIn(f"\n{ADMIN_BOX_OF_TWO}\n", body)
-
-    def test_an_admin_ticks_in_the_wait_and_claude_reviews_the_whole_set(self):
-        self.github.make_admin("mallory")
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="mallory")
-        sync(self.github)
-        self.assertEqual(
-            self.github.started_reviews,
-            [
-                {
-                    "set": SET_NAME,
-                    "repository": "nodes-hub",
-                    "pull-request": "88",
-                    "requester": "mallory",
-                    "heads": json.dumps(
-                        {
-                            "nodes-hub": self.nodes.head_commit,
-                            "peppy": self.peppy.head_commit,
-                        },
-                        sort_keys=True,
-                    ),
-                }
-            ],
-        )
-        self.assertEqual(
-            self.github.reports_on(self.nodes),
-            [
-                f"@mallory, Claude reviews the set `{SET_NAME}` in [this "
-                f"run]({REVIEW_RUN_URL}). It posts its findings on each pull request "
-                "of the set, and the merge-set comment shows the state of the "
-                "review.\n"
-            ],
-        )
-        for pr in (self.peppy, self.nodes):
-            with self.subTest(pr=pr.label):
-                body = self.github.dashboard_body(pr)
-                self.assertIn(merge_set.WAIT_MARKER, body)
                 self.assertTrue(
                     body.endswith(
-                        f"{ADMIN_BOX_OF_TWO}\n\n**Review in progress** in [this "
-                        f"run]({REVIEW_RUN_URL}).\n"
-                    )
+                        "\n**2 h left**, until 2026-10-27 08:32 UTC. The bot updates "
+                        f"this time every 30 minutes. {merge_set.WAIT_MARKER}\n"
+                    ),
+                    body,
                 )
+                self.assertNotIn(REVIEW_MARK, body)
 
-    def test_an_author_who_is_no_admin_is_answered_with_the_time_left(self):
-        self.github.set_author(self.peppy, "alice")
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="alice")
-        sync(self.github)
-        self.assertEqual(self.github.started_reviews, [])
-        self.assertEqual(
-            self.github.reports_on(self.nodes),
-            [
-                f"@alice, Claude did not start a review of the set `{SET_NAME}`, "
-                "because:\n\n- A person has 12 hours to review this set from the "
-                "time each of its pull requests is ready for review. Claude can "
-                "review this set only if no person reviewed it in that time, or at "
-                "any time when an admin of every repository of this set asks for "
-                "it. **2 h left**, until 2026-10-27 08:32 UTC.\n"
-            ],
-        )
-
-    def test_an_admin_of_some_repositories_of_the_set_alone_waits_as_an_author(self):
-        self.github.set_author(self.peppy, "alice")
-        self.github.make_admin("alice", repositories=(NODES_HUB,))
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="alice")
-        sync(self.github)
-        self.assertEqual(self.github.started_reviews, [])
-        (refusal,) = self.github.reports_on(self.nodes)
-        self.assertIn("**2 h left**, until 2026-10-27 08:32 UTC.", refusal)
-
-    def test_the_tick_of_an_admin_wins_over_the_tick_of_an_author_in_the_wait(self):
+    def test_a_box_ticked_by_hand_in_the_wait_starts_no_review_for_each_user(self):
         self.github.set_author(self.peppy, "alice")
         self.github.make_admin("mallory")
         sync(self.github)
-        # The bot reads the dashboard of peppy first, so the tick of the author
-        # comes before the one of the admin.
-        self.github.tick(self.dashboard_of(self.peppy), Action.REVIEW, login="alice")
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="mallory")
-        sync(self.github)
-        (started,) = self.github.started_reviews
-        self.assertEqual(
-            (started["requester"], started["repository"], started["pull-request"]),
-            ("mallory", "nodes-hub", "88"),
-        )
-        self.assertEqual(self.github.reports_on(self.peppy), [])
-        self.assertEqual(
-            self.github.reports_on(self.nodes),
-            [
-                f"@alice, @mallory, Claude reviews the set `{SET_NAME}` in [this "
-                f"run]({REVIEW_RUN_URL}). It posts its findings on each pull request "
-                "of the set, and the merge-set comment shows the state of the "
-                "review.\n"
-            ],
-        )
-
-    def test_an_admin_starts_the_review_while_a_draft_holds_the_wait(self):
-        pulls = self.github.pulls[NODES_HUB.name]
-        pulls[pulls.index(self.nodes)] = replace(self.nodes, draft=True)
-        self.github.make_admin("mallory")
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="mallory")
-        sync(self.github)
-        self.assertEqual(len(self.github.started_reviews), 1)
-
-    def test_an_admin_starts_the_review_of_a_set_that_a_person_reviewed(self):
-        self.person_review(WAIT_ENDS_AT - timedelta(hours=3))
-        self.github.make_admin("mallory")
-        self.github.clock = NOW
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="mallory")
-        sync(self.github)
-        self.assertEqual(len(self.github.started_reviews), 1)
-
-    def finish_a_round_of_claude(self):
-        """The reviewer posts a review on each open pull request of the set,
-        and its run completes."""
-        for pr in (self.peppy, self.nodes):
-            self.github.reviews_of.setdefault(pr.label, []).append(
-                review(
-                    9, pr.head_commit, state="COMMENTED", submitted_at=self.github.clock
+        for login in ("alice", "mallory"):
+            with self.subTest(login=login):
+                self.github.tick_by_hand(
+                    self.dashboard_of(self.nodes), Action.REVIEW, login=login
                 )
-            )
-        self.github.review_runs_listed = [review_run_item(5)]
-
-    def assert_a_round_of_an_admin_gives_the_box_to_the_authors(self):
-        self.github.set_author(self.peppy, "alice")
-        self.github.make_admin("mallory")
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="mallory")
-        sync(self.github)
-        self.finish_a_round_of_claude()
-        sync(self.github)
-        body = self.dashboard_of(self.nodes).body
-        self.assertNotIn(merge_set.WAIT_MARKER, body)
-        self.assertIn(
-            "Claude reviewed each pull request of this set, so no wait for a "
-            "person applies",
-            body,
-        )
-        self.assertIn(AUTHOR_BOX_OF_TWO, body)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="alice")
-        sync(self.github)
-        self.assertEqual(
-            [started["requester"] for started in self.github.started_reviews],
-            ["mallory", "alice"],
-        )
-
-    def test_after_a_round_of_an_admin_in_the_wait_the_authors_ask_for_the_next(self):
-        self.assert_a_round_of_an_admin_gives_the_box_to_the_authors()
-
-    def test_after_a_round_of_an_admin_on_a_set_a_person_reviewed_the_authors_ask(
-        self,
-    ):
-        self.person_review(WAIT_ENDS_AT - timedelta(hours=3))
-        self.assert_a_round_of_an_admin_gives_the_box_to_the_authors()
-
-    def test_the_end_of_the_wait_tells_no_author_while_the_review_of_an_admin_runs(
-        self,
-    ):
-        self.github.make_admin("mallory")
-        sync(self.github)
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW, login="mallory")
-        sync(self.github)
-        self.github.review_runs_listed = [review_run_item(5, status="in_progress")]
-        self.github.clock = WAIT_ENDS_AT
-        sync(self.github)
-        self.assertNotIn(merge_set.WAIT_MARKER, self.github.dashboard_body(self.nodes))
-        self.assertEqual(self.github.reports_on(self.peppy), [])
-        (started,) = self.github.reports_on(self.nodes)
-        self.assertTrue(started.startswith("@mallory, Claude reviews the set"))
+                sync(self.github)
+                self.assertEqual(self.github.started_reviews, [])
+                self.assertEqual(
+                    self.github.reports_on(self.nodes)[-1],
+                    self.wait_refusal(
+                        login, "**2 h left**, until 2026-10-27 08:32 UTC."
+                    ),
+                )
+                self.assertNotIn(REVIEW_MARK, self.github.dashboard_body(self.nodes))
 
     def test_the_wait_ends_after_the_last_pull_request_left_the_draft_state(self):
         self.github.ready_times[self.nodes.label] = OPENED_AT + timedelta(hours=10)
@@ -5654,7 +5494,7 @@ class SyncWait(unittest.TestCase):
         self.assertIn(
             f"{self.nodes.link} is a draft, so that time has not started.", body
         )
-        self.assertIn(ADMIN_BOX_OF_TWO, body)
+        self.assertNotIn(REVIEW_MARK, body)
 
     def test_the_end_of_the_wait_shows_the_box_and_tells_the_authors_once(self):
         sync(self.github)
@@ -5687,7 +5527,7 @@ class SyncWait(unittest.TestCase):
             f"`carol` reviewed {self.nodes.link}, so a person reviews this set.",
             body,
         )
-        self.assertIn(ADMIN_BOX_OF_TWO, body)
+        self.assertNotIn(REVIEW_MARK, body)
         self.assertEqual(self.github.reports_on(self.peppy), [])
 
     def test_a_review_of_a_reader_does_not_end_the_wait(self):
@@ -5729,11 +5569,7 @@ class SyncWait(unittest.TestCase):
         sync(self.github)
         body = self.github.dashboard_body(self.nodes)
         self.assertIn("**11 h left**, until 2026-10-28 20:00 UTC.", body)
-        self.assertIn(
-            "- [ ] <!-- merge-set:review --> Ask Claude to review the 3 pull "
-            "requests of this set now (admin only)",
-            body,
-        )
+        self.assertNotIn(REVIEW_MARK, body)
 
     def test_the_close_of_the_pull_request_that_joined_gives_the_box_and_no_notice(
         self,
@@ -5751,33 +5587,34 @@ class SyncWait(unittest.TestCase):
             with self.subTest(pr=pr.label):
                 self.assertEqual(self.github.reports_on(pr), [])
 
-    def test_a_tick_after_the_wait_started_again_is_answered_with_the_time_left(self):
+    def assert_a_tick_after_the_wait_started_again_gets_the_time_left(self, login):
         self.github.set_author(self.peppy, "alice")
+        self.github.make_admin("mallory")
         self.github.clock = NOW
         sync(self.github)
         dashboard = self.dashboard_of(self.nodes)
-        # A pull request joins the set, so the wait starts again.
+        self.assertIn(AUTHOR_BOX_OF_TWO, dashboard.body)
+        # A pull request joins the set, so the wait starts again, and the
+        # dashboard still has the box of the authors.
         self.github.open_pull_request(
             LAUNCHERS_HUB, 9, author="alice", created_at=NOW - timedelta(hours=1)
         )
-        self.github.tick(dashboard, Action.REVIEW, login="alice")
+        self.github.tick(dashboard, Action.REVIEW, login=login)
         sync(self.github)
         self.assertEqual(self.github.started_reviews, [])
         self.assertEqual(
             self.github.reports_on(self.nodes),
-            [
-                f"@alice, Claude did not start a review of the set `{SET_NAME}`, "
-                "because:\n\n- A person has 12 hours to review this set from the "
-                "time each of its pull requests is ready for review. Claude can "
-                "review this set only if no person reviewed it in that time, or at "
-                "any time when an admin of every repository of this set asks for "
-                "it. **11 h left**, until 2026-10-28 20:00 UTC.\n"
-            ],
+            [self.wait_refusal(login, "**11 h left**, until 2026-10-28 20:00 UTC.")],
         )
-        self.assertIn(
-            "requests of this set now (admin only)",
-            self.github.dashboard_body(self.nodes),
-        )
+        self.assertNotIn(REVIEW_MARK, self.github.dashboard_body(self.nodes))
+
+    def test_a_tick_of_an_author_after_the_wait_started_again_gets_the_time_left(
+        self,
+    ):
+        self.assert_a_tick_after_the_wait_started_again_gets_the_time_left("alice")
+
+    def test_a_tick_of_an_admin_after_the_wait_started_again_gets_the_time_left(self):
+        self.assert_a_tick_after_the_wait_started_again_gets_the_time_left("mallory")
 
 
 class SyncWaitAlone(unittest.TestCase):
@@ -5807,39 +5644,28 @@ class SyncWaitAlone(unittest.TestCase):
             ],
         )
 
-    def test_an_admin_of_its_repository_asks_for_the_review_in_the_wait(self):
+    def test_a_pull_request_alone_has_no_box_in_the_wait_for_an_admin_too(self):
         github = FakeGitHub(self)
         github.developers.add("alice")
         nodes = github.open_pull_request(NODES_HUB, 88)
         github.make_admin("mallory", repositories=(NODES_HUB,))
         github.clock = WAIT_ENDS_AT - timedelta(hours=2)
         sync(github)
-        self.assertIn(
-            "To ask for the review now, an admin of nodes-hub ticks the box below.",
-            github.dashboard_body(nodes),
+        self.assertNotIn(REVIEW_MARK, github.dashboard_body(nodes))
+        dashboard = next(
+            comment
+            for comment in github.comments_on(nodes)
+            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
         )
-
-        def dashboard():
-            return next(
-                comment
-                for comment in github.comments_on(nodes)
-                if comment.body.startswith(merge_set.DASHBOARD_MARKER)
-            )
-
-        github.tick(dashboard(), Action.REVIEW, login="alice")
+        github.tick_by_hand(dashboard, Action.REVIEW, login="mallory")
         sync(github)
         self.assertEqual(github.started_reviews, [])
         (refusal,) = github.reports_on(nodes)
         self.assertIn(
             "Claude can review this pull request only if no person reviewed it in "
-            "that time, or at any time when an admin of nodes-hub asks for it. "
-            "**2 h left**",
+            "that time. **2 h left**",
             refusal,
         )
-        github.tick(dashboard(), Action.REVIEW, login="mallory")
-        sync(github)
-        (started,) = github.started_reviews
-        self.assertEqual(started["requester"], "mallory")
 
 
 class WaitSyncs(unittest.TestCase):
