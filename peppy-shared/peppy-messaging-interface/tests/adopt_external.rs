@@ -86,7 +86,7 @@ fn external_endpoint_rejects_listen_wildcards_and_non_tcp_transports() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopts_a_responsive_external_router_without_owning_it() {
-    let router_a = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let router_a = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("start operator-managed router A");
     let port = router_a.port;

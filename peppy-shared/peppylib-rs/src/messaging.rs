@@ -310,8 +310,8 @@ impl MessengerConnect {
     /// that drops (`sensor_data` and `standard`) before it drops the message.
     /// Left unset, the session has [`pmi::DropWait::Deployed`], 1 ms. A test
     /// harness opens each session of its mesh with
-    /// [`pmi::DropWait::Harness`], 1 s, so that a host with no free core
-    /// takes no message from a test.
+    /// [`pmi::DropWait::Harness`], 1 s: on a host with no free core, a link
+    /// then drops a message only when it gets no room for that whole second.
     #[must_use]
     pub fn drop_wait(mut self, drop_wait: pmi::DropWait) -> Self {
         self.drop_wait = drop_wait;
@@ -609,13 +609,14 @@ impl MessengerHandle {
     }
 
     /// How long each link of the session of this handle holds a message of a
-    /// QoS profile that drops before it drops the message. `None` for a
+    /// QoS profile that drops before it drops the message: the wait the open
+    /// session opened with. `None` while no session is open, and for a
     /// session with no transport, which drops no message for a full link.
     pub async fn drop_wait(&self) -> Option<pmi::DropWait> {
         let messenger = self.messenger.lock().await;
         match &messenger.adapter {
             #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => Some(adapter.drop_wait()),
+            MessengerAdapter::Zenoh(adapter) => adapter.drop_wait(),
             _ => None,
         }
     }

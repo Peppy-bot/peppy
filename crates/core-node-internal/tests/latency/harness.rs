@@ -415,9 +415,10 @@ pub(crate) struct Scenario {
 }
 
 pub(crate) async fn start_scenario(lang: Lang) -> Scenario {
-    let router = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("start ephemeral router");
+    let router =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("start ephemeral router");
     let host = router.host.clone();
     let port = router.port;
 

@@ -190,8 +190,9 @@ pub(crate) struct ZenohClientConfig {
     /// session build, so there is no in-process swap -- a change needs a fresh
     /// session.
     namespace: Option<Namespace>,
-    /// How long each link of the session holds a message that may drop.
-    /// Applied via [`ZenohAdapter::with_drop_wait`].
+    /// How long each link of the session holds a message that may drop: the
+    /// next session that opens takes it. Applied via
+    /// [`ZenohAdapter::with_drop_wait`].
     drop_wait: DropWait,
 }
 
@@ -258,12 +259,21 @@ impl ZenohClientConfig {
     }
 }
 
+/// A session that is open, with the wait of a message that may drop that it
+/// opened with. A later [`ZenohAdapter::with_drop_wait`] changes the wait of
+/// the next session only.
+#[derive(Debug)]
+struct OpenSession {
+    session: Arc<zenoh::Session>,
+    drop_wait: DropWait,
+}
+
 #[derive(Debug)]
 pub struct ZenohAdapter {
     #[cfg(feature = "router")]
     zenohd: Option<zenohd::ZenohdFacade>,
     client_config: ZenohClientConfig,
-    session: Option<Arc<zenoh::Session>>,
+    session: Option<OpenSession>,
     /// The publish keys the open session declared, and each retaining one's
     /// publisher. Emptied whenever the session starts or stops.
     declared: Mutex<DeclaredTopics<Arc<RetainingPublisher>>>,
@@ -527,25 +537,32 @@ impl ZenohAdapter {
     /// Answered from the session's current routing state, so it costs no
     /// round trip. `false` before [`start_session`](MessengerBackend::start_session).
     pub async fn is_linked(&self) -> bool {
-        let Some(session) = self.session.as_ref() else {
+        let Ok(session) = self.open_session() else {
             return false;
         };
         session.info().routers_zid().await.next().is_some()
     }
 
     /// Starts a zenohd router with an ephemeral port, retrying on bind failures.
-    /// The hosted session is a peer with default subscriber buffers; use
+    /// The hosted session is a namespace-free peer with default subscriber
+    /// buffers; use
     /// [`start_router_ephemeral_in_mode`](Self::start_router_ephemeral_in_mode)
-    /// to pick the session's gossip mode and buffer sizes.
+    /// to pick the session's gossip mode, buffer sizes and namespace.
+    /// `drop_wait` is how long each link of the router, and of the hosted
+    /// session, holds a message that may drop.
     #[cfg(feature = "router")]
-    pub async fn start_router_ephemeral(host: &str, port: Option<u16>) -> Result<ZenohdInstance> {
+    pub async fn start_router_ephemeral(
+        host: &str,
+        port: Option<u16>,
+        drop_wait: DropWait,
+    ) -> Result<ZenohdInstance> {
         Self::start_router_ephemeral_in_mode(
             host,
             port,
             true,
             SubscriberBufferSizes::default(),
             None,
-            DropWait::Deployed,
+            drop_wait,
         )
         .await
     }
@@ -562,7 +579,8 @@ impl ZenohAdapter {
     ///
     /// `drop_wait` is how long each link of the router, and of the hosted
     /// session, holds a message that may drop. A test harness asks for
-    /// [`DropWait::Harness`], so the router loses no message it relays.
+    /// [`DropWait::Harness`]: the router then holds a message it relays for
+    /// up to 1 s until the link has room, and drops the message after that.
     ///
     /// When `port` is `None`, automatically selects an available port and retries
     /// up to 32 times if the port becomes unavailable. When `port` is `Some`,
@@ -777,10 +795,11 @@ impl ZenohAdapter {
         self
     }
 
-    /// How long each link of this adapter's session holds a message of a QoS
-    /// profile that drops.
-    pub fn drop_wait(&self) -> DropWait {
-        self.client_config.drop_wait
+    /// How long each link of the open session of this adapter holds a message
+    /// of a QoS profile that drops: the wait the session opened with. `None`
+    /// while no session is open.
+    pub fn drop_wait(&self) -> Option<DropWait> {
+        self.session.as_ref().map(|open| open.drop_wait)
     }
 }
 
@@ -806,7 +825,10 @@ impl MessengerBackend for ZenohAdapter {
             mode, &self.client_config.protocol, &self.client_config.host, &self.client_config.port
         );
         self.forget_topics_and_meters();
-        self.session = Some(Arc::new(session));
+        self.session = Some(OpenSession {
+            session: Arc::new(session),
+            drop_wait: self.client_config.drop_wait,
+        });
         Ok(())
     }
 
@@ -814,7 +836,7 @@ impl MessengerBackend for ZenohAdapter {
         // A retaining publisher no handle holds undeclares while the session
         // is still open.
         self.forget_topics_and_meters();
-        if let Some(session) = self.session.take() {
+        if let Some(OpenSession { session, .. }) = self.session.take() {
             // Close while zenohd is still alive so the undeclare-face
             // messages reach the router. Drop's later close becomes a
             // no-op (primitives already taken), which is what keeps the
@@ -1274,6 +1296,7 @@ impl ZenohAdapter {
     fn open_session(&self) -> Result<&Arc<zenoh::Session>> {
         self.session
             .as_ref()
+            .map(|open| &open.session)
             .ok_or_else(Error::session_not_initialized)
     }
 
@@ -1782,6 +1805,7 @@ impl ZenohPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zenoh_config::{HARNESS_DROP_WAIT, wait_before_drop_in, zenoh_wait_before_drop};
 
     /// The value the rendered `config` holds under `key`, as JSON text.
     fn rendered(config: &zenoh::config::Config, key: &str) -> String {
@@ -1880,8 +1904,6 @@ mod tests {
     /// were set. A session that was given no wait keeps zenoh's own.
     #[test]
     fn an_adapter_renders_its_drop_wait_and_namespace_each_time_its_session_opens() {
-        use crate::zenoh_config::{HARNESS_DROP_WAIT, WAIT_BEFORE_DROP_KEY};
-
         let namespace =
             Namespace::parse("550e8400-e29b-41d4-a716-446655440000").expect("a valid namespace");
         let adapter = || {
@@ -1889,7 +1911,7 @@ mod tests {
                 .expect("build a client adapter")
         };
         let harness_wait = HARNESS_DROP_WAIT.as_micros().to_string();
-        let zenoh_wait = rendered(&zenoh::config::Config::default(), WAIT_BEFORE_DROP_KEY);
+        let zenoh_wait = zenoh_wait_before_drop();
         assert_ne!(harness_wait, zenoh_wait);
 
         let wait_first = adapter()
@@ -1899,10 +1921,9 @@ mod tests {
             .with_namespace(Some(namespace.clone()))
             .with_drop_wait(DropWait::Harness);
         for adapter in [wait_first, namespace_first] {
-            assert_eq!(adapter.drop_wait(), DropWait::Harness);
             for reconnect in [false, true] {
                 let config = adapter.client_config.zenoh_config(reconnect);
-                assert_eq!(rendered(&config, WAIT_BEFORE_DROP_KEY), harness_wait);
+                assert_eq!(wait_before_drop_in(&config), harness_wait);
                 assert_eq!(
                     rendered(&config, "namespace"),
                     format!("\"{}\"", namespace.as_str())
@@ -1911,11 +1932,64 @@ mod tests {
         }
 
         let deployed = adapter();
-        assert_eq!(deployed.drop_wait(), DropWait::Deployed);
         for reconnect in [false, true] {
             let config = deployed.client_config.zenoh_config(reconnect);
-            assert_eq!(rendered(&config, WAIT_BEFORE_DROP_KEY), zenoh_wait);
+            assert_eq!(wait_before_drop_in(&config), zenoh_wait);
         }
+    }
+
+    /// A router that peppy starts gets the wait it was given in the config
+    /// file that zenohd reads, and the session of its adapter gets the same
+    /// wait. Building the adapter writes the file and starts no process.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_managed_router_and_its_session_take_the_drop_wait_they_were_given() {
+        let config_of_router_and_session = |drop_wait| {
+            let adapter = ZenohAdapter::with_managed_router(
+                ZenohNetProtocol::Tcp,
+                "127.0.0.1",
+                7448,
+                true,
+                SubscriberBufferSizes::default(),
+                Vec::new(),
+                None,
+                &RouterId::generate(),
+                drop_wait,
+            )
+            .expect("build an adapter that manages a router");
+            assert!(
+                !adapter.router_config_is_pinned(),
+                "the test renders the router config: run it with no ZENOH_CONFIG"
+            );
+            let router_config_path = adapter
+                .zenohd
+                .as_ref()
+                .and_then(zenohd::ZenohdFacade::managed_config_path)
+                .expect("a managed router has a config file");
+            let router_config = zenoh::config::Config::from_file(router_config_path)
+                .expect("zenoh reads the config file of the router");
+            (router_config, adapter.client_config.zenoh_config(false))
+        };
+
+        let (router, session) = config_of_router_and_session(DropWait::Harness);
+        let harness_wait = HARNESS_DROP_WAIT.as_micros().to_string();
+        assert_eq!(wait_before_drop_in(&router), harness_wait, "the router");
+        assert_eq!(wait_before_drop_in(&session), harness_wait, "the session");
+
+        let (router, session) = config_of_router_and_session(DropWait::Deployed);
+        let zenoh_wait = zenoh_wait_before_drop();
+        assert_eq!(wait_before_drop_in(&router), zenoh_wait, "the router");
+        assert_eq!(wait_before_drop_in(&session), zenoh_wait, "the session");
+    }
+
+    /// An adapter reports no wait while no session is open: the wait belongs
+    /// to a session, and the adapter opened none.
+    #[test]
+    fn an_adapter_with_no_open_session_reports_no_drop_wait() {
+        let adapter = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", 7448)
+            .expect("build a client adapter")
+            .with_drop_wait(DropWait::Harness);
+        assert_eq!(adapter.drop_wait(), None);
     }
 
     /// Every operation that needs the session refuses to run before

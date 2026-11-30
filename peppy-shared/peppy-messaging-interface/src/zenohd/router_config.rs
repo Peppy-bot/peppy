@@ -173,6 +173,7 @@ pub(crate) fn config_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zenoh_config::{HARNESS_DROP_WAIT, wait_before_drop_in, zenoh_wait_before_drop};
 
     fn mode_of(path: &Path) -> u32 {
         std::fs::metadata(path)
@@ -202,24 +203,17 @@ mod tests {
     #[test]
     fn a_managed_router_config_carries_the_drop_wait_it_was_given() {
         let wait_of = |drop_wait| {
-            zenoh::config::Config::from_json5(&managed_router_config(drop_wait))
-                .expect("zenoh accepts the config of a managed router")
-                .get_json(crate::zenoh_config::WAIT_BEFORE_DROP_KEY)
-                .expect("zenoh has a wait for each config")
+            wait_before_drop_in(
+                &zenoh::config::Config::from_json5(&managed_router_config(drop_wait))
+                    .expect("zenoh accepts the config of a managed router"),
+            )
         };
 
         assert_eq!(
             wait_of(DropWait::Harness),
-            crate::zenoh_config::HARNESS_DROP_WAIT
-                .as_micros()
-                .to_string()
+            HARNESS_DROP_WAIT.as_micros().to_string()
         );
-        assert_eq!(
-            wait_of(DropWait::Deployed),
-            zenoh::config::Config::default()
-                .get_json(crate::zenoh_config::WAIT_BEFORE_DROP_KEY)
-                .expect("zenoh has a wait of its own")
-        );
+        assert_eq!(wait_of(DropWait::Deployed), zenoh_wait_before_drop());
     }
 
     #[test]

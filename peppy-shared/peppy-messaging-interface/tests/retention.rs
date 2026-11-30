@@ -47,7 +47,7 @@ enum Topology {
 const TOPOLOGIES: [Topology; 2] = [Topology::Router, Topology::Peer];
 
 async fn start_router() -> ZenohdInstance {
-    ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("zenohd should start")
 }

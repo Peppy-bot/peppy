@@ -56,9 +56,15 @@ pub(crate) fn test_node_target(name: &str) -> SenderTarget {
 /// Shared by the plaintext and TLS round-trip tests so the wire-field shape lives
 /// in one place.
 pub(crate) fn sender(as_topic_name: &str) -> TopicWireSender {
+    sender_as("test_instance", as_topic_name)
+}
+
+/// [`sender`] from the instance `instance` of the fixed test node, for a test
+/// whose publishers must not share one instance. [`receiver`] matches each.
+pub(crate) fn sender_as(instance: &str, as_topic_name: &str) -> TopicWireSender {
     TopicWireSender::new(
         "test_core_node",
-        "test_instance",
+        instance,
         test_node_target("test_node"),
         None,
         as_topic_name,

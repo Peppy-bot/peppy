@@ -39,7 +39,7 @@ use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
 use core_node_api::encoding::ClockTick;
 use core_node_api::{ServiceId, TopicId, names};
-use pmi::{DropWait, MessengerBackend, SubscriberBufferSizes, ZenohAdapter, ZenohdInstance};
+use pmi::{DropWait, MessengerBackend, ZenohAdapter, ZenohdInstance};
 use tracing::warn;
 
 // The identity segment generated test surfaces pin the node-under-test with;
@@ -132,9 +132,9 @@ pub fn unique_test_instance_id() -> String {
 /// The router and each session that [`connect`](Self::connect) opens give a
 /// message of a QoS profile that drops (`sensor_data` and `standard`) up to
 /// 1 s to find room on its link ([`DropWait::Harness`]), where a deployed one
-/// drops the message after 1 ms. So a host with no free core slows a test
-/// and takes no message from it. A publish to a link that gets no room at
-/// all waits the whole second, and the link then drops the message.
+/// drops the message after 1 ms. So a host with no free core slows a test,
+/// and a link drops a message only when it gets no room for the whole
+/// second. A publish to such a link waits that whole second.
 /// [`HarnessCore`] opens the session of its node the same way.
 ///
 /// [`start`](Self::start) also holds the process-wide mesh-serialization guard
@@ -206,15 +206,7 @@ impl EphemeralRouter {
 /// it relays up to 1 s to find room on its link ([`DropWait::Harness`]).
 async fn start_harness_router(host: &str, port: Option<u16>) -> Result<ZenohdInstance> {
     ensure_test_fd_limit();
-    let instance = ZenohAdapter::start_router_ephemeral_in_mode(
-        host,
-        port,
-        true,
-        SubscriberBufferSizes::default(),
-        None,
-        DropWait::Harness,
-    )
-    .await?;
+    let instance = ZenohAdapter::start_router_ephemeral(host, port, DropWait::Harness).await?;
     Ok(instance)
 }
 

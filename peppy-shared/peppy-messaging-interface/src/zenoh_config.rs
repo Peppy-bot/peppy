@@ -49,6 +49,12 @@ pub enum DropWait {
     /// receive. A link that gets no room for the whole wait drops the
     /// message, as a deployed one does.
     Harness,
+    /// A wait of the caller's choice. A test that proves that a link holds a
+    /// message until the link has room gives a wait that only a failure of
+    /// the test reaches, so the result does not depend on the speed of the
+    /// host. Zenoh's config holds a wait of `i64::MAX` microseconds at most,
+    /// about 292,000 years: a longer wait renders as that one.
+    UpTo(Duration),
 }
 
 /// The wait of [`DropWait::Harness`], a thousand times zenoh's own.
@@ -64,23 +70,39 @@ pub enum DropWait {
 pub const HARNESS_DROP_WAIT: Duration = Duration::from_secs(1);
 
 /// Where zenoh's config holds the wait of a message that may drop, in
-/// microseconds, as `Config::get_json` reads it.
-#[cfg(test)]
+/// microseconds: the path that [`build_zenoh_config`] writes the wait to, and
+/// that `Config::get_json` reads it from.
 pub(crate) const WAIT_BEFORE_DROP_KEY: &str =
     "transport/link/tx/queue/congestion_control/drop/wait_before_drop";
 
 impl DropWait {
     /// The value of zenoh's `wait_before_drop`, in microseconds, or `None`
-    /// for the wait zenoh has when the key is absent.
-    fn wait_before_drop_micros(self) -> Option<u64> {
-        match self {
-            Self::Deployed => None,
-            Self::Harness => Some(
-                u64::try_from(HARNESS_DROP_WAIT.as_micros())
-                    .expect("the harness wait is a count of microseconds a u64 holds"),
-            ),
-        }
+    /// for the wait zenoh has when the key is absent. Zenoh reads the value
+    /// as an `i64`.
+    fn wait_before_drop_micros(self) -> Option<i64> {
+        let wait = match self {
+            Self::Deployed => return None,
+            Self::Harness => HARNESS_DROP_WAIT,
+            Self::UpTo(wait) => wait,
+        };
+        Some(i64::try_from(wait.as_micros()).unwrap_or(i64::MAX))
     }
+}
+
+/// The wait of a message that may drop that zenoh reads from `config`, in
+/// microseconds, as JSON text.
+#[cfg(test)]
+pub(crate) fn wait_before_drop_in(config: &zenoh::config::Config) -> String {
+    config
+        .get_json(WAIT_BEFORE_DROP_KEY)
+        .expect("zenoh has a wait of a message that may drop in each config")
+}
+
+/// Zenoh's own wait of a message that may drop, in microseconds, as JSON
+/// text: the wait of [`DropWait::Deployed`].
+#[cfg(test)]
+pub(crate) fn zenoh_wait_before_drop() -> String {
+    wait_before_drop_in(&zenoh::config::Config::default())
 }
 
 /// TLS material for a `tls/` (or `quic/`) session, rendered into the zenoh
@@ -500,11 +522,18 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
     // Rendered only for a wait other than zenoh's own, so a deployed config
     // carries no transmit key.
     if let Some(micros) = spec.drop_wait.wait_before_drop_micros() {
-        config["transport"]["link"]["tx"]["queue"]["congestion_control"]["drop"]["wait_before_drop"] =
-            json!(micros);
+        *json_entry(&mut config, WAIT_BEFORE_DROP_KEY) = json!(micros);
     }
 
     config
+}
+
+/// The entry of `config` at the `/`-separated `path`. Each object on the way
+/// that is absent is made empty first; a value on the way that is not an
+/// object makes it panic, which a config that this module renders never has.
+fn json_entry<'a>(config: &'a mut serde_json::Value, path: &str) -> &'a mut serde_json::Value {
+    path.split('/')
+        .fold(config, |object, member| &mut object[member])
 }
 
 /// Serializes a spec to a JSON string (valid JSON5) for the zenohd config file.
@@ -1137,9 +1166,16 @@ mod tests {
 
     /// The wait zenoh reads from the rendered `spec`, as JSON text.
     fn wait_before_drop_zenoh_reads(spec: &ZenohConfigSpec) -> String {
-        render_config(spec)
-            .get_json(WAIT_BEFORE_DROP_KEY)
-            .expect("zenoh has a wait for each config")
+        wait_before_drop_in(&render_config(spec))
+    }
+
+    /// The wait zenoh reads from a peer config with `drop_wait`, as JSON
+    /// text.
+    fn peer_wait_before_drop(drop_wait: DropWait) -> String {
+        wait_before_drop_zenoh_reads(&ZenohConfigSpec {
+            drop_wait,
+            ..peer_spec(true, true)
+        })
     }
 
     /// A harness config holds a message that may drop for
@@ -1148,35 +1184,39 @@ mod tests {
     /// the parsed config, so a key zenoh ignores cannot pass.
     #[test]
     fn a_harness_config_renders_the_drop_wait_that_zenoh_reads() {
-        let spec = ZenohConfigSpec {
-            drop_wait: DropWait::Harness,
-            ..peer_spec(true, true)
-        };
-
-        let cfg = build_zenoh_config(&spec);
         assert_eq!(
-            cfg["transport"]["link"]["tx"]["queue"]["congestion_control"]["drop"]["wait_before_drop"],
-            1_000_000_u64,
+            peer_wait_before_drop(DropWait::Harness),
+            "1000000",
             "1 s in microseconds"
         );
-        assert_eq!(wait_before_drop_zenoh_reads(&spec), "1000000");
+    }
+
+    /// A wait of the caller's choice renders as it is. A wait that zenoh's
+    /// config cannot hold renders as the longest one it holds.
+    #[test]
+    fn a_wait_of_the_callers_choice_renders_up_to_the_longest_one_zenoh_holds() {
+        assert_eq!(
+            peer_wait_before_drop(DropWait::UpTo(Duration::from_secs(3600))),
+            "3600000000",
+            "1 h in microseconds"
+        );
+        assert_eq!(
+            peer_wait_before_drop(DropWait::UpTo(Duration::MAX)),
+            i64::MAX.to_string()
+        );
     }
 
     /// A deployed config renders no transmit key, so zenoh keeps its own
     /// wait, which is far shorter than the harness one.
     #[test]
     fn a_deployed_config_keeps_the_drop_wait_of_zenoh() {
-        let spec = peer_spec(true, true);
-
-        let cfg = build_zenoh_config(&spec);
+        let cfg = build_zenoh_config(&peer_spec(true, true));
         assert!(
             cfg.get("transport").is_none(),
             "a deployed plaintext config renders no transport block: {cfg}"
         );
-        let zenoh_wait = zenoh::config::Config::default()
-            .get_json(WAIT_BEFORE_DROP_KEY)
-            .expect("zenoh has a wait of its own");
-        assert_eq!(wait_before_drop_zenoh_reads(&spec), zenoh_wait);
+        let zenoh_wait = zenoh_wait_before_drop();
+        assert_eq!(peer_wait_before_drop(DropWait::Deployed), zenoh_wait);
         let zenoh_wait = Duration::from_micros(zenoh_wait.parse().expect("microseconds"));
         assert!(
             zenoh_wait < HARNESS_DROP_WAIT,

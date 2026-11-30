@@ -9,7 +9,7 @@ use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_messenger_communication() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
@@ -84,9 +84,10 @@ async fn topic_messenger_communication() {
 /// router-respawn doesn't knock running nodes off the bus.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn node_session_recovers_after_router_restart() {
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -216,7 +217,7 @@ async fn node_session_recovers_after_router_restart() {
 /// materialization checked in `crates/peppy/tests/stack_launch.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bidirectional_bound_topics_with_late_bound_producer() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);

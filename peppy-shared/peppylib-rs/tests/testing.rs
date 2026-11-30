@@ -495,15 +495,16 @@ async fn harness_core_boots_node_observes_first_publish_and_converges() {
     router.shutdown().await.expect("router shutdown");
 }
 
-/// Every session of a harness gives a message of a QoS profile that drops
-/// the harness wait to find room on its link: the sessions a router opens,
-/// by either entry point, and the session of the node the harness boots. A
-/// node that runs with no harness keeps the wait of a deployed session.
+/// Every session of a harness opens with the harness wait of a message of a
+/// QoS profile that drops: the sessions a router opens, by either entry
+/// point, and the session of the node the harness boots. A node that runs
+/// with no harness keeps the wait of a deployed session.
 ///
-/// `pmi`'s `drop_wait` suite proves that a session with the harness wait
-/// loses no message while its link has no room.
+/// `pmi`'s `drop_wait` suite proves that a link holds such a message for the
+/// wait of its session, and `pmi`'s config tests prove that the harness wait
+/// is 1 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_session_of_a_harness_holds_a_message_until_its_link_has_room() {
+async fn each_session_of_a_harness_has_the_harness_drop_wait() {
     let router = EphemeralRouter::start().await.expect("start router");
     let temp_dir = TempDir::new().expect("temp dir");
 

@@ -275,9 +275,9 @@ class EphemeralRouter:
     The router and each session that :meth:`connect` opens give a message of
     a QoS profile that drops (``sensor_data`` and ``standard``) up to 1 s to
     find room on its link (``DropWait.Harness``), where a deployed one drops
-    the message after 1 ms. So a host with no free core slows a test and
-    takes no message from it. A publish to a link that gets no room at all
-    waits the whole second, and the link then drops the message.
+    the message after 1 ms. So a host with no free core slows a test, and a
+    link drops a message only when it gets no room for the whole second. A
+    publish to such a link waits that whole second.
     :class:`HarnessCore` opens the session of its node the same way.
 
     :meth:`start` also holds this loop's mesh-serialization lock for the

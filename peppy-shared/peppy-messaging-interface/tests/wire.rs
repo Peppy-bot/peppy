@@ -44,9 +44,10 @@ async fn run_topic_roundtrip(
     body: Bytes,
     label: &str,
 ) -> TopicMessage {
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("Failed to start zenohd process");
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("Failed to start zenohd process");
     instance.messenger().start_session().await.unwrap();
 
     let sub = instance
@@ -198,9 +199,10 @@ fn service_sender(target: Option<&ProducerRef>) -> ServiceWireSender {
 }
 
 async fn run_service_roundtrip(sender: ServiceWireSender) {
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .unwrap();
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .unwrap();
     instance.messenger().start_session().await.unwrap();
 
     let receiver = service_receiver();
@@ -297,9 +299,10 @@ fn feedback_buffer() -> FeedbackBuffer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_feedback_subscription_is_not_sized_by_a_qos_tier() {
     let _lock = ZENOH_SERIAL.lock().await;
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .unwrap();
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .unwrap();
     instance.messenger().start_session().await.unwrap();
     let client = action_sender();
 
@@ -314,9 +317,10 @@ async fn a_feedback_subscription_is_not_sized_by_a_qos_tier() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_goal_feedback_result() {
     let _lock = ZENOH_SERIAL.lock().await;
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .unwrap();
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .unwrap();
     instance.messenger().start_session().await.unwrap();
 
     let server = action_receiver();
@@ -421,9 +425,10 @@ async fn action_goal_feedback_result() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_cancel_roundtrip() {
     let _lock = ZENOH_SERIAL.lock().await;
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .unwrap();
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .unwrap();
     instance.messenger().start_session().await.unwrap();
 
     let server = action_receiver();

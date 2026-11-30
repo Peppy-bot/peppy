@@ -1,13 +1,19 @@
 //! How long a link holds a message of a QoS profile that drops, over the real
-//! transport: a session with [`DropWait::Harness`] holds the message until the
-//! link has room, for 1 s at most, where a session with
-//! [`DropWait::Deployed`] drops it after 1 ms.
+//! transport: a session with a long [`DropWait`] holds the message until the
+//! link has room, where a session with [`DropWait::Deployed`] drops it after
+//! zenoh's own wait.
 //!
 //! A link has no room for a message when its transmit queue is full and the
 //! task that writes the queue to the link does not run. Each case makes that
 //! state itself, with [`TransmitHold`], and ends it itself, so no case waits
-//! for a load of the host and no case sleeps. Every read is bounded by a
-//! timeout that only a failure reaches.
+//! for a load of the host and no case sleeps. The held session and the router
+//! wait [`HELD_WAIT`] for room, a wait that only a failure reaches, so the
+//! result of a case does not depend on how fast the host ends the hold.
+//! Every read is bounded by a timeout that only a failure reaches.
+//!
+//! The suite proves the zenoh behaviour that each [`DropWait`] relies on. The
+//! config tests of `pmi` prove that [`DropWait::Harness`] renders its 1 s under
+//! the key whose wait the suite proves.
 //!
 //! The hold stops the transmission of every session of the process. The cases
 //! are alone in this test binary for that reason, and they take
@@ -17,24 +23,31 @@
 #![cfg(feature = "build_zenoh")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, receiver, test_node_target};
+use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, receiver, sender_as};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
     DropWait, MessengerBackend, MessengerPublisher, PublisherQoS, SubscriberBufferSizes,
-    SubscriberQoS, Subscription, TopicBuffer, TopicWireSender, ZenohAdapter, ZenohNetProtocol,
-    ZenohdInstance,
+    SubscriberQoS, Subscription, TopicBuffer, ZenohAdapter, ZenohNetProtocol, ZenohdInstance,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::sync::oneshot;
 use zenoh::internal::runtime::ZRuntime;
 
-/// How many messages a publisher sends while no link has room: more than the
-/// transmit queue of a link takes for one priority when each message takes a
-/// batch of its own. By zenoh's own config the queue holds two batches. Each
-/// case checks that the burst is too long for the queue: zenoh waits for room
-/// before it drops a message of the deployed session.
-const BURST: u8 = 3;
+/// The wait of the held session and of the router: so long that only a
+/// failure of a case reaches it. A case can then end the hold at any time,
+/// and the held session and the router drop no message.
+const HELD_WAIT: Duration = Duration::from_hours(1);
+
+/// How many batches the transmit queue of a link holds for one priority, by
+/// zenoh's own config. While the hold is on, the messages `1..=QUEUE_BATCHES`
+/// of a burst fill the queue, and their publishes return.
+const QUEUE_BATCHES: u8 = 2;
+
+/// The message of a burst that finds no room while the hold is on: the one
+/// after the messages that fill the queue.
+const WAITING_MESSAGE: u8 = QUEUE_BATCHES + 1;
 
 /// A QoS profile that drops, and a payload size at which each message of the
 /// profile takes a batch of its own.
@@ -47,19 +60,22 @@ struct DroppingProfile {
 
 impl DroppingProfile {
     /// `sensor_data`: zenoh sends each message at once, in a batch of its
-    /// own, whatever its size.
+    /// own.
     const SENSOR_DATA: Self = Self {
         publisher: PublisherQoS::BestEffort,
         subscriber: SubscriberQoS::HighThroughput,
         payload_len: 8,
     };
 
-    /// `standard`: zenoh puts the messages that fit into one batch. A batch
-    /// holds 65535 bytes, so no two messages of 48 KiB share one.
+    /// `standard`: zenoh puts the messages that fit into one batch. The batch
+    /// of a TCP link over IPv4 holds the largest multiple of half the MSS of
+    /// its socket that is under 65495 bytes: between 43664 and 65494 bytes,
+    /// whatever the MSS of the host. A message of 38 KiB fits in each such
+    /// batch, and no two share one.
     const STANDARD: Self = Self {
         publisher: PublisherQoS::Standard,
         subscriber: SubscriberQoS::Standard,
-        payload_len: 48 * 1024,
+        payload_len: 38 * 1024,
     };
 
     /// The payload of the message `index` of a burst: `index` in each byte.
@@ -77,9 +93,14 @@ struct TransmitHold {
 
 impl TransmitHold {
     /// Takes the hold: returns once every worker of the transmit runtime
-    /// waits in it.
+    /// waits in it. A worker takes the hold only between two polls of the
+    /// transmit task, which puts a batch back in its queue in the poll that
+    /// writes the batch. So a message that a subscriber received before the
+    /// hold left its batch free.
     async fn take() -> Self {
         let workers = ZRuntime::TX.metrics().num_workers();
+        // Dropped on a panic too, which ends the hold of each worker that
+        // took it.
         let (release, held) = flume::bounded::<()>(0);
         let (waiting, waits) = flume::unbounded();
         for _ in 0..workers {
@@ -93,28 +114,24 @@ impl TransmitHold {
         }
         // A worker in the wait runs no second task, so `workers` reports come
         // from `workers` workers.
-        for _ in 0..workers {
-            waits
-                .recv_async()
-                .await
-                .expect("a worker of the transmit runtime takes the hold");
-        }
+        let every_worker_waits = async {
+            for _ in 0..workers {
+                waits
+                    .recv_async()
+                    .await
+                    .expect("a worker of the transmit runtime takes the hold");
+            }
+        };
+        tokio::time::timeout(RECV_TIMEOUT, every_worker_waits)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "each of the {workers} workers of the transmit runtime takes the hold \
+                     within {RECV_TIMEOUT:?}"
+                )
+            });
         Self { _release: release }
     }
-}
-
-/// A router as a test harness starts it.
-async fn start_harness_router() -> ZenohdInstance {
-    ZenohAdapter::start_router_ephemeral_in_mode(
-        "127.0.0.1",
-        None,
-        true,
-        SubscriberBufferSizes::default(),
-        None,
-        DropWait::Harness,
-    )
-    .await
-    .expect("zenohd should start")
 }
 
 /// A client session against `router`, with `drop_wait`. A client has one
@@ -136,18 +153,6 @@ async fn open_client(router: &ZenohdInstance, drop_wait: DropWait) -> ZenohAdapt
     adapter
 }
 
-/// The topic `topic` as the instance `instance` publishes it.
-fn sender_from(instance: &str, topic: &str) -> TopicWireSender {
-    TopicWireSender::new(
-        "test_core_node",
-        instance,
-        test_node_target("test_node"),
-        None,
-        topic,
-    )
-    .expect("valid wire fields")
-}
-
 /// A publisher of `topic` on `session`, once `session` knows the subscriber
 /// of the topic, so no message is published to nobody.
 async fn declare_matched(
@@ -156,7 +161,7 @@ async fn declare_matched(
     topic: &str,
     profile: DroppingProfile,
 ) -> MessengerPublisher {
-    let sender = sender_from(instance, topic);
+    let sender = sender_as(instance, topic);
     let publisher = session
         .declare_topic_publisher(&sender, profile.publisher, TopicRetention::LiveOnly)
         .map(MessengerPublisher::Zenoh)
@@ -203,37 +208,33 @@ async fn expect_burst_message(subscription: &Subscription, profile: DroppingProf
     assert_eq!(
         (payload.first().copied(), payload.len()),
         (Some(index), profile.payload_len),
-        "message {index} of the burst comes next: none before it is lost"
+        "message {index} of the burst comes next"
     );
 }
 
-/// Zenoh's own wait before it drops a message that finds no room, which a
-/// session with [`DropWait::Deployed`] has.
-fn zenoh_wait_before_drop() -> Duration {
-    let micros = zenoh::config::Config::default()
-        .get_json("transport/link/tx/queue/congestion_control/drop/wait_before_drop")
-        .expect("zenoh has a wait of its own")
-        .parse()
-        .expect("zenoh gives its wait in microseconds");
-    Duration::from_micros(micros)
-}
-
 /// Two sessions publish a burst of `profile` each while no link has room: one
-/// with the wait of a test harness, on a thread of its own, and one with the
-/// wait of a deployment. The burst of the harness session arrives whole.
+/// with [`HELD_WAIT`], on a thread of its own, and one with the wait of a
+/// deployment. The burst of the held session arrives whole, and the deployed
+/// session drops the message that found no room.
 ///
-/// The deployed session is the clock of the case. Its last publish returns
-/// while the hold is on, which a publish does only when zenoh gave the
-/// message up after its own wait. The hold ends after that, so a harness
-/// session that had only zenoh's wait would have lost its last message too.
+/// The publishes of the held burst that fill the queue return, so the held
+/// thread reports when only [`WAITING_MESSAGE`] is left to publish. The
+/// publish of that message does not return while the hold is on, which the
+/// case checks after the deployed burst. A held session that drops the
+/// message after zenoh's own wait, as the deployed one does, fails that
+/// check or loses the message, unless its publish starts within zenoh's wait
+/// of the end of the hold.
 ///
-/// The harness wait is the failure bound of the hold: the hold lasts one
-/// wait of zenoh, a thousandth of the harness wait.
-async fn a_harness_session_holds_its_burst_until_its_link_has_room(profile: DroppingProfile) {
+/// The deployed session proves that the hold leaves no room: the message
+/// after its burst comes right after the messages that filled its queue.
+async fn a_session_holds_its_burst_until_its_link_has_room(profile: DroppingProfile) {
     let _serial = ZENOH_SERIAL.lock().await;
-    let router = start_harness_router().await;
-    let subscriber = open_client(&router, DropWait::Harness).await;
-    let held_session = open_client(&router, DropWait::Harness).await;
+    let router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::UpTo(HELD_WAIT))
+        .await
+        .expect("zenohd should start");
+    // The subscriber publishes nothing, so its wait plays no part.
+    let subscriber = open_client(&router, DropWait::Deployed).await;
+    let held_session = open_client(&router, DropWait::UpTo(HELD_WAIT)).await;
     let shed_session = open_client(&router, DropWait::Deployed).await;
 
     let held_messages = subscribe(&subscriber, "held", profile).await;
@@ -250,51 +251,69 @@ async fn a_harness_session_holds_its_burst_until_its_link_has_room(profile: Drop
 
     let hold = TransmitHold::take().await;
 
-    // The burst of the harness session, on a thread of its own: its last
-    // publish does not return while the hold is on.
-    let (starting, started) = tokio::sync::oneshot::channel();
-    let (burst_done, burst_outcome) = tokio::sync::oneshot::channel();
+    // The burst of the held session, on a thread of its own: the publish of
+    // its waiting message does not return while the hold is on.
+    let (queue_filled, held_queue_full) = oneshot::channel();
+    let (burst_done, mut burst_outcome) = oneshot::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("burst runtime");
-        let _ = starting.send(());
-        runtime.block_on(publish_burst(&held, profile, 1..=BURST));
+        runtime.block_on(async {
+            publish_burst(&held, profile, 1..=QUEUE_BATCHES).await;
+            let _ = queue_filled.send(());
+            publish_burst(&held, profile, WAITING_MESSAGE..=WAITING_MESSAGE).await;
+        });
         let _ = burst_done.send(());
     });
-    started.await.expect("the burst thread starts");
+    tokio::time::timeout(RECV_TIMEOUT, held_queue_full)
+        .await
+        .expect("the held burst fills the queue: each of those messages finds room")
+        .expect("the burst thread reports");
 
     // The burst of the deployed session finds no room either. It returns:
-    // zenoh waited its own wait for room, then dropped the last message.
-    let shed_from = Instant::now();
-    publish_burst(&shed, profile, 1..=BURST).await;
-    assert!(
-        shed_from.elapsed() >= zenoh_wait_before_drop(),
-        "the hold must leave no room for the last message of a burst, so that \
-         zenoh waits before it drops it: the burst returned in {:?}",
-        shed_from.elapsed()
-    );
+    // zenoh waited its own wait for room, then dropped the waiting message.
+    publish_burst(&shed, profile, 1..=WAITING_MESSAGE).await;
 
+    assert!(
+        matches!(
+            burst_outcome.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ),
+        "the publish of message {WAITING_MESSAGE} of the held burst waits for room while the \
+         hold is on: it returned, or the burst thread failed"
+    );
     drop(hold);
 
     tokio::time::timeout(RECV_TIMEOUT, burst_outcome)
         .await
         .expect("the held burst publishes once its link has room")
         .expect("the burst thread reports");
-    for index in 1..=BURST {
+    for index in 1..=WAITING_MESSAGE {
         expect_burst_message(&held_messages, profile, index).await;
     }
+
+    // The subscriber has the last message that filled the queue once the
+    // link wrote its batch. The link puts each batch back in the queue before
+    // it writes the next one, so the queue then has room for the message
+    // after the burst, and the deployed session does not drop it.
+    for index in 1..=QUEUE_BATCHES {
+        expect_burst_message(&shed_messages, profile, index).await;
+    }
+    let after_the_burst = WAITING_MESSAGE + 1;
+    publish_burst(&shed, profile, after_the_burst..=after_the_burst).await;
+    expect_burst_message(&shed_messages, profile, after_the_burst).await;
 
     drop((subscriber, held_session, shed_session));
     drop(router);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_harness_session_holds_a_sensor_data_burst_until_its_link_has_room() {
-    a_harness_session_holds_its_burst_until_its_link_has_room(DroppingProfile::SENSOR_DATA).await;
+async fn a_session_holds_a_sensor_data_burst_until_its_link_has_room() {
+    a_session_holds_its_burst_until_its_link_has_room(DroppingProfile::SENSOR_DATA).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_harness_session_holds_a_standard_burst_until_its_link_has_room() {
-    a_harness_session_holds_its_burst_until_its_link_has_room(DroppingProfile::STANDARD).await;
+async fn a_session_holds_a_standard_burst_until_its_link_has_room() {
+    a_session_holds_its_burst_until_its_link_has_room(DroppingProfile::STANDARD).await;
 }

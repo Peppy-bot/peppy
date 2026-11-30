@@ -97,9 +97,10 @@ async fn wildcard_service_call_emits_no_fifo_errors() {
     install_subscriber_once();
     FIFO_ERROR_COUNT.store(0, Ordering::Relaxed);
 
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("start zenohd");
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("start zenohd");
     instance.messenger().start_session().await.unwrap();
 
     let receiver_a = service_receiver("server_a_core", "server_a_inst");
