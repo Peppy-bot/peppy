@@ -1348,6 +1348,7 @@ dependencies = [
 name = "docs-integration-tests"
 version = "0.1.0"
 dependencies = [
+ "config-test-support",
  "daemon-config",
  "peppy",
  "peppy-codec",
