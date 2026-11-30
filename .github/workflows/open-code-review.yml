@@ -4,10 +4,11 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 
 # Starts the OpenCodeReview review (OCR, https://github.com/alibaba/open-code-review)
 # of each pull request of peppy, next to the Claude review of a set. One
-# review reads all the pull requests of a set together: the job `start` runs
-# the action open-code-review/start of peppy
-# (.github/actions/open-code-review/start), which sends the event
-# `repository_dispatch` `open-code-review` to peppy-superproject, whose
+# review reads all the pull requests of a set together: the job `author` runs
+# the action open-code-review/author of peppy, which tells whether the event
+# starts a review, and then the job `start` runs the action
+# open-code-review/start (.github/actions/open-code-review/), which sends the
+# event `repository_dispatch` `open-code-review` to peppy-superproject, whose
 # workflow `OpenCodeReview set` reviews the set of the pull request, posts the
 # findings on each pull request of the set and sets the commit status
 # `open-code-review` of each head, as the App `peppy-open-code-review`. A pull
@@ -42,11 +43,13 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # request: a branch that only a user with write access changes. The key of the
 # App is a secret of the environment `open-code-review`, which only `dev`
 # reaches (GitHub checks these runs against the default branch), and the jobs
-# that use it run no Claude run. The job `start` reads the permission of the
-# author with the token of the job, and its token of the App sends the event
-# to peppy-superproject alone. The job `apply` reads the pull request and its
-# files through the API, and the commit holds the text of the suggestions
-# alone.
+# that use it run no Claude run. The job `author` holds no secret, as each
+# event that its condition takes starts it, a pull request from a fork too: it
+# reads the permission of the author with the token of the job. The job
+# `start` runs only when the event starts a review, and its token of the App
+# sends the event to peppy-superproject alone. The job `apply` reads the pull
+# request and its files through the API, and the commit holds the text of the
+# suggestions alone.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited, closed, converted_to_draft]
@@ -56,11 +59,11 @@ on:
 permissions: {}
 
 jobs:
-  # Whether the event starts a review, and the start of the review of the set.
-  # The condition takes the events of a review and the departure of a pull
-  # request from its set with no runner; the action then reads the permission
-  # of the author (open-code-review/start/action.yml tells why).
-  start:
+  # Whether the event starts a review. The condition takes the events of a
+  # review and the departure of a pull request from its set with no runner;
+  # the action then reads the permission of the author
+  # (open-code-review/author/action.yml tells why). The job holds no secret.
+  author:
     if: >-
       (
         github.event_name == 'pull_request_target'
@@ -81,14 +84,29 @@ jobs:
         && startsWith(github.event.comment.body, '/open-code-review')
       )
     runs-on: ubuntu-slim
-    # Above the limits of the steps of the action and the call of its token
+    # Above the limit of the step of the action.
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      review: ${{ steps.author.outputs.review }}
+    steps:
+      - id: author
+        uses: $/.github/actions/open-code-review/author
+
+  # The start of the review of the set, for an event that starts a review
+  # alone: only this job and the job `apply` hold the key of the App.
+  start:
+    needs: author
+    if: needs.author.outputs.review == 'true'
+    runs-on: ubuntu-slim
+    # Above the limit of the step of the action and the call of its token
     # step.
     timeout-minutes: 8
     environment:
       name: open-code-review
       deployment: false
-    permissions:
-      contents: read
+    permissions: {}
     steps:
       - uses: $/.github/actions/open-code-review/start
         with:

@@ -1,0 +1,37 @@
+name: OpenCodeReview author
+description: >-
+  Tells whether the event of the run starts an OpenCodeReview review
+  (open_code_review.py author): `true` when the author of the pull request,
+  for an event of the pull request, or the author of the comment, for a
+  comment, has write access to the repository, and the event sends an event
+  of a review: of the set of the pull request, or of the rest of the set that
+  the pull request leaves. A pull request that leaves no set and gets no
+  review sends none. For each event of a pull request, a push of another user
+  or of a bot too, its author decides. The association of the author that the
+  event gives cannot tell it: GitHub gives a member whose membership of the
+  organisation is private as a `CONTRIBUTOR` in an event. Each token of a job
+  can read the permission, which is part of the metadata of the repository.
+
+  The job `author` of the workflow `OpenCodeReview` of each reviewed
+  repository runs it on the smallest runner, with a token of the job that
+  reads the contents of the repository and with no secret: the job runs for
+  each event that its condition takes, a pull request from a fork of a user
+  with no write access too. The job `start`, which holds the key of the App
+  (open-code-review/start), runs only when it gives `true`.
+
+outputs:
+  review:
+    description: "`true` when the event starts a review, else `false`."
+    value: ${{ steps.author.outputs.review }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read the permission of the author
+      id: author
+      shell: bash
+      env:
+        REVIEW_TOKEN: ${{ github.token }}
+      run: |
+        timeout --kill-after=1m 2m \
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" author

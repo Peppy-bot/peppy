@@ -14,14 +14,16 @@ a fork, and a pull request into another branch than the integration branch of
 its repository (review_set_name).
 
 1. The workflow `OpenCodeReview` of each reviewed repository runs the action
-   open-code-review/start (start/action.yml), which runs `author` and then
-   `dispatch`: on each push of a pull request that is not a draft, on a change
-   of its base branch, and on a comment that starts with `/open-code-review`,
-   when the author of the pull request, or of the comment, has write access to
-   the repository; and when a pull request of a set leaves it (it closes
-   without a merge, it becomes a draft, or its base branch is no longer the
-   integration branch), so that the rest of the set gets a review that does
-   not read it. `dispatch` sends the event `repository_dispatch`
+   open-code-review/author (author/action.yml), which runs `author`, and then,
+   when it tells that the event starts a review, the action
+   open-code-review/start (start/action.yml), which runs `dispatch`: on each
+   push of a pull request that is not a draft, on a change of its base branch,
+   and on a comment that starts with `/open-code-review`, when the author of
+   the pull request, or of the comment, has write access to the repository;
+   and when a pull request of a set leaves it (it closes without a merge, it
+   becomes a draft, or its base branch is no longer the integration branch),
+   so that the rest of the set gets a review that does not read it.
+   `dispatch` sends the event `repository_dispatch`
    DISPATCH_EVENT to peppy-superproject, with the repository and the number of
    the pull request, whether the set can keep its review, whether a comment
    asked for the review, and the set that the pull request leaves
@@ -89,10 +91,13 @@ of the environment `open-code-review` of each reviewed repository, which only
 the integration branch reaches. A workflow of another branch cannot read the
 key, and the token of a job (GitHub Actions) sets a status that the ruleset
 does not count, so a user with write access cannot set the status that
-counts. The job `start` makes a token that sends the event to
-peppy-superproject alone; the jobs `plan` and `review` make tokens that read
-alone; the jobs `post` and `apply` run no Claude run, and read the files of
-the review job and the files of the pull request as data.
+counts. The job `author` holds no key, as it runs for each event that its
+condition takes, a pull request from a fork too; the job `start` runs only
+when `author` tells that the event starts a review, and makes a token that
+sends the event to peppy-superproject alone; the jobs `plan` and `review`
+make tokens that read alone; the jobs `post` and `apply` run no Claude run,
+and read the files of the review job and the files of the pull request as
+data.
 
 Each run spends the usage of the Claude login, which the Claude review of a set
 and the release also use, so a push that brings nothing new to review starts
@@ -2527,7 +2532,7 @@ def review_set(
 
 
 # The variables of the review step, of the options step, of the status step
-# and of the steps of the job `start`. GitHub sets the others that the script
+# and of the steps of the jobs `author` and `start`. GitHub sets the others that the script
 # reads: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY,
 # GITHUB_SERVER_URL, GITHUB_RUN_ID and GITHUB_OUTPUT.
 STEP_VARIABLES = (
@@ -2688,19 +2693,22 @@ APPLY_ACTION_LINES = (
     "permission-pull-requests: write",
     "REVIEW_TOKEN: ${{ steps.token.outputs.token }}",
 )
-# The lines that start/action.yml holds: the author command with the token of
-# the job, then, for an author with write access alone, a token of the App
-# that writes the contents of SET_REVIEW_REPOSITORY alone, which sends the
-# event `repository_dispatch` and can do nothing else of the review, and the
-# dispatch command with that token.
-START_ACTION_LINES = (
+# The lines that author/action.yml holds: the author command with the token
+# of the job, whose output the action gives.
+AUTHOR_ACTION_LINES = (
     AUTHOR_COMMAND,
-    DISPATCH_COMMAND,
-    *APP_TOKEN_LINES,
     "id: author",
     "REVIEW_TOKEN: ${{ github.token }}",
+    "value: ${{ steps.author.outputs.review }}",
+)
+# The lines that start/action.yml holds: a token of the App that writes the
+# contents of SET_REVIEW_REPOSITORY alone, which sends the event
+# `repository_dispatch` and can do nothing else of the review, and the
+# dispatch command with that token.
+START_ACTION_LINES = (
+    DISPATCH_COMMAND,
+    *APP_TOKEN_LINES,
     "id: token",
-    "if: steps.author.outputs.review == 'true'",
     f"repositories: {SET_REVIEW_REPOSITORY.name}",
     "permission-contents: write",
     "REVIEW_TOKEN: ${{ steps.token.outputs.token }}",
@@ -2744,6 +2752,7 @@ class WorkflowForm:
 # the steps of their actions: the review job above the sum of the limits of
 # the steps of its action, and each other job above the limits of its steps
 # and below the 15 minutes of ubuntu-slim.
+AUTHOR_JOB_MINUTES = 5
 START_JOB_MINUTES = 8
 PLAN_JOB_MINUTES = 8
 REVIEW_JOB_MINUTES = 120
@@ -2763,12 +2772,15 @@ APP_JOB_LINES = (
 # and the action open-code-review/check in the CI of each other repository,
 # whose workflow runs the actions of peppy at `dev`.
 #
-# The job `start` takes the events of a review and the departure of a pull
-# request from its set on the smallest runner, reads the permission of the
-# author with the token of the job, and sends the event of the review with a
-# token of the App. The job `apply` applies the suggestions when a user, not a
-# bot, ticks the box of a comment of the App, on the smallest runner, one at a
-# time for each pull request; its concurrency group repeats its condition.
+# The job `author` takes the events of a review and the departure of a pull
+# request from its set on the smallest runner, and reads the permission of the
+# author with the token of the job. It holds no secret: it runs for each event
+# that its condition takes, a pull request from a fork too. The job `start`
+# runs after it, only for an event that starts a review, on the smallest
+# runner, and sends the event of the review with a token of the App. The job
+# `apply` applies the suggestions when a user, not a bot, ticks the box of a
+# comment of the App, on the smallest runner, one at a time for each pull
+# request; its concurrency group repeats its condition.
 WORKFLOW_FORM = WorkflowForm(
     lines=(
         "name: OpenCodeReview",
@@ -2786,8 +2798,8 @@ WORKFLOW_FORM = WorkflowForm(
 permissions: {}
 """,
     jobs={
-        "start": (
-            "open-code-review/start",
+        "author": (
+            "open-code-review/author",
             (
                 "github.event_name == 'pull_request_target'",
                 "&& (github.event.action != 'edited' || github.event.changes.base)",
@@ -2802,10 +2814,22 @@ permissions: {}
                 "&& github.event.comment.user.type != 'Bot'",
                 f"&& startsWith(github.event.comment.body, '{COMMENT_COMMAND}')",
                 "runs-on: ubuntu-slim",
-                f"timeout-minutes: {START_JOB_MINUTES}",
-                *APP_JOB_LINES,
+                f"timeout-minutes: {AUTHOR_JOB_MINUTES}",
                 "permissions:",
                 "contents: read",
+                "review: ${{ steps.author.outputs.review }}",
+                "- id: author",
+            ),
+        ),
+        "start": (
+            "open-code-review/start",
+            (
+                "needs: author",
+                "if: needs.author.outputs.review == 'true'",
+                "runs-on: ubuntu-slim",
+                f"timeout-minutes: {START_JOB_MINUTES}",
+                *APP_JOB_LINES,
+                "permissions: {}",
             ),
         ),
         "apply": (
@@ -2828,6 +2852,7 @@ permissions: {}
         ),
     },
     exclusions={
+        "author": ("CLAUDE_CODE_OAUTH_TOKEN", *OCR_APP_SECRETS, "environment:"),
         "start": ("CLAUDE_CODE_OAUTH_TOKEN",),
         "apply": ("CLAUDE_CODE_OAUTH_TOKEN",),
     },
@@ -3313,7 +3338,7 @@ def status_command(results: Path) -> int:
     return 0
 
 
-# The job `start` -----------------------------------------------------------------
+# The jobs `author` and `start` ---------------------------------------------------
 
 
 # The calls that read the permission of an author, and the wait after the
@@ -3345,13 +3370,29 @@ def read_author_permission(
     raise AssertionError("unreachable")
 
 
+def print_no_review(event: ReviewEvent) -> None:
+    """Tell that the event sends no event of a review (dispatch_payloads)."""
+    print(
+        f"{event.repository.name}#{event.number} leaves no set, so the event "
+        "starts no review.",
+        flush=True,
+    )
+
+
 def author_command() -> int:
     """Write `review=true` to the output of the step when the author of the
-    event (author_of) has write access to the repository, else
-    `review=false`."""
+    event (author_of) has write access to the repository and the event sends
+    an event of a review (dispatch_payloads), else `review=false`: the job
+    `start`, which holds the key of the App, runs only for `true`. A pull
+    request that leaves no set and gets no review sends none, and its event
+    reads no permission."""
     environment = os.environ
     try:
         event = parse_review_event(environment)
+        if not dispatch_payloads(event):
+            print_no_review(event)
+            resolve.append_to_runner_file("GITHUB_OUTPUT", "review=false\n")
+            return 0
         permission = read_author_permission(
             GitHubApi(claude_review.required(environment, "REVIEW_TOKEN")),
             event.repository,
@@ -3385,11 +3426,7 @@ def dispatch_command() -> int:
         event = parse_review_event(environment)
         payloads = dispatch_payloads(event)
         if not payloads:
-            print(
-                f"{event.repository.name}#{event.number} leaves no set, so the "
-                "event starts no review.",
-                flush=True,
-            )
+            print_no_review(event)
             return 0
         api = GitHubApi(claude_review.required(environment, "REVIEW_TOKEN"))
         for payload in payloads:

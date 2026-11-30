@@ -66,6 +66,7 @@ from test_claude_review import SET_NAME, GitRepository
 ACTION = Path(__file__).resolve().parent / "action.yml"
 POST_ACTION = Path(__file__).resolve().parent / "post" / "action.yml"
 CHECK_ACTION = Path(__file__).resolve().parent / "check" / "action.yml"
+AUTHOR_ACTION = Path(__file__).resolve().parent / "author" / "action.yml"
 START_ACTION = Path(__file__).resolve().parent / "start" / "action.yml"
 PLAN_ACTION = Path(__file__).resolve().parent / "plan" / "action.yml"
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
@@ -4164,8 +4165,8 @@ class AuthorPermissions(unittest.TestCase):
 
 
 def start_environment(root, event, event_name="pull_request_target"):
-    """The variables of a step of the job `start` of the workflow
-    `OpenCodeReview` of peppy, for `event`."""
+    """The variables of a step of the jobs `author` and `start` of the
+    workflow `OpenCodeReview` of peppy, for `event`."""
     path = root / "event.json"
     path.write_text(json.dumps(event))
     return {
@@ -4245,6 +4246,34 @@ class AuthorCommand(unittest.TestCase):
         self.assertEqual(self.output.read_text(), "")
         self.assertIn("::error::A call to GitHub failed: GET", output)
         self.assertEqual(self.waits, [10, 20])
+
+    def leave(self, item):
+        self.environment = start_environment(
+            self.root, {"action": "closed", "pull_request": item}
+        )
+        self.environment["GITHUB_OUTPUT"] = str(self.output)
+
+    def test_a_pull_request_that_leaves_its_set_starts_the_review_of_the_rest(self):
+        self.leave(pull_request_item(number=42, fork=False))
+        api = FakeApi({"permission": "write"})
+        code, _ = self.run_command(api)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.output.read_text(), "review=true\n")
+        self.assertEqual(
+            api.calls,
+            [("GET", "/repos/Peppy-bot/peppy/collaborators/alice/permission")],
+        )
+
+    def test_a_pull_request_that_leaves_no_set_starts_nothing(self):
+        """The job `start`, which holds the key of the App, does not run for
+        an event that sends no event of a review, whatever its author."""
+        self.leave(pull_request_item(number=42))
+        api = FakeApi({"permission": "admin"})
+        code, output = self.run_command(api)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.output.read_text(), "review=false\n")
+        self.assertEqual(api.calls, [])
+        self.assertIn("peppy#42 leaves no set, so the event starts no review", output)
 
     def test_a_run_of_another_repository_gives_no_answer(self):
         self.environment["GITHUB_REPOSITORY"] = "someone/peppy"
@@ -5308,12 +5337,44 @@ class PlanActionContract(unittest.TestCase):
         self.assertLessEqual(open_code_review.PLAN_JOB_MINUTES, SLIM_RUNNER_MINUTES)
 
 
+class AuthorActionContract(unittest.TestCase):
+    def test_the_action_gives_what_the_script_reads(self):
+        self.assertEqual(
+            claude_review.workflow_problems(
+                AUTHOR_ACTION.read_text(),
+                open_code_review.AUTHOR_ACTION_LINES,
+                ("REVIEW_TOKEN",),
+            ),
+            [],
+        )
+
+    def test_the_action_reads_with_the_token_of_the_job_and_holds_no_secret(self):
+        """The job `author` runs for each event that its condition takes, a
+        pull request from a fork too."""
+        text = AUTHOR_ACTION.read_text()
+        self.assertEqual(
+            tuple(step_limits(text)), ("Read the permission of the author",)
+        )
+        self.assertNotIn("inputs:", text)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("create-github-app-token", text)
+        self.assertEqual(text.count("github.token"), 1)
+
+    def test_the_command_has_a_time_limit_that_the_job_holds(self):
+        limits = step_limits(AUTHOR_ACTION.read_text())
+        self.assertEqual(limits, {"Read the permission of the author": 2})
+        attempts_fit(self, limits["Read the permission of the author"])
+        self.assertIn(
+            "        timeout --kill-after=1m 2m \\\n"
+            f"          {open_code_review.AUTHOR_COMMAND}\n",
+            AUTHOR_ACTION.read_text(),
+        )
+        self.assertGreater(open_code_review.AUTHOR_JOB_MINUTES, worst_minutes(limits))
+        self.assertLessEqual(open_code_review.AUTHOR_JOB_MINUTES, SLIM_RUNNER_MINUTES)
+
+
 class StartActionContract(unittest.TestCase):
-    STEPS = (
-        "Read the permission of the author",
-        "Make the token of the event",
-        "Start the review of the set",
-    )
+    STEPS = ("Make the token of the event", "Start the review of the set")
 
     def test_the_action_gives_what_the_script_reads(self):
         self.assertEqual(
@@ -5325,16 +5386,13 @@ class StartActionContract(unittest.TestCase):
             [],
         )
 
-    def test_the_event_goes_out_only_for_an_author_with_write_access(self):
+    def test_the_steps_have_no_condition_of_their_own(self):
+        """The job `start` runs only when the job `author` gives `true`."""
         text = START_ACTION.read_text()
         self.assertEqual(tuple(step_limits(text)), self.STEPS)
-        self.assertIn("      id: author\n", step_text(text, self.STEPS[0]))
-        for name in self.STEPS[1:]:
-            with self.subTest(step=name):
-                self.assertIn(
-                    "      if: steps.author.outputs.review == 'true'\n",
-                    step_text(text, name),
-                )
+        self.assertNotIn(" if: ", text)
+        self.assertNotIn("github.token", text)
+        self.assertNotIn(open_code_review.AUTHOR_COMMAND, text)
 
     def test_the_token_sends_the_event_to_peppy_superproject_alone(self):
         """GitHub asks for `contents: write` on the repository that gets the
@@ -5352,26 +5410,16 @@ class StartActionContract(unittest.TestCase):
             "        REVIEW_TOKEN: ${{ steps.token.outputs.token }}\n",
             step_text(text, "Start the review of the set"),
         )
-        self.assertEqual(text.count("github.token"), 1)
-        self.assertIn(
-            "        REVIEW_TOKEN: ${{ github.token }}\n",
-            step_text(text, "Read the permission of the author"),
-        )
 
     def test_each_command_has_a_time_limit_that_the_job_holds(self):
         limits = step_limits(START_ACTION.read_text())
         self.assertEqual(
             limits,
-            {
-                "Read the permission of the author": 2,
-                "Make the token of the event": None,
-                "Start the review of the set": 2,
-            },
+            {"Make the token of the event": None, "Start the review of the set": 2},
         )
-        attempts_fit(self, limits["Read the permission of the author"])
         self.assertIn(
             "        timeout --kill-after=1m 2m \\\n"
-            f"          {open_code_review.AUTHOR_COMMAND}\n",
+            f"          {open_code_review.DISPATCH_COMMAND}\n",
             START_ACTION.read_text(),
         )
         self.assertGreater(
@@ -5662,7 +5710,11 @@ def copied_workflow():
     """The workflow of peppy as another repository holds it: with the actions
     of peppy at `dev`."""
     text = WORKFLOW.read_text()
-    for action in ("open-code-review/start", "open-code-review/apply"):
+    for action in (
+        "open-code-review/author",
+        "open-code-review/start",
+        "open-code-review/apply",
+    ):
         text = text.replace(
             f"uses: $/.github/actions/{action}\n",
             f"uses: Peppy-bot/peppy/.github/actions/{action}@dev\n",
@@ -5745,16 +5797,16 @@ class WorkflowContract(unittest.TestCase):
         comment, starts no review."""
         text = replaced_in_job(
             WORKFLOW.read_text(),
-            "start",
+            "author",
             "        && github.event.action == 'created'\n",
             "",
         )
         self.assertEqual(
             self.problems(text),
-            ["the job `start` lacks the line `&& github.event.action == 'created'`"],
+            ["the job `author` lacks the line `&& github.event.action == 'created'`"],
         )
 
-    def test_a_start_for_another_event_of_a_pull_request_is_reported(self):
+    def test_an_author_job_for_another_event_of_a_pull_request_is_reported(self):
         """A merge, a draft that gets a push and a pull request of a bot start
         no review."""
         for line in (
@@ -5768,7 +5820,7 @@ class WorkflowContract(unittest.TestCase):
                 text = WORKFLOW.read_text().replace(f"{line}\n", "\n", 1)
                 self.assertNotEqual(text, WORKFLOW.read_text())
                 self.assertEqual(
-                    self.problems(text), [f"the job `start` lacks the line `{line}`"]
+                    self.problems(text), [f"the job `author` lacks the line `{line}`"]
                 )
 
     def test_an_apply_job_for_another_comment_is_reported(self):
@@ -5795,7 +5847,12 @@ class WorkflowContract(unittest.TestCase):
 
     def test_a_write_permission_is_reported(self):
         for job, old, new in (
-            ("start", "      contents: read\n", "      contents: write\n"),
+            ("author", "      contents: read\n", "      contents: write\n"),
+            (
+                "start",
+                "    permissions: {}\n    steps:",
+                "    permissions: write-all\n    steps:",
+            ),
             (
                 "apply",
                 "    permissions: {}\n    steps:",
@@ -5811,6 +5868,7 @@ class WorkflowContract(unittest.TestCase):
 
     def test_a_job_with_another_limit_is_reported(self):
         for job, minutes in (
+            ("author", open_code_review.AUTHOR_JOB_MINUTES),
             ("start", open_code_review.START_JOB_MINUTES),
             ("apply", open_code_review.APPLY_JOB_MINUTES),
         ):
@@ -5835,17 +5893,20 @@ class WorkflowContract(unittest.TestCase):
             ["it has the job `other`, which is not one of the jobs of the review"],
         )
 
-    def test_a_workflow_with_no_start_job_is_reported(self):
-        text = WORKFLOW.read_text()
-        start = text.index("\n  start:\n")
-        apply = text.index("\n  apply:\n")
-        comment = text.rindex("\n\n", start, apply)
-        text = text[:start] + text[comment:]
-        self.assertIn("it lacks the job `start`", self.problems(text))
+    def test_a_workflow_with_no_author_or_no_start_job_is_reported(self):
+        for job, following in (("author", "start"), ("start", "apply")):
+            with self.subTest(job=job):
+                text = WORKFLOW.read_text()
+                start = text.index(f"\n  {job}:\n")
+                end = text.index(f"\n  {following}:\n")
+                comment = text.rindex("\n\n", start, end)
+                text = text[:start] + text[comment:]
+                self.assertIn(f"it lacks the job `{job}`", self.problems(text))
 
     def test_the_claude_login_in_a_job_of_the_app_is_reported(self):
         for job, anchor in (
-            ("start", "    permissions:\n      contents: read\n"),
+            ("author", "    permissions:\n      contents: read\n"),
+            ("start", "    permissions: {}\n"),
             ("apply", "    permissions: {}\n"),
         ):
             with self.subTest(job=job):
@@ -5863,6 +5924,7 @@ class WorkflowContract(unittest.TestCase):
 
     def test_the_limits_of_the_jobs_are_those_of_the_check(self):
         text = WORKFLOW.read_text()
+        self.assertEqual(job_limit(text, "author"), open_code_review.AUTHOR_JOB_MINUTES)
         self.assertEqual(job_limit(text, "start"), open_code_review.START_JOB_MINUTES)
         self.assertEqual(job_limit(text, "apply"), open_code_review.APPLY_JOB_MINUTES)
 
@@ -5900,16 +5962,15 @@ class WorkflowContract(unittest.TestCase):
 
     def test_the_workflow_runs_the_actions_at_its_own_commit(self):
         text = WORKFLOW.read_text()
-        for action in ("start", "apply"):
+        for action in ("author", "start", "apply"):
             with self.subTest(action=action):
                 self.assertIn(
-                    f"      - uses: $/.github/actions/open-code-review/{action}\n",
-                    text,
+                    f"uses: $/.github/actions/open-code-review/{action}\n", text
                 )
 
     def test_the_first_job_takes_the_events_of_a_review_on_the_smallest_runner(self):
-        start = job_text(WORKFLOW.read_text(), "start")
-        condition = condition_of(start, "if: >-", "runs-on:")
+        author = job_text(WORKFLOW.read_text(), "author")
+        condition = condition_of(author, "if: >-", "runs-on:")
         # A push to a draft starts no review; a comment does. An edit starts
         # one only when it changes the base branch. No bot starts one. A
         # pull request that closes with no merge, or that becomes a draft,
@@ -5924,7 +5985,7 @@ class WorkflowContract(unittest.TestCase):
             condition,
         )
         self.assertIn("github.event.comment.user.type != 'Bot'", condition)
-        self.assertIn("    runs-on: ubuntu-slim\n", start)
+        self.assertIn("    runs-on: ubuntu-slim\n", author)
 
     def test_no_workflow_of_peppy_reads_the_association_of_an_author(self):
         """GitHub gives a member whose membership is private as a
@@ -5939,15 +6000,62 @@ class WorkflowContract(unittest.TestCase):
                 ]
                 self.assertNotIn("author_association", "\n".join(code))
 
-    def test_the_start_job_holds_the_key_and_runs_no_review(self):
+    def test_the_author_job_holds_no_secret(self):
+        """Each event that its condition takes starts it, a pull request from
+        a fork of a user with no write access too."""
+        author = job_text(WORKFLOW.read_text(), "author")
+        self.assertIn("    permissions:\n      contents: read\n    outputs:", author)
+        self.assertIn("      review: ${{ steps.author.outputs.review }}\n", author)
+        self.assertNotIn("environment:", author)
+        self.assertNotIn("secrets.", author)
+
+    def test_a_secret_in_the_author_job_is_reported(self):
+        anchor = "    permissions:\n      contents: read\n"
+        for added, word in (
+            (
+                "    environment:\n      name: open-code-review\n",
+                "environment:",
+            ),
+            (
+                "    env:\n      KEY: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}\n",
+                "OPEN_CODE_REVIEW_PRIVATE_KEY",
+            ),
+            (
+                "    env:\n      ID: ${{ secrets.OPEN_CODE_REVIEW_CLIENT_ID }}\n",
+                "OPEN_CODE_REVIEW_CLIENT_ID",
+            ),
+        ):
+            with self.subTest(word=word):
+                text = replaced_in_job(
+                    WORKFLOW.read_text(), "author", anchor, added + anchor
+                )
+                self.assertEqual(
+                    self.problems(text), [f"the job `author` holds `{word}`"]
+                )
+
+    def test_the_start_job_holds_the_key_only_for_an_event_that_starts_a_review(self):
         start = job_text(WORKFLOW.read_text(), "start")
+        self.assertIn(
+            "    needs: author\n    if: needs.author.outputs.review == 'true'\n",
+            start,
+        )
         self.assertIn(
             "    environment:\n      name: open-code-review\n      deployment: false\n",
             start,
         )
-        self.assertIn("    permissions:\n      contents: read\n    steps:", start)
+        self.assertIn("    permissions: {}\n    steps:", start)
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", start)
         self.assertNotIn("concurrency:", start)
+
+    def test_a_start_job_that_runs_for_each_event_is_reported(self):
+        for line in ("needs: author", "if: needs.author.outputs.review == 'true'"):
+            with self.subTest(line=line):
+                text = replaced_in_job(
+                    WORKFLOW.read_text(), "start", f"    {line}\n", ""
+                )
+                self.assertEqual(
+                    self.problems(text), [f"the job `start` lacks the line `{line}`"]
+                )
 
 
 # The workflow `OpenCodeReview set` of peppy-superproject, as that repository

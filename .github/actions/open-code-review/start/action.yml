@@ -4,31 +4,21 @@ description: >-
   event of the run: the workflow `OpenCodeReview set` of peppy-superproject
   reviews the set and posts the review (open_code_review.py tells the design).
   The job `start` of the workflow `OpenCodeReview` of each reviewed repository
-  runs it on the smallest runner, in the environment `open-code-review` of the
-  repository, whose secrets are the client ID and the private key of the App
-  `peppy-open-code-review`, and with a token of the job that reads the
-  contents of the repository.
+  runs it on the smallest runner, only after the job `author` told that the
+  event starts a review (open-code-review/author), in the environment
+  `open-code-review` of the repository, whose secrets are the client ID and
+  the private key of the App `peppy-open-code-review`. The job gives its token
+  no permission.
 
-  The first step tells whether the event starts a review: `true` when the
-  author of the pull request, for an event of the pull request, or the author
-  of the comment, for a comment, has write access to the repository
-  (open_code_review.py author). For each event of a pull request, a push of
-  another user or of a bot too, its author decides. The association of the
-  author that the event gives cannot tell it: GitHub gives a member whose
-  membership of the organisation is private as a `CONTRIBUTOR` in an event.
-  Each token of a job can read the permission, which is part of the metadata
-  of the repository.
-
-  For such an event alone, the next steps make a token of the App that writes
-  the contents of peppy-superproject alone and send with it the event
-  `repository_dispatch` `open-code-review` to peppy-superproject
-  (open_code_review.py dispatch), with the repository and the number of the
-  pull request, whether the set can keep its review, and whether a comment
-  asked for the review: the pull request of such a comment gets a review
-  whatever its author. A pull request of a set that leaves it (a close
-  without a merge, a change to a draft, a change of its base branch away from
-  the integration branch) sends an event for the rest of that set too, and a
-  pull request that leaves no set and gets no review sends none.
+  The action makes a token of the App that writes the contents of
+  peppy-superproject alone and sends with it the event `repository_dispatch`
+  `open-code-review` to peppy-superproject (open_code_review.py dispatch),
+  with the repository and the number of the pull request, whether the set can
+  keep its review, and whether a comment asked for the review: the pull
+  request of such a comment gets a review whatever its author. A pull request
+  of a set that leaves it (a close without a merge, a change to a draft, a
+  change of its base branch away from the integration branch) sends an event
+  for the rest of that set too.
 
 inputs:
   client-id:
@@ -41,21 +31,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Read the permission of the author
-      id: author
-      shell: bash
-      env:
-        REVIEW_TOKEN: ${{ github.token }}
-      run: |
-        timeout --kill-after=1m 2m \
-          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" author
-
     # A token that sends the event to peppy-superproject alone: GitHub asks
     # for `contents: write` on the repository that gets the event. It ends
     # with the job.
     - name: Make the token of the event
       id: token
-      if: steps.author.outputs.review == 'true'
       uses: actions/create-github-app-token@v3.3.0
       with:
         client-id: ${{ inputs.client-id }}
@@ -65,7 +45,6 @@ runs:
         permission-contents: write
 
     - name: Start the review of the set
-      if: steps.author.outputs.review == 'true'
       shell: bash
       env:
         REVIEW_TOKEN: ${{ steps.token.outputs.token }}
