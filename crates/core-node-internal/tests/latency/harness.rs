@@ -253,6 +253,7 @@ fn compile_rust_node_release(dir: &Path) {
     // `peppygen_<hash>` while the generated crate is still named `peppygen`, so
     // cargo can't resolve the dependency. Mirrors `helpers::compile_project`.
     helpers::rename_peppygen_package(dir);
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), dir);
 
     let output = Command::new("cargo")
         .arg("build")

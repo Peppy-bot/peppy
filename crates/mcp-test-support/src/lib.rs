@@ -60,6 +60,7 @@ pub fn compile_node(node_dir: &Path, built_binary: &str, installed_binary: &str)
 
     let target_dir = config_test_support::test_data_root().join("cache/rust/test-targets");
     fs::create_dir_all(&target_dir).expect("create shared target dir");
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), node_dir);
     let output = std::process::Command::new("cargo")
         .arg("build")
         .env("CARGO_NET_OFFLINE", "true")

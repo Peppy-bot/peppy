@@ -503,6 +503,7 @@ pub(crate) fn run_cargo_test_with(dir: impl AsRef<Path>, adjust: impl FnOnce(&mu
     let target_dir = stable_test_target_dir();
     fs::create_dir_all(&target_dir).expect("failed to create stable test target directory");
     rename_peppygen_package(dir);
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), dir);
 
     let mut command = Command::new("cargo");
     command
@@ -910,6 +911,7 @@ fn cargo_build(dir: &Path) -> std::process::Output {
     // generated. Mirrors the unique `user_node` wrapper name; the heavy shared
     // dependencies (peppylib, zenoh, …) are still reused across builds.
     rename_peppygen_package(dir);
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), dir);
 
     Command::new("cargo")
         .arg("build")
