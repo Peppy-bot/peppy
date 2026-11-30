@@ -32,7 +32,6 @@ use pmi::{
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The two local topologies of a node session.
@@ -437,10 +436,17 @@ async fn a_retaining_subscriber_reads_a_live_only_publisher() {
 /// Subscribers join while the publisher runs. Whatever the interleaving of
 /// the replay and the live stream, each reads a strictly increasing stream,
 /// and the last one reads on to the newest value once the publisher stops.
+///
+/// The publisher stays at most `AHEAD` values past the newest value read. A
+/// subscription that keeps more than one message holds the live values until
+/// the reply to its history query arrives, and that reply travels behind the
+/// live values on the link. A publisher that does not wait fills the link,
+/// and the hold then lasts as long as the host takes to drain it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_value() {
     const JOINS: usize = 40;
     const READS_PER_JOIN: usize = 8;
+    const AHEAD: u64 = 32;
     let _lock = ZENOH_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
@@ -454,24 +460,29 @@ async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_
                 latest(depth),
             )
             .expect("declare the retaining publisher");
-            let stop = Arc::new(AtomicBool::new(false));
-            let mut publishing = tokio::spawn({
-                let stop = Arc::clone(&stop);
-                async move {
-                    let mut value = 0;
-                    while !stop.load(Ordering::Relaxed) {
-                        value += 1;
-                        publish(&publisher, [value]).await;
-                        tokio::task::yield_now().await;
-                    }
-                    value
+            let (newest_read, mut reads) = tokio::sync::watch::channel(0);
+            let mut publishing = tokio::spawn(async move {
+                let mut value = 0;
+                // Once the reader drops `newest_read`, the loop stops
+                // `AHEAD` values past the newest value that the reader sent.
+                while reads.wait_for(|read| value < read + AHEAD).await.is_ok() {
+                    value += 1;
+                    publish(&publisher, [value]).await;
                 }
+                value
             });
 
             let subscriber_session = open_session(&router, topology).await;
             for join in 0..JOINS {
                 let subscription = subscribe(&subscriber_session, &topic, latest(depth)).await;
-                let values = next_values(&subscription, READS_PER_JOIN, "a value").await;
+                // Each read moves the publisher on: a publisher that waits
+                // gives a new subscription its retained values only.
+                let mut values = Vec::with_capacity(READS_PER_JOIN);
+                for _ in 0..READS_PER_JOIN {
+                    let value = next(&subscription, "a value").await;
+                    newest_read.send_modify(|newest| *newest = (*newest).max(value));
+                    values.push(value);
+                }
                 assert!(
                     values
                         .array_windows()
@@ -484,7 +495,7 @@ async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_
             // queue never holds the publish loop.
             let subscription = subscribe(&subscriber_session, &topic, latest(depth)).await;
             let mut read = next(&subscription, "the last join's first value").await;
-            stop.store(true, Ordering::Relaxed);
+            drop(newest_read);
             let mut newest = None;
             while newest != Some(read) {
                 tokio::select! {
