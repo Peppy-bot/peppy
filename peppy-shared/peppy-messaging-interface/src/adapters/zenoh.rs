@@ -1501,21 +1501,42 @@ impl ZenohAdapter {
     /// The service sibling of
     /// [`wait_for_topic_subscriber`](Self::wait_for_topic_subscriber): a
     /// session learns the queryables of other sessions through discovery, so
-    /// a call made before then finds no producer. Zenoh's matching status of
-    /// a querier reports the event, but it counts only a queryable whose key
-    /// expression includes the querier's, while a call reaches each queryable
-    /// whose key expression intersects its selector. So the wait declares its
-    /// querier on the key expression of the queryable itself, and not on the
-    /// selector of a call, whose wildcards no queryable includes. The querier
-    /// exists only for the wait; a call does not use it.
+    /// a call made before then finds no producer. A call reaches each
+    /// queryable whose key expression intersects its selector, while
+    /// [`wait_for_matching_queryable`](Self::wait_for_matching_queryable)
+    /// counts only a queryable whose key expression includes the one it
+    /// waits on. So the wait is on the key expression of the queryable
+    /// itself, and not on the selector of a call, whose wildcards no
+    /// queryable includes.
     pub async fn wait_for_service_queryable(
         &self,
         receiver: &ServiceWireReceiver,
         timeout: std::time::Duration,
     ) -> Result<bool> {
+        self.wait_for_matching_queryable(
+            &ZenohWireFormat::service_queryable_declare(receiver),
+            timeout,
+        )
+        .await
+    }
+
+    /// Waits until this session knows a queryable whose key expression
+    /// includes `keyexpr`, or `timeout` elapses; returns whether it saw one.
+    ///
+    /// The queryable sibling of
+    /// [`wait_for_matching_subscriber`](Self::wait_for_matching_subscriber).
+    /// Zenoh's matching status of a querier reports the event, and it counts
+    /// only a queryable whose key expression includes the querier's. A
+    /// short-lived querier is declared purely to observe matching; a call
+    /// does not use it.
+    pub async fn wait_for_matching_queryable(
+        &self,
+        keyexpr: &str,
+        timeout: std::time::Duration,
+    ) -> Result<bool> {
         let querier = self
             .open_session()?
-            .declare_querier(ZenohWireFormat::service_queryable_declare(receiver))
+            .declare_querier(keyexpr.to_string())
             .target(zenoh::query::QueryTarget::All)
             .await
             .map_err(|e| Error::MessagingSessionError(e.to_string()))?;

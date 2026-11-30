@@ -3,10 +3,8 @@
 //! Each `tests/*.rs` file is its own test binary, so this module is compiled
 //! into each one separately, and each one uses a part of it.
 //!
-//! No test sleeps but the federation relay of `zenoh_tls.rs`, which waits
-//! with [`wait_for_subscriber_discovery`] while the link probe reports a link
-//! that is up and not yet routing. Each other wait ends on the event that it
-//! waits for, and each timeout is a bound that only a failure reaches.
+//! No test sleeps: each wait ends on the event that it waits for, and each
+//! timeout is a bound that only a failure reaches.
 //!
 //! - A session reaches its own subscribers and queryables with no discovery:
 //!   zenoh calls them inside the put or the query. A test that runs both ends
@@ -142,15 +140,10 @@ fn parse_namespace(namespace: &str) -> Namespace {
     Namespace::parse(namespace).expect("valid namespace")
 }
 
-/// Sleeps long enough for zenoh's subscriber discovery to propagate before
-/// publishing. The value is empirical: shorter sleeps surface as missed
-/// first messages in CI.
-pub(crate) async fn wait_for_subscriber_discovery() {
-    tokio::time::sleep(Duration::from_millis(500)).await;
-}
-
-/// Waits until `publisher`'s session routes the topic of `sender` to a
-/// subscriber. With one subscriber declared, the next publish reaches it.
+/// Waits until `publisher`'s session knows a subscriber of the topic of
+/// `sender`. With one subscriber declared on the same router, the next publish
+/// reaches it. Across routers, it reaches it once each router between them
+/// routes to the next (see `federate` in `zenoh_tls.rs`).
 pub(crate) async fn wait_for_subscriber(publisher: &ZenohAdapter, sender: &TopicWireSender) {
     assert!(
         publisher
@@ -162,8 +155,9 @@ pub(crate) async fn wait_for_subscriber(publisher: &ZenohAdapter, sender: &Topic
 }
 
 /// Waits until `caller`'s session knows the queryable that `receiver`
-/// declares. The next call of the caller that the queryable matches reaches
-/// it.
+/// declares. On the same router, the next call of the caller that the
+/// queryable matches reaches it. Across routers, it reaches it once each
+/// router between them routes to the next (see `federate` in `zenoh_tls.rs`).
 pub(crate) async fn wait_for_queryable(caller: &ZenohAdapter, receiver: &ServiceWireReceiver) {
     assert!(
         caller
