@@ -174,12 +174,10 @@ mod ruff_build {
             build_helpers::progress!(
                 "Pre-built ruff not available for {target}, compiling from source..."
             );
-            match build_helpers::cargo_install_binary(
-                "ruff",
-                super::RUFF_VERSION,
-                &target,
-                &cache_dir,
-            ) {
+            let source = build_helpers::CrateSource::Registry {
+                version: super::RUFF_VERSION.to_string(),
+            };
+            match build_helpers::cargo_install_binary("ruff", &source, &target, &cache_dir) {
                 Some(compiled) => {
                     std::fs::copy(&compiled, &cached_ruff_path)
                         .expect("Failed to copy compiled ruff binary to cache");
