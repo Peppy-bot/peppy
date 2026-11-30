@@ -1066,6 +1066,22 @@ dependencies = [
         );
     }
 
+    /// The shared crates name zenoh by a release tag of its fork.
+    #[test]
+    fn the_locked_commit_of_a_package_named_by_a_tag_drops_the_tag() {
+        let lockfile = format!(
+            "version = 4\n\n[[package]]\nname = \"mytool\"\nversion = \"1.10.2\"\n\
+             source = \"git+{REPOSITORY}?tag=1.10.2-1#{COMMIT}\"\n"
+        );
+        assert_eq!(
+            locked_git_commit(&lockfile, "mytool"),
+            Ok(GitCommit {
+                repository: REPOSITORY.to_string(),
+                commit: COMMIT.to_string(),
+            })
+        );
+    }
+
     #[test]
     fn a_package_that_is_not_from_git_has_no_locked_commit() {
         assert_eq!(

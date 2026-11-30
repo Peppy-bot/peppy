@@ -75,7 +75,7 @@ pmi = { path = "../peppy-messaging-interface", features = [
 # Raw zenoh session for wire-level observation in messaging tests (probe
 # accounting). The same source as the zenoh of pmi, so the test binary shares
 # pmi's zenoh build instead of compiling a second one.
-zenoh = { git = "https://github.com/Peppy-bot/zenoh", branch = "main" }
+zenoh = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-1" }
 
 [features]
 default = ["zenoh"]
