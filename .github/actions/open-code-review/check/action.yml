@@ -3,14 +3,15 @@ description: >-
   Checks the workflow `OpenCodeReview` of the repository of the run
   (.github/workflows/open-code-review.yml in the checkout of the job) with
   open_code_review.py check-workflow: the workflow must hold the lines that
-  the actions open-code-review, open-code-review/author and
-  open-code-review/post need, at the commit of peppy of this action. The
-  lockfile of a repository pins the four actions at the same commit of peppy
-  `dev`, so the CI of a repository whose workflow runs the actions of peppy
-  at `dev` runs this action after a checkout of its workflow, and
-  test_open_code_review.py checks the workflow of peppy. The check reads the
-  jobs, their permissions and the events of the workflow
-  (open_code_review.py workflow_problems).
+  the actions open-code-review/start and open-code-review/apply need, at the
+  commit of peppy of this action. The lockfile of a repository pins the
+  actions of peppy at the same commit of peppy `dev`, so the CI of a
+  repository whose workflow runs the actions of peppy at `dev` runs this
+  action after a checkout of its workflow, and test_open_code_review.py
+  checks the workflow of peppy. The check reads the jobs, their permissions
+  and the events of the workflow (open_code_review.py workflow_problems). The
+  CI of peppy-superproject checks its workflow `OpenCodeReview set` with
+  open_code_review.py check-set-workflow.
 
 runs:
   using: composite

@@ -141,19 +141,19 @@ set workflow of peppy (merge-set.yml) for the branch of the event. The start
 and the end of each CI run, a re-run included, are such events, so the
 dashboard follows the state of the CI. So is the end of each run of the PR
 title check (pr-title), so the dashboard follows that check when a title
-changes, and the end of each run of the OpenCodeReview review of a repository
-of a set, so it follows the `open-code-review` status that the review sets.
-So are the reviews, so it follows the approvals. So is the end of each review
-run of peppy-superproject, so the dashboard follows a review that did not
-complete. When the event is a box that a user ticked, the relay also
-answers at once on that pull request, with a link to the run it started. The
-Merge set workflow runs `sync`, one run at a time for each set. `sync` holds
-no state of its own: it reads the whole set from GitHub on every run (the
-branches, the pull requests, their checks, CI runs and reviews, the set
-records of the hub runs, the review comments and the review runs of the
-reviewer, the dashboards and the user who last edited each one), so a run that
-GitHub drops from its queue loses nothing: the next run of the set finds the
-same ticked box.
+changes. So are the reviews, so it follows the approvals. So is the end of
+each review run of peppy-superproject, so the dashboard follows a review that
+did not complete, and the end of each run of its workflow `OpenCodeReview
+set` for a pull request of a set, so it follows the `open-code-review` status
+that the OpenCodeReview review of the set sets. When the event is a box that
+a user ticked, the relay also answers at once on that pull request, with a
+link to the run it started. The Merge set workflow runs `sync`, one run at a
+time for each set. `sync` holds no state of its own: it reads the whole set
+from GitHub on every run (the branches, the pull requests, their checks, CI
+runs and reviews, the set records of the hub runs, the review comments and the
+review runs of the reviewer, the dashboards and the user who last edited each
+one), so a run that GitHub drops from its queue loses nothing: the next run of
+the set finds the same ticked box.
 
 The decisions are pure functions of their inputs, tested in test_merge_set.py.
 The I/O around them is kept thin, in GitHubGateway and GitMerges. Standard
@@ -557,18 +557,19 @@ def dashboard_edit_subject(payload: Mapping, bot_login: str) -> RelaySubject | N
 
 def workflow_run_subject(payload: Mapping) -> RelaySubject | None:
     """The start or the end of a CI run, the end of a run of the PR title
-    check or of the OpenCodeReview review, or the end of a review run."""
+    check, or the end of a review run or of a run of the OpenCodeReview review
+    of a set."""
     workflow = payload["workflow"]["name"]
     if is_review_repository(payload["repository"]["full_name"]):
-        if workflow != REVIEW_WORKFLOW_NAME:
-            return None
-        return review_run_subject(payload)
+        if workflow == REVIEW_WORKFLOW_NAME:
+            return review_run_subject(payload)
+        if workflow == OPEN_CODE_REVIEW_WORKFLOW:
+            return open_code_review_run_subject(payload)
+        return None
     if workflow == CI_WORKFLOW:
         return ci_run_subject(payload)
     if workflow == TITLE_CHECK_WORKFLOW:
         return title_check_run_subject(payload)
-    if workflow == OPEN_CODE_REVIEW_WORKFLOW:
-        return open_code_review_run_subject(payload)
     return None
 
 
@@ -596,26 +597,28 @@ def title_check_run_subject(payload: Mapping) -> RelaySubject | None:
 
 
 def open_code_review_run_subject(payload: Mapping) -> RelaySubject | None:
-    """The end of a run of the OpenCodeReview review: the pull request that
-    the name of the run gives, whose branch the relay reads, as for a comment.
-    The relay hands on the end alone: the sync that runs after it reads the
-    status that the review set. A run whose jobs their conditions skip (each
-    comment on a pull request, and each edit of one, starts a run) changes
-    nothing, so it starts no sync, and nor does a run whose name has another
-    form. A run whose first job found that the author has no write access,
-    and so skipped the review, ends with `success`: the payload gives no jobs,
-    so it starts a sync that changes nothing."""
+    """The end of a run of the OpenCodeReview review of a set: the pull
+    request of its event, as the name of the run gives it, whose branch the
+    relay reads, as for a comment. The run posts on each pull request of the
+    set, which is the set of that branch or a pull request alone, so the sync
+    of that branch reads each status that the run set. The relay hands on the
+    end alone. A run whose plan skipped it (an event of another sender)
+    changes nothing, so it starts no sync, and nor does a run whose name has
+    another form or names a repository that no set spans."""
     run = payload["workflow_run"]
     if (
         payload["action"] != "completed"
-        or run["event"] not in OPEN_CODE_REVIEW_EVENTS
+        or run["event"] != OPEN_CODE_REVIEW_EVENT
         or run["conclusion"] == "skipped"
     ):
         return None
     named = OPEN_CODE_REVIEW_RUN_NAME.fullmatch(run["display_title"])
     if named is None:
         return None
-    return RelaySubject(int(named["number"]), None, None)
+    repository = REPOSITORIES_BY_NAME.get(named["repository"])
+    if repository is None:
+        return None
+    return RelaySubject(int(named["number"]), None, None, repository)
 
 
 def is_review_repository(full_name: str) -> bool:
@@ -1147,16 +1150,18 @@ CI_WORKFLOW = "Tests"
 # (.github/actions/pr-title), whose ends the relay hands on: a change of a
 # title can pass or fail that check.
 TITLE_CHECK_WORKFLOW = "pr-title"
-# The name of the workflow of the OpenCodeReview review of a pull request
-# (open-code-review.yml in each repository of a set), whose ends the relay hands
-# on: the review sets the `open-code-review` status of the head that it read.
-# The review runs on `pull_request_target` and on `issue_comment`, and GitHub
-# lists no pull request for either, so its `run-name` names the pull request
+# The name of the workflow of the OpenCodeReview review of a set
+# (open-code-review-set.yml of REVIEW_REPOSITORY, see
+# .github/actions/open-code-review/open_code_review.py), whose ends the relay
+# hands on: the review sets the `open-code-review` status of each head that it
+# read. The review runs on the event `repository_dispatch` that the workflow
+# `OpenCodeReview` of the repository of a pull request sends, and GitHub lists
+# no pull request for it, so its `run-name` names the pull request of the event
 # (OPEN_CODE_REVIEW_RUN_NAME).
-OPEN_CODE_REVIEW_WORKFLOW = "OpenCodeReview"
-OPEN_CODE_REVIEW_EVENTS = frozenset({"pull_request_target", "issue_comment"})
+OPEN_CODE_REVIEW_WORKFLOW = "OpenCodeReview set"
+OPEN_CODE_REVIEW_EVENT = "repository_dispatch"
 OPEN_CODE_REVIEW_RUN_NAME = re.compile(
-    rf"\A{re.escape(OPEN_CODE_REVIEW_WORKFLOW)} of #(?P<number>[1-9][0-9]*)\Z"
+    r"\AOpenCodeReview of (?P<repository>[A-Za-z0-9._-]+)#(?P<number>[1-9][0-9]*)\Z"
 )
 
 

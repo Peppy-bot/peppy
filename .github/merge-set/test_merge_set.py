@@ -567,24 +567,19 @@ class Relay(unittest.TestCase):
         )
 
     def test_the_end_of_an_open_code_review_run_names_its_pull_request(self):
-        for event in ("pull_request_target", "issue_comment"):
-            for conclusion in ("success", "failure", "cancelled"):
-                with self.subTest(event=event, conclusion=conclusion):
-                    self.assert_relayed(
-                        "workflow_run",
-                        open_code_review_run_event(event=event, conclusion=conclusion),
-                        merge_set.RelaySubject(7, None, None),
-                    )
-
-    def test_an_open_code_review_run_whose_job_is_skipped_is_dropped(self):
-        # Each comment on a pull request starts a run, whose jobs their
-        # conditions skip unless the comment asks for a review.
-        for event in ("pull_request_target", "issue_comment"):
-            with self.subTest(event=event):
-                self.assert_dropped(
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.assert_relayed(
                     "workflow_run",
-                    open_code_review_run_event(event=event, conclusion="skipped"),
+                    open_code_review_run_event(conclusion=conclusion),
+                    merge_set.RelaySubject(7, None, None, NODES_HUB),
                 )
+
+    def test_an_open_code_review_run_whose_plan_is_skipped_is_dropped(self):
+        # The plan skips a run of an event of another sender than the App.
+        self.assert_dropped(
+            "workflow_run", open_code_review_run_event(conclusion="skipped")
+        )
 
     def test_the_start_of_an_open_code_review_run_is_dropped(self):
         for action in ("requested", "in_progress"):
@@ -594,7 +589,12 @@ class Relay(unittest.TestCase):
                 )
 
     def test_an_open_code_review_run_on_another_event_is_dropped(self):
-        for event in ("pull_request", "workflow_dispatch", "push"):
+        for event in (
+            "pull_request_target",
+            "issue_comment",
+            "workflow_dispatch",
+            "push",
+        ):
             with self.subTest(event=event):
                 self.assert_dropped(
                     "workflow_run", open_code_review_run_event(event=event)
@@ -603,23 +603,44 @@ class Relay(unittest.TestCase):
     def test_an_open_code_review_run_of_another_name_is_dropped(self):
         for title in (
             "OpenCodeReview",
-            "OpenCodeReview of #",
-            "OpenCodeReview of #0",
-            "OpenCodeReview of #07",
-            "OpenCodeReview of #7 again",
-            "OpenCodeReview of #7\n",
-            "Run OpenCodeReview of #7",
-            "OpenCodeReview of #-7",
+            "OpenCodeReview of #7",
+            "OpenCodeReview of nodes-hub#",
+            "OpenCodeReview of nodes-hub#0",
+            "OpenCodeReview of nodes-hub#07",
+            "OpenCodeReview of nodes-hub#7 again",
+            "OpenCodeReview of nodes-hub#7\n",
+            "Run OpenCodeReview of nodes-hub#7",
+            "OpenCodeReview of nodes-hub#-7",
+            "OpenCodeReview of nodes hub#7",
         ):
             with self.subTest(title=title):
                 self.assert_dropped(
                     "workflow_run", open_code_review_run_event(title=title)
                 )
 
+    def test_an_open_code_review_run_of_a_repository_of_no_set_is_dropped(self):
+        for name in ("infraops", "landing-page", "peppy-superproject", "elsewhere"):
+            with self.subTest(name=name):
+                self.assert_dropped(
+                    "workflow_run",
+                    open_code_review_run_event(title=f"OpenCodeReview of {name}#7"),
+                )
+
+    def test_a_run_of_the_workflow_of_a_repository_of_the_set_is_dropped(self):
+        # The workflow `OpenCodeReview` of a repository of a set starts the
+        # review of the set and applies the suggestions: it sets no status.
+        payload = open_code_review_run_event()
+        payload["repository"] = {
+            "full_name": "Peppy-bot/nodes-hub",
+            "default_branch": "main",
+        }
+        payload["workflow"] = {"name": "OpenCodeReview"}
+        payload["workflow_run"]["event"] = "pull_request_target"
+        payload["workflow_run"]["display_title"] = "OpenCodeReview of #7"
+        self.assert_dropped("workflow_run", payload)
+
     def test_the_relay_reads_the_branch_of_the_pull_request_of_a_review_run(self):
-        text, calls = self.relay(
-            "workflow_run", open_code_review_run_event(event="issue_comment")
-        )
+        text, calls = self.relay("workflow_run", open_code_review_run_event())
         self.assertEqual(
             calls,
             [
@@ -938,21 +959,25 @@ def title_check_run_event(action, attempt=1, event="pull_request_target"):
 
 def open_code_review_run_event(
     action="completed",
-    event="pull_request_target",
+    event="repository_dispatch",
     conclusion="success",
-    title="OpenCodeReview of #7",
+    title="OpenCodeReview of nodes-hub#7",
 ):
-    """A `workflow_run` event of a run of the OpenCodeReview review of pull
-    request 7, on a push or on a comment. GitHub lists no pull request for
-    either, and the head branch of a run on a comment is the default branch."""
+    """A `workflow_run` event of a run of the OpenCodeReview review of a set
+    in peppy-superproject, for an event of nodes-hub#7. GitHub lists no pull
+    request for it, and its head branch is the default branch."""
     return webhook_event(
         action=action,
+        repository={
+            "full_name": "Peppy-bot/peppy-superproject",
+            "default_branch": "main",
+        },
         workflow={"name": merge_set.OPEN_CODE_REVIEW_WORKFLOW},
         workflow_run={
             "event": event,
             "run_attempt": 1,
-            "head_branch": "main" if event == "issue_comment" else SET_NAME,
-            "head_repository": {"full_name": "Peppy-bot/nodes-hub"},
+            "head_branch": "main",
+            "head_repository": {"full_name": "Peppy-bot/peppy-superproject"},
             "pull_requests": [],
             "conclusion": None if action != "completed" else conclusion,
             "display_title": title,

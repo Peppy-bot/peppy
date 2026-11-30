@@ -8,17 +8,19 @@ applies such a block to the branch of the pull request one at a time, or in a
 batch that the author makes by hand. This script applies all of them in one
 commit:
 
-- `offer` runs in the post job of the workflow `OpenCodeReview`, as the last
-  step of the action open-code-review/post, after the poster and the status.
-  It writes the box "Apply the N open suggestions of OpenCodeReview in one
-  commit" at the end of the newest summary comment of the App, with the open
+- `offer` runs in the post job of a pull request in the workflow
+  `OpenCodeReview set` of peppy-superproject, as the last step of the action
+  open-code-review/post, after the poster and the status. It writes the box
+  "Apply the N open suggestions of OpenCodeReview in one commit" at the end
+  of the newest summary comment of the App, with the open
   suggestions that the commit leaves out and the reason (offer_block), and
   removes the box from each older summary comment. The posts of a pull
   request run one at a time, so no other post writes the summary comment
   while the step runs. A pull request with no suggestion to apply, or on
   whose branch the App makes no commit (refusal_of), gets no box.
-- `apply` runs in the job `apply` of the workflow (the action
-  open-code-review/apply) when a user ticks the box: GitHub sends the edit of
+- `apply` runs in the job `apply` of the workflow `OpenCodeReview` of the
+  repository of the pull request (the action open-code-review/apply) when a
+  user ticks the box: GitHub sends the edit of
   the comment as an `issue_comment` event. It acts on an edit that ticked the
   box (parse_tick) of a summary comment of the App that still holds the
   ticked box, from a user with write access to the repository. It reads the
@@ -55,8 +57,9 @@ and the new review of the commit check it.
 
 The jobs read the pull request and its files as data, through the API, and
 run none of its code and no Claude run. The token of each step is one of the
-App, for the repository of the run alone: the one of `offer` reads the
-contents and writes the pull requests, and the one of `apply` writes both.
+App, for the repository of the pull request alone: the one of `offer` reads
+the contents and writes the pull requests, and the one of `apply` writes
+both.
 The App makes no commit on a pull request from a fork, on one that is not
 open, or on the integration branch of the repository. The commit goes through
 the Git Data API, so GitHub signs it as the App, with a `Co-authored-by` line
@@ -971,17 +974,15 @@ def offer_suggestions(api: GitHubApi, repository: Repository, number: int) -> Pl
 
 
 def offer_command() -> int:
-    """Write the box of the open suggestions of the pull request of the event
-    (offer_suggestions), with the token of the App (REVIEW_TOKEN)."""
+    """Write the box of the open suggestions of the pull request of the post
+    job (offer_suggestions), which the matrix of the job gives
+    (REVIEW_REPOSITORY, REVIEW_NUMBER), with the token of the App
+    (REVIEW_TOKEN)."""
     environment = os.environ
     try:
-        repository = reviewed_repository(
-            claude_review.required(environment, "GITHUB_REPOSITORY")
-        )
-        event_name, event = read_event(environment)
-        number = open_code_review.pull_request_number(event_name, event)
+        ref = open_code_review.post_ref(environment)
         api = GitHubApi(claude_review.required(environment, "REVIEW_TOKEN"))
-        plan = offer_suggestions(api, repository, number)
+        plan = offer_suggestions(api, ref.repository, ref.number)
     except ApiError as failure:
         return claude_review.error(f"A call to GitHub failed: {failure}")
     except MergeSetError as failure:

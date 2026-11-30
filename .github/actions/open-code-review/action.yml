@@ -1,52 +1,66 @@
 name: OpenCodeReview
 description: >-
-  Reviews the pull request of the event of the run in the delegation mode of
-  OpenCodeReview (OCR, https://github.com/alibaba/open-code-review): the OCR
-  CLI selects the files and gives their rules, and the Claude CLI reviews them
-  by the skill `open-code-review-delegate` of OCR with the Claude login of the
-  subscription. The run uploads the result to the artifact `open-code-review`
-  of the run: the findings, the cause of a review that did not complete, the
+  Reviews the pull requests of a set in the delegation mode of OpenCodeReview
+  (OCR, https://github.com/alibaba/open-code-review), in one run: the OCR CLI
+  selects the files of each pull request and gives their rules, and the
+  Claude CLI reviews them all by the skill `open-code-review-delegate` of OCR
+  with the Claude login of the subscription. The run uploads the result to
+  the artifact `open-code-review` of the run, with a directory for each pull
+  request: the findings, the cause of a review that did not complete, the
   plan of the post job, and, for a pull request into the integration branch
-  of its repository, the record of the commit status `open-code-review` of the
-  head that the run read. The action
-  open-code-review/post posts the result and sets the status in a job of its
-  own, with tokens of the App `peppy-open-code-review`, which this job never
-  holds. The run never approves and never requests changes.
-  open_code_review.py gives the design.
+  of its repository, the record of the commit status `open-code-review` of
+  the head that the run read. The action open-code-review/post posts the
+  result of each pull request and sets its status in a job of its own. The
+  run never approves and never requests changes. open_code_review.py gives
+  the design.
 
-  The workflow `OpenCodeReview` of a repository of open_code_review.py
-  REVIEWED_REPOSITORIES runs the action on
-  `pull_request_target` (opened, synchronize, reopened, ready_for_review, and
-  edited for a change of the base branch) and on `issue_comment` (created),
-  when its first job, which runs open-code-review/author, says that the
-  author of the event has write access to the repository. It runs the action
-  in a job whose token has the permissions `contents: read`,
-  `pull-requests: read` and `statuses: read` (a push keeps a review only
-  when the App set success on its head), with the run name
-  `OpenCodeReview of #<number>` that the merge-set bot reads.
-  open_code_review.py check-workflow checks such a workflow, and the action
-  open-code-review/check runs it in the CI of a repository. The job checks
-  out nothing: the action brings its script, the merge-set bot that the
-  script imports and the installer of the Claude CLI, from the commit of
-  peppy that the workflow names.
+  The workflow `OpenCodeReview set` of peppy-superproject runs the action in
+  its job `review`, after its job `plan` (the action open-code-review/plan)
+  gave the key of the set, in the environment `open-code-review` of
+  peppy-superproject, whose secrets are the client ID and the private key of
+  the App `peppy-open-code-review`, with the run name `OpenCodeReview of
+  <repository>#<number>` that the merge-set bot reads.
+  open_code_review.py check-set-workflow checks that workflow in the CI of
+  peppy-superproject. The review jobs of a key enter its group in the order in
+  which their plans end, which need not be the order of the events, so the
+  action reads the set again first (open_code_review.py plan): it reviews the
+  pull requests of that plan, gives them in its output `pulls` to the post
+  jobs, and reviews nothing for a set with no pull request to review. The job
+  checks out nothing: the action brings its script, the merge-set bot that
+  the script imports and the installer of the Claude CLI, from the commit of
+  peppy that the workflow names. The token of the App that the job makes
+  reads the reviewed repositories and writes nothing, and only the script
+  holds it: the Claude CLI gets the Claude login alone, as in the Claude
+  review of a set.
 
   Each step that runs a command has a time limit, the `timeout` of its
   command, so that a step at its limit fails and the post job then posts the
   cause. A step of a composite action takes no `timeout-minutes`, so the
-  checkout of OCR and the upload have no limit of their own: the job holds
-  them, with a `timeout-minutes` above the sum of the limits of the steps
-  (test_open_code_review.py checks it for peppy). The upload runs also after
-  a failure or a cancellation, so that the post job gets the cause and the
-  status record of a review that did not complete.
+  checkout of OCR, the token and the upload have no limit of their own: the
+  job holds them, with a `timeout-minutes` above the sum of the limits of the
+  steps (test_open_code_review.py checks it). The upload runs also after a
+  failure or a cancellation, so that the post jobs get the cause and the
+  status records of a review that did not complete.
 
 inputs:
   claude-code-oauth-token:
     description: >-
       The Claude login of the subscription, the secret CLAUDE_CODE_OAUTH_TOKEN
-      of the repository. Only the environment of the Claude CLI gets it.
+      of peppy-superproject. Only the environment of the Claude CLI gets it.
+    required: true
+  client-id:
+    description: The client ID of the App, the secret OPEN_CODE_REVIEW_CLIENT_ID.
+    required: true
+  private-key:
+    description: The private key of the App, the secret OPEN_CODE_REVIEW_PRIVATE_KEY.
     required: true
 
 outputs:
+  pulls:
+    description: >-
+      The pull requests that the run reviews, as a JSON list of objects with
+      the `repository` and the `number` of each one; `[]` for none.
+    value: ${{ steps.plan.outputs.pulls }}
   artifact-id:
     description: >-
       The ID of the artifact `open-code-review` of the run, for the action
@@ -57,10 +71,45 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Name the reviewed repositories
+      id: repositories
+      shell: bash
+      run: |
+        timeout --kill-after=1m 1m \
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" repositories
+
+    # A token that reads the reviewed repositories and writes nothing: their
+    # pull requests and their branches for the plan, and for the review their
+    # summary comments, the statuses of the App on their heads (a push keeps
+    # a review only when the App set success on its head) and their commits.
+    # It lasts one hour, and the review step reads GitHub before the Claude
+    # run alone. It ends with the job.
+    - name: Make the token of the review
+      id: token
+      uses: actions/create-github-app-token@v3.3.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ steps.repositories.outputs.repositories }}
+        permission-contents: read
+        permission-pull-requests: read
+        permission-statuses: read
+
+    - name: Read the set again
+      id: plan
+      shell: bash
+      env:
+        REVIEW_TOKEN: ${{ steps.token.outputs.token }}
+      run: |
+        timeout --kill-after=1m 3m \
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" plan
+
     # The skill that Claude follows, at the commit of the release of OCR whose
     # CLI the next step installs. open-code-review/post checks out the poster
     # at the same commit (test_open_code_review.py checks it).
     - name: Check out the skill of OCR
+      if: steps.plan.outputs.pulls != '[]'
       uses: actions/checkout@v7.0.1
       with:
         repository: alibaba/open-code-review
@@ -76,6 +125,7 @@ runs:
     # them together with the commit of the checkout above. The curl options
     # are those of every download of a release (scripts/functions/download.py).
     - name: Install the OCR CLI
+      if: steps.plan.outputs.pulls != '[]'
       shell: bash
       env:
         OCR_VERSION: 1.14.3
@@ -96,6 +146,7 @@ runs:
     # CLAUDE_CLI_VERSION of claude_review.py, which the tests check here and
     # in the workflow of the Claude review of a set.
     - name: Install the Claude CLI
+      if: steps.plan.outputs.pulls != '[]'
       shell: bash
       env:
         CLAUDE_CLI_VERSION: 2.1.327
@@ -106,22 +157,26 @@ runs:
 
     # Every value reaches the script through the environment rather than a
     # `${{ }}` expansion in its source, so it is data the script parses. The
-    # limit holds the Claude run, the two OCR commands and the git commands.
-    - name: Review the pull request
+    # limit holds the Claude run, the OCR commands and the git commands. The
+    # workspace is apart from the directory of the results, which the upload
+    # takes whole.
+    - name: Review the set
+      if: steps.plan.outputs.pulls != '[]'
       shell: bash
       env:
-        REVIEW_TOKEN: ${{ github.token }}
+        REVIEW_TOKEN: ${{ steps.token.outputs.token }}
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-code-oauth-token }}
+        REVIEW_PULLS: ${{ steps.plan.outputs.pulls }}
         REVIEW_OCR: ${{ runner.temp }}/ocr/ocr
         REVIEW_SKILL: ${{ github.workspace }}/open-code-review/skills/open-code-review-delegate/SKILL.md
-        REVIEW_WORKSPACE: ${{ runner.temp }}/open-code-review
+        REVIEW_WORKSPACE: ${{ runner.temp }}/open-code-review-workspace
       run: |
         timeout --kill-after=1m 80m \
-          python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --result "$RUNNER_TEMP/ocr-result.json" --errors "$RUNNER_TEMP/ocr-errors.log" --plan "$RUNNER_TEMP/ocr-plan.json" --status "$RUNNER_TEMP/ocr-status.json"
+          python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --results "$RUNNER_TEMP/open-code-review"
 
-    # The files that the review step wrote, for the post job: also after a
-    # failure, so that it posts the cause, and after a cancellation, so that
-    # it sets the status failure on the head. A run that stopped before the
+    # The files that the review step wrote, for the post jobs: also after a
+    # failure, so that they post the cause, and after a cancellation, so that
+    # they set the status failure on the heads. A run that stopped before the
     # review step uploads nothing. A job that runs again replaces the
     # artifact of its earlier attempt.
     - name: Upload the result of the review
@@ -130,11 +185,7 @@ runs:
       uses: actions/upload-artifact@v7.0.2
       with:
         name: open-code-review
-        path: |
-          ${{ runner.temp }}/ocr-result.json
-          ${{ runner.temp }}/ocr-errors.log
-          ${{ runner.temp }}/ocr-plan.json
-          ${{ runner.temp }}/ocr-status.json
+        path: ${{ runner.temp }}/open-code-review/
         if-no-files-found: ignore
         overwrite: true
         retention-days: 7

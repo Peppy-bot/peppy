@@ -1163,21 +1163,49 @@ class Commands(unittest.TestCase):
         self.assertEqual(api.calls, [])
         self.assertIn("The edit ticked no box", output.getvalue())
 
+    def post_environment(self, repository="peppy", number="42"):
+        """The variables of the last step of the post job of a pull request,
+        in a run of the workflow `OpenCodeReview set` of peppy-superproject:
+        the matrix of the job gives the pull request, not the event."""
+        return {
+            "GITHUB_REPOSITORY": "Peppy-bot/peppy-superproject",
+            "GITHUB_EVENT_NAME": "repository_dispatch",
+            "REVIEW_REPOSITORY": repository,
+            "REVIEW_NUMBER": number,
+            "REVIEW_TOKEN": "ghs_token",
+        }
+
     def test_the_offer_command_writes_the_box(self):
         api = FakeGitHub(comments=[summary_comment(11)], threads=[thread_node()])
-        with tempfile.TemporaryDirectory() as root:
-            environment = self.environment(
-                root,
-                "pull_request_target",
-                {"action": "synchronize", "pull_request": {"number": 42}},
-            )
-            with (
-                patch.dict("os.environ", environment, clear=True),
-                patch("suggestions.GitHubApi", lambda token: api),
-                patch("sys.stdout", io.StringIO()),
-            ):
-                self.assertEqual(suggestions.main(["offer"]), 0)
+        with (
+            patch.dict("os.environ", self.post_environment(), clear=True),
+            patch("suggestions.GitHubApi", lambda token: api),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            self.assertEqual(suggestions.main(["offer"]), 0)
         self.assertIn(open_code_review.APPLY_MARKER, api.body_of(11))
+
+    def test_the_offer_command_needs_a_pull_request_of_a_reviewed_repository(self):
+        for repository, number, message in (
+            ("mujoco", "42", "not of `mujoco`"),
+            ("peppy", "x", "REVIEW_NUMBER is a number, not `x`"),
+            ("peppy", "0", "names no pull request"),
+        ):
+            with self.subTest(repository=repository, number=number):
+                api = FakeGitHub(comments=[summary_comment(11)])
+                output = io.StringIO()
+                with (
+                    patch.dict(
+                        "os.environ",
+                        self.post_environment(repository, number),
+                        clear=True,
+                    ),
+                    patch("suggestions.GitHubApi", lambda token, api=api: api),
+                    patch("sys.stdout", output),
+                ):
+                    self.assertEqual(suggestions.main(["offer"]), 1)
+                self.assertEqual(api.calls, [])
+                self.assertIn(message, output.getvalue())
 
     def test_a_call_that_fails_fails_the_command(self):
         api = FakeGitHub(
@@ -1185,18 +1213,12 @@ class Commands(unittest.TestCase):
             fail={("GET", f"{REPOSITORY}/pulls/42"): ApiError("GET", 502, "Bad")},
         )
         output = io.StringIO()
-        with tempfile.TemporaryDirectory() as root:
-            environment = self.environment(
-                root,
-                "pull_request_target",
-                {"action": "synchronize", "pull_request": {"number": 42}},
-            )
-            with (
-                patch.dict("os.environ", environment, clear=True),
-                patch("suggestions.GitHubApi", lambda token: api),
-                patch("sys.stdout", output),
-            ):
-                self.assertEqual(suggestions.main(["offer"]), 1)
+        with (
+            patch.dict("os.environ", self.post_environment(), clear=True),
+            patch("suggestions.GitHubApi", lambda token: api),
+            patch("sys.stdout", output),
+        ):
+            self.assertEqual(suggestions.main(["offer"]), 1)
         self.assertIn("::error::A call to GitHub failed", output.getvalue())
 
     def test_another_command_is_an_error(self):
@@ -1206,8 +1228,12 @@ class Commands(unittest.TestCase):
 
     def test_the_script_runs_as_the_actions_run_it(self):
         """The actions run the file as a script, with no module of the tests
-        imported before it."""
-        for command in ("offer", "apply"):
+        imported before it. The post job gives `offer` its pull request, and
+        the event gives the one of `apply`."""
+        for command, variable in (
+            ("offer", "REVIEW_NUMBER"),
+            ("apply", "GITHUB_REPOSITORY"),
+        ):
             with self.subTest(command=command):
                 run = subprocess.run(
                     [sys.executable, str(HERE / "suggestions.py"), command],
@@ -1218,7 +1244,7 @@ class Commands(unittest.TestCase):
                 )
                 self.assertEqual(run.returncode, 1, run.stderr)
                 self.assertEqual(run.stderr, "")
-                self.assertIn("GITHUB_REPOSITORY is not set", run.stdout)
+                self.assertIn(f"{variable} is not set", run.stdout)
 
 
 # The actions and the jobs -----------------------------------------------------------
