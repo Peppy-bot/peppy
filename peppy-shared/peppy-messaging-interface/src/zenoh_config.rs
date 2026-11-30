@@ -20,11 +20,90 @@ use crate::zenohd::ZenohNetProtocol;
 use config::namespace::Namespace;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The longest wait between two attempts of a session to reach its router
 /// again: a session reconnects within this long of the router accepting
 /// connections.
 pub const SESSION_RECONNECT_PERIOD_MAX_MS: u64 = 4000;
+
+/// How long a link gives a message of a QoS profile that drops (`sensor_data`
+/// and `standard`) to find room in its transmit queue. A link whose queue
+/// stays full for longer drops the message, and tells neither its publisher
+/// nor its subscriber.
+///
+/// By zenoh's own config the transmit queue of a link holds two batches for
+/// each priority, and a `sensor_data` message takes a batch of its own. So a
+/// message finds no room while the task that writes the batches to the link
+/// does not run, as on a host with no free core, and while the reader at the
+/// other end of the link takes no message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DropWait {
+    /// Zenoh's own wait, 1 ms: a deployed session or router sheds the
+    /// messages a link cannot carry in time.
+    #[default]
+    Deployed,
+    /// [`HARNESS_DROP_WAIT`], 1 s: a session or a router of a test harness
+    /// waits that long for its link to have room, so the load of the host
+    /// slows a test and does not change the messages the test and its node
+    /// receive. A link that gets no room for the whole wait drops the
+    /// message, as a deployed one does.
+    Harness,
+    /// A wait of the caller's choice. A test that proves that a link holds a
+    /// message until the link has room gives a wait that only a failure of
+    /// the test reaches, so the result does not depend on the speed of the
+    /// host. Zenoh's config holds a wait of `i64::MAX` microseconds at most,
+    /// about 292,000 years: a longer wait renders as that one.
+    UpTo(Duration),
+}
+
+/// The wait of [`DropWait::Harness`], a thousand times zenoh's own.
+///
+/// It is long against the time a host with no free core takes to run the
+/// task that empties a transmit queue, which is the wait a harness is for: a
+/// message leaves the moment its link has room.
+///
+/// It is short against the time a test waits for an answer, because a link
+/// that never gets room holds the thread of its publisher for the whole
+/// wait. A node that still publishes while its test ends is such a
+/// publisher: the session at the other end of its link is gone.
+pub const HARNESS_DROP_WAIT: Duration = Duration::from_secs(1);
+
+/// Where zenoh's config holds the wait of a message that may drop, in
+/// microseconds: the path that [`build_zenoh_config`] writes the wait to, and
+/// that `Config::get_json` reads it from.
+pub(crate) const WAIT_BEFORE_DROP_KEY: &str =
+    "transport/link/tx/queue/congestion_control/drop/wait_before_drop";
+
+impl DropWait {
+    /// The value of zenoh's `wait_before_drop`, in microseconds, or `None`
+    /// for the wait zenoh has when the key is absent. Zenoh reads the value
+    /// as an `i64`.
+    fn wait_before_drop_micros(self) -> Option<i64> {
+        let wait = match self {
+            Self::Deployed => return None,
+            Self::Harness => HARNESS_DROP_WAIT,
+            Self::UpTo(wait) => wait,
+        };
+        Some(i64::try_from(wait.as_micros()).unwrap_or(i64::MAX))
+    }
+}
+
+/// The wait of a message that may drop that zenoh reads from `config`, in
+/// microseconds, as JSON text.
+#[cfg(test)]
+pub(crate) fn wait_before_drop_in(config: &zenoh::config::Config) -> String {
+    config
+        .get_json(WAIT_BEFORE_DROP_KEY)
+        .expect("zenoh has a wait of a message that may drop in each config")
+}
+
+/// Zenoh's own wait of a message that may drop, in microseconds, as JSON
+/// text: the wait of [`DropWait::Deployed`].
+#[cfg(test)]
+pub(crate) fn zenoh_wait_before_drop() -> String {
+    wait_before_drop_in(&zenoh::config::Config::default())
+}
 
 /// TLS material for a `tls/` (or `quic/`) session, rendered into the zenoh
 /// `transport.link.tls` block. One type serves every role: a router/listener
@@ -111,7 +190,7 @@ pub async fn probe_tls_reachable(
     host: &str,
     port: u16,
     tls: &TlsConfig,
-    timeout: std::time::Duration,
+    timeout: Duration,
 ) -> Result<(), String> {
     use std::sync::Arc;
     use tokio_rustls::TlsConnector;
@@ -338,6 +417,9 @@ pub(crate) struct ZenohConfigSpec {
     /// which are short-lived or process-scoped and have nothing to correlate
     /// across restarts. Unpinned, zenoh mints a fresh random zid on every start.
     pub id: Option<RouterId>,
+    /// How long each link of the session or router holds a message of a QoS
+    /// profile that drops before it drops the message.
+    pub drop_wait: DropWait,
 }
 
 /// Builds the JSON5-equivalent config value for a session or the router.
@@ -433,10 +515,25 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
         if tls.connect_identity.is_some() || tls.require_client_certificate {
             tls_json["enable_mtls"] = json!(true);
         }
-        config["transport"] = json!({ "link": { "tls": tls_json } });
+        config["transport"]["link"]["tls"] = tls_json;
+    }
+
+    // The wait of a message that may drop, in each link's transmit queue.
+    // Rendered only for a wait other than zenoh's own, so a deployed config
+    // carries no transmit key.
+    if let Some(micros) = spec.drop_wait.wait_before_drop_micros() {
+        *json_entry(&mut config, WAIT_BEFORE_DROP_KEY) = json!(micros);
     }
 
     config
+}
+
+/// The entry of `config` at the `/`-separated `path`. Each object on the way
+/// that is absent is made empty first; a value on the way that is not an
+/// object makes it panic, which a config that this module renders never has.
+fn json_entry<'a>(config: &'a mut serde_json::Value, path: &str) -> &'a mut serde_json::Value {
+    path.split('/')
+        .fold(config, |object, member| &mut object[member])
 }
 
 /// Serializes a spec to a JSON string (valid JSON5) for the zenohd config file.
@@ -482,6 +579,8 @@ pub(crate) fn render_probe_config(
         // A probe session is opened, used once, and dropped, so it has no
         // identity worth correlating across restarts.
         id: None,
+        // A probe publishes nothing.
+        drop_wait: DropWait::Deployed,
     })
 }
 
@@ -507,6 +606,8 @@ pub(crate) fn render_probe_config(
 /// and test, and would let a caller silently fall back to zenoh's fresh-random
 /// zid, which makes the router anonymous to anything observing its sessions
 /// (see [`RouterId`]).
+///
+/// The spec has the wait of a deployed router, [`DropWait::Deployed`].
 pub(crate) fn router_spec(
     protocol: ZenohNetProtocol,
     host: &str,
@@ -529,6 +630,7 @@ pub(crate) fn router_spec(
         // the application sessions instead.
         namespace: None,
         id: Some(id.clone()),
+        drop_wait: DropWait::Deployed,
     }
 }
 
@@ -599,6 +701,7 @@ mod tests {
             tls: None,
             namespace: None,
             id: None,
+            drop_wait: DropWait::Deployed,
         }
     }
 
@@ -652,6 +755,7 @@ mod tests {
             tls: None,
             namespace: None,
             id: None,
+            drop_wait: DropWait::Deployed,
         });
 
         assert_eq!(cfg["mode"], "client");
@@ -677,6 +781,7 @@ mod tests {
             tls: None,
             namespace: None,
             id: None,
+            drop_wait: DropWait::Deployed,
         });
 
         assert_eq!(cfg["mode"], "client");
@@ -695,6 +800,7 @@ mod tests {
             tls: None,
             namespace: None,
             id: Some(test_router_id()),
+            drop_wait: DropWait::Deployed,
         });
 
         assert_eq!(cfg["mode"], "router");
@@ -765,6 +871,7 @@ mod tests {
                 tls: None,
                 namespace: None,
                 id: None,
+                drop_wait: DropWait::Deployed,
             })
             .get("id")
             .is_none()
@@ -846,6 +953,7 @@ mod tests {
             tls: Some(TlsConfig::client(PathBuf::from("/certs/ca.pem"))),
             namespace: None,
             id: None,
+            drop_wait: DropWait::Deployed,
         });
         let tls = &cfg["transport"]["link"]["tls"];
         assert_eq!(tls["root_ca_certificate"], "/certs/ca.pem");
@@ -875,6 +983,7 @@ mod tests {
             )),
             namespace: None,
             id: None,
+            drop_wait: DropWait::Deployed,
         });
         let tls = &cfg["transport"]["link"]["tls"];
         assert_eq!(tls["root_ca_certificate"], "/peer/ca.crt");
@@ -1053,6 +1162,96 @@ mod tests {
         zenoh::config::Config::from_json5(&s).expect("federated router config parses");
     }
 
+    // ---- The wait of a message that may drop ----
+
+    /// The wait zenoh reads from the rendered `spec`, as JSON text.
+    fn wait_before_drop_zenoh_reads(spec: &ZenohConfigSpec) -> String {
+        wait_before_drop_in(&render_config(spec))
+    }
+
+    /// The wait zenoh reads from a peer config with `drop_wait`, as JSON
+    /// text.
+    fn peer_wait_before_drop(drop_wait: DropWait) -> String {
+        wait_before_drop_zenoh_reads(&ZenohConfigSpec {
+            drop_wait,
+            ..peer_spec(true, true)
+        })
+    }
+
+    /// A harness config holds a message that may drop for
+    /// [`HARNESS_DROP_WAIT`], under the key zenoh reads the wait from. Zenoh's
+    /// config refuses a key it does not know, and the wait is read back from
+    /// the parsed config, so a key zenoh ignores cannot pass.
+    #[test]
+    fn a_harness_config_renders_the_drop_wait_that_zenoh_reads() {
+        assert_eq!(
+            peer_wait_before_drop(DropWait::Harness),
+            "1000000",
+            "1 s in microseconds"
+        );
+    }
+
+    /// A wait of the caller's choice renders as it is. A wait that zenoh's
+    /// config cannot hold renders as the longest one it holds.
+    #[test]
+    fn a_wait_of_the_callers_choice_renders_up_to_the_longest_one_zenoh_holds() {
+        assert_eq!(
+            peer_wait_before_drop(DropWait::UpTo(Duration::from_secs(3600))),
+            "3600000000",
+            "1 h in microseconds"
+        );
+        assert_eq!(
+            peer_wait_before_drop(DropWait::UpTo(Duration::MAX)),
+            i64::MAX.to_string()
+        );
+    }
+
+    /// A deployed config renders no transmit key, so zenoh keeps its own
+    /// wait, which is far shorter than the harness one.
+    #[test]
+    fn a_deployed_config_keeps_the_drop_wait_of_zenoh() {
+        let cfg = build_zenoh_config(&peer_spec(true, true));
+        assert!(
+            cfg.get("transport").is_none(),
+            "a deployed plaintext config renders no transport block: {cfg}"
+        );
+        let zenoh_wait = zenoh_wait_before_drop();
+        assert_eq!(peer_wait_before_drop(DropWait::Deployed), zenoh_wait);
+        let zenoh_wait = Duration::from_micros(zenoh_wait.parse().expect("microseconds"));
+        assert!(
+            zenoh_wait < HARNESS_DROP_WAIT,
+            "the harness wait must be the longer one: zenoh waits {zenoh_wait:?}"
+        );
+    }
+
+    /// The TLS material and the wait are two entries of one `transport.link`
+    /// block: neither replaces the other.
+    #[test]
+    fn a_tls_config_keeps_its_tls_block_beside_the_drop_wait() {
+        let spec = ZenohConfigSpec {
+            drop_wait: DropWait::Harness,
+            ..router_spec(
+                ZenohNetProtocol::Tls,
+                "0.0.0.0",
+                7447,
+                false,
+                Vec::new(),
+                Some(TlsConfig::server(
+                    PathBuf::from("/certs/leaf.pem"),
+                    PathBuf::from("/certs/leaf.key"),
+                )),
+                &test_router_id(),
+            )
+        };
+
+        let cfg = build_zenoh_config(&spec);
+        assert_eq!(
+            cfg["transport"]["link"]["tls"]["listen_certificate"],
+            "/certs/leaf.pem"
+        );
+        assert_eq!(wait_before_drop_zenoh_reads(&spec), "1000000");
+    }
+
     // ---- Workspace session namespace rendering ----
 
     /// The `namespace` key is rendered for application sessions (`Peer`/`Client`)
@@ -1084,6 +1283,7 @@ mod tests {
             tls: None,
             namespace: Some(ns.clone()),
             id: None,
+            drop_wait: DropWait::Deployed,
         });
         assert_eq!(client["namespace"], ns.as_str());
 
@@ -1098,6 +1298,7 @@ mod tests {
             tls: None,
             namespace: Some(ns),
             id: Some(test_router_id()),
+            drop_wait: DropWait::Deployed,
         });
         assert!(
             router.get("namespace").is_none(),

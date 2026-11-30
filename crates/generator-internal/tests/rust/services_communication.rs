@@ -102,9 +102,10 @@ async fn run_single_exposer_service_flow(
     consumer_main: &str,
     exposer_main: &str,
 ) -> ConsumerExposerOutput {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
     let consumer = prepare_uvc_camera_consumer(
         &router_host,
@@ -351,9 +352,10 @@ fn main() -> Result<()> {
 async fn services_communication_multiple_exposed_instances_bound_slot_routes_to_bound_one(
     #[case] topology: crate::helpers::LocalNodesTopology,
 ) {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let service = ServicePair::enable_camera();

@@ -216,9 +216,10 @@ async fn run_move_arm_flow(
     consumer_main: &str,
     exposer_main: &str,
 ) -> ConsumerExposerOutput {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
     let consumer = prepare_brain_consumer(
         &router_host,
@@ -255,9 +256,10 @@ async fn actions_pinned_binding_routes_to_bound_instance_of_two() {
     const GOAL_ROUNDS: usize = 3;
     let topology = crate::helpers::LocalNodesTopology::Peer;
 
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Consumer (client) project: one pinned slot, bound to the left arm.
@@ -1512,9 +1514,10 @@ fn main() -> Result<()> {
 async fn actions_communication_producer_sigkill_unblocks_drain_and_abandons(
     #[case] topology: crate::helpers::LocalNodesTopology,
 ) {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let consumer_main = r#"
@@ -1770,9 +1773,10 @@ const ARM_CONTRACT_FAILURE_KINDS: &[(&str, &str)] = &[
 async fn actions_communication_via_contract_slot(
     #[case] topology: crate::helpers::LocalNodesTopology,
 ) {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Consumer (client) project: one contract slot, bound to the exposer.
@@ -2118,9 +2122,10 @@ fn main() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn actions_refined_producer_interoperates_with_generic_consumer() {
     let topology = crate::helpers::LocalNodesTopology::Peer;
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let contract_action: NativeExposedAction =

@@ -14,6 +14,7 @@ import pytest
 import peppylib.testing as peppy_testing
 from peppylib import (
     ActionMessenger,
+    DropWait,
     PeerInfo,
     ProducerRef,
     QoSProfile,
@@ -35,6 +36,7 @@ from peppylib.testing import (
     MockServiceCore,
     PublisherReadiness,
     TestTopicPublisher,
+    connect_messenger,
     wait_action_reachable,
     wait_service_reachable,
 )
@@ -465,6 +467,50 @@ async def test_harness_core_shutdown_propagates_setup_error(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_each_session_of_a_harness_has_the_harness_drop_wait(tmp_path):
+    """Every session of a harness opens with the harness wait of a message
+    of a QoS profile that drops: the sessions a router opens, by either
+    entry point, and the session of the node the harness boots. A node that
+    runs with no harness keeps the wait of a deployed session. Mirrors the
+    Rust test of the same name."""
+    from peppylib import NodeRunner
+
+    async with await EphemeralRouter.start() as router:
+        mock_session = await router.connect()
+        assert await mock_session.drop_wait() == DropWait.Harness
+        host, port = router.connection_target()
+        task_session = await connect_messenger(host, port)
+        assert await task_session.drop_wait() == DropWait.Harness
+
+        peppy_config_path = _write_peppy_config(tmp_path)
+
+        async def setup(params, node_runner):
+            return []
+
+        harness = await HarnessCore.start(
+            peppy_config_path,
+            StandaloneConfig()
+            .with_messaging(router.host, router.port)
+            .with_instance_id("harness_node"),
+            [],
+            setup,
+        )
+        try:
+            node_session = harness.node_runner.messenger()
+            assert await node_session.drop_wait() == DropWait.Harness
+        finally:
+            await harness.shutdown()
+
+        standalone = await NodeRunner.new_standalone(
+            str(peppy_config_path),
+            StandaloneConfig()
+            .with_messaging(router.host, router.port)
+            .with_instance_id(CALLER_INSTANCE),
+        )
+        assert await standalone.messenger().drop_wait() == DropWait.Deployed
+
+
+@pytest.mark.asyncio
 async def test_harness_core_node_reads_the_setup_budget_of_its_manifest(tmp_path):
     """The node under the harness, like a standalone node, reads the setup
     budget its manifest declares, and the default setup budget without one."""
@@ -803,7 +849,8 @@ def _fake_connect_attempts(monkeypatch, failures: int) -> tuple[list, list]:
 
     class _FlakyMessengerHandle:
         @staticmethod
-        async def from_host_port(host, port):
+        async def from_host_port(host, port, drop_wait):
+            assert drop_wait == DropWait.Harness
             attempts.append((host, port))
             if len(attempts) <= failures:
                 raise RuntimeError(f"connect attempt {len(attempts)} failed")

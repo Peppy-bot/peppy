@@ -181,9 +181,10 @@ async fn routed_late_reply_is_discarded_after_caller_timeout() {
 }
 
 async fn run_routed_late_reply(recorder: &Arc<Recorder>) {
-    let mut router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("start zenohd");
+    let mut router =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("start zenohd");
     let namespace = config::namespace::Namespace::parse("late-reply-workspace").unwrap();
     // Namespace-scoped clients have neither listeners nor gossip links. The
     // producer and caller can exchange replies only through this router.

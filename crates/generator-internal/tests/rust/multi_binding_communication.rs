@@ -63,9 +63,10 @@ const CONSUMED_SERVICE_REQUEST_FORMAT: &str = r#"{ enable: "bool" }"#;
 async fn one_or_more_slot_fans_in_topics_and_directs_services(
     #[case] topology: crate::helpers::LocalNodesTopology,
 ) {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Consumer project: one `one_or_more` slot, consumed as a topic

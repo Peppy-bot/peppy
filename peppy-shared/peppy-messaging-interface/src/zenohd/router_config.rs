@@ -6,7 +6,9 @@
 use super::ZenohNetProtocol;
 use crate::error::{Error, Result};
 use crate::router_id::RouterId;
-use crate::zenoh_config::{TlsConfig, render_config_string, router_spec};
+use crate::zenoh_config::{
+    DropWait, TlsConfig, ZenohConfigSpec, render_config_string, router_spec,
+};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -90,9 +92,10 @@ impl Drop for RenderedRouterConfig {
 /// federates this router to those upstream routers (empty for a standalone
 /// router); see [`crate::zenoh_config::router_spec`].
 ///
-/// `router_id` pins the spawned router's transport identity. It is ignored on
-/// the `ZENOH_CONFIG` path, where the operator owns the whole config including
-/// whatever `id` it does or does not carry.
+/// `router_id` pins the spawned router's transport identity, and `drop_wait`
+/// is how long each of its links holds a message that may drop. Both are
+/// ignored on the `ZENOH_CONFIG` path, where the operator owns the whole
+/// config including whatever `id` and waits it does or does not carry.
 pub(crate) fn router_config_file(
     protocol: ZenohNetProtocol,
     host: &str,
@@ -100,28 +103,53 @@ pub(crate) fn router_config_file(
     connect_endpoints: Vec<String>,
     tls: Option<TlsConfig>,
     router_id: &RouterId,
+    drop_wait: DropWait,
 ) -> Result<RouterConfigFile> {
     if let Some(config_path) = config_override() {
         return Ok(RouterConfigFile::Unowned(config_path));
     }
 
-    // The router seeds gossip discovery for the peer mesh, so gossip stays on;
-    // multicast is off everywhere (see `crate::zenoh_config`). The router listens
-    // on `host` as given. Shares `router_spec` with the out-of-process render
-    // path (`render_router_config`).
-    let config_content = render_config_string(&router_spec(
+    let config_content = render_managed_router_config(
         protocol,
         host,
         messaging_port,
-        true,
         connect_endpoints,
         tls,
         router_id,
-    ));
+        drop_wait,
+    );
 
     RenderedRouterConfig::write(&std::env::temp_dir(), messaging_port, &config_content)
         .map(RouterConfigFile::Rendered)
         .map_err(|e| Error::ConfigurationError(format!("Failed to write zenohd config: {e}")))
+}
+
+/// The config of a router that peppy starts, as the text of its file. The
+/// router seeds gossip discovery for the peer mesh, so gossip stays on;
+/// multicast is off everywhere (see `crate::zenoh_config`). The router listens
+/// on `host` as given. Shares `router_spec` with the out-of-process render
+/// path (`render_router_config`).
+fn render_managed_router_config(
+    protocol: ZenohNetProtocol,
+    host: &str,
+    messaging_port: u16,
+    connect_endpoints: Vec<String>,
+    tls: Option<TlsConfig>,
+    router_id: &RouterId,
+    drop_wait: DropWait,
+) -> String {
+    render_config_string(&ZenohConfigSpec {
+        drop_wait,
+        ..router_spec(
+            protocol,
+            host,
+            messaging_port,
+            true,
+            connect_endpoints,
+            tls,
+            router_id,
+        )
+    })
 }
 
 /// The operator-pinned router config path from `ZENOH_CONFIG`, if set. When
@@ -145,6 +173,7 @@ pub(crate) fn config_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zenoh_config::{HARNESS_DROP_WAIT, wait_before_drop_in, zenoh_wait_before_drop};
 
     fn mode_of(path: &Path) -> u32 {
         std::fs::metadata(path)
@@ -152,6 +181,39 @@ mod tests {
             .permissions()
             .mode()
             & 0o777
+    }
+
+    /// The text of a managed router's config on `tcp/127.0.0.1:7448`, with
+    /// `drop_wait`.
+    fn managed_router_config(drop_wait: DropWait) -> String {
+        render_managed_router_config(
+            ZenohNetProtocol::Tcp,
+            "127.0.0.1",
+            7448,
+            Vec::new(),
+            None,
+            &RouterId::parse("7f3a9c1e").expect("a valid router id literal"),
+            drop_wait,
+        )
+    }
+
+    /// The router of a test harness relays the messages of its sessions until
+    /// they link to each other, so it holds a message that may drop as long
+    /// as they do. The router of a deployment keeps zenoh's own wait.
+    #[test]
+    fn a_managed_router_config_carries_the_drop_wait_it_was_given() {
+        let wait_of = |drop_wait| {
+            wait_before_drop_in(
+                &zenoh::config::Config::from_json5(&managed_router_config(drop_wait))
+                    .expect("zenoh accepts the config of a managed router"),
+            )
+        };
+
+        assert_eq!(
+            wait_of(DropWait::Harness),
+            HARNESS_DROP_WAIT.as_micros().to_string()
+        );
+        assert_eq!(wait_of(DropWait::Deployed), zenoh_wait_before_drop());
     }
 
     #[test]

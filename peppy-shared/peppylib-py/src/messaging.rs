@@ -19,7 +19,7 @@ use config::failure_kind::{FailureKindName, PeppyFailureKind};
 use config::namespace::Namespace;
 use peppylib::PeppyError;
 use peppylib::messaging::{Failure, MessengerHandle, PeerInfo, ProducerRef, SessionScope};
-use pmi::{MessengerBackend, ZenohAdapter, ZenohdInstance};
+use pmi::{DropWait, MessengerBackend, ZenohAdapter, ZenohdInstance};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -209,6 +209,45 @@ where
     })
 }
 
+/// How long a link holds a message of a QoS profile that drops (`sensor_data`
+/// and `standard`) before it drops the message, as `pmi::DropWait`:
+/// `Deployed` is zenoh's own wait, 1 ms, and `Harness` waits up to 1 s
+/// (`pmi::HARNESS_DROP_WAIT`) for the link to have room, which is what each
+/// session and the router of a test harness run with. A publish to a link
+/// that never gets room waits that whole second, and the link then drops
+/// the message. Python names these two waits only: a wait of the caller's
+/// choice, `pmi::DropWait::UpTo`, is for the Rust tests of `pmi`.
+#[pyclass(name = "DropWait", eq, eq_int, from_py_object)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PyDropWait {
+    Deployed,
+    Harness,
+}
+
+impl From<PyDropWait> for DropWait {
+    fn from(drop_wait: PyDropWait) -> Self {
+        match drop_wait {
+            PyDropWait::Deployed => Self::Deployed,
+            PyDropWait::Harness => Self::Harness,
+        }
+    }
+}
+
+impl TryFrom<DropWait> for PyDropWait {
+    type Error = PyErr;
+
+    fn try_from(drop_wait: DropWait) -> PyResult<Self> {
+        match drop_wait {
+            DropWait::Deployed => Ok(Self::Deployed),
+            DropWait::Harness => Ok(Self::Harness),
+            DropWait::UpTo(wait) => Err(PyValueError::new_err(format!(
+                "the session holds a message that may drop for up to {wait:?}, a wait that no \
+                 DropWait of Python names"
+            ))),
+        }
+    }
+}
+
 /// Python wrapper for `ZenohdInstance` - an ephemeral zenohd router for testing.
 ///
 /// Use as an async context manager (`async with`) or call `stop()` explicitly
@@ -228,16 +267,22 @@ impl PyZenohdInstance {
     /// If port is None, an available port will be automatically selected.
     /// If port is Some, that specific port will be used.
     ///
+    /// `drop_wait` is how long each link of the router holds a message that
+    /// may drop. A test harness passes `DropWait.Harness`: the router then
+    /// holds a message it relays for up to 1 s until the link has room, and
+    /// drops the message after that.
+    ///
     /// Returns a `ZenohdInstance` that automatically stops the router when dropped.
     #[staticmethod]
-    #[pyo3(signature = (host, port=None))]
+    #[pyo3(signature = (host, port=None, drop_wait=PyDropWait::Deployed))]
     fn start_ephemeral(
         py: Python<'_>,
         host: String,
         port: Option<u16>,
+        drop_wait: PyDropWait,
     ) -> PyResult<Bound<'_, PyAny>> {
         crate::py_future::future_into_py(py, async move {
-            let instance = ZenohAdapter::start_router_ephemeral(&host, port)
+            let instance = ZenohAdapter::start_router_ephemeral(&host, port, drop_wait.into())
                 .await
                 .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
 
@@ -312,14 +357,38 @@ pub struct PyMessengerHandle {
 
 #[pymethods]
 impl PyMessengerHandle {
-    /// Connect to a messenger at the specified host and port.
+    /// Connect to a messenger at the specified host and port. `drop_wait` is
+    /// how long each link of the session holds a message that may drop; a
+    /// test harness passes `DropWait.Harness`.
     #[staticmethod]
-    fn from_host_port(py: Python<'_>, host: String, port: u16) -> PyResult<Bound<'_, PyAny>> {
+    #[pyo3(signature = (host, port, drop_wait=PyDropWait::Deployed))]
+    fn from_host_port(
+        py: Python<'_>,
+        host: String,
+        port: u16,
+        drop_wait: PyDropWait,
+    ) -> PyResult<Bound<'_, PyAny>> {
         crate::py_future::future_into_py(py, async move {
             let handle = MessengerHandle::connect(&host, port)
+                .drop_wait(drop_wait.into())
                 .await
                 .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
             Ok(Self { inner: handle })
+        })
+    }
+
+    /// How long each link of the session holds a message of a QoS profile
+    /// that drops before it drops the message: the wait the open session
+    /// opened with. `None` while no session is open, and for a session with
+    /// no transport.
+    fn drop_wait<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let handle = self.inner.clone();
+        crate::py_future::future_into_py(py, async move {
+            handle
+                .drop_wait()
+                .await
+                .map(PyDropWait::try_from)
+                .transpose()
         })
     }
 
@@ -376,6 +445,7 @@ pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
         "FeedbackOverflowError",
         parent_module.py().get_type::<FeedbackOverflowError>(),
     )?;
+    messaging_module.add_class::<PyDropWait>()?;
     messaging_module.add_class::<PyZenohdInstance>()?;
     messaging_module.add_class::<PyMessengerHandle>()?;
     messaging_module.add_class::<PyTopicMessage>()?;

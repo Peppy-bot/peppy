@@ -41,6 +41,7 @@ from typing import Any, Protocol, Self
 from peppylib import (
     ActionMessenger,
     ConcurrentAction,
+    DropWait,
     GoalContext,
     MessengerHandle,
     NodeRunner,
@@ -247,21 +248,37 @@ async def acquire_mesh_serial() -> asyncio.Lock:
     return lock
 
 
+async def _start_harness_router(host: str, port: int | None) -> ZenohdInstance:
+    """Start the router of a test mesh on ``host``: it gives each message it
+    relays up to 1 s to find room on its link (``DropWait.Harness``)."""
+    return await ZenohdInstance.start_ephemeral(host, port, DropWait.Harness)
+
+
 async def connect_messenger(host: str, port: int) -> MessengerHandle:
-    """Open a gossip-peer session against ``host:port``, retrying the
-    first-connect races a just-ready router can still lose."""
+    """Open a gossip-peer session of a test mesh against ``host:port``,
+    retrying the first-connect races a just-ready router can still lose. The
+    session gives each message of a QoS profile that drops up to 1 s to find
+    room on its link (``DropWait.Harness``)."""
     for _ in range(_CONNECT_RETRIES - 1):
         try:
-            return await MessengerHandle.from_host_port(host, port)
+            return await MessengerHandle.from_host_port(host, port, DropWait.Harness)
         except Exception:  # noqa: BLE001, retried; the final attempt below raises
             await asyncio.sleep(_CONNECT_RETRY_DELAY)
-    return await MessengerHandle.from_host_port(host, port)
+    return await MessengerHandle.from_host_port(host, port, DropWait.Harness)
 
 
 class EphemeralRouter:
     """An external zenohd on an ephemeral port, wrapped for tests: started
     with a real readiness probe (no sleeps), stopped by :meth:`shutdown` /
     ``async with``.
+
+    The router and each session that :meth:`connect` opens give a message of
+    a QoS profile that drops (``sensor_data`` and ``standard``) up to 1 s to
+    find room on its link (``DropWait.Harness``), where a deployed one drops
+    the message after 1 ms. So a host with no free core slows a test, and a
+    link drops a message only when it gets no room for the whole second. A
+    publish to such a link waits that whole second.
+    :class:`HarnessCore` opens the session of its node the same way.
 
     :meth:`start` also holds this loop's mesh-serialization lock for the
     router's lifetime, so concurrent harnesses on one loop run one mesh at a
@@ -283,7 +300,7 @@ class EphemeralRouter:
         prepare_test_process()
         serial = await acquire_mesh_serial()
         try:
-            instance = await ZenohdInstance.start_ephemeral(host, port)
+            instance = await _start_harness_router(host, port)
         except BaseException:
             serial.release()
             raise
@@ -294,7 +311,7 @@ class EphemeralRouter:
         cls, host: str = "127.0.0.1", port: int | None = None
     ) -> EphemeralRouter:
         prepare_test_process()
-        instance = await ZenohdInstance.start_ephemeral(host, port)
+        instance = await _start_harness_router(host, port)
         return cls(instance, None)
 
     @property
@@ -1147,6 +1164,17 @@ class HarnessCore:
     mock construction, config seeding, parameter hydration, and typed
     observation clients.
 
+    The node keeps the QoS its manifest declares for each topic. Its session
+    gives each message of a profile that drops (``sensor_data`` and
+    ``standard``) up to 1 s to find room on its link (``DropWait.Harness``),
+    as the sessions of an :class:`EphemeralRouter` do. So on a host with no
+    free core the harness receives every message the node publishes, and the
+    node every message the harness sends. Two losses stay. A link that gets
+    no room for 1 s drops the message, which takes a reader that reads
+    nothing for that long. And a subscription with
+    ``TopicBuffer.KeepLatest``, which each harness and mock subscription to
+    the node is, drops its oldest unread message when its queue is full.
+
     Teardown contract (:meth:`shutdown`): cancel the node's token → await
     ``setup`` bounded by the shutdown grace (propagating its error if it
     raised; a long-running ``setup`` that parks on the token's subscriptions
@@ -1176,7 +1204,7 @@ class HarnessCore:
         is forwarded to it verbatim (the veneer passes the hydrated typed
         Parameters).
 
-        ``new_standalone`` never consults ``PEPPY_RUNTIME_CONFIG``, so an
+        ``new_in_harness`` never consults ``PEPPY_RUNTIME_CONFIG``, so an
         inherited daemon environment cannot hijack the harness; a set variable
         still draws a warning because the author probably didn't intend it.
         """
@@ -1187,7 +1215,7 @@ class HarnessCore:
                 "environment)",
                 stacklevel=2,
             )
-        node_runner = await NodeRunner.new_standalone(
+        node_runner = await NodeRunner.new_in_harness(
             str(os.fspath(peppy_config_path)), standalone_config
         )
 

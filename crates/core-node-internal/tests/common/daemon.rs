@@ -324,6 +324,7 @@ async fn start_real_core_node_with(
         // node_ready/health services. Mirrors the daemon's
         // `with_router(...).with_namespace(...)` pairing in production.
         Some(config::namespace::Namespace::local()),
+        pmi::DropWait::Deployed,
     )
     .await
     .expect("failed to start zenoh router for test");

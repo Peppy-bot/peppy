@@ -362,9 +362,10 @@ async fn assert_echo_round_trips(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node() {
-    let instance = pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("failed to start zenoh router for test");
+    let instance =
+        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("failed to start zenoh router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- The generated provider.

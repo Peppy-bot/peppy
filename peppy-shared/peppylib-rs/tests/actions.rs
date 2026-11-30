@@ -27,7 +27,7 @@ fn accepted_response(reply: &ActionGoalReply) -> Payload {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_messenger_communication() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
@@ -258,7 +258,7 @@ async fn setup_goal_handshake(
 /// relies on; protect it with a direct test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_feedback_publish_end_signals_channel_closed() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
@@ -308,7 +308,7 @@ async fn action_feedback_publish_end_signals_channel_closed() {
 /// actions.rs that is easy to miss in a refactor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_feedback_publish_end_signals_channel_closed_via_try_next() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
@@ -404,9 +404,10 @@ impl ConcurrentActionFixture {
     /// session, and exposes the action on the server, with a feedback stream
     /// when `has_feedback` is set.
     async fn start(has_feedback: bool) -> (Self, ConcurrentAction) {
-        let router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("failed to start zenoh router for test");
+        let router =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+                .await
+                .expect("failed to start zenoh router for test");
         let server_handle = MessengerHandle::connect(&router.host, router.port)
             .await
             .expect("server handle");
@@ -718,7 +719,7 @@ async fn concurrent_action_abandoned_goal_yields_typed_abandoned() {
 async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned() {
     use pmi::{Messenger, MessengerAdapter, MessengerBackend, Namespace, ZenohNetProtocol};
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
@@ -1076,7 +1077,7 @@ async fn action_contract_scoped_native_and_implemented_do_not_collide() {
     use peppylib::messaging::ActionFeedbackPublisherFactory;
     use tokio::sync::oneshot;
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);
@@ -1223,7 +1224,7 @@ async fn action_wildcard_send_goal_runs_handler_on_winner_only() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::oneshot;
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
         .expect("failed to start zenoh router for test");
     let (host, port) = (instance.host.clone(), instance.port);

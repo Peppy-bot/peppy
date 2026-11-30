@@ -61,9 +61,10 @@ async fn expect_no_payload(sub: &mut Subscription, label: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_node_vs_contract_no_collision() {
     let _lock = ZENOH_SERIAL.lock().await;
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("Failed to start zenohd");
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("Failed to start zenohd");
     instance.messenger().start_session().await.unwrap();
 
     let node_sender = TopicWireSender::new(
@@ -169,9 +170,10 @@ async fn topic_node_vs_contract_no_collision() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_untargeted_subscriber_matches_both_node_and_contract() {
     let _lock = ZENOH_SERIAL.lock().await;
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("Failed to start zenohd");
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("Failed to start zenohd");
     instance.messenger().start_session().await.unwrap();
 
     let node_sender = TopicWireSender::new(
@@ -260,9 +262,10 @@ async fn topic_untargeted_subscriber_matches_both_node_and_contract() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_node_vs_contract_no_collision() {
     let _lock = ZENOH_SERIAL.lock().await;
-    let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-        .await
-        .expect("Failed to start zenohd");
+    let mut instance =
+        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            .await
+            .expect("Failed to start zenohd");
     instance.messenger().start_session().await.unwrap();
 
     let node_server_receiver = ServiceWireReceiver::new(

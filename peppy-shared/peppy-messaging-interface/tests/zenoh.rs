@@ -10,8 +10,9 @@ mod zenoh_tests {
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        DeliverySamples, MessengerBackend, Payload, PresenceScope, PublisherQoS, RouterId,
-        SubscriberBufferSizes, SubscriberQoS, TopicBuffer, ZenohAdapter, ZenohNetProtocol,
+        DeliverySamples, DropWait, MessengerBackend, Payload, PresenceScope, PublisherQoS,
+        RouterId, SubscriberBufferSizes, SubscriberQoS, TopicBuffer, ZenohAdapter,
+        ZenohNetProtocol,
     };
     use std::assert_matches;
     use std::net::{Ipv4Addr, SocketAddr};
@@ -78,9 +79,10 @@ mod zenoh_tests {
         // `instance` owns the zenohd process so we can respawn it on the same
         // port mid-test. We never open a session on it; we only use it to drive
         // the router lifecycle (stop_router / start_router).
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
         let host = instance.host.clone();
         let port = instance.port;
 
@@ -163,9 +165,10 @@ mod zenoh_tests {
         const TOPIC: &str = "direct_link_topic";
         let _lock = ZENOH_SERIAL.lock().await;
 
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
         let host = instance.host.clone();
         let port = instance.port;
 
@@ -258,7 +261,7 @@ mod zenoh_tests {
         const TOPIC: &str = "measured_topic";
         let _lock = ZENOH_SERIAL.lock().await;
 
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("Failed to start zenohd process");
         let host = instance.host.clone();
@@ -369,7 +372,7 @@ mod zenoh_tests {
         const TOPIC: &str = "custom_buffer_topic";
         let _lock = ZENOH_SERIAL.lock().await;
 
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("Failed to start zenohd process");
         let host = instance.host.clone();
@@ -432,9 +435,10 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_publish_before_start_session_fails() {
         let _lock = ZENOH_SERIAL.lock().await;
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
 
         // No start_session: publish should fail.
         let payload = Payload::from_bytes(Bytes::from_static(b"This should fail"));
@@ -456,9 +460,10 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_basic_publish_subscribe() {
         let _lock = ZENOH_SERIAL.lock().await;
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
 
         instance
             .messenger()
@@ -500,9 +505,10 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_multiple_topics() {
         let _lock = ZENOH_SERIAL.lock().await;
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
 
         instance
             .messenger()
@@ -567,9 +573,10 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_multiple_messages_same_topic() {
         let _lock = ZENOH_SERIAL.lock().await;
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
 
         instance
             .messenger()
@@ -618,9 +625,10 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_late_subscription() {
         let _lock = ZENOH_SERIAL.lock().await;
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start zenohd process");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start zenohd process");
 
         instance
             .messenger()
@@ -680,7 +688,7 @@ mod zenoh_tests {
         use pmi::{ActionWireReceiver, ActionWireSender, LivelinessEvent, SenderTarget};
 
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("Failed to start zenohd process");
         let host = instance.host.clone();
@@ -762,7 +770,7 @@ mod zenoh_tests {
         use pmi::{CoreNodePresence, LivelinessEvent, Segment};
 
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("Failed to start zenohd process");
         let host = instance.host.clone();
@@ -845,7 +853,7 @@ mod zenoh_tests {
         };
 
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("Failed to start zenohd process");
         let host = instance.host.clone();
@@ -972,9 +980,10 @@ mod zenoh_tests {
         let _lock = ZENOH_SERIAL.lock().await;
         use pmi::{Messenger, MessengerAdapter, ZenohNetProtocol};
 
-        let mut router_instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("Failed to start router");
+        let mut router_instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+                .await
+                .expect("Failed to start router");
 
         let router_host = router_instance.host.clone();
         let router_port = router_instance.port;
@@ -1032,9 +1041,10 @@ mod zenoh_tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
 
-        let mut instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port))
-            .await
-            .expect("Failed to start router with specific port");
+        let mut instance =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
+                .await
+                .expect("Failed to start router with specific port");
 
         assert_eq!(instance.port, port);
         assert_eq!(instance.host, "127.0.0.1");
@@ -1112,7 +1122,7 @@ mod zenoh_tests {
     async fn same_namespace_delivers_and_different_is_isolated() {
         const TOPIC: &str = "workspace_ns_topic";
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1163,43 +1173,29 @@ mod zenoh_tests {
         }
     }
 
-    /// The receiver of a signed call verifies its proof against the key
-    /// expression and the namespace that its own session reads: zenoh takes
-    /// the namespace off the key expression of an inbound query, so the
-    /// receiver reads the selector that the caller signed.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_namespaced_receiver_verifies_the_proof_of_a_signed_call() {
+    /// The service `stack_reset` of the core node `cn-desk`: its receiver,
+    /// a sender that signs each call to it with a new client key, and the
+    /// public key of that client.
+    fn signed_stack_reset_call() -> (
+        pmi::ServiceWireReceiver,
+        pmi::ServiceWireSender,
+        pmi::ClientPublicKey,
+    ) {
         use pmi::{
             CallReceiver, CallSigning, ClientCredential, ClientKey, SenderTarget, ServiceKind,
-            ServiceQueryKind, ServiceWireReceiver, ServiceWireSender,
+            ServiceWireReceiver, ServiceWireSender,
         };
         use std::sync::Arc;
 
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
-            .await
-            .expect("router");
-        let host = instance.host.clone();
-        let port = instance.port;
         let target = SenderTarget::node("cn-desk", "core").expect("target");
-
-        let daemon = open_namespaced(&host, port, "workspace-a").await;
-        let queryable = daemon
-            .listen_service(
-                &ServiceWireReceiver::new(
-                    "cn-desk",
-                    "brave-otter-1234",
-                    target.clone(),
-                    "stack_reset",
-                    ServiceKind::Service,
-                )
-                .expect("receiver"),
-            )
-            .await
-            .expect("listen");
-        let client = open_namespaced(&host, port, "workspace-a").await;
-        wait_for_subscriber_discovery().await;
-
+        let receiver = ServiceWireReceiver::new(
+            "cn-desk",
+            "brave-otter-1234",
+            target.clone(),
+            "stack_reset",
+            ServiceKind::Service,
+        )
+        .expect("receiver");
         let signer = ClientCredential::new(ClientKey::generate(), None).into_signer();
         let key = signer.public_key();
         let sender = ServiceWireSender::new(
@@ -1215,26 +1211,92 @@ mod zenoh_tests {
             Arc::new(signer),
             CallReceiver::ThisMachine,
         ));
+        (receiver, sender, key)
+    }
+
+    /// Makes the signed call `sender` from `client`, and gives the request
+    /// that `queryable` receives.
+    async fn signed_call_through(
+        client: &ZenohAdapter,
+        sender: &pmi::ServiceWireSender,
+        queryable: &pmi::ServiceQueryable,
+    ) -> pmi::IncomingRequest {
         let _replies = client
             .call_service(
-                &sender,
+                sender,
                 Payload::from_bytes(Bytes::from_static(b"reset")),
-                ServiceQueryKind::UserRequest,
+                pmi::ServiceQueryKind::UserRequest,
                 Some(RECV_TIMEOUT),
             )
             .await
             .expect("call");
+        crate::common::next_request(queryable, "the signed call").await
+    }
 
-        let incoming = crate::common::next_request(&queryable, "the signed call").await;
+    /// Whether the proof of `incoming` verifies against `key`.
+    fn proof_verifies(incoming: &pmi::IncomingRequest, key: &pmi::ClientPublicKey) -> bool {
+        let payload = incoming.payload.as_bytes();
+        let proof = incoming.proof.as_ref().expect("the call carries its proof");
+        proof.verifies(key, &incoming.signed_call(&payload))
+    }
+
+    /// The receiver of a signed call verifies its proof against the key
+    /// expression and the namespace that its own session reads: zenoh takes
+    /// the namespace off the key expression of an inbound query, so the
+    /// receiver reads the selector that the caller signed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_namespaced_receiver_verifies_the_proof_of_a_signed_call() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            .await
+            .expect("router");
+        let host = instance.host.clone();
+        let port = instance.port;
+        let (receiver, sender, key) = signed_stack_reset_call();
+
+        let daemon = open_namespaced(&host, port, "workspace-a").await;
+        let queryable = daemon.listen_service(&receiver).await.expect("listen");
+        let client = open_namespaced(&host, port, "workspace-a").await;
+        wait_for_subscriber_discovery().await;
+
+        let incoming = signed_call_through(&client, &sender, &queryable).await;
         assert_eq!(incoming.namespace, "workspace-a");
         assert!(
             !incoming.key_expr.starts_with("workspace-a"),
             "the receiver reads the key expression without the namespace: {}",
             incoming.key_expr
         );
-        let payload = incoming.payload.as_bytes();
-        let proof = incoming.proof.as_ref().expect("the call carries its proof");
-        assert!(proof.verifies(&key, &incoming.signed_call(&payload)));
+        assert!(proof_verifies(&incoming, &key));
+    }
+
+    /// A session keeps the namespace it opened with: after its adapter takes
+    /// another namespace, the session still signs each call it makes, and
+    /// reads each call it receives, with the namespace it opened with. The
+    /// session calls its own service, so the call needs no discovery.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_open_session_signs_and_receives_calls_with_the_namespace_it_opened_with() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            .await
+            .expect("router");
+        let (receiver, sender, key) = signed_stack_reset_call();
+
+        let session = open_namespaced(&instance.host, instance.port, "workspace-a")
+            .await
+            .with_namespace(Some(
+                pmi::Namespace::parse("workspace-b").expect("valid namespace"),
+            ));
+        let queryable = session.listen_service(&receiver).await.expect("listen");
+
+        let incoming = signed_call_through(&session, &sender, &queryable).await;
+        assert_eq!(
+            incoming.namespace, "workspace-a",
+            "the receiver reads the namespace of its session"
+        );
+        assert!(
+            proof_verifies(&incoming, &key),
+            "the caller signs with the namespace of its session"
+        );
     }
 
     /// Session namespaces apply to liveliness declarations and queries just as
@@ -1245,7 +1307,7 @@ mod zenoh_tests {
         use pmi::{CoreNodePresence, Segment};
 
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1306,7 +1368,7 @@ mod zenoh_tests {
         use pmi::{CoreNodePresence, Segment};
 
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1385,7 +1447,7 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn is_linked_tracks_the_session_rather_than_the_query_result() {
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
 
@@ -1523,9 +1585,10 @@ mod zenoh_tests {
              this open off their startup path can stop"
         );
 
-        let _router = ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port))
-            .await
-            .expect("start a router on the reserved port");
+        let _router =
+            ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
+                .await
+                .expect("start a router on the reserved port");
 
         assert_matches!(
             tokio::time::timeout(UNBLOCKS_WITHIN, opened_rx).await,
@@ -1543,7 +1606,7 @@ mod zenoh_tests {
     async fn local_and_workspace_namespaces_are_isolated() {
         const TOPIC: &str = "local_vs_workspace_topic";
         let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None)
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1592,5 +1655,43 @@ mod zenoh_tests {
                 .expect("workspace publish");
             assert_no_delivery(&mut subscription.rx, "workspace vs local").await;
         }
+    }
+
+    /// An open session keeps the wait of a message that may drop that it
+    /// opened with. A wait set on the adapter while a session is open is the
+    /// wait of the next session, which opens with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_session_keeps_the_drop_wait_it_opened_with() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            .await
+            .expect("router");
+
+        let mut adapter =
+            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &instance.host, instance.port)
+                .expect("adapter");
+        assert_eq!(adapter.drop_wait(), None, "no session is open");
+        adapter.start_session().await.expect("open the session");
+        assert_eq!(adapter.drop_wait(), Some(DropWait::Deployed));
+
+        let mut adapter = adapter.with_drop_wait(DropWait::Harness);
+        assert_eq!(
+            adapter.drop_wait(),
+            Some(DropWait::Deployed),
+            "the open session keeps the wait it opened with"
+        );
+
+        adapter.stop_session().await.expect("close the session");
+        assert_eq!(adapter.drop_wait(), None, "no session is open");
+        adapter
+            .start_session()
+            .await
+            .expect("open the next session");
+        assert_eq!(
+            adapter.drop_wait(),
+            Some(DropWait::Harness),
+            "the next session opens with the wait set last"
+        );
+        adapter.stop_session().await.expect("close the session");
     }
 }

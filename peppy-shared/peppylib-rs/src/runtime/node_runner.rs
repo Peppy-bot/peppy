@@ -58,6 +58,30 @@ impl NodeRunner {
         processor: Processor,
         cancellation_token: CancellationToken,
     ) -> Result<Self> {
+        Self::connect(processor, cancellation_token, pmi::DropWait::Deployed).await
+    }
+
+    /// A `NodeRunner` for a node that a test harness boots:
+    /// [`with_cancellation_token`](Self::with_cancellation_token) over a
+    /// session that gives each message of a QoS profile that drops up to 1 s
+    /// to find room on its link ([`pmi::DropWait::Harness`]), as each other
+    /// session of the harness does. The node declares each topic with the
+    /// QoS of its manifest, as a deployed node does.
+    #[cfg(feature = "testing")]
+    pub async fn in_harness(
+        processor: Processor,
+        cancellation_token: CancellationToken,
+    ) -> Result<Self> {
+        Self::connect(processor, cancellation_token, pmi::DropWait::Harness).await
+    }
+
+    /// Opens the node's session, whose links hold a message that may drop
+    /// for `drop_wait`, and builds the runner over it.
+    pub(crate) async fn connect(
+        processor: Processor,
+        cancellation_token: CancellationToken,
+        drop_wait: pmi::DropWait,
+    ) -> Result<Self> {
         // Nodes are long-lived: use a reconnecting session so a router restart
         // (e.g. the daemon's watchdog respawning zenohd) is recovered
         // transparently instead of leaving the node off the bus. The session is
@@ -66,6 +90,7 @@ impl NodeRunner {
             MessengerHandle::connect(processor.messaging_host(), processor.messaging_port())
                 .reconnecting()
                 .scope(SessionScope::Discovery(processor.discovery()))
+                .drop_wait(drop_wait)
                 .await?;
         // The daemon refuses an unsigned call, so an instance that a daemon
         // started signs each of its calls to a daemon with the key that the

@@ -39,7 +39,7 @@ use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
 use core_node_api::encoding::ClockTick;
 use core_node_api::{ServiceId, TopicId, names};
-use pmi::{MessengerBackend, ZenohAdapter, ZenohdInstance};
+use pmi::{DropWait, MessengerBackend, ZenohAdapter, ZenohdInstance};
 use tracing::warn;
 
 // The identity segment generated test surfaces pin the node-under-test with;
@@ -129,6 +129,14 @@ pub fn unique_test_instance_id() -> String {
 /// An external zenohd process on an ephemeral port, wrapped for tests: started
 /// with a real zenoh-open readiness probe (no sleeps), reaped on drop.
 ///
+/// The router and each session that [`connect`](Self::connect) opens give a
+/// message of a QoS profile that drops (`sensor_data` and `standard`) up to
+/// 1 s to find room on its link ([`DropWait::Harness`]), where a deployed one
+/// drops the message after 1 ms. So a host with no free core slows a test,
+/// and a link drops a message only when it gets no room for the whole
+/// second. A publish to such a link waits that whole second.
+/// [`HarnessCore`] opens the session of its node the same way.
+///
 /// [`start`](Self::start) also holds the process-wide mesh-serialization guard
 /// for the router's lifetime, so tests that each own a router run one mesh at
 /// a time. That guard is not reentrant: a test that needs two routers at once
@@ -150,8 +158,7 @@ impl EphemeralRouter {
     /// [`start`](Self::start) with an explicit host and (optionally) port.
     pub async fn start_on(host: &str, port: Option<u16>) -> Result<Self> {
         let serial = acquire_mesh_serial().await;
-        ensure_test_fd_limit();
-        let instance = ZenohAdapter::start_router_ephemeral(host, port).await?;
+        let instance = start_harness_router(host, port).await?;
         Ok(Self {
             instance,
             _serial: Some(serial),
@@ -161,8 +168,7 @@ impl EphemeralRouter {
     /// [`start`](Self::start) without acquiring the mesh-serialization guard.
     /// For the rare multi-router test; everything else should serialize.
     pub async fn start_unserialized(host: &str, port: Option<u16>) -> Result<Self> {
-        ensure_test_fd_limit();
-        let instance = ZenohAdapter::start_router_ephemeral(host, port).await?;
+        let instance = start_harness_router(host, port).await?;
         Ok(Self {
             instance,
             _serial: None,
@@ -195,14 +201,28 @@ impl EphemeralRouter {
     }
 }
 
-/// Opens a gossip-peer session against `host:port`, retrying the first-connect
-/// races a just-ready router can still lose. The free-function form exists for
-/// tasks that captured a router's `(host, port)` pair rather than the router
+/// Starts the router of a test mesh on `host`: a gossip-seeding router with
+/// the default subscriber buffers and no namespace, which gives each message
+/// it relays up to 1 s to find room on its link ([`DropWait::Harness`]).
+async fn start_harness_router(host: &str, port: Option<u16>) -> Result<ZenohdInstance> {
+    ensure_test_fd_limit();
+    let instance = ZenohAdapter::start_router_ephemeral(host, port, DropWait::Harness).await?;
+    Ok(instance)
+}
+
+/// Opens a gossip-peer session of a test mesh against `host:port`, retrying
+/// the first-connect races a just-ready router can still lose. The session
+/// gives each message of a QoS profile that drops up to 1 s to find room on
+/// its link ([`DropWait::Harness`]). The free-function form exists for tasks
+/// that captured a router's `(host, port)` pair rather than the router
 /// itself; [`EphemeralRouter::connect`] delegates here.
 pub async fn connect_messenger(host: &str, port: u16) -> Result<MessengerHandle> {
     let mut last_error = None;
     for attempt in 0..CONNECT_RETRIES {
-        match MessengerHandle::connect(host, port).await {
+        match MessengerHandle::connect(host, port)
+            .drop_wait(DropWait::Harness)
+            .await
+        {
             Ok(handle) => return Ok(handle),
             Err(error) => {
                 last_error = Some(error);
@@ -1220,6 +1240,17 @@ pub struct ServiceReadiness {
 /// convergence. The generated veneer contributes what is per-node: mock
 /// construction, config seeding, and typed observation clients.
 ///
+/// The node keeps the QoS its manifest declares for each topic. Its session
+/// gives each message of a profile that drops (`sensor_data` and `standard`)
+/// up to 1 s to find room on its link ([`DropWait::Harness`]), as the
+/// sessions of an [`EphemeralRouter`] do. So on a host with no free core the
+/// harness receives every message the node publishes, and the node every
+/// message the harness sends. Two losses stay. A link that gets no room for
+/// 1 s drops the message, which takes a reader that reads nothing for that
+/// long. And a subscription with [`TopicBuffer::KeepLatest`], which each
+/// harness and mock subscription to the node is, drops its oldest unread
+/// message when its queue is full.
+///
 /// Teardown contract ([`shutdown`](Self::shutdown)): cancel the node's token →
 /// await `setup` bounded by the shutdown grace (propagating its error if it
 /// returned one; a long-running `setup` that parks on the token's subscriptions
@@ -1262,7 +1293,7 @@ impl HarnessCore {
             .init_standalone()?
             .with_cancellation_token(cancellation_token.clone());
         let params = context.take_parameters()?;
-        let node_runner = context.create_node_runner().await?;
+        let node_runner = context.create_harness_node_runner().await?;
 
         // Pre-setup readiness barrier: a publisher-side matching wait per
         // observed topic, on the node's session, with the identical keyexpr
