@@ -282,6 +282,7 @@ pub struct MessengerConnect {
     namespace: Namespace,
     transport: Transport,
     kind: SessionKind,
+    drop_wait: pmi::DropWait,
 }
 
 impl MessengerConnect {
@@ -302,6 +303,18 @@ impl MessengerConnect {
     #[must_use]
     pub fn tls(mut self, tls: pmi::TlsConfig) -> Self {
         self.transport = Transport::Tls(tls);
+        self
+    }
+
+    /// Set how long each link of the session holds a message of a QoS profile
+    /// that drops (`sensor_data` and `standard`) before it drops the message.
+    /// Left unset, the session has [`pmi::DropWait::Deployed`]. A test
+    /// harness opens each session of its mesh with
+    /// [`pmi::DropWait::Harness`], so no message of a test is lost to the
+    /// load of the host.
+    #[must_use]
+    pub fn drop_wait(mut self, drop_wait: pmi::DropWait) -> Self {
+        self.drop_wait = drop_wait;
         self
     }
 
@@ -388,7 +401,9 @@ impl IntoFuture for MessengerConnect {
             } else {
                 adapter
             };
-            let adapter = adapter.with_namespace(Some(self.namespace));
+            let adapter = adapter
+                .with_namespace(Some(self.namespace))
+                .with_drop_wait(self.drop_wait);
             let messenger = MessengerHandle::new_session(adapter).await?;
             Ok(MessengerHandle::from_shared(Arc::new(Mutex::new(
                 messenger,
@@ -593,6 +608,18 @@ impl MessengerHandle {
         Ok(probe.resolve().await)
     }
 
+    /// How long each link of the session of this handle holds a message of a
+    /// QoS profile that drops before it drops the message. `None` for a
+    /// session with no transport, which drops no message for a full link.
+    pub async fn drop_wait(&self) -> Option<pmi::DropWait> {
+        let messenger = self.messenger.lock().await;
+        match &messenger.adapter {
+            #[cfg(feature = "zenoh")]
+            MessengerAdapter::Zenoh(adapter) => Some(adapter.drop_wait()),
+            _ => None,
+        }
+    }
+
     /// What the session of this handle measures of the topics it publishes
     /// and subscribes to. Locks the messenger once to take the handle, which
     /// then reads the measurements at any time without it.
@@ -653,8 +680,9 @@ impl MessengerHandle {
     ///
     /// Returns a [`MessengerConnect`] builder, awaited directly to perform the
     /// connect. Defaults: plaintext TCP peer (gossip) mode, one-shot (no
-    /// reconnect), and the [`Namespace::local()`] namespace. Opt into the
-    /// other axes fluently:
+    /// reconnect), the [`Namespace::local()`] namespace, and the wait of a
+    /// deployed session for a message that may drop. Opt into the other axes
+    /// fluently:
     ///
     /// ```ignore
     /// MessengerHandle::connect(host, port)
@@ -662,6 +690,7 @@ impl MessengerHandle {
     ///     .scope(SessionScope::Namespace(ns))      // client-mode control session under an explicit namespace
     ///     .scope(SessionScope::Discovery(&cfg))    // gossip/seed peers + namespace from a node's DiscoveryConfig
     ///     .tls(cfg)                                // TLS client transport
+    ///     .drop_wait(pmi::DropWait::Harness)       // a session of a test harness
     ///     .await                                   // -> Result<MessengerHandle>
     /// ```
     pub fn connect(host: &str, port: u16) -> MessengerConnect {
@@ -672,6 +701,7 @@ impl MessengerHandle {
             namespace: Namespace::local(),
             transport: Transport::Tcp,
             kind: SessionKind::GossipPeer,
+            drop_wait: pmi::DropWait::Deployed,
         }
     }
 

@@ -1001,6 +1001,30 @@ impl PyNodeRunner {
             event_loop_slot,
         }
     }
+
+    /// The awaitable that builds a standalone `NodeRunner` from a peppy.json5
+    /// path and a `StandaloneConfig`, over the session that `connect` opens
+    /// for the node's processor.
+    fn standalone_into_py<'py, Connect, Connecting>(
+        py: Python<'py>,
+        peppy_config_path: String,
+        standalone_config: &PyStandaloneConfig,
+        connect: Connect,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        Connect: FnOnce(Processor) -> Connecting + Send + 'static,
+        Connecting: Future<Output = peppylib::PeppyResult<NodeRunner>> + Send,
+    {
+        let config = standalone_config.inner.clone();
+        crate::py_future::future_into_py(py, async move {
+            let processor = Processor::new_standalone(PathBuf::from(peppy_config_path), &config)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            let runner = connect(processor)
+                .await
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            Ok(Self::new(Arc::new(runner)))
+        })
+    }
 }
 
 #[pymethods]
@@ -1017,14 +1041,21 @@ impl PyNodeRunner {
         peppy_config_path: String,
         standalone_config: &PyStandaloneConfig,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let config = standalone_config.inner.clone();
-        crate::py_future::future_into_py(py, async move {
-            let processor = Processor::new_standalone(PathBuf::from(peppy_config_path), &config)
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            let runner = NodeRunner::new(processor)
-                .await
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            Ok(Self::new(Arc::new(runner)))
+        Self::standalone_into_py(py, peppy_config_path, standalone_config, NodeRunner::new)
+    }
+
+    /// [`new_standalone`](Self::new_standalone) for the node that a test
+    /// harness boots: the node's session holds each message of a QoS profile
+    /// that drops until its link has room, as `NodeRunner::in_harness`
+    /// describes.
+    #[staticmethod]
+    fn new_in_harness<'py>(
+        py: Python<'py>,
+        peppy_config_path: String,
+        standalone_config: &PyStandaloneConfig,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Self::standalone_into_py(py, peppy_config_path, standalone_config, |processor| {
+            NodeRunner::in_harness(processor, CancellationToken::new())
         })
     }
 

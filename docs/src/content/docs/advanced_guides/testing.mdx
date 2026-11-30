@@ -167,6 +167,17 @@ async fn a_failing_setup_fails_through_shutdown() {
 
 The harness also exposes the running node directly: `node_runner()` (`h.node_runner`) for calling its runtime surface in-process, `instance_id()` (`h.instance_id`) for the generated instance id, `setup_finished()` to ask whether `setup` has returned, and `session()` (`h.session`), the fixture caller/observer session the `fixtures` callers drive the node through. Under the harness, the node reads the [setup budget](/guides/node_stack/#how-an-instance-starts) of its manifest (`setup_timeout()` in Rust, `setup_timeout_secs()` in Python), as it does under a daemon that applies that budget; the harness itself does not stop a setup at the end of the budget.
 
+## Message delivery
+
+A node under the harness declares each topic with the `qos_profile` of its manifest, as it does in a stack. In a stack, a `sensor_data` or `standard` topic [drops a message](/advanced_guides/topics/#emitting-a-topic) that finds no room on its link within 1 millisecond. A link has no room while the task that sends its messages does not run, which is the case on a test host with no free core.
+
+The harness takes that loss out of your tests. Its router, its own session, the session of each mock and the session of the node under test each hold a `sensor_data` or `standard` message until its link has room, and the publish of the message waits with it, in the test and in the node alike. So the load of the host slows a test, and does not change the messages the test and the node receive: the node receives every message and every clock tick the test sends, and the test receives every message the node publishes.
+
+Two limits remain:
+
+- A subscription of the harness or of a mock [keeps the newest messages](#emitted-topics) the test has not read, and drops the oldest unread one when it is full.
+- A link holds a message for 1 second at most, a thousand times the wait of a stack. That is long against the time a loaded host takes to send a message. A link gets no room for 1 second when the reader at its other end takes no message at all, as a node does that stopped reading a topic the test keeps publishing.
+
 ## Driving each surface
 
 The sections below use one example node: it consumes a `video_stream` topic and an `enable_camera` service from a `camera` slot, a `plan_motion` action from a `brain` slot, participates in an `arm` pairing (emits `joint_commands`, consumes `joint_states`), observes the same pairing through an `observed_arm` observer slot, and exposes a `status` emitted topic, a `ping` service, and a `move_arm` action of its own.

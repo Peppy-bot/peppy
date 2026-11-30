@@ -20,8 +20,8 @@ use peppylib::runtime::{NodeRunner, Processor, StandaloneConfig};
 use peppylib::testing::{
     EphemeralRouter, HarnessClock, HarnessCore, MOCK_CLOCK_INSTANCE_ID, MockActionServerCore,
     MockClock, MockServiceCore, PublisherReadiness, STANDALONE_CORE_NODE, ServiceReadiness,
-    ServiceReadinessKind, TestTopicPublisher, subscribe_peer_pinned, wait_action_reachable,
-    wait_service_reachable,
+    ServiceReadinessKind, TestTopicPublisher, connect_messenger, subscribe_peer_pinned,
+    wait_action_reachable, wait_service_reachable,
 };
 use peppylib::types::Payload;
 use tempfile::TempDir;
@@ -492,6 +492,63 @@ async fn harness_core_boots_node_observes_first_publish_and_converges() {
     );
 
     drop(mock_service);
+    router.shutdown().await.expect("router shutdown");
+}
+
+/// Every session of a harness holds a message of a QoS profile that drops
+/// until its link has room: the sessions a router opens, by either entry
+/// point, and the session of the node the harness boots. A node that runs
+/// with no harness keeps the wait of a deployed session.
+///
+/// `pmi`'s `drop_wait` suite proves that a session with the harness wait
+/// loses no message while its link has no room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_session_of_a_harness_holds_a_message_until_its_link_has_room() {
+    let router = EphemeralRouter::start().await.expect("start router");
+    let temp_dir = TempDir::new().expect("temp dir");
+
+    let mock_session = router.connect().await.expect("mock session");
+    assert_eq!(
+        mock_session.drop_wait().await,
+        Some(pmi::DropWait::Harness),
+        "a session the router opens"
+    );
+    let (host, port) = router.connection_target();
+    let task_session = connect_messenger(&host, port).await.expect("task session");
+    assert_eq!(
+        task_session.drop_wait().await,
+        Some(pmi::DropWait::Harness),
+        "a session opened from the router's host and port"
+    );
+
+    let harness = HarnessCore::start::<EmptyParameters, _, _>(
+        write_peppy_config(&temp_dir),
+        StandaloneConfig::new()
+            .with_messaging(router.host(), router.port())
+            .with_instance_id("harness_node"),
+        &[],
+        &[],
+        async |_params, _node_runner| Ok(()),
+    )
+    .await
+    .expect("harness should start");
+    assert_eq!(
+        harness.node_runner().messenger().drop_wait().await,
+        Some(pmi::DropWait::Harness),
+        "the session of the node the harness boots"
+    );
+    harness.shutdown().await.expect("harness shutdown");
+
+    let standalone =
+        standalone_node_runner(&router, &temp_dir, config::runtime::ClockBinding::Wall).await;
+    assert_eq!(
+        standalone.messenger().drop_wait().await,
+        Some(pmi::DropWait::Deployed),
+        "the session of a node that no harness boots"
+    );
+
+    drop(standalone);
+    drop((mock_session, task_session));
     router.shutdown().await.expect("router shutdown");
 }
 

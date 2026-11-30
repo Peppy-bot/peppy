@@ -573,9 +573,23 @@ where
     /// If a cancellation token was set via `with_cancellation_token()`, it will be
     /// used by the `NodeRunner`. Otherwise, a new token is created.
     pub async fn create_node_runner(&self) -> Result<Arc<NodeRunner>> {
+        self.connect_node_runner(pmi::DropWait::Deployed).await
+    }
+
+    /// [`create_node_runner`](Self::create_node_runner) for the node that a
+    /// test harness boots: the node's session holds each message of a QoS
+    /// profile that drops until its link has room, as
+    /// [`NodeRunner::in_harness`] describes.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn create_harness_node_runner(&self) -> Result<Arc<NodeRunner>> {
+        self.connect_node_runner(pmi::DropWait::Harness).await
+    }
+
+    /// Creates the `NodeRunner` over a session whose links hold a message
+    /// that may drop for `drop_wait`.
+    async fn connect_node_runner(&self, drop_wait: pmi::DropWait) -> Result<Arc<NodeRunner>> {
         let token = self.cancellation_token.clone().unwrap_or_default();
-        let node_runner =
-            NodeRunner::with_cancellation_token(self.processor.clone(), token).await?;
+        let node_runner = NodeRunner::connect(self.processor.clone(), token, drop_wait).await?;
         Ok(Arc::new(node_runner))
     }
 
