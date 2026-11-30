@@ -1,13 +1,12 @@
 name: Merge set wait
 
 # A person has 12 hours to review a set of developers before its authors can
-# ask for the Claude review; an admin can ask for it at any time (see
-# .github/merge-set/merge_set.py). No event of GitHub comes when that time
-# passes, so this workflow starts the sync (merge-set.yml) of each set that
-# waits for a person, and of each set whose merge-set comment still counts
-# down a wait that is over: the sync shows the time left in the merge-set
-# comment, and when the time ends, tells the authors that the box of the
-# Claude review is theirs to tick.
+# ask for the Claude review (see .github/merge-set/merge_set.py). No event of
+# GitHub comes when that time passes, so this workflow starts the sync
+# (merge-set.yml) of each set that waits for a person, and of each set whose
+# merge-set comment still counts down a wait that is over: the sync shows the
+# time left in the merge-set comment, and when the time ends, gives the box of
+# the Claude review to the authors and tells them that they can tick it.
 #
 # The webhook function of the merge-set App (.github/merge-set/webhook.py)
 # starts this workflow from `dev` every WAIT_SYNC_INTERVAL of merge_set.py, at
