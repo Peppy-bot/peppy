@@ -4,66 +4,75 @@ mod common;
 
 mod zenoh_tests {
     use crate::common::{
-        RECV_TIMEOUT, ZENOH_SERIAL, next_message, receiver, sender, start_session_with_retry,
-        wait_for_subscriber_discovery,
+        RECV_TIMEOUT, ZENOH_SERIAL, next_message, open_client, open_peer, receiver, sender,
+        started, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        DeliverySamples, DropWait, MessengerBackend, Payload, PresenceScope, PublisherQoS,
-        RouterId, SubscriberBufferSizes, SubscriberQoS, TopicBuffer, ZenohAdapter,
+        DeliverySamples, DropWait, LinkEvent, LinkWatch, LinkedNode, LivelinessEvent,
+        LivelinessWatch, MessengerBackend, NodeRole, Payload, PresenceScope, PublisherQoS,
+        RouterId, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, ZenohAdapter,
         ZenohNetProtocol,
     };
     use std::assert_matches;
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    /// Opens a fresh (non-reconnecting) publisher session against the router at
-    /// `host:port`, retrying briefly in case the router is still settling after
-    /// a respawn. Panics if it can't connect within the retry budget.
-    async fn open_publisher(host: &str, port: u16) -> ZenohAdapter {
-        start_session_with_retry(
-            || ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, host, port).expect("adapter"),
-            &format!("a publisher session against {host}:{port}"),
-        )
-        .await
-    }
+    /// Covers the reconnect backoff of a session whose router restarted; only
+    /// a failure waits this long.
+    const RECONNECT_TIMEOUT: Duration = Duration::from_mins(1);
 
-    /// Repeatedly publishes to `topic` and waits briefly for the subscriber to
-    /// receive, until something arrives or `budget` elapses. Returns `true` if a
-    /// message was delivered. Used after a router respawn to give the
-    /// reconnecting subscriber time to re-establish and re-declare.
-    async fn poll_until_delivered(
+    /// Publishes `payload` on `topic` from `publisher`.
+    async fn publish(
         publisher: &mut ZenohAdapter,
         topic: &str,
-        rx: &mut flume::Receiver<pmi::TopicMessage>,
-        budget: Duration,
-    ) -> bool {
-        let deadline = Instant::now() + budget;
-        let mut attempt = 0u32;
-        while Instant::now() < deadline {
-            attempt += 1;
-            let body = Bytes::from(format!("after-restart-{attempt}"));
-            // Ignore publish errors: the publisher's link may still be
-            // re-establishing in the first moments after the respawn.
-            let _ = publisher
-                .publish_topic(
-                    &sender(topic),
-                    Payload::from_bytes(body),
-                    PublisherQoS::Standard,
-                    true,
-                )
-                .await;
-            // Only a post-restart payload proves recovery: a stale `before-restart`
-            // sample redelivered through the reconnecting session must not count.
-            if let Ok(Ok(msg)) =
-                tokio::time::timeout(Duration::from_millis(800), rx.recv_async()).await
-                && msg.payload().as_bytes().starts_with(b"after-restart-")
-            {
-                return true;
+        payload: &'static [u8],
+        qos: PublisherQoS,
+    ) {
+        publisher
+            .publish_topic(
+                &sender(topic),
+                Payload::from_bytes(Bytes::from_static(payload)),
+                qos,
+                true,
+            )
+            .await
+            .expect("publish");
+    }
+
+    /// The next event of `watch`, within [`RECV_TIMEOUT`].
+    async fn next_liveliness_event<T>(
+        watch: &LivelinessWatch<T>,
+        label: &str,
+    ) -> LivelinessEvent<T> {
+        tokio::time::timeout(RECV_TIMEOUT, watch.rx.recv_async())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
+            .unwrap_or_else(|_| panic!("the liveliness watch closed before {label}"))
+    }
+
+    /// Reads `links` until an event that `wanted` accepts, within
+    /// [`RECV_TIMEOUT`].
+    async fn wait_for_link_event(
+        links: &LinkWatch,
+        wanted: impl Fn(&LinkEvent) -> bool,
+        label: &str,
+    ) {
+        tokio::time::timeout(RECV_TIMEOUT, async {
+            loop {
+                let event = links
+                    .rx
+                    .recv_async()
+                    .await
+                    .unwrap_or_else(|_| panic!("the link watch closed before {label}"));
+                if wanted(&event) {
+                    return;
+                }
             }
-        }
-        false
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
     }
 
     /// Proves the daemon's in-process recovery path: a reconnecting subscriber
@@ -86,16 +95,17 @@ mod zenoh_tests {
         let host = instance.host.clone();
         let port = instance.port;
 
-        // The subscriber session uses the SAME reconnecting config the daemon
-        // uses (`with_session_reconnect`): this is the behaviour under test.
-        let mut subscriber = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
-            .expect("subscriber adapter")
-            .with_session_reconnect();
-        subscriber
-            .start_session()
-            .await
-            .expect("subscriber start_session");
-        let mut subscription = subscriber
+        // The subscriber session uses the config of the daemon's session
+        // (`with_session_reconnect`). zenoh connects each session to its
+        // router again after the link closes, and the session declares its
+        // subscriptions again: this is the behaviour under test.
+        let subscriber = started(
+            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
+                .expect("subscriber adapter")
+                .with_session_reconnect(),
+        )
+        .await;
+        let subscription = subscriber
             .subscribe_topic(
                 &receiver(TOPIC),
                 SubscriberQoS::Standard,
@@ -107,17 +117,15 @@ mod zenoh_tests {
 
         // Baseline: a fresh publisher reaches the subscriber through the router.
         {
-            let mut publisher = open_publisher(&host, port).await;
-            wait_for_subscriber_discovery().await;
-            publisher
-                .publish_topic(
-                    &sender(TOPIC),
-                    Payload::from_bytes(Bytes::from_static(b"before-restart")),
-                    PublisherQoS::Standard,
-                    true,
-                )
-                .await
-                .expect("baseline publish");
+            let mut publisher = open_peer(&host, port, None).await;
+            wait_for_subscriber(&publisher, &sender(TOPIC)).await;
+            publish(
+                &mut publisher,
+                TOPIC,
+                b"before-restart",
+                PublisherQoS::Standard,
+            )
+            .await;
             let got = next_message(&subscription, "baseline").await;
             assert_eq!(got.payload(), &Bytes::from_static(b"before-restart"));
         }
@@ -136,23 +144,26 @@ mod zenoh_tests {
             .expect("start_router");
 
         // The reconnecting subscriber must re-establish and re-declare its
-        // subscription against the new router. Drive a fresh publisher and poll
-        // until delivery (or give up after a generous budget).
-        let mut publisher = open_publisher(&host, port).await;
-        wait_for_subscriber_discovery().await;
-        let recovered = poll_until_delivered(
+        // subscription against the new router. A fresh publisher matches it
+        // once it did, within the reconnect backoff.
+        let mut publisher = open_peer(&host, port, None).await;
+        assert!(
+            publisher
+                .wait_for_topic_subscriber(&sender(TOPIC), RECONNECT_TIMEOUT)
+                .await
+                .expect("matching status"),
+            "reconnecting subscriber did not re-declare its subscription after the router was \
+             respawned: the session did not reconnect"
+        );
+        publish(
             &mut publisher,
             TOPIC,
-            &mut subscription.rx,
-            Duration::from_secs(30),
+            b"after-restart",
+            PublisherQoS::Standard,
         )
         .await;
-
-        assert!(
-            recovered,
-            "reconnecting subscriber did not receive after the router was respawned: the session \
-             did not reconnect + re-declare its subscription"
-        );
+        let got = next_message(&subscription, "the message after the restart").await;
+        assert_eq!(got.payload(), &Bytes::from_static(b"after-restart"));
     }
 
     /// Proves peer-to-peer data flow: two `peer` sessions that share a router
@@ -173,13 +184,8 @@ mod zenoh_tests {
         let port = instance.port;
 
         // Two non-reconnecting peers seeded by the router: a subscriber and a
-        // publisher. `connect_to` opens peer-mode sessions.
-        let mut subscriber = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
-            .expect("subscriber adapter");
-        subscriber
-            .start_session()
-            .await
-            .expect("subscriber start_session");
+        // publisher.
+        let subscriber = open_peer(&host, port, None).await;
         let subscription = subscriber
             .subscribe_topic(
                 &receiver(TOPIC),
@@ -189,67 +195,65 @@ mod zenoh_tests {
             )
             .await
             .expect("subscribe");
+        let mut publisher = open_peer(&host, port, None).await;
+        let links = publisher.watch_links().await.expect("link watch");
 
-        let mut publisher = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
-            .expect("publisher adapter");
-        publisher
-            .start_session()
-            .await
-            .expect("publisher start_session");
+        // Gossip forms the direct peer-to-peer link.
+        let subscriber_id = subscriber.session_id().expect("subscriber session id");
+        wait_for_link_event(
+            &links,
+            |event| {
+                matches!(
+                    event,
+                    LinkEvent::Opened(LinkedNode { id, role: NodeRole::Peer }) if *id == subscriber_id
+                )
+            },
+            "the direct link to the subscriber",
+        )
+        .await;
 
-        // Baseline delivery, then give gossip ample time to establish the direct
-        // peer-to-peer link before the router is removed.
-        wait_for_subscriber_discovery().await;
-        publisher
-            .publish_topic(
-                &sender(TOPIC),
-                Payload::from_bytes(Bytes::from_static(b"before-stop")),
-                PublisherQoS::Standard,
-                true,
-            )
-            .await
-            .expect("baseline publish");
+        wait_for_subscriber(&publisher, &sender(TOPIC)).await;
+        publish(
+            &mut publisher,
+            TOPIC,
+            b"before-stop",
+            PublisherQoS::Standard,
+        )
+        .await;
         let baseline = next_message(&subscription, "baseline").await;
         assert_eq!(baseline.payload(), &Bytes::from_static(b"before-stop"));
-        tokio::time::sleep(Duration::from_secs(3)).await;
 
-        // Remove the router. Any delivery from here on is over the direct link.
+        // Remove the router. Once the publisher's link to it closed, the
+        // publisher routes with what it learned over its direct links alone,
+        // so a match and a delivery from here on are over the direct link.
         instance
             .messenger()
             .stop_router()
             .await
             .expect("stop_router");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-
-        // Poll-publish until a post-stop payload arrives (or give up). Only an
-        // `after-stop-*` payload counts; a stale relayed `before-stop` must not.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut attempt = 0u32;
-        let mut delivered = false;
-        while Instant::now() < deadline {
-            attempt += 1;
-            let body = Bytes::from(format!("after-stop-{attempt}"));
-            let _ = publisher
-                .publish_topic(
-                    &sender(TOPIC),
-                    Payload::from_bytes(body),
-                    PublisherQoS::Standard,
-                    true,
+        wait_for_link_event(
+            &links,
+            |event| {
+                matches!(
+                    event,
+                    LinkEvent::Closed(LinkedNode {
+                        role: NodeRole::Router,
+                        ..
+                    })
                 )
-                .await;
-            if let Ok(Ok(msg)) =
-                tokio::time::timeout(Duration::from_millis(500), subscription.rx.recv_async()).await
-                && msg.payload().as_bytes().starts_with(b"after-stop-")
-            {
-                delivered = true;
-                break;
-            }
-        }
+            },
+            "the close of the link to the router",
+        )
+        .await;
+        wait_for_subscriber(&publisher, &sender(TOPIC)).await;
+        publish(&mut publisher, TOPIC, b"after-stop", PublisherQoS::Standard).await;
 
-        assert!(
-            delivered,
-            "no message was delivered after the router was stopped: data was relaying through the \
-             router instead of flowing peer-to-peer"
+        let got = next_message(&subscription, "the message after the router stopped").await;
+        assert_eq!(
+            got.payload(),
+            &Bytes::from_static(b"after-stop"),
+            "no message was delivered after the router was stopped: data was relaying through \
+             the router instead of flowing peer-to-peer"
         );
     }
 
@@ -306,7 +310,7 @@ mod zenoh_tests {
             .await
             .expect("publisher start_session");
 
-        wait_for_subscriber_discovery().await;
+        wait_for_subscriber(&publisher, &sender(TOPIC)).await;
         publisher
             .publish_topic(
                 &sender(TOPIC),
@@ -413,7 +417,7 @@ mod zenoh_tests {
             .await
             .expect("publisher start_session");
 
-        wait_for_subscriber_discovery().await;
+        wait_for_subscriber(&publisher, &sender(TOPIC)).await;
         // Publish and drain one at a time so the tiny buffer never overflows.
         for i in 0..5 {
             let body = Bytes::from(format!("msg-{i}"));
@@ -482,8 +486,6 @@ mod zenoh_tests {
             .await
             .expect("Failed to subscribe");
 
-        wait_for_subscriber_discovery().await;
-
         let body = Bytes::from_static(b"Hello World");
         instance
             .messenger()
@@ -536,8 +538,6 @@ mod zenoh_tests {
             )
             .await
             .expect("Failed to subscribe to topic2");
-
-        wait_for_subscriber_discovery().await;
 
         let body1 = Bytes::from_static(b"Message for topic1");
         let body2 = Bytes::from_static(b"Message for topic2");
@@ -594,8 +594,6 @@ mod zenoh_tests {
             )
             .await
             .expect("Failed to subscribe");
-
-        wait_for_subscriber_discovery().await;
 
         let messages = [
             Bytes::from_static(b"First message"),
@@ -659,8 +657,6 @@ mod zenoh_tests {
             .await
             .expect("Failed to create late subscription");
 
-        wait_for_subscriber_discovery().await;
-
         let new_body = Bytes::from_static(b"New message for late subscriber");
         instance
             .messenger()
@@ -683,9 +679,15 @@ mod zenoh_tests {
     /// (the in-process stand-in for hard producer death, since tokens are
     /// removed identically on close and on transport loss) surfaces as a
     /// `Gone` event and an absent probe.
+    ///
+    /// The watch of the consumer tells when the consumer knows the token. A
+    /// peer can learn that the token is gone over its direct link to the
+    /// producer before the router does, so before the probe that must find no
+    /// token, a client session (which knows only what the router knows) also
+    /// sees it go.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn action_liveliness_token_observed_across_sessions() {
-        use pmi::{ActionWireReceiver, ActionWireSender, LivelinessEvent, SenderTarget};
+        use pmi::{ActionWireReceiver, ActionWireSender, SenderTarget};
 
         let _lock = ZENOH_SERIAL.lock().await;
         let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
@@ -724,38 +726,49 @@ mod zenoh_tests {
             .declare_action_liveliness(&receiver)
             .await
             .expect("token should declare");
-        wait_for_subscriber_discovery().await;
 
         // Late watch: the pre-existing token must replay as an initial Alive.
         let watch = consumer
             .watch_action_producer(&sender)
             .await
             .expect("watch should declare");
-        let initial = tokio::time::timeout(RECV_TIMEOUT, watch.rx.recv_async())
-            .await
-            .expect("timed out waiting for the initial liveliness event")
-            .expect("liveliness watch closed unexpectedly");
-        assert_eq!(initial, LivelinessEvent::Alive(()));
+        assert_eq!(
+            next_liveliness_event(&watch, "the initial liveliness event").await,
+            LivelinessEvent::Alive(())
+        );
 
         let probe = consumer
-            .probe_action_producer(&sender, Duration::from_secs(2))
+            .probe_action_producer(&sender, RECV_TIMEOUT)
             .await
             .expect("probe should issue");
         assert!(probe.resolve().await, "token should be observed alive");
+
+        let router_view = open_client(&host, port, None).await;
+        let router_watch = router_view
+            .watch_action_producer(&sender)
+            .await
+            .expect("router view watch should declare");
+        assert_eq!(
+            next_liveliness_event(&router_watch, "the token at the router").await,
+            LivelinessEvent::Alive(())
+        );
 
         // Producer death: closing the session removes the token.
         producer
             .stop_session()
             .await
             .expect("producer stop_session");
-        let gone = tokio::time::timeout(RECV_TIMEOUT, watch.rx.recv_async())
-            .await
-            .expect("timed out waiting for the Gone liveliness event")
-            .expect("liveliness watch closed unexpectedly");
-        assert_eq!(gone, LivelinessEvent::Gone(()));
+        assert_eq!(
+            next_liveliness_event(&watch, "the Gone liveliness event").await,
+            LivelinessEvent::Gone(())
+        );
+        assert_eq!(
+            next_liveliness_event(&router_watch, "the removal of the token at the router").await,
+            LivelinessEvent::Gone(())
+        );
 
         let probe = consumer
-            .probe_action_producer(&sender, Duration::from_secs(2))
+            .probe_action_producer(&sender, RECV_TIMEOUT)
             .await
             .expect("probe should issue");
         assert!(!probe.resolve().await, "token should be observed gone");
@@ -764,10 +777,12 @@ mod zenoh_tests {
     /// Core-node presence over real zenoh: a token declared on one session is
     /// replayed to a late watcher and returned by a collecting list query on a
     /// second session. Closing the declaring session emits the identity-bearing
-    /// `Gone` event and removes it from subsequent lists.
+    /// `Gone` event and removes it from subsequent lists. A client session sees
+    /// the token go at the router before the list that must be empty, as in
+    /// `action_liveliness_token_observed_across_sessions`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn core_node_presence_lifecycle_observed_across_sessions() {
-        use pmi::{CoreNodePresence, LivelinessEvent, Segment};
+        use pmi::{CoreNodePresence, Segment};
 
         let _lock = ZENOH_SERIAL.lock().await;
         let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
@@ -796,20 +811,18 @@ mod zenoh_tests {
             .declare_core_node_presence(&core_node, &instance_id)
             .await
             .expect("presence token should declare");
-        wait_for_subscriber_discovery().await;
 
         let watch = observer
             .watch_core_node_presence(Some(&core_node))
             .await
             .expect("presence watch should declare");
-        let initial = tokio::time::timeout(RECV_TIMEOUT, watch.rx.recv_async())
-            .await
-            .expect("timed out waiting for initial presence event")
-            .expect("presence watch closed unexpectedly");
-        assert_eq!(initial, LivelinessEvent::Alive(expected.clone()));
+        assert_eq!(
+            next_liveliness_event(&watch, "the initial presence event").await,
+            LivelinessEvent::Alive(expected.clone())
+        );
         assert_eq!(
             observer
-                .list_core_node_presence(PresenceScope::Session, None, Duration::from_secs(2))
+                .list_core_node_presence(PresenceScope::Session, None, RECV_TIMEOUT)
                 .await
                 .expect("presence list should issue")
                 .collect()
@@ -818,18 +831,31 @@ mod zenoh_tests {
             vec![expected.clone()]
         );
 
+        let router_view = open_client(&host, port, None).await;
+        let router_watch = router_view
+            .watch_core_node_presence(Some(&core_node))
+            .await
+            .expect("router view watch should declare");
+        assert_eq!(
+            next_liveliness_event(&router_watch, "the presence token at the router").await,
+            LivelinessEvent::Alive(expected.clone())
+        );
+
         producer
             .stop_session()
             .await
             .expect("producer stop_session");
-        let gone = tokio::time::timeout(RECV_TIMEOUT, watch.rx.recv_async())
-            .await
-            .expect("timed out waiting for Gone presence event")
-            .expect("presence watch closed unexpectedly");
-        assert_eq!(gone, LivelinessEvent::Gone(expected));
+        assert_eq!(
+            next_liveliness_event(&watch, "the Gone presence event").await,
+            LivelinessEvent::Gone(expected.clone())
+        );
+        assert_eq!(
+            next_liveliness_event(&router_watch, "the removal of the token at the router").await,
+            LivelinessEvent::Gone(expected)
+        );
         assert!(
             observer
-                .list_core_node_presence(PresenceScope::Session, None, Duration::from_secs(2))
+                .list_core_node_presence(PresenceScope::Session, None, RECV_TIMEOUT)
                 .await
                 .expect("presence list should issue after token removal")
                 .collect()
@@ -896,7 +922,7 @@ mod zenoh_tests {
             .await
             .expect("queryable declare should succeed");
         // Nobody drains `queryable.rx`: the producer is "busy" in user code.
-        wait_for_subscriber_discovery().await;
+        wait_for_queryable(&consumer, &receiver).await;
 
         // Plain (empty-body) probe: one empty Response-kind reply.
         let mut reply_stream = consumer
@@ -978,7 +1004,6 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_connect_to_existing_router() {
         let _lock = ZENOH_SERIAL.lock().await;
-        use pmi::{Messenger, MessengerAdapter, ZenohNetProtocol};
 
         let mut router_instance =
             ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
@@ -994,11 +1019,7 @@ mod zenoh_tests {
         assert_eq!(host, router_host);
         assert_eq!(port, router_port);
 
-        let mut client_messenger = Messenger::new(MessengerAdapter::Zenoh(client_adapter));
-        client_messenger
-            .start_session()
-            .await
-            .expect("Failed to start client session");
+        let mut client = started(client_adapter).await;
 
         router_instance
             .messenger()
@@ -1017,10 +1038,10 @@ mod zenoh_tests {
             .await
             .expect("Failed to subscribe");
 
-        wait_for_subscriber_discovery().await;
+        wait_for_subscriber(&client, &sender("connect_test")).await;
 
         let body = Bytes::from_static(b"Hello from client");
-        client_messenger
+        client
             .publish_topic(
                 &sender("connect_test"),
                 Payload::from_bytes(body.clone()),
@@ -1066,8 +1087,6 @@ mod zenoh_tests {
             .await
             .expect("Failed to subscribe");
 
-        wait_for_subscriber_discovery().await;
-
         let body = Bytes::from_static(b"Test with specific port");
         instance
             .messenger()
@@ -1087,29 +1106,77 @@ mod zenoh_tests {
 
     // ---- Workspace namespace isolation ----
 
-    /// Opens a non-reconnecting peer session under `namespace`, retrying briefly
-    /// while the router settles.
-    async fn open_namespaced(host: &str, port: u16, namespace: &str) -> ZenohAdapter {
-        let ns = pmi::Namespace::parse(namespace).expect("valid namespace");
-        start_session_with_retry(
-            || {
-                ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, host, port)
-                    .expect("adapter")
-                    .with_namespace(Some(ns.clone()))
-            },
-            &format!("a namespaced session against {host}:{port}"),
-        )
-        .await
-    }
-
-    /// Asserts the subscription receives nothing within a short window.
-    async fn assert_no_delivery(rx: &mut flume::Receiver<pmi::TopicMessage>, label: &str) {
-        let isolated = tokio::time::timeout(Duration::from_millis(1500), rx.recv_async())
+    /// Proves that `subscription`, of a client session that has read a
+    /// message the router relayed to it, receives none of the messages that a
+    /// client session in `other_namespace` publishes on `topic`.
+    ///
+    /// The proof orders the paths through the router, with no window of time:
+    ///
+    /// 1. A publisher in `other_namespace` publishes a message on `topic`,
+    ///    then a second one, to a witness in `other_namespace`. The router
+    ///    routes the messages of one link in order, and sends a message to each
+    ///    of its subscribers before it routes the next one. So when the witness
+    ///    reads the second message, the router has sent the first to each
+    ///    subscriber that it matches, `subscription` included if the namespaces
+    ///    leaked.
+    /// 2. Then `sentinel_publisher`, a client session that reaches
+    ///    `subscription`, publishes a sentinel on `topic`. The router routes it
+    ///    after step 1, so it sends it to `subscription` after anything of
+    ///    step 1.
+    /// 3. `subscription` must read the sentinel next. Each message is
+    ///    `Important`: it never drops, and all of them share one priority, so
+    ///    the link to `subscription` delivers them in order.
+    async fn assert_isolated(
+        host: &str,
+        port: u16,
+        topic: &str,
+        subscription: &Subscription,
+        sentinel_publisher: &mut ZenohAdapter,
+        other_namespace: &str,
+    ) {
+        let witness = open_client(host, port, Some(other_namespace)).await;
+        let witnessed = witness
+            .subscribe_topic(
+                &receiver(topic),
+                SubscriberQoS::Standard,
+                TopicRetention::LiveOnly,
+                TopicBuffer::Backpressure,
+            )
             .await
-            .is_err();
-        assert!(
-            isolated,
-            "a cross-namespace publish must not reach the subscriber ({label})"
+            .expect("witness subscribe");
+        let mut other = open_client(host, port, Some(other_namespace)).await;
+        wait_for_subscriber(&other, &sender(topic)).await;
+        publish(
+            &mut other,
+            topic,
+            b"other-namespace",
+            PublisherQoS::Important,
+        )
+        .await;
+        publish(
+            &mut other,
+            topic,
+            b"other-namespace-flush",
+            PublisherQoS::Important,
+        )
+        .await;
+        for expected in [&b"other-namespace"[..], b"other-namespace-flush"] {
+            let got = next_message(&witnessed, "a message of the other namespace").await;
+            assert_eq!(got.payload(), &Bytes::from_static(expected));
+        }
+
+        publish(
+            sentinel_publisher,
+            topic,
+            b"sentinel",
+            PublisherQoS::Important,
+        )
+        .await;
+        let got = next_message(subscription, "the sentinel").await;
+        assert_eq!(
+            got.payload(),
+            &Bytes::from_static(b"sentinel"),
+            "a publish of the namespace `{other_namespace}` reached the subscriber"
         );
     }
 
@@ -1118,6 +1185,8 @@ mod zenoh_tests {
     /// never reaches the subscriber. This is routing-layer isolation, not merely
     /// an ingress drop: the subscriber's key is rewritten on the wire to
     /// `<ns>/<key>`, which a different workspace's `<other>/<key>` never intersects.
+    /// Every session is a client, so the router does all the routing and
+    /// [`assert_isolated`] can order it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn same_namespace_delivers_and_different_is_isolated() {
         const TOPIC: &str = "workspace_ns_topic";
@@ -1128,8 +1197,8 @@ mod zenoh_tests {
         let host = instance.host.clone();
         let port = instance.port;
 
-        let subscriber = open_namespaced(&host, port, "workspace-a").await;
-        let mut subscription = subscriber
+        let subscriber = open_client(&host, port, Some("workspace-a")).await;
+        let subscription = subscriber
             .subscribe_topic(
                 &receiver(TOPIC),
                 SubscriberQoS::Standard,
@@ -1140,37 +1209,20 @@ mod zenoh_tests {
             .expect("subscribe");
 
         // Same namespace ⇒ delivered.
-        {
-            let mut pub_a = open_namespaced(&host, port, "workspace-a").await;
-            wait_for_subscriber_discovery().await;
-            pub_a
-                .publish_topic(
-                    &sender(TOPIC),
-                    Payload::from_bytes(Bytes::from_static(b"same-namespace")),
-                    PublisherQoS::Standard,
-                    true,
-                )
-                .await
-                .expect("same-namespace publish");
-            let got = next_message(&subscription, "same-namespace").await;
-            assert_eq!(got.payload(), &Bytes::from_static(b"same-namespace"));
-        }
+        let mut pub_a = open_client(&host, port, Some("workspace-a")).await;
+        wait_for_subscriber(&pub_a, &sender(TOPIC)).await;
+        publish(
+            &mut pub_a,
+            TOPIC,
+            b"same-namespace",
+            PublisherQoS::Important,
+        )
+        .await;
+        let got = next_message(&subscription, "same-namespace").await;
+        assert_eq!(got.payload(), &Bytes::from_static(b"same-namespace"));
 
         // Different namespace ⇒ the subscriber receives NOTHING.
-        {
-            let mut pub_b = open_namespaced(&host, port, "workspace-b").await;
-            wait_for_subscriber_discovery().await;
-            pub_b
-                .publish_topic(
-                    &sender(TOPIC),
-                    Payload::from_bytes(Bytes::from_static(b"other-namespace")),
-                    PublisherQoS::Standard,
-                    true,
-                )
-                .await
-                .expect("other-namespace publish");
-            assert_no_delivery(&mut subscription.rx, "different workspace").await;
-        }
+        assert_isolated(&host, port, TOPIC, &subscription, &mut pub_a, "workspace-b").await;
     }
 
     /// The service `stack_reset` of the core node `cn-desk`: its receiver,
@@ -1254,10 +1306,10 @@ mod zenoh_tests {
         let port = instance.port;
         let (receiver, sender, key) = signed_stack_reset_call();
 
-        let daemon = open_namespaced(&host, port, "workspace-a").await;
+        let daemon = open_peer(&host, port, Some("workspace-a")).await;
         let queryable = daemon.listen_service(&receiver).await.expect("listen");
-        let client = open_namespaced(&host, port, "workspace-a").await;
-        wait_for_subscriber_discovery().await;
+        let client = open_peer(&host, port, Some("workspace-a")).await;
+        wait_for_queryable(&client, &receiver).await;
 
         let incoming = signed_call_through(&client, &sender, &queryable).await;
         assert_eq!(incoming.namespace, "workspace-a");
@@ -1281,7 +1333,7 @@ mod zenoh_tests {
             .expect("router");
         let (receiver, sender, key) = signed_stack_reset_call();
 
-        let session = open_namespaced(&instance.host, instance.port, "workspace-a")
+        let session = open_peer(&instance.host, instance.port, Some("workspace-a"))
             .await
             .with_namespace(Some(
                 pmi::Namespace::parse("workspace-b").expect("valid namespace"),
@@ -1299,9 +1351,36 @@ mod zenoh_tests {
         );
     }
 
+    /// Watches the presence of `core_node` from a client session in
+    /// `namespace`, and returns when the token of `core_node` in `instance_id`
+    /// is alive there. A client session knows only what the router knows, so
+    /// the router then holds the token.
+    async fn wait_for_presence_at_router(
+        host: &str,
+        port: u16,
+        namespace: Option<&str>,
+        core_node: &pmi::Segment,
+        instance_id: &str,
+    ) {
+        let watcher = open_client(host, port, namespace).await;
+        let watch = watcher
+            .watch_core_node_presence(Some(core_node))
+            .await
+            .expect("presence watch should declare");
+        assert_eq!(
+            next_liveliness_event(&watch, "the presence token at the router").await,
+            LivelinessEvent::Alive(pmi::CoreNodePresence::new(core_node.as_str(), instance_id))
+        );
+    }
+
     /// Session namespaces apply to liveliness declarations and queries just as
     /// they do ordinary pub/sub keys. Each workspace therefore enumerates
     /// only its own core-node tokens even when sessions share one router.
+    ///
+    /// Each workspace lists from a client session, which the router answers
+    /// with each token that it holds and that the query matches. The router
+    /// holds both tokens before either list, so a token that leaked across the
+    /// namespaces would be in the list.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn core_node_presence_is_isolated_by_namespace() {
         use pmi::{CoreNodePresence, Segment};
@@ -1313,40 +1392,41 @@ mod zenoh_tests {
         let host = instance.host.clone();
         let port = instance.port;
 
-        let workspace_a = open_namespaced(&host, port, "workspace-a").await;
-        let workspace_b = open_namespaced(&host, port, "workspace-b").await;
         let daemon_a = Segment::try_from("daemon_a").expect("valid core-node segment");
         let daemon_b = Segment::try_from("daemon_b").expect("valid core-node segment");
         let generation_a = Segment::try_from("generation_a").expect("valid instance segment");
         let generation_b = Segment::try_from("generation_b").expect("valid instance segment");
-        let _token_a = workspace_a
+        let declaring_a = open_peer(&host, port, Some("workspace-a")).await;
+        let declaring_b = open_peer(&host, port, Some("workspace-b")).await;
+        let _token_a = declaring_a
             .declare_core_node_presence(&daemon_a, &generation_a)
             .await
             .expect("workspace-a token should declare");
-        let _token_b = workspace_b
+        let _token_b = declaring_b
             .declare_core_node_presence(&daemon_b, &generation_b)
             .await
             .expect("workspace-b token should declare");
-        wait_for_subscriber_discovery().await;
+        wait_for_presence_at_router(&host, port, Some("workspace-a"), &daemon_a, "generation_a")
+            .await;
+        wait_for_presence_at_router(&host, port, Some("workspace-b"), &daemon_b, "generation_b")
+            .await;
 
-        assert_eq!(
-            workspace_a
-                .list_core_node_presence(PresenceScope::Session, None, Duration::from_secs(2))
+        let list_in = async |namespace: &str| {
+            open_client(&host, port, Some(namespace))
                 .await
-                .expect("workspace-a presence list should issue")
+                .list_core_node_presence(PresenceScope::Session, None, RECV_TIMEOUT)
+                .await
+                .expect("presence list should issue")
                 .collect()
                 .await
-                .expect("workspace-a presence list should succeed"),
+                .expect("presence list should succeed")
+        };
+        assert_eq!(
+            list_in("workspace-a").await,
             vec![CoreNodePresence::new("daemon_a", "generation_a")]
         );
         assert_eq!(
-            workspace_b
-                .list_core_node_presence(PresenceScope::Session, None, Duration::from_secs(2))
-                .await
-                .expect("workspace-b presence list should issue")
-                .collect()
-                .await
-                .expect("workspace-b presence list should succeed"),
+            list_in("workspace-b").await,
             vec![CoreNodePresence::new("daemon_b", "generation_b")]
         );
     }
@@ -1363,6 +1443,11 @@ mod zenoh_tests {
     /// matches on chunk boundaries rather than string prefixes. A workspace
     /// named `workspace-a` and one named `workspace-ab` are both present here
     /// for exactly that reason.
+    ///
+    /// The observer is a client session, as the platform backend opens one
+    /// against its project router: the router answers its lists with each
+    /// token that it holds and that the query matches, and it holds both
+    /// tokens before the first list.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_namespace_free_observer_enumerates_one_workspace_at_a_time() {
         use pmi::{CoreNodePresence, Segment};
@@ -1380,11 +1465,11 @@ mod zenoh_tests {
         let neighbour_generation =
             Segment::try_from("generation_b").expect("valid instance segment");
 
-        let workspace_a = open_namespaced(&host, port, "workspace-a").await;
+        let workspace_a = open_peer(&host, port, Some("workspace-a")).await;
         // `workspace-a` is a string prefix of `workspace-ab`. A selector that
         // matched on string prefixes would leak this daemon into the other
         // workspace's roster.
-        let workspace_ab = open_namespaced(&host, port, "workspace-ab").await;
+        let workspace_ab = open_peer(&host, port, Some("workspace-ab")).await;
         let _token_a = workspace_a
             .declare_core_node_presence(&daemon, &generation)
             .await
@@ -1393,30 +1478,29 @@ mod zenoh_tests {
             .declare_core_node_presence(&neighbour_daemon, &neighbour_generation)
             .await
             .expect("workspace-ab token should declare");
+        wait_for_presence_at_router(&host, port, Some("workspace-a"), &daemon, "generation_a")
+            .await;
+        wait_for_presence_at_router(
+            &host,
+            port,
+            Some("workspace-ab"),
+            &neighbour_daemon,
+            "generation_b",
+        )
+        .await;
 
-        // The observer: a plain session with no namespace of its own, exactly
-        // as the platform backend opens one.
-        let mut observer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("observer adapter");
-        observer
-            .start_session()
-            .await
-            .expect("observer session should open");
+        // The observer: a client session with no namespace of its own.
+        let observer = open_client(&host, port, None).await;
         assert!(
             observer.is_linked().await,
             "an observer that opened against a live router must report a link, \
              otherwise an empty result cannot be told from a dead transport"
         );
-        wait_for_subscriber_discovery().await;
 
         let list_in = async |namespace: &str| {
             let namespace = pmi::Namespace::parse(namespace).expect("valid namespace");
             observer
-                .list_core_node_presence(
-                    PresenceScope::Namespace(&namespace),
-                    None,
-                    Duration::from_secs(2),
-                )
+                .list_core_node_presence(PresenceScope::Namespace(&namespace), None, RECV_TIMEOUT)
                 .await
                 .expect("observer presence list should issue")
                 .collect()
@@ -1499,6 +1583,38 @@ mod zenoh_tests {
         (socket, port)
     }
 
+    /// Serves the loopback `port`, which the caller holds with
+    /// [`hold_dead_loopback_port`], until the returned task is aborted. It
+    /// accepts each connection and drops it at once, so each zenoh handshake
+    /// on the port fails, and sends one event for each connection on the
+    /// returned channel. Linux lets it listen on the held port for the same
+    /// reason that it lets a router listen there.
+    fn count_connection_attempts(
+        port: u16,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let socket = tokio::net::TcpSocket::new_v4().expect("counting listener socket");
+        socket
+            .set_reuseaddr(true)
+            .expect("SO_REUSEADDR on the counting listener");
+        socket
+            .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .expect("bind the held port");
+        let listener = socket.listen(16).expect("listen on the held port");
+        let (attempts_tx, attempts_rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            while let Ok((connection, _)) = listener.accept().await {
+                drop(connection);
+                if attempts_tx.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+        (task, attempts_rx)
+    }
+
     /// Pins the asymmetry documented on
     /// [`ZenohAdapter::with_session_reconnect`]: against an endpoint nothing is
     /// serving, the reconnecting config makes `start_session` return
@@ -1522,21 +1638,20 @@ mod zenoh_tests {
     /// cancel it, `tokio::time::timeout` included, and a task left in that
     /// state would stall this runtime's shutdown. A detached thread just dies
     /// with the process if the router never arrives.
+    ///
+    /// The client dials a port that [`count_connection_attempts`] serves, so
+    /// the test sees each attempt of the open: a second attempt proves that
+    /// the open retried in the foreground, with no window of time.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn reconnecting_client_open_blocks_until_the_router_accepts() {
-        // Long enough that "returned immediately" is not a race won, and that
-        // several of the config's 1s..4s retries have gone by unsatisfied.
-        const BLOCKED_FOR: Duration = Duration::from_secs(5);
-        // Generous: this only has to cover one retry period plus the session
-        // handshake once the router is listening.
-        const UNBLOCKS_WITHIN: Duration = Duration::from_secs(20);
+        // Only a failure waits this long: the client dials again within the
+        // config's 1s..4s retry period, and a router that listens accepts it
+        // within one retry period plus the session handshake.
+        const ATTEMPT_WITHIN: Duration = Duration::from_secs(20);
         let _lock = ZENOH_SERIAL.lock().await;
 
-        // Held until the end of the test: the router below listens on this
-        // port while the socket still holds it.
-        let (_dead_port_holder, port) = hold_dead_loopback_port();
-
-        let mut peer = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", port)
+        let (_peer_port_holder, peer_port) = hold_dead_loopback_port();
+        let mut peer = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", peer_port)
             .expect("peer adapter")
             .with_session_reconnect();
         peer.start_session()
@@ -1548,6 +1663,10 @@ mod zenoh_tests {
              dials on behind the session rather than holding up the caller"
         );
 
+        // Held until the end of the test: the counting listener, then the
+        // router below, listen on this port while the socket still holds it.
+        let (_client_port_holder, port) = hold_dead_loopback_port();
+        let (counting_listener, mut attempts) = count_connection_attempts(port);
         let client = ZenohAdapter::connect_to_with_discovery(
             ZenohNetProtocol::Tcp,
             "127.0.0.1",
@@ -1575,23 +1694,42 @@ mod zenoh_tests {
             let _ = opened_tx.send(opened.is_ok());
         });
 
-        assert!(
-            tokio::time::timeout(BLOCKED_FOR, &mut opened_rx)
+        // An open that returned after its first failed attempt dials no more,
+        // so a second attempt proves that the open is still running.
+        for attempt in [
+            "the first connection attempt",
+            "the second connection attempt",
+        ] {
+            tokio::time::timeout(ATTEMPT_WITHIN, attempts.recv())
                 .await
-                .is_err(),
+                .unwrap_or_else(|_| panic!("timed out waiting for {attempt}"))
+                .expect("the counting listener runs");
+        }
+        assert_matches!(
+            opened_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty),
             "a reconnecting client session must NOT return from start_session \
              while its endpoint is dead; if this now returns, zenoh honours \
              exit_on_failure on the client path too and the callers that drive \
              this open off their startup path can stop"
         );
 
+        // The counting listener leaves the port to the router; the holder keeps
+        // it reserved in between.
+        counting_listener.abort();
+        assert!(
+            counting_listener
+                .await
+                .expect_err("the counting listener runs until aborted")
+                .is_cancelled()
+        );
         let _router =
             ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
                 .await
                 .expect("start a router on the reserved port");
 
         assert_matches!(
-            tokio::time::timeout(UNBLOCKS_WITHIN, opened_rx).await,
+            tokio::time::timeout(ATTEMPT_WITHIN, opened_rx).await,
             Ok(Ok(true)),
             "the blocked client open must complete once a router accepts it, \
              which is what makes the retry worth keeping"
@@ -1605,6 +1743,7 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn local_and_workspace_namespaces_are_isolated() {
         const TOPIC: &str = "local_vs_workspace_topic";
+        let local = pmi::Namespace::local();
         let _lock = ZENOH_SERIAL.lock().await;
         let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
@@ -1612,8 +1751,8 @@ mod zenoh_tests {
         let host = instance.host.clone();
         let port = instance.port;
 
-        let subscriber = open_namespaced(&host, port, pmi::Namespace::local().as_str()).await;
-        let mut subscription = subscriber
+        let subscriber = open_client(&host, port, Some(local.as_str())).await;
+        let subscription = subscriber
             .subscribe_topic(
                 &receiver(TOPIC),
                 SubscriberQoS::Standard,
@@ -1624,37 +1763,28 @@ mod zenoh_tests {
             .expect("subscribe");
 
         // Baseline: a `local` publisher reaches the `local` subscriber.
-        {
-            let mut local_pub = open_namespaced(&host, port, "local").await;
-            wait_for_subscriber_discovery().await;
-            local_pub
-                .publish_topic(
-                    &sender(TOPIC),
-                    Payload::from_bytes(Bytes::from_static(b"local-payload")),
-                    PublisherQoS::Standard,
-                    true,
-                )
-                .await
-                .expect("local publish");
-            let got = next_message(&subscription, "local").await;
-            assert_eq!(got.payload(), &Bytes::from_static(b"local-payload"));
-        }
+        let mut local_pub = open_client(&host, port, Some(local.as_str())).await;
+        wait_for_subscriber(&local_pub, &sender(TOPIC)).await;
+        publish(
+            &mut local_pub,
+            TOPIC,
+            b"local-payload",
+            PublisherQoS::Important,
+        )
+        .await;
+        let got = next_message(&subscription, "local").await;
+        assert_eq!(got.payload(), &Bytes::from_static(b"local-payload"));
 
         // A workspace publisher must NOT reach the `local` subscriber.
-        {
-            let mut workspace_pub = open_namespaced(&host, port, "workspace-x").await;
-            wait_for_subscriber_discovery().await;
-            workspace_pub
-                .publish_topic(
-                    &sender(TOPIC),
-                    Payload::from_bytes(Bytes::from_static(b"workspace-payload")),
-                    PublisherQoS::Standard,
-                    true,
-                )
-                .await
-                .expect("workspace publish");
-            assert_no_delivery(&mut subscription.rx, "workspace vs local").await;
-        }
+        assert_isolated(
+            &host,
+            port,
+            TOPIC,
+            &subscription,
+            &mut local_pub,
+            "workspace-x",
+        )
+        .await;
     }
 
     /// An open session keeps the wait of a message that may drop that it

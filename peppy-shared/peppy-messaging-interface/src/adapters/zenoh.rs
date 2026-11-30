@@ -32,7 +32,7 @@ use crate::router_id::RouterId;
 use crate::subscription_buffer::{Buffering, queue_capacity, subscription_channel};
 use crate::topic_stats::{Measured, PublishStream, TopicMeters};
 use crate::types::{
-    ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, IncomingRequest,
+    ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, Guard, IncomingRequest,
     LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Payload, PresenceScope,
     PublisherQoS, ReplyStream, ResponseToken, ServiceQueryable, ServiceReply,
     SubscriberBufferSizes, SubscriberQoS, TopicBuffer, TopicMessage, ZenohResponseToken,
@@ -161,6 +161,8 @@ impl Drop for ZenohdInstance {
 
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
+use zenoh::handlers::FifoChannelHandler;
+use zenoh::matching::{MatchingListener, MatchingStatus};
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::sample::{Sample, SampleFields, SampleKind};
 use zenoh_ext::{
@@ -548,6 +550,50 @@ impl ZenohAdapter {
             return false;
         };
         session.info().routers_zid().await.next().is_some()
+    }
+
+    /// The id of the open session in the zenoh network: the
+    /// [`LinkedNode::id`] that a session linked to this one reports for it.
+    pub fn session_id(&self) -> Result<NodeId> {
+        Ok(NodeId(self.open_session()?.zid()))
+    }
+
+    /// Watches the transport links of the open session to other nodes: a
+    /// [`LinkEvent::Opened`] when a link to a node opens, and a
+    /// [`LinkEvent::Closed`] when it closes. Each link that is open when the
+    /// watch starts also comes as `Opened`. zenoh sends those after the live
+    /// events start, so a live event can come before or among them: a link can
+    /// come as `Opened` two times, and a link that closes while the watch
+    /// starts can come as `Closed` before its `Opened`. The event form of
+    /// [`is_linked`](Self::is_linked), for a caller that waits until a link to
+    /// a given node opens or closes.
+    ///
+    /// The channel is unbounded for the same reason as a liveliness watch: a
+    /// link changes rarely, and the callback runs on a zenoh worker thread
+    /// that must never block.
+    pub async fn watch_links(&self) -> Result<LinkWatch> {
+        let session = self.open_session()?;
+        let (tx, rx) = flume::unbounded();
+        let listener = session
+            .info()
+            .transport_events_listener()
+            .history(true)
+            .callback(move |event| {
+                let node = LinkedNode {
+                    id: NodeId(*event.transport().zid()),
+                    role: NodeRole::from(event.transport().whatami()),
+                };
+                let _ = tx.send(match event.kind() {
+                    SampleKind::Put => LinkEvent::Opened(node),
+                    SampleKind::Delete => LinkEvent::Closed(node),
+                });
+            })
+            .await
+            .map_err(|e| Error::MessagingSessionError(e.to_string()))?;
+        Ok(LinkWatch {
+            rx,
+            _guard: Box::new(listener),
+        })
     }
 
     /// Starts a zenohd router with an ephemeral port, retrying on bind failures.
@@ -1447,6 +1493,35 @@ impl ZenohAdapter {
         self.topic_subscriber_wait(sender)?.resolve(timeout).await
     }
 
+    /// Waits until this session knows a queryable whose key expression
+    /// includes the key expression of the queryable that `receiver` declares,
+    /// or `timeout` elapses; returns whether it saw one. The queryable of
+    /// `receiver` counts, and so does a producer whose wildcards cover it.
+    ///
+    /// The service sibling of
+    /// [`wait_for_topic_subscriber`](Self::wait_for_topic_subscriber): a
+    /// session learns the queryables of other sessions through discovery, so
+    /// a call made before then finds no producer. Zenoh's matching status of
+    /// a querier reports the event, but it counts only a queryable whose key
+    /// expression includes the querier's, while a call reaches each queryable
+    /// whose key expression intersects its selector. So the wait declares its
+    /// querier on the key expression of the queryable itself, and not on the
+    /// selector of a call, whose wildcards no queryable includes. The querier
+    /// exists only for the wait; a call does not use it.
+    pub async fn wait_for_service_queryable(
+        &self,
+        receiver: &ServiceWireReceiver,
+        timeout: std::time::Duration,
+    ) -> Result<bool> {
+        let querier = self
+            .open_session()?
+            .declare_querier(ZenohWireFormat::service_queryable_declare(receiver))
+            .target(zenoh::query::QueryTarget::All)
+            .await
+            .map_err(|e| Error::MessagingSessionError(e.to_string()))?;
+        wait_until_matching(&querier, timeout).await
+    }
+
     /// `subscriber_match_wait` for a topic,
     /// building the publish key expression from `sender`.
     pub fn topic_subscriber_wait(&self, sender: &TopicWireSender) -> Result<SubscriberMatchWait> {
@@ -1733,6 +1808,59 @@ impl PublishRoute {
     }
 }
 
+/// The role of a node in the zenoh network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeRole {
+    Router,
+    Peer,
+    Client,
+}
+
+impl From<zenoh::config::WhatAmI> for NodeRole {
+    fn from(whatami: zenoh::config::WhatAmI) -> Self {
+        match whatami {
+            zenoh::config::WhatAmI::Router => Self::Router,
+            zenoh::config::WhatAmI::Peer => Self::Peer,
+            zenoh::config::WhatAmI::Client => Self::Client,
+        }
+    }
+}
+
+/// The id of a node in the zenoh network (its zid). Only zenoh gives one:
+/// [`ZenohAdapter::session_id`] for the open session, and [`LinkedNode::id`]
+/// for a node that a session holds a link to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeId(zenoh::session::ZenohId);
+
+impl std::fmt::Display for NodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A node that a session holds a transport link to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedNode {
+    /// The id of the node's session, as [`ZenohAdapter::session_id`] gives it.
+    pub id: NodeId,
+    pub role: NodeRole,
+}
+
+/// A transport link of a session that opened or closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkEvent {
+    Opened(LinkedNode),
+    Closed(LinkedNode),
+}
+
+/// The watch of the transport links of a session, issued by
+/// [`ZenohAdapter::watch_links`]. Dropping it ends the watch.
+#[derive(Debug)]
+pub struct LinkWatch {
+    pub rx: flume::Receiver<LinkEvent>,
+    _guard: Guard,
+}
+
 /// In-flight wait for a matching subscriber, issued by
 /// [`ZenohAdapter::topic_subscriber_wait`]. Owns its session handle, so
 /// [`resolve`](Self::resolve) runs detached from the adapter and callers can
@@ -1754,44 +1882,76 @@ impl SubscriberMatchWait {
             .declare_publisher(self.keyexpr)
             .await
             .map_err(|e| Error::MessagingSessionError(e.to_string()))?;
-
-        if publisher
-            .matching_status()
-            .await
-            .map_err(|e| Error::BackendError(e.to_string()))?
-            .matching()
-        {
-            return Ok(true);
-        }
-        // Subscribe to changes, then re-check once: this closes the race where a
-        // matching subscriber appears between the first query and the listener
-        // being installed.
-        let listener = publisher
-            .matching_listener()
-            .await
-            .map_err(|e| Error::BackendError(e.to_string()))?;
-        if publisher
-            .matching_status()
-            .await
-            .map_err(|e| Error::BackendError(e.to_string()))?
-            .matching()
-        {
-            return Ok(true);
-        }
-
-        let matched = tokio::time::timeout(timeout, async {
-            loop {
-                match listener.recv_async().await {
-                    Ok(status) if status.matching() => return true,
-                    Ok(_) => {}
-                    Err(_) => return false,
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-        Ok(matched)
+        wait_until_matching(&publisher, timeout).await
     }
+}
+
+/// A zenoh entity with a matching status: a publisher matches subscribers, a
+/// querier matches queryables.
+trait MatchingStatusSource {
+    /// Whether the entity matches now.
+    async fn is_matching(&self) -> Result<bool>;
+
+    /// A listener of each change of the matching status.
+    async fn matching_changes(
+        &self,
+    ) -> Result<MatchingListener<FifoChannelHandler<MatchingStatus>>>;
+}
+
+/// Implements [`MatchingStatusSource`] for each zenoh entity that it names.
+/// zenoh gives a publisher and a querier the same `matching_status` and
+/// `matching_listener` methods, and no trait over them.
+macro_rules! matching_status_source {
+    ($($entity:ty),+ $(,)?) => {$(
+        impl MatchingStatusSource for $entity {
+            async fn is_matching(&self) -> Result<bool> {
+                self.matching_status()
+                    .await
+                    .map(|status| status.matching())
+                    .map_err(|e| Error::BackendError(e.to_string()))
+            }
+
+            async fn matching_changes(
+                &self,
+            ) -> Result<MatchingListener<FifoChannelHandler<MatchingStatus>>> {
+                self.matching_listener()
+                    .await
+                    .map_err(|e| Error::BackendError(e.to_string()))
+            }
+        }
+    )+};
+}
+
+matching_status_source!(zenoh::pubsub::Publisher<'_>, zenoh::query::Querier<'_>);
+
+/// Waits until `source` matches, or `timeout` elapses; returns whether a
+/// match was seen.
+async fn wait_until_matching(
+    source: &impl MatchingStatusSource,
+    timeout: std::time::Duration,
+) -> Result<bool> {
+    if source.is_matching().await? {
+        return Ok(true);
+    }
+    // Subscribe to changes, then re-check once: this closes the race where a
+    // match appears between the first query and the listener being installed.
+    let listener = source.matching_changes().await?;
+    if source.is_matching().await? {
+        return Ok(true);
+    }
+
+    let matched = tokio::time::timeout(timeout, async {
+        loop {
+            match listener.recv_async().await {
+                Ok(status) if status.matching() => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    Ok(matched)
 }
 
 impl ZenohPublisher {
@@ -2075,6 +2235,14 @@ mod tests {
             "topic_subscriber_wait",
             adapter.topic_subscriber_wait(&topic_sender),
         );
+        assert_session_not_initialized(
+            "wait_for_service_queryable",
+            adapter
+                .wait_for_service_queryable(&service_receiver, timeout)
+                .await,
+        );
+        assert_session_not_initialized("session_id", adapter.session_id());
+        assert_session_not_initialized("watch_links", adapter.watch_links().await);
         assert_session_not_initialized(
             "listen_service",
             adapter.listen_service(&service_receiver).await,

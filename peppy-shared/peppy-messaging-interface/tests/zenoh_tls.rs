@@ -16,7 +16,7 @@ mod common;
 
 mod zenoh_tls_tests {
     use crate::common::{
-        ZENOH_SERIAL, next_message, receiver, sender, start_session_with_retry,
+        ZENOH_SERIAL, next_message, open_peer, receiver, sender, started, wait_for_subscriber,
         wait_for_subscriber_discovery,
     };
     use bytes::Bytes;
@@ -148,14 +148,11 @@ mod zenoh_tls_tests {
         (messenger, port)
     }
 
-    /// Opens a `tls/` client session, retrying briefly while the router's TLS
-    /// listener finishes settling after the TCP socket starts accepting.
+    /// Opens a `tls/` client session. A router that `start_router` returned
+    /// accepts it: the router listens, and the open waits for the handshake.
     async fn open_tls_client(port: u16, tls: &TlsConfig) -> ZenohAdapter {
-        start_session_with_retry(
-            || ZenohAdapter::connect_to_tls("127.0.0.1", port, tls.clone()).expect("adapter"),
-            &format!("a tls client session on 127.0.0.1:{port}"),
-        )
-        .await
+        started(ZenohAdapter::connect_to_tls("127.0.0.1", port, tls.clone()).expect("adapter"))
+            .await
     }
 
     /// Starts a `zenohd` router that serves local clients over plaintext `tcp/`
@@ -168,16 +165,6 @@ mod zenoh_tls_tests {
             ZenohNetProtocol::Tcp,
             vec![format!("tls/127.0.0.1:{remote_port}")],
             upstream_tls,
-        )
-        .await
-    }
-
-    /// Opens a plaintext `tcp/` client session to a local router, retrying while
-    /// the listener settles.
-    async fn open_plaintext_client(port: u16) -> ZenohAdapter {
-        start_session_with_retry(
-            || ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", port).expect("adapter"),
-            &format!("a plaintext client session on 127.0.0.1:{port}"),
         )
         .await
     }
@@ -205,7 +192,7 @@ mod zenoh_tls_tests {
             .expect("subscribe over tls");
 
         let mut publisher = open_tls_client(port, &client_tls).await;
-        wait_for_subscriber_discovery().await;
+        wait_for_subscriber(&publisher, &sender(TOPIC)).await;
         publisher
             .publish_topic(
                 &sender(TOPIC),
@@ -226,15 +213,19 @@ mod zenoh_tls_tests {
 
     /// Negative path: a client that does NOT trust the router's CA (no
     /// `root_ca_certificate`, so zenoh falls back to system WebPKI roots, which
-    /// do not include the private `minica` CA) cannot establish a usable link:
-    /// it must receive nothing, while a properly-trusting publisher's message
-    /// flows. Proves cert validation is actually enforced (not bypassed).
+    /// do not include the private `minica` CA) cannot open a session: a client
+    /// session opens only through a link to its router, and the TLS handshake
+    /// of that link fails. Proves cert validation is actually enforced (not
+    /// bypassed).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn tls_client_with_untrusted_ca_receives_nothing() {
-        const TOPIC: &str = "tls_untrusted";
+    async fn a_tls_client_that_does_not_trust_the_router_ca_does_not_open() {
         let _lock = ZENOH_SERIAL.lock().await;
         let certs = write_certs();
         let (router, port) = start_tls_router(&certs).await;
+
+        // A trusting client opens: the router serves TLS, so the refused open
+        // below is the untrusted CA's doing.
+        drop(open_tls_client(port, &trusting_client_tls(&certs)).await);
 
         // Untrusted: no CA provided → WebPKI roots → the minica server cert is
         // not trusted → the TLS link to the router cannot be validated.
@@ -242,56 +233,12 @@ mod zenoh_tls_tests {
             verify_name_on_connect: false,
             ..TlsConfig::default()
         };
-
-        // Confirm the router's TLS listener is actually up *first* (a trusting
-        // client opens, retrying while it settles, then is dropped). Otherwise a
-        // `start_session` error below could be the router still starting rather
-        // than the untrusted CA being rejected, making a readiness failure look
-        // like the intended negative result. Same retry pattern as the trusted
-        // and plaintext opens in this file.
-        drop(open_tls_client(port, &trusting_client_tls(&certs)).await);
-
         let mut subscriber =
             ZenohAdapter::connect_to_tls("127.0.0.1", port, untrusted).expect("build adapter");
-        // In client mode `zenoh::open` succeeds even if the link can't be
-        // validated (the failure is async: no data ever flows). The router is
-        // known to be up at this point, so an error here can only be the
-        // untrusted CA, a strictly stronger negative result.
-        if subscriber.start_session().await.is_err() {
-            return;
-        }
-        let subscription = subscriber
-            .subscribe_topic(
-                &receiver(TOPIC),
-                SubscriberQoS::Standard,
-                TopicRetention::LiveOnly,
-                TopicBuffer::Backpressure,
-            )
+        subscriber
+            .start_session()
             .await
-            .expect("subscribe (local declare succeeds even with a dead link)");
-
-        // A correctly-trusting publisher proves traffic *is* flowing on the
-        // router, so a no-delivery result is the untrusted link's fault, not a
-        // dead test.
-        let mut publisher = open_tls_client(port, &trusting_client_tls(&certs)).await;
-        wait_for_subscriber_discovery().await;
-        publisher
-            .publish_topic(
-                &sender(TOPIC),
-                Payload::from_bytes(Bytes::from_static(b"should-not-arrive")),
-                PublisherQoS::Standard,
-                true,
-            )
-            .await
-            .expect("publish over trusted tls");
-
-        let delivered = tokio::time::timeout(Duration::from_secs(3), subscription.rx.recv_async())
-            .await
-            .is_ok();
-        assert!(
-            !delivered,
-            "an untrusted-CA subscriber must not receive any message"
-        );
+            .expect_err("a client that does not trust the router's CA must not open a session");
 
         drop(router);
     }
@@ -345,7 +292,7 @@ mod zenoh_tls_tests {
         topic: &str,
         payload: &'static [u8],
     ) -> Bytes {
-        let subscriber = open_plaintext_client(federation.local_port).await;
+        let subscriber = open_peer("127.0.0.1", federation.local_port, None).await;
         let subscription = subscriber
             .subscribe_topic(
                 &receiver(topic),
@@ -440,7 +387,7 @@ mod zenoh_tls_tests {
             .await
             .expect("publish on the remote router");
 
-        let settling = open_plaintext_client(federation.local_port).await;
+        let settling = open_peer("127.0.0.1", federation.local_port, None).await;
         let settled = settling
             .subscribe_topic(
                 &receiver(topic),
@@ -455,7 +402,7 @@ mod zenoh_tls_tests {
             Bytes::from_static(b"retained")
         );
 
-        let subscriber = open_plaintext_client(federation.local_port).await;
+        let subscriber = open_peer("127.0.0.1", federation.local_port, None).await;
         let subscription = subscriber
             .subscribe_topic(
                 &receiver(topic),
@@ -533,8 +480,6 @@ mod zenoh_tls_tests {
         let _lock = ZENOH_SERIAL.lock().await;
         let certs = write_certs();
         let (remote, remote_port) = start_mtls_router(&certs).await;
-        // Wait for the listener to settle, as the client opens above do.
-        drop(open_tls_client(remote_port, &identified_client_tls(&certs)).await);
 
         let tls = TlsConfig::mtls_client(
             certs.ca.clone(),

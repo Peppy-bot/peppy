@@ -20,7 +20,10 @@
 #![cfg(feature = "build_zenoh")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message_within, receiver, sender, test_node_target};
+use common::{
+    RECV_TIMEOUT, ZENOH_SERIAL, next_message_within, receiver, sender, started, test_node_target,
+    wait_for_subscriber,
+};
 use std::assert_matches;
 
 use bytes::Bytes;
@@ -79,11 +82,6 @@ fn adapter_for(
         None,
     )
     .expect("adapter")
-}
-
-async fn started(mut adapter: ZenohAdapter) -> ZenohAdapter {
-    adapter.start_session().await.expect("session should start");
-    adapter
 }
 
 fn latest(depth: usize) -> TopicRetention {
@@ -158,18 +156,6 @@ async fn next_values(subscription: &Subscription, count: usize, label: &str) -> 
         values.push(next(subscription, label).await);
     }
     values
-}
-
-/// Waits until `publisher`'s session routes the topic to a subscriber. With
-/// one subscriber declared, the next publish reaches it.
-async fn wait_for_subscriber(publisher: &ZenohAdapter, topic: &str) {
-    assert!(
-        publisher
-            .wait_for_topic_subscriber(&sender(topic), RECV_TIMEOUT)
-            .await
-            .expect("matching status"),
-        "no subscriber matched `{topic}`"
-    );
 }
 
 /// Returns once a retaining subscription on a session of its own has read each
@@ -356,7 +342,7 @@ async fn a_restarted_publisher_retains_nothing_of_its_earlier_session() {
         .expect("declare the retaining publisher");
         let subscriber_session = open_session(&router, topology).await;
         let subscription = subscribe(&subscriber_session, &topic, latest(1)).await;
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, [9]).await;
 
         assert_eq!(
@@ -423,7 +409,7 @@ async fn a_retaining_subscriber_reads_a_live_only_publisher() {
 
         let subscriber_session = open_session(&router, topology).await;
         let subscription = subscribe(&subscriber_session, &topic, latest(3)).await;
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, [1]).await;
 
         assert_eq!(
@@ -757,7 +743,7 @@ async fn stopping_the_session_forgets_its_retaining_topics() {
         .expect("the stop freed the topic for another depth");
         let subscriber_session = open_session(&router, topology).await;
         let subscription = subscribe(&subscriber_session, &topic, latest(3)).await;
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, [9]).await;
 
         assert_eq!(
@@ -799,7 +785,7 @@ async fn starting_the_session_again_forgets_its_retaining_topics() {
     .expect("the start freed the topic for another depth");
     let subscriber_session = open_session(&router, Topology::Router).await;
     let subscription = subscribe(&subscriber_session, TOPIC, latest(3)).await;
-    wait_for_subscriber(&publisher_session, TOPIC).await;
+    wait_for_subscriber(&publisher_session, &sender(TOPIC)).await;
     publish(&publisher, [9]).await;
     assert_eq!(next(&subscription, "the new session's value").await, 9);
 }
@@ -894,7 +880,7 @@ async fn a_declared_publisher_and_its_subscriber_measure_each_message() {
             TopicRetention::LiveOnly,
         )
         .expect("declare the publisher");
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, 1..=3).await;
         assert_eq!(
             next_values(&subscription, 3, "the live values").await,
