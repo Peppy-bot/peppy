@@ -4132,10 +4132,10 @@ class Authors(unittest.TestCase):
                     open_code_review.author_of(event_name, event)
 
 
-class AuthorPermissions(unittest.TestCase):
+class RetriedCalls(unittest.TestCase):
     def read(self, outcomes):
-        """read_author_permission with a GitHub whose answers are `outcomes`:
-        an exception is raised, a text is the permission."""
+        """read_permission through a RetryingApi of a GitHub whose answers
+        are `outcomes`: an exception is raised, a text is the permission."""
         calls = []
         waits = []
 
@@ -4147,10 +4147,9 @@ class AuthorPermissions(unittest.TestCase):
                     raise outcome
                 return {"permission": outcome}
 
+        api = open_code_review.RetryingApi(Api(), waits.append)
         try:
-            permission = open_code_review.read_author_permission(
-                Api(), PLATFORM, "alice", waits.append
-            )
+            permission = open_code_review.read_permission(api, PLATFORM, "alice")
         except ApiError as error:
             permission = error
         return permission, len(calls), waits
@@ -4179,6 +4178,24 @@ class AuthorPermissions(unittest.TestCase):
         self.assertEqual(
             self.read([ApiError("GET", 404, "Not Found")]), ("none", 1, [])
         )
+
+    def test_each_page_of_a_list_is_read_again_alone(self):
+        """A list makes a call for each page through `request`: a fault on
+        the second page reads that page again, not the first one."""
+        calls = []
+        waits = []
+        size = open_code_review.RetryingApi.PAGE_SIZE
+
+        class Api:
+            def request(self, method, path, query=None, body=None):
+                calls.append(query["page"])
+                if calls == [1, 2]:
+                    raise ApiError("GET", 502, "Bad Gateway")
+                return [{"n": n} for n in range(size if query["page"] == 1 else 1)]
+
+        api = open_code_review.RetryingApi(Api(), waits.append)
+        self.assertEqual(len(api.pages("/repos/x/pulls")), size + 1)
+        self.assertEqual((calls, waits), ([1, 2, 2], [10]))
 
 
 def start_environment(root, event, event_name="pull_request_target"):
@@ -4322,9 +4339,11 @@ class DispatchCommand(unittest.TestCase):
 
         output = io.StringIO()
         environment = {**start_environment(self.root, event, event_name), **values}
+        self.waits = []
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(open_code_review, "GitHubApi", client),
+            patch.object(open_code_review.time, "sleep", self.waits.append),
             patch("sys.stdout", output),
         ):
             code = open_code_review.dispatch_command()
@@ -4436,6 +4455,26 @@ class DispatchCommand(unittest.TestCase):
                     "#42 leaves no set, so the event starts no review", output
                 )
 
+    def test_a_short_fault_of_github_sends_the_event_again(self):
+        class FaultyApi(FakeApi):
+            def __init__(self):
+                super().__init__()
+                self.faults = [ApiError("POST", 502, "Bad Gateway")]
+
+            def request(self, method, path, query=None, body=None):
+                if self.faults:
+                    self.calls.append((method, path))
+                    raise self.faults.pop(0)
+                return super().request(method, path, query, body)
+
+        code, _ = self.run_command(
+            {"action": "synchronize", "pull_request": pull_request_item(number=42)},
+            api=FaultyApi(),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.api.calls, [("POST", self.PATH)] * 2)
+        self.assertEqual(self.waits, [10])
+
     def test_an_event_that_github_refuses_fails_the_step(self):
         class RefusingApi(FakeApi):
             def request(self, method, path, query=None, body=None):
@@ -4501,10 +4540,12 @@ class PlanCommand(unittest.TestCase):
             return state
 
         output = io.StringIO()
+        self.waits = []
         with (
             patch.dict(os.environ, self.environment, clear=True),
             patch.object(open_code_review, "GitHubApi", lambda token: self.api),
             patch.object(open_code_review.merge_set, "read_set", read_set),
+            patch.object(open_code_review.time, "sleep", self.waits.append),
             patch("sys.stdout", output),
         ):
             code = open_code_review.plan_command()
@@ -4531,6 +4572,40 @@ class PlanCommand(unittest.TestCase):
         self.assertEqual(self.api.calls[0], ("GET", "/repos/Peppy-bot/peppy/pulls/42"))
         self.assertIn(
             f"The review of the set `{SET_KEY}` reads peppy#42, platform#7.", output
+        )
+
+    def test_a_short_fault_of_github_is_read_again(self):
+        """The job `plan` is the first job of the review: when it fails, no
+        pull request gets a post or a status."""
+        item = pull_request_item(number=42, fork=False)
+        faults = [ApiError("GET", 502, "Bad Gateway"), ApiError("GET", None, "reset")]
+
+        class FaultyApi(RoutedApi):
+            def request(self, method, path, query=None, body=None):
+                self.calls.append((method, path))
+                if faults:
+                    raise faults.pop(0)
+                return self.answers[path]
+
+        api = FaultyApi(
+            {
+                "/repos/Peppy-bot/peppy/pulls/42": item,
+                "/repos/Peppy-bot/peppy/collaborators/alice/permission": {
+                    "permission": "write"
+                },
+            }
+        )
+        code, output = self.run_command(
+            item, set_state(set_pull_request(PEPPY, 42)), api=api
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            api.calls[:3], [("GET", "/repos/Peppy-bot/peppy/pulls/42")] * 3
+        )
+        self.assertEqual(self.waits, [10, 20])
+        self.assertIn("attempt 3", output)
+        self.assertEqual(
+            self.outputs()["pulls"], '[{"repository":"peppy","number":42}]'
         )
 
     def test_a_pull_request_in_no_set_is_its_own_plan(self):
@@ -5121,8 +5196,8 @@ def attempts_fit(test: unittest.TestCase, minutes: int) -> None:
     """The waits between the calls that read the permission of one author
     fit in a step of `minutes`, with a minute for the calls."""
     waits = sum(
-        open_code_review.PERMISSION_RETRY_SECONDS * attempt
-        for attempt in range(1, open_code_review.PERMISSION_ATTEMPTS)
+        open_code_review.API_RETRY_SECONDS * attempt
+        for attempt in range(1, open_code_review.API_ATTEMPTS)
     )
     test.assertGreater(minutes * 60, waits + 60)
 

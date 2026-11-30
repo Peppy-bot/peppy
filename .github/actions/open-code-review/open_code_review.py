@@ -3361,33 +3361,52 @@ def status_command(results: Path) -> int:
 # The jobs `author` and `start` ---------------------------------------------------
 
 
-# The calls that read the permission of an author, and the wait after the
-# call of each attempt that fails, times the number of that attempt. A run
-# whose first job fails starts no review and sets no status, so a short fault
-# of GitHub must not end it.
-PERMISSION_ATTEMPTS = 3
-PERMISSION_RETRY_SECONDS = 10
+# The attempts of each call to GitHub of the jobs `author`, `start` and
+# `plan` and of the step of the review job that reads the set again, and the
+# wait after the call of each attempt that fails, times the number of that
+# attempt. A run whose first job fails starts no review and sets no status,
+# and its log is in a private repository, so a short fault of GitHub must not
+# end it.
+API_ATTEMPTS = 3
+API_RETRY_SECONDS = 10
 
 
-def read_author_permission(
-    api: GitHubApi,
-    repository: Repository,
-    author: str,
-    wait: Callable[[float], None],
-) -> str:
-    """The permission of the author; a call that GitHub fails (a 5xx) or that
-    gets no answer is made again, up to PERMISSION_ATTEMPTS calls. Each other
-    refusal fails at once."""
-    for attempt in range(1, PERMISSION_ATTEMPTS + 1):
-        try:
-            return read_permission(api, repository, author)
-        except ApiError as error:
-            transient = error.status is None or error.status >= 500
-            if not transient or attempt == PERMISSION_ATTEMPTS:
-                raise
-            print(f"The call failed ({error}): attempt {attempt + 1}.", flush=True)
-            wait(PERMISSION_RETRY_SECONDS * attempt)
-    raise AssertionError("unreachable")
+class RetryingApi:
+    """The calls of a GitHubApi, each one made again when GitHub fails it (a
+    5xx) or it gets no answer, up to API_ATTEMPTS calls. Each other refusal
+    fails at once. A list and a GraphQL query make their calls through
+    `request`, as in GitHubApi."""
+
+    PAGE_SIZE = GitHubApi.PAGE_SIZE
+    pages = GitHubApi.pages
+    graphql = GitHubApi.graphql
+
+    def __init__(self, api: GitHubApi, wait: Callable[[float], None]):
+        self.api = api
+        self.wait = wait
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        query: Mapping[str, object] | None = None,
+        body: object = None,
+    ) -> object:
+        for attempt in range(1, API_ATTEMPTS + 1):
+            try:
+                return self.api.request(method, path, query, body)
+            except ApiError as error:
+                transient = error.status is None or error.status >= 500
+                if not transient or attempt == API_ATTEMPTS:
+                    raise
+                print(f"The call failed ({error}): attempt {attempt + 1}.", flush=True)
+                self.wait(API_RETRY_SECONDS * attempt)
+        raise AssertionError("unreachable")
+
+
+def retrying_api(token: str) -> RetryingApi:
+    """The calls to GitHub with `token` of the first jobs of a review."""
+    return RetryingApi(GitHubApi(token), time.sleep)
 
 
 def print_no_review(event: ReviewEvent) -> None:
@@ -3413,11 +3432,10 @@ def author_command() -> int:
             print_no_review(event)
             resolve.append_to_runner_file("GITHUB_OUTPUT", "review=false\n")
             return 0
-        permission = read_author_permission(
-            GitHubApi(claude_review.required(environment, "REVIEW_TOKEN")),
+        permission = read_permission(
+            retrying_api(claude_review.required(environment, "REVIEW_TOKEN")),
             event.repository,
             event.author,
-            time.sleep,
         )
     except ApiError as failure:
         return claude_review.error(f"A call to GitHub failed: {failure}")
@@ -3448,7 +3466,7 @@ def dispatch_command() -> int:
         if not payloads:
             print_no_review(event)
             return 0
-        api = GitHubApi(claude_review.required(environment, "REVIEW_TOKEN"))
+        api = retrying_api(claude_review.required(environment, "REVIEW_TOKEN"))
         for payload in payloads:
             api.request(
                 "POST",
@@ -3516,7 +3534,7 @@ def plan_command() -> int:
     try:
         dispatch = read_dispatch(environment)
         token = required(environment, "REVIEW_TOKEN")
-        api = GitHubApi(token)
+        api = retrying_api(token)
         ref = dispatch.ref
         pull_request = fetch_pull_request(api, ref.repository, ref.number).pull_request
         gateway = merge_set.GitHubGateway(api, OCR_APP_LOGIN, GitMerges(token))
@@ -3524,9 +3542,7 @@ def plan_command() -> int:
             pull_request,
             dispatch,
             lambda name: merge_set.read_set(gateway, name),
-            lambda member: read_author_permission(
-                api, member.repository, member.author, time.sleep
-            ),
+            lambda member: read_permission(api, member.repository, member.author),
         )
     except ApiError as failure:
         return claude_review.error(f"A call to GitHub failed: {failure}")
