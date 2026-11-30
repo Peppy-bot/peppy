@@ -104,6 +104,6 @@ pub use zenohd::{ZenohEndpoint, ZenohNetProtocol};
 // only renders configs and opens TLS sessions can use them.
 #[cfg(feature = "zenoh")]
 pub use zenoh_config::{
-    ConnectIdentity, SESSION_RECONNECT_PERIOD_MAX_MS, TlsConfig, probe_tls_reachable,
-    render_router_config,
+    ConnectIdentity, DropWait, HARNESS_DROP_WAIT, SESSION_RECONNECT_PERIOD_MAX_MS, TlsConfig,
+    probe_tls_reachable, render_router_config,
 };

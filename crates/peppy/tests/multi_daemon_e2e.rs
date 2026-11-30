@@ -2179,6 +2179,7 @@ impl Substrate {
             false,
             pmi::SubscriberBufferSizes::default(),
             None,
+            pmi::DropWait::Deployed,
         )
         .await
         .expect("host zenohd should start");

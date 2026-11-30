@@ -46,7 +46,8 @@ use crate::wire::{
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
 use crate::zenoh_config::{
-    SessionMode, TlsConfig, ZenohConfigSpec, connectable_host, peer_listen_endpoint, render_config,
+    DropWait, SessionMode, TlsConfig, ZenohConfigSpec, connectable_host, peer_listen_endpoint,
+    render_config,
 };
 use config::namespace::Namespace;
 use config::node::{RetentionDepth, TopicRetention};
@@ -167,12 +168,11 @@ use zenoh_ext::{
     HistoryConfig, RepliesConfig,
 };
 
-/// Resolved config for a node/daemon peer session, plus the inputs needed to
-/// rebuild it (the reconnecting session is re-derived on every
-/// [`start_session`](MessengerBackend::start_session)).
+/// The settings of a node, daemon or client session.
+/// [`zenoh_config`](Self::zenoh_config) renders the config that
+/// [`start_session`](MessengerBackend::start_session) opens the session with.
 #[derive(Debug)]
 pub(crate) struct ZenohClientConfig {
-    zenoh_config: zenoh::config::Config,
     host: String,
     port: u16,
     protocol: ZenohNetProtocol,
@@ -182,18 +182,80 @@ pub(crate) struct ZenohClientConfig {
     gossip: bool,
     /// Per-QoS subscriber channel buffer sizes for this session.
     buffer_sizes: SubscriberBufferSizes,
-    /// Client TLS material for a `tls/` endpoint (`None` for plaintext). Retained
-    /// (not just baked into `zenoh_config`) so the reconnecting-session rebuild
-    /// in `start_session` re-renders with the same TLS settings.
+    /// Client TLS material for a `tls/` endpoint (`None` for plaintext).
     tls: Option<TlsConfig>,
-    /// Workspace namespace for this session.
-    /// Retained (like `tls`) so the reconnecting-session rebuild in
-    /// `start_session` re-applies it; lost otherwise on every router-restart
-    /// reconnect. Applied via [`ZenohAdapter::with_namespace`]; `None` leaves the
-    /// session namespace-free (probes, tests). zenoh captures the namespace once
-    /// at session build, so there is no in-process swap -- a change needs a fresh
+    /// Workspace namespace for this session. Applied via
+    /// [`ZenohAdapter::with_namespace`]; `None` leaves the session
+    /// namespace-free (probes, tests). zenoh captures the namespace once at
+    /// session build, so there is no in-process swap -- a change needs a fresh
     /// session.
     namespace: Option<Namespace>,
+    /// How long each link of the session holds a message that may drop.
+    /// Applied via [`ZenohAdapter::with_drop_wait`].
+    drop_wait: DropWait,
+}
+
+impl ZenohClientConfig {
+    /// The settings of a session seeded by `host:port` (or `seed_peers` when
+    /// non-empty), with no namespace and the wait of a deployed session.
+    /// `buffer_sizes` are applied at the flume/mpsc layer (subscribe / listen
+    /// / call).
+    fn new(
+        protocol: ZenohNetProtocol,
+        host: &str,
+        port: u16,
+        seed_peers: Vec<String>,
+        gossip: bool,
+        buffer_sizes: SubscriberBufferSizes,
+        tls: Option<TlsConfig>,
+    ) -> Self {
+        let host = connectable_host(host).to_string();
+        let seed_peers = if seed_peers.is_empty() {
+            vec![format!("{protocol}/{host}:{port}")]
+        } else {
+            seed_peers
+        };
+        Self {
+            host,
+            port,
+            protocol,
+            seed_peers,
+            gossip,
+            buffer_sizes,
+            tls,
+            namespace: None,
+            drop_wait: DropWait::Deployed,
+        }
+    }
+
+    /// Renders the config the session opens with. A `reconnect` session
+    /// retries its connection, and declares its subscriptions and queryables
+    /// again, when the router restarts under it.
+    fn zenoh_config(&self, reconnect: bool) -> zenoh::config::Config {
+        let (mode, listen_endpoints) = if self.gossip {
+            // A `peer` binds a wildcard listener and forms direct peer-to-peer
+            // links via gossip; the endpoint must be non-loopback for zenoh
+            // 1.10 to advertise it (see [`peer_listen_endpoint`]).
+            (SessionMode::Peer, vec![peer_listen_endpoint(self.protocol)])
+        } else {
+            // A plain `client` routes only through the selected router (no
+            // listener or peer discovery).
+            (SessionMode::Client, Vec::new())
+        };
+        render_config(&ZenohConfigSpec {
+            mode,
+            connect_endpoints: self.seed_peers.clone(),
+            listen_endpoints,
+            reconnect,
+            gossip: self.gossip,
+            tls: self.tls.clone(),
+            namespace: self.namespace.clone(),
+            // Application sessions are process-scoped and identified by their
+            // declarations, not by a zid, so nothing pins one here.
+            id: None,
+            drop_wait: self.drop_wait,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -250,13 +312,45 @@ impl ZenohAdapter {
         tls: Option<TlsConfig>,
         router_id: RouterId,
     ) -> Result<Self> {
+        Self::with_managed_router(
+            protocol,
+            host,
+            port,
+            gossip,
+            buffer_sizes,
+            connect_endpoints,
+            tls,
+            &router_id,
+            DropWait::Deployed,
+        )
+    }
+
+    /// [`with_router`](Self::with_router) with an explicit `drop_wait`, which
+    /// the router and the adapter's own session both take.
+    #[cfg(feature = "router")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one setting of the router or of the session"
+    )]
+    fn with_managed_router(
+        protocol: ZenohNetProtocol,
+        host: &str,
+        port: u16,
+        gossip: bool,
+        buffer_sizes: SubscriberBufferSizes,
+        connect_endpoints: Vec<String>,
+        tls: Option<TlsConfig>,
+        router_id: &RouterId,
+        drop_wait: DropWait,
+    ) -> Result<Self> {
         let zenohd_config = zenohd::router_config_file(
             protocol,
             host,
             port,
             connect_endpoints,
             tls.clone(),
-            &router_id,
+            router_id,
+            drop_wait,
         )?;
         let facade = zenohd::ZenohdFacade::managed(zenohd_config)?;
         let client_config =
@@ -269,7 +363,8 @@ impl ZenohAdapter {
             declared: Mutex::default(),
             meters: TopicMeters::default(),
             reconnect_session: false,
-        })
+        }
+        .with_drop_wait(drop_wait))
     }
 
     /// Creates a `ZenohAdapter` that adopts an already-running, operator-managed
@@ -358,20 +453,11 @@ impl ZenohAdapter {
         buffer_sizes: SubscriberBufferSizes,
         tls: Option<TlsConfig>,
     ) -> Result<Self> {
-        let client_config = Self::create_client_config(
-            protocol,
-            host,
-            port,
-            false,
-            seed_peers,
-            gossip,
-            buffer_sizes,
-            tls,
-            // Namespace-free by default; callers apply workspace routing with
-            // [`Self::with_namespace`] (e.g. peppylib's `MessengerHandle::connect`
-            // builder, which defaults the namespace to `local`).
-            None,
-        );
+        // Namespace-free by default; callers apply workspace routing with
+        // [`Self::with_namespace`] (e.g. peppylib's `MessengerHandle::connect`
+        // builder, which defaults the namespace to `local`).
+        let client_config =
+            ZenohClientConfig::new(protocol, host, port, seed_peers, gossip, buffer_sizes, tls);
 
         Ok(Self {
             #[cfg(feature = "router")]
@@ -459,6 +545,7 @@ impl ZenohAdapter {
             true,
             SubscriberBufferSizes::default(),
             None,
+            DropWait::Deployed,
         )
         .await
     }
@@ -473,6 +560,10 @@ impl ZenohAdapter {
     /// that workspace stays routing-consistent with them. `None` leaves the hosted
     /// session namespace-free (the default for client-vs-client tests).
     ///
+    /// `drop_wait` is how long each link of the router, and of the hosted
+    /// session, holds a message that may drop. A test harness asks for
+    /// [`DropWait::Harness`], so the router loses no message it relays.
+    ///
     /// When `port` is `None`, automatically selects an available port and retries
     /// up to 32 times if the port becomes unavailable. When `port` is `Some`,
     /// attempts exactly once with that port.
@@ -485,6 +576,7 @@ impl ZenohAdapter {
         gossip: bool,
         buffer_sizes: SubscriberBufferSizes,
         namespace: Option<Namespace>,
+        drop_wait: DropWait,
     ) -> Result<ZenohdInstance> {
         let max_attempts = if port.is_some() { 1 } else { 32 };
 
@@ -497,7 +589,7 @@ impl ZenohAdapter {
                 (p, Some(listener))
             };
 
-            let adapter = Self::with_router(
+            let adapter = Self::with_managed_router(
                 ZenohNetProtocol::Tcp,
                 host,
                 port,
@@ -509,7 +601,8 @@ impl ZenohAdapter {
                 // no identity to keep across restarts. A fresh one per attempt
                 // also keeps two concurrent ephemeral routers distinct, which a
                 // shared constant would not.
-                RouterId::generate(),
+                &RouterId::generate(),
+                drop_wait,
             )?
             .with_namespace(namespace.clone());
             // A lightweight client probe (no listener, no peer discovery) is the
@@ -637,67 +730,6 @@ impl ZenohAdapter {
             .is_some_and(zenohd::ZenohdFacade::is_pinned)
     }
 
-    /// Builds a peer-session config seeded by `host:port` (or `seed_peers` when
-    /// non-empty). `buffer_sizes` are applied later at the flume/mpsc layer
-    /// (subscribe / listen / call).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each argument is one setting of the session"
-    )]
-    fn create_client_config(
-        protocol: ZenohNetProtocol,
-        host: &str,
-        port: u16,
-        reconnect: bool,
-        seed_peers: Vec<String>,
-        gossip: bool,
-        buffer_sizes: SubscriberBufferSizes,
-        tls: Option<TlsConfig>,
-        namespace: Option<Namespace>,
-    ) -> ZenohClientConfig {
-        let connect_host = connectable_host(host).to_string();
-        let seeds = if seed_peers.is_empty() {
-            vec![format!("{protocol}/{connect_host}:{port}")]
-        } else {
-            seed_peers
-        };
-
-        let (mode, listen_endpoints) = if gossip {
-            // A `peer` binds a wildcard listener and forms direct peer-to-peer
-            // links via gossip; the endpoint must be non-loopback for zenoh
-            // 1.10 to advertise it (see [`peer_listen_endpoint`]).
-            (SessionMode::Peer, vec![peer_listen_endpoint(protocol)])
-        } else {
-            // A plain `client` routes only through the selected router (no
-            // listener or peer discovery).
-            (SessionMode::Client, Vec::new())
-        };
-        let zenoh_config = render_config(&ZenohConfigSpec {
-            mode,
-            connect_endpoints: seeds.clone(),
-            listen_endpoints,
-            reconnect,
-            gossip,
-            tls: tls.clone(),
-            namespace: namespace.clone(),
-            // Application sessions are process-scoped and identified by their
-            // declarations, not by a zid, so nothing pins one here.
-            id: None,
-        });
-
-        ZenohClientConfig {
-            zenoh_config,
-            host: connect_host,
-            port,
-            protocol,
-            seed_peers: seeds,
-            gossip,
-            buffer_sizes,
-            tls,
-            namespace,
-        }
-    }
-
     #[cfg(feature = "router")]
     fn derive_client_config_from_zenohd(
         zenohd: &zenohd::ZenohdFacade,
@@ -709,56 +741,46 @@ impl ZenohAdapter {
         // facade. `with_router` supplies a Peppy-managed router, while
         // `with_external_router` may supply a remote, operator-owned router.
         // `gossip` selects whether the session is a peer (direct links) or a
-        // client (router relay). The long-lived session is rebuilt as
-        // reconnecting in `start_session` when `reconnect_session` is set; the
-        // readiness probe in `start_router_ephemeral` builds its own client
-        // probe config.
-        Self::create_client_config(
+        // client (router relay). Both router constructors derive a
+        // namespace-free session; callers apply workspace routing afterward
+        // via [`Self::with_namespace`]. The readiness probe in
+        // `start_router_ephemeral` builds its own client probe config.
+        ZenohClientConfig::new(
             zenohd.zenoh_endpoint.protocol(),
             zenohd.zenoh_endpoint.host(),
             zenohd.zenoh_endpoint.port(),
-            false,
             Vec::new(),
             gossip,
             buffer_sizes,
             tls,
-            // Both router constructors derive a namespace-free session; callers
-            // apply workspace routing afterward via [`Self::with_namespace`].
-            None,
         )
     }
 
-    /// Applies a project namespace to this adapter's session, re-rendering
-    /// the stored session config so a
-    /// non-reconnecting session -- which opens `client_config.zenoh_config`
-    /// directly -- carries it, and `start_session`'s reconnecting rebuild
-    /// re-applies it the same way it does `tls`. `None` leaves the session
-    /// namespace-free.
+    /// Applies a project namespace to this adapter's session. `None` leaves
+    /// the session namespace-free.
     ///
     /// There is intentionally no in-process namespace *swap* once a session is
     /// open: zenoh captures the namespace once at session build, so a change
     /// requires a fresh session (the daemon rebuilds its whole generation).
     #[must_use]
     pub fn with_namespace(mut self, namespace: Option<Namespace>) -> Self {
-        let protocol = self.client_config.protocol;
-        let host = self.client_config.host.clone();
-        let port = self.client_config.port;
-        let seed_peers = self.client_config.seed_peers.clone();
-        let gossip = self.client_config.gossip;
-        let buffer_sizes = self.client_config.buffer_sizes;
-        let tls = self.client_config.tls.clone();
-        self.client_config = Self::create_client_config(
-            protocol,
-            &host,
-            port,
-            false,
-            seed_peers,
-            gossip,
-            buffer_sizes,
-            tls,
-            namespace,
-        );
+        self.client_config.namespace = namespace;
         self
+    }
+
+    /// Sets how long each link of this adapter's session holds a message of a
+    /// QoS profile that drops before it drops the message. A session takes
+    /// the wait when it opens: a session that is open keeps the one it has.
+    #[must_use]
+    pub fn with_drop_wait(mut self, drop_wait: DropWait) -> Self {
+        self.client_config.drop_wait = drop_wait;
+        self
+    }
+
+    /// How long each link of this adapter's session holds a message of a QoS
+    /// profile that drops.
+    pub fn drop_wait(&self) -> DropWait {
+        self.client_config.drop_wait
     }
 }
 
@@ -768,22 +790,7 @@ impl MessengerBackend for ZenohAdapter {
         // re-establishes itself (and re-declares its subscriptions/queryables)
         // if the router is restarted under it, e.g. by the router watchdog.
         // Short-lived / CLI sessions keep the fail-fast default.
-        let config = if self.reconnect_session {
-            Self::create_client_config(
-                self.client_config.protocol,
-                &self.client_config.host,
-                self.client_config.port,
-                true,
-                self.client_config.seed_peers.clone(),
-                self.client_config.gossip,
-                self.client_config.buffer_sizes,
-                self.client_config.tls.clone(),
-                self.client_config.namespace.clone(),
-            )
-            .zenoh_config
-        } else {
-            self.client_config.zenoh_config.clone()
-        };
+        let config = self.client_config.zenoh_config(self.reconnect_session);
 
         let session = zenoh::open(config)
             .await
@@ -1776,43 +1783,55 @@ impl ZenohPublisher {
 mod tests {
     use super::*;
 
+    /// The value the rendered `config` holds under `key`, as JSON text.
+    fn rendered(config: &zenoh::config::Config, key: &str) -> String {
+        config.get_json(key).expect("a key of the rendered config")
+    }
+
+    /// The settings of a session seeded by `127.0.0.1:7448` alone, with the
+    /// default buffers and no TLS.
+    fn loopback_client_config(gossip: bool) -> ZenohClientConfig {
+        ZenohClientConfig::new(
+            ZenohNetProtocol::Tcp,
+            "127.0.0.1",
+            7448,
+            Vec::new(),
+            gossip,
+            SubscriberBufferSizes::default(),
+            None,
+        )
+    }
+
     #[test]
-    fn create_client_config_rewrites_wildcard_host_and_defaults_the_seed() {
+    fn client_config_rewrites_wildcard_host_and_defaults_the_seed() {
         // `0.0.0.0` must be rewritten to a connectable loopback host, and an
         // empty seed list falls back to the single `host:port` endpoint.
-        let reconnecting = ZenohAdapter::create_client_config(
+        let config = ZenohClientConfig::new(
             ZenohNetProtocol::Tcp,
             "0.0.0.0",
             7448,
-            true,
             Vec::new(),
             true,
             SubscriberBufferSizes::default(),
             None,
-            None,
         );
-        assert_eq!(reconnecting.host, "127.0.0.1");
-        assert_eq!(
-            reconnecting.seed_peers,
-            vec!["tcp/127.0.0.1:7448".to_string()]
-        );
-        assert!(reconnecting.gossip);
+        assert_eq!(config.host, "127.0.0.1");
+        assert_eq!(config.seed_peers, vec!["tcp/127.0.0.1:7448".to_string()]);
+        assert!(config.gossip);
     }
 
     #[test]
-    fn create_client_config_honors_an_explicit_seed_list_and_buffer_sizes() {
-        let cfg = ZenohAdapter::create_client_config(
+    fn client_config_honors_an_explicit_seed_list_and_buffer_sizes() {
+        let cfg = ZenohClientConfig::new(
             ZenohNetProtocol::Tcp,
             "127.0.0.1",
             7448,
-            false,
             vec!["tcp/10.0.0.2:7448".to_string()],
             false,
             SubscriberBufferSizes {
                 standard: 64,
                 high_throughput: 4096,
             },
-            None,
             None,
         );
         assert_eq!(cfg.seed_peers, vec!["tcp/10.0.0.2:7448".to_string()]);
@@ -1822,24 +1841,8 @@ mod tests {
     }
 
     #[test]
-    fn create_client_config_renders_a_listening_gossip_peer_or_a_plain_client() {
-        let render = |gossip| {
-            ZenohAdapter::create_client_config(
-                ZenohNetProtocol::Tcp,
-                "127.0.0.1",
-                7448,
-                false,
-                Vec::new(),
-                gossip,
-                SubscriberBufferSizes::default(),
-                None,
-                None,
-            )
-            .zenoh_config
-        };
-        let rendered = |config: &zenoh::config::Config, key: &str| {
-            config.get_json(key).expect("a key of the rendered config")
-        };
+    fn client_config_renders_a_listening_gossip_peer_or_a_plain_client() {
+        let render = |gossip| loopback_client_config(gossip).zenoh_config(false);
 
         // A gossip peer dials the seed and listens on a wildcard port of its
         // own, so other peers can link to it directly.
@@ -1870,6 +1873,49 @@ mod tests {
         );
         assert_eq!(rendered(&client, "scouting/gossip/enabled"), "false");
         assert_eq!(rendered(&client, "id"), "null");
+    }
+
+    /// A session opens with the wait and the namespace it was given, the
+    /// first time and each time it connects again, in whichever order the two
+    /// were set. A session that was given no wait keeps zenoh's own.
+    #[test]
+    fn an_adapter_renders_its_drop_wait_and_namespace_each_time_its_session_opens() {
+        use crate::zenoh_config::{HARNESS_DROP_WAIT, WAIT_BEFORE_DROP_KEY};
+
+        let namespace =
+            Namespace::parse("550e8400-e29b-41d4-a716-446655440000").expect("a valid namespace");
+        let adapter = || {
+            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", 7448)
+                .expect("build a client adapter")
+        };
+        let harness_wait = HARNESS_DROP_WAIT.as_micros().to_string();
+        let zenoh_wait = rendered(&zenoh::config::Config::default(), WAIT_BEFORE_DROP_KEY);
+        assert_ne!(harness_wait, zenoh_wait);
+
+        let wait_first = adapter()
+            .with_drop_wait(DropWait::Harness)
+            .with_namespace(Some(namespace.clone()));
+        let namespace_first = adapter()
+            .with_namespace(Some(namespace.clone()))
+            .with_drop_wait(DropWait::Harness);
+        for adapter in [wait_first, namespace_first] {
+            assert_eq!(adapter.drop_wait(), DropWait::Harness);
+            for reconnect in [false, true] {
+                let config = adapter.client_config.zenoh_config(reconnect);
+                assert_eq!(rendered(&config, WAIT_BEFORE_DROP_KEY), harness_wait);
+                assert_eq!(
+                    rendered(&config, "namespace"),
+                    format!("\"{}\"", namespace.as_str())
+                );
+            }
+        }
+
+        let deployed = adapter();
+        assert_eq!(deployed.drop_wait(), DropWait::Deployed);
+        for reconnect in [false, true] {
+            let config = deployed.client_config.zenoh_config(reconnect);
+            assert_eq!(rendered(&config, WAIT_BEFORE_DROP_KEY), zenoh_wait);
+        }
     }
 
     /// Every operation that needs the session refuses to run before

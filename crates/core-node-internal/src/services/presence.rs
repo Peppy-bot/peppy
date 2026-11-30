@@ -309,6 +309,7 @@ mod tests {
             false,
             SubscriberBufferSizes::default(),
             None,
+            pmi::DropWait::Deployed,
         )
         .await
         .expect("start a router-topology Zenoh router");

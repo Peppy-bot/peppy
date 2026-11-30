@@ -414,6 +414,7 @@ impl ServeCommandEmulation {
             true,
             pmi::SubscriberBufferSizes::default(),
             Some(pmi::Namespace::local()),
+            pmi::DropWait::Deployed,
         )
         .await?;
         instance.messenger().start_session().await?;
