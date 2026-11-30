@@ -2862,20 +2862,21 @@ permissions: {}
 # repository. Its runs carry the name from which the merge-set bot reads the
 # pull request of the event (merge_set.OPEN_CODE_REVIEW_RUN_NAME).
 #
-# The job `plan` runs only for an event of the App, on the smallest runner,
-# and gives the key of the set and its pull requests. The review job needs a
-# set with a pull request at least, reviews one set at a time for each key and
-# cancels the review in progress of that key, and holds the Claude login and
-# the key of the App, whose token it makes reads alone. The review jobs of a
-# key enter its group in the order in which their plans end, which need not be
-# the order of the events, so the review job reads the set again when it
-# starts, and the pull requests of that plan are the ones that it reviews and
-# that the post job posts on. The post job runs once for each of these pull
-# requests after each review job that ran, or for each pull request of the
-# plan of the job `plan` when the review job stopped before its own plan, one
-# at a time for each pull request, on the smallest runner, and gets the result
-# and the artifact of the review job. Each job gives its token no permission:
-# the tokens of the App do the work.
+# The job `plan` runs only for an event of the App, and for a re-run of such
+# a run, whose `github.actor` stays the one of its first run, on the smallest
+# runner, and gives the key of the set and its pull requests. The review job
+# needs a set with a pull request at least, reviews one set at a time for each
+# key and cancels the review in progress of that key, and holds the Claude
+# login and the key of the App, whose token it makes reads alone. The review
+# jobs of a key enter its group in the order in which their plans end, which
+# need not be the order of the events, so the review job reads the set again
+# when it starts, and the pull requests of that plan are the ones that it
+# reviews and that the post job posts on. The post job runs once for each of
+# these pull requests after each review job that ran, or for each pull request
+# of the plan of the job `plan` when the review job stopped before its own
+# plan, one at a time for each pull request, on the smallest runner, and gets
+# the result and the artifact of the review job. Each job gives its token no
+# permission: the tokens of the App do the work.
 SET_WORKFLOW_FORM = WorkflowForm(
     lines=(
         "name: OpenCodeReview set",
@@ -2894,7 +2895,7 @@ permissions: {{}}
         "plan": (
             "open-code-review/plan",
             (
-                f"if: github.triggering_actor == '{OCR_APP_LOGIN}'",
+                f"if: github.actor == '{OCR_APP_LOGIN}'",
                 "runs-on: ubuntu-slim",
                 f"timeout-minutes: {PLAN_JOB_MINUTES}",
                 *APP_JOB_LINES,

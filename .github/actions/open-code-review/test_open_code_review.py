@@ -6087,10 +6087,11 @@ run-name: "OpenCodeReview of ${{ github.event.client_payload.repository }}#${{ g
 # check-set-workflow.
 #
 # Nothing of a pull request can change what the jobs run: this file runs from
-# `main` alone, for an event of the App alone, and the actions come from `dev`
-# of peppy, at the commit that the lockfile pins. The key of the App and the
-# Claude login are secrets of the `open-code-review` environment, which only
-# `main` reaches.
+# `main` alone, for an event of the App alone (a re-run of its run by a person
+# too: `github.actor` stays the App), and the actions come from `dev` of peppy,
+# at the commit that the lockfile pins. The key of the App is a secret of the
+# `open-code-review` environment, which only `main` reaches, and the Claude
+# login is a secret of the repository, as for the Claude review.
 on:
   repository_dispatch:
     types: [open-code-review]
@@ -6101,7 +6102,7 @@ jobs:
   # The set of the pull request of the event, with a token of the App that
   # reads alone.
   plan:
-    if: github.triggering_actor == 'peppy-open-code-review[bot]'
+    if: github.actor == 'peppy-open-code-review[bot]'
     runs-on: ubuntu-slim
     # Above the limits of the steps of the action and the call of its token
     # step.
@@ -6248,7 +6249,7 @@ class SetWorkflowContract(unittest.TestCase):
                 )
 
     def test_a_run_for_another_sender_is_reported(self):
-        line = "if: github.triggering_actor == 'peppy-open-code-review[bot]'"
+        line = "if: github.actor == 'peppy-open-code-review[bot]'"
         text = SET_WORKFLOW.replace(line, "if: true")
         self.assertEqual(
             self.problems(text), [f"the job `plan` lacks the line `{line}`"]
