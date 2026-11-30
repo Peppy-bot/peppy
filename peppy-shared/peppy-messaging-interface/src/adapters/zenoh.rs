@@ -184,11 +184,9 @@ pub(crate) struct ZenohClientConfig {
     buffer_sizes: SubscriberBufferSizes,
     /// Client TLS material for a `tls/` endpoint (`None` for plaintext).
     tls: Option<TlsConfig>,
-    /// Workspace namespace for this session. Applied via
-    /// [`ZenohAdapter::with_namespace`]; `None` leaves the session
-    /// namespace-free (probes, tests). zenoh captures the namespace once at
-    /// session build, so there is no in-process swap -- a change needs a fresh
-    /// session.
+    /// Workspace namespace of the session: the next session that opens takes
+    /// it. Applied via [`ZenohAdapter::with_namespace`]; `None` leaves the
+    /// session namespace-free (probes, tests).
     namespace: Option<Namespace>,
     /// How long each link of the session holds a message that may drop: the
     /// next session that opens takes it. Applied via
@@ -259,13 +257,22 @@ impl ZenohClientConfig {
     }
 }
 
-/// A session that is open, with the wait of a message that may drop that it
-/// opened with. A later [`ZenohAdapter::with_drop_wait`] changes the wait of
-/// the next session only.
+/// A session that is open, with the namespace and the wait of a message that
+/// may drop that it opened with. A later [`ZenohAdapter::with_namespace`] or
+/// [`ZenohAdapter::with_drop_wait`] changes the next session only.
 #[derive(Debug)]
 struct OpenSession {
     session: Arc<zenoh::Session>,
+    namespace: Option<Namespace>,
     drop_wait: DropWait,
+}
+
+impl OpenSession {
+    /// The namespace of the session, which the proof of a signed call covers:
+    /// empty for a session with no namespace.
+    fn namespace(&self) -> &str {
+        self.namespace.as_ref().map_or("", Namespace::as_str)
+    }
 }
 
 #[derive(Debug)]
@@ -775,11 +782,11 @@ impl ZenohAdapter {
     }
 
     /// Applies a project namespace to this adapter's session. `None` leaves
-    /// the session namespace-free.
-    ///
-    /// There is intentionally no in-process namespace *swap* once a session is
-    /// open: zenoh captures the namespace once at session build, so a change
-    /// requires a fresh session (the daemon rebuilds its whole generation).
+    /// the session namespace-free. A session takes the namespace when it
+    /// opens: a session that is open keeps the one it has, for its key
+    /// expressions and for the proof of each signed call it makes or receives.
+    /// To change the namespace, open a new session (the daemon rebuilds its
+    /// whole generation).
     #[must_use]
     pub fn with_namespace(mut self, namespace: Option<Namespace>) -> Self {
         self.client_config.namespace = namespace;
@@ -827,6 +834,7 @@ impl MessengerBackend for ZenohAdapter {
         self.forget_topics_and_meters();
         self.session = Some(OpenSession {
             session: Arc::new(session),
+            namespace: self.client_config.namespace.clone(),
             drop_wait: self.client_config.drop_wait,
         });
         Ok(())
@@ -887,7 +895,7 @@ impl MessengerBackend for ZenohAdapter {
     }
 
     async fn listen_service(&self, recv: &ServiceWireReceiver) -> Result<ServiceQueryable> {
-        let session = self.open_session()?;
+        let open = self.opened()?;
 
         let (tx, rx) = flume::bounded::<IncomingRequest>(
             self.client_config
@@ -902,13 +910,14 @@ impl MessengerBackend for ZenohAdapter {
         // `*` selector double-deliver via `QueryTarget::All`.
         let declare_keyexpr = ZenohWireFormat::service_queryable_declare(recv);
         let recv_clone = recv.clone();
-        let namespace = self.session_namespace().to_owned();
+        let namespace = open.namespace().to_owned();
         // Probe replies are spawned onto the listener's runtime: the zenoh
         // callback runs on a zenoh worker thread that must not block, and
         // `listen_service` always executes inside the consumer's tokio
         // runtime, so the handle is available to capture here.
         let rt = tokio::runtime::Handle::current();
-        let queryable = session
+        let queryable = open
+            .session
             .declare_queryable(&declare_keyexpr)
             .complete(true)
             .callback(move |query| {
@@ -927,7 +936,7 @@ impl MessengerBackend for ZenohAdapter {
         kind: ServiceQueryKind,
         timeout: Option<std::time::Duration>,
     ) -> Result<ReplyStream> {
-        let session = self.open_session()?;
+        let open = self.opened()?;
         let selector = ZenohWireFormat::service_get_selector(sender);
         // Mandatory query attachment: carries the request kind (UserRequest
         // vs Probe), and the proof of a signed call. The producer refuses
@@ -935,7 +944,7 @@ impl MessengerBackend for ZenohAdapter {
         // ServiceUnreachable instead of a request misclassified as a default.
         let attachment = ZenohWireFormat::service_get_selector_attachment(
             sender,
-            self.session_namespace(),
+            open.namespace(),
             &selector,
             kind,
             &payload,
@@ -965,7 +974,7 @@ impl MessengerBackend for ZenohAdapter {
         //      is acceptable: `QueryTarget::All` is best-effort fan-in, not
         //      a guaranteed-delivery API.
         // See the module-level "Why callback handlers, not FIFO" doc.
-        session
+        open.session
             .get(&selector)
             .payload(payload.into_zbytes())
             .attachment(attachment)
@@ -1293,20 +1302,15 @@ impl ZenohAdapter {
         self.meters.clone()
     }
 
-    fn open_session(&self) -> Result<&Arc<zenoh::Session>> {
+    /// The session that is open, with the settings it opened with.
+    fn opened(&self) -> Result<&OpenSession> {
         self.session
             .as_ref()
-            .map(|open| &open.session)
             .ok_or_else(Error::session_not_initialized)
     }
 
-    /// The namespace of the session, which the proof of a signed call covers:
-    /// empty for a session with no namespace.
-    fn session_namespace(&self) -> &str {
-        self.client_config
-            .namespace
-            .as_ref()
-            .map_or("", Namespace::as_str)
+    fn open_session(&self) -> Result<&Arc<zenoh::Session>> {
+        self.opened().map(|open| &open.session)
     }
 
     fn declared_topics(
