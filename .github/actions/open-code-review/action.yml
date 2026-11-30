@@ -76,7 +76,7 @@ runs:
       shell: bash
       run: |
         timeout --kill-after=1m 1m \
-          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" repositories
+          python3 "$GITHUB_ACTION_PATH/open_code_review.py" repositories
 
     # A token that reads the reviewed repositories and writes nothing: their
     # pull requests and their branches for the plan, and for the review their
@@ -103,7 +103,7 @@ runs:
         REVIEW_TOKEN: ${{ steps.token.outputs.token }}
       run: |
         timeout --kill-after=1m 3m \
-          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" plan
+          python3 "$GITHUB_ACTION_PATH/open_code_review.py" plan
 
     # The skill that Claude follows, at the commit of the release of OCR whose
     # CLI the next step installs. open-code-review/post checks out the poster

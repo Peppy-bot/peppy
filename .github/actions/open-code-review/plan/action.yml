@@ -27,9 +27,10 @@ inputs:
 outputs:
   key:
     description: >-
-      The key of the set: one review at a time for each key. `set-<name>`
-      for a set, or `pull-<repository>-<number>` for a pull request that is
-      in no set.
+      The key of the review: one review at a time for each key.
+      `set-<name>` for a set, `pull-<repository>-<number>` for a pull request
+      that is in no set, and `request-<repository>-<number>` for a review
+      that a comment on the pull request asked for.
     value: ${{ steps.plan.outputs.key }}
   pulls:
     description: >-

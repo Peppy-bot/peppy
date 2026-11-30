@@ -326,7 +326,7 @@ def author_of(event_name: str, event: Mapping) -> str:
 
 
 # The actions by which a pull request leaves its set: a close (the condition
-# of the job `start` takes one without a merge alone) and a change to a draft.
+# of the job `author` takes one without a merge alone) and a change to a draft.
 # A change of the base branch away from the integration branch leaves the set
 # too (left_set_of). The pull request of such an action gets no review.
 LEAVING_ACTIONS = frozenset({"closed", "converted_to_draft"})
@@ -606,10 +606,16 @@ class SetPlan:
     refs: tuple[PullRequestRef, ...]
 
 
-# The prefixes of the keys of the two kinds of set, so that a set whose branch
-# looks like the key of a pull request shares no concurrency group with it.
+# The prefixes of the keys of the three kinds of review, so that a set whose
+# branch looks like the key of a pull request shares no concurrency group with
+# it. A review that a comment asked for has the key of the pull request of the
+# comment (request_key): a review of its set that a later event starts does
+# not cancel it, as that review need not read the pull request of the comment
+# (a draft, one whose author has no write access) and can keep the review of
+# the set that the comment asked to do again.
 SET_KEY_PREFIX = "set-"
 PULL_REQUEST_KEY_PREFIX = "pull-"
+REQUEST_KEY_PREFIX = "request-"
 
 
 def set_key(name: str) -> str:
@@ -621,6 +627,11 @@ def pull_request_key(pull_request: PullRequest) -> str:
     return (
         f"{PULL_REQUEST_KEY_PREFIX}{pull_request.repository.name}-{pull_request.number}"
     )
+
+
+def request_key(ref: PullRequestRef) -> str:
+    """The key of a review that a comment on the pull request asked for."""
+    return f"{REQUEST_KEY_PREFIX}{ref.repository.name}-{ref.number}"
 
 
 def reason_not_to_review(
@@ -652,7 +663,9 @@ def plan_set(
     review_set_name puts in that set; or the pull request alone when it is
     open and in no set. Each one that reason_not_to_review excludes is out,
     but the pull request of a comment of a user with write access, who asked
-    for its review."""
+    for its review. The key is the one of the set, or of the pull request
+    alone, and the one of the pull request of the comment (request_key) for a
+    review that a comment asked for."""
     name = dispatch.left_set or review_set_name(pull_request)
     if name is None:
         found = [pull_request] if pull_request.is_open else []
@@ -664,6 +677,8 @@ def plan_set(
             if review_set_name(member) == name
         ]
         key = set_key(name)
+    if dispatch.requested:
+        key = request_key(dispatch.ref)
     refs = []
     for member in found:
         asked = dispatch.requested and ref_of(member) == dispatch.ref
@@ -2563,6 +2578,10 @@ AUTHOR_COMMAND = f"python3 {PARENT_SCRIPT} author"
 DISPATCH_COMMAND = f"python3 {PARENT_SCRIPT} dispatch"
 REPOSITORIES_COMMAND = f"python3 {PARENT_SCRIPT} repositories"
 PLAN_COMMAND = f"python3 {PARENT_SCRIPT} plan"
+# The same two commands in the action open-code-review itself, whose
+# directory holds the script.
+REVIEW_REPOSITORIES_COMMAND = f"python3 {SCRIPT} repositories"
+REVIEW_PLAN_COMMAND = f"python3 {SCRIPT} plan"
 # The commands of suggestions.py in the actions open-code-review/post and
 # open-code-review/apply, and the variable of their steps that it reads.
 SUGGESTIONS_SCRIPT = '"$GITHUB_ACTION_PATH/../suggestions.py"'
@@ -2597,8 +2616,8 @@ APP_TOKEN_LINES = (
 # claude_review.workflow_problems.
 ACTION_LINES = (
     REVIEW_COMMAND,
-    REPOSITORIES_COMMAND,
-    PLAN_COMMAND,
+    REVIEW_REPOSITORIES_COMMAND,
+    REVIEW_PLAN_COMMAND,
     *APP_TOKEN_LINES,
     "id: repositories",
     "id: token",

@@ -652,6 +652,20 @@ class SetNames(unittest.TestCase):
                     open_code_review.set_key(branch),
                     open_code_review.pull_request_key(alone),
                 )
+        for branch in ("request-peppy-12", "peppy-12"):
+            with self.subTest(branch=branch):
+                self.assertNotEqual(
+                    open_code_review.set_key(branch),
+                    open_code_review.request_key(PullRequestRef(PEPPY, 12)),
+                )
+        self.assertNotEqual(
+            open_code_review.pull_request_key(alone),
+            open_code_review.request_key(open_code_review.ref_of(alone)),
+        )
+        self.assertEqual(
+            open_code_review.request_key(PullRequestRef(PEPPY, 12)),
+            "request-peppy-12",
+        )
         self.assertTrue(
             open_code_review.set_key("x").startswith(open_code_review.SET_KEY_PREFIX)
         )
@@ -976,6 +990,8 @@ class SetPlans(unittest.TestCase):
                 )
                 self.assertNotIn(f"The review does not read {ref.label}", self.output)
                 self.assertNotIn(ref.label, self.asked)
+                # A later event of the set does not cancel the review.
+                self.assertEqual(plan.key, open_code_review.request_key(ref))
 
     def test_the_comment_asks_for_the_review_of_its_pull_request_alone(self):
         """The other pull requests of the set keep the rules of the review."""
@@ -989,6 +1005,7 @@ class SetPlans(unittest.TestCase):
         self.assertEqual(
             plan.refs, (PullRequestRef(PEPPY, 42), PullRequestRef(PLATFORM, 12))
         )
+        self.assertEqual(plan.key, "request-peppy-42")
         self.assertIn("nodes-hub#7: it is a draft", self.output)
         # The comment asks for no permission of its own pull request.
         self.assertEqual(self.asked, ["mcp-hub#10", "platform#12"])
@@ -1010,7 +1027,7 @@ class SetPlans(unittest.TestCase):
                 self.assertEqual(
                     plan,
                     SetPlan(
-                        "pull-infraops-12",
+                        "request-infraops-12",
                         (PullRequestRef(open_code_review.INFRAOPS, 12),),
                     ),
                 )
@@ -5122,8 +5139,8 @@ class ActionContract(unittest.TestCase):
     def test_an_action_with_no_command_is_reported(self):
         for command in (
             open_code_review.REVIEW_COMMAND,
-            open_code_review.PLAN_COMMAND,
-            open_code_review.REPOSITORIES_COMMAND,
+            open_code_review.REVIEW_PLAN_COMMAND,
+            open_code_review.REVIEW_REPOSITORIES_COMMAND,
         ):
             with self.subTest(command=command):
                 text = ACTION.read_text().replace(command, "true")
@@ -5211,7 +5228,7 @@ class ActionContract(unittest.TestCase):
             ],
         )
         self.assertIn(
-            f"          {open_code_review.PLAN_COMMAND}\n",
+            f"          {open_code_review.REVIEW_PLAN_COMMAND}\n",
             step_text(text, "Read the set again"),
         )
         self.assertIn("      id: plan\n", step_text(text, "Read the set again"))
@@ -5335,6 +5352,35 @@ class PlanActionContract(unittest.TestCase):
             worst_minutes(limits) + TOKEN_STEP_MINUTES,
         )
         self.assertLessEqual(open_code_review.PLAN_JOB_MINUTES, SLIM_RUNNER_MINUTES)
+
+
+# A path that a step of an action of OpenCodeReview gives from the directory
+# of its action.
+ACTION_PATH = re.compile(r'"\$GITHUB_ACTION_PATH/([^"]+)"')
+
+
+class ActionPaths(unittest.TestCase):
+    def test_each_path_from_the_directory_of_an_action_is_a_file(self):
+        """GitHub runs each step of a composite action with the directory of
+        that action as $GITHUB_ACTION_PATH: the root action holds the script,
+        each other action is one directory below it."""
+        actions = sorted(ACTION.parent.glob("**/action.yml"))
+        self.assertIn(ACTION, actions)
+        for action in actions:
+            paths = ACTION_PATH.findall(action.read_text())
+            self.assertTrue(paths, action)
+            for path in paths:
+                with self.subTest(action=action.parent.name, path=path):
+                    self.assertTrue((action.parent / path).resolve().is_file())
+
+    def test_a_path_one_directory_too_high_is_found(self):
+        self.assertFalse((ACTION.parent / "../open_code_review.py").resolve().is_file())
+        self.assertEqual(
+            ACTION_PATH.findall(
+                'python3 "$GITHUB_ACTION_PATH/../open_code_review.py" plan'
+            ),
+            ["../open_code_review.py"],
+        )
 
 
 class AuthorActionContract(unittest.TestCase):
@@ -6124,10 +6170,12 @@ jobs:
   review:
     needs: plan
     if: needs.plan.outputs.pulls != '[]'
-    # One review at a time for each set: the review job that enters the group
-    # last cancels the one in progress. The jobs enter the group as their
-    # plans end, which need not be the order of the events, so a review reads
-    # the set and its heads again when it starts.
+    # One review at a time for each key of the plan: the review job that
+    # enters the group last cancels the one in progress. A review that a
+    # comment asked for has a key of its own, so that a later event of its set
+    # does not cancel it. The jobs enter the group as their plans end, which
+    # need not be the order of the events, so a review reads the set and its
+    # heads again when it starts.
     concurrency:
       group: open-code-review-${{ needs.plan.outputs.key }}
       cancel-in-progress: true

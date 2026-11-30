@@ -12,29 +12,28 @@ description: >-
   not count.
 
   The workflow `OpenCodeReview set` of peppy-superproject runs it in its job
-  `post`, once for each pull request of the set (a matrix of the pull
-  requests that the review job read when it started, or of those of the job
-  `plan` when the review job stopped before), on the smallest runner, after
-  the
-  review job, in the environment `open-code-review` of peppy-superproject,
-  whose secrets are the client ID and the private key of the App. Only the
-  integration branch reaches the environment, so a workflow of another
-  branch cannot read the key. The job runs no Claude run and no code of the
-  pull request. Each token of the job is one of the App for the repository
-  of its pull request alone.
+  `post`, once for each pull request of the set (a matrix of the pull requests
+  that the review job read when it started, or of those of the job `plan` when
+  the review job stopped before), on the smallest runner, after the review
+  job, in the environment `open-code-review` of peppy-superproject, whose
+  secrets are the client ID and the private key of the App. Only the
+  integration branch reaches the environment, so a workflow of another branch
+  cannot read the key. The job runs no Claude run and no code of the pull
+  request. Each token of the job is one of the App for the repository of its
+  pull request alone.
 
-  The files of the review job are data: open_code_review.py options parses
-  the plan of the review step for the pull request of the job and writes the
-  options of the poster from it, with the summary comment of the App as it
-  is when the job posts, and the poster takes no other parameter from them. The poster posts the result, or
-  the cause of a review that did not complete. Incremental: a comment that
-  overlaps an inline comment of an earlier run is not posted again. A review
-  job that wrote no plan (a step that failed before the review step completed,
-  a runner that was lost) gets a cause. A review job that was cancelled gets no
-  post: a newer event of the set cancelled it, or the run was cancelled. The status step
-  runs in each case, and sets the status on the head that the review step
-  recorded: the status of the review when the poster posted the result or
-  the cause, and failure else.
+  The files of the review job are data: open_code_review.py options parses the
+  plan of the review step for the pull request of the job and writes the
+  options of the poster from it, with the summary comment of the App as it is
+  when the job posts, and the poster takes no other parameter from them. The
+  poster posts the result, or the cause of a review that did not complete.
+  Incremental: a comment that overlaps an inline comment of an earlier run is
+  not posted again. A review job that wrote no plan (a step that failed before
+  the review step completed, a runner that was lost) gets a cause. A review
+  job that was cancelled gets no post: a newer review of the same key
+  cancelled it, or the run was cancelled. The status step runs in each case,
+  and sets the status on the head that the review step recorded: the status of
+  the review when the poster posted the result or the cause, and failure else.
 
   After a post, the last step writes the box "Apply the N open suggestions
   of OpenCodeReview in one commit" at the end of the summary comment
