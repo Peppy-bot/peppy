@@ -115,7 +115,7 @@ zenoh = [
 # (ZenohdFacade, ZenohdInstance, RouterHealthChecker, ZenohAdapter::with_router).
 router = ["zenoh"]
 # Also compile the external zenohd daemon from source at build time (from the
-# commit of zenoh that the lockfiles above pmi hold, which must agree) and cache
-# it via build.rs. Off in the
-# default build so ordinary consumers skip the (multi-minute) compile.
+# commit of zenoh that the lockfiles of the workspaces that build pmi from its
+# path hold, which must agree) and cache it via build.rs. Off in the default
+# build so ordinary consumers skip the (multi-minute) compile.
 build_zenoh = ["router", "dep:build-helpers"]

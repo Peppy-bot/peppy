@@ -6,39 +6,27 @@
 #[cfg(feature = "build_zenoh")]
 mod zenoh_build {
     use std::env;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use build_helpers::{CrateSource, GitCommit, Lockfile};
 
-    /// Each `Cargo.lock` in `start_dir` and above it, nearest first. A build of
-    /// the `peppy` workspace reads pmi under `peppy-shared`, which has its own
-    /// lockfile: the nearest lockfile is then not the lockfile of the build.
-    fn lockfiles_above(start_dir: &Path) -> Vec<PathBuf> {
-        start_dir
-            .ancestors()
-            .map(|dir| dir.join("Cargo.lock"))
-            .filter(|candidate| candidate.exists())
-            .collect()
-    }
-
-    /// The commit of the zenoh repository that the lockfiles above pmi lock
-    /// the `zenoh` library to. Each of them that has `zenoh` must lock the
-    /// same commit, so that zenohd and the sessions of each build run one zenoh.
-    fn locked_zenoh_commit(lockfile_paths: &[PathBuf]) -> GitCommit {
-        let lockfiles: Vec<Lockfile> = lockfile_paths
-            .iter()
-            .map(|path| Lockfile {
-                path: path.clone(),
-                text: std::fs::read_to_string(path)
-                    .unwrap_or_else(|err| panic!("Failed to read {}: {err}", path.display())),
-            })
-            .collect();
-        build_helpers::agreed_locked_git_commit(&lockfiles, "zenoh").unwrap_or_else(|err| {
+    /// The commit of the zenoh repository that `lockfiles` lock the `zenoh`
+    /// library to. Each of them that has `zenoh` must lock the same commit, so
+    /// that zenohd and the sessions of each build run one zenoh.
+    fn locked_zenoh_commit(manifest_dir: &Path, lockfiles: &[Lockfile]) -> GitCommit {
+        assert!(
+            !lockfiles.is_empty(),
+            "Cannot build zenohd: no Cargo.lock in {} or above it locks pmi from its path. \
+             The `build_zenoh` feature builds zenohd in a workspace of the peppy repository, \
+             which builds pmi from its path.",
+            manifest_dir.display()
+        );
+        build_helpers::agreed_locked_git_commit(lockfiles, "zenoh").unwrap_or_else(|err| {
             panic!(
-                "Cannot build zenohd from the `zenoh` package of the lockfiles above pmi: {err}. \
-                 pmi takes zenoh from a git repository, and zenohd is built from the commit \
-                 that the lockfiles hold: run `cargo update -p zenoh` in each workspace that \
-                 holds a different one."
+                "Cannot build zenohd from the `zenoh` package of the lockfiles of the workspaces \
+                 that build pmi: {err}. pmi takes zenoh from a git repository, and zenohd is \
+                 built from the commit that the lockfiles hold: run `cargo update -p zenoh` in \
+                 each workspace that holds a different one."
             )
         })
     }
@@ -51,13 +39,18 @@ mod zenoh_build {
         println!("cargo::rerun-if-changed=Cargo.toml");
 
         let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
-        let lockfile_paths = lockfiles_above(Path::new(&manifest_dir));
+        let manifest_dir = Path::new(&manifest_dir);
+        let package = env::var("CARGO_PKG_NAME").expect("CARGO_PKG_NAME not set");
+        // A build of the `peppy` workspace reads pmi under `peppy-shared`,
+        // which has its own lockfile: the nearest lockfile is then not the
+        // lockfile of the build, so each lockfile that builds pmi counts.
+        let lockfiles = build_helpers::lockfiles_building_path_package(manifest_dir, &package);
         // The commit is read from the lockfiles, so rebuild zenohd when one of
         // them changes too, not only when build.rs or Cargo.toml change.
-        for path in &lockfile_paths {
-            println!("cargo::rerun-if-changed={}", path.display());
+        for lockfile in &lockfiles {
+            println!("cargo::rerun-if-changed={}", lockfile.path.display());
         }
-        let zenoh = locked_zenoh_commit(&lockfile_paths);
+        let zenoh = locked_zenoh_commit(manifest_dir, &lockfiles);
 
         let target = env::var("TARGET").expect("TARGET not set");
         let cache_dir = build_helpers::cache_dir("zenoh");
