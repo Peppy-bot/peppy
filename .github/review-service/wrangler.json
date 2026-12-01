@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "peppy-open-code-review",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "peppy-open-code-review",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "secrets": {
+    "required": [
+      "GITHUB_OAUTH_CLIENT_ID",
+      "GITHUB_OAUTH_CLIENT_SECRET",
+      "SESSION_SIGNING_KEY",
+      "GITHUB_APP_CLIENT_ID",
+      "GITHUB_APP_PRIVATE_KEY",
+      "REVIEW_SERVICE_READ_TOKEN",
+      "REVIEW_SERVICE_WRITE_TOKEN"
+    ]
+  }
+}
