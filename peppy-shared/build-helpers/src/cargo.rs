@@ -458,19 +458,30 @@ pub fn agreed_locked_git_commit(
 /// crate only when it locks the crate with no source: the lockfile of another
 /// project in a directory above the checkout does not count.
 ///
+/// The walk ends at the root of the checkout of the package, the first
+/// directory that has a `.git` entry (a directory in a clone, a file in a
+/// worktree). A lockfile above it belongs to another checkout, also when that
+/// checkout has a package of the same name: a worktree in the main checkout
+/// of the same repository. Without a `.git` entry, the walk goes up to `/`.
+///
 /// A path that is not a file does not count. A file that this process cannot
 /// read as text does not count either: cargo, which runs as the same user,
 /// cannot read it, so it is the lockfile of no build of this user.
 pub fn lockfiles_building_path_package(start_dir: &Path, package: &str) -> Vec<Lockfile> {
-    start_dir
-        .ancestors()
-        .map(|dir| dir.join("Cargo.lock"))
-        .filter(|path| path.is_file())
-        .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
-            locks_path_package(&text, package).then_some(Lockfile { path, text })
-        })
-        .collect()
+    let mut lockfiles = Vec::new();
+    for dir in start_dir.ancestors() {
+        let path = dir.join("Cargo.lock");
+        if path.is_file()
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && locks_path_package(&text, package)
+        {
+            lockfiles.push(Lockfile { path, text });
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    lockfiles
 }
 
 /// Whether the `Cargo.lock` text `lockfile` locks `package` with no `source`,
@@ -1294,6 +1305,32 @@ dependencies = [
             .collect();
 
         assert_eq!(paths, vec![shared_lockfile, repository_lockfile]);
+    }
+
+    #[test]
+    fn the_walk_ends_at_the_root_of_the_checkout_of_the_package() {
+        let root = tempfile::tempdir().expect("temp dir");
+        // The main checkout of the repository, which builds the package from its
+        // path too, around a worktree of the same repository.
+        let main_checkout = root.path().join("main");
+        std::fs::create_dir_all(main_checkout.join(".git")).expect("the git directory of a clone");
+        write_lockfile(&main_checkout, &lockfile_with_path_package(None));
+        let worktree = main_checkout.join(".worktrees").join("feature");
+        let package_dir = worktree.join("package");
+        std::fs::create_dir_all(&package_dir).expect("create the package dir");
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../.git/worktrees/feature\n",
+        )
+        .expect("the git file of a worktree");
+        let worktree_lockfile = write_lockfile(&worktree, &lockfile_with_path_package(None));
+
+        let paths: Vec<PathBuf> = lockfiles_building_path_package(&package_dir, PATH_PACKAGE)
+            .into_iter()
+            .map(|lockfile| lockfile.path)
+            .collect();
+
+        assert_eq!(paths, vec![worktree_lockfile]);
     }
 
     #[test]
