@@ -4945,6 +4945,82 @@ class SyncReviewerApprovalsAlone(unittest.TestCase):
         )
 
 
+class SyncReviewerApprovalsInNoSet(unittest.TestCase):
+    """The reviewer reviews a pull request that is in no set alone, and can
+    approve it."""
+
+    def setUp(self):
+        self.github = FakeGitHub(self)
+
+    def sync_with_the_gates_at_each_dismissal(self, pr, **event):
+        """Sync the event of the pull request, and return its gates at the
+        time of each dismissal."""
+        gates_at_dismissal = []
+        dismiss_review = self.github.dismiss_review
+
+        def record_dismissal(pr, review_of_pr, message):
+            gates_at_dismissal.append(self.github.gates(pr))
+            dismiss_review(pr, review_of_pr, message)
+
+        self.github.dismiss_review = record_dismissal
+        sync(self.github, pull_request=pr.number, **event)
+        return gates_at_dismissal
+
+    def test_the_approval_of_a_moved_head_of_a_fork_is_dismissed_before_its_gate(
+        self,
+    ):
+        fork = self.github.open_pull_request(NODES_HUB, 5, from_fork=True)
+        self.github.reviews_of[fork.label] = [
+            review(1, commit(NODES_HUB, "old")),
+            review(2, commit(NODES_HUB, "old"), author="bob"),
+        ]
+        gates_at_dismissal = self.sync_with_the_gates_at_each_dismissal(
+            fork, head_repository="someone/nodes-hub"
+        )
+        self.assertEqual(gates_at_dismissal, [[]])
+        self.assertEqual(
+            [(label, review_id) for label, review_id, _ in self.github.dismissals],
+            [("nodes-hub#5", 1)],
+        )
+        self.assertEqual(
+            self.github.gates(fork),
+            [Gate("success", "From a fork, so not part of a set", None)],
+        )
+
+    def test_the_approval_of_a_moved_head_of_a_branch_of_no_set_is_dismissed(self):
+        # No set is named after `dev`, the integration branch of peppy.
+        from_dev = self.github.open_pull_request(NODES_HUB, 5, head_branch="dev")
+        self.github.reviews_of[from_dev.label] = [review(1, commit(NODES_HUB, "old"))]
+        gates_at_dismissal = self.sync_with_the_gates_at_each_dismissal(
+            from_dev, branch="dev"
+        )
+        self.assertEqual(gates_at_dismissal, [[]])
+        self.assertEqual(
+            self.github.gates(from_dev),
+            [Gate("success", "From dev, so not part of a set", None)],
+        )
+
+    def test_an_approval_of_the_head_or_of_a_merge_of_its_base_alone_stays(self):
+        fork = self.github.open_pull_request(NODES_HUB, 5, from_fork=True)
+        merged_base = commit(NODES_HUB, "before the merge of main")
+        self.github.clean_base_merges.add(("nodes-hub", merged_base))
+        self.github.reviews_of[fork.label] = [
+            review(1, merged_base),
+            review(2, fork.head_commit),
+        ]
+        sync(self.github, head_repository="someone/nodes-hub", pull_request=5)
+        self.assertEqual(self.github.dismissals, [])
+
+    def test_a_closed_pull_request_keeps_its_approvals(self):
+        fork = self.github.open_pull_request(NODES_HUB, 5, from_fork=True)
+        closed = replace(fork, is_open=False)
+        self.github.pulls["nodes-hub"] = [closed]
+        self.github.reviews_of[closed.label] = [review(1, commit(NODES_HUB, "old"))]
+        sync(self.github, head_repository="someone/nodes-hub", pull_request=5)
+        self.assertEqual(self.github.dismissals, [])
+        self.assertEqual(self.github.gates(closed), [])
+
+
 class SyncReviewState(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub(self)

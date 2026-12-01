@@ -110,7 +110,9 @@ reviews, the review decision and the commit statuses of GitHub. When the head
 of a pull request moves away from the commit that the reviewer approved, the
 bot dismisses that approval before it writes the `merge-set` status of the
 new head, unless the head differs from that commit by a clean merge of its
-base alone. The bot never dismisses the review of a person.
+base alone. It does so for a pull request that is in no set too (one from a
+fork, or from a branch that no set is named after), which the reviewer reviews
+alone and can approve. The bot never dismisses the review of a person.
 
 GitHub sends every event of each repository of a set to the webhook of the
 merge-set App (webhook.py, in AWS Lambda), which hands it to the relay
@@ -3880,13 +3882,15 @@ def write_merged_dashboards(
             write_dashboard(gateway, pull_request, dashboard, body)
 
 
-def dismiss_stale_approvals(gateway: GitHubGateway, state: SetState) -> None:
+def dismiss_stale_approvals(
+    gateway: GitHubGateway, pull_requests: Sequence[PullRequest]
+) -> None:
     """Dismiss each approval of the reviewer of a commit that the head of its
     pull request moved away from by more than a clean merge of its base. The
     sync does it first, before it writes any gate: a new head has no
     `merge-set` status until then, so no pull request merges with a commit
     that the review did not read. The reviews of persons stay."""
-    for pull_request in state.open_pull_requests():
+    for pull_request in pull_requests:
         for approval in stale_reviewer_approvals(
             pull_request,
             gateway.reviews(pull_request),
@@ -3968,10 +3972,11 @@ def sync(gateway: GitHubGateway, event: Event, run_url: str) -> None:
             return
         pull_request = gateway.pull_request(event.repository, event.pull_request)
         if pull_request.is_open:
+            dismiss_stale_approvals(gateway, [pull_request])
             set_gate(gateway, pull_request, no_set_gate(pull_request))
         return
     state = read_set(gateway, set_name)
-    dismiss_stale_approvals(gateway, state)
+    dismiss_stale_approvals(gateway, state.open_pull_requests())
     # The bodies as this run first read them: a dashboard someone edits
     # during the run is left for the sync that edit starts.
     dashboards = read_dashboards(gateway, state)
