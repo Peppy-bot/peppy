@@ -1,8 +1,8 @@
 # A change to CI (the workflows, their actions, the runner settings and this
 # file), to the agent files, or to the rules of AGENTS.md needs the review of
-# an owner. The Claude review applies these rules, so only a person approves a
-# change of them: the approval of the reviewer App does not count for a file
-# with an owner.
+# an owner. The App `peppy-open-code-review` approves a pull request of a set
+# when no finding of the set is open. A file with an owner still needs the
+# approval of that owner: the approval of the App does not count for it.
 /.github/ @Peppy-bot/peppy-super-admin
 /.claude/ @Peppy-bot/peppy-super-admin
 /AGENTS.md @Peppy-bot/peppy-super-admin
