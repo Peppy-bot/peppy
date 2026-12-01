@@ -49,10 +49,10 @@ thiserror = "2.0"
 # peppy-config-model name the same release, so that one zenoh build serves the
 # whole tree: change the four together. The build script builds zenohd from the
 # same commit (`build_zenoh`).
-zenoh = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-2", optional = true }
+zenoh = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-3", optional = true }
 # The publisher and subscriber of a retaining topic. Its `unstable` feature
 # also enables `zenoh/unstable` and `zenoh/internal` for the whole build.
-zenoh-ext = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-2", features = [
+zenoh-ext = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-3", features = [
     "unstable",
 ], optional = true }
 # Raw-TLS reachability probe (`probe_tls_reachable`): a real rustls handshake to
