@@ -98,6 +98,7 @@ jobs:
       lint: ${{ steps.changes.outputs.lint }}
       scripts: ${{ steps.changes.outputs.scripts }}
       concepts_video: ${{ steps.changes.outputs.concepts_video }}
+      review_service: ${{ steps.changes.outputs.review_service }}
       install_script: ${{ steps.changes.outputs.install_script }}
       peppy_shared_packages: ${{ steps.changes.outputs.peppy_shared_packages }}
       peppy_shared_peppylib_py: ${{ steps.changes.outputs.peppy_shared_peppylib_py }}
@@ -776,10 +777,12 @@ jobs:
   # checks its types and runs its tests. The tests run in the runtime of
   # Cloudflare Workers on the runner, with a D1 database of their own and a
   # fake of GitHub, so they need no secret and no network, and no step of
-  # them waits for a time. The job has no gate in the changes job, so it runs
-  # on every change, on the smallest RunsOn runner.
+  # them waits for a time. The job runs for a change of that directory, on
+  # the smallest RunsOn runner.
   review-service:
     name: Test the review service
+    needs: changes
+    if: needs.changes.outputs.review_service == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     timeout-minutes: 10
     permissions:
