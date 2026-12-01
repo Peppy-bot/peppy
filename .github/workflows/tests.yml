@@ -771,6 +771,43 @@ jobs:
         with:
           working-directory: peppy-shared
 
+  # The review service of OpenCodeReview (.github/review-service): the
+  # Cloudflare Worker that review-service.yml deploys from `dev`. This job
+  # checks its types and runs its tests. The tests run in the runtime of
+  # Cloudflare Workers on the runner, with a D1 database of their own and a
+  # fake of GitHub, so they need no secret and no network, and no step of
+  # them waits for a time. The job has no gate in the changes job, so it runs
+  # on every change, on the smallest RunsOn runner.
+  review-service:
+    name: Test the review service
+    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: .github/review-service
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: .github/review-service
+          persist-credentials: false
+
+      # The Node release that review-service.yml deploys with.
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install the pinned dependencies
+        run: npm ci
+
+      - name: Check the types
+        run: npm run typecheck
+
+      - name: Run the tests
+        run: npm test
+
   # The lockfile, .github/workflows/actions.lock, holds the commit of each
   # action that the workflows of this repository use, and GitHub Actions runs
   # that commit only. This job fails when the lockfile does not agree with
@@ -823,6 +860,7 @@ jobs:
       - peppy-shared
       - cross-check
       - lint
+      - review-service
       - lockfile
     # Runs whatever happened above: on the default condition a failed or
     # cancelled suite would leave this check unreported instead of red.
