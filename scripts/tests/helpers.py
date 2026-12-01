@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -64,23 +64,15 @@ def docker_tests_skip_reason() -> str | None:
     )
 
 
-def skip_marked(items: Iterable[pytest.Item], mark: str, reason: str) -> None:
-    """Skip each test of *items* that has *mark*, with *reason*."""
-    skip = pytest.mark.skip(reason=reason)
-    for item in items:
-        if item.get_closest_marker(mark):
-            item.add_marker(skip)
-
-
-def skip_docker_tests(items: Sequence[pytest.Item]) -> None:
-    """Skip the tests of *items* that need Docker when this machine cannot
-    run them. A collection with no such test does not ask Docker."""
-    if not any(item.get_closest_marker(DOCKER_MARK) for item in items):
+def skip_unless_docker_runs(item: pytest.Item) -> None:
+    """Skip *item* when it needs Docker and this machine cannot run it. A
+    test without the mark of the Docker tests does not ask Docker."""
+    if not item.get_closest_marker(DOCKER_MARK):
         return
     reason = docker_tests_skip_reason()
     if reason is None:
         return
-    skip_marked(items, DOCKER_MARK, reason)
+    pytest.skip(reason)
 
 
 def install_stand_in(bin_dir: Path, name: str, script: str) -> None:
