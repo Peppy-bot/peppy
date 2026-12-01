@@ -39,10 +39,14 @@ const repositoryName = oneOf(REPOSITORY_NAMES);
 const pullNumber = integer({ min: 1 });
 const branchName = pattern(/^[^\u0000-\u001f\u007f]{1,255}$/u, "a branch name of 1 to 255 characters");
 
+// The URL of a run: the prefix, the number of the run, and path segments of
+// letters, digits, "_" and "-" after it, as in `<run>/attempts/2`. A dot, a
+// query or a fragment is refused, so the URL cannot name another page of
+// GitHub.
 const escapedRunUrlPrefix = RUN_URL_PREFIX.replace(/[.\\/]/g, "\\$&");
 const runUrl = pattern(
-  new RegExp(`^${escapedRunUrlPrefix}[0-9A-Za-z/_.?=&#-]{1,200}$`),
-  `a URL that starts with ${RUN_URL_PREFIX}`,
+  new RegExp(`^${escapedRunUrlPrefix}[0-9]{1,20}(?:/[0-9A-Za-z_-]{1,50}){0,4}$`),
+  `a URL of a run: ${RUN_URL_PREFIX}<number>`,
 );
 
 const run = strictObject({

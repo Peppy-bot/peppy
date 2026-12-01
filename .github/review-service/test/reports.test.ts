@@ -63,7 +63,12 @@ describe("the body of a round report", () => {
     ["the kind set with no branch", (round) => (round.branch = null), 'body with the kind "set" must have a branch'],
     ["the kind pull with a branch", (round) => (round.kind = "pull"), 'body with the kind "pull" must have the branch null and exactly one pull request'],
     ["an unknown kind", (round) => (round.kind = "group"), "body.kind must be one of: set, pull"],
-    ["a run URL of another repository", (round) => (round.run.url = "https://github.com/Peppy-bot/peppy/actions/runs/1"), "body.run.url must be a URL that starts with https://github.com/Peppy-bot/peppy-superproject/actions/runs/"],
+    ["a run URL of another repository", (round) => (round.run.url = "https://github.com/Peppy-bot/peppy/actions/runs/1"), "body.run.url must be a URL of a run: https://github.com/Peppy-bot/peppy-superproject/actions/runs/<number>"],
+    ["a run URL that goes up to another page", (round) => (round.run.url += "/../../../../login/oauth/authorize"), "body.run.url must be a URL of a run"],
+    ["a run URL with a query", (round) => (round.run.url += "?check_suite_focus=true"), "body.run.url must be a URL of a run"],
+    ["a run URL with a fragment", (round) => (round.run.url += "#summary"), "body.run.url must be a URL of a run"],
+    ["a run URL with no run number", (round) => (round.run.url = "https://github.com/Peppy-bot/peppy-superproject/actions/runs/"), "body.run.url must be a URL of a run"],
+    ["a run URL with a line feed", (round) => (round.run.url += "\n"), "body.run.url must be a URL of a run"],
     ["a run attempt of 0", (round) => (round.run.attempt = 0), "body.run.attempt must be an integer from 1 to 9007199254740991"],
     ["no pull request", (round) => (round.pulls = []), "body.pulls must have 1 to 12 entries"],
     ["a repository that is not reviewed", (round) => (round.pulls[0].repository = "zenoh"), "body.pulls[0].repository must be one of: peppy,"],
@@ -103,6 +108,14 @@ describe("the body of a round report", () => {
 
   it.each(refusals)("refuses %s", async (_name, change, message) => {
     expect(await refusalOf(roundWith(change))).toContain(message);
+  });
+
+  it("accepts the URL of a run and the URL of one attempt of a run", async () => {
+    const prefix = "https://github.com/Peppy-bot/peppy-superproject/actions/runs/";
+
+    for (const url of [`${prefix}123456`, `${prefix}123456/attempts/2`, `${prefix}123456/job/987`]) {
+      expect(await refusalOf(roundWith((round) => (round.run.url = url))), url).toBe("accepted");
+    }
   });
 
   it("refuses a body that is not an object", async () => {
