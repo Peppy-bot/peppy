@@ -25,6 +25,12 @@
 //! tables. So once the route is in the admin space, the local router routes
 //! across the link and has sent its declarations to the remote router.
 //!
+//! The route query needs the zenohd of the release of the fork Peppy-bot/zenoh
+//! that the `zenoh` dependency of pmi names. An upstream zenohd 1.10.2 panics
+//! on that query while its trees do not cover the new router. The panic ends
+//! the task that receives on the link of the probe session, so each later
+//! query of the probe gets no reply and waits for its full bound.
+//!
 //! The probe reads the admin space of the local router only: a remote router
 //! that refuses admin-space queries, or that has its admin space off, does not
 //! change the result. The remote router sends the declarations behind it (the
@@ -122,7 +128,11 @@ struct AdminSession {
     is_router: bool,
     /// The destinations of the session's links (`links[].dst`). Outgoing
     /// links report the dialed endpoint there, which is what configured
-    /// `connect` endpoints match.
+    /// `connect` endpoints match. An inbound link reports the ephemeral port
+    /// of the remote node. When two routers dial each other, each one keeps
+    /// both links in its one session with the other (zenoh limits the inbound
+    /// links of a session only), so the outgoing link of a configured endpoint
+    /// is there too.
     dsts: Vec<String>,
 }
 
@@ -248,15 +258,7 @@ impl RouterLinksProbe {
             return false;
         };
 
-        let established = loop {
-            if self.links_route(&session).await {
-                break true;
-            }
-            if Instant::now() + LINKS_POLL_INTERVAL > deadline {
-                break false;
-            }
-            tokio::time::sleep(LINKS_POLL_INTERVAL).await;
-        };
+        let established = attempt_until(deadline, || self.links_route(&session)).await;
 
         // The probe served its purpose either way.
         super::health::close_probe_session(session).await;
@@ -286,6 +288,32 @@ impl RouterLinksProbe {
             }
         }
         true
+    }
+}
+
+/// Runs `attempt` every [`LINKS_POLL_INTERVAL`] until one returns `true`, and
+/// returns `true` then, or returns `false` at `deadline`. The deadline also
+/// ends an attempt that runs: an attempt makes one admin query, and one more
+/// for each linked router, each with a bound of its own, so the last attempt
+/// alone could run past the deadline.
+///
+/// `attempt` is a closure that returns a future, not an async closure: the
+/// compiler cannot prove that the future of an async closure is `Send` for
+/// each borrow of the closure, and the daemon runs the probe in a future that
+/// must be `Send`.
+async fn attempt_until<Attempt, AttemptFuture>(deadline: Instant, mut attempt: Attempt) -> bool
+where
+    Attempt: FnMut() -> AttemptFuture,
+    AttemptFuture: Future<Output = bool>,
+{
+    loop {
+        if tokio::time::timeout_at(deadline, attempt()).await == Ok(true) {
+            return true;
+        }
+        if Instant::now() + LINKS_POLL_INTERVAL > deadline {
+            return false;
+        }
+        tokio::time::sleep(LINKS_POLL_INTERVAL).await;
     }
 }
 
@@ -448,6 +476,67 @@ mod tests {
             session("p1", "peer", &["tcp/172.17.0.4:7447"]),
         ]}));
         assert_eq!(linked_routers(&endpoints, &sessions), Some(vec!["r1"]));
+    }
+
+    #[test]
+    fn linked_routers_finds_a_router_that_dialed_this_one_too() {
+        let endpoints = vec![endpoint("tcp/172.17.0.2:7447")];
+        // Two routers that pin each other: the session holds the inbound link
+        // that the remote router dialed (its dst is an ephemeral port of the
+        // remote router) and the link that this router dialed.
+        let sessions = admin_sessions(&serde_json::json!({ "sessions": [
+            session("r1", "router", &["tcp/172.17.0.2:40214", "tcp/172.17.0.2:7447"]),
+        ]}));
+        assert_eq!(linked_routers(&endpoints, &sessions), Some(vec!["r1"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_that_returns_true_ends_the_wait_at_once() {
+        let start = Instant::now();
+        let mut attempts = 0;
+        let established = attempt_until(start + LINKS_POLL_INTERVAL * 10, || {
+            attempts += 1;
+            std::future::ready(true)
+        })
+        .await;
+        assert!(established);
+        assert_eq!(attempts, 1);
+        assert_eq!(Instant::now(), start);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn attempts_repeat_each_poll_interval_while_the_next_one_starts_by_the_deadline() {
+        let start = Instant::now();
+        let mut attempts = 0;
+        let established = attempt_until(
+            start + LINKS_POLL_INTERVAL * 6 + LINKS_POLL_INTERVAL / 2,
+            || {
+                attempts += 1;
+                std::future::ready(false)
+            },
+        )
+        .await;
+        assert!(!established);
+        // Attempts start at 0, 1, ..., 6 intervals: a 7th interval ends after
+        // the deadline, so the wait ends after the attempt at 6 intervals.
+        assert_eq!(attempts, 7);
+        assert_eq!(Instant::now(), start + LINKS_POLL_INTERVAL * 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_ends_an_attempt_that_runs() {
+        let start = Instant::now();
+        let deadline = start + LINKS_POLL_INTERVAL * 3;
+        // The outer bound makes a wait that the deadline does not end fail
+        // here, not hang: the paused clock jumps to it.
+        let established = tokio::time::timeout(
+            LINKS_POLL_INTERVAL * 100,
+            attempt_until(deadline, std::future::pending::<bool>),
+        )
+        .await
+        .expect("the deadline ends the wait");
+        assert!(!established);
+        assert_eq!(Instant::now(), deadline);
     }
 
     #[test]

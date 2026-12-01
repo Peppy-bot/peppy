@@ -24,10 +24,10 @@ mod zenoh_tls_tests {
     use config::node::TopicRetention;
     use pmi::{
         ConnectIdentity, Messenger, MessengerAdapter, MessengerBackend, MessengerPublisher,
-        Payload, ProducerRef, PublisherQoS, RouterId, ServiceKind, ServiceQueryKind,
-        ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes, SubscriberQoS, Subscription,
-        TlsConfig, TopicBuffer, ZenohAdapter, ZenohNetProtocol, probe_tls_reachable,
-        render_router_config,
+        Payload, ProducerRef, PublisherQoS, RouterId, SESSION_RECONNECT_PERIOD_MAX_MS, ServiceKind,
+        ServiceQueryKind, ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes,
+        SubscriberQoS, Subscription, TlsConfig, TopicBuffer, ZenohAdapter, ZenohNetProtocol,
+        probe_tls_reachable, render_router_config,
     };
     use std::io::Write;
     use std::path::PathBuf;
@@ -594,6 +594,67 @@ mod zenoh_tls_tests {
         assert!(
             the_link_probe_returns_with_a_remote_router(&[("adminspace/enabled", "false")]).await,
             "the probe must not need the admin space of the remote router"
+        );
+    }
+
+    /// Two routers that each pin the other in `connect`: the shape of two
+    /// daemons that federate with each other. The first router starts while
+    /// nothing serves the port of the second one, so its first dial fails and
+    /// its connector dials again later. The second router dials the first one
+    /// as it starts. So the link that the second router dialed usually makes
+    /// the session of the two routers, and the first router has only that
+    /// inbound link to the second one until its connector dials again. zenoh
+    /// adds the link of that dial to the same session, and the probe of each
+    /// router matches its configured endpoint against the link that it
+    /// dialed, in either order of the dials.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_link_probes_of_two_routers_that_pin_each_other_return() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        let certs = write_certs();
+        let listening_and_trusting_tls = TlsConfig {
+            root_ca_certificate: Some(certs.ca.clone()),
+            verify_name_on_connect: false,
+            ..TlsConfig::server(certs.cert.clone(), certs.key.clone())
+        };
+        // Held until the end: each router listens on its port.
+        let (_first_port_holder, first_port) = hold_dead_loopback_port();
+        let (_second_port_holder, second_port) = hold_dead_loopback_port();
+        let first = start_router_on(
+            first_port,
+            ZenohNetProtocol::Tls,
+            vec![format!("tls/127.0.0.1:{second_port}")],
+            listening_and_trusting_tls.clone(),
+            RouterId::generate(),
+        )
+        .await;
+        let second = start_router_on(
+            second_port,
+            ZenohNetProtocol::Tls,
+            vec![format!("tls/127.0.0.1:{first_port}")],
+            listening_and_trusting_tls,
+            RouterId::generate(),
+        )
+        .await;
+
+        assert!(
+            second
+                .router_links_probe()
+                .expect("the second router dials the first one")
+                .wait_established(LINK_TIMEOUT)
+                .await,
+            "the second router linked to the first one"
+        );
+        // The connector of the first router dials again within its longest
+        // retry period.
+        let first_dials_again_within =
+            LINK_TIMEOUT + Duration::from_millis(SESSION_RECONNECT_PERIOD_MAX_MS);
+        assert!(
+            first
+                .router_links_probe()
+                .expect("the first router dials the second one")
+                .wait_established(first_dials_again_within)
+                .await,
+            "the first router linked to the second one over the link that it dialed"
         );
     }
 
