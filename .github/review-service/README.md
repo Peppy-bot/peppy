@@ -55,6 +55,19 @@ The run of a report (`run.id`, then `run.attempt`) gives the order of the report
 
 A fault of GitHub after the round is stored does not lose the round. The answer of the report lists each fault in `github_errors`.
 
+## Apply of suggestions
+
+The service applies the selected suggestions of one pull request in one commit, as the App, with a `Co-authored-by` trailer for the user. The commit has the live head of the branch as its parent, and the branch moves without force, so GitHub refuses the move when the branch got another commit in that time. The service then answers HTTP 409 and applies nothing.
+
+The service refuses a suggestion, with its reason, when:
+
+- the pull request is not open, its branch is in a fork, or its branch is the integration branch of its repository,
+- the file is under `.github/workflows/`, is not at the head, is not a regular file, or is not UTF-8 text,
+- its lines overlap the lines of another selected suggestion of the same file,
+- the file is not the same at the head as at the commit of the finding, from its first line to the last line of the suggestion. The same text at the same line numbers is not sufficient: when lines above the suggestion are added or removed, another line with the same text can be at those numbers.
+
+The service applies the other selected suggestions. The suggestions of one file go from the bottom of the file to the top. A finding stays `open` after its suggestion is applied: the next round judges it.
+
 ## Tables
 
 The migrations are in `migrations/`. A delete of a row of `sets` deletes each row that refers to it.

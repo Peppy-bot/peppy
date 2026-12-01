@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SetKey } from "../src/keys";
 import { readEvents, readFindings } from "../src/store";
-import { applyEdits, commitMessage, isWorkflowPath, linesAreUnchanged, overlappingIds } from "../src/suggestions";
+import { applyEdits, commitMessage, isWorkflowPath, linesAreInPlace, overlappingIds } from "../src/suggestions";
 import type { FakeRepository } from "./fake-github";
 import { BRANCH, READER, SET_KEY, WRITER, createHarness, resetStore, setRound, type FindingInput, type Harness } from "./harness";
 
@@ -35,14 +35,25 @@ describe("the change of the lines of a file", () => {
     expect(applyEdits("one\r\ntwo\r\nthree\r\n", edits)).toBe("one\r\nTWO\r\nmore\r\nthree\r\n");
   });
 
-  it("tells when the lines of an edit are the same in two texts", () => {
+  it("tells when the lines of an edit are in place: the file is the same down to the end of the edit", () => {
     const edit = { id: "a", start_line: 2, end_line: 3, lines: ["x"] };
 
-    expect(linesAreUnchanged(FILE, FILE, edit)).toBe(true);
-    expect(linesAreUnchanged(FILE.replace("six", "SIX"), FILE, edit)).toBe(true);
-    expect(linesAreUnchanged(FILE.replace("three", "THREE"), FILE, edit)).toBe(false);
-    expect(linesAreUnchanged(`zero\n${FILE}`, FILE, edit)).toBe(false);
-    expect(linesAreUnchanged("one\ntwo\n", "one\ntwo\n", edit)).toBe(false);
+    expect(linesAreInPlace(FILE, FILE, edit)).toBe(true);
+    expect(linesAreInPlace(FILE.replace("four", "FOUR"), FILE, edit)).toBe(true);
+    expect(linesAreInPlace(`${FILE}seven\n`, FILE, edit)).toBe(true);
+    expect(linesAreInPlace(FILE.replace("three", "THREE"), FILE, edit)).toBe(false);
+    expect(linesAreInPlace(FILE.replace("one", "ONE"), FILE, edit)).toBe(false);
+    expect(linesAreInPlace(`zero\n${FILE}`, FILE, edit)).toBe(false);
+    expect(linesAreInPlace("one\ntwo\n", "one\ntwo\n", edit)).toBe(false);
+  });
+
+  it("does not take a line with the same text as the line of an edit that moved", () => {
+    const original = "a\n}\nb\n}\n";
+    const head = "a1\na2\na3\n}\nb\n}\n";
+    const edit = { id: "a", start_line: 4, end_line: 4, lines: ["END"] };
+
+    expect(head.split("\n")[3]).toBe(original.split("\n")[3]);
+    expect(linesAreInPlace(head, original, edit)).toBe(false);
   });
 
   it("finds the suggestions whose lines overlap in one file", () => {
@@ -326,11 +337,11 @@ describe("the apply of suggestions on a pull request", () => {
 
   it("refuses a suggestion whose lines changed after the review, and applies the others", async () => {
     const ids = await report([
-      { title: "Changed", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } },
-      { title: "Same", path: "src/a.rs", start_line: 5, end_line: 5, suggestion: { lines: ["FIVE"] } },
+      { title: "Changed", path: "src/a.rs", start_line: 5, end_line: 5, suggestion: { lines: ["FIVE"] } },
+      { title: "Same", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } },
       { title: "Other file", path: "src/deep/b.rs", start_line: 2, end_line: 2, suggestion: { lines: ["BETA"] } },
     ]);
-    const pushed = repository.commit(reviewedHead, { "src/a.rs": { content: FILE.replace("two", "2") } });
+    const pushed = repository.commit(reviewedHead, { "src/a.rs": { content: FILE.replace("five", "5") } });
     repository.branches.set(BRANCH, pushed);
     harness.github.pull("peppy", 12).head = pushed;
 
@@ -339,10 +350,10 @@ describe("the apply of suggestions on a pull request", () => {
     expect(response.status).toBe(200);
     const page = await response.text();
     expect(page).toContain("on the branch of peppy#12 applies 2 of the selected");
-    expect(page).toContain("The lines changed after the review read them.");
+    expect(page).toContain("The file changed at these lines, or above them, after the review read them.");
     const head = headOfBranch();
     expect(repository.commits.get(head)?.parent).toBe(pushed);
-    expect(repository.textAt(head, "src/a.rs")).toBe("one\n2\nthree\nfour\nFIVE\nsix\n");
+    expect(repository.textAt(head, "src/a.rs")).toBe("one\nTWO\nthree\nfour\n5\nsix\n");
     expect(repository.textAt(head, "src/deep/b.rs")).toBe("alpha\nBETA\ngamma\n");
     expect((await readEvents(env.DB, SET_KEY)).map((event) => event.finding_id).sort()).toEqual([ids.Same, ids["Other file"]].sort());
   });
@@ -356,8 +367,44 @@ describe("the apply of suggestions on a pull request", () => {
     const response = await apply([ids.Moved ?? ""]);
 
     expect(response.status).toBe(422);
-    expect(await response.text()).toContain("The lines changed after the review read them.");
+    expect(await response.text()).toContain("The file changed at these lines, or above them, after the review read them.");
     expect(headOfBranch()).toBe(pushed);
+  });
+
+  it("refuses a suggestion below an applied one that moved its lines, when the same text is at its line numbers", async () => {
+    const braces = repository.commit(reviewedHead, { "src/braces.rs": { content: "a\n}\nb\n}\n" } });
+    repository.branches.set(BRANCH, braces);
+    harness.github.pull("peppy", 12).head = braces;
+    reviewedHead = braces;
+    const ids = await report([
+      { title: "Grows", path: "src/braces.rs", start_line: 1, end_line: 1, suggestion: { lines: ["a1", "a2", "a3"] } },
+      { title: "Last brace", path: "src/braces.rs", start_line: 4, end_line: 4, suggestion: { lines: ["END"] } },
+    ]);
+    await apply([ids.Grows ?? ""]);
+    const afterFirst = headOfBranch();
+    expect(repository.textAt(afterFirst, "src/braces.rs")).toBe("a1\na2\na3\n}\nb\n}\n");
+
+    const response = await apply([ids["Last brace"] ?? ""]);
+
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain("The file changed at these lines, or above them, after the review read them.");
+    expect(headOfBranch()).toBe(afterFirst);
+  });
+
+  it("applies the two suggestions together when the user selects both", async () => {
+    const braces = repository.commit(reviewedHead, { "src/braces.rs": { content: "a\n}\nb\n}\n" } });
+    repository.branches.set(BRANCH, braces);
+    harness.github.pull("peppy", 12).head = braces;
+    reviewedHead = braces;
+    const ids = await report([
+      { title: "Grows", path: "src/braces.rs", start_line: 1, end_line: 1, suggestion: { lines: ["a1", "a2", "a3"] } },
+      { title: "Last brace", path: "src/braces.rs", start_line: 4, end_line: 4, suggestion: { lines: ["END"] } },
+    ]);
+
+    const response = await apply([ids.Grows ?? "", ids["Last brace"] ?? ""]);
+
+    expect(response.status).toBe(303);
+    expect(repository.textAt(headOfBranch(), "src/braces.rs")).toBe("a1\na2\na3\n}\nb\nEND\n");
   });
 
   it("answers 409 with a clear page, and applies nothing, when the branch moves during the apply", async () => {

@@ -44,7 +44,7 @@ export const REFUSAL_TEXTS: Readonly<Record<RefusalReason, string>> = {
   file_missing: "The file is not at the head of the branch.",
   not_regular_file: "The file is not a regular file.",
   not_utf8: "The file is not a UTF-8 text file.",
-  lines_changed: "The lines changed after the review read them.",
+  lines_changed: "The file changed at these lines, or above them, after the review read them.",
 };
 
 export interface Refusal {
@@ -146,14 +146,19 @@ export interface Edit {
   lines: readonly string[];
 }
 
-// True when the lines of the edit are in both texts and are the same in both.
-export function linesAreUnchanged(head: string, original: string, edit: Edit): boolean {
+// True when the edit replaces, in the head, the lines that the review read:
+// the two texts are the same from their first line to the last line of the
+// edit. The same text at the line numbers of the edit alone is not a proof.
+// When lines above the edit are added or removed, another line with the same
+// text (a closing brace, an empty line) can be at those numbers, and the
+// edit would replace it.
+export function linesAreInPlace(head: string, original: string, edit: Edit): boolean {
   const headLines = linesOf(head);
   const originalLines = linesOf(original);
   if (edit.end_line > headLines.length || edit.end_line > originalLines.length) {
     return false;
   }
-  for (let index = edit.start_line - 1; index < edit.end_line; index += 1) {
+  for (let index = 0; index < edit.end_line; index += 1) {
     if (headLines[index] !== originalLines[index]) {
       return false;
     }
@@ -282,9 +287,9 @@ async function originalTextOf(files: RepositoryFiles, finding: Finding): Promise
   return files.textOf(originalEntry.sha);
 }
 
-// Plans the change of one file: the suggestions whose lines are the same at
-// the head as at the commit of their finding are applied to the text of the
-// head, and each other one is refused with its reason.
+// Plans the change of one file: the suggestions whose lines are in place at
+// the head, as they were at the commit of their finding, are applied to the
+// text of the head, and each other one is refused with its reason.
 async function planFile(
   files: RepositoryFiles,
   headSha: string,
@@ -306,7 +311,7 @@ async function planFile(
   const refusals: Refusal[] = [];
   for (const finding of findings) {
     const originalText = await originalTextOf(files, finding);
-    if (originalText !== null && linesAreUnchanged(headText, originalText, editOf(finding))) {
+    if (originalText !== null && linesAreInPlace(headText, originalText, editOf(finding))) {
       applied.push(finding);
     } else {
       refusals.push({ finding_id: finding.id, reason: "lines_changed" });
