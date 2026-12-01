@@ -61,6 +61,15 @@ class Keys(unittest.TestCase):
             f"set-feat-caf-{hashlib.sha256('feat/café'.encode()).hexdigest()[:12]}",
         )
 
+    def test_the_key_is_the_one_that_the_review_service_computes(self):
+        # The same branch and key as in test/keys.test.ts of the review
+        # service (.github/review-service), which computes the key in
+        # TypeScript: `printf 'feat/gripper-force' | sha256sum`.
+        self.assertEqual(
+            review_service.set_key("feat/gripper-force"),
+            "set-feat-gripper-force-b6643ea71aab",
+        )
+
     def test_a_branch_of_symbols_alone_has_a_key_with_no_slug(self):
         for branch in ("///", "..", "#?%", "日本語"):
             with self.subTest(branch=branch):

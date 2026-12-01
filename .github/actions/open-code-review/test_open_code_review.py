@@ -5708,6 +5708,47 @@ class RepositoriesCommand(unittest.TestCase):
             )
 
 
+# The table of the reviewed repositories of the review service, and the form
+# of each of its rows.
+SERVICE_CONSTANTS = (
+    Path(__file__).resolve().parents[2] / "review-service" / "src" / "constants.ts"
+)
+SERVICE_REPOSITORY = re.compile(
+    r"""^  "?(?P<name>[a-z-]+)"?: \{ integrationBranch: "(?P<branch>[a-z]+)", """
+    r"""isSetRepository: (?P<in_a_set>true|false) \},$""",
+    re.MULTILINE,
+)
+
+
+class ReviewServiceRepositories(unittest.TestCase):
+    """The review service holds its own table of the reviewed repositories,
+    in TypeScript: it approves in the repositories of a set alone, and sets
+    the status of a pull request into the integration branch."""
+
+    def test_the_review_service_holds_the_repositories_of_the_review(self):
+        text = SERVICE_CONSTANTS.read_text()
+        _, _, table = text.partition("export const REPOSITORIES = {\n")
+        table, _, _ = table.partition("\n} as const")
+        rows = [
+            (found["name"], found["branch"], found["in_a_set"] == "true")
+            for found in SERVICE_REPOSITORY.finditer(table)
+        ]
+        # Each line of the table is a row that the form reads. The order of
+        # the rows has no meaning for the service.
+        self.assertEqual(len(rows), len(table.splitlines()))
+        self.assertEqual(
+            sorted(rows),
+            sorted(
+                (
+                    repository.name,
+                    repository.integration_branch,
+                    repository in merge_set.REPOSITORIES,
+                )
+                for repository in open_code_review.REVIEWED_REPOSITORIES
+            ),
+        )
+
+
 class Arguments(unittest.TestCase):
     def test_the_review_and_the_report_take_the_directory_of_the_results(self):
         for command in ("review", "report"):
