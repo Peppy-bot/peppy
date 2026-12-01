@@ -328,6 +328,26 @@ class Detection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(select(path)["concepts_video"], "false")
 
+    def test_the_review_service_tests_run_for_its_directory(self):
+        for path in (
+            ".github/review-service/src/index.ts",
+            ".github/review-service/migrations/0001_review_store.sql",
+            ".github/review-service/package-lock.json",
+            ".github/review-service/scripts/write-deploy-config.mjs",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(select(path)["review_service"], "true")
+
+    def test_the_review_service_tests_do_not_run_for_the_rest_of_the_ci_tooling(self):
+        for path in (
+            ".github/workflows/review-service.yml",
+            ".github/merge-set/merge_set.py",
+            ".github/actions/open-code-review/open_code_review.py",
+            "scripts/install.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(select(path)["review_service"], "false")
+
     def test_the_install_tests_run_for_install_sh(self):
         self.assertEqual(select("scripts/install.sh")["install_script"], "true")
         self.assertEqual(

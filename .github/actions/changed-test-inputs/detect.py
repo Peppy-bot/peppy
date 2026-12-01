@@ -95,6 +95,10 @@ TREE_SUITES = {
     # it (scripts/functions/release_docs_gate.py), so a change of the docs
     # content starts nothing here.
     "concepts_video": ["docs/concepts_video/**"],
+    # npm run typecheck and npm test in .github/review-service: the Worker of
+    # the review service of OpenCodeReview, with its migrations and the
+    # script that writes the configuration of its deploy.
+    "review_service": [".github/review-service/**"],
 }
 
 # The install half of the release scripts: the install-script jobs, the
@@ -132,6 +136,7 @@ JOBS = {
     "lint": [LINT_SUITE],
     "release-scripts": ["scripts"],
     "concepts-video": ["concepts_video"],
+    "review-service": ["review_service"],
     "install-archive-aarch64": ["install_script"],
     "install-script": ["install_script"],
     "install-script-aarch64": ["install_script"],
