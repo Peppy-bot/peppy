@@ -5,6 +5,7 @@
 // one text of the result, with no content of a finding.
 
 import {
+  CHANGED_SET_MESSAGE,
   appApprovalsOf,
   decideApproval,
   goesIntoIntegrationBranch,
@@ -39,10 +40,45 @@ export type SyncTrigger =
   | { kind: "finding_change" }
   | { kind: "failed_report"; pulls: readonly PullReference[]; runUrl: string };
 
+// What the store holds for a set at one time.
 interface SetState {
   set: SetRow;
+  pulls: PullRow[];
   openCounts: OpenCounts;
+  // True when the newest report of the set is a round that gave the status
+  // `success` to each of its pull requests.
   roundIsComplete: boolean;
+}
+
+async function readSetState(context: Context, key: SetKey): Promise<SetState | null> {
+  const [set, pulls, openCounts] = await Promise.all([
+    readSet(context.db, key),
+    readPulls(context.db, key),
+    readOpenCounts(context.db, key),
+  ]);
+  if (set === null) {
+    return null;
+  }
+  const roundPulls = pulls.filter((pull) => pull.in_set);
+  const roundIsComplete = set.status === "completed" && roundPulls.every((pull) => pull.status_state === "success");
+  return { set, pulls, openCounts, roundIsComplete };
+}
+
+// True when the store, at this time, still allows the approval of the
+// commit of the pull request: the set has no open finding, its newest round
+// is complete, and that round read this commit of the pull request.
+async function approvalStillHolds(context: Context, key: SetKey, pull: PullRow, commitId: string): Promise<boolean> {
+  const state = await readSetState(context, key);
+  const current = state?.pulls.find((row) => row.repository === pull.repository && row.number === pull.number);
+  return (
+    state !== null &&
+    current !== undefined &&
+    state.openCounts.total() === 0 &&
+    state.roundIsComplete &&
+    current.in_set &&
+    current.reviewed !== false &&
+    current.head_sha === commitId
+  );
 }
 
 function isTarget(trigger: SyncTrigger, pull: PullRow): boolean {
@@ -151,6 +187,13 @@ function standingApproval(approvals: readonly AppApproval[], live: LivePull): { 
 // `decideApproval` tells. The reviews come from GitHub at this time. The App
 // approves in the set repositories only, so the other repositories have no
 // approval of the App to read.
+//
+// The decision uses the state of the set that the updates started with. A
+// user or a report can change the set while the calls to GitHub run, so the
+// store is read again after an approval, and the approval is dismissed when
+// the store does not allow it any more. The updates of that other change
+// read the reviews after its write: they dismiss an approval that was there
+// before, and this check dismisses an approval that came after.
 async function writeApproval(
   context: Context,
   client: GitHubClient,
@@ -174,7 +217,12 @@ async function writeApproval(
   if (decision.action === "approve") {
     const body = `No finding of the review is open. [Open the review](${setUrl(state.set.key)}).`;
     const reviewId = await client.approve(pull.repository, pull.number, decision.commit_id, body);
-    await recordApproval(context.db, pull, { sha: decision.commit_id, review_id: reviewId });
+    if (await approvalStillHolds(context, state.set.key, pull, decision.commit_id)) {
+      await recordApproval(context.db, pull, { sha: decision.commit_id, review_id: reviewId });
+      return;
+    }
+    await client.dismissReview(pull.repository, pull.number, reviewId, CHANGED_SET_MESSAGE);
+    await recordApproval(context.db, pull, standingApproval(approvals, live));
     return;
   }
   if (decision.action === "dismiss") {
@@ -230,24 +278,14 @@ async function syncPull(
 // nothing when a round is the newest report of the set at this time: the
 // updates of that round are the ones that count.
 export async function syncGitHub(context: Context, key: SetKey, trigger: SyncTrigger): Promise<string[]> {
-  const [set, pulls, openCounts] = await Promise.all([
-    readSet(context.db, key),
-    readPulls(context.db, key),
-    readOpenCounts(context.db, key),
-  ]);
-  if (set === null || (trigger.kind === "failed_report" && set.status === "completed")) {
+  const state = await readSetState(context, key);
+  if (state === null || (trigger.kind === "failed_report" && state.set.status === "completed")) {
     return [];
   }
-  const targets = pulls.filter((pull) => isTarget(trigger, pull));
+  const targets = state.pulls.filter((pull) => isTarget(trigger, pull));
   if (targets.length === 0) {
     return [];
   }
-  const roundPulls = pulls.filter((pull) => pull.in_set);
-  const state: SetState = {
-    set,
-    openCounts,
-    roundIsComplete: set.status === "completed" && roundPulls.every((pull) => pull.status_state === "success"),
-  };
   let client: GitHubClient;
   try {
     const { fetch, now } = context.dependencies;

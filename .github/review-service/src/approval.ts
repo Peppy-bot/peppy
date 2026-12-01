@@ -7,6 +7,7 @@ import type { LivePull, Review } from "./github";
 
 export const OPEN_FINDINGS_MESSAGE = "The review of the set has open findings.";
 export const MOVED_HEAD_MESSAGE = "The review did not complete on the head of this pull request.";
+export const CHANGED_SET_MESSAGE = "The review of the set changed while the App approved this pull request.";
 
 export interface AppApproval {
   review_id: number;

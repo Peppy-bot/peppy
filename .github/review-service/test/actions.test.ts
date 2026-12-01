@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { readEvents, readFindings, readPulls } from "../src/store";
+import { parseRoundReport } from "../src/reports";
+import { readEvents, readFindings, readPulls, readSet, reopenFinding, storeRound } from "../src/store";
 import { BOT_LOGIN } from "./fake-github";
 import { READER, SET_KEY, WRITER, createHarness, readContext, resetStore, setRound, sha, type Harness } from "./harness";
 
@@ -277,6 +278,61 @@ describe("a reopen", () => {
 
     expect(await stateOf(peppyFinding)).toBe("out_of_set");
     expect(harness.github.standingApprovals("nodes-hub", 7)).toHaveLength(1);
+  });
+});
+
+describe("a change of the set while the App approves a pull request", () => {
+  beforeEach(async () => {
+    await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
+  });
+
+  it("leaves no approval when another user reopens a finding before the approval lands", async () => {
+    harness.github.runBefore("POST", /\/pulls\/12\/reviews$/, async () => {
+      await reopenFinding(env.DB, {
+        key: SET_KEY,
+        findingId: peppyFinding,
+        actor: "another-user",
+        reason: null,
+        now: "2026-06-01T12:00:01.000Z",
+      });
+    });
+
+    const response = await harness.submit(WRITER, markPath(nodesFinding), [["reason", "Intended."]]);
+
+    expect(response.status).toBe(303);
+    expect(harness.github.requestsTo("POST", /\/pulls\/12\/reviews$/)).toHaveLength(1);
+    expect(harness.github.standingApprovals("peppy", 12)).toEqual([]);
+    expect(harness.github.reviews.find((review) => review.number === 12)).toMatchObject({
+      state: "DISMISSED",
+      dismissal: "The review of the set changed while the App approved this pull request.",
+    });
+    const pulls = await readPulls(env.DB, SET_KEY);
+    expect(pulls.find((pull) => pull.repository === "peppy")?.approved_sha).toBeNull();
+  });
+
+  it("leaves no approval on a head that a new round does not read any more", async () => {
+    harness.github.runBefore("POST", /\/pulls\/12\/reviews$/, async () => {
+      const report = await parseRoundReport(
+        setRound({ run: 101, pulls: [{ repository: "peppy", number: 12, head: sha("c") }, { repository: "nodes-hub", number: 7, head: sha("b") }] }),
+      );
+      await storeRound(env.DB, {
+        report,
+        snapshot: await readSet(env.DB, SET_KEY),
+        newFindingId: () => "f_aaaaaaaaaaaaaaaaaaaa",
+        now: "2026-06-01T12:00:01.000Z",
+      });
+    });
+
+    await harness.submit(WRITER, markPath(nodesFinding), [["reason", "Intended."]]);
+
+    expect(harness.github.standingApprovals("peppy", 12)).toEqual([]);
+  });
+
+  it("keeps the approval when the set does not change", async () => {
+    await harness.submit(WRITER, markPath(nodesFinding), [["reason", "Intended."]]);
+
+    expect(harness.github.standingApprovals("peppy", 12)).toHaveLength(1);
+    expect(harness.github.requestsTo("PUT", /\/dismissals$/)).toEqual([]);
   });
 });
 

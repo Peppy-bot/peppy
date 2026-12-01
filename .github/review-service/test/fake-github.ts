@@ -85,6 +85,12 @@ export interface FileContent {
   mode?: string;
 }
 
+interface PlannedAction {
+  method: string;
+  pattern: RegExp;
+  action: () => Promise<void>;
+}
+
 interface PlannedFault {
   method: string;
   pattern: RegExp;
@@ -212,6 +218,7 @@ export class FakeGitHub {
   // The lists of the fake have this number of entries on one page.
   pageSize = 100;
   private readonly faults: PlannedFault[] = [];
+  private readonly actions: PlannedAction[] = [];
   private nextId = 1000;
 
   constructor(private readonly appPublicKey: CryptoKey) {}
@@ -228,6 +235,13 @@ export class FakeGitHub {
       json: request.body === undefined ? null : (JSON.parse(request.body) as unknown),
     };
     this.requests.push(record);
+    const planned = this.actions.findIndex(
+      (candidate) => candidate.method === request.method && candidate.pattern.test(record.target),
+    );
+    if (planned !== -1) {
+      const [{ action }] = this.actions.splice(planned, 1) as [PlannedAction];
+      await action();
+    }
     const fault = this.faults.find(
       (candidate) => candidate.remaining > 0 && candidate.method === request.method && candidate.pattern.test(record.target),
     );
@@ -248,6 +262,13 @@ export class FakeGitHub {
   // fail with the status.
   failNext(method: string, pattern: RegExp, status: number, times = 1, body = '{"message":"planned fault"}'): void {
     this.faults.push({ method, pattern, status, remaining: times, body });
+  }
+
+  // Runs the action when the next call that agrees with the method and the
+  // pattern arrives, before the fake answers it. A test uses it to change the
+  // store while the service waits for GitHub.
+  runBefore(method: string, pattern: RegExp, action: () => Promise<void>): void {
+    this.actions.push({ method, pattern, action });
   }
 
   repository(name: string): FakeRepository {
