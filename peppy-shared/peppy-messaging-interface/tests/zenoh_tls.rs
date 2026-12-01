@@ -16,8 +16,9 @@ mod common;
 
 mod zenoh_tls_tests {
     use crate::common::{
-        RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, open_client, open_peer, receiver,
-        sender, started, test_node_target, wait_for_queryable, wait_for_subscriber,
+        RECV_TIMEOUT, ZENOH_SERIAL, hold_dead_loopback_port, next_message, next_request,
+        open_client, open_peer, receiver, sender, started, test_node_target, wait_for_queryable,
+        wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
@@ -140,7 +141,24 @@ mod zenoh_tls_tests {
         tls: TlsConfig,
         router_id: RouterId,
     ) -> (Messenger, u16) {
-        let port = free_port();
+        let (_port_holder, port) = hold_dead_loopback_port();
+        let router = start_router_on(port, protocol, connect_endpoints, tls, router_id).await;
+        (router, port)
+    }
+
+    /// Starts a `zenohd` router under the zenoh id `router_id` that listens on
+    /// `<protocol>/127.0.0.1:<port>`, dials `connect_endpoints` and carries
+    /// `tls`. Returns the owning `Messenger` (drop it to stop zenohd) once the
+    /// router listens. The caller holds `port` with
+    /// [`hold_dead_loopback_port`] until then, so that no other socket takes
+    /// the port before the router listens on it.
+    async fn start_router_on(
+        port: u16,
+        protocol: ZenohNetProtocol,
+        connect_endpoints: Vec<String>,
+        tls: TlsConfig,
+        router_id: RouterId,
+    ) -> Messenger {
         let adapter = ZenohAdapter::with_router(
             protocol,
             "127.0.0.1",
@@ -154,13 +172,7 @@ mod zenoh_tls_tests {
         .expect("build router adapter");
         let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
         messenger.start_router().await.expect("start zenohd router");
-        (messenger, port)
-    }
-
-    /// A port of `127.0.0.1` that no listener holds now.
-    fn free_port() -> u16 {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve port");
-        listener.local_addr().expect("local addr").port()
+        messenger
     }
 
     /// Opens a `tls/` client session. A router that `start_router` returned
@@ -593,7 +605,8 @@ mod zenoh_tls_tests {
     /// router is not one.
     async fn the_link_probe_returns_with_a_remote_router(settings: &[(&str, &str)]) -> bool {
         let certs = write_certs();
-        let remote_port = free_port();
+        // Held until the end: the remote router below listens on the port.
+        let (_remote_port_holder, remote_port) = hold_dead_loopback_port();
         let mut config = zenoh::Config::from_json5(&render_router_config(
             ZenohNetProtocol::Tls,
             "127.0.0.1",
