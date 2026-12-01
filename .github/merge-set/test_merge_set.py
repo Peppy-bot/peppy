@@ -20,7 +20,7 @@ import tempfile
 import unittest
 import zipfile
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,8 +36,6 @@ from merge_set import (
     CheckRun,
     CheckState,
     CommitStatus,
-    FindingLevel,
-    FindingRecord,
     Gate,
     HubRun,
     JobRecord,
@@ -65,7 +63,6 @@ SET_NAME = "feat/gripper-force"
 BOT = "peppy-merge-set[bot]"
 REVIEWER = merge_set.REVIEWER_LOGIN
 RUN_URL = "https://github.com/Peppy-bot/peppy/actions/runs/99"
-REVIEW_RUN_URL = "https://github.com/Peppy-bot/peppy-superproject/actions/runs/701"
 TEST_CHECK = RequiredCheck("test", 15368)
 # The ruleset of the integration branches that requires an approval.
 APPROVAL_RULESET = 20864833
@@ -94,26 +91,6 @@ MERGED_AT = datetime(2026, 10, 28, 8, 13, tzinfo=UTC)
 # A merge of an earlier set of the same name, before every pull request of
 # the set opened.
 MERGED_BEFORE_THE_SET = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
-# When the wait for a person ends for a set whose pull requests opened at
-# OPENED_AT and were never drafts.
-WAIT_ENDS_AT = OPENED_AT + merge_set.PERSON_REVIEW_WAIT
-# The mark of the box of the review, which the section of a set that waits for
-# a person does not have.
-REVIEW_MARK = "<!-- merge-set:review -->"
-# The box of the review, which the authors tick, with its line end: in the
-# section of a set of two pull requests, and of a pull request that is alone.
-AUTHOR_BOX_OF_TWO = (
-    "- [ ] <!-- merge-set:review --> Ask Claude to review the 2 pull requests "
-    "of this set\n"
-)
-AUTHOR_BOX_ALONE = (
-    "- [ ] <!-- merge-set:review --> Ask Claude to review this pull request\n"
-)
-# When a review is submitted, unless a test names another time: after the
-# wait.
-REVIEWED_AT = datetime(2026, 10, 27, 12, 0, tzinfo=UTC)
-# The time of each sync, unless a test names another one: after the wait.
-NOW = datetime(2026, 10, 28, 9, 0, tzinfo=UTC)
 
 
 def commit(repository, label="head"):
@@ -215,97 +192,9 @@ def blocker_texts(state, reports):
     return [blocker.text for blocker in merge_set.set_blockers(state, reports)]
 
 
-def review(
-    review_id, commit_id, author=REVIEWER, state="APPROVED", submitted_at=REVIEWED_AT
-):
-    """A review; of a bot when its author is one, as the reviewer."""
-    return merge_set.Review(
-        id=review_id,
-        author=author,
-        by_bot=author is not None and author.endswith("[bot]"),
-        state=state,
-        commit=commit_id,
-        submitted_at=submitted_at,
-    )
-
-
-FINDING_ID = "0123456789ab"
-
-
-def finding_comment(
-    comment_id,
-    level=FindingLevel.BLOCKING,
-    is_open=True,
-    author=REVIEWER,
-    in_reply_to=None,
-    finding_id=FINDING_ID,
-):
-    """A comment of a review thread; the first one of the thread of a finding
-    of the reviewer unless `author` or `in_reply_to` says otherwise."""
-    record = FindingRecord(finding_id, level, is_open)
-    return merge_set.ReviewComment(
-        id=comment_id,
-        author=author,
-        body=f"{merge_set.finding_marker(record)}\nThe check is missing.",
-        in_reply_to=in_reply_to,
-        path="src/lib.rs",
-        line=10,
-        url=f"https://github.com/Peppy-bot/nodes-hub/pull/88#discussion_r{comment_id}",
-    )
-
-
-def review_run_item(
-    run_id,
-    status="completed",
-    conclusion="success",
-    set_name=SET_NAME,
-    title=None,
-):
-    """A run of the review workflow as GitHub lists it, asked for from the
-    dashboard of nodes-hub#88."""
-    return {
-        "id": run_id,
-        "html_url": f"https://github.com/Peppy-bot/peppy-superproject/actions/runs/{run_id}",
-        "status": status,
-        "conclusion": None if status != "completed" else conclusion,
-        "display_title": title or f"Claude review {set_name} from nodes-hub#88",
-    }
-
-
-def pull_request_review(
-    pr, approved_at=None, open_blocking=0, reviewed=None, decision=None
-):
-    return merge_set.PullRequestReview(
-        pull_request=pr,
-        approved_at=approved_at,
-        open_blocking=open_blocking,
-        reviewed=bool(approved_at or open_blocking) if reviewed is None else reviewed,
-        decision=decision,
-    )
-
-
-def set_review(*pull_requests, run=None, cause=None, offer=None):
-    """The review of a set that Claude can review, unless `offer` says
-    otherwise."""
-    return merge_set.SetReview(
-        offer or merge_set.ClaudeOffered(WAIT_ENDS_AT),
-        tuple(pull_requests),
-        run,
-        cause,
-    )
-
-
-def raw_text_lines(markdown):
-    """The lines of `markdown` that GitHub shows as raw text: a line that
-    starts with an HTML comment starts an HTML block, which ends with the
-    line that closes the comment, so the rest of that line is no Markdown.
-    A comment alone on its line hides nothing."""
-    return [
-        line
-        for line in markdown.splitlines()
-        if line.startswith("<!--")
-        and not (line.endswith("-->") and line.count("<!--") == 1)
-    ]
+def review(review_id, commit_id, author=REVIEWER, state="APPROVED"):
+    """A review; an approval of the reviewer unless the case says otherwise."""
+    return merge_set.Review(id=review_id, author=author, state=state, commit=commit_id)
 
 
 def record_bundle(text, name=resolve.SET_RECORD_FILE):
@@ -377,11 +266,11 @@ class Repositories(unittest.TestCase):
     def test_peppy_is_the_repository_resolve_names(self):
         self.assertEqual(PEPPY.full_name, resolve.PEPPY_REPOSITORY)
 
-    def test_the_token_reaches_every_repository_of_a_set_and_of_the_review(self):
+    def test_the_token_reaches_every_repository_of_a_set_and_no_other(self):
         self.assertEqual(
             merge_set.repository_list(),
             "peppy,public-peppy-libs,nodes-hub,launchers-hub,contracts-hub,"
-            "mcp-hub,pairings-hub,private-nodes-hub,platform,peppy-superproject",
+            "mcp-hub,pairings-hub,private-nodes-hub,platform",
         )
 
     def test_a_repository_outside_every_set_is_refused(self):
@@ -626,6 +515,14 @@ class Relay(unittest.TestCase):
                     open_code_review_run_event(title=f"OpenCodeReview of {name}#7"),
                 )
 
+    def test_a_run_of_another_workflow_of_the_review_repository_is_dropped(self):
+        for workflow in ("OpenCodeReview", "verify-lockfile", merge_set.CI_WORKFLOW):
+            with self.subTest(workflow=workflow):
+                payload = open_code_review_run_event()
+                payload["workflow"] = {"name": workflow}
+                self.assert_dropped("workflow_run", payload)
+                self.assertEqual(self.relay("workflow_run", payload)[1], [])
+
     def test_a_run_of_the_workflow_of_a_repository_of_the_set_is_dropped(self):
         # The workflow `OpenCodeReview` of a repository of a set starts the
         # review of the set and applies the suggestions: it sets no status.
@@ -800,67 +697,17 @@ class Relay(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(text, "No set spans the repository `Peppy-bot/landing-page`.")
 
-    def test_the_end_of_a_review_run_is_about_the_dashboard_that_asked_for_it(self):
-        self.assertEqual(
-            merge_set.relay_subject("workflow_run", review_run_event(), BOT),
-            merge_set.RelaySubject(88, SET_NAME, "Peppy-bot/nodes-hub", NODES_HUB),
-        )
-
-    def test_the_relay_starts_the_sync_of_the_set_at_the_end_of_a_review_run(self):
-        token, method, path, body = self.DISPATCH
-        text, calls = self.relay("workflow_run", review_run_event())
-        inputs = {**body["inputs"], "pull-request": "88"}
-        self.assertEqual(calls, [(token, method, path, {**body, "inputs": inputs})])
-        self.assertIn(RELAY_RUN_URL, text)
-
-    def test_every_other_run_of_the_review_repository_is_dropped(self):
-        for payload in (
-            review_run_event(action="requested"),
-            review_run_event(action="in_progress"),
-            review_run_event(workflow="verify-lockfile"),
-            review_run_event(workflow=merge_set.CI_WORKFLOW),
-            review_run_event(title="Claude review"),
-            review_run_event(title=f"Claude review {SET_NAME} from landing-page#3"),
-        ):
-            with self.subTest(payload=payload):
-                self.assertIsNone(merge_set.relay_subject("workflow_run", payload, BOT))
-                self.assertEqual(self.relay("workflow_run", payload)[1], [])
-
-    def test_a_run_named_as_a_review_in_a_repository_of_a_set_is_no_review(self):
-        payload = review_run_event()
-        payload["repository"]["full_name"] = "Peppy-bot/nodes-hub"
-        self.assertIsNone(merge_set.relay_subject("workflow_run", payload, BOT))
-
-    def test_a_ticked_review_box_is_answered_with_the_request(self):
-        edit = comment_edit(
-            before=dashboard_text(), after=dashboard_text(Action.REVIEW), login="bob"
-        )
-        text, calls = self.relay("issue_comment", edit)
-        self.assertEqual(
-            calls[-1][3],
-            {
-                "body": "@bob, the merge-set bot got your request to have Claude "
-                f"review the set `{SET_NAME}`. [This run]({RELAY_RUN_URL}) acts on "
-                "it, and the bot reports the result here.\n"
-            },
-        )
-
     def test_a_dispatch_that_names_no_run_is_refused(self):
         self.assertEqual(
-            merge_set.dispatched_run(
-                {"workflow_run_id": 99, "html_url": RELAY_RUN_URL}, "merge-set.yml"
+            merge_set.dispatched_run_url(
+                {"workflow_run_id": 99, "html_url": RELAY_RUN_URL}
             ),
-            (99, RELAY_RUN_URL),
+            RELAY_RUN_URL,
         )
-        for response in (
-            None,
-            {},
-            {"html_url": RELAY_RUN_URL},
-            {"workflow_run_id": 99, "html_url": None},
-        ):
+        for response in (None, {}, {"workflow_run_id": 99, "html_url": None}):
             with self.subTest(response=response):
                 with self.assertRaises(MergeSetError) as refused:
-                    merge_set.dispatched_run(response, "merge-set.yml")
+                    merge_set.dispatched_run_url(response)
                 self.assertIn("merge-set.yml names no run", str(refused.exception))
 
 
@@ -924,27 +771,6 @@ def ci_run_event(
             "head_branch": SET_NAME,
             "head_repository": {"full_name": head_repository},
             "pull_requests": [{"number": 7}],
-        },
-    )
-
-
-def review_run_event(action="completed", workflow="Claude review", title=None):
-    """A `workflow_run` event of a review run of peppy-superproject, asked for
-    from the dashboard of nodes-hub#88."""
-    return webhook_event(
-        action=action,
-        repository={
-            "full_name": "Peppy-bot/peppy-superproject",
-            "default_branch": "main",
-        },
-        workflow={"name": workflow},
-        workflow_run={
-            "event": "workflow_dispatch",
-            "run_attempt": 1,
-            "head_branch": "main",
-            "head_repository": {"full_name": "Peppy-bot/peppy-superproject"},
-            "pull_requests": [],
-            "display_title": title or f"Claude review {SET_NAME} from nodes-hub#88",
         },
     )
 
@@ -2372,7 +2198,7 @@ class Dashboards(unittest.TestCase):
         peppy, nodes = pull_request(PEPPY, 512), pull_request(NODES_HUB, 88)
         state = set_state(member(PEPPY, peppy), member(NODES_HUB, nodes))
         body = merge_set.render_set_dashboard(
-            state, reports_by_label(report(peppy), report(nodes)), None
+            state, reports_by_label(report(peppy), report(nodes))
         )
         self.assertTrue(body.startswith(merge_set.DASHBOARD_MARKER))
         self.assertIn("| Repository | Pull request | Head | CI | State |", body)
@@ -2413,7 +2239,6 @@ class Dashboards(unittest.TestCase):
                 report(nodes, ci=running),
                 report(contracts, ci=failed),
             ),
-            None,
         )
         self.assertIn(f"| `{commit(PEPPY)[:7]}` | not started |", body)
         self.assertIn(f"| `{commit(NODES_HUB)[:7]}` | [running]({running.url}) |", body)
@@ -2439,7 +2264,7 @@ class Dashboards(unittest.TestCase):
             hub_run(NODES_HUB), "check-index", (), (), record_expired=True
         )
         body = merge_set.render_set_dashboard(
-            state, reports_by_label(report(peppy), report(nodes, stale=(stale,))), None
+            state, reports_by_label(report(peppy), report(nodes, stale=(stale,)))
         )
         self.assertIn(
             f"| `{commit(NODES_HUB)[:7]}` | [passed]({run_url(NODES_HUB, 10)}) "
@@ -2468,7 +2293,6 @@ class Dashboards(unittest.TestCase):
                 report(peppy),
                 report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
             ),
-            None,
         )
         self.assertIn("**Ready to merge for an admin.**", body)
         self.assertIn(merge_set.ADMIN_WAIVER, body)
@@ -2485,7 +2309,6 @@ class Dashboards(unittest.TestCase):
             reports_by_label(
                 report(peppy), report(nodes, review=ReviewDecision.REVIEW_REQUIRED)
             ),
-            None,
         )
         self.assertIn(
             "**Ready to merge for an admin.** Each required check passed and "
@@ -2510,7 +2333,6 @@ class Dashboards(unittest.TestCase):
         body = merge_set.render_set_dashboard(
             state,
             reports_by_label(report(peppy), self.waivable_platform_report(platform)),
-            None,
         )
         self.assertIn(
             "**Ready to merge for an admin.** Each pull request is approved and "
@@ -2533,7 +2355,6 @@ class Dashboards(unittest.TestCase):
                 report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
                 self.waivable_platform_report(platform),
             ),
-            None,
         )
         current = merge_set.CURRENT_HUB_RUNS
         self.assertIn(
@@ -2552,7 +2373,6 @@ class Dashboards(unittest.TestCase):
         body = merge_set.render_set_dashboard(
             state,
             reports_by_label(report(peppy), self.waivable_platform_report(platform)),
-            None,
         )
         self.assertIn(
             "**What blocks the merge**\n\n- peppy#512 is a draft: mark it ready for "
@@ -2571,7 +2391,6 @@ class Dashboards(unittest.TestCase):
                 report(peppy),
                 report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
             ),
-            None,
         )
         self.assertIn(
             "**What blocks the merge**\n\n- peppy#512 is a draft: mark it ready for review.\n\n"
@@ -2697,9 +2516,7 @@ class MergedDashboards(unittest.TestCase):
         self,
     ):
         body = merge_set.render_set_dashboard(
-            self.state,
-            reports_by_label(report(self.peppy), report(self.contracts)),
-            None,
+            self.state, reports_by_label(report(self.peppy), report(self.contracts))
         )
         rows = [
             line.split(" | ")[0]
@@ -2727,7 +2544,7 @@ class MergedDashboards(unittest.TestCase):
             self.state, merged=(merged_member(LAUNCHERS_HUB, self.launchers, later),)
         )
         body = merge_set.render_set_dashboard(
-            state, reports_by_label(report(self.peppy), report(self.contracts)), None
+            state, reports_by_label(report(self.peppy), report(self.contracts))
         )
         self.assertIn(
             f"| launchers-hub | [#132]({self.launchers.url}), [#140]({later.url}) |",
@@ -2827,7 +2644,10 @@ class MergeMessages(unittest.TestCase):
         self.assertEqual(outcome.unmerged, (nodes, contracts))
 
 
-class ReviewRecords(unittest.TestCase):
+class ReviewerApprovals(unittest.TestCase):
+    def test_the_reviewer_is_the_bot_user_of_the_app_of_the_open_code_review(self):
+        self.assertEqual(merge_set.REVIEWER_LOGIN, "peppy-open-code-review[bot]")
+
     def test_the_approvals_of_the_reviewer_that_stand_are_kept_in_order(self):
         reviews = merge_set.parse_reviews(
             [
@@ -2894,769 +2714,6 @@ class ReviewRecords(unittest.TestCase):
         person = review(1, commit(NODES_HUB, "old"), author="bob")
         self.assertEqual(
             merge_set.stale_reviewer_approvals(pr, [person], lambda *_: False), []
-        )
-
-    def test_a_finding_record_reads_back_as_it_was_written(self):
-        for level in FindingLevel:
-            for is_open in (True, False):
-                record = FindingRecord(FINDING_ID, level, is_open)
-                with self.subTest(level=level, is_open=is_open):
-                    body = merge_set.finding_marker(record) + "\n**Problem.** text"
-                    self.assertEqual(merge_set.parse_finding_record(body), record)
-
-    def test_a_comment_without_a_record_of_its_form_has_none(self):
-        valid = merge_set.finding_marker(
-            FindingRecord(FINDING_ID, FindingLevel.NOTE, True)
-        )
-        for body in (
-            "",
-            "A reply.",
-            "Text first\n" + valid,
-            '<!-- claude-review:finding {"id": "0123456789ab", "level": "note"} -->',
-            '<!-- claude-review:finding {"id": "short", "level": "note", "open": true} -->',
-            '<!-- claude-review:finding {"id": "0123456789ab", "level": "big", "open": true} -->',
-            '<!-- claude-review:finding {"id": "0123456789ab", "level": "note", "open": 1} -->',
-            "<!-- claude-review:finding {not json} -->",
-            "<!-- claude-review:finding [] -->",
-        ):
-            with self.subTest(body=body):
-                self.assertIsNone(merge_set.parse_finding_record(body))
-
-    def test_only_the_first_comments_of_the_reviewer_hold_its_findings(self):
-        comments = [
-            finding_comment(1),
-            finding_comment(2, in_reply_to=1),
-            finding_comment(3, author="bob"),
-            finding_comment(4, level=FindingLevel.NOTE),
-            finding_comment(5, is_open=False),
-            merge_set.ReviewComment(6, REVIEWER, "No record.", None, "a", 1, "u"),
-        ]
-        self.assertEqual(
-            [comment.id for comment, _ in merge_set.findings_of(comments)], [1, 4, 5]
-        )
-        self.assertEqual(merge_set.open_blocking_count(comments), 1)
-
-    def test_the_review_comments_of_github_are_parsed(self):
-        (comment,) = merge_set.parse_review_comments(
-            [
-                {
-                    "id": 7,
-                    "user": {"login": "bob"},
-                    "body": "Fixed.",
-                    "in_reply_to_id": 5,
-                    "path": "src/lib.rs",
-                    "line": None,
-                    "html_url": "u",
-                }
-            ]
-        )
-        self.assertEqual(
-            comment,
-            merge_set.ReviewComment(7, "bob", "Fixed.", 5, "src/lib.rs", None, "u"),
-        )
-
-    def test_the_name_of_a_review_run_reads_back_as_it_was_written(self):
-        name = merge_set.review_run_name(SET_NAME, NODES_HUB, 88)
-        self.assertEqual(name, f"Claude review {SET_NAME} from nodes-hub#88")
-        self.assertEqual(
-            merge_set.parse_review_run_name(name),
-            merge_set.ReviewRunName(SET_NAME, NODES_HUB, 88),
-        )
-
-    def test_a_run_name_of_another_form_or_repository_names_no_review(self):
-        for title in (
-            "Claude review",
-            f"Claude review {SET_NAME}",
-            f"Claude review {SET_NAME} from landing-page#3",
-            f"Claude review {SET_NAME} from nodes-hub#x",
-            f"Merge set {SET_NAME} from nodes-hub#88",
-            f"Claude review {SET_NAME} from nodes-hub#88 again",
-        ):
-            with self.subTest(title=title):
-                self.assertIsNone(merge_set.parse_review_run_name(title))
-
-    def test_the_newest_review_run_of_the_set_counts(self):
-        runs = [
-            review_run_item(30, set_name="feat/other"),
-            review_run_item(20, status="in_progress"),
-            review_run_item(10, conclusion="failure"),
-            {**review_run_item(40), "display_title": "something else"},
-        ]
-        self.assertEqual(
-            merge_set.latest_review_run(runs, SET_NAME),
-            merge_set.ReviewRun(20, review_run_item(20)["html_url"], False, None),
-        )
-        self.assertIsNone(merge_set.latest_review_run(runs, "feat/none"))
-
-    def test_only_a_run_that_completed_with_success_succeeded(self):
-        for status, conclusion, succeeded in (
-            ("completed", "success", True),
-            ("completed", "failure", False),
-            ("completed", "cancelled", False),
-            ("in_progress", None, False),
-        ):
-            with self.subTest(status=status, conclusion=conclusion):
-                run = merge_set.parse_review_run(review_run_item(1, status, conclusion))
-                self.assertEqual(run.succeeded, succeeded)
-
-    def test_the_outcome_of_a_review_run_gives_its_cause(self):
-        self.assertEqual(
-            merge_set.parse_review_outcome('{"cause": "It moved."}'), "It moved."
-        )
-        for text in ("", "[]", "{}", '{"cause": 3}'):
-            with self.subTest(text=text), self.assertRaises(MergeSetError):
-                merge_set.parse_review_outcome(text)
-
-
-class ReviewOffer(unittest.TestCase):
-    def test_the_section_shows_when_a_developer_opened_each_pull_request(self):
-        pull_requests = [
-            pull_request(PEPPY, 512),
-            pull_request(NODES_HUB, 88, author="bob"),
-        ]
-        self.assertTrue(
-            merge_set.opened_by_developers(pull_requests, {"alice", "bob"}.__contains__)
-        )
-        self.assertFalse(
-            merge_set.opened_by_developers(pull_requests, {"alice"}.__contains__)
-        )
-
-    def test_a_pull_request_of_no_user_or_no_pull_request_gets_no_section(self):
-        nameless = pull_request(NODES_HUB, 88, author=None)
-        for pull_requests in ([nameless], []):
-            with self.subTest(pull_requests=pull_requests):
-                self.assertFalse(
-                    merge_set.opened_by_developers(pull_requests, lambda login: True)
-                )
-
-
-class WaitForAPerson(unittest.TestCase):
-    def setUp(self):
-        self.peppy = pull_request(PEPPY, 512, author="carol")
-        self.nodes = pull_request(NODES_HUB, 88)
-
-    def not_read(self, pr):
-        self.fail(f"the time {pr.label} became ready was read")
-
-    def test_the_wait_ends_after_the_last_pull_request_became_ready(self):
-        ready = {
-            self.peppy.label: OPENED_AT,
-            self.nodes.label: OPENED_AT + timedelta(hours=3),
-        }
-        self.assertEqual(
-            merge_set.wait_end([self.peppy, self.nodes], lambda pr: ready[pr.label]),
-            OPENED_AT + timedelta(hours=15),
-        )
-
-    def test_the_wait_does_not_start_while_a_pull_request_is_a_draft(self):
-        draft = replace(self.nodes, draft=True)
-        self.assertIsNone(merge_set.wait_end([self.peppy, draft], self.not_read))
-
-    def test_a_pull_request_is_ready_from_when_it_last_left_the_draft_state(self):
-        self.assertEqual(merge_set.ready_for_review_time(self.nodes, []), OPENED_AT)
-        events = [
-            {"createdAt": "2026-10-27T09:00:00Z"},
-            {"createdAt": "2026-10-27T10:30:00Z"},
-        ]
-        self.assertEqual(
-            merge_set.ready_for_review_time(self.nodes, events),
-            datetime(2026, 10, 27, 10, 30, tzinfo=UTC),
-        )
-
-    def test_a_review_of_a_person_with_write_access_counts(self):
-        reviews_of = {
-            self.peppy.label: [],
-            self.nodes.label: [
-                review(1, "c", author="bob", state="COMMENTED", submitted_at=OPENED_AT)
-            ],
-        }
-        self.assertEqual(
-            merge_set.person_reviews(
-                [self.peppy, self.nodes], reviews_of, lambda repository, login: "write"
-            ),
-            [merge_set.PersonReview(self.nodes, "bob", OPENED_AT)],
-        )
-
-    def test_a_review_of_a_bot_an_author_a_reader_or_not_submitted_does_not(self):
-        permissions = {
-            ("nodes-hub", "dave"): "read",
-            ("nodes-hub", "erin"): "maintain",
-            ("nodes-hub", "frank"): "admin",
-            ("peppy", "erin"): "triage",
-        }
-        reviews_of = {
-            self.peppy.label: [review(1, "c", author="erin")],
-            self.nodes.label: [
-                review(2, "c"),
-                review(3, "c", author="alice"),
-                review(4, "c", author="carol"),
-                review(5, "c", author="bob", state="PENDING", submitted_at=None),
-                review(6, "c", author=None),
-                review(7, "c", author="dave"),
-                review(8, "c", author="erin"),
-                review(9, "c", author="frank", state="DISMISSED"),
-            ],
-        }
-        found = merge_set.person_reviews(
-            [self.peppy, self.nodes],
-            reviews_of,
-            lambda repository, login: permissions[(repository.name, login)],
-        )
-        self.assertEqual(
-            [(review.pull_request.label, review.author) for review in found],
-            [("nodes-hub#88", "erin"), ("nodes-hub#88", "frank")],
-        )
-
-    def offer(self, reviews=(), ends_at=WAIT_ENDS_AT, now=NOW, pull_requests=None):
-        return merge_set.review_offer(
-            pull_requests or [self.peppy, self.nodes], ends_at, list(reviews), now
-        )
-
-    def test_a_person_has_the_time_left_until_the_end_of_the_wait(self):
-        left = timedelta(hours=11, minutes=30)
-        self.assertEqual(
-            self.offer(now=WAIT_ENDS_AT - left),
-            merge_set.PersonWait(WAIT_ENDS_AT, left),
-        )
-
-    def test_claude_can_review_from_the_end_of_the_wait(self):
-        for now in (WAIT_ENDS_AT, NOW):
-            with self.subTest(now=now):
-                self.assertEqual(
-                    self.offer(now=now), merge_set.ClaudeOffered(WAIT_ENDS_AT)
-                )
-
-    def test_the_first_review_of_a_person_in_the_wait_keeps_claude_out(self):
-        early = merge_set.PersonReview(
-            self.nodes, "bob", WAIT_ENDS_AT - timedelta(minutes=1)
-        )
-        earlier = merge_set.PersonReview(self.peppy, "dave", OPENED_AT)
-        for now in (WAIT_ENDS_AT - timedelta(hours=1), NOW):
-            with self.subTest(now=now):
-                self.assertEqual(
-                    self.offer([early, earlier], now=now),
-                    merge_set.ReviewedByPerson(earlier),
-                )
-
-    def test_a_review_of_a_person_after_the_wait_does_not_take_the_offer_back(self):
-        late = merge_set.PersonReview(self.nodes, "bob", WAIT_ENDS_AT)
-        self.assertEqual(self.offer([late]), merge_set.ClaudeOffered(WAIT_ENDS_AT))
-
-    def test_a_set_with_a_draft_waits_for_it_unless_a_person_reviewed_it(self):
-        draft = replace(self.nodes, draft=True)
-        pull_requests = [self.peppy, draft]
-        self.assertEqual(
-            self.offer(ends_at=None, pull_requests=pull_requests),
-            merge_set.DraftWait((draft,)),
-        )
-        reviewed = merge_set.PersonReview(draft, "bob", NOW)
-        self.assertEqual(
-            self.offer([reviewed], ends_at=None, pull_requests=pull_requests),
-            merge_set.ReviewedByPerson(reviewed),
-        )
-
-    def test_an_offer_of_claude_has_no_state_of_the_wait(self):
-        with self.assertRaises(ValueError):
-            merge_set.wait_state_text(merge_set.ClaudeOffered(WAIT_ENDS_AT), False)
-
-    def test_the_time_left_is_in_hours_and_whole_minutes(self):
-        for left, text in (
-            (timedelta(hours=11, minutes=30, seconds=59), "11 h 30 min"),
-            (timedelta(hours=2), "2 h"),
-            (timedelta(minutes=25), "25 min"),
-            (timedelta(seconds=59), "less than 1 min"),
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(merge_set.duration_text(left), text)
-
-
-class UniqueLogins(unittest.TestCase):
-    def test_each_login_comes_once_in_the_order_it_first_comes(self):
-        self.assertEqual(
-            merge_set.unique_logins(["bob", "alice", "bob", "carol", "alice"]),
-            ["bob", "alice", "carol"],
-        )
-
-
-class ReviewOfferAfterClaude(unittest.TestCase):
-    def setUp(self):
-        self.github = FakeGitHub(self)
-        self.peppy = self.github.open_pull_request(PEPPY, 512)
-        self.nodes = self.github.open_pull_request(NODES_HUB, 88)
-        # The newest pull request left the draft state an hour ago.
-        self.github.ready_times[self.nodes.label] = NOW - timedelta(hours=1)
-
-    def claude_reviewed(self, *pull_requests):
-        for pr in pull_requests:
-            self.github.reviews_of[pr.label] = [
-                review(1, pr.head_commit, state="COMMENTED", submitted_at=OPENED_AT)
-            ]
-
-    def offer(self, *pull_requests):
-        reviews_of = merge_set.read_reviews(self.github, pull_requests)
-        return merge_set.read_review_offer(self.github, pull_requests, reviews_of, NOW)
-
-    def test_no_wait_applies_when_claude_reviewed_each_pull_request(self):
-        self.claude_reviewed(self.peppy, self.nodes)
-        draft = replace(self.nodes, draft=True)
-        for pull_requests in ((self.peppy, self.nodes), (self.peppy, draft)):
-            with self.subTest(pull_requests=pull_requests):
-                self.assertEqual(
-                    self.offer(*pull_requests), merge_set.ClaudeOffered(None)
-                )
-
-    def test_a_review_of_a_person_after_a_round_of_claude_keeps_the_offer(self):
-        self.claude_reviewed(self.peppy, self.nodes)
-        self.github.reviews_of[self.nodes.label].append(
-            review(
-                2,
-                self.nodes.head_commit,
-                author="carol",
-                state="COMMENTED",
-                submitted_at=NOW - timedelta(minutes=30),
-            )
-        )
-        self.assertEqual(
-            self.offer(self.peppy, self.nodes), merge_set.ClaudeOffered(None)
-        )
-
-    def test_a_pull_request_that_joins_after_a_round_of_claude_starts_the_wait(self):
-        self.claude_reviewed(self.peppy)
-        self.assertEqual(
-            self.offer(self.peppy, self.nodes),
-            merge_set.PersonWait(NOW + timedelta(hours=11), timedelta(hours=11)),
-        )
-
-
-class ReviewSection(unittest.TestCase):
-    def setUp(self):
-        self.peppy, self.nodes = pull_request(PEPPY, 512), pull_request(NODES_HUB, 88)
-
-    def section(self, review_of_set, alone=False):
-        return "\n".join(merge_set.review_section(review_of_set, alone))
-
-    def test_the_section_offers_the_review_of_the_set_with_its_box(self):
-        text = self.section(
-            set_review(pull_request_review(self.peppy), pull_request_review(self.nodes))
-        )
-        self.assertEqual(
-            text,
-            "### Review by Claude\n\n"
-            "A person has 12 hours to review this set from the time each of its "
-            "pull requests is ready for review. Claude can review this set only if "
-            "no person reviewed it in that time.\n\n"
-            "No person reviewed this set in that time, so Claude can review it and "
-            "approve it. This is your choice: a person can also review and approve "
-            "this set as usual.\n\n"
-            "To choose Claude, tick the box below. Claude posts its findings on "
-            "each pull request of the set. Correct each finding or answer in its "
-            "thread, then tick the box again. When no blocking finding is open, "
-            "Claude approves the 2 pull requests.\n\n"
-            "- [ ] <!-- merge-set:review --> Ask Claude to review the 2 pull "
-            "requests of this set\n\n"
-            "**No review asked.**",
-        )
-
-    def test_a_pull_request_that_is_alone_is_offered_the_review_as_this_pull_request(
-        self,
-    ):
-        text = self.section(set_review(pull_request_review(self.nodes)), alone=True)
-        self.assertIn(
-            "A person has 12 hours to review this pull request from the time it is "
-            "ready for review. Claude can review this pull request only if no "
-            "person reviewed it in that time.\n\n"
-            "No person reviewed this pull request in that time, so Claude can "
-            "review it and approve it. This is your choice: a person can also "
-            "review and approve this pull request as usual.",
-            text,
-        )
-        self.assertIn(
-            "Claude posts its findings on this pull request. Correct each finding "
-            "or answer in its thread, then tick the box again. When no blocking "
-            "finding is open, Claude approves this pull request.",
-            text,
-        )
-        self.assertIn(AUTHOR_BOX_ALONE, text)
-
-    def wait_section(self, offer, run=None, alone=False):
-        return self.section(
-            set_review(
-                pull_request_review(self.peppy),
-                pull_request_review(self.nodes),
-                run=run,
-                offer=offer,
-            ),
-            alone,
-        )
-
-    def test_while_a_person_can_review_the_section_counts_down_with_no_box(self):
-        wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(hours=11, minutes=5))
-        self.assertEqual(
-            self.wait_section(wait),
-            "### Review by Claude\n\n"
-            "A person has 12 hours to review this set from the time each of its "
-            "pull requests is ready for review. Claude can review this set only if "
-            "no person reviewed it in that time.\n\n"
-            "**11 h 5 min left**, until 2026-10-27 08:32 UTC. The bot updates "
-            "this time every 30 minutes. <!-- claude-review:wait -->",
-        )
-
-    def test_while_a_person_can_review_a_pull_request_alone_it_has_no_box(self):
-        wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(hours=1))
-        self.assertEqual(
-            self.section(
-                set_review(pull_request_review(self.nodes), offer=wait), alone=True
-            ),
-            "### Review by Claude\n\n"
-            "A person has 12 hours to review this pull request from the time it is "
-            "ready for review. Claude can review this pull request only if no "
-            "person reviewed it in that time.\n\n"
-            "**1 h left**, until 2026-10-27 08:32 UTC. The bot updates this time "
-            "every 30 minutes. <!-- claude-review:wait -->",
-        )
-
-    def test_a_draft_holds_the_start_of_the_wait(self):
-        drafts = (replace(self.peppy, draft=True), replace(self.nodes, draft=True))
-        text = self.wait_section(merge_set.DraftWait(drafts))
-        self.assertTrue(
-            text.endswith(
-                f"\n\n{self.peppy.link}, {self.nodes.link} are drafts, so that "
-                "time has not started."
-            ),
-            text,
-        )
-        self.assertNotIn(REVIEW_MARK, text)
-        self.assertNotIn(merge_set.WAIT_MARKER, text)
-        one = self.wait_section(merge_set.DraftWait((self.nodes,)), alone=True)
-        self.assertTrue(
-            one.endswith(
-                f"\n\n{self.nodes.link} is a draft, so that time has not started."
-            ),
-            one,
-        )
-
-    def test_a_review_of_a_person_in_the_wait_leaves_the_set_with_no_box(self):
-        reviewed = merge_set.ReviewedByPerson(
-            merge_set.PersonReview(self.nodes, "bob", OPENED_AT)
-        )
-        text = self.wait_section(reviewed)
-        self.assertTrue(
-            text.endswith(
-                f"\n\n`bob` reviewed {self.nodes.link}, so a person reviews this set."
-            ),
-            text,
-        )
-        self.assertNotIn(REVIEW_MARK, text)
-        self.assertNotIn(merge_set.WAIT_MARKER, text)
-        self.assertTrue(
-            self.wait_section(reviewed, alone=True).endswith(
-                f"\n\n`bob` reviewed {self.nodes.link}, so a person reviews this "
-                "pull request."
-            )
-        )
-
-    def test_when_claude_reviewed_each_pull_request_the_section_gives_no_wait(self):
-        no_wait = merge_set.ClaudeOffered(None)
-        text = self.wait_section(no_wait)
-        self.assertTrue(
-            text.startswith(
-                "### Review by Claude\n\n"
-                "Claude reviewed each pull request of this set, so no wait for a "
-                "person applies: Claude can review this set again and approve it. "
-                "This is your choice: a person can also review and approve this "
-                "set as usual.\n\n"
-                "To choose Claude, tick the box below."
-            ),
-            text,
-        )
-        self.assertIn(AUTHOR_BOX_OF_TWO, text)
-        alone = self.wait_section(no_wait, alone=True)
-        self.assertTrue(
-            alone.startswith(
-                "### Review by Claude\n\n"
-                "Claude reviewed this pull request, so no wait for a person "
-                "applies: Claude can review this pull request again and approve "
-                "it. This is your choice: a person can also review and approve "
-                "this pull request as usual.\n\n"
-                "To choose Claude, tick the box below."
-            ),
-            alone,
-        )
-        for section in (text, alone):
-            with self.subTest(section=section):
-                self.assertNotIn("12 hours", section)
-                self.assertNotIn("in that time", section)
-
-    def test_a_review_in_progress_shows_in_the_wait(self):
-        run = merge_set.parse_review_run(review_run_item(5, status="in_progress"))
-        wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(hours=1))
-        text = self.wait_section(wait, run=run)
-        self.assertTrue(
-            text.endswith(
-                "every 30 minutes. <!-- claude-review:wait -->\n\n"
-                f"**Review in progress** in [this run]({run.url})."
-            ),
-            text,
-        )
-        self.assertNotIn(REVIEW_MARK, text)
-
-    def test_a_review_in_progress_links_its_run(self):
-        run = merge_set.parse_review_run(review_run_item(5, status="in_progress"))
-        text = self.section(set_review(pull_request_review(self.nodes), run=run))
-        self.assertTrue(
-            text.endswith(f"**Review in progress** in [this run]({run.url}).")
-        )
-
-    def test_a_review_that_did_not_complete_gives_its_cause(self):
-        run = merge_set.parse_review_run(review_run_item(5, conclusion="failure"))
-        cases = (
-            (
-                "The Claude login is at its usage limit.",
-                "The Claude login is at its usage limit.",
-            ),
-            (None, "The run ended as `failure` before it gave a cause."),
-        )
-        for cause, said in cases:
-            with self.subTest(cause=cause):
-                text = self.section(
-                    set_review(pull_request_review(self.nodes), run=run, cause=cause)
-                )
-                self.assertTrue(
-                    text.endswith(
-                        f"**Review not completed.** {said} See [the run]({run.url}), "
-                        "and tick the box again."
-                    )
-                )
-
-    def test_an_approval_names_the_commits_that_claude_read(self):
-        text = self.section(
-            set_review(
-                pull_request_review(self.peppy, approved_at=commit(PEPPY)),
-                pull_request_review(
-                    self.nodes,
-                    approved_at=commit(NODES_HUB, "old"),
-                    decision=ReviewDecision.APPROVED,
-                ),
-            )
-        )
-        self.assertTrue(
-            text.endswith(
-                f"**Approved by Claude**, at the commits that it read: {self.peppy.link} "
-                f"at `{commit(PEPPY)[:7]}`, {self.nodes.link} at "
-                f"`{commit(NODES_HUB, 'old')[:7]}`."
-            )
-        )
-
-    def test_an_approval_that_github_does_not_count_names_the_code_owner(self):
-        text = self.section(
-            set_review(
-                pull_request_review(
-                    self.peppy,
-                    approved_at=commit(PEPPY),
-                    decision=ReviewDecision.REVIEW_REQUIRED,
-                ),
-                pull_request_review(
-                    self.nodes,
-                    approved_at=commit(NODES_HUB),
-                    decision=ReviewDecision.APPROVED,
-                ),
-            )
-        )
-        self.assertIn(
-            "- peppy#512 changes a file with a code owner, so it also needs the "
-            "approval of that owner.",
-            text,
-        )
-        self.assertNotIn("- nodes-hub#88 changes", text)
-
-    def test_the_open_blocking_findings_are_counted_by_pull_request(self):
-        text = self.section(
-            set_review(
-                pull_request_review(self.peppy, open_blocking=2),
-                pull_request_review(self.nodes, reviewed=True),
-            )
-        )
-        self.assertTrue(
-            text.endswith(
-                f"**2 open blocking findings** ({self.peppy.link}: 2). Correct each "
-                "finding or answer in its thread, then tick the box again."
-            )
-        )
-        one = self.section(set_review(pull_request_review(self.nodes, open_blocking=1)))
-        self.assertIn("**1 open blocking finding** (", one)
-
-    def test_an_approval_that_was_dismissed_asks_for_a_review_of_the_new_commits(self):
-        text = self.section(
-            set_review(
-                pull_request_review(self.peppy, approved_at=commit(PEPPY)),
-                pull_request_review(self.nodes, reviewed=True),
-            )
-        )
-        self.assertTrue(
-            text.endswith(
-                "**Not approved.** No blocking finding is open, but Claude did not "
-                f"read the head of {self.nodes.link}: tick the box for a new "
-                "review."
-            )
-        )
-
-    def test_the_set_dashboard_ends_with_the_section_when_it_offers_the_review(self):
-        state = set_state(member(PEPPY, self.peppy), member(NODES_HUB, self.nodes))
-        reports = reports_by_label(report(self.peppy), report(self.nodes))
-        offered = set_review(
-            pull_request_review(self.peppy), pull_request_review(self.nodes)
-        )
-        body = merge_set.render_set_dashboard(state, reports, offered)
-        self.assertTrue(
-            body.endswith("\n".join(merge_set.review_section(offered, False)) + "\n")
-        )
-        self.assertNotIn(
-            "Review by Claude", merge_set.render_set_dashboard(state, reports, None)
-        )
-
-    def test_the_dashboard_of_a_pull_request_alone_holds_the_section(self):
-        state = set_state(member(NODES_HUB, self.nodes))
-        offered = set_review(pull_request_review(self.nodes))
-        body = merge_set.render_alone_dashboard(state, offered)
-        self.assertTrue(
-            body.startswith(
-                f"{merge_set.DASHBOARD_MARKER}\n### Set `{SET_NAME}`\n\nNo other "
-                f"repository has a change on the branch `{SET_NAME}`, so this pull "
-                "request is alone: its own merge button merges it.\n\n"
-                "### Review by Claude\n"
-            )
-        )
-        self.assertIn(AUTHOR_BOX_ALONE, body)
-
-
-class ReviewRefusals(unittest.TestCase):
-    def setUp(self):
-        self.peppy, self.nodes = pull_request(PEPPY, 512), pull_request(NODES_HUB, 88)
-        self.state = set_state(member(PEPPY, self.peppy), member(NODES_HUB, self.nodes))
-        self.mergeable = {self.peppy.label: True, self.nodes.label: True}
-        self.review = set_review(
-            pull_request_review(self.peppy), pull_request_review(self.nodes)
-        )
-
-    def reasons(self, review, mergeable=None, state=None):
-        return merge_set.review_refusal_reasons(
-            state or self.state,
-            review,
-            self.mergeable if mergeable is None else mergeable,
-        )
-
-    def test_a_set_that_merges_cleanly_and_has_no_review_in_progress_starts_one(self):
-        self.assertEqual(self.reasons(self.review), [])
-
-    def test_a_set_that_does_not_offer_the_review_starts_none(self):
-        self.assertEqual(
-            self.reasons(None),
-            [
-                "Claude reviews only a set whose every open pull request a member "
-                "of `peppy-devs` opened."
-            ],
-        )
-
-    def test_a_set_that_waits_for_a_person_starts_no_review(self):
-        rule = (
-            "A person has 12 hours to review this set from the time each of its "
-            "pull requests is ready for review. Claude can review this set only "
-            "if no person reviewed it in that time."
-        )
-        cases = (
-            (
-                merge_set.PersonWait(WAIT_ENDS_AT, timedelta(minutes=40)),
-                "**40 min left**, until 2026-10-27 08:32 UTC.",
-            ),
-            (
-                merge_set.DraftWait((replace(self.nodes, draft=True),)),
-                f"{self.nodes.link} is a draft, so that time has not started.",
-            ),
-            (
-                merge_set.ReviewedByPerson(
-                    merge_set.PersonReview(self.nodes, "bob", OPENED_AT)
-                ),
-                f"`bob` reviewed {self.nodes.link}, so a person reviews this set.",
-            ),
-        )
-        for offer, state in cases:
-            with self.subTest(offer=type(offer).__name__):
-                self.assertEqual(
-                    self.reasons(replace(self.review, offer=offer)),
-                    [f"{rule} {state}"],
-                )
-
-    def test_the_wait_for_a_person_is_the_reason_over_a_review_in_progress(self):
-        wait = merge_set.PersonWait(WAIT_ENDS_AT, timedelta(minutes=40))
-        run = merge_set.parse_review_run(review_run_item(5, status="queued"))
-        reasons = self.reasons(
-            replace(self.review, offer=wait, run=run),
-            mergeable={self.peppy.label: False, self.nodes.label: True},
-        )
-        self.assertEqual(len(reasons), 1)
-        self.assertTrue(
-            reasons[0].endswith("**40 min left**, until 2026-10-27 08:32 UTC."),
-            reasons,
-        )
-
-    def test_a_review_in_progress_starts_no_other(self):
-        run = merge_set.parse_review_run(review_run_item(5, status="queued"))
-        self.assertEqual(
-            self.reasons(replace(self.review, run=run)),
-            [f"A review of this set is in progress in [this run]({run.url})."],
-        )
-
-    def test_a_conflict_or_a_merge_state_github_has_not_computed_starts_none(self):
-        mergeable = {self.peppy.label: False, self.nodes.label: None}
-        self.assertEqual(
-            self.reasons(self.review, mergeable=mergeable),
-            [
-                "peppy#512 has conflicts with `dev`: resolve them.",
-                "GitHub has not yet computed whether nodes-hub#88 merges cleanly "
-                "into `main`.",
-            ],
-        )
-
-    def test_a_member_without_one_open_pull_request_starts_none(self):
-        state = set_state(member(PEPPY, self.peppy), member(NODES_HUB))
-        self.assertEqual(
-            self.reasons(
-                set_review(pull_request_review(self.peppy)),
-                mergeable={self.peppy.label: True},
-                state=state,
-            ),
-            [
-                f"nodes-hub has a change on the branch `{SET_NAME}` "
-                f"(`{commit(NODES_HUB)[:7]}`) but no open pull request from it: open "
-                "one, or delete the branch."
-            ],
-        )
-
-    def test_a_set_that_claude_approved_at_its_heads_starts_no_review(self):
-        approved = set_review(
-            pull_request_review(self.peppy, approved_at=commit(PEPPY)),
-            pull_request_review(self.nodes, approved_at=commit(NODES_HUB)),
-        )
-        self.assertEqual(
-            self.reasons(approved),
-            ["Claude already approved each pull request of this set at its head."],
-        )
-
-    def test_the_inputs_of_the_review_name_the_set_its_dashboard_and_its_heads(self):
-        dashboard = merge_set.Dashboard(self.nodes, 1, "n", "u", "b")
-        request = merge_set.Request(Action.REVIEW, "alice", dashboard)
-        self.assertEqual(
-            merge_set.review_inputs(self.state, request),
-            {
-                "set": SET_NAME,
-                "repository": "nodes-hub",
-                "pull-request": "88",
-                "requester": "alice",
-                "heads": json.dumps(
-                    {"nodes-hub": commit(NODES_HUB), "peppy": commit(PEPPY)},
-                    sort_keys=True,
-                ),
-            },
         )
 
 
@@ -3726,25 +2783,10 @@ class FakeGitHub:
         self.merged = []
         self.reruns = []
         self.sleeps = []
-        # The members of the team of the developers, who get the offer of
-        # the Claude review.
-        self.developers = set()
-        # The reviews and the review comments of each pull request, by label.
+        # The reviews of each pull request, by label.
         self.reviews_of = {}
-        self.review_comments_of = {}
         # (label, review id, message) of each dismissal.
         self.dismissals = []
-        # The runs of the review workflow, newest first, as GitHub lists them,
-        # and the cause that each one gives, by run id.
-        self.review_runs_listed = []
-        self.review_causes = {}
-        # The inputs of each review the bot started.
-        self.started_reviews = []
-        self.review_workflow_missing = False
-        # The time each pull request left the draft state or was reopened,
-        # by label; a pull request with no such event has none.
-        self.ready_times = {}
-        self.clock = NOW
 
     # Setting up.
 
@@ -3794,14 +2836,6 @@ class FakeGitHub:
         comment.body = comment.body.replace(marker, marker.replace("[ ]", "[x]"))
         comment.editor = login
 
-    def tick_by_hand(self, comment, action, login="alice"):
-        """`login` edits the comment and adds the ticked box of `action`,
-        which the comment does not have."""
-        mark = f"<!-- merge-set:{action.value} -->"
-        self.test.assertNotIn(mark, comment.body)
-        comment.body += f"\n- [x] {mark} Ask Claude to review\n"
-        comment.editor = login
-
     # Reading back.
 
     def gates(self, pr):
@@ -3848,16 +2882,6 @@ class FakeGitHub:
 
     def pull_request(self, repository, number):
         return next(pr for pr in self.pulls[repository.name] if pr.number == number)
-
-    def open_pull_requests(self, repository):
-        return [pr for pr in self.pulls[repository.name] if pr.is_open]
-
-    def ready_at(self, pr):
-        self.test.assertFalse(pr.draft, f"{pr.label} is a draft")
-        return self.ready_times.get(pr.label, pr.created_at)
-
-    def now(self):
-        return self.clock
 
     def merge_state(self, pr):
         answers = self.merge_states.get(pr.label, [(True, "clean")])
@@ -3971,33 +2995,12 @@ class FakeGitHub:
     def reviews(self, pr):
         return list(self.reviews_of.get(pr.label, []))
 
-    def review_comments(self, pr):
-        return list(self.review_comments_of.get(pr.label, []))
-
     def dismiss_review(self, pr, review, message):
         self.dismissals.append((pr.label, review.id, message))
         self.reviews_of[pr.label] = [
             replace(known, state="DISMISSED") if known.id == review.id else known
             for known in self.reviews_of[pr.label]
         ]
-
-    def is_developer(self, login):
-        return login in self.developers
-
-    def review_runs(self):
-        return list(self.review_runs_listed)
-
-    def review_cause(self, run):
-        return self.review_causes.get(run.id)
-
-    def start_review(self, inputs):
-        if self.review_workflow_missing:
-            raise ApiError("POST dispatches", 404, "Not Found")
-        self.started_reviews.append(inputs)
-        run = merge_set.ReviewRun(
-            700 + len(self.started_reviews), REVIEW_RUN_URL, False, None
-        )
-        return run
 
 
 def sync(
@@ -4034,7 +3037,7 @@ class SyncAlone(unittest.TestCase):
         sync(github)
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes)), None),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes))),
         )
         self.assertEqual(github.gates(nodes)[-1], merge_set.alone_gate(SET_NAME))
 
@@ -4051,7 +3054,7 @@ class SyncAlone(unittest.TestCase):
         self.assertEqual(github.merged, [])
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes)), None),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes))),
         )
 
     def test_the_last_pull_request_left_by_a_merge_on_its_own_is_alone(self):
@@ -5136,178 +4139,13 @@ class SyncDepartedBranch(unittest.TestCase):
         self.assertNotIn("merge-set:rerun", body)
 
 
-class SyncReview(unittest.TestCase):
+class SyncReviewerApprovals(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub(self)
-        self.github.developers.add("alice")
         self.peppy = self.github.open_pull_request(PEPPY, 512)
         self.nodes = self.github.open_pull_request(NODES_HUB, 88)
 
-    def dashboard_of(self, pr):
-        (comment,) = [
-            comment
-            for comment in self.github.comments_on(pr)
-            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
-        ]
-        return comment
-
-    def tick_review(self, pr=None, login="alice"):
-        sync(self.github)
-        self.github.tick(self.dashboard_of(pr or self.nodes), Action.REVIEW, login)
-        sync(self.github)
-
-    def approve_both_at_their_heads(self):
-        self.github.reviews_of[self.peppy.label] = [review(1, self.peppy.head_commit)]
-        self.github.reviews_of[self.nodes.label] = [review(2, self.nodes.head_commit)]
-
-    def test_the_dashboard_of_a_set_of_developers_offers_the_review(self):
-        sync(self.github)
-        body = self.github.dashboard_body(self.peppy)
-        self.assertIn(AUTHOR_BOX_OF_TWO, body)
-        self.assertTrue(body.endswith("**No review asked.**\n"))
-        self.assertEqual(self.github.started_reviews, [])
-
-    def test_a_set_with_a_pull_request_of_another_author_has_no_offer(self):
-        self.github.set_author(self.nodes, "carol")
-        sync(self.github)
-        self.assertNotIn("Review by Claude", self.github.dashboard_body(self.peppy))
-
-    def test_a_tick_starts_the_review_and_the_dashboard_shows_it_in_progress(self):
-        self.tick_review()
-        self.assertEqual(
-            self.github.started_reviews,
-            [
-                {
-                    "set": SET_NAME,
-                    "repository": "nodes-hub",
-                    "pull-request": "88",
-                    "requester": "alice",
-                    "heads": json.dumps(
-                        {
-                            "nodes-hub": self.nodes.head_commit,
-                            "peppy": self.peppy.head_commit,
-                        },
-                        sort_keys=True,
-                    ),
-                }
-            ],
-        )
-        self.assertEqual(
-            self.github.reports_on(self.nodes),
-            [
-                f"@alice, Claude reviews the set `{SET_NAME}` in [this "
-                f"run]({REVIEW_RUN_URL}). It posts its findings on each pull request "
-                "of the set, and the merge-set comment shows the state of the "
-                "review.\n"
-            ],
-        )
-        body = self.github.dashboard_body(self.nodes)
-        self.assertIn("- [ ] <!-- merge-set:review -->", body)
-        self.assertTrue(
-            body.endswith(f"**Review in progress** in [this run]({REVIEW_RUN_URL}).\n")
-        )
-
-    def test_the_tick_of_a_user_the_bot_does_not_act_for_starts_nothing(self):
-        self.tick_review(login="mallory")
-        self.assertEqual(self.github.started_reviews, [])
-        (refusal,) = self.github.reports_on(self.nodes)
-        self.assertTrue(
-            refusal.startswith(
-                "@mallory, the bot did not start a Claude review of the set for you: "
-                "you did not open peppy#512, nodes-hub#88."
-            )
-        )
-
-    def test_a_conflict_holds_the_start_of_the_review(self):
-        self.github.merge_states[self.nodes.label] = [(False, "dirty")]
-        self.tick_review()
-        self.assertEqual(self.github.started_reviews, [])
-        self.assertEqual(
-            self.github.reports_on(self.nodes),
-            [
-                f"@alice, Claude did not start a review of the set `{SET_NAME}`, "
-                "because:\n\n- nodes-hub#88 has conflicts with `main`: resolve them.\n"
-            ],
-        )
-
-    def test_a_review_in_progress_holds_another(self):
-        self.github.review_runs_listed = [review_run_item(5, status="in_progress")]
-        self.tick_review()
-        self.assertEqual(self.github.started_reviews, [])
-        (refusal,) = self.github.reports_on(self.nodes)
-        self.assertIn("A review of this set is in progress in [this run](", refusal)
-
-    def test_the_bot_answers_while_the_review_workflow_is_not_on_its_branch(self):
-        self.github.review_workflow_missing = True
-        self.tick_review()
-        (refusal,) = self.github.reports_on(self.nodes)
-        self.assertIn(f"- {merge_set.REVIEW_WORKFLOW_MISSING}\n", refusal)
-        self.assertTrue(
-            self.github.dashboard_body(self.nodes).endswith("**No review asked.**\n")
-        )
-
-    def test_a_ticked_review_box_of_a_set_with_no_offer_is_answered(self):
-        sync(self.github)
-        self.github.developers.clear()
-        self.github.tick(self.dashboard_of(self.nodes), Action.REVIEW)
-        sync(self.github)
-        self.assertEqual(self.github.started_reviews, [])
-        (refusal,) = self.github.reports_on(self.nodes)
-        self.assertIn(
-            "Claude reviews only a set whose every open pull request", refusal
-        )
-        self.assertNotIn("Review by Claude", self.github.dashboard_body(self.nodes))
-
-    def test_the_open_blocking_findings_show_on_each_dashboard(self):
-        self.github.reviews_of[self.nodes.label] = [
-            review(1, self.nodes.head_commit, state="COMMENTED")
-        ]
-        self.github.review_comments_of[self.nodes.label] = [
-            finding_comment(1),
-            finding_comment(2, level=FindingLevel.NOTE),
-            finding_comment(3, author="alice", in_reply_to=1),
-        ]
-        sync(self.github)
-        for pr in (self.peppy, self.nodes):
-            with self.subTest(pr=pr.label):
-                self.assertIn(
-                    f"**1 open blocking finding** ([nodes-hub#88]({self.nodes.url}): 1).",
-                    self.github.dashboard_body(pr),
-                )
-
-    def test_the_approvals_of_claude_make_the_set_ready_with_no_person(self):
-        self.approve_both_at_their_heads()
-        sync(self.github)
-        body = self.github.dashboard_body(self.nodes)
-        self.assertIn("**Ready to merge.**", body)
-        self.assertIn("**Approved by Claude**, at the commits that it read:", body)
-        (comment,) = self.github.comments_on(self.nodes)
-        self.github.tick(comment, Action.MERGE)
-        sync(self.github)
-        self.assertEqual(
-            [label for label, _ in self.github.merged], ["peppy#512", "nodes-hub#88"]
-        )
-
-    def test_an_approval_github_does_not_count_names_the_code_owner(self):
-        self.approve_both_at_their_heads()
-        self.github.decisions[self.peppy.label] = ReviewDecision.REVIEW_REQUIRED
-        sync(self.github)
-        body = self.github.dashboard_body(self.nodes)
-        self.assertIn(
-            "- peppy#512 changes a file with a code owner, so it also needs the "
-            "approval of that owner.",
-            body,
-        )
-        self.assertIn("peppy#512 needs an approving review.", body)
-
-    def test_claude_starts_no_review_of_a_set_that_it_approved_at_its_heads(self):
-        self.approve_both_at_their_heads()
-        self.tick_review()
-        self.assertEqual(self.github.started_reviews, [])
-        (refusal,) = self.github.reports_on(self.nodes)
-        self.assertIn("Claude already approved each pull request of this set", refusal)
-
-    def test_a_new_head_dismisses_the_approval_of_claude_before_its_gate(self):
+    def test_a_new_head_dismisses_the_approval_of_the_reviewer_before_its_gate(self):
         old = commit(NODES_HUB, "old")
         self.github.reviews_of[self.nodes.label] = [review(2, old)]
         writes = []
@@ -5332,29 +4170,28 @@ class SyncReview(unittest.TestCase):
                     "nodes-hub#88",
                     2,
                     f"The head of nodes-hub#88 moved to `{self.nodes.head_commit[:7]}`, "
-                    "which Claude did not read. Tick the review box of the merge-set "
-                    "comment to have Claude review the new commits.",
+                    "which the OpenCodeReview review did not read. The reviewer "
+                    "approves the pull request again when a review of that head "
+                    "leaves no finding of the set open.",
                 )
             ],
         )
-        self.assertIn(
-            "**Not approved.** No blocking finding is open, but Claude did not read "
-            f"the head of {self.peppy.link}, {self.nodes.link}: tick the box for a "
-            "new review.",
-            self.github.dashboard_body(self.nodes),
+        self.assertEqual(
+            self.github.reviews_of[self.nodes.label],
+            [review(2, old, state="DISMISSED")],
         )
 
     def test_a_head_that_merged_its_base_alone_keeps_the_approval(self):
         old = commit(NODES_HUB, "old")
-        self.approve_both_at_their_heads()
         self.github.reviews_of[self.nodes.label] = [review(2, old)]
         self.github.clean_base_merges.add(("nodes-hub", old))
         sync(self.github)
         self.assertEqual(self.github.dismissals, [])
-        self.assertIn(
-            f"[nodes-hub#88]({self.nodes.url}) at `{old[:7]}`",
-            self.github.dashboard_body(self.nodes),
-        )
+
+    def test_an_approval_of_the_head_stays(self):
+        self.github.reviews_of[self.nodes.label] = [review(2, self.nodes.head_commit)]
+        sync(self.github)
+        self.assertEqual(self.github.dismissals, [])
 
     def test_the_approval_of_a_person_is_never_dismissed(self):
         self.github.reviews_of[self.nodes.label] = [
@@ -5363,49 +4200,11 @@ class SyncReview(unittest.TestCase):
         sync(self.github)
         self.assertEqual(self.github.dismissals, [])
 
-    def test_a_review_that_did_not_complete_gives_its_cause(self):
-        self.github.review_runs_listed = [review_run_item(5, conclusion="failure")]
-        self.github.review_causes[5] = "The Claude login is at its usage limit."
-        sync(self.github)
-        self.assertIn(
-            "**Review not completed.** The Claude login is at its usage limit. See "
-            f"[the run]({review_run_item(5)['html_url']}), and tick the box "
-            "again.",
-            self.github.dashboard_body(self.nodes),
-        )
 
-
-class SyncReviewAlone(unittest.TestCase):
+class SyncReviewerApprovalsAlone(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub(self)
-        self.github.developers.add("alice")
         self.nodes = self.github.open_pull_request(NODES_HUB, 88)
-
-    def test_a_pull_request_alone_of_a_developer_gets_a_dashboard_with_the_offer(self):
-        sync(self.github)
-        body = self.github.dashboard_body(self.nodes)
-        self.assertIn(
-            "this pull request is alone: its own merge button merges it.", body
-        )
-        self.assertIn(AUTHOR_BOX_ALONE, body)
-        self.assertEqual(
-            self.github.gates(self.nodes), [merge_set.alone_gate(SET_NAME)]
-        )
-
-    def test_a_tick_starts_the_review_of_the_pull_request_alone(self):
-        sync(self.github)
-        (comment,) = self.github.comments_on(self.nodes)
-        self.github.tick(comment, Action.REVIEW)
-        sync(self.github)
-        (started,) = self.github.started_reviews
-        self.assertEqual(
-            json.loads(started["heads"]), {"nodes-hub": self.nodes.head_commit}
-        )
-        self.assertTrue(
-            self.github.dashboard_body(self.nodes).endswith(
-                f"**Review in progress** in [this run]({REVIEW_RUN_URL}).\n"
-            )
-        )
 
     def test_the_approval_of_a_moved_head_is_dismissed_before_its_green_gate(self):
         self.github.reviews_of[self.nodes.label] = [review(2, commit(NODES_HUB, "old"))]
@@ -5421,432 +4220,6 @@ class SyncReviewAlone(unittest.TestCase):
         self.assertEqual(gates_at_dismissal, [[]])
         self.assertEqual(
             self.github.gates(self.nodes), [merge_set.alone_gate(SET_NAME)]
-        )
-
-    def test_a_ticked_merge_box_of_a_pull_request_alone_merges_nothing(self):
-        sync(self.github)
-        (comment,) = self.github.comments_on(self.nodes)
-        comment.body += merge_set.box_line(Action.MERGE, "Merge") + "\n"
-        self.github.tick(comment, Action.MERGE)
-        sync(self.github)
-        self.assertEqual(self.github.merged, [])
-        self.assertEqual(self.github.started_reviews, [])
-
-
-class SyncWait(unittest.TestCase):
-    def setUp(self):
-        self.github = FakeGitHub(self)
-        self.github.developers.update({"alice", "bob"})
-        self.peppy = self.github.open_pull_request(PEPPY, 512, author="bob")
-        self.nodes = self.github.open_pull_request(NODES_HUB, 88)
-        self.github.clock = WAIT_ENDS_AT - timedelta(hours=2)
-
-    def person_review(self, submitted_at):
-        self.github.reviews_of[self.nodes.label] = [
-            review(
-                1,
-                self.nodes.head_commit,
-                author="carol",
-                state="COMMENTED",
-                submitted_at=submitted_at,
-            )
-        ]
-
-    def dashboard_of(self, pr):
-        return next(
-            comment
-            for comment in self.github.comments_on(pr)
-            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
-        )
-
-    def wait_refusal(self, login, left):
-        return (
-            f"@{login}, Claude did not start a review of the set `{SET_NAME}`, "
-            "because:\n\n- A person has 12 hours to review this set from the "
-            "time each of its pull requests is ready for review. Claude can "
-            f"review this set only if no person reviewed it in that time. {left}\n"
-        )
-
-    def test_the_dashboards_count_down_the_wait_with_no_box(self):
-        sync(self.github)
-        for pr in (self.peppy, self.nodes):
-            with self.subTest(pr=pr.label):
-                body = self.github.dashboard_body(pr)
-                self.assertEqual(raw_text_lines(body), [])
-                self.assertTrue(
-                    body.endswith(
-                        "\n**2 h left**, until 2026-10-27 08:32 UTC. The bot updates "
-                        f"this time every 30 minutes. {merge_set.WAIT_MARKER}\n"
-                    ),
-                    body,
-                )
-                self.assertNotIn(REVIEW_MARK, body)
-
-    def test_a_box_ticked_by_hand_in_the_wait_starts_no_review_for_each_user(self):
-        self.github.set_author(self.peppy, "alice")
-        self.github.make_admin("mallory")
-        sync(self.github)
-        for login in ("alice", "mallory"):
-            with self.subTest(login=login):
-                self.github.tick_by_hand(
-                    self.dashboard_of(self.nodes), Action.REVIEW, login=login
-                )
-                sync(self.github)
-                self.assertEqual(self.github.started_reviews, [])
-                self.assertEqual(
-                    self.github.reports_on(self.nodes)[-1],
-                    self.wait_refusal(
-                        login, "**2 h left**, until 2026-10-27 08:32 UTC."
-                    ),
-                )
-                self.assertNotIn(REVIEW_MARK, self.github.dashboard_body(self.nodes))
-
-    def test_the_wait_ends_after_the_last_pull_request_left_the_draft_state(self):
-        self.github.ready_times[self.nodes.label] = OPENED_AT + timedelta(hours=10)
-        self.github.clock = WAIT_ENDS_AT
-        sync(self.github)
-        self.assertIn(
-            "**10 h left**, until 2026-10-27 18:32 UTC.",
-            self.github.dashboard_body(self.nodes),
-        )
-
-    def test_a_draft_holds_the_start_of_the_wait(self):
-        pulls = self.github.pulls[NODES_HUB.name]
-        pulls[pulls.index(self.nodes)] = replace(self.nodes, draft=True)
-        self.github.clock = NOW
-        sync(self.github)
-        body = self.github.dashboard_body(self.peppy)
-        self.assertIn(
-            f"{self.nodes.link} is a draft, so that time has not started.", body
-        )
-        self.assertNotIn(REVIEW_MARK, body)
-
-    def test_the_end_of_the_wait_shows_the_box_and_tells_the_authors_once(self):
-        sync(self.github)
-        self.github.clock = WAIT_ENDS_AT
-        sync(self.github)
-        self.assertIn(AUTHOR_BOX_OF_TWO, self.github.dashboard_body(self.nodes))
-        notice = [
-            f"@bob, @alice, no person reviewed the set `{SET_NAME}` in 12 hours, so "
-            "Claude can review it now. To ask for the review, tick the box in the "
-            'section "Review by Claude" of the merge-set comment.\n'
-        ]
-        self.assertEqual(self.github.reports_on(self.peppy), notice)
-        sync(self.github)
-        self.assertEqual(self.github.reports_on(self.peppy), notice)
-        self.assertEqual(self.github.reports_on(self.nodes), [])
-
-    def test_a_set_seen_first_after_its_wait_gets_the_box_and_no_notice(self):
-        self.github.clock = NOW
-        sync(self.github)
-        self.assertIn(AUTHOR_BOX_OF_TWO, self.github.dashboard_body(self.nodes))
-        self.assertEqual(self.github.reports_on(self.peppy), [])
-
-    def test_a_review_of_a_person_in_the_wait_leaves_the_set_to_persons(self):
-        self.person_review(WAIT_ENDS_AT - timedelta(hours=3))
-        sync(self.github)
-        self.github.clock = NOW
-        sync(self.github)
-        body = self.github.dashboard_body(self.nodes)
-        self.assertIn(
-            f"`carol` reviewed {self.nodes.link}, so a person reviews this set.",
-            body,
-        )
-        self.assertNotIn(REVIEW_MARK, body)
-        self.assertEqual(self.github.reports_on(self.peppy), [])
-
-    def test_a_review_of_a_reader_does_not_end_the_wait(self):
-        self.github.permissions[(NODES_HUB.name, "carol")] = "read"
-        self.person_review(WAIT_ENDS_AT - timedelta(hours=3))
-        sync(self.github)
-        self.assertIn(merge_set.WAIT_MARKER, self.github.dashboard_body(self.nodes))
-
-    def claude_reviewed_both(self):
-        for pr in (self.peppy, self.nodes):
-            self.github.reviews_of[pr.label] = [
-                review(1, pr.head_commit, state="COMMENTED", submitted_at=OPENED_AT)
-            ]
-
-    def test_after_a_round_of_claude_a_draft_made_ready_keeps_the_box(self):
-        self.claude_reviewed_both()
-        self.github.ready_times[self.nodes.label] = NOW - timedelta(hours=1)
-        self.github.clock = NOW
-        sync(self.github)
-        dashboard = self.dashboard_of(self.nodes)
-        self.assertNotIn(merge_set.WAIT_MARKER, dashboard.body)
-        self.assertIn(
-            "Claude reviewed each pull request of this set, so no wait for a "
-            "person applies",
-            dashboard.body,
-        )
-        self.assertNotIn("12 hours", dashboard.body)
-        self.github.make_admin("mallory")
-        self.github.tick(dashboard, Action.REVIEW, login="mallory")
-        sync(self.github)
-        self.assertEqual(len(self.github.started_reviews), 1)
-
-    def test_a_pull_request_that_joins_after_a_round_of_claude_starts_the_wait(self):
-        self.claude_reviewed_both()
-        self.github.open_pull_request(
-            LAUNCHERS_HUB, 9, author="bob", created_at=NOW - timedelta(hours=1)
-        )
-        self.github.clock = NOW
-        sync(self.github)
-        body = self.github.dashboard_body(self.nodes)
-        self.assertIn("**11 h left**, until 2026-10-28 20:00 UTC.", body)
-        self.assertNotIn(REVIEW_MARK, body)
-
-    def test_the_close_of_the_pull_request_that_joined_gives_the_box_and_no_notice(
-        self,
-    ):
-        self.claude_reviewed_both()
-        launchers = self.github.open_pull_request(
-            LAUNCHERS_HUB, 9, author="bob", created_at=NOW - timedelta(hours=1)
-        )
-        self.github.clock = NOW
-        sync(self.github)
-        self.github.close_and_delete_the_branch(launchers)
-        sync(self.github)
-        self.assertIn(AUTHOR_BOX_OF_TWO, self.dashboard_of(self.nodes).body)
-        for pr in (self.peppy, self.nodes, launchers):
-            with self.subTest(pr=pr.label):
-                self.assertEqual(self.github.reports_on(pr), [])
-
-    def assert_a_tick_after_the_wait_started_again_gets_the_time_left(self, login):
-        self.github.set_author(self.peppy, "alice")
-        self.github.make_admin("mallory")
-        self.github.clock = NOW
-        sync(self.github)
-        dashboard = self.dashboard_of(self.nodes)
-        self.assertIn(AUTHOR_BOX_OF_TWO, dashboard.body)
-        # A pull request joins the set, so the wait starts again, and the
-        # dashboard still has the box of the authors.
-        self.github.open_pull_request(
-            LAUNCHERS_HUB, 9, author="alice", created_at=NOW - timedelta(hours=1)
-        )
-        self.github.tick(dashboard, Action.REVIEW, login=login)
-        sync(self.github)
-        self.assertEqual(self.github.started_reviews, [])
-        self.assertEqual(
-            self.github.reports_on(self.nodes),
-            [self.wait_refusal(login, "**11 h left**, until 2026-10-28 20:00 UTC.")],
-        )
-        self.assertNotIn(REVIEW_MARK, self.github.dashboard_body(self.nodes))
-
-    def test_a_tick_of_an_author_after_the_wait_started_again_gets_the_time_left(
-        self,
-    ):
-        self.assert_a_tick_after_the_wait_started_again_gets_the_time_left("alice")
-
-    def test_a_tick_of_an_admin_after_the_wait_started_again_gets_the_time_left(self):
-        self.assert_a_tick_after_the_wait_started_again_gets_the_time_left("mallory")
-
-
-class SyncWaitAlone(unittest.TestCase):
-    def test_a_pull_request_alone_counts_down_and_its_author_is_told_at_the_end(self):
-        github = FakeGitHub(self)
-        github.developers.add("alice")
-        nodes = github.open_pull_request(NODES_HUB, 88)
-        github.clock = WAIT_ENDS_AT - timedelta(minutes=30)
-        sync(github)
-        body = github.dashboard_body(nodes)
-        self.assertIn(
-            "A person has 12 hours to review this pull request from the time it is "
-            "ready for review.",
-            body,
-        )
-        self.assertIn("**30 min left**", body)
-        self.assertEqual(raw_text_lines(body), [])
-        github.clock = WAIT_ENDS_AT + timedelta(minutes=5)
-        sync(github)
-        self.assertIn(AUTHOR_BOX_ALONE, github.dashboard_body(nodes))
-        self.assertEqual(
-            github.reports_on(nodes),
-            [
-                "@alice, no person reviewed this pull request in 12 hours, so Claude "
-                "can review it now. To ask for the review, tick the box in the "
-                'section "Review by Claude" of the merge-set comment.\n'
-            ],
-        )
-
-    def test_a_pull_request_alone_has_no_box_in_the_wait_for_an_admin_too(self):
-        github = FakeGitHub(self)
-        github.developers.add("alice")
-        nodes = github.open_pull_request(NODES_HUB, 88)
-        github.make_admin("mallory", repositories=(NODES_HUB,))
-        github.clock = WAIT_ENDS_AT - timedelta(hours=2)
-        sync(github)
-        self.assertNotIn(REVIEW_MARK, github.dashboard_body(nodes))
-        dashboard = next(
-            comment
-            for comment in github.comments_on(nodes)
-            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
-        )
-        github.tick_by_hand(dashboard, Action.REVIEW, login="mallory")
-        sync(github)
-        self.assertEqual(github.started_reviews, [])
-        (refusal,) = github.reports_on(nodes)
-        self.assertIn(
-            "Claude can review this pull request only if no person reviewed it in "
-            "that time. **2 h left**",
-            refusal,
-        )
-
-
-class WaitSyncs(unittest.TestCase):
-    def setUp(self):
-        self.github = FakeGitHub(self)
-        self.github.developers.add("alice")
-        self.github.clock = WAIT_ENDS_AT - timedelta(hours=1)
-
-    def waiting(self):
-        return [pr.label for pr in merge_set.waiting_sets(self.github)]
-
-    def test_a_set_of_developers_in_its_wait_gets_a_sync_of_its_first_pull_request(
-        self,
-    ):
-        self.github.open_pull_request(NODES_HUB, 88)
-        self.github.open_pull_request(PEPPY, 512)
-        self.github.open_pull_request(CONTRACTS_HUB, 3, head_branch="feat/other")
-        self.assertEqual(self.waiting(), ["peppy#512", "contracts-hub#3"])
-
-    def test_a_set_gets_syncs_until_a_sync_after_the_end_of_its_wait(self):
-        nodes = self.github.open_pull_request(NODES_HUB, 88)
-        sync(self.github)
-        self.assertIn(merge_set.WAIT_MARKER, self.github.dashboard_body(nodes))
-        # The first run of the wait syncs after the end of the wait is hours
-        # late: its sync still gives the box to the authors and tells them.
-        self.github.clock = WAIT_ENDS_AT + timedelta(hours=5)
-        self.assertEqual(self.waiting(), ["nodes-hub#88"])
-        sync(self.github)
-        self.assertNotIn(merge_set.WAIT_MARKER, self.github.dashboard_body(nodes))
-        self.assertEqual(len(self.github.reports_on(nodes)), 1)
-        self.assertIn("so Claude can review it now", self.github.reports_on(nodes)[0])
-        self.assertEqual(self.waiting(), [])
-
-    def test_a_set_whose_wait_ended_without_a_dashboard_gets_no_sync(self):
-        # No dashboard counts down, so the wait syncs have none to correct:
-        # the sync of the event that opens a set writes its dashboard, and
-        # the wait syncs keep its countdown until the wait ends.
-        self.github.open_pull_request(NODES_HUB, 88)
-        self.github.clock = WAIT_ENDS_AT
-        self.assertEqual(self.waiting(), [])
-
-    def test_a_set_that_waits_reads_no_dashboard(self):
-        self.github.open_pull_request(NODES_HUB, 88)
-        unread = AssertionError("a set that waits gets a sync without a read")
-        with patch.object(self.github, "dashboard", side_effect=unread):
-            self.assertEqual(self.waiting(), ["nodes-hub#88"])
-
-    def test_a_countdown_on_any_dashboard_of_the_set_gets_a_sync(self):
-        peppy = self.github.open_pull_request(PEPPY, 512)
-        self.github.open_pull_request(NODES_HUB, 88)
-        sync(self.github)
-        self.github.clock = WAIT_ENDS_AT
-        dashboard = next(
-            comment
-            for comment in self.github.comments_on(peppy)
-            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
-        )
-        dashboard.body = dashboard.body.replace(merge_set.WAIT_MARKER, "")
-        self.assertEqual(self.waiting(), ["peppy#512"])
-
-    def assert_a_sync_ends_the_stale_countdown(self, pr):
-        """The dashboard of `pr` counts down a wait that an event ended, and
-        the sync of that event did not run."""
-        self.assertEqual(self.waiting(), [pr.label])
-        sync(self.github)
-        self.assertNotIn(merge_set.WAIT_MARKER, self.github.dashboard_body(pr))
-        self.assertEqual(self.waiting(), [])
-
-    def test_a_countdown_that_a_review_of_a_person_ended_gets_a_sync(self):
-        nodes = self.github.open_pull_request(NODES_HUB, 88)
-        sync(self.github)
-        self.github.reviews_of[nodes.label] = [
-            review(2, nodes.head_commit, author="bob", submitted_at=OPENED_AT)
-        ]
-        self.assert_a_sync_ends_the_stale_countdown(nodes)
-
-    def test_a_countdown_that_a_draft_ended_gets_a_sync(self):
-        nodes = self.github.open_pull_request(NODES_HUB, 88)
-        sync(self.github)
-        pulls = self.github.pulls[NODES_HUB.name]
-        pulls[pulls.index(nodes)] = replace(nodes, draft=True)
-        self.assert_a_sync_ends_the_stale_countdown(nodes)
-
-    def test_a_countdown_that_a_review_of_claude_ended_gets_a_sync(self):
-        nodes = self.github.open_pull_request(NODES_HUB, 88)
-        sync(self.github)
-        self.github.reviews_of[nodes.label] = [
-            review(1, nodes.head_commit, state="COMMENTED")
-        ]
-        self.assert_a_sync_ends_the_stale_countdown(nodes)
-
-    def test_a_set_that_a_person_reviewed_in_its_wait_gets_no_sync(self):
-        nodes = self.github.open_pull_request(NODES_HUB, 88)
-        self.github.reviews_of[nodes.label] = [
-            review(
-                1,
-                nodes.head_commit,
-                author="github-code-quality[bot]",
-                state="COMMENTED",
-                submitted_at=OPENED_AT,
-            )
-        ]
-        self.assertEqual(self.waiting(), ["nodes-hub#88"])
-        self.github.reviews_of[nodes.label].append(
-            review(2, nodes.head_commit, author="bob", submitted_at=OPENED_AT)
-        )
-        self.assertEqual(self.waiting(), [])
-
-    def test_a_set_that_claude_reviewed_gets_no_sync(self):
-        nodes = self.github.open_pull_request(NODES_HUB, 88)
-        self.github.reviews_of[nodes.label] = [
-            review(1, nodes.head_commit, state="COMMENTED")
-        ]
-        for clock in (WAIT_ENDS_AT - timedelta(hours=1), WAIT_ENDS_AT):
-            with self.subTest(clock=clock):
-                self.github.clock = clock
-                self.assertEqual(self.waiting(), [])
-
-    def test_a_set_with_a_draft_or_of_another_author_gets_no_sync(self):
-        self.github.open_pull_request(NODES_HUB, 88, draft=True)
-        self.github.open_pull_request(
-            CONTRACTS_HUB, 3, head_branch="feat/other", author="carol"
-        )
-        self.assertEqual(self.waiting(), [])
-
-    def test_a_pull_request_from_a_fork_or_an_integration_branch_is_in_no_set(self):
-        self.github.open_pull_request(NODES_HUB, 88, from_fork=True)
-        self.github.open_pull_request(CONTRACTS_HUB, 3, head_branch="main")
-        self.assertEqual(self.waiting(), [])
-
-    def test_the_sync_of_each_waiting_set_starts_as_the_relay_starts_it(self):
-        self.github.open_pull_request(NODES_HUB, 88)
-        path = "/repos/Peppy-bot/peppy/actions/workflows/merge-set.yml/dispatches"
-        api = FakeApi(
-            {("POST", path): {"workflow_run_id": 99, "html_url": RELAY_RUN_URL}}
-        )
-        self.assertEqual(merge_set.start_wait_syncs(self.github, api), [RELAY_RUN_URL])
-        self.assertEqual(
-            api.calls,
-            [
-                (
-                    "POST",
-                    path,
-                    None,
-                    {
-                        "ref": "dev",
-                        "inputs": {
-                            "repository": "nodes-hub",
-                            "branch": SET_NAME,
-                            "head-repository": "Peppy-bot/nodes-hub",
-                            "pull-request": "88",
-                        },
-                        "return_run_details": True,
-                    },
-                )
-            ],
         )
 
 
@@ -6376,24 +4749,12 @@ class Gateway(unittest.TestCase):
                 self.assertEqual(failed.exception.message, str(failure))
 
 
-def outcome_bundle(text, name=merge_set.REVIEW_OUTCOME_FILE):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(name, text)
-    return buffer.getvalue()
-
-
-REVIEW_RUNS_PATH = (
-    "/repos/Peppy-bot/peppy-superproject/actions/workflows/claude-review.yml/runs"
-)
-
-
 class ReviewGateway(unittest.TestCase):
     def setUp(self):
         self.pr = pull_request(NODES_HUB, 88)
         self.path = "/repos/Peppy-bot/nodes-hub/pulls/88"
 
-    def test_the_reviews_and_the_review_comments_of_a_pull_request_are_read(self):
+    def test_the_reviews_of_a_pull_request_are_read(self):
         api = FakeApi(
             {
                 ("GET", f"{self.path}/reviews"): [
@@ -6410,71 +4771,18 @@ class ReviewGateway(unittest.TestCase):
                         "state": "PENDING",
                         "commit_id": "c",
                     },
-                ],
-                ("GET", f"{self.path}/comments"): [
-                    {
-                        "id": 2,
-                        "user": {"login": REVIEWER},
-                        "body": "b",
-                        "path": "a.rs",
-                        "line": 3,
-                        "html_url": "u",
-                    }
-                ],
+                    {"id": 4, "user": None, "state": "COMMENTED"},
+                ]
             }
         )
-        gateway = gateway_of(api)
         self.assertEqual(
-            gateway.reviews(self.pr),
+            gateway_of(api).reviews(self.pr),
             [
                 review(1, "c"),
-                review(3, "c", author="bob", state="PENDING", submitted_at=None),
+                review(3, "c", author="bob", state="PENDING"),
+                review(4, None, author=None, state="COMMENTED"),
             ],
         )
-        self.assertEqual(
-            gateway.review_comments(self.pr),
-            [merge_set.ReviewComment(2, REVIEWER, "b", None, "a.rs", 3, "u")],
-        )
-
-    def test_a_reopened_pull_request_is_ready_from_when_it_reopened(self):
-        query = merge_set.READY_FOR_REVIEW_QUERY
-        self.assertIn(
-            "timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, "
-            "REOPENED_EVENT])",
-            query,
-        )
-        self.assertIn("... on ReadyForReviewEvent { createdAt }", query)
-        self.assertIn("... on ReopenedEvent { createdAt }", query)
-
-    def test_the_time_a_pull_request_became_ready_is_read_from_its_timeline(self):
-        variables = {"owner": "Peppy-bot", "name": "nodes-hub", "number": 88}
-        api = FakeApi(
-            {
-                ("GRAPHQL", json.dumps(variables, sort_keys=True)): {
-                    "repository": {
-                        "pullRequest": {
-                            "timelineItems": {
-                                "nodes": [{"createdAt": "2026-10-27T10:30:00Z"}]
-                            }
-                        }
-                    }
-                }
-            }
-        )
-        self.assertEqual(
-            gateway_of(api).ready_at(self.pr),
-            datetime(2026, 10, 27, 10, 30, tzinfo=UTC),
-        )
-        self.assertEqual(
-            api.calls, [("GRAPHQL", merge_set.READY_FOR_REVIEW_QUERY, variables)]
-        )
-
-    def test_the_open_pull_requests_of_a_repository_are_read(self):
-        path = "/repos/Peppy-bot/nodes-hub/pulls"
-        api = FakeApi({("GET", path): [rest_pull_request_item()]})
-        (opened,) = gateway_of(api).open_pull_requests(NODES_HUB)
-        self.assertEqual(opened.label, "nodes-hub#12")
-        self.assertEqual(api.calls, [("GET", path, {"state": "open"}, None)])
 
     def test_a_dismissal_names_the_review_and_gives_the_message(self):
         api = FakeApi({("PUT", f"{self.path}/reviews/5/dismissals"): {}})
@@ -6487,102 +4795,6 @@ class ReviewGateway(unittest.TestCase):
                     f"{self.path}/reviews/5/dismissals",
                     None,
                     {"message": "Moved.", "event": "DISMISS"},
-                )
-            ],
-        )
-
-    def test_a_developer_is_an_active_member_of_the_team(self):
-        path = "/orgs/Peppy-bot/teams/peppy-devs/memberships/"
-        api = FakeApi(
-            {
-                ("GET", f"{path}alice"): {"state": "active"},
-                ("GET", f"{path}bob"): {"state": "pending"},
-                ("GET", f"{path}carol"): not_found(f"{path}carol"),
-            }
-        )
-        gateway = gateway_of(api)
-        self.assertTrue(gateway.is_developer("alice"))
-        self.assertFalse(gateway.is_developer("bob"))
-        self.assertFalse(gateway.is_developer("carol"))
-        # Each user is read once a sync.
-        self.assertTrue(gateway.is_developer("alice"))
-        self.assertEqual(len(api.calls), 3)
-
-    def test_another_failure_of_the_team_read_stops_the_sync(self):
-        path = "/orgs/Peppy-bot/teams/peppy-devs/memberships/alice"
-        api = FakeApi({("GET", path): ApiError("GET", 502, "Bad Gateway")})
-        with self.assertRaises(ApiError):
-            gateway_of(api).is_developer("alice")
-
-    def test_the_newest_page_of_review_runs_is_read(self):
-        runs = [review_run_item(5)]
-        api = FakeApi({("GET", REVIEW_RUNS_PATH): {"workflow_runs": runs}})
-        self.assertEqual(gateway_of(api).review_runs(), runs)
-        self.assertEqual(
-            api.calls[0][2], {"event": "workflow_dispatch", "per_page": 100}
-        )
-
-    def test_a_review_workflow_that_is_not_there_has_no_runs(self):
-        api = FakeApi({("GET", REVIEW_RUNS_PATH): not_found(REVIEW_RUNS_PATH)})
-        self.assertEqual(gateway_of(api).review_runs(), [])
-
-    def cause_case(self, artifacts, bundle=None):
-        run = merge_set.parse_review_run(review_run_item(5, conclusion="failure"))
-        path = "/repos/Peppy-bot/peppy-superproject/actions/runs/5/artifacts"
-        api = FakeApi(
-            {("GET", path): {"artifacts": artifacts}},
-            downloads={"zip-url": bundle} if bundle is not None else {},
-        )
-        return gateway_of(api).review_cause(run)
-
-    def artifact(self, name=merge_set.REVIEW_OUTCOME_ARTIFACT, expired=False):
-        return {"name": name, "expired": expired, "archive_download_url": "zip-url"}
-
-    def test_the_cause_of_a_review_that_did_not_complete_is_in_its_outcome(self):
-        self.assertEqual(
-            self.cause_case(
-                [self.artifact()], outcome_bundle('{"cause": "It moved."}')
-            ),
-            "It moved.",
-        )
-
-    def test_a_run_without_its_outcome_gives_no_cause(self):
-        for artifacts in ([], [self.artifact(expired=True)], [self.artifact("other")]):
-            with self.subTest(artifacts=artifacts):
-                self.assertIsNone(self.cause_case(artifacts))
-
-    def test_an_outcome_the_bot_cannot_read_gives_no_cause_and_warns(self):
-        for bundle in (
-            outcome_bundle("not json"),
-            outcome_bundle("{}", name="other.json"),
-            b"not a zip",
-        ):
-            with self.subTest(bundle=bundle), patch("sys.stdout", io.StringIO()) as log:
-                self.assertIsNone(self.cause_case([self.artifact()], bundle))
-                self.assertTrue(log.getvalue().startswith("::warning::"))
-
-    def test_the_review_starts_on_the_branch_of_its_environment(self):
-        path = (
-            "/repos/Peppy-bot/peppy-superproject/actions/workflows/claude-review.yml/"
-            "dispatches"
-        )
-        api = FakeApi(
-            {("POST", path): {"workflow_run_id": 701, "html_url": REVIEW_RUN_URL}}
-        )
-        run = gateway_of(api).start_review({"set": SET_NAME})
-        self.assertEqual(run, merge_set.ReviewRun(701, REVIEW_RUN_URL, False, None))
-        self.assertEqual(
-            api.calls,
-            [
-                (
-                    "POST",
-                    path,
-                    None,
-                    {
-                        "ref": "main",
-                        "inputs": {"set": SET_NAME},
-                        "return_run_details": True,
-                    },
                 )
             ],
         )
@@ -6786,13 +4998,6 @@ SYNC_ENVIRONMENT = {
 }
 
 
-WAIT_SYNC_ENVIRONMENT = {
-    "MERGE_SET_TOKEN": "token",
-    "MERGE_SET_BOT_LOGIN": BOT,
-    "MERGE_SET_DISPATCH_TOKEN": "dispatch",
-}
-
-
 class Commands(unittest.TestCase):
     def test_the_sync_runs_as_the_bot_for_the_event_of_its_environment(self):
         with patch.object(merge_set, "sync") as sync:
@@ -6822,33 +5027,6 @@ class Commands(unittest.TestCase):
                     merge_set.run_sync(environment)
                 self.assertTrue(str(refused.exception).startswith(f"{name} is not set"))
                 sync.assert_not_called()
-
-    def test_the_wait_syncs_read_with_one_token_and_start_with_the_other(self):
-        with (
-            patch.object(
-                merge_set, "start_wait_syncs", return_value=[RELAY_RUN_URL]
-            ) as start,
-            patch("sys.stdout", io.StringIO()) as log,
-        ):
-            merge_set.run_wait_syncs(WAIT_SYNC_ENVIRONMENT)
-        gateway, dispatch_api = start.call_args.args
-        self.assertEqual(gateway.bot_login, BOT)
-        self.assertEqual(gateway.api.token, "token")
-        self.assertEqual(dispatch_api.token, "dispatch")
-        self.assertIn(RELAY_RUN_URL, log.getvalue())
-
-    def test_the_wait_syncs_read_the_variables_of_their_workflow_in_order(self):
-        names = ["MERGE_SET_TOKEN", "MERGE_SET_BOT_LOGIN", "MERGE_SET_DISPATCH_TOKEN"]
-        for index, name in enumerate(names):
-            environment = {**WAIT_SYNC_ENVIRONMENT, **dict.fromkeys(names[index:], "")}
-            with (
-                self.subTest(name=name),
-                patch.object(merge_set, "start_wait_syncs") as start,
-            ):
-                with self.assertRaises(MergeSetError) as refused:
-                    merge_set.run_wait_syncs(environment)
-                self.assertTrue(str(refused.exception).startswith(f"{name} is not set"))
-                start.assert_not_called()
 
     def test_the_repositories_command_names_them_in_the_step_output(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -6909,9 +5087,24 @@ class RepositoryFacts(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn(line, lines)
 
-    def test_the_token_of_the_sync_reads_the_team_that_gets_the_review(self):
-        self.assertIn(
-            "permission-members: read", workflow_lines(merge_set.SYNC_WORKFLOW)
+    def test_the_token_of_the_sync_has_the_permissions_the_bot_uses_and_no_other(
+        self,
+    ):
+        permissions = [
+            line
+            for line in workflow_lines(merge_set.SYNC_WORKFLOW)
+            if line.startswith("permission-")
+        ]
+        self.assertEqual(
+            permissions,
+            [
+                "permission-actions: write",
+                "permission-checks: read",
+                "permission-contents: write",
+                "permission-pull-requests: write",
+                "permission-statuses: write",
+                "permission-workflows: write",
+            ],
         )
 
     def test_one_sync_runs_at_a_time_for_each_set_and_none_is_cancelled(self):
@@ -6926,41 +5119,6 @@ class RepositoryFacts(unittest.TestCase):
 
     def test_the_sync_starts_at_once_and_ends_within_the_limit_of_its_runner(self):
         assert_ends_within_its_slim_runner(self, merge_set.SYNC_WORKFLOW)
-
-    def test_the_wait_workflow_gives_the_script_every_variable_it_reads(self):
-        lines = workflow_lines(merge_set.WAIT_SYNC_WORKFLOW)
-        for line in (
-            "MERGE_SET_TOKEN: ${{ steps.read-token.outputs.token }}",
-            "MERGE_SET_DISPATCH_TOKEN: ${{ steps.dispatch-token.outputs.token }}",
-            "MERGE_SET_BOT_LOGIN: ${{ steps.read-token.outputs.app-slug }}[bot]",
-            "repositories: ${{ steps.repositories.outputs.repositories }}",
-            "run: python3 .github/merge-set/merge_set.py repositories",
-            "run: python3 .github/merge-set/merge_set.py wait-syncs",
-        ):
-            with self.subTest(line=line):
-                self.assertIn(line, lines)
-
-    def test_the_wait_workflow_runs_only_when_the_webhook_function_starts_it(self):
-        # A schedule of GitHub Actions starts runs late or drops them; the
-        # schedule of the webhook function starts this workflow (webhook.py).
-        text = (WORKFLOWS / merge_set.WAIT_SYNC_WORKFLOW).read_text()
-        self.assertIn("\non:\n  workflow_dispatch:\n\n", text)
-        self.assertNotIn("schedule:", text)
-
-    def test_the_wait_workflow_reads_and_starts_the_syncs_with_two_tokens(self):
-        text = (WORKFLOWS / merge_set.WAIT_SYNC_WORKFLOW).read_text()
-        self.assertIn(
-            "permission-members: read\n          permission-pull-requests: read\n",
-            text,
-        )
-        self.assertIn(
-            "repositories: peppy\n          permission-actions: write\n", text
-        )
-        self.assertEqual(text.count("permission-"), 3)
-        self.assertIn("    environment:\n      name: merge-set\n", text)
-
-    def test_the_wait_workflow_ends_within_the_limit_of_its_runner(self):
-        assert_ends_within_its_slim_runner(self, merge_set.WAIT_SYNC_WORKFLOW)
 
     def test_the_relay_hands_on_the_runs_of_the_ci_workflow(self):
         self.assertIn(
