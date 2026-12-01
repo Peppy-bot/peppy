@@ -16,9 +16,10 @@ mod zenoh_build {
     fn locked_zenoh_commit(manifest_dir: &Path, lockfiles: &[Lockfile]) -> GitCommit {
         assert!(
             !lockfiles.is_empty(),
-            "Cannot build zenohd: no Cargo.lock in {} or above it locks pmi from its path. \
-             The `build_zenoh` feature builds zenohd in a workspace of the peppy repository, \
-             which builds pmi from its path.",
+            "Cannot build zenohd: no Cargo.lock in {} or above it, up to the root of its git \
+             checkout (the first directory with a `.git` entry), locks pmi from its path. The \
+             `build_zenoh` feature builds zenohd in a workspace of the peppy repository, which \
+             builds pmi from its path.",
             manifest_dir.display()
         );
         build_helpers::agreed_locked_git_commit(lockfiles, "zenoh").unwrap_or_else(|err| {
