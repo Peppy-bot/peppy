@@ -2,7 +2,8 @@ name: OpenCodeReview start
 description: >-
   Starts the OpenCodeReview review of the set of the pull request of the
   event of the run: the workflow `OpenCodeReview set` of peppy-superproject
-  reviews the set and posts the review (open_code_review.py tells the design).
+  reviews the set and sends the round to the review service
+  (open_code_review.py tells the design).
   The job `start` of the workflow `OpenCodeReview` of each reviewed repository
   runs it on the smallest runner, only after the job `author` told that the
   event starts a review (open-code-review/author), in the environment
@@ -14,7 +15,7 @@ description: >-
   peppy-superproject alone and sends with it the event `repository_dispatch`
   `open-code-review` to peppy-superproject (open_code_review.py dispatch),
   with the repository and the number of the pull request, whether the set can
-  keep its review, and whether a comment asked for the review: the pull
+  keep its round, and whether a comment asked for the review: the pull
   request of such a comment gets a review whatever its author. A pull request
   of a set that leaves it (a close without a merge, a change to a draft, a
   change of its base branch away from the integration branch) sends an event

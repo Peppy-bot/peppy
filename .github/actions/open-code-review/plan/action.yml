@@ -7,14 +7,15 @@ description: >-
   that is not a draft and whose author is not a bot and has write access to
   its repository, and the pull request of a comment of a user with write
   access, whatever its author; or the rest of the set that the pull request
-  left. It also gives the key of the set, for the concurrency group of the
-  review job. The review job reads the set again when it starts (the action
-  open-code-review), and the post jobs post on the pull requests of this plan
-  only when the review job stopped before. The job `plan` of that workflow
-  runs it on the smallest runner, in the environment `open-code-review` of
-  peppy-superproject, whose secrets are the client ID and the private key of
-  the App `peppy-open-code-review`. Its token reads the pull requests and the branches
-  of each reviewed repository, and writes nothing.
+  left. It also gives the key of the set on the review service and the key
+  of the concurrency group of the review job. The review job reads the set
+  again when it starts (the action open-code-review), and the report job
+  names the pull requests of this plan only when the review job wrote no plan
+  of its own. The job `plan` of that workflow runs it on the smallest runner,
+  in the environment `open-code-review` of peppy-superproject, whose secrets
+  are the client ID and the private key of the App `peppy-open-code-review`.
+  Its token reads the pull requests and the branches of each reviewed
+  repository, and writes nothing.
 
 inputs:
   client-id:
@@ -27,16 +28,27 @@ inputs:
 outputs:
   key:
     description: >-
-      The key of the review: one review at a time for each key.
-      `set-<name>` for a set, `pull-<repository>-<number>` for a pull request
-      that is in no set, and `request-<repository>-<number>` for a review
-      that a comment on the pull request asked for.
+      The key of the set on the review service: `set-<slug>-<hash>` for the
+      set of a branch, and `pull-<repository>-<number>` for a pull request
+      that is in no set.
     value: ${{ steps.plan.outputs.key }}
+  concurrency_key:
+    description: >-
+      The key of the concurrency group of the review, one review at a time
+      for each: the key of the set, or `request-<repository>-<number>` for a
+      review that a comment asked for on a pull request that the review of
+      its set does not read.
+    value: ${{ steps.plan.outputs.concurrency_key }}
   pulls:
     description: >-
       The pull requests to review, as a JSON list of objects with the
       `repository` and the `number` of each one; `[]` for none.
     value: ${{ steps.plan.outputs.pulls }}
+  set:
+    description: >-
+      The plan as one JSON document: the two keys, the kind of the set, its
+      branch and its pull requests.
+    value: ${{ steps.plan.outputs.set }}
 
 runs:
   using: composite

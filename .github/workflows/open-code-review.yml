@@ -3,22 +3,23 @@ name: OpenCodeReview
 run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.event.issue.number }}"
 
 # Starts the OpenCodeReview review (OCR, https://github.com/alibaba/open-code-review)
-# of each pull request of peppy, next to the Claude review of a set. One
-# review reads all the pull requests of a set together: the job `author` runs
-# the action open-code-review/author of peppy, which tells whether the event
-# starts a review, and then the job `start` runs the action
-# open-code-review/start (.github/actions/open-code-review/), which sends the
-# event `repository_dispatch` `open-code-review` to peppy-superproject, whose
-# workflow `OpenCodeReview set` reviews the set of the pull request, posts the
-# findings on each pull request of the set and sets the commit status
-# `open-code-review` of each head, as the App `peppy-open-code-review`. A pull
-# request that is in no set is a set of one. The review never approves and
-# never requests changes. The summary comment of the review ends with a box,
-# and a tick of the box makes the action open-code-review/apply apply the open
-# suggestions of the review in one commit on the branch of the pull request
-# (open-code-review/suggestions.py tells which). The actions serve the other
-# repositories of open_code_review.py REVIEWED_REPOSITORIES too, from peppy
-# `dev`.
+# of each pull request of peppy. One review reads all the pull requests of a
+# set together: the job `author` runs the action open-code-review/author of
+# peppy, which tells whether the event starts a review, and then the job
+# `start` runs the action open-code-review/start
+# (.github/actions/open-code-review/), which sends the event
+# `repository_dispatch` `open-code-review` to peppy-superproject, whose
+# workflow `OpenCodeReview set` reviews the set of the pull request and sends
+# the round to the review service (https://review.peppy.bot,
+# .github/review-service/). The findings stay on that service, which only the
+# members of the teams `peppy-devs` and `peppy-super-admin` open. The service
+# writes to GitHub as the App `peppy-open-code-review`: one comment on each
+# pull request of the set with the link and the counts of its open findings,
+# the commit status `open-code-review` of each head, and its approval of each
+# pull request of a set that has no open finding. A pull request that is in
+# no set is a set of one. The App never requests changes. The actions serve
+# the other repositories of open_code_review.py REVIEWED_REPOSITORIES too,
+# from peppy `dev`.
 #
 # A review starts on each push of a pull request whose author has write access
 # to the repository (a push of another user or of a bot too), on a change of
@@ -26,35 +27,30 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # such a user. An edit of the title or of the body starts no review, and nor
 # does a pull request or a comment of a bot. A user with write access reviews a
 # pull request of another author with the comment. Each run spends the usage
-# of the Claude login, which the Claude review of a set and the release also
-# use, so a push to a draft starts no run: the review starts when the pull
-# request is ready for review. A pull request of a set that closes without a
-# merge, that becomes a draft, or whose base branch is no longer the
-# integration branch, starts a review of the rest of its set, which no longer
-# reads it. A push whose heads differ from the heads of the
-# last complete review of the set by a clean merge of their base branches
-# alone keeps that review, and Claude does not run. A tick of the box from a
-# user with write access makes one commit as the App, whose push starts a
-# review.
+# of the Claude login, which the release also uses, so a push to a draft
+# starts no run: the review starts when the pull request is ready for review.
+# A pull request of a set that closes without a merge, that becomes a draft,
+# or whose base branch is no longer the integration branch, starts a review of
+# the rest of its set, which does not read it. A push whose heads differ from
+# the heads of the newest round of the set by a clean merge of their base
+# branches alone keeps that round, and Claude does not run.
 #
 # Nothing of a pull request can change what the jobs run. A
 # `pull_request_target` run and a comment run take this file and the actions
 # from `dev`, the default branch, whatever the base branch of the pull
 # request: a branch that only a user with write access changes. The key of the
 # App is a secret of the environment `open-code-review`, which only `dev`
-# reaches (GitHub checks these runs against the default branch), and the jobs
-# that use it run no Claude run. The job `author` holds no secret, as each
+# reaches (GitHub checks these runs against the default branch), and the job
+# that uses it runs no Claude run. The job `author` holds no secret, as each
 # event that its condition takes starts it, a pull request from a fork too: it
 # reads the permission of the author with the token of the job. The job
 # `start` runs only when the event starts a review, and its token of the App
-# sends the event to peppy-superproject alone. The job `apply` reads the pull
-# request and its files through the API, and the commit holds the text of the
-# suggestions alone.
+# sends the event to peppy-superproject alone.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited, closed, converted_to_draft]
   issue_comment:
-    types: [created, edited]
+    types: [created]
 
 permissions: {}
 
@@ -77,7 +73,6 @@ jobs:
       )
       || (
         github.event_name == 'issue_comment'
-        && github.event.action == 'created'
         && github.event.issue.pull_request
         && github.event.issue.state == 'open'
         && github.event.comment.user.type != 'Bot'
@@ -95,7 +90,7 @@ jobs:
         uses: $/.github/actions/open-code-review/author
 
   # The start of the review of the set, for an event that starts a review
-  # alone: only this job and the job `apply` hold the key of the App.
+  # alone: only this job holds the key of the App.
   start:
     needs: author
     if: needs.author.outputs.review == 'true'
@@ -109,47 +104,6 @@ jobs:
     permissions: {}
     steps:
       - uses: $/.github/actions/open-code-review/start
-        with:
-          client-id: ${{ secrets.OPEN_CODE_REVIEW_CLIENT_ID }}
-          private-key: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}
-
-  # The commit of the open suggestions, for an edit of a comment of the App
-  # by a user that leaves the box ticked: the action acts only for an edit
-  # that ticked it, from a user with write access. One commit at a time for
-  # each pull request, so that a second tick waits for the first commit. The
-  # group repeats the condition of the job.
-  apply:
-    if: >-
-      github.event_name == 'issue_comment'
-      && github.event.action == 'edited'
-      && github.event.issue.pull_request
-      && github.event.issue.state == 'open'
-      && github.event.sender.type != 'Bot'
-      && github.event.comment.user.login == 'peppy-open-code-review[bot]'
-      && contains(github.event.comment.body, '[x] <!-- ocr-apply -->')
-    concurrency:
-      group: >-
-        ${{
-          github.event_name == 'issue_comment'
-          && github.event.action == 'edited'
-          && github.event.issue.pull_request
-          && github.event.issue.state == 'open'
-          && github.event.sender.type != 'Bot'
-          && github.event.comment.user.login == 'peppy-open-code-review[bot]'
-          && contains(github.event.comment.body, '[x] <!-- ocr-apply -->')
-          && format('open-code-review-apply-{0}', github.event.issue.number)
-          || format('open-code-review-apply-noop-{0}', github.run_id)
-        }}
-      cancel-in-progress: false
-    runs-on: ubuntu-slim
-    # Above the limit of the step of the action and the call of its token step.
-    timeout-minutes: 10
-    environment:
-      name: open-code-review
-      deployment: false
-    permissions: {}
-    steps:
-      - uses: $/.github/actions/open-code-review/apply
         with:
           client-id: ${{ secrets.OPEN_CODE_REVIEW_CLIENT_ID }}
           private-key: ${{ secrets.OPEN_CODE_REVIEW_PRIVATE_KEY }}
