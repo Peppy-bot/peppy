@@ -2,10 +2,10 @@
 
 The base images are what the definition file of a container node starts from.
 apt in a base image, and so in every node build on top of it, reads one dated
-snapshot of the Ubuntu archive, and the regular Ubuntu mirror for a file that
-the snapshot does not serve (see base_images/apt_snapshot.sh). A build of the
-base images picks the snapshot once, a time SNAPSHOT_AGE before it starts, and
-gives it to every image and to every platform.
+snapshot of the Ubuntu archive, and the regular Ubuntu mirror while the
+snapshot service does not answer (see base_images/apt_snapshot.sh). A build of
+the base images picks the snapshot once, a time SNAPSHOT_AGE before it starts,
+and gives it to every image and to every platform.
 
 The images are published in two steps, so that a node can be built from new
 images before every node build reads them:
@@ -357,8 +357,8 @@ def build_and_push_base_image(
 ) -> None:
     """Build one base image on *snapshot* and push it under *tag* alone.
 
-    The build context is *base_images_dir*, which holds the script that the
-    Dockerfile of every image shares.
+    The build context is *base_images_dir*, which holds the two scripts that
+    the Dockerfile of every image gives to the image.
     """
     cmd: list[str] = [
         "docker",
@@ -402,9 +402,10 @@ def probe_base_image(
 
     On each platform, a container of the image pulled from Docker Hub runs
     each probe of APT_PROBES. Each one checks that apt reads the mirror list
-    of the snapshot, updates the index and installs a package. The probe with
-    the regular Ubuntu mirror out of reach also checks that the index upgrades
-    no package of the image. A probe fails when it does not end within
+    alone, updates the index, checks that the update selected the source that
+    is in reach, and installs a package. The probe with the regular Ubuntu
+    mirror out of reach also checks that the index upgrades no package of the
+    image. A probe fails when it does not end within
     _PROBE_TIME_LIMIT_MINUTES. Raises ReleaseError when a probe fails.
     """
     reference = f"{image.repo}:{tag}"

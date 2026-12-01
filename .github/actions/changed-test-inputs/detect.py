@@ -76,7 +76,8 @@ LINT_INPUTS = [
 # toolchain included.
 #
 # The mocked half of the release scripts runs the whole tree in about a
-# second, so it is gated on the whole tree, and on the two files outside it
+# second, and the tests of the base images in Docker add seconds, so it is
+# gated on the whole tree, and on the two files outside it
 # that the release scripts read: the resolve.py of the hub-ci-peppy action,
 # which they load for their model of the hubs (scripts/functions/hub_ci.py),
 # and the pixi manifest of the concepts video, whose tasks the docs gate runs

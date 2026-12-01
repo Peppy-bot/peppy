@@ -4,9 +4,30 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from functions.hub_ci import resolve
+
+# The build context of the base images, which holds apt_snapshot.sh and
+# apt_get_retry.sh.
+BASE_IMAGES_DIR = Path(__file__).resolve().parent.parent / "base_images"
+
+# The exit status of an apt-get command that failed.
+APT_GET_FAILED = 100
+# The pauses of base_images/apt_get_retry.sh before its runs 2 to 8, in
+# seconds, and the runs of a command at most.
+APT_GET_PAUSES = ["5", "10", "20", "30", "30", "30", "30"]
+APT_GET_TRIES = len(APT_GET_PAUSES) + 1
+
+
+def install_stand_in(bin_dir: Path, name: str, script: str) -> None:
+    """Write *script* as the command *name* of *bin_dir*: a test puts that
+    directory first on PATH to stand in for a command of the system."""
+    command = bin_dir / name
+    command.write_text(script, encoding="utf-8")
+    command.chmod(0o755)
+
 
 # A commit of its own for each hub, by hub name, in the order of the hubs.
 HUB_COMMITS = {
