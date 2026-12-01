@@ -18,8 +18,9 @@ set -eu
 # The install.sh tests change the machine they run on, so they skip unless
 # PEPPY_DISPOSABLE_TEST_HOST=1 declares the machine disposable. The Docker
 # tests run containers and change nothing on the machine. They skip on a
-# machine without Docker, unless PEPPY_DOCKER_TESTS_REQUIRED=1 makes them
-# fail there.
+# machine that cannot run a container with Docker (no `docker` command that
+# starts, or a Docker that does not answer `docker info`), unless
+# PEPPY_DOCKER_TESTS_REQUIRED=1 makes them fail there.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 command -v pixi >/dev/null 2>&1 || { echo "error: 'pixi' is required (https://pixi.sh)" >&2; exit 1; }

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 from functions.hub_ci import resolve
 
@@ -19,6 +24,55 @@ APT_GET_FAILED = 100
 # seconds, and the runs of a command at most.
 APT_GET_PAUSES = ["5", "10", "20", "30", "30", "30", "30"]
 APT_GET_TRIES = len(APT_GET_PAUSES) + 1
+
+# Set to 1 where the tests that need Docker must run: a machine that cannot
+# run a container with Docker then fails them. The CI job of the release
+# scripts sets it.
+DOCKER_REQUIRED_VARIABLE = "PEPPY_DOCKER_TESTS_REQUIRED"
+# The mark of the tests that run a container with Docker (see conftest).
+DOCKER_MARK = "docker"
+
+
+def docker_fault() -> str | None:
+    """Why this machine cannot run a container with Docker, or None when it
+    can. A machine cannot when it has no `docker` command, when that command
+    does not start, or when its Docker does not answer `docker info`: the
+    daemon does not run, or it refuses the user of the tests."""
+    if shutil.which("docker") is None:
+        return "this machine has no Docker"
+    try:
+        answer = subprocess.run(["docker", "info"], capture_output=True, check=False)
+    except OSError as error:
+        return f"the `docker` command of this machine does not start ({error})"
+    if answer.returncode != 0:
+        return "the Docker of this machine does not answer `docker info`"
+    return None
+
+
+def docker_tests_skip_reason() -> str | None:
+    """Why the tests that need Docker skip on this machine, or None when
+    they run. They run where the environment says that they must, also on a
+    machine that cannot run a container: they fail there."""
+    if os.environ.get(DOCKER_REQUIRED_VARIABLE) == "1":
+        return None
+    fault = docker_fault()
+    if fault is None:
+        return None
+    return (
+        f"{fault}; {DOCKER_REQUIRED_VARIABLE}=1 makes these tests fail in place "
+        "of a skip"
+    )
+
+
+def skip_unless_docker_runs(item: pytest.Item) -> None:
+    """Skip *item* when it needs Docker and this machine cannot run it. A
+    test without the mark of the Docker tests does not ask Docker."""
+    if not item.get_closest_marker(DOCKER_MARK):
+        return
+    reason = docker_tests_skip_reason()
+    if reason is None:
+        return
+    pytest.skip(reason)
 
 
 def install_stand_in(bin_dir: Path, name: str, script: str) -> None:

@@ -17,7 +17,7 @@ waits, and no test needs an answer of the services of Ubuntu.
 
 The tests need Docker, the image of Ubuntu, and the network of this machine
 in the container, which Docker gives on Linux only. They skip on a machine
-without Docker (see conftest).
+that cannot run a container with Docker (see conftest).
 """
 
 from __future__ import annotations

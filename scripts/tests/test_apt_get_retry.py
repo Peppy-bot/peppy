@@ -37,6 +37,11 @@ _DOWNLOAD_FAILURE = (
     "--fix-missing?\n"
 )
 _UNKNOWN_PACKAGE = "E: Unable to locate package no-such-package\n"
+# What apt prints for a mirror that refuses the connection.
+_REFUSED_CONNECTION = (
+    "Could not connect to archive.ubuntu.com:80 (185.125.190.81). - "
+    "connect (111: Connection refused)"
+)
 
 
 def _failed_download(answer: str) -> str:
@@ -297,8 +302,7 @@ def test_an_answer_that_no_new_request_corrects_starts_no_new_run(
         "504  Gateway Timeout",
         "408  Request Timeout",
         "429  Too Many Requests",
-        "Could not connect to archive.ubuntu.com:80 (185.125.190.81). - "
-        "connect (111: Connection refused)",
+        _REFUSED_CONNECTION,
         "Connection timed out",
         "File has unexpected size (224 != 220). Mirror sync in progress?",
     ],
