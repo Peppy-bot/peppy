@@ -263,11 +263,11 @@ mod zenoh_tls_tests {
         next_message(subscription, label).await.payload().to_bytes()
     }
 
-    /// How long the inter-router link gets to come up and route. A link that
-    /// comes up does so in tens of milliseconds, and each router routes
+    /// How long the inter-router link gets to come up and route, and how
+    /// long a connection that the remote router refuses gets to end. A link
+    /// that comes up does so in tens of milliseconds, and each router routes
     /// across it once it computed its routing trees, up to 100 ms later (or
-    /// later on a loaded host); a link that the remote router refuses never
-    /// does, so this is also how long the negative case waits.
+    /// later on a loaded host). Only a failure reaches it.
     const LINK_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// The federated topology: a *remote* router with `remote_tls`, and a
@@ -644,22 +644,56 @@ mod zenoh_tls_tests {
     }
 
     /// Negative path for mutual TLS: a local router that trusts the remote CA
-    /// but presents no identity is refused by a listener that requires one, so
-    /// no inter-router link is ever established, while an identified client
-    /// proves the remote router is serving.
+    /// but presents no identity is refused by a listener that requires one.
+    /// The local router dials the remote router through [`relay_to`]. An
+    /// established link keeps its connection open, so the end of the relayed
+    /// connection is the refusal. An identified client proves that the remote
+    /// router serves.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_router_requiring_client_certificates_rejects_an_identity_free_link() {
         let _lock = ZENOH_SERIAL.lock().await;
         let certs = write_certs();
+        let (_remote, remote_port) = start_mtls_router(&certs).await;
+        // The remote router serves identified clients, so the refusal below is
+        // the missing identity's doing, not a router still starting.
+        drop(open_tls_client(remote_port, &identified_client_tls(&certs)).await);
 
-        let federation = federate(mtls_server_tls(&certs), trusting_client_tls(&certs)).await;
-        // The remote router is up and serves identified clients, so the absent
-        // link below is the missing identity's doing, not a router still starting.
-        drop(open_tls_client(federation.remote_port, &identified_client_tls(&certs)).await);
-        assert!(
-            !federation.linked,
+        let (relay_port, mut ended) = relay_to(remote_port).await;
+        let (_local, _) = start_federated_router(relay_port, trusting_client_tls(&certs)).await;
+        assert_eq!(
+            tokio::time::timeout(LINK_TIMEOUT, ended.recv()).await,
+            Ok(Some(())),
             "a router without a client certificate must not join an mTLS router"
         );
+    }
+
+    /// Listens on `127.0.0.1` and relays each connection that it accepts to a
+    /// new connection to `target_port`. Returns the port of the relay, and a
+    /// channel that gets `()` each time a relayed connection ends: both ends
+    /// closed, or one end reset it. A connection that the relay cannot
+    /// connect to `target_port` gives nothing on the channel.
+    async fn relay_to(target_port: u16) -> (u16, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind the relay");
+        let port = listener.local_addr().expect("the relay address").port();
+        let (ends, ended) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let ends = ends.clone();
+                tokio::spawn(async move {
+                    let Ok(mut outbound) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await
+                    else {
+                        return;
+                    };
+                    // An I/O error (a reset, for example) ends the connection too.
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    let _ = ends.send(());
+                });
+            }
+        });
+        (port, ended)
     }
 
     /// The daemon's link probe presents the same identity the router does, so
