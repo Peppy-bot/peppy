@@ -110,15 +110,16 @@ title check (pr-title), so the dashboard follows that check when a title
 changes. So are the reviews, those of the reviewer included, so it follows the
 approvals. So is the end of each run of the workflow `OpenCodeReview set` of
 peppy-superproject for a pull request of a set, so it follows the
-`open-code-review` status that the OpenCodeReview review of the set sets. When
-the event is a box that a user ticked, the relay also answers at once on that
-pull request, with a link to the run it started. The Merge set workflow runs
-`sync`, one run at a time for each set. `sync` holds no state of its own: it
-reads the whole set from GitHub on every run (the branches, the pull requests,
-their checks, CI runs and reviews, the set records of the hub runs, the
-dashboards and the user who last edited each one), so a run that GitHub drops
-from its queue loses nothing: the next run of the set finds the same ticked
-box.
+`open-code-review` status that the OpenCodeReview review of the set sets. So
+is a summary comment of the reviewer that gets another state marker, when the
+reviewer writes it or when someone edits it. When the event is a box that a
+user ticked, the relay also answers at once on that pull request, with a link
+to the run it started. The Merge set workflow runs `sync`, one run at a time
+for each set. `sync` holds no state of its own: it reads the whole set from
+GitHub on every run (the branches, the pull requests, their checks, CI runs
+and reviews, the set records of the hub runs, the dashboards and the user who
+last edited each one), so a run that GitHub drops from its queue loses
+nothing: the next run of the set finds the same ticked box.
 
 The decisions are pure functions of their inputs, tested in test_merge_set.py.
 The I/O around them is kept thin, in GitHubGateway and GitMerges. Standard
@@ -257,6 +258,19 @@ REVIEW_REPOSITORY = "peppy-superproject"
 # The reviewer: the bot user of the GitHub App of the review, which approves
 # each pull request of a set when no finding of the set is open.
 REVIEWER_LOGIN = "peppy-open-code-review[bot]"
+# The start of the state marker of the review: the last line of the summary
+# comment that the reviewer keeps on each pull request that it reviews. The
+# version of the marker and the values of the state come after it.
+REVIEW_STATE_MARKER_START = "<!-- ocr-state:"
+
+
+def review_state_marker(body: str) -> str | None:
+    """The state marker of a comment: its last line, when that line starts as
+    a state marker. None for each other comment."""
+    lines = body.rstrip().splitlines()
+    if not lines or not lines[-1].startswith(REVIEW_STATE_MARKER_START):
+        return None
+    return lines[-1]
 
 
 # The gate --------------------------------------------------------------------
@@ -388,7 +402,7 @@ def relay_subject(
             case "pull_request_review":
                 return review_subject(payload)
             case "issue_comment":
-                return dashboard_edit_subject(payload, bot_login)
+                return comment_subject(payload, bot_login)
             case "workflow_run":
                 return workflow_run_subject(payload)
             case "delete":
@@ -458,19 +472,53 @@ def review_subject(payload: Mapping) -> RelaySubject | None:
     return subject_of_pull_request(payload["pull_request"])
 
 
-def dashboard_edit_subject(payload: Mapping, bot_login: str) -> RelaySubject | None:
-    """A user's edit of a dashboard, where the user ticks its boxes. The edits
-    of the bot itself start nothing."""
-    comment = payload["comment"]
-    if (
-        payload["action"] != "edited"
-        or payload["issue"].get("pull_request") is None
-        or comment["user"]["login"] != bot_login
-        or payload["sender"]["type"] == "Bot"
-        or not comment["body"].startswith(DASHBOARD_MARKER)
-    ):
+def comment_subject(payload: Mapping, bot_login: str) -> RelaySubject | None:
+    """A comment of a pull request that can change its set or what the
+    dashboards of the set show: a user's edit of a dashboard, or a summary
+    comment of the reviewer that gets another state marker. It names its pull
+    request alone."""
+    if payload["issue"].get("pull_request") is None:
+        return None
+    if not (is_dashboard_edit(payload, bot_login) or is_review_state_change(payload)):
         return None
     return RelaySubject(payload["issue"]["number"], None, None)
+
+
+def is_dashboard_edit(payload: Mapping, bot_login: str) -> bool:
+    """Whether a comment event is a user's edit of a dashboard, where the user
+    ticks its boxes. The edits of the bot itself start nothing."""
+    comment = payload["comment"]
+    return (
+        payload["action"] == "edited"
+        and comment["user"]["login"] == bot_login
+        and payload["sender"]["type"] != "Bot"
+        and comment["body"].startswith(DASHBOARD_MARKER)
+    )
+
+
+def is_review_state_change(payload: Mapping) -> bool:
+    """Whether a comment event gives a comment of the reviewer another state
+    marker: a new comment that has one, or an edit that changes the marker,
+    puts one in or takes it out. Anyone can write a marker; only the reviewer
+    writes as the reviewer."""
+    comment = payload["comment"]
+    if (comment.get("user") or {}).get("login") != REVIEWER_LOGIN:
+        return False
+    marker = review_state_marker(comment["body"])
+    match payload["action"]:
+        case "created":
+            return marker is not None
+        case "edited":
+            return review_state_marker(body_before_edit(payload)) != marker
+        case _:
+            return False
+
+
+def body_before_edit(payload: Mapping) -> str:
+    """The text of the comment of an edit event from before the edit. An edit
+    event without that text did not change the text."""
+    before = ((payload.get("changes") or {}).get("body") or {}).get("from")
+    return payload["comment"]["body"] if before is None else before
 
 
 def workflow_run_subject(payload: Mapping) -> RelaySubject | None:
@@ -3557,12 +3605,11 @@ class TickedBoxes:
 def ticked_boxes_of_edit(payload: Mapping) -> TickedBoxes:
     """The boxes ticked in the comment after the edit and not before it. An
     edit that ticked no box (it unticked one, or changed other text) gives
-    none. An edit event without the text from before the edit did not change
-    the text, so it ticked no box."""
+    none."""
     try:
         body = payload["comment"]["body"]
         requester = payload["sender"]["login"]
-        before = ((payload.get("changes") or {}).get("body") or {}).get("from", body)
+        before = body_before_edit(payload)
     except (KeyError, TypeError) as error:
         raise MergeSetError(f"the `issue_comment` event lacks {error}") from error
     ticked_before = ticked_actions(before)
@@ -3627,9 +3674,9 @@ SYNC_START_SCOPE = TokenScope((PEPPY.name,), (("actions", "write"),))
 
 
 def pull_request_scope(repository: Repository) -> TokenScope:
-    """The token that reads the pull request of a dashboard edit and answers
-    a ticked box on it: it can write the pull requests of the repository of
-    the event and do nothing else."""
+    """The token that reads the pull request of an event that names it alone,
+    and answers a ticked box on it: it can write the pull requests of the
+    repository of the pull request and do nothing else."""
     return TokenScope((repository.name,), (("pull_requests", "write"),))
 
 
@@ -3659,7 +3706,7 @@ def relay(
     inputs = dispatch_inputs(repository, subject)
     run_url = start_sync(api_for(SYNC_START_SCOPE), inputs)
     started = f"Started {SYNC_WORKFLOW} of peppy for {json.dumps(inputs)}: {run_url}"
-    if event_name != "issue_comment":
+    if event_name != "issue_comment" or not is_dashboard_edit(payload, bot_login):
         return started
     ticked = ticked_boxes_of_edit(payload)
     if not ticked.actions:

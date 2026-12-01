@@ -381,6 +381,18 @@ class Relay(unittest.TestCase):
             "pull_request_review", pull_request_event("submitted", base="other")
         )
 
+    def test_a_review_of_the_reviewer_is_relayed_as_each_other_review(self):
+        for action in sorted(merge_set.REVIEW_ACTIONS):
+            with self.subTest(action=action):
+                payload = pull_request_event(
+                    action,
+                    review={"user": {"login": REVIEWER}, "state": "approved"},
+                    sender={"login": REVIEWER, "type": "Bot"},
+                )
+                self.assert_relayed(
+                    "pull_request_review", payload, PULL_REQUEST_SUBJECT
+                )
+
     def test_a_user_edit_of_a_dashboard_names_its_pull_request_alone(self):
         subject = merge_set.relay_subject(
             "issue_comment", comment_edit(dashboard_text(), dashboard_text()), BOT
@@ -407,6 +419,84 @@ class Relay(unittest.TestCase):
             ("a comment of another bot", edit(comment__user__login="other[bot]")),
             ("an edit of a bot", edit(sender__type="Bot")),
             ("another comment of the bot", edit(comment__body="Merged.")),
+        ):
+            with self.subTest(case=case):
+                self.assert_dropped("issue_comment", payload)
+
+    def test_a_new_summary_comment_of_the_reviewer_names_its_pull_request_alone(self):
+        payload = summary_comment_event("created", summary_comment(state_marker()))
+        self.assert_relayed(
+            "issue_comment", payload, merge_set.RelaySubject(7, None, None)
+        )
+
+    def test_an_edit_that_gives_a_summary_comment_another_state_marker_is_relayed(
+        self,
+    ):
+        round_4 = summary_comment(state_marker())
+        no_marker = "The review did not complete."
+        for case, before, after in (
+            ("another round", round_4, summary_comment(state_marker(round=5))),
+            ("another count", round_4, summary_comment(state_marker(open_set=0))),
+            ("a marker put in", no_marker, round_4),
+            ("a marker taken out", round_4, no_marker),
+            (
+                "a marker of another version",
+                round_4,
+                summary_comment("<!-- ocr-state:v2 {} -->"),
+            ),
+        ):
+            with self.subTest(case=case):
+                self.assert_relayed(
+                    "issue_comment",
+                    summary_comment_event("edited", after, before=before),
+                    merge_set.RelaySubject(7, None, None),
+                )
+
+    def test_an_edit_that_keeps_the_state_marker_of_a_summary_comment_is_dropped(
+        self,
+    ):
+        marker = state_marker()
+        after = summary_comment(marker)
+        for case, payload in (
+            (
+                "other text changed",
+                summary_comment_event(
+                    "edited", after, before=f"Another text.\n\n{marker}"
+                ),
+            ),
+            ("no text from before the edit", summary_comment_event("edited", after)),
+            (
+                "no marker before and after",
+                summary_comment_event("edited", "After.", before="Before."),
+            ),
+        ):
+            with self.subTest(case=case):
+                self.assert_dropped("issue_comment", payload)
+
+    def test_a_comment_that_is_no_summary_comment_of_the_reviewer_is_dropped(self):
+        body = summary_comment(state_marker())
+        on_an_issue = summary_comment_event("created", body)
+        on_an_issue["issue"] = {"number": 7}
+        of_no_user = summary_comment_event("created", body)
+        of_no_user["comment"]["user"] = None
+        for case, payload in (
+            ("of no user", of_no_user),
+            ("of a user", summary_comment_event("created", body, login="alice")),
+            (
+                "of another bot",
+                summary_comment_event("created", body, login="other[bot]"),
+            ),
+            ("of the merge-set bot", summary_comment_event("created", body, login=BOT)),
+            (
+                "without a marker",
+                summary_comment_event("created", "The review starts."),
+            ),
+            (
+                "with text after the marker",
+                summary_comment_event("created", f"{state_marker()}\nMore text."),
+            ),
+            ("that is deleted", summary_comment_event("deleted", body)),
+            ("of an issue", on_an_issue),
         ):
             with self.subTest(case=case):
                 self.assert_dropped("issue_comment", payload)
@@ -662,6 +752,32 @@ class Relay(unittest.TestCase):
         )
         self.assertNotIn("Answered", text)
 
+    def test_the_relay_starts_the_sync_for_a_summary_comment_and_answers_no_box(
+        self,
+    ):
+        # A ticked box in a comment of the reviewer is no request: only a
+        # dashboard has boxes.
+        box = merge_set.box_line(Action.MERGE, "Merge").replace("- [ ]", "- [x]")
+        payload = summary_comment_event(
+            "edited",
+            f"{box}\n\n{state_marker(round=5)}",
+            before=summary_comment(state_marker()),
+        )
+        text, calls = self.relay("issue_comment", payload)
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "nodes-hub:pull_requests=write",
+                    "GET",
+                    "/repos/Peppy-bot/nodes-hub/pulls/7",
+                    None,
+                ),
+                self.DISPATCH,
+            ],
+        )
+        self.assertNotIn("Answered", text)
+
     def test_a_ticked_box_is_answered_on_its_pull_request_with_the_run(self):
         edit = comment_edit(
             before=dashboard_text(), after=dashboard_text(Action.MERGE), login="bob"
@@ -835,6 +951,79 @@ def comment_edit(before, after, login="alice"):
     )
 
 
+# The key of the set SET_NAME on the site of the review, and its page there.
+REVIEW_KEY = "set-feat-gripper-force-b6643ea71aab"
+REVIEW_URL = f"https://review.peppy.bot/sets/{REVIEW_KEY}/"
+
+
+def state_marker(**changes):
+    """The state marker of a summary comment of the reviewer on nodes-hub,
+    after round 4 of the review of the set SET_NAME: 3 open findings in the
+    set, 2 of them in the pull request."""
+    fields = {
+        "key": REVIEW_KEY,
+        "round": 4,
+        "head": commit(NODES_HUB),
+        "open_pr": 2,
+        "open_set": 3,
+        "status": "success",
+        "url": REVIEW_URL,
+    }
+    fields.update(changes)
+    return f"<!-- ocr-state:v1 {json.dumps(fields, separators=(',', ':'))} -->"
+
+
+def summary_comment(marker):
+    """The text of a summary comment of the reviewer that ends with
+    `marker`."""
+    return (
+        "<!-- ocr-summary -->\n### OpenCodeReview\n\n"
+        f"Set `{SET_NAME}`, round 4, head `abc1234`.\n\n"
+        f"[Open the review]({REVIEW_URL}).\n\n"
+        f"{marker}\n"
+    )
+
+
+def summary_comment_event(action, body, before=None, login=REVIEWER):
+    """An `issue_comment` event of a comment that `login` wrote on pull
+    request 7, with the text `body`. `before` is the text from before an
+    edit."""
+    event = webhook_event(
+        action=action,
+        issue={"number": 7, "pull_request": {"number": 7}},
+        comment={"body": body, "user": {"login": login}},
+        sender={"login": login, "type": "Bot"},
+    )
+    if before is not None:
+        event["changes"] = {"body": {"from": before}}
+    return event
+
+
+class ReviewStateMarkers(unittest.TestCase):
+    def test_the_state_marker_of_a_comment_is_its_last_line(self):
+        marker = state_marker()
+        for case, body in (
+            ("a summary comment", summary_comment(marker)),
+            ("the marker alone", marker),
+            ("blank lines after the marker", f"Text.\n{marker}\n\n  \n"),
+            ("line ends of a browser", f"Text.\r\n\r\n{marker}\r\n"),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(merge_set.review_state_marker(body), marker)
+
+    def test_a_comment_whose_last_line_is_no_state_marker_has_none(self):
+        marker = state_marker()
+        for case, body in (
+            ("no text", ""),
+            ("no marker", "<!-- ocr-summary -->\n### OpenCodeReview\n"),
+            ("text after the marker", f"{marker}\nMore text."),
+            ("text before the marker on its line", f"Text. {marker}"),
+            ("a marker of the dashboard", merge_set.DASHBOARD_MARKER),
+        ):
+            with self.subTest(case=case):
+                self.assertIsNone(merge_set.review_state_marker(body))
+
+
 class TickedBoxesOfAnEdit(unittest.TestCase):
     def test_a_box_ticked_by_the_edit_is_a_request_of_its_editor(self):
         edit = comment_edit(dashboard_text(), dashboard_text(Action.RERUN), "bob")
@@ -865,6 +1054,11 @@ class TickedBoxesOfAnEdit(unittest.TestCase):
                 self.assertEqual(merge_set.ticked_boxes_of_edit(edit).actions, ())
 
     def test_an_edit_without_the_text_from_before_changed_no_text(self):
+        for changes in (None, {}, {"body": None}, {"body": {"from": None}}):
+            with self.subTest(changes=changes):
+                edit = comment_edit(dashboard_text(), dashboard_text(Action.MERGE))
+                edit["changes"] = changes
+                self.assertEqual(merge_set.ticked_boxes_of_edit(edit).actions, ())
         edit = comment_edit(dashboard_text(), dashboard_text(Action.MERGE))
         del edit["changes"]
         self.assertEqual(merge_set.ticked_boxes_of_edit(edit).actions, ())
