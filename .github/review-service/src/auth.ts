@@ -91,17 +91,26 @@ export async function sessionCookie(session: Session, config: Config): Promise<s
   return cookie(SESSION_COOKIE, await signValue(session, config.sessionSigningKey), SESSION_LIFETIME_SECONDS);
 }
 
+// True for a text that a browser reads as a path of the site. A browser
+// reads "//host" as another host, and reads a backslash as a slash.
+function isPathOfSite(text: string): boolean {
+  return text.startsWith("/") && !text.startsWith("//") && !text.includes("\\");
+}
+
 // A path of the site that is safe as the target of a redirect. Another
-// origin, a protocol-relative URL or a path of the sign-in gives "/".
+// origin, a protocol-relative URL or a path of the sign-in gives "/". The
+// path is checked again after the URL parser removed its dot segments,
+// because "/.//host" becomes "//host".
 export function safeReturnPath(candidate: string | null): string {
-  if (candidate === null || !candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) {
+  if (candidate === null || !isPathOfSite(candidate)) {
     return "/";
   }
   const url = new URL(candidate, ORIGIN);
-  if (url.origin !== ORIGIN || url.pathname.startsWith("/auth/")) {
+  const path = `${url.pathname}${url.search}`;
+  if (url.origin !== ORIGIN || !isPathOfSite(path) || url.pathname.startsWith("/auth/")) {
     return "/";
   }
-  return `${url.pathname}${url.search}`;
+  return path;
 }
 
 export function loginUrl(returnTo: string): string {

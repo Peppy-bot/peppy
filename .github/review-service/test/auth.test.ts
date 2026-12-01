@@ -299,19 +299,38 @@ describe("the page to come back to after the sign-in", () => {
     expect(safeReturnPath(null)).toBe("/");
   });
 
-  it.each(["https://evil.example/", "//evil.example/", "/\\evil.example", "evil", "/auth/login", "/auth/callback?code=1", "javascript:alert(1)"])(
-    "is the dashboard for %s",
-    (candidate) => {
-      expect(safeReturnPath(candidate)).toBe("/");
-    },
-  );
+  it.each([
+    "https://evil.example/",
+    "//evil.example/",
+    "/\\evil.example",
+    "evil",
+    "/auth/login",
+    "/auth/callback?code=1",
+    "/x/../auth/login",
+    "javascript:alert(1)",
+    "/.//evil.example",
+    "/..//evil.example",
+    "/%2e//evil.example",
+    "/a/..//evil.example",
+    "/sets/..//evil.example/?x=1",
+  ])("is the dashboard for %s", (candidate) => {
+    expect(safeReturnPath(candidate)).toBe("/");
+  });
+
+  it("is the path that a browser asks for, with its dot segments removed", () => {
+    expect(safeReturnPath("/sets/./set-0123456789ab/")).toBe("/sets/set-0123456789ab/");
+    expect(safeReturnPath("/a/../sets/set-0123456789ab/rounds/2/")).toBe("/sets/set-0123456789ab/rounds/2/");
+  });
 
   it("is kept through the sign-in only when it is safe", async () => {
     harness.github.addUser("code-1", MEMBER);
+    harness.github.addUser("code-2", MEMBER);
 
-    const response = await signIn("code-1", "https://evil.example/");
+    const otherOrigin = await signIn("code-1", "https://evil.example/");
+    const dotSegments = await signIn("code-2", "/.//evil.example");
 
-    expect(response.headers.get("Location")).toBe("/");
+    expect(otherOrigin.headers.get("Location")).toBe("/");
+    expect(dotSegments.headers.get("Location")).toBe("/");
   });
 });
 
