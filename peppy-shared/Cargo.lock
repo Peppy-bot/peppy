@@ -625,6 +625,7 @@ dependencies = [
  "askama",
  "git2",
  "peppy-config-model",
+ "tempfile",
 ]
 
 [[package]]
