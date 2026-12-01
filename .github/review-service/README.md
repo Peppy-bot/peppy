@@ -1,0 +1,140 @@
+# Review service of OpenCodeReview
+
+The review service is a Cloudflare Worker with a D1 database. It is served at `https://review.peppy.bot`. It holds the findings of the OpenCodeReview review of each set of pull requests of the organization `Peppy-bot`, and shows them to the members of the teams `peppy-devs` and `peppy-super-admin` alone.
+
+The workflow `OpenCodeReview set` of `peppy-superproject` sends each round of a review to the service. The service stores the round and, as the GitHub App `peppy-open-code-review`, writes on each pull request of the set:
+
+- one summary comment, with the link to the review, the counts of the open findings and a state marker for the merge-set bot,
+- the commit status `open-code-review`,
+- the approval of the App, when no finding of the set is open, and the dismissal of that approval when a finding is open again.
+
+No text of a finding, no file path, no code excerpt and no suggestion goes to GitHub in a comment, a status or a review. The code of a suggestion goes to GitHub only when a user applies it, in the commit on the branch of the pull request.
+
+## What a user does on the site
+
+- The dashboard (`/`) lists the sets that have an open pull request, the newest first. Its filters select a repository and a state, and show the other sets.
+- The set page (`/sets/<key>/`) shows the newest round of a set: its pull requests, its warnings, its earlier rounds and its findings.
+- The round page (`/sets/<key>/rounds/<n>/`) shows what one round read, the findings that it reported first and the findings that it judged addressed.
+- A user with write access to the repository of a finding marks the finding "Will not fix" with a reason, reopens a marked finding, or applies selected suggestions. The service does the change at once, with no GitHub Actions run.
+
+## Routes
+
+CI endpoints, with `Authorization: Bearer <token>`:
+
+| Route | Token | What it does |
+| --- | --- | --- |
+| `GET /api/sets/<key>/context` | `REVIEW_SERVICE_READ_TOKEN` | Gives the newest round of a set, its pull requests, and its findings that are not addressed. |
+| `POST /api/rounds` | `REVIEW_SERVICE_WRITE_TOKEN` | Stores a round, then does the GitHub updates. |
+| `POST /api/rounds/failed` | `REVIEW_SERVICE_WRITE_TOKEN` | Records a review that did not complete, then does the GitHub updates. |
+
+Browser routes:
+
+| Route | What it does |
+| --- | --- |
+| `GET /auth/login` | Starts the sign-in with GitHub. |
+| `GET /auth/callback` | Ends the sign-in and gives the session cookie. |
+| `POST /auth/logout` | Ends the session. |
+| `GET /` | The dashboard. Query: `repository`, `state`, `page`. |
+| `GET /sets/<key>/` | The set page. |
+| `GET /sets/<key>/rounds/<n>/` | The round page. |
+| `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. |
+| `POST /sets/<key>/findings/<id>/reopen` | Reopens a marked finding. Form field: `reason`, which can be empty. |
+| `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. |
+| `GET /static/review.css`, `GET /static/review.js` | The stylesheet and the script of the pages. |
+| `GET /healthz` | Answers `ok`. It needs no sign-in. |
+
+Each browser route but `/auth/login`, `/auth/callback` and `/healthz` needs a session. A browser with no session goes to the sign-in. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request.
+
+Each answer has the header `Content-Security-Policy: default-src 'self'; base-uri 'none'; frame-ancestors 'none'`. The pages have no inline script and no inline style.
+
+## How a report is stored
+
+D1 has no transaction that stays open between two calls. The service reads the set, decides, and writes each report in one `db.batch`, which D1 runs as one transaction. The first statement of the batch writes the set only when the set is as the service read it (the column `report_revision`). When another report wrote the set in that time, a constraint refuses the statement, D1 changes nothing, and the service reads the set again.
+
+The run of a report (`run.id`, then `run.attempt`) gives the order of the reports of a set. A report of an earlier run is stale and gets HTTP 409. A round that is sent again gets HTTP 200 with the same round, and the service does its GitHub updates again.
+
+A fault of GitHub after the round is stored does not lose the round. The answer of the report lists each fault in `github_errors`.
+
+## Tables
+
+The migrations are in `migrations/`. A delete of a row of `sets` deletes each row that refers to it.
+
+| Table | What it holds |
+| --- | --- |
+| `sets` | One row for each set or pull request alone: its key, its branch, the number of its newest round, the result and the run of its newest report. |
+| `set_pull_requests` | The pull requests of a set: what the newest round gave each one (head, base branch, status, `in_set`), what GitHub gave when the service last read it, and what the App wrote on it (comment, approval). |
+| `rounds` | One row for each round: its run, its model, the heads that it read and its warnings. |
+| `findings` | The findings, each with its state: `open`, `will_not_fix`, `addressed` or `out_of_set`. |
+| `finding_events` | The history of each finding: addressed, marked, reopened, out of the set, in the set again, suggestion applied. |
+
+D1 refuses a row above 2 000 000 bytes. The service refuses a report with a finding above 1 000 000 bytes in its stored form, and a report whose warnings are above 1 000 000 bytes.
+
+## Daily work
+
+The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first.
+
+## Secrets
+
+The Worker reads these secrets. A person sets each one with `npx wrangler secret put <NAME> --name peppy-open-code-review`. No secret is in the repository or in the Terraform state.
+
+| Secret | What it is |
+| --- | --- |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | The OAuth App of `Peppy-bot` for the sign-in. Its callback URL is `https://review.peppy.bot/auth/callback`. |
+| `SESSION_SIGNING_KEY` | The key that signs the session cookie. Use 32 random bytes or more. A new key ends each session. |
+| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App `peppy-open-code-review`. The key is the PEM that GitHub gives (PKCS#1). A PEM of PKCS#8 is also accepted. |
+| `REVIEW_SERVICE_READ_TOKEN`, `REVIEW_SERVICE_WRITE_TOKEN` | The bearer tokens of the CI endpoints. The environment `open-code-review` of `peppy-superproject` holds the same values. |
+
+While a secret is not set, the service answers HTTP 503 on each route but `/healthz`.
+
+The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
+
+## Source
+
+| File | What it holds |
+| --- | --- |
+| `src/index.ts` | The entry of the Worker: the `fetch` handler and the `scheduled` handler. |
+| `src/constants.ts` | The organization, the origin, the repositories with their integration branches, the teams and the limits. |
+| `src/keys.ts` | The canonical key of a set. |
+| `src/parse.ts`, `src/reports.ts`, `src/forms.ts` | The parsers of the request bodies and of the forms. |
+| `src/store.ts` | The D1 store. |
+| `src/api.ts` | The CI endpoints. |
+| `src/github.ts` | The calls to GitHub and the tokens of the App. |
+| `src/approval.ts`, `src/summary.ts`, `src/sync.ts` | The decisions on the approval, the summary comment, and the GitHub updates. |
+| `src/auth.ts`, `src/crypto.ts` | The sign-in, the session, and the cryptography. |
+| `src/suggestions.ts` | The apply of suggestions. |
+| `src/browser.ts`, `src/pages/` | The browser routes and the pages. |
+| `src/scheduled.ts` | The daily work. |
+
+The clock, the random source and the outbound `fetch` are parameters of the service (`createService` in `src/index.ts`).
+
+## Tests
+
+```sh
+npm ci
+npm run typecheck
+npm test
+```
+
+`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. It then runs the tests of `scripts/` with the test runner of Node.
+
+The job `review-service` of the workflow `Tests` runs the same commands on each change.
+
+## Deploy
+
+The stack `cloudflare/review` of `Peppy-bot/infraops` owns the Worker `peppy-open-code-review`, its D1 database, its custom domain `review.peppy.bot` and its cron trigger. It ignores the code of the Worker. The workflow `Review service` (`.github/workflows/review-service.yml`) deploys the code on each push to `dev` that changes this directory.
+
+The deploy job:
+
+1. installs the pinned dependencies and runs the type check and the tests,
+2. writes `wrangler.deploy.json`, which is `wrangler.json` with the identifier of the D1 database from the variable `REVIEW_SERVICE_D1_DATABASE_ID` (`scripts/write-deploy-config.mjs`),
+3. applies the migrations to the D1 database (`wrangler d1 migrations apply DB --remote`),
+4. deploys the Worker (`wrangler deploy`),
+5. checks that `/healthz` answers `ok` and that a CI endpoint answers HTTP 401 to a request with no token.
+
+`wrangler.json` names no route and no cron trigger. Wrangler changes the routes, the custom domains and the cron triggers of a Worker only when its configuration names them, so a deploy keeps the ones of the stack. A deploy sets the D1 binding `DB`, the compatibility date, `workers_dev` and `preview_urls` (both off) and the Workers Logs setting from `wrangler.json`. A deploy keeps the secrets of the Worker. It fails, with the names of the secrets, when a secret that `wrangler.json` requires is not set.
+
+The job runs in the GitHub environment `open-code-review-service`, which only the branch `dev` reaches. The environment holds the secret `CLOUDFLARE_API_TOKEN` (a token that can edit the Workers scripts and the D1 databases of the account) and the variables `CLOUDFLARE_ACCOUNT_ID` and `REVIEW_SERVICE_D1_DATABASE_ID`.
+
+## Look of the pages
+
+The look of the pages comes from the viewer of OpenCodeReview (`alibaba/open-code-review`, Apache-2.0). The file `NOTICE` names the files that this service derives from it.
