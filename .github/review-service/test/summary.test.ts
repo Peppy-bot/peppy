@@ -220,6 +220,21 @@ describe("what the service sends to GitHub", () => {
     expect(harness.github.commentsOf("private-nodes-hub", 7)).toHaveLength(1);
   });
 
+  it("keeps one comment on a pull request that gets another key", async () => {
+    await harness.postRound(setRound({ run: 100, pulls: [{ repository: "peppy", number: 12, head: sha("a") }] }));
+    const [first] = harness.github.commentsOf("peppy", 12);
+    harness.github.pull("peppy", 12).base = "release";
+
+    await harness.postRound(pullRound({ run: 101, pulls: [{ repository: "peppy", number: 12, head: sha("a"), base_branch: "release" }] }));
+    await harness.postRound(pullRound({ run: 102, pulls: [{ repository: "peppy", number: 12, head: sha("a"), base_branch: "release" }] }));
+
+    const comments = harness.github.commentsOf("peppy", 12);
+    expect(comments.map((comment) => comment.id)).toEqual([first?.id]);
+    expect(comments[0]?.body).toContain("Pull request alone, round 2, head `aaaaaaa`.");
+    expect(comments[0]?.body).toContain('"key":"pull-peppy-12","round":2');
+    expect(harness.github.requestsTo("POST", /\/issues\/12\/comments$/)).toHaveLength(1);
+  });
+
   it("writes the comment of a pull request alone", async () => {
     harness.github.addPull({ repository: "landing-page", number: 4, head: sha("c") });
 

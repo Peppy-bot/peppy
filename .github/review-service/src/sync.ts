@@ -20,6 +20,7 @@ import {
   readOpenCounts,
   readPulls,
   readSet,
+  readSummaryCommentOfPull,
   recordApproval,
   recordPullObservation,
   recordSummaryComment,
@@ -106,6 +107,9 @@ async function writeStatus(
   });
 }
 
+// Writes the one summary comment of the pull request: it updates the comment
+// that the service holds for the pull request, in this set or in another
+// one, and it makes a new comment when GitHub does not hold that one.
 async function writeSummaryComment(
   context: Context,
   client: GitHubClient,
@@ -124,13 +128,13 @@ async function writeSummaryComment(
     openOfPull: state.openCounts.ofPull(pull.repository, pull.number),
     openOfSet: state.openCounts.total(),
   });
-  const isUpdated =
-    pull.summary_comment_id !== null && (await client.updateComment(pull.repository, pull.summary_comment_id, body));
-  if (isUpdated) {
-    return;
+  const knownId =
+    pull.summary_comment_id ?? (await readSummaryCommentOfPull(context.db, pull.repository, pull.number));
+  const isUpdated = knownId !== null && (await client.updateComment(pull.repository, knownId, body));
+  const commentId = isUpdated ? knownId : await client.createComment(pull.repository, pull.number, body);
+  if (commentId !== pull.summary_comment_id) {
+    await recordSummaryComment(context.db, pull, commentId);
   }
-  const commentId = await client.createComment(pull.repository, pull.number, body);
-  await recordSummaryComment(context.db, pull, commentId);
 }
 
 // The approval of the App that stands on the pull request: the one at the

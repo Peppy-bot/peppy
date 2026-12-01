@@ -721,6 +721,24 @@ export async function recordPullObservation(
     .run();
 }
 
+// The summary comment of a pull request that a row of another set holds, or
+// null. A pull request gets another key when its base branch or the name of
+// its branch changes, and it keeps its one comment.
+export async function readSummaryCommentOfPull(
+  db: D1Database,
+  repository: string,
+  number: number,
+): Promise<number | null> {
+  const row = await db
+    .prepare(
+      `SELECT MAX(summary_comment_id) AS comment_id FROM set_pull_requests
+       WHERE repository = ?1 AND number = ?2 AND summary_comment_id IS NOT NULL`,
+    )
+    .bind(repository, number)
+    .first<{ comment_id: number | null }>();
+  return row?.comment_id ?? null;
+}
+
 export async function recordSummaryComment(
   db: D1Database,
   pull: { set_key: SetKey; repository: string; number: number },
