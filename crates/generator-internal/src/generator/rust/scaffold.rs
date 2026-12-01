@@ -952,11 +952,9 @@ mod tests {
         }
     }
 
-    /// A vendored crate is a dependency of a node and has no workspace above
-    /// it, and cargo refuses a manifest that takes a value from a workspace
-    /// it cannot find. So the manifest of each vendored crate takes none.
-    #[test]
-    fn no_vendored_manifest_takes_a_value_from_a_workspace() {
+    /// The manifest of each vendored crate as `node init` and `node sync` give
+    /// it to a node, each with the directory of its crate.
+    fn vendored_manifests() -> Vec<(PathBuf, toml::Table)> {
         let root = tempfile::TempDir::new().unwrap();
         let peppy_dirs = daemon_config::consts::PeppyDirs::new(root.path().join("peppy"));
         let node_libs_dir = root.path().join("node").join("libs");
@@ -970,10 +968,22 @@ mod tests {
         )
         .unwrap();
 
-        for vendored in &VENDORED_CRATES {
-            let manifest_path = node_libs_dir.join(vendored.dir_name).join("Cargo.toml");
-            let manifest: toml::Table =
-                fs::read_to_string(&manifest_path).unwrap().parse().unwrap();
+        VENDORED_CRATES
+            .iter()
+            .map(|vendored| {
+                let manifest_path = node_libs_dir.join(vendored.dir_name).join("Cargo.toml");
+                let manifest = fs::read_to_string(&manifest_path).unwrap().parse().unwrap();
+                (PathBuf::from(vendored.dir_name), manifest)
+            })
+            .collect()
+    }
+
+    /// A vendored crate is a dependency of a node and has no workspace above
+    /// it, and cargo refuses a manifest that takes a value from a workspace
+    /// it cannot find. So the manifest of each vendored crate takes none.
+    #[test]
+    fn no_vendored_manifest_takes_a_value_from_a_workspace() {
+        for (crate_dir, manifest) in vendored_manifests() {
             let mut taken = Vec::new();
             collect_tables_taken_from_a_workspace(
                 &toml::Value::Table(manifest),
@@ -982,10 +992,157 @@ mod tests {
             );
             assert!(
                 taken.is_empty(),
-                "{} takes {taken:?} from a workspace",
-                manifest_path.display()
+                "the vendored {} takes {taken:?} from a workspace",
+                crate_dir.display()
             );
         }
+    }
+
+    /// The repository of zenoh for the shared crates: the fork of Peppy.
+    const ZENOH_FORK: &str = "https://github.com/Peppy-bot/zenoh";
+
+    /// Whether `tag` names a release of the zenoh fork: `<version>-<n>`, with a
+    /// `<major>.<minor>.<patch>` version and a release number from 1.
+    fn is_zenoh_fork_release(tag: &str) -> bool {
+        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let Some((version, number)) = tag.rsplit_once('-') else {
+            return false;
+        };
+        let parts: Vec<&str> = version.split('.').collect();
+        parts.len() == 3
+            && parts.iter().all(|part| is_number(part))
+            && is_number(number)
+            && !number.starts_with('0')
+    }
+
+    #[test]
+    fn a_zenoh_fork_release_is_a_version_and_a_number_from_1() {
+        for release in ["1.10.2-1", "1.10.2-10", "2.0.0-3"] {
+            assert!(is_zenoh_fork_release(release), "{release}");
+        }
+        for other in [
+            "1.10.2",
+            "1.10.2-0",
+            "1.10.2-01",
+            "1.10.2-rc.1",
+            "1.10-1",
+            "main",
+            "1.10.2-",
+        ] {
+            assert!(!is_zenoh_fork_release(other), "{other}");
+        }
+    }
+
+    /// The release of the zenoh fork that `dependency` names: its `tag`, when
+    /// it takes the fork by a release tag alone. `None` for anything else:
+    /// another repository, a `branch` or a `rev`, a tag that is not a release,
+    /// a version of the registry.
+    fn release_of(dependency: &toml::Value) -> Option<String> {
+        let dependency = dependency.as_table()?;
+        let from_the_fork = dependency.get("git").and_then(toml::Value::as_str) == Some(ZENOH_FORK);
+        let moves = dependency.contains_key("branch") || dependency.contains_key("rev");
+        let tag = dependency.get("tag").and_then(toml::Value::as_str)?;
+        (from_the_fork && !moves && is_zenoh_fork_release(tag)).then(|| tag.to_string())
+    }
+
+    #[test]
+    fn only_a_release_tag_of_the_fork_names_a_release() {
+        let dependency = |toml: &str| toml::Value::Table(toml.parse().expect("a dependency table"));
+        assert_eq!(
+            release_of(&dependency(&format!(
+                "git = \"{ZENOH_FORK}\"\ntag = \"1.10.2-1\"\noptional = true"
+            ))),
+            Some("1.10.2-1".to_string())
+        );
+        for other in [
+            format!("git = \"{ZENOH_FORK}\"\nbranch = \"main\""),
+            format!("git = \"{ZENOH_FORK}\"\nrev = \"2e802a3c\""),
+            format!("git = \"{ZENOH_FORK}\"\ntag = \"1.10.2-1\"\nbranch = \"main\""),
+            format!("git = \"{ZENOH_FORK}\"\ntag = \"1.10.2\""),
+            format!("git = \"{ZENOH_FORK}\""),
+            "git = \"https://github.com/eclipse-zenoh/zenoh\"\ntag = \"1.10.2-1\"".to_string(),
+            "version = \"=1.10.2\"".to_string(),
+        ] {
+            assert_eq!(release_of(&dependency(&other)), None, "{other}");
+        }
+        assert_eq!(release_of(&toml::Value::String("1.10.2".to_string())), None);
+    }
+
+    /// Each zenoh dependency of `manifest` (`dependencies`, `build-dependencies`
+    /// and their target-specific tables), as its trail and its value.
+    fn zenoh_dependencies(manifest: &toml::Table) -> Vec<(String, toml::Value)> {
+        let mut tables: Vec<(String, &toml::Table)> = Vec::new();
+        for kind in ["dependencies", "build-dependencies"] {
+            if let Some(table) = manifest.get(kind).and_then(toml::Value::as_table) {
+                tables.push((kind.to_string(), table));
+            }
+        }
+        for (target, spec) in manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+        {
+            for kind in ["dependencies", "build-dependencies"] {
+                if let Some(table) = spec.get(kind).and_then(toml::Value::as_table) {
+                    tables.push((format!("target.{target}.{kind}"), table));
+                }
+            }
+        }
+        tables
+            .into_iter()
+            .flat_map(|(trail, table)| {
+                table.iter().filter_map(move |(name, dependency)| {
+                    let package = dependency
+                        .get("package")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or(name);
+                    (package == "zenoh" || package.starts_with("zenoh-"))
+                        .then(|| (format!("{trail}.{name}"), dependency.clone()))
+                })
+            })
+            .collect()
+    }
+
+    /// A node resolves the zenoh of its vendored crates at its first build,
+    /// and again at the build after a `node sync` that gives it new ones. A
+    /// release tag of the zenoh fork never moves, so the node gets the zenoh
+    /// that this peppy is built and tested with, and its daemon and zenohd
+    /// run. A branch gives the commit that the branch holds at that build, and
+    /// a version of the registry gives upstream zenoh, not the fork.
+    #[test]
+    fn every_vendored_zenoh_dependency_names_one_release_of_the_fork() {
+        let mut releases = BTreeMap::new();
+        let mut violations = Vec::new();
+        for (crate_dir, manifest) in vendored_manifests() {
+            for (trail, dependency) in zenoh_dependencies(&manifest) {
+                let at = format!("{}: {trail}", crate_dir.display());
+                let Some(release) = release_of(&dependency) else {
+                    violations.push(format!("  {at} = {dependency}"));
+                    continue;
+                };
+                releases.insert(at, release);
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "each zenoh dependency of a vendored crate names a release tag of \
+             {ZENOH_FORK} (`tag = \"<version>-<n>\"`), with no `branch` and no `rev`:\n{}",
+            violations.join("\n")
+        );
+        assert!(
+            releases
+                .keys()
+                .any(|at| at.starts_with("peppy-messaging-interface:")),
+            "pmi has a zenoh dependency, so this check reads the vendored manifests: {releases:?}"
+        );
+        let distinct: std::collections::BTreeSet<&String> = releases.values().collect();
+        assert_eq!(
+            distinct.len(),
+            1,
+            "the vendored crates name one release of the fork, so that one zenoh \
+             build serves a node: {releases:?}"
+        );
     }
 
     #[test]

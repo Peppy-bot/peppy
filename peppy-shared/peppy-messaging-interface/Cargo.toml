@@ -41,13 +41,20 @@ base64 = "0.23"
 thiserror = "2.0"
 
 # Optional deps
-# Exact-pinned; peppylib pins the same `=1.10.2` in its [dev-dependencies] so
-# its test binaries share this build: bump the two together.
-zenoh = { version = "=1.10.2", optional = true }
+# zenoh comes from a release of the fork Peppy-bot/zenoh, named by its tag
+# `<version>-<n>` (PEPPY.md of the fork), and Cargo.lock holds its commit. A
+# release tag never moves, so a node that gets this manifest from `peppy node
+# init` or `peppy node sync` builds with the same zenoh. The `zenoh-ext` below,
+# the [dev-dependencies] of peppylib and the `zenoh-keyexpr` of
+# peppy-config-model name the same release, so that one zenoh build serves the
+# whole tree: change the four together. The build script builds zenohd from the
+# same commit (`build_zenoh`).
+zenoh = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-2", optional = true }
 # The publisher and subscriber of a retaining topic. Its `unstable` feature
-# also enables `zenoh/unstable` and `zenoh/internal` for the whole build. It
-# requires the exact `zenoh` version above, so bump the two together.
-zenoh-ext = { version = "=1.10.2", features = ["unstable"], optional = true }
+# also enables `zenoh/unstable` and `zenoh/internal` for the whole build.
+zenoh-ext = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-2", features = [
+    "unstable",
+], optional = true }
 # Raw-TLS reachability probe (`probe_tls_reachable`): a real rustls handshake to
 # verify a federation link validates (zenoh client-mode `open` is not a usable
 # signal). Versions match what zenoh 1.10 already resolves (rustls 0.23.46,
@@ -77,6 +84,7 @@ tokio = { version = "1", features = [
     "rt",
     "macros",
     "net",
+    "io-util",
     "time",
     "test-util",
 ] }
@@ -106,7 +114,8 @@ zenoh = [
 # Router management: spawn and supervise the external zenohd daemon process
 # (ZenohdFacade, ZenohdInstance, RouterHealthChecker, ZenohAdapter::with_router).
 router = ["zenoh"]
-# Also compile the external zenohd daemon from source at build time (pinned to
-# the workspace-resolved zenoh version) and cache it via build.rs. Off in the
+# Also compile the external zenohd daemon from source at build time (from the
+# commit of zenoh that the lockfiles above pmi hold, which must agree) and cache
+# it via build.rs. Off in the
 # default build so ordinary consumers skip the (multi-minute) compile.
 build_zenoh = ["router", "dep:build-helpers"]

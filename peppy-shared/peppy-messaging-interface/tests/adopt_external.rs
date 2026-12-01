@@ -5,6 +5,7 @@ use pmi::{
     ZenohNetProtocol,
 };
 use std::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt;
 
 fn unused_ephemeral_port() -> (u16, TcpListener) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("reserve an ephemeral port");
@@ -112,23 +113,31 @@ async fn adopts_a_responsive_external_router_without_owning_it() {
         .expect("operator-managed router A remains available after B is dropped");
 }
 
+/// A process that holds the router port and answers in another protocol
+/// (here an HTTP error, then the end of the connection) is not adopted: the
+/// open of the zenoh probe fails on that answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_a_non_zenoh_process_holding_the_router_port() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind non-zenoh listener");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind non-zenoh listener");
     let port = listener.local_addr().expect("read local address").port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        }
+    });
     let mut adapter = external_router_adapter(port);
 
     let error = adapter
         .start_router()
         .await
-        .expect_err("a raw TCP listener is not a responsive zenoh router");
+        .expect_err("an HTTP server is not a responsive zenoh router");
     assert!(
         error.to_string().contains("not a responsive Zenoh router"),
         "unexpected error: {error}"
     );
     assert!(!adapter.router_is_adopted());
-
-    drop(listener);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

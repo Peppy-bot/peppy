@@ -201,6 +201,7 @@ fn run_cargo_on_generated_crate(output_dir: &Path, subcommand: &str, extra_args:
     let target_dir = stable_test_target_dir();
     fs::create_dir_all(&target_dir).expect("failed to create stable test target directory");
     rename_peppygen_package(output_dir);
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), output_dir);
 
     // Held until this function returns, so the cargo run below happens under
     // the lock.

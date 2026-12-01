@@ -79,10 +79,10 @@ pub use wire::{
 
 pub use adapters::mock::{MockAdapter, MockInstance};
 
-#[cfg(feature = "zenoh")]
-pub use adapters::zenoh::ZenohAdapter;
 #[cfg(feature = "router")]
 pub use adapters::zenoh::ZenohdInstance;
+#[cfg(feature = "zenoh")]
+pub use adapters::zenoh::{LinkEvent, LinkWatch, LinkedNode, NodeId, NodeRole, ZenohAdapter};
 #[cfg(feature = "router")]
 pub use zenohd::RouterHealthChecker;
 #[cfg(feature = "router")]

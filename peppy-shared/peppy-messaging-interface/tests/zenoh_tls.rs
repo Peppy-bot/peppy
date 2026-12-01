@@ -16,15 +16,17 @@ mod common;
 
 mod zenoh_tls_tests {
     use crate::common::{
-        ZENOH_SERIAL, next_message, receiver, sender, start_session_with_retry,
-        wait_for_subscriber_discovery,
+        RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, open_client, open_peer, receiver,
+        sender, started, test_node_target, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
         ConnectIdentity, Messenger, MessengerAdapter, MessengerBackend, MessengerPublisher,
-        Payload, PublisherQoS, RouterId, SubscriberBufferSizes, SubscriberQoS, Subscription,
+        Payload, ProducerRef, PublisherQoS, RouterId, ServiceKind, ServiceQueryKind,
+        ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes, SubscriberQoS, Subscription,
         TlsConfig, TopicBuffer, ZenohAdapter, ZenohNetProtocol, probe_tls_reachable,
+        render_router_config,
     };
     use std::io::Write;
     use std::path::PathBuf;
@@ -128,10 +130,17 @@ mod zenoh_tls_tests {
         connect_endpoints: Vec<String>,
         tls: TlsConfig,
     ) -> (Messenger, u16) {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve port");
-        let port = listener.local_addr().expect("local addr").port();
-        drop(listener);
+        start_router_as(protocol, connect_endpoints, tls, RouterId::generate()).await
+    }
 
+    /// [`start_router`] under the zenoh id `router_id`.
+    async fn start_router_as(
+        protocol: ZenohNetProtocol,
+        connect_endpoints: Vec<String>,
+        tls: TlsConfig,
+        router_id: RouterId,
+    ) -> (Messenger, u16) {
+        let port = free_port();
         let adapter = ZenohAdapter::with_router(
             protocol,
             "127.0.0.1",
@@ -140,7 +149,7 @@ mod zenoh_tls_tests {
             SubscriberBufferSizes::default(),
             connect_endpoints,
             Some(tls),
-            RouterId::generate(),
+            router_id,
         )
         .expect("build router adapter");
         let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
@@ -148,14 +157,17 @@ mod zenoh_tls_tests {
         (messenger, port)
     }
 
-    /// Opens a `tls/` client session, retrying briefly while the router's TLS
-    /// listener finishes settling after the TCP socket starts accepting.
+    /// A port of `127.0.0.1` that no listener holds now.
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve port");
+        listener.local_addr().expect("local addr").port()
+    }
+
+    /// Opens a `tls/` client session. A router that `start_router` returned
+    /// accepts it: the router listens, and the open waits for the handshake.
     async fn open_tls_client(port: u16, tls: &TlsConfig) -> ZenohAdapter {
-        start_session_with_retry(
-            || ZenohAdapter::connect_to_tls("127.0.0.1", port, tls.clone()).expect("adapter"),
-            &format!("a tls client session on 127.0.0.1:{port}"),
-        )
-        .await
+        started(ZenohAdapter::connect_to_tls("127.0.0.1", port, tls.clone()).expect("adapter"))
+            .await
     }
 
     /// Starts a `zenohd` router that serves local clients over plaintext `tcp/`
@@ -168,16 +180,6 @@ mod zenoh_tls_tests {
             ZenohNetProtocol::Tcp,
             vec![format!("tls/127.0.0.1:{remote_port}")],
             upstream_tls,
-        )
-        .await
-    }
-
-    /// Opens a plaintext `tcp/` client session to a local router, retrying while
-    /// the listener settles.
-    async fn open_plaintext_client(port: u16) -> ZenohAdapter {
-        start_session_with_retry(
-            || ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", port).expect("adapter"),
-            &format!("a plaintext client session on 127.0.0.1:{port}"),
         )
         .await
     }
@@ -205,7 +207,7 @@ mod zenoh_tls_tests {
             .expect("subscribe over tls");
 
         let mut publisher = open_tls_client(port, &client_tls).await;
-        wait_for_subscriber_discovery().await;
+        wait_for_subscriber(&publisher, &sender(TOPIC)).await;
         publisher
             .publish_topic(
                 &sender(TOPIC),
@@ -226,15 +228,19 @@ mod zenoh_tls_tests {
 
     /// Negative path: a client that does NOT trust the router's CA (no
     /// `root_ca_certificate`, so zenoh falls back to system WebPKI roots, which
-    /// do not include the private `minica` CA) cannot establish a usable link:
-    /// it must receive nothing, while a properly-trusting publisher's message
-    /// flows. Proves cert validation is actually enforced (not bypassed).
+    /// do not include the private `minica` CA) cannot open a session: a client
+    /// session opens only through a link to its router, and the TLS handshake
+    /// of that link fails. Proves cert validation is actually enforced (not
+    /// bypassed).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn tls_client_with_untrusted_ca_receives_nothing() {
-        const TOPIC: &str = "tls_untrusted";
+    async fn a_tls_client_that_does_not_trust_the_router_ca_does_not_open() {
         let _lock = ZENOH_SERIAL.lock().await;
         let certs = write_certs();
         let (router, port) = start_tls_router(&certs).await;
+
+        // A trusting client opens: the router serves TLS, so the refused open
+        // below is the untrusted CA's doing.
+        drop(open_tls_client(port, &trusting_client_tls(&certs)).await);
 
         // Untrusted: no CA provided → WebPKI roots → the minica server cert is
         // not trusted → the TLS link to the router cannot be validated.
@@ -242,56 +248,12 @@ mod zenoh_tls_tests {
             verify_name_on_connect: false,
             ..TlsConfig::default()
         };
-
-        // Confirm the router's TLS listener is actually up *first* (a trusting
-        // client opens, retrying while it settles, then is dropped). Otherwise a
-        // `start_session` error below could be the router still starting rather
-        // than the untrusted CA being rejected, making a readiness failure look
-        // like the intended negative result. Same retry pattern as the trusted
-        // and plaintext opens in this file.
-        drop(open_tls_client(port, &trusting_client_tls(&certs)).await);
-
         let mut subscriber =
             ZenohAdapter::connect_to_tls("127.0.0.1", port, untrusted).expect("build adapter");
-        // In client mode `zenoh::open` succeeds even if the link can't be
-        // validated (the failure is async: no data ever flows). The router is
-        // known to be up at this point, so an error here can only be the
-        // untrusted CA, a strictly stronger negative result.
-        if subscriber.start_session().await.is_err() {
-            return;
-        }
-        let subscription = subscriber
-            .subscribe_topic(
-                &receiver(TOPIC),
-                SubscriberQoS::Standard,
-                TopicRetention::LiveOnly,
-                TopicBuffer::Backpressure,
-            )
+        subscriber
+            .start_session()
             .await
-            .expect("subscribe (local declare succeeds even with a dead link)");
-
-        // A correctly-trusting publisher proves traffic *is* flowing on the
-        // router, so a no-delivery result is the untrusted link's fault, not a
-        // dead test.
-        let mut publisher = open_tls_client(port, &trusting_client_tls(&certs)).await;
-        wait_for_subscriber_discovery().await;
-        publisher
-            .publish_topic(
-                &sender(TOPIC),
-                Payload::from_bytes(Bytes::from_static(b"should-not-arrive")),
-                PublisherQoS::Standard,
-                true,
-            )
-            .await
-            .expect("publish over trusted tls");
-
-        let delivered = tokio::time::timeout(Duration::from_secs(3), subscription.rx.recv_async())
-            .await
-            .is_ok();
-        assert!(
-            !delivered,
-            "an untrusted-CA subscriber must not receive any message"
-        );
+            .expect_err("a client that does not trust the router's CA must not open a session");
 
         drop(router);
     }
@@ -301,16 +263,19 @@ mod zenoh_tls_tests {
         next_message(subscription, label).await.payload().to_bytes()
     }
 
-    /// How long the inter-router link gets to come up. A link that comes up
-    /// does so in tens of milliseconds; a link that the remote router refuses
-    /// never does, so this is also how long the negative case waits.
+    /// How long the inter-router link gets to come up and route, and how
+    /// long a connection that the remote router refuses gets to end. A link
+    /// that comes up does so in tens of milliseconds, and each router routes
+    /// across it once it computed its routing trees, up to 100 ms later (or
+    /// later on a loaded host). Only a failure reaches it.
     const LINK_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// The federated topology: a *remote* router with `remote_tls`, and a
     /// *local* router (plaintext for its own nodes) that dials it with
-    /// `upstream_tls`. `linked` is whether the local router's admin space
-    /// reported the inter-router link established within [`LINK_TIMEOUT`],
-    /// which is the signal the daemon itself waits on.
+    /// `upstream_tls`. `linked` is whether, within [`LINK_TIMEOUT`] each, the
+    /// local router's link to the remote one was established and the local
+    /// router routed across it (the signal the daemon itself waits on), and
+    /// the trees of the remote router reached the local router.
     struct Federation {
         _remote: Messenger,
         remote_port: u16,
@@ -320,13 +285,21 @@ mod zenoh_tls_tests {
     }
 
     async fn federate(remote_tls: TlsConfig, upstream_tls: TlsConfig) -> Federation {
-        let (remote, remote_port) = start_router_with_tls(remote_tls).await;
+        let remote_id = RouterId::generate();
+        let (remote, remote_port) = start_router_as(
+            ZenohNetProtocol::Tls,
+            Vec::new(),
+            remote_tls,
+            remote_id.clone(),
+        )
+        .await;
         let (local, local_port) = start_federated_router(remote_port, upstream_tls).await;
         let linked = local
             .router_links_probe()
             .expect("a federated router dials an upstream")
             .wait_established(LINK_TIMEOUT)
-            .await;
+            .await
+            && the_remote_trees_reach(local_port, &remote_id).await;
         Federation {
             _remote: remote,
             remote_port,
@@ -334,6 +307,21 @@ mod zenoh_tls_tests {
             local_port,
             linked,
         }
+    }
+
+    /// Whether the trees of the remote router `remote_id` reach the local
+    /// router at `local_port` within [`LINK_TIMEOUT`]. The link probe proves
+    /// the routes of the local router only, and the remote router sends the
+    /// messages of its clients to the local router along its own trees. It
+    /// sends its admin queryable (`@/<remote zid>/**`) along those trees too,
+    /// so a querier of a client of the local router on a key of that admin
+    /// space matches once they reach the local router.
+    async fn the_remote_trees_reach(local_port: u16, remote_id: &RouterId) -> bool {
+        open_client("127.0.0.1", local_port, None)
+            .await
+            .wait_for_matching_queryable(&format!("@/{}/router", remote_id.as_str()), LINK_TIMEOUT)
+            .await
+            .expect("the matching status")
     }
 
     /// Publishes `payload` on `topic` into the REMOTE router over TLS with
@@ -345,7 +333,7 @@ mod zenoh_tls_tests {
         topic: &str,
         payload: &'static [u8],
     ) -> Bytes {
-        let subscriber = open_plaintext_client(federation.local_port).await;
+        let subscriber = open_peer("127.0.0.1", federation.local_port, None).await;
         let subscription = subscriber
             .subscribe_topic(
                 &receiver(topic),
@@ -357,11 +345,9 @@ mod zenoh_tls_tests {
             .expect("subscribe on the local router");
 
         let mut publisher = open_tls_client(federation.remote_port, publisher_tls).await;
-        // The subscription must propagate local-router -> (tls federation) ->
-        // remote-router before the publish; a single discovery wait is too short
-        // for the cross-router hop, so allow a couple of rounds.
-        wait_for_subscriber_discovery().await;
-        wait_for_subscriber_discovery().await;
+        // The subscription propagates local router -> (tls federation) ->
+        // remote router -> publisher before the publish can reach it.
+        wait_for_subscriber(&publisher, &sender(topic)).await;
         publisher
             .publish_topic(
                 &sender(topic),
@@ -440,7 +426,7 @@ mod zenoh_tls_tests {
             .await
             .expect("publish on the remote router");
 
-        let settling = open_plaintext_client(federation.local_port).await;
+        let settling = open_peer("127.0.0.1", federation.local_port, None).await;
         let settled = settling
             .subscribe_topic(
                 &receiver(topic),
@@ -455,7 +441,7 @@ mod zenoh_tls_tests {
             Bytes::from_static(b"retained")
         );
 
-        let subscriber = open_plaintext_client(federation.local_port).await;
+        let subscriber = open_peer("127.0.0.1", federation.local_port, None).await;
         let subscription = subscriber
             .subscribe_topic(
                 &receiver(topic),
@@ -477,6 +463,157 @@ mod zenoh_tls_tests {
             next_payload(&subscription, "the live message").await,
             Bytes::from_static(b"live")
         );
+    }
+
+    /// Once the probe of the local router's links returns, the local router
+    /// routes across the link: a call from a client session of the LOCAL
+    /// router reaches a producer of a client session of the REMOTE router as
+    /// soon as the calling session knows the producer, and its reply comes
+    /// back. The local router routes the call along trees that it computes
+    /// up to 100 ms after the link comes up, or later on a loaded host. It can
+    /// learn the producer before that, because the remote router sends the
+    /// producer along its own trees, so a call that waits for the producer
+    /// alone can get a final reply and no reply.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_federation_routes_a_call_once_its_link_probe_returns_and_the_producer_is_known() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        let certs = write_certs();
+        let target = test_node_target("robot_arm");
+        let producer_receiver = ServiceWireReceiver::new(
+            "server_core",
+            "server_inst",
+            target.clone(),
+            "ping",
+            ServiceKind::Service,
+        )
+        .expect("valid receiver");
+        let caller = ServiceWireSender::new(
+            "caller_core",
+            "caller_inst",
+            Some(&ProducerRef::new("server_core", "server_inst")),
+            target,
+            "ping",
+            ServiceKind::Service,
+        )
+        .expect("valid sender");
+
+        let (_remote, remote_port) =
+            start_router_with_tls(TlsConfig::server(certs.cert.clone(), certs.key.clone())).await;
+        let producer = open_tls_client(remote_port, &trusting_client_tls(&certs)).await;
+        let queryable = producer
+            .listen_service(&producer_receiver)
+            .await
+            .expect("listen on the remote router");
+
+        let (local, local_port) =
+            start_federated_router(remote_port, trusting_client_tls(&certs)).await;
+        assert!(
+            local
+                .router_links_probe()
+                .expect("a federated router dials an upstream")
+                .wait_established(LINK_TIMEOUT)
+                .await,
+            "the local router linked to the remote one"
+        );
+
+        let calling = open_client("127.0.0.1", local_port, None).await;
+        wait_for_queryable(&calling, &producer_receiver).await;
+        let mut replies = calling
+            .call_service(
+                &caller,
+                Payload::from_bytes(Bytes::from_static(b"ping?")),
+                ServiceQueryKind::UserRequest,
+                Some(RECV_TIMEOUT),
+            )
+            .await
+            .expect("call across the federation");
+        let request = next_request(&queryable, "the call across the federation").await;
+        assert_eq!(request.payload.to_bytes(), Bytes::from_static(b"ping?"));
+        request
+            .token
+            .respond_response(Payload::from_bytes(Bytes::from_static(b"pong")))
+            .await
+            .expect("respond");
+        let reply = tokio::time::timeout(RECV_TIMEOUT, replies.rx.recv())
+            .await
+            .expect("timed out waiting for the reply across the federation")
+            .expect("the reply stream closed before the reply");
+        assert_eq!(reply.message().payload(), &Bytes::from_static(b"pong"));
+    }
+
+    /// The probe of the local router's links reads only the admin space of
+    /// the local router: it returns when the remote router refuses each
+    /// admin-space query that comes over a TLS link. The admin space of the
+    /// remote router is on, so the refusal is the only cause of no answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_link_probe_returns_when_the_remote_router_refuses_admin_space_queries() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        assert!(
+            the_link_probe_returns_with_a_remote_router(&[
+                ("adminspace/enabled", "true"),
+                (
+                    "access_control",
+                    r#"{
+                        enabled: true,
+                        default_permission: "allow",
+                        rules: [{
+                            id: "admin_space",
+                            messages: ["query", "declare_queryable", "reply"],
+                            flows: ["ingress"],
+                            permission: "deny",
+                            key_exprs: ["@/**"],
+                        }],
+                        subjects: [{ id: "tls_links", link_protocols: ["tls"] }],
+                        policies: [{ rules: ["admin_space"], subjects: ["tls_links"] }],
+                    }"#,
+                ),
+            ])
+            .await,
+            "the probe must not need an answer from the remote router"
+        );
+    }
+
+    /// The probe of the local router's links reads only the admin space of
+    /// the local router: it returns when the remote router has its admin
+    /// space off.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_link_probe_returns_when_the_remote_router_has_its_admin_space_off() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        assert!(
+            the_link_probe_returns_with_a_remote_router(&[("adminspace/enabled", "false")]).await,
+            "the probe must not need the admin space of the remote router"
+        );
+    }
+
+    /// Federates a local `zenohd` to a remote TLS router that runs in this
+    /// process, from the config that pmi renders with `settings` (key and
+    /// JSON5 value) on top, and returns whether the probe of the local
+    /// router's links returns within [`LINK_TIMEOUT`]. A `zenohd` of pmi
+    /// always has its admin space on and no access control, so the remote
+    /// router is not one.
+    async fn the_link_probe_returns_with_a_remote_router(settings: &[(&str, &str)]) -> bool {
+        let certs = write_certs();
+        let remote_port = free_port();
+        let mut config = zenoh::Config::from_json5(&render_router_config(
+            ZenohNetProtocol::Tls,
+            "127.0.0.1",
+            remote_port,
+            false,
+            Vec::new(),
+            Some(TlsConfig::server(certs.cert.clone(), certs.key.clone())),
+            &RouterId::generate(),
+        ))
+        .expect("the rendered router config");
+        for (key, value) in settings {
+            config.insert_json5(key, value).expect("a router setting");
+        }
+        let _remote = zenoh::open(config).await.expect("open the remote router");
+        let (local, _) = start_federated_router(remote_port, trusting_client_tls(&certs)).await;
+        local
+            .router_links_probe()
+            .expect("a federated router dials an upstream")
+            .wait_established(LINK_TIMEOUT)
+            .await
     }
 
     /// The platform shape end-to-end: the remote router requires client
@@ -507,22 +644,56 @@ mod zenoh_tls_tests {
     }
 
     /// Negative path for mutual TLS: a local router that trusts the remote CA
-    /// but presents no identity is refused by a listener that requires one, so
-    /// no inter-router link is ever established, while an identified client
-    /// proves the remote router is serving.
+    /// but presents no identity is refused by a listener that requires one.
+    /// The local router dials the remote router through [`relay_to`]. An
+    /// established link keeps its connection open, so the end of the relayed
+    /// connection is the refusal. An identified client proves that the remote
+    /// router serves.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_router_requiring_client_certificates_rejects_an_identity_free_link() {
         let _lock = ZENOH_SERIAL.lock().await;
         let certs = write_certs();
+        let (_remote, remote_port) = start_mtls_router(&certs).await;
+        // The remote router serves identified clients, so the refusal below is
+        // the missing identity's doing, not a router still starting.
+        drop(open_tls_client(remote_port, &identified_client_tls(&certs)).await);
 
-        let federation = federate(mtls_server_tls(&certs), trusting_client_tls(&certs)).await;
-        // The remote router is up and serves identified clients, so the absent
-        // link below is the missing identity's doing, not a router still starting.
-        drop(open_tls_client(federation.remote_port, &identified_client_tls(&certs)).await);
-        assert!(
-            !federation.linked,
+        let (relay_port, mut ended) = relay_to(remote_port).await;
+        let (_local, _) = start_federated_router(relay_port, trusting_client_tls(&certs)).await;
+        assert_eq!(
+            tokio::time::timeout(LINK_TIMEOUT, ended.recv()).await,
+            Ok(Some(())),
             "a router without a client certificate must not join an mTLS router"
         );
+    }
+
+    /// Listens on `127.0.0.1` and relays each connection that it accepts to a
+    /// new connection to `target_port`. Returns the port of the relay, and a
+    /// channel that gets `()` each time a relayed connection ends: both ends
+    /// closed, or one end reset it. A connection that the relay cannot
+    /// connect to `target_port` gives nothing on the channel.
+    async fn relay_to(target_port: u16) -> (u16, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind the relay");
+        let port = listener.local_addr().expect("the relay address").port();
+        let (ends, ended) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let ends = ends.clone();
+                tokio::spawn(async move {
+                    let Ok(mut outbound) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await
+                    else {
+                        return;
+                    };
+                    // An I/O error (a reset, for example) ends the connection too.
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    let _ = ends.send(());
+                });
+            }
+        });
+        (port, ended)
     }
 
     /// The daemon's link probe presents the same identity the router does, so
@@ -533,8 +704,6 @@ mod zenoh_tls_tests {
         let _lock = ZENOH_SERIAL.lock().await;
         let certs = write_certs();
         let (remote, remote_port) = start_mtls_router(&certs).await;
-        // Wait for the listener to settle, as the client opens above do.
-        drop(open_tls_client(remote_port, &identified_client_tls(&certs)).await);
 
         let tls = TlsConfig::mtls_client(
             certs.ca.clone(),

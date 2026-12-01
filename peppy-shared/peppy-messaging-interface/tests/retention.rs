@@ -20,7 +20,10 @@
 #![cfg(feature = "build_zenoh")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message_within, receiver, sender, test_node_target};
+use common::{
+    RECV_TIMEOUT, ZENOH_SERIAL, next_message_within, receiver, sender, started, test_node_target,
+    wait_for_subscriber,
+};
 use std::assert_matches;
 
 use bytes::Bytes;
@@ -32,7 +35,6 @@ use pmi::{
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The two local topologies of a node session.
@@ -79,11 +81,6 @@ fn adapter_for(
         None,
     )
     .expect("adapter")
-}
-
-async fn started(mut adapter: ZenohAdapter) -> ZenohAdapter {
-    adapter.start_session().await.expect("session should start");
-    adapter
 }
 
 fn latest(depth: usize) -> TopicRetention {
@@ -158,18 +155,6 @@ async fn next_values(subscription: &Subscription, count: usize, label: &str) -> 
         values.push(next(subscription, label).await);
     }
     values
-}
-
-/// Waits until `publisher`'s session routes the topic to a subscriber. With
-/// one subscriber declared, the next publish reaches it.
-async fn wait_for_subscriber(publisher: &ZenohAdapter, topic: &str) {
-    assert!(
-        publisher
-            .wait_for_topic_subscriber(&sender(topic), RECV_TIMEOUT)
-            .await
-            .expect("matching status"),
-        "no subscriber matched `{topic}`"
-    );
 }
 
 /// Returns once a retaining subscription on a session of its own has read each
@@ -356,7 +341,7 @@ async fn a_restarted_publisher_retains_nothing_of_its_earlier_session() {
         .expect("declare the retaining publisher");
         let subscriber_session = open_session(&router, topology).await;
         let subscription = subscribe(&subscriber_session, &topic, latest(1)).await;
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, [9]).await;
 
         assert_eq!(
@@ -423,7 +408,7 @@ async fn a_retaining_subscriber_reads_a_live_only_publisher() {
 
         let subscriber_session = open_session(&router, topology).await;
         let subscription = subscribe(&subscriber_session, &topic, latest(3)).await;
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, [1]).await;
 
         assert_eq!(
@@ -437,10 +422,17 @@ async fn a_retaining_subscriber_reads_a_live_only_publisher() {
 /// Subscribers join while the publisher runs. Whatever the interleaving of
 /// the replay and the live stream, each reads a strictly increasing stream,
 /// and the last one reads on to the newest value once the publisher stops.
+///
+/// The publisher stays at most `AHEAD` values past the newest value read. A
+/// subscription that keeps more than one message holds the live values until
+/// the reply to its history query arrives, and that reply travels behind the
+/// live values on the link. A publisher that does not wait fills the link,
+/// and the hold then lasts as long as the host takes to drain it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_value() {
     const JOINS: usize = 40;
     const READS_PER_JOIN: usize = 8;
+    const AHEAD: u64 = 32;
     let _lock = ZENOH_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
@@ -454,24 +446,29 @@ async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_
                 latest(depth),
             )
             .expect("declare the retaining publisher");
-            let stop = Arc::new(AtomicBool::new(false));
-            let mut publishing = tokio::spawn({
-                let stop = Arc::clone(&stop);
-                async move {
-                    let mut value = 0;
-                    while !stop.load(Ordering::Relaxed) {
-                        value += 1;
-                        publish(&publisher, [value]).await;
-                        tokio::task::yield_now().await;
-                    }
-                    value
+            let (newest_read, mut reads) = tokio::sync::watch::channel(0);
+            let mut publishing = tokio::spawn(async move {
+                let mut value = 0;
+                // Once the reader drops `newest_read`, the loop stops
+                // `AHEAD` values past the newest value that the reader sent.
+                while reads.wait_for(|read| value < read + AHEAD).await.is_ok() {
+                    value += 1;
+                    publish(&publisher, [value]).await;
                 }
+                value
             });
 
             let subscriber_session = open_session(&router, topology).await;
             for join in 0..JOINS {
                 let subscription = subscribe(&subscriber_session, &topic, latest(depth)).await;
-                let values = next_values(&subscription, READS_PER_JOIN, "a value").await;
+                // Each read moves the publisher on: a publisher that waits
+                // gives a new subscription its retained values only.
+                let mut values = Vec::with_capacity(READS_PER_JOIN);
+                for _ in 0..READS_PER_JOIN {
+                    let value = next(&subscription, "a value").await;
+                    newest_read.send_modify(|newest| *newest = (*newest).max(value));
+                    values.push(value);
+                }
                 assert!(
                     values
                         .array_windows()
@@ -484,7 +481,7 @@ async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_
             // queue never holds the publish loop.
             let subscription = subscribe(&subscriber_session, &topic, latest(depth)).await;
             let mut read = next(&subscription, "the last join's first value").await;
-            stop.store(true, Ordering::Relaxed);
+            drop(newest_read);
             let mut newest = None;
             while newest != Some(read) {
                 tokio::select! {
@@ -757,7 +754,7 @@ async fn stopping_the_session_forgets_its_retaining_topics() {
         .expect("the stop freed the topic for another depth");
         let subscriber_session = open_session(&router, topology).await;
         let subscription = subscribe(&subscriber_session, &topic, latest(3)).await;
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, [9]).await;
 
         assert_eq!(
@@ -799,7 +796,7 @@ async fn starting_the_session_again_forgets_its_retaining_topics() {
     .expect("the start freed the topic for another depth");
     let subscriber_session = open_session(&router, Topology::Router).await;
     let subscription = subscribe(&subscriber_session, TOPIC, latest(3)).await;
-    wait_for_subscriber(&publisher_session, TOPIC).await;
+    wait_for_subscriber(&publisher_session, &sender(TOPIC)).await;
     publish(&publisher, [9]).await;
     assert_eq!(next(&subscription, "the new session's value").await, 9);
 }
@@ -894,7 +891,7 @@ async fn a_declared_publisher_and_its_subscriber_measure_each_message() {
             TopicRetention::LiveOnly,
         )
         .expect("declare the publisher");
-        wait_for_subscriber(&publisher_session, &topic).await;
+        wait_for_subscriber(&publisher_session, &sender(&topic)).await;
         publish(&publisher, 1..=3).await;
         assert_eq!(
             next_values(&subscription, 3, "the live values").await,

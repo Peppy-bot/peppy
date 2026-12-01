@@ -10,6 +10,7 @@ import httpx
 import pytest
 import respx
 
+from .helpers import DOCKER_MARK, skip_unless_docker_runs
 from .install_helpers import DISPOSABLE_HOST_VARIABLE, is_disposable_host
 
 
@@ -20,27 +21,44 @@ def pytest_configure(config: pytest.Config) -> None:
         "install: marks tests that run install.sh on this machine (minutes each, "
         "vs milliseconds for the mocked suite)",
     )
+    config.addinivalue_line(
+        "markers",
+        f"{DOCKER_MARK}: marks tests that run a container with Docker and change "
+        "nothing on this machine (seconds each)",
+    )
 
 
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Skip the install tests on a machine not declared disposable.
+    """Skip the install tests on a machine that they must not change.
 
     The install tests change the machine they run on and install the release
     archive of its platform, so they run only where the environment says the
     machine is discarded after the run. Everywhere else, a developer's laptop
     included, they skip.
     """
-    if is_disposable_host():
-        return
-    skip_install = pytest.mark.skip(
-        reason=f"install.sh tests change this machine; they run only where "
-        f"{DISPOSABLE_HOST_VARIABLE}=1 declares it disposable"
-    )
-    for item in items:
-        if item.get_closest_marker("install"):
-            item.add_marker(skip_install)
+    if not is_disposable_host():
+        skip_install = pytest.mark.skip(
+            reason=f"install.sh tests change this machine; they run only where "
+            f"{DISPOSABLE_HOST_VARIABLE}=1 declares it disposable"
+        )
+        for item in items:
+            if item.get_closest_marker("install"):
+                item.add_marker(skip_install)
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Skip a Docker test on a machine that cannot run it.
+
+    The Docker tests skip on a machine that cannot run a container with
+    Docker, unless the environment says that they must run there. The rule
+    asks Docker when a Docker test starts, and never at the collection. So
+    only a run that runs a Docker test waits for Docker: a run that deselects
+    them does not, and a test that a mark skips does not, because pytest
+    reads the skip marks of a test before it calls this hook.
+    """
+    skip_unless_docker_runs(item)
 
 
 @pytest.fixture()

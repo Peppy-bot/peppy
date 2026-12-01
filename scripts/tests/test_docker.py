@@ -45,16 +45,14 @@ from functions.docker import (
 )
 from functions.rust_version import RustVersion, workspace_rust_version
 
-from .helpers import flag_value
+from .helpers import BASE_IMAGES_DIR, flag_value, install_stand_in
+from .ubuntu_archive import SUITES
 
 SNAPSHOT = AptSnapshot("20261110T073833Z")
 OTHER_SNAPSHOT = AptSnapshot("20261111T120000Z")
 # The Rust that a node needs in the tests, and the images that hold a Rust.
 RUST_VERSION = RustVersion(1, 100, 0)
 RUST_IMAGES = [image for image in BASE_IMAGES if image.holds_rust]
-
-# The directory the base images build from, the build context of each.
-BASE_IMAGES_DIR = Path(__file__).resolve().parent.parent / "base_images"
 
 
 def _flag_values(cmd: Sequence[str], flag: str) -> list[str]:
@@ -414,10 +412,12 @@ def test_dockerfile_touches_apt_through_the_snapshot_script_alone(
     )
 
     assert f"ARG {APT_SNAPSHOT_BUILD_ARG}\n" in dockerfile
+    # The mount gives the script the build context, from which it keeps
+    # itself and the apt-get of the image.
     assert (
-        f"RUN --mount=type=bind,source={APT_SNAPSHOT_SCRIPT},"
-        f"target=/run/{APT_SNAPSHOT_SCRIPT} \\\n"
-        f'    sh /run/{APT_SNAPSHOT_SCRIPT} setup "${APT_SNAPSHOT_BUILD_ARG}" '
+        "RUN --mount=type=bind,source=.,target=/run/base_images \\\n"
+        f"    sh /run/base_images/{APT_SNAPSHOT_SCRIPT} setup "
+        f'"${APT_SNAPSHOT_BUILD_ARG}" '
     ) in dockerfile
     # An install outside the script would skip its checks of the image.
     assert "apt-get" not in dockerfile
@@ -430,6 +430,8 @@ def test_build_arg_and_label_names() -> None:
     assert APT_SNAPSHOT_BUILD_ARG == "APT_SNAPSHOT"
     assert APT_SNAPSHOT_SCRIPT == "apt_snapshot.sh"
     assert (BASE_IMAGES_DIR / APT_SNAPSHOT_SCRIPT).is_file()
+    # The script keeps the apt-get of the image from its own directory.
+    assert (BASE_IMAGES_DIR / _APT_GET_RETRY_SCRIPT).is_file()
 
 
 _NOTHING_TO_UPGRADE = (
@@ -451,12 +453,26 @@ _SIMULATED_UPGRADES = (
     "Conf perl-base (5.38.2-3.2ubuntu0.7 Ubuntu:24.04/noble-security [amd64])\n"
 )
 
+_APT_GET_RETRY_SCRIPT = "apt_get_retry.sh"
 _SNAPSHOT_REPOSITORY = f"https://snapshot.ubuntu.com/ubuntu/{SNAPSHOT.id}/"
 _REGULAR_MIRROR_OF_ARCHITECTURE = {
     "amd64": "http://archive.ubuntu.com/ubuntu/",
     "arm64": "http://ports.ubuntu.com/ubuntu-ports/",
 }
+_REGULAR_MIRROR_OF_AMD64 = _REGULAR_MIRROR_OF_ARCHITECTURE["amd64"]
 _PROBE_MODES = ("probe-snapshot", "probe-fallback")
+# What each probe requires of the mirror list after its update of the index:
+# the source that the update selected, and how the probe names it.
+_SELECTED_SOURCE_OF_PROBE = {
+    "probe-snapshot": (_SNAPSHOT_REPOSITORY, f"the snapshot {SNAPSHOT.id}"),
+    "probe-fallback": (_REGULAR_MIRROR_OF_AMD64, "the regular mirror"),
+}
+_USAGE = (
+    "apt_snapshot.sh: error: usage: apt_snapshot.sh setup <snapshot id> "
+    "[<package>...] | apt_snapshot.sh select <snapshot URI> <regular mirror URI> "
+    "| apt_snapshot.sh probe-snapshot <snapshot id> | "
+    "apt_snapshot.sh probe-fallback <snapshot id>\n"
+)
 
 # Stands in for apt-get: records its arguments, and answers the two calls
 # whose output the script reads from the files the test names.
@@ -476,16 +492,33 @@ _FAKE_DPKG = """\
 echo "$FAKE_DPKG_ARCHITECTURE"
 """
 
+# Stands in for the apt-helper: records its arguments, and refuses the
+# download of each file whose URI holds the text the test names.
+_FAKE_APT_HELPER = """\
+#!/bin/sh
+echo "$*" >> "$FAKE_APT_HELPER_CALLS"
+for argument in "$@"; do
+    uri=$target
+    target=$argument
+done
+if [ -n "$FAKE_APT_HELPER_REFUSES" ]; then
+    case "$uri" in
+        *"$FAKE_APT_HELPER_REFUSES"*)
+            echo "E: Failed to fetch $uri  503  Service Unavailable" >&2
+            exit 100
+            ;;
+    esac
+fi
+: > "$target"
+"""
 
-def _mirror_list(snapshot_id: str, regular_mirror: str) -> str:
-    """A mirror list with the snapshot *snapshot_id* first."""
-    return (
-        f"https://snapshot.ubuntu.com/ubuntu/{snapshot_id}/\tpriority:1\n"
-        f"{regular_mirror}\tpriority:2\n"
-    )
+
+def _mirror_list(source: str) -> str:
+    """The mirror list that names *source* alone."""
+    return f"{source}\n"
 
 
-_MIRROR_LIST_OF_AMD64 = _mirror_list(SNAPSHOT.id, "http://archive.ubuntu.com/ubuntu/")
+_SNAPSHOT_MIRROR_LIST = _mirror_list(_SNAPSHOT_REPOSITORY)
 
 
 def _apt_etc_dir(tmp_path: Path) -> Path:
@@ -506,10 +539,40 @@ def _index_lines(repository: str, suites: Sequence[str] = ("noble",)) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
-def _install_stand_in(bin_dir: Path, name: str, script: str) -> None:
-    command = bin_dir / name
-    command.write_text(script, encoding="utf-8")
-    command.chmod(0o755)
+def _lists_dir(tmp_path: Path) -> Path:
+    """The directory in which apt keeps its release files and its indexes."""
+    return tmp_path / "lists"
+
+
+def _write_indexes(tmp_path: Path) -> list[str]:
+    """Give apt the files of an update that ended and of a download that did
+    not, and the lock of an update that runs. Returns their paths under the
+    directory of the indexes."""
+    lists_dir = _lists_dir(tmp_path)
+    files = [
+        "etc_apt_peppy-ubuntu-mirrors.txt_dists_noble_InRelease",
+        "etc_apt_peppy-ubuntu-mirrors.txt_dists_noble_main_binary-amd64_Packages.lz4",
+        "partial/etc_apt_peppy-ubuntu-mirrors.txt_dists_noble-updates_InRelease",
+        "auxfiles/a-file",
+        "lock",
+    ]
+    for file in files:
+        (lists_dir / file).parent.mkdir(parents=True, exist_ok=True)
+        (lists_dir / file).touch()
+    return files
+
+
+def _files_under(directory: Path) -> list[str]:
+    return sorted(
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.is_file()
+    )
+
+
+def _apt_helper_calls(tmp_path: Path) -> list[str]:
+    """The arguments of each call of the stand-in for the apt-helper."""
+    return (tmp_path / "apt_helper_calls").read_text(encoding="utf-8").splitlines()
 
 
 def _run_snapshot_script(
@@ -519,18 +582,27 @@ def _run_snapshot_script(
     simulation: str = _NOTHING_TO_UPGRADE,
     architecture: str = "amd64",
     mirror_list: str | None = None,
+    suites: Sequence[str] | None = SUITES,
+    helper_refuses: str = "",
+    sources_uri: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the snapshot script with stand-ins for apt-get and dpkg first on
-    PATH, and its apt configuration directory in *tmp_path*.
+    PATH, a stand-in for the apt-helper, and its apt configuration directory
+    in *tmp_path*.
 
     *mirror_list* is the content of the mirror list file, which does not
-    exist when it is None. Returns the finished process and the arguments of
-    each apt-get call.
+    exist when it is None. *suites* are the suites that the sources of apt
+    name, and the sources file does not exist when it is None. The sources
+    read the mirror list, unless *sources_uri* names another repository. The
+    stand-in for the apt-helper refuses each file whose URI holds
+    *helper_refuses*. The indexes of apt are the files of `_lists_dir`.
+    Returns the finished process and the arguments of each apt-get call.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _install_stand_in(bin_dir, "apt-get", _FAKE_APT_GET)
-    _install_stand_in(bin_dir, "dpkg", _FAKE_DPKG)
+    install_stand_in(bin_dir, "apt-get", _FAKE_APT_GET)
+    install_stand_in(bin_dir, "dpkg", _FAKE_DPKG)
+    install_stand_in(bin_dir, "apt-helper", _FAKE_APT_HELPER)
 
     apt_etc_dir = _apt_etc_dir(tmp_path)
     apt_etc_dir.mkdir()
@@ -538,6 +610,15 @@ def _run_snapshot_script(
         (apt_etc_dir / "peppy-ubuntu-mirrors.txt").write_text(
             mirror_list, encoding="utf-8"
         )
+    if suites is not None:
+        sources_dir = apt_etc_dir / "sources.list.d"
+        sources_dir.mkdir()
+        (sources_dir / "ubuntu.sources").write_text(
+            f"Types: deb\nURIs: {sources_uri or _mirror_list_repository(tmp_path)}\n"
+            f"Suites: {' '.join(suites)}\nComponents: main universe\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "apt_helper_calls").touch()
 
     calls = tmp_path / "apt_calls"
     calls.touch()
@@ -554,6 +635,11 @@ def _run_snapshot_script(
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "APT_ETC_DIR": str(apt_etc_dir),
+            # Never the indexes of this machine: `select` removes indexes.
+            "APT_LISTS_DIR": str(_lists_dir(tmp_path)),
+            "APT_HELPER": str(bin_dir / "apt-helper"),
+            "FAKE_APT_HELPER_CALLS": str(tmp_path / "apt_helper_calls"),
+            "FAKE_APT_HELPER_REFUSES": helper_refuses,
             "FAKE_APT_CALLS": str(calls),
             "FAKE_APT_INDEX_URIS": str(index_uris_file),
             "FAKE_APT_SIMULATION": str(simulation_file),
@@ -572,6 +658,9 @@ def test_probe_modes_are_the_modes_the_release_scripts_run() -> None:
     [
         [],
         ["setup"],
+        ["select"],
+        ["select", _SNAPSHOT_REPOSITORY],
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64, "more"],
         ["probe-snapshot"],
         ["probe-fallback"],
         ["probe", SNAPSHOT.id],
@@ -582,6 +671,9 @@ def test_probe_modes_are_the_modes_the_release_scripts_run() -> None:
     ids=[
         "nothing",
         "setup-alone",
+        "select-alone",
+        "select-one-source",
+        "select-three-sources",
         "probe-snapshot-alone",
         "probe-fallback-alone",
         "probe",
@@ -596,12 +688,9 @@ def test_snapshot_script_refuses_a_call_in_another_form(
     result, apt_calls = _run_snapshot_script(tmp_path, arguments)
 
     assert result.returncode == 1
-    assert result.stderr == (
-        "apt_snapshot.sh: error: usage: apt_snapshot.sh setup <snapshot id> "
-        "[<package>...] | apt_snapshot.sh probe-snapshot <snapshot id> | "
-        "apt_snapshot.sh probe-fallback <snapshot id>\n"
-    )
+    assert result.stderr == _USAGE
     assert apt_calls == []
+    assert _apt_helper_calls(tmp_path) == []
 
 
 @pytest.mark.parametrize("mode", ["setup", *_PROBE_MODES])
@@ -619,13 +708,224 @@ def test_snapshot_script_refuses_an_id_in_another_form(
     assert apt_calls == []
 
 
-@pytest.mark.parametrize("architecture", ["amd64", "arm64"])
-def test_snapshot_script_probe_snapshot_passes_on_the_mirror_list(
-    tmp_path: Path, architecture: str
+# --- the selection of the source of an update ---
+
+
+def _release_file_downloads(repository: str, suites: Sequence[str]) -> list[str]:
+    """The calls of the apt-helper that ask *repository* for the release file
+    of each suite of *suites*: one try, a bounded wait, and the file."""
+    return [
+        "-o Acquire::Retries=0 -o Acquire::http::Timeout=15 "
+        "-o Acquire::https::Timeout=15 download-file "
+        f"{repository}dists/{suite}/Release"
+        for suite in suites
+    ]
+
+
+def _helper_calls_without_targets(tmp_path: Path) -> list[str]:
+    """The calls of the apt-helper, without the file each one writes."""
+    return [call.rsplit(" ", 1)[0] for call in _apt_helper_calls(tmp_path)]
+
+
+def test_select_writes_the_snapshot_when_the_service_serves_each_release_file(
+    tmp_path: Path,
 ) -> None:
-    mirror_list = _mirror_list(
-        SNAPSHOT.id, _REGULAR_MIRROR_OF_ARCHITECTURE[architecture]
+    result, apt_calls = _run_snapshot_script(
+        tmp_path,
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64],
+        # The source of the update before this one.
+        mirror_list=_mirror_list(_REGULAR_MIRROR_OF_AMD64),
     )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == (
+        f"apt_snapshot.sh: apt reads the Ubuntu snapshot {_SNAPSHOT_REPOSITORY}\n"
+    )
+    list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
+    assert list_file.read_text(encoding="utf-8") == _SNAPSHOT_MIRROR_LIST
+    assert _helper_calls_without_targets(tmp_path) == _release_file_downloads(
+        _SNAPSHOT_REPOSITORY, SUITES
+    )
+    # The selection downloads with the apt-helper, and runs no apt-get.
+    assert apt_calls == []
+    # No file of the selection stays beside the list.
+    assert sorted(path.name for path in _apt_etc_dir(tmp_path).iterdir()) == [
+        "peppy-ubuntu-mirrors.txt",
+        "sources.list.d",
+    ]
+
+
+@pytest.mark.parametrize("refused_suite", SUITES)
+def test_select_writes_the_regular_mirror_when_the_service_refuses_a_release_file(
+    tmp_path: Path, refused_suite: str
+) -> None:
+    refused_file = f"{_SNAPSHOT_REPOSITORY}dists/{refused_suite}/Release"
+
+    result, _ = _run_snapshot_script(
+        tmp_path,
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64],
+        mirror_list=_SNAPSHOT_MIRROR_LIST,
+        helper_refuses=f"dists/{refused_suite}/Release",
+    )
+
+    assert result.returncode == 0, result.stderr
+    # The log of the build names the file, the answer of the service, and
+    # the source that apt reads in its place.
+    # Each line of the answer starts with two spaces. The apt-get of the
+    # image reads a line that starts with `E: Failed to fetch` as a failed
+    # download of its own command, and would run that command again.
+    assert result.stderr == (
+        f"apt_snapshot.sh: the snapshot service did not serve {refused_file}:\n"
+        f"  E: Failed to fetch {refused_file}  503  Service Unavailable\n"
+        "apt_snapshot.sh: apt reads the regular Ubuntu mirror "
+        f"{_REGULAR_MIRROR_OF_AMD64}\n"
+    )
+    assert not any(
+        line.startswith("E: Failed to fetch") for line in result.stderr.splitlines()
+    )
+    list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
+    assert list_file.read_text(encoding="utf-8") == _mirror_list(
+        _REGULAR_MIRROR_OF_AMD64
+    )
+    # It asks for no file after the one that the service refused.
+    asked = SUITES[: SUITES.index(refused_suite) + 1]
+    assert _helper_calls_without_targets(tmp_path) == _release_file_downloads(
+        _SNAPSHOT_REPOSITORY, asked
+    )
+
+
+def test_select_writes_a_first_mirror_list(tmp_path: Path) -> None:
+    result, _ = _run_snapshot_script(
+        tmp_path, ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64]
+    )
+
+    assert result.returncode == 0, result.stderr
+    list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
+    assert list_file.read_text(encoding="utf-8") == _SNAPSHOT_MIRROR_LIST
+    # apt reads the list as a user that is not root.
+    assert list_file.stat().st_mode & 0o777 == 0o644
+
+
+def test_select_stops_when_the_sources_name_no_suite(tmp_path: Path) -> None:
+    # Without a suite the selection would ask the service for nothing, and
+    # write the snapshot with no answer of it.
+    result, _ = _run_snapshot_script(
+        tmp_path,
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64],
+        mirror_list=_mirror_list(_REGULAR_MIRROR_OF_AMD64),
+        suites=(),
+    )
+
+    sources_file = _apt_etc_dir(tmp_path) / "sources.list.d" / "ubuntu.sources"
+    assert result.returncode == 1
+    assert result.stderr == (f"apt_snapshot.sh: error: {sources_file} names no suite\n")
+    assert _apt_helper_calls(tmp_path) == []
+    list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
+    assert list_file.read_text(encoding="utf-8") == _mirror_list(
+        _REGULAR_MIRROR_OF_AMD64
+    )
+
+
+@pytest.mark.parametrize(
+    ("suites", "sources_uri"),
+    [
+        (None, None),
+        (SUITES, "http://mirror.example.com/ubuntu/"),
+    ],
+    ids=["no-sources", "sources-of-the-recipe"],
+)
+def test_select_changes_nothing_when_the_sources_do_not_read_the_mirror_list(
+    tmp_path: Path, suites: Sequence[str] | None, sources_uri: str | None
+) -> None:
+    # A recipe that wrote its own sources of Ubuntu reads neither the snapshot
+    # nor the regular mirror of the list: its update runs as it wrote it.
+    indexes = _write_indexes(tmp_path)
+
+    result, _ = _run_snapshot_script(
+        tmp_path,
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64],
+        mirror_list=_mirror_list(_REGULAR_MIRROR_OF_AMD64),
+        suites=suites,
+        sources_uri=sources_uri,
+    )
+
+    sources_file = _apt_etc_dir(tmp_path) / "sources.list.d" / "ubuntu.sources"
+    list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == (
+        f"apt_snapshot.sh: {sources_file} does not read {list_file}: "
+        "no source to select\n"
+    )
+    assert _apt_helper_calls(tmp_path) == []
+    assert list_file.read_text(encoding="utf-8") == _mirror_list(
+        _REGULAR_MIRROR_OF_AMD64
+    )
+    assert _files_under(_lists_dir(tmp_path)) == sorted(indexes)
+
+
+@pytest.mark.parametrize(
+    ("source_before", "helper_refuses", "source_after"),
+    [
+        (_REGULAR_MIRROR_OF_AMD64, "", _SNAPSHOT_REPOSITORY),
+        (_SNAPSHOT_REPOSITORY, "dists/noble/Release", _REGULAR_MIRROR_OF_AMD64),
+    ],
+    ids=["regular-mirror-to-snapshot", "snapshot-to-regular-mirror"],
+)
+def test_select_removes_the_indexes_of_another_source(
+    tmp_path: Path, source_before: str, helper_refuses: str, source_after: str
+) -> None:
+    # The two sources have one name for apt, and apt keeps a release file
+    # that it has when a source offers an older one. The indexes of the
+    # source before would then name files that the selected source lacks.
+    _write_indexes(tmp_path)
+
+    result, _ = _run_snapshot_script(
+        tmp_path,
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64],
+        mirror_list=_mirror_list(source_before),
+        helper_refuses=helper_refuses,
+    )
+
+    assert result.returncode == 0, result.stderr
+    list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
+    assert list_file.read_text(encoding="utf-8") == _mirror_list(source_after)
+    # The lock of the update that runs the selection stays, and so do the
+    # directories of apt.
+    assert _files_under(_lists_dir(tmp_path)) == ["lock"]
+    assert (_lists_dir(tmp_path) / "partial").is_dir()
+    assert (_lists_dir(tmp_path) / "auxfiles").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("source", "helper_refuses"),
+    [
+        (_SNAPSHOT_REPOSITORY, ""),
+        (_REGULAR_MIRROR_OF_AMD64, "dists/noble/Release"),
+    ],
+    ids=["snapshot", "regular-mirror"],
+)
+def test_select_keeps_the_indexes_of_the_source_it_selects_again(
+    tmp_path: Path, source: str, helper_refuses: str
+) -> None:
+    indexes = _write_indexes(tmp_path)
+
+    result, _ = _run_snapshot_script(
+        tmp_path,
+        ["select", _SNAPSHOT_REPOSITORY, _REGULAR_MIRROR_OF_AMD64],
+        mirror_list=_mirror_list(source),
+        helper_refuses=helper_refuses,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _files_under(_lists_dir(tmp_path)) == sorted(indexes)
+
+
+# --- the probes of a published image ---
+
+
+def test_snapshot_script_probe_snapshot_passes_when_the_update_selects_the_snapshot(
+    tmp_path: Path,
+) -> None:
     index_uris = _index_lines(
         _mirror_list_repository(tmp_path),
         suites=("noble", "noble-updates", "noble-security"),
@@ -635,21 +935,21 @@ def test_snapshot_script_probe_snapshot_passes_on_the_mirror_list(
         tmp_path,
         ["probe-snapshot", SNAPSHOT.id],
         index_uris=index_uris,
-        architecture=architecture,
-        mirror_list=mirror_list,
+        mirror_list=_SNAPSHOT_MIRROR_LIST,
     )
 
     assert result.returncode == 0, result.stderr
     assert apt_calls == [
         "update --print-uris",
-        "update --error-on=any",
+        "update",
         "--simulate dist-upgrade",
         "install -y --no-install-recommends hello",
     ]
 
 
-def test_snapshot_script_probe_fallback_passes_on_an_index_that_upgrades_the_image(
-    tmp_path: Path,
+@pytest.mark.parametrize("architecture", ["amd64", "arm64"])
+def test_snapshot_script_probe_fallback_passes_when_the_update_selects_the_regular_mirror(
+    tmp_path: Path, architecture: str
 ) -> None:
     # The regular mirror is newer than the snapshot, so its index can upgrade
     # packages of the image: the probe does not ask.
@@ -658,13 +958,14 @@ def test_snapshot_script_probe_fallback_passes_on_an_index_that_upgrades_the_ima
         ["probe-fallback", SNAPSHOT.id],
         index_uris=_index_lines(_mirror_list_repository(tmp_path)),
         simulation=_SIMULATED_UPGRADES,
-        mirror_list=_MIRROR_LIST_OF_AMD64,
+        architecture=architecture,
+        mirror_list=_mirror_list(_REGULAR_MIRROR_OF_ARCHITECTURE[architecture]),
     )
 
     assert result.returncode == 0, result.stderr
     assert apt_calls == [
         "update --print-uris",
-        "update --error-on=any",
+        "update",
         "install -y --no-install-recommends hello",
     ]
 
@@ -677,7 +978,7 @@ def test_snapshot_script_probe_snapshot_stops_at_a_package_the_snapshot_upgrades
         ["probe-snapshot", SNAPSHOT.id],
         index_uris=_index_lines(_mirror_list_repository(tmp_path)),
         simulation=_SIMULATED_UPGRADES,
-        mirror_list=_MIRROR_LIST_OF_AMD64,
+        mirror_list=_SNAPSHOT_MIRROR_LIST,
     )
 
     assert result.returncode == 1
@@ -687,7 +988,7 @@ def test_snapshot_script_probe_snapshot_stops_at_a_package_the_snapshot_upgrades
     )
     assert apt_calls == [
         "update --print-uris",
-        "update --error-on=any",
+        "update",
         "--simulate dist-upgrade",
     ]
 
@@ -696,7 +997,7 @@ def test_snapshot_script_probe_snapshot_stops_at_a_package_the_snapshot_upgrades
 @pytest.mark.parametrize(
     "other_repository",
     [
-        # The snapshot itself: sources without the regular mirror.
+        # The snapshot itself: sources that no update can select.
         _SNAPSHOT_REPOSITORY,
         "http://archive.ubuntu.com/ubuntu/",
         "http://ports.ubuntu.com/ubuntu-ports/",
@@ -714,7 +1015,7 @@ def test_snapshot_script_probe_stops_at_a_source_other_than_the_mirror_list(
         tmp_path,
         [mode, SNAPSHOT.id],
         index_uris=index_uris,
-        mirror_list=_MIRROR_LIST_OF_AMD64,
+        mirror_list=_mirror_list(_SELECTED_SOURCE_OF_PROBE[mode][0]),
     )
 
     assert result.returncode == 1
@@ -739,7 +1040,7 @@ def test_snapshot_script_probe_names_each_other_source_once(tmp_path: Path) -> N
         tmp_path,
         ["probe-snapshot", SNAPSHOT.id],
         index_uris=index_uris,
-        mirror_list=_MIRROR_LIST_OF_AMD64,
+        mirror_list=_SNAPSHOT_MIRROR_LIST,
     )
 
     assert result.returncode == 1
@@ -756,7 +1057,9 @@ def test_snapshot_script_probe_stops_when_apt_has_no_source(
     tmp_path: Path, mode: str
 ) -> None:
     result, apt_calls = _run_snapshot_script(
-        tmp_path, [mode, SNAPSHOT.id], mirror_list=_MIRROR_LIST_OF_AMD64
+        tmp_path,
+        [mode, SNAPSHOT.id],
+        mirror_list=_mirror_list(_SELECTED_SOURCE_OF_PROBE[mode][0]),
     )
 
     assert result.returncode == 1
@@ -764,30 +1067,37 @@ def test_snapshot_script_probe_stops_when_apt_has_no_source(
     assert apt_calls == ["update --print-uris"]
 
 
-@pytest.mark.parametrize("mode", _PROBE_MODES)
-@pytest.mark.parametrize(
-    "mirror_list",
-    [
-        # The regular mirror first.
-        (
-            "http://archive.ubuntu.com/ubuntu/\tpriority:1\n"
-            f"{_SNAPSHOT_REPOSITORY}\tpriority:2\n"
+def _mirror_lists_of_another_source(mode: str) -> dict[str, str]:
+    """The mirror lists that the probe *mode* refuses after its update, each
+    under the name of its case."""
+    other_mode = next(other for other in _PROBE_MODES if other != mode)
+    return {
+        "the-other-source": _mirror_list(_SELECTED_SOURCE_OF_PROBE[other_mode][0]),
+        # The two sources: apt would read a file of each.
+        "both-sources": (
+            f"{_SNAPSHOT_REPOSITORY}\tpriority:1\n"
+            f"{_REGULAR_MIRROR_OF_AMD64}\tpriority:2\n"
         ),
-        _mirror_list(OTHER_SNAPSHOT.id, "http://archive.ubuntu.com/ubuntu/"),
+        "other-snapshot": _mirror_list(
+            f"https://snapshot.ubuntu.com/ubuntu/{OTHER_SNAPSHOT.id}/"
+        ),
         # The regular mirror of arm64 on amd64.
-        _mirror_list(SNAPSHOT.id, "http://ports.ubuntu.com/ubuntu-ports/"),
-        f"{_SNAPSHOT_REPOSITORY}\tpriority:1\n",
-        "",
-    ],
-    ids=[
-        "regular-mirror-first",
-        "other-snapshot",
-        "mirror-of-other-architecture",
-        "no-regular-mirror",
-        "empty",
+        "mirror-of-other-architecture": _mirror_list(
+            _REGULAR_MIRROR_OF_ARCHITECTURE["arm64"]
+        ),
+        "empty": "",
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "mirror_list"),
+    [
+        pytest.param(mode, mirror_list, id=f"{mode}-{case}")
+        for mode in _PROBE_MODES
+        for case, mirror_list in _mirror_lists_of_another_source(mode).items()
     ],
 )
-def test_snapshot_script_probe_stops_at_a_mirror_list_in_another_form(
+def test_snapshot_script_probe_stops_when_the_update_selected_another_source(
     tmp_path: Path, mode: str, mirror_list: str
 ) -> None:
     result, apt_calls = _run_snapshot_script(
@@ -800,11 +1110,12 @@ def test_snapshot_script_probe_stops_at_a_mirror_list_in_another_form(
     list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
     assert result.returncode == 1
     assert result.stderr == (
-        f"apt_snapshot.sh: error: {list_file} does not name the snapshot "
-        f"{SNAPSHOT.id} first and the regular mirror second:\n"
+        f"apt_snapshot.sh: error: {list_file} does not name "
+        f"{_SELECTED_SOURCE_OF_PROBE[mode][1]} alone:\n"
         f"{mirror_list.rstrip()}\n"
     )
-    assert apt_calls == ["update --print-uris"]
+    # It stops after the update, before the install.
+    assert apt_calls == ["update --print-uris", "update"]
 
 
 @pytest.mark.parametrize("mode", _PROBE_MODES)
@@ -822,19 +1133,18 @@ def test_snapshot_script_probe_stops_without_a_mirror_list(
     assert result.stderr.endswith(
         f"apt_snapshot.sh: error: {list_file} cannot be read\n"
     )
-    assert apt_calls == ["update --print-uris"]
+    assert apt_calls == ["update --print-uris", "update"]
 
 
-@pytest.mark.parametrize("mode", _PROBE_MODES)
-def test_snapshot_script_probe_stops_on_an_architecture_without_a_regular_mirror(
-    tmp_path: Path, mode: str
+def test_snapshot_script_probe_fallback_stops_on_an_architecture_without_a_regular_mirror(
+    tmp_path: Path,
 ) -> None:
     result, apt_calls = _run_snapshot_script(
         tmp_path,
-        [mode, SNAPSHOT.id],
+        ["probe-fallback", SNAPSHOT.id],
         index_uris=_index_lines(_mirror_list_repository(tmp_path)),
         architecture="riscv64",
-        mirror_list=_MIRROR_LIST_OF_AMD64,
+        mirror_list=_SNAPSHOT_MIRROR_LIST,
     )
 
     assert result.returncode == 1
@@ -842,7 +1152,8 @@ def test_snapshot_script_probe_stops_on_an_architecture_without_a_regular_mirror
         "apt_snapshot.sh: error: no regular Ubuntu mirror is known for the "
         "architecture riscv64\n"
     )
-    assert apt_calls == ["update --print-uris"]
+    # It stops before it asks apt for anything.
+    assert apt_calls == []
 
 
 # --- build_and_push_base_image ---

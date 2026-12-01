@@ -2,13 +2,24 @@
 //!
 //! Each `tests/*.rs` file is its own test binary, so this module is compiled
 //! into each one separately, and each one uses a part of it.
+//!
+//! No test sleeps: each wait ends on the event that it waits for, and each
+//! timeout is a bound that only a failure reaches.
+//!
+//! - A session reaches its own subscribers and queryables with no discovery:
+//!   zenoh calls them inside the put or the query. A test that runs both ends
+//!   on one session publishes or calls at once.
+//! - Across two sessions, the publishing or calling session waits until it
+//!   knows the other end: [`wait_for_subscriber`] and [`wait_for_queryable`]
+//!   wait on zenoh's matching status.
 
 #![cfg(feature = "build_zenoh")]
 #![allow(dead_code, reason = "each test binary uses a part of this module")]
 
 use pmi::{
-    IncomingRequest, MessengerBackend, SenderTarget, ServiceQueryable, Subscription, TopicMessage,
-    TopicWireReceiver, TopicWireSender, ZenohAdapter,
+    IncomingRequest, MessengerBackend, Namespace, SenderTarget, ServiceQueryable,
+    ServiceWireReceiver, SubscriberBufferSizes, Subscription, TopicMessage, TopicWireReceiver,
+    TopicWireSender, ZenohAdapter, ZenohNetProtocol,
 };
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -87,31 +98,72 @@ pub(crate) fn receiver(to_topic: &str) -> TopicWireReceiver {
     .expect("valid wire fields")
 }
 
-/// How many times [`start_session_with_retry`] tries to start a session, and
-/// how long it waits between two tries: ten seconds in all.
-const SESSION_START_ATTEMPTS: usize = 40;
-const SESSION_START_RETRY_INTERVAL: Duration = Duration::from_millis(250);
-
-/// Starts the session of an adapter that `build` makes, retrying while a
-/// router that just started or restarted settles. Panics with
-/// "could not open {label}" when no attempt succeeds.
-pub(crate) async fn start_session_with_retry(
-    build: impl Fn() -> ZenohAdapter,
-    label: &str,
-) -> ZenohAdapter {
-    for _ in 0..SESSION_START_ATTEMPTS {
-        let mut adapter = build();
-        if adapter.start_session().await.is_ok() {
-            return adapter;
-        }
-        tokio::time::sleep(SESSION_START_RETRY_INTERVAL).await;
-    }
-    panic!("could not open {label}");
+/// Starts the session of `adapter` and returns the adapter.
+pub(crate) async fn started(mut adapter: ZenohAdapter) -> ZenohAdapter {
+    adapter.start_session().await.expect("session should start");
+    adapter
 }
 
-/// Sleeps long enough for zenoh's subscriber discovery to propagate before
-/// publishing. The value is empirical: shorter sleeps surface as missed
-/// first messages in CI.
-pub(crate) async fn wait_for_subscriber_discovery() {
-    tokio::time::sleep(Duration::from_millis(500)).await;
+/// Opens a non-reconnecting peer session (gossip on) seeded by the router at
+/// `host:port`, under `namespace` when one is given.
+pub(crate) async fn open_peer(host: &str, port: u16, namespace: Option<&str>) -> ZenohAdapter {
+    started(
+        ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, host, port)
+            .expect("peer adapter")
+            .with_namespace(namespace.map(parse_namespace)),
+    )
+    .await
+}
+
+/// Opens a non-reconnecting client session (gossip off) against the router
+/// at `host:port`, under `namespace` when one is given. A client session has
+/// no link but the one to its router: it learns only what the router knows,
+/// and every message it publishes or receives relays through the router.
+pub(crate) async fn open_client(host: &str, port: u16, namespace: Option<&str>) -> ZenohAdapter {
+    started(
+        ZenohAdapter::connect_to_with_discovery(
+            ZenohNetProtocol::Tcp,
+            host,
+            port,
+            Vec::new(),
+            false,
+            SubscriberBufferSizes::default(),
+            None,
+        )
+        .expect("client adapter")
+        .with_namespace(namespace.map(parse_namespace)),
+    )
+    .await
+}
+
+fn parse_namespace(namespace: &str) -> Namespace {
+    Namespace::parse(namespace).expect("valid namespace")
+}
+
+/// Waits until `publisher`'s session knows a subscriber of the topic of
+/// `sender`. With one subscriber declared on the same router, the next publish
+/// reaches it. Across routers, it reaches it once each router between them
+/// routes to the next (see `federate` in `zenoh_tls.rs`).
+pub(crate) async fn wait_for_subscriber(publisher: &ZenohAdapter, sender: &TopicWireSender) {
+    assert!(
+        publisher
+            .wait_for_topic_subscriber(sender, RECV_TIMEOUT)
+            .await
+            .expect("matching status"),
+        "no subscriber matched the topic of {sender:?}"
+    );
+}
+
+/// Waits until `caller`'s session knows the queryable that `receiver`
+/// declares. On the same router, the next call of the caller that the
+/// queryable matches reaches it. Across routers, it reaches it once each
+/// router between them routes to the next (see `federate` in `zenoh_tls.rs`).
+pub(crate) async fn wait_for_queryable(caller: &ZenohAdapter, receiver: &ServiceWireReceiver) {
+    assert!(
+        caller
+            .wait_for_service_queryable(receiver, RECV_TIMEOUT)
+            .await
+            .expect("matching status"),
+        "the caller did not learn the queryable of {receiver:?}"
+    );
 }

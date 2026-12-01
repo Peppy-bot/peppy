@@ -810,7 +810,11 @@ In Peppy's official base images (`peppybot/python-uv-base`, `peppybot/rust-cargo
 - Base image packages are never unexpectedly upgraded during `apt-get install`.
 - Security updates match the snapshot date; pull a newer base image and pass `--rebuild` to advance the snapshot (see [Build artifact cache](#build-artifact-cache)).
 
-If the snapshot service is unreachable or returns an error for a file, `apt` automatically falls back to the regular Ubuntu mirror (`archive.ubuntu.com` on `linux/amd64`, `ports.ubuntu.com` on `linux/arm64`), adding ~30 seconds per `apt-get` call on full outage and reading live archive versions.
+Each `apt-get update` of a build selects the one source of the Ubuntu packages and prints it. The source is the snapshot when the snapshot service serves the release file of each suite. If not, it is the regular Ubuntu mirror (`archive.ubuntu.com` on `linux/amd64`, `ports.ubuntu.com` on `linux/arm64`), which holds live archive versions. That update and each `apt-get install` after it read the selected source alone, so the package index and the package files come from one state of the archive. An update that selects another source than the update before it downloads each index again. A recipe that writes its own `/etc/apt/sources.list.d/ubuntu.sources` reads the source that it names, and the selection changes nothing. The selection knows the source of the indexes from the image, so keep `/var/lib/apt/lists` in the image: a Dockerfile on top of a base image that puts this directory in a cache mount can give `apt` the indexes of another source.
+
+The `apt-get` of the base images, `/usr/local/bin/apt-get`, runs the `apt-get` of Ubuntu. When a download of a command fails for a cause that a new request can correct (a refused connection, a timeout, an HTTP 5xx, 408 or 429 answer, a file that is not the one of the index), it runs the same command again after a pause of 5 to 30 seconds, up to 8 runs. `apt` keeps the files that it has, so each run downloads the missing files only. A download that the archive refuses with another HTTP 4xx answer, such as 404, and a command that fails for another cause, such as a package name that does not exist, fail at once. This is also true on the regular mirror, where a 404 can come from a host that is not yet in the state of the index for some hours after Ubuntu publishes an update. The error output of each run comes after its output in the build log. Call `apt-get` by its name in `apptainer.def`: `/usr/bin/apt-get` and `apt` run without the new runs.
+
+Write each `apt-get` command on a line of its own in `%post`. In a script with `set -e`, the shell does not stop for a command that fails before the last `&&` of a line, so `apt-get update && apt-get install ...` skips the install when the update fails, and the build continues without the packages.
 
 Inspect the snapshot timestamp (`YYYYMMDDTHHMMSSZ` UTC) via the image's `bot.peppy.apt-snapshot` label:
 
@@ -819,10 +823,11 @@ docker pull peppybot/python-uv-base:latest
 docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' peppybot/python-uv-base:latest
 ```
 
-Inside a build, `/etc/apt/peppy-ubuntu-mirrors.txt` lists the snapshot before the regular mirror, and `apt` prints which source served each package:
+Inside a build, `/etc/apt/peppy-ubuntu-mirrors.txt` names the selected source, and the build log shows the selection and the source of each package:
 
 ```text
-Get:1 https://snapshot.ubuntu.com/ubuntu/20261110T073833Z noble/main amd64 libudev-dev amd64 255.4-1ubuntu8 [22.0 kB]
+apt_snapshot.sh: apt reads the Ubuntu snapshot https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/
+Get:2 https://snapshot.ubuntu.com/ubuntu/20261110T073833Z noble/main amd64 libudev-dev amd64 255.4-1ubuntu8 [22.0 kB]
 ```
 
 Third-party repositories added in `apptainer.def` (such as PPAs or vendor repos) and non-Peppy base images use their own configured mirrors rather than the Ubuntu snapshot.
