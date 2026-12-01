@@ -372,6 +372,12 @@ jobs:
     runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     permissions:
       contents: read
+    # The Docker tests wait for the end of each container with no limit of
+    # their own (_run_node_build in
+    # scripts/tests/test_apt_snapshot_in_docker.py), so this limit is what
+    # ends a run whose Docker engine stops answering. A run takes about 1
+    # minute.
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -389,9 +395,9 @@ jobs:
       - name: Pull the Ubuntu image of the Docker tests
         run: docker pull ubuntu:24.04
 
-      # The tests that need Docker skip on a machine without it. This
-      # variable makes them fail there, so that no run of this job passes
-      # without them.
+      # The tests that need Docker skip on a machine that cannot run a
+      # container with it. This variable makes them fail there, so that no
+      # run of this job passes without them.
       - name: Run the mocked release scripts tests and the Docker tests
         env:
           PEPPY_DOCKER_TESTS_REQUIRED: "1"
