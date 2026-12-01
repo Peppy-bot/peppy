@@ -1,16 +1,37 @@
 //! Bounded wait for a managed router's configured `connect` links to
-//! establish.
+//! establish and route.
 //!
 //! A managed zenohd accepts local sessions as soon as its listener binds, but
 //! dials its configured `connect` endpoints (operator-pinned federation links,
 //! a just-applied cloud upstream) asynchronously. Anything that queries the
 //! mesh right after startup (the daemon's boot-time core-node presence check
 //! above all) would race that link formation and see only the local router.
-//! [`RouterLinksProbe`] closes the race: it polls the local router's admin
-//! space (`@/<zid>/router`) until every configured endpoint has an established
-//! transport link, bounded by the caller's timeout and fail-open (an
-//! unreachable peer degrades to a standalone-looking start, it never wedges
-//! startup).
+//!
+//! An established link does not route yet. A router routes queries and
+//! messages to another router, and sends it the declarations of its clients,
+//! only along its routing trees. zenoh computes the trees in a background task
+//! that waits 100 ms after a computation before the next one
+//! (`TREES_COMPUTATION_DELAY_MS` in zenoh), so the trees that route across a
+//! new link come up to 100 ms after the link comes up, or later on a loaded
+//! host. Until then, a query across the link gets a final reply and no reply.
+//!
+//! [`RouterLinksProbe`] closes the first race, and the part of the second race
+//! that is on the local router: it polls the local router's admin space
+//! (`@/<zid>/router`) until every configured endpoint has an established
+//! transport link, and until the local router has a route to each router
+//! behind such a link (`@/<zid>/router/route/successor/src/<zid>/dst/<router>`).
+//! zenoh sets that route, and sends the declarations of the local clients
+//! along the new trees, in one computation under the lock of its routing
+//! tables. So once the route is in the admin space, the local router routes
+//! across the link and has sent its declarations to the remote router.
+//!
+//! The probe reads the admin space of the local router only: a remote router
+//! that refuses admin-space queries, or that has its admin space off, does not
+//! change the result. The remote router sends the declarations behind it (the
+//! liveliness tokens of other daemons, for example) when it computes its own
+//! trees, which the local router does not see. The wait is bounded by the
+//! caller's timeout and fail-open (an unreachable peer degrades to a
+//! standalone-looking start, it never wedges startup).
 
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -25,9 +46,9 @@ use super::{ZenohEndpoint, unbracket_host};
 /// zenohd spawns, so a short cadence keeps the added startup latency small.
 const LINKS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
-/// Bound on a single admin-space query. The probe session talks only to the
-/// local router, which answers from memory, so this only protects the poll
-/// loop from a stalled transport.
+/// Bound on a single admin-space query. The local router answers its own
+/// admin space from memory, so this only protects the poll loop from a
+/// stalled transport.
 const ADMIN_QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// One configured `connect` endpoint, pre-parsed for matching against the
@@ -89,29 +110,67 @@ impl ConfiguredEndpoint {
     }
 }
 
-/// Extracts every transport link destination from a router admin-space reply
-/// (`@/<zid>/router`): `sessions[].links[].dst`. Outgoing links report the
-/// dialed endpoint there, which is what configured `connect` endpoints match.
-fn link_dsts(admin_reply: &serde_json::Value) -> Vec<String> {
+/// One transport session that a router admin-space reply (`@/<zid>/router`)
+/// reports in `sessions[]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AdminSession {
+    /// The zid of the remote node (`peer`).
+    peer: String,
+    /// Whether the remote node is a router (`whatami`). Routes along trees
+    /// lead only to routers, so only a router link needs a route before the
+    /// wait ends.
+    is_router: bool,
+    /// The destinations of the session's links (`links[].dst`). Outgoing
+    /// links report the dialed endpoint there, which is what configured
+    /// `connect` endpoints match.
+    dsts: Vec<String>,
+}
+
+/// Parses the transport sessions of a router admin-space reply. A session
+/// with no `peer` names no node to query, so it is left out.
+fn admin_sessions(admin_reply: &serde_json::Value) -> Vec<AdminSession> {
     admin_reply["sessions"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|session| session["links"].as_array().into_iter().flatten())
-        .filter_map(|link| link["dst"].as_str())
-        .map(str::to_string)
+        .filter_map(|session| {
+            Some(AdminSession {
+                peer: session["peer"].as_str()?.to_string(),
+                is_router: session["whatami"].as_str() == Some("router"),
+                dsts: session["links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|link| link["dst"].as_str())
+                    .map(str::to_string)
+                    .collect(),
+            })
+        })
         .collect()
 }
 
-/// Whether every configured endpoint has a matching established link.
-fn all_established(endpoints: &[ConfiguredEndpoint], dsts: &[String]) -> bool {
-    endpoints
-        .iter()
-        .all(|endpoint| dsts.iter().any(|dst| endpoint.matches_dst(dst)))
+/// The zids of the routers behind the configured endpoints, each once, or
+/// `None` while an endpoint has no established link. An endpoint whose link
+/// leads to a node that is not a router adds no zid: its link is all there is
+/// to wait for.
+fn linked_routers<'a>(
+    endpoints: &[ConfiguredEndpoint],
+    sessions: &'a [AdminSession],
+) -> Option<Vec<&'a str>> {
+    let mut routers: Vec<&str> = Vec::new();
+    for endpoint in endpoints {
+        let session = sessions
+            .iter()
+            .find(|session| session.dsts.iter().any(|dst| endpoint.matches_dst(dst)))?;
+        if session.is_router && !routers.contains(&session.peer.as_str()) {
+            routers.push(&session.peer);
+        }
+    }
+    Some(routers)
 }
 
 /// Lock-free probe that waits for the managed router's configured `connect`
-/// links to establish. Built by
+/// links to establish and route. Built by
 /// [`crate::Messenger::router_links_probe`] (via the Zenoh adapter) from the
 /// same fail-fast probe config as [`super::RouterHealthChecker`], plus the
 /// active router config's `connect.endpoints`; `None` there means there is
@@ -158,10 +217,11 @@ impl RouterLinksProbe {
     }
 
     /// Waits until every configured endpoint has an established link on the
-    /// local router, bounded by `timeout`. Returns `true` when they all did,
-    /// `false` when the bound elapsed first (callers proceed, failing open, and
-    /// log). DNS-named endpoints are resolved once up front so they compare
-    /// against the resolved addresses the admin space reports.
+    /// local router, and the local router has a route to each router behind
+    /// such a link, bounded by `timeout`. Returns `true` when
+    /// they all did, `false` when the bound elapsed first (callers proceed,
+    /// failing open, and log). DNS-named endpoints are resolved once up front
+    /// so they compare against the resolved addresses the admin space reports.
     pub async fn wait_established(mut self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
 
@@ -189,9 +249,7 @@ impl RouterLinksProbe {
         };
 
         let established = loop {
-            if let Some(dsts) = query_link_dsts(&session).await
-                && all_established(&self.endpoints, &dsts)
-            {
+            if self.links_route(&session).await {
                 break true;
             }
             if Instant::now() + LINKS_POLL_INTERVAL > deadline {
@@ -204,19 +262,43 @@ impl RouterLinksProbe {
         super::health::close_probe_session(session).await;
         established
     }
+
+    /// One attempt: whether every configured endpoint has an established
+    /// link and the local router has a route to each router behind them.
+    async fn links_route(&self, session: &zenoh::Session) -> bool {
+        let Some(local_zid) = session.info().routers_zid().await.next() else {
+            return false;
+        };
+        let Some(sessions) = query_admin(session, &format!("@/{local_zid}/router"))
+            .await
+            .map(|reply| admin_sessions(&reply))
+        else {
+            return false;
+        };
+        let Some(routers) = linked_routers(&self.endpoints, &sessions) else {
+            return false;
+        };
+        for router in routers {
+            let route =
+                format!("@/{local_zid}/router/route/successor/src/{local_zid}/dst/{router}");
+            if query_admin(session, &route).await.is_none() {
+                return false;
+            }
+        }
+        true
+    }
 }
 
-/// One admin-space read: queries `@/<zid>/router` on the (single) router this
-/// probe session is connected to and returns the link destinations it reports.
-/// `None` when the router did not answer within the attempt bound.
-async fn query_link_dsts(session: &zenoh::Session) -> Option<Vec<String>> {
-    let zid = session.info().routers_zid().await.next()?;
-    let keyexpr = format!("@/{zid}/router");
+/// One admin-space read: queries `keyexpr` of the router this probe session
+/// is connected to and returns the first reply. `None` when no reply came:
+/// the admin space has no such entry (a route that zenoh has not computed
+/// yet), or the router did not answer within the attempt bound.
+async fn query_admin(session: &zenoh::Session, keyexpr: &str) -> Option<serde_json::Value> {
     // Callback handler per this crate's convention (see `adapters::zenoh` module
     // docs): the sender is dropped when the query finalizes, ending the drain.
     let (tx, rx) = flume::bounded::<serde_json::Value>(1);
     session
-        .get(&keyexpr)
+        .get(keyexpr)
         .timeout(ADMIN_QUERY_TIMEOUT)
         .callback(move |reply| {
             if let Ok(sample) = reply.into_result()
@@ -228,7 +310,7 @@ async fn query_link_dsts(session: &zenoh::Session) -> Option<Vec<String>> {
         })
         .await
         .ok()?;
-    rx.recv_async().await.ok().map(|value| link_dsts(&value))
+    rx.recv_async().await.ok()
 }
 
 #[cfg(test)]
@@ -288,54 +370,84 @@ mod tests {
         assert_eq!(parsed.host, "::1");
     }
 
-    #[test]
-    fn link_dsts_come_from_every_session() {
-        let admin_reply = serde_json::json!({
-            "zid": "abc",
-            "sessions": [
-                {
-                    "peer": "r1",
-                    "whatami": "router",
-                    "links": [
-                        {"src": "tcp/172.17.0.4:52034", "dst": "tcp/172.17.0.2:7447"}
-                    ]
-                },
-                {
-                    "peer": "p1",
-                    "whatami": "peer",
-                    "links": [
-                        {"src": "tcp/127.0.0.1:7447", "dst": "tcp/127.0.0.1:41822"}
-                    ]
-                }
-            ]
-        });
-        assert_eq!(
-            link_dsts(&admin_reply),
-            vec![
-                "tcp/172.17.0.2:7447".to_string(),
-                "tcp/127.0.0.1:41822".to_string()
-            ]
-        );
-        // A reply without sessions (or of an unexpected shape) yields no dsts.
-        assert!(link_dsts(&serde_json::json!({})).is_empty());
+    /// The admin session of the remote node `peer`, of `whatami`, with one
+    /// link to each of `dsts`.
+    fn session(peer: &str, whatami: &str, dsts: &[&str]) -> serde_json::Value {
+        let links: Vec<serde_json::Value> = dsts
+            .iter()
+            .map(|dst| serde_json::json!({"src": "tcp/127.0.0.1:52034", "dst": dst}))
+            .collect();
+        serde_json::json!({"peer": peer, "whatami": whatami, "links": links})
     }
 
     #[test]
-    fn all_established_requires_every_endpoint() {
+    fn admin_sessions_come_from_every_session() {
+        let admin_reply = serde_json::json!({
+            "zid": "abc",
+            "sessions": [
+                session("r1", "router", &["tcp/172.17.0.2:7447"]),
+                session("p1", "peer", &["tcp/127.0.0.1:41822"]),
+                // A session that names no node is left out.
+                {"whatami": "router", "links": []},
+            ]
+        });
+        assert_eq!(
+            admin_sessions(&admin_reply),
+            vec![
+                AdminSession {
+                    peer: "r1".to_string(),
+                    is_router: true,
+                    dsts: vec!["tcp/172.17.0.2:7447".to_string()],
+                },
+                AdminSession {
+                    peer: "p1".to_string(),
+                    is_router: false,
+                    dsts: vec!["tcp/127.0.0.1:41822".to_string()],
+                },
+            ]
+        );
+        // A reply without sessions (or of an unexpected shape) yields none.
+        assert!(admin_sessions(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn linked_routers_requires_every_endpoint() {
         let endpoints = vec![
             endpoint("tcp/172.17.0.2:7447"),
             endpoint("tcp/172.17.0.3:7447"),
         ];
-        let one_up = vec!["tcp/172.17.0.2:7447".to_string()];
-        let both_up = vec![
-            "tcp/172.17.0.2:7447".to_string(),
-            "tcp/172.17.0.3:7447".to_string(),
+        let sessions =
+            |raw: serde_json::Value| admin_sessions(&serde_json::json!({ "sessions": raw }));
+        let one_up = sessions(serde_json::json!([session(
+            "r1",
+            "router",
+            &["tcp/172.17.0.2:7447"]
+        )]));
+        let both_up = sessions(serde_json::json!([
+            session("r1", "router", &["tcp/172.17.0.2:7447"]),
+            session("r2", "router", &["tcp/172.17.0.3:7447"]),
             // Unrelated inbound link noise must not confuse the check.
-            "tcp/172.17.0.9:40214".to_string(),
+            session("c1", "client", &["tcp/172.17.0.9:40214"]),
+        ]));
+        assert_eq!(linked_routers(&endpoints, &one_up), None);
+        assert_eq!(linked_routers(&endpoints, &both_up), Some(vec!["r1", "r2"]));
+        assert_eq!(linked_routers(&[], &[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn linked_routers_names_each_router_once_and_no_other_node() {
+        let endpoints = vec![
+            endpoint("tcp/172.17.0.2:7447"),
+            endpoint("tcp/172.17.0.2:7448"),
+            endpoint("tcp/172.17.0.4:7447"),
         ];
-        assert!(!all_established(&endpoints, &one_up));
-        assert!(all_established(&endpoints, &both_up));
-        assert!(all_established(&[], &[]));
+        let sessions = admin_sessions(&serde_json::json!({ "sessions": [
+            // One router reached through two configured endpoints.
+            session("r1", "router", &["tcp/172.17.0.2:7447", "tcp/172.17.0.2:7448"]),
+            // A peer behind a configured endpoint routes along no trees.
+            session("p1", "peer", &["tcp/172.17.0.4:7447"]),
+        ]}));
+        assert_eq!(linked_routers(&endpoints, &sessions), Some(vec!["r1"]));
     }
 
     #[test]

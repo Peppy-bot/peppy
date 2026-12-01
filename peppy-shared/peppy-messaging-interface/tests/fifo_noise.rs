@@ -10,11 +10,16 @@
 //! This test runs that scenario end-to-end against a real zenohd process and
 //! asserts zero `zenoh::api::handlers::fifo` ERROR events. Failure means an
 //! integration point was reverted to the FIFO handler.
+//!
+//! The consumer and both producers run on the router's session. The session
+//! calls its own queryables inside the query, and hands a reply of its own
+//! queryable to the consumer inside the reply, so the late reply reaches the
+//! dropped stream before the late producer's `respond_response` returns.
 
 #![cfg(feature = "build_zenoh")]
 
 mod common;
-use common::{ZENOH_SERIAL, test_node_target, wait_for_subscriber_discovery};
+use common::{RECV_TIMEOUT, ZENOH_SERIAL, test_node_target};
 
 use bytes::Bytes;
 use pmi::{
@@ -23,7 +28,6 @@ use pmi::{
 };
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::Registry;
@@ -86,11 +90,11 @@ fn wildcard_service_sender() -> ServiceWireSender {
 }
 
 /// Two distinct producers (different `bound_core_node`) listen on the same
-/// service. Producer A responds immediately; producer B responds after a
-/// delay long enough that the consumer has already received A's reply and
-/// dropped the `ReplyStream`. With the FIFO handler this layout produces one
-/// ERROR log per late reply. With the callback handler, late replies hit a
-/// closure that silently no-ops on a dropped consumer.
+/// service. Producer A responds immediately; producer B responds only after
+/// the consumer has received A's reply and dropped the `ReplyStream`. With
+/// the FIFO handler this layout produces one ERROR log per late reply. With
+/// the callback handler, late replies hit a closure that silently no-ops on
+/// a dropped consumer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wildcard_service_call_emits_no_fifo_errors() {
     let _lock = ZENOH_SERIAL.lock().await;
@@ -117,10 +121,6 @@ async fn wildcard_service_call_emits_no_fifo_errors() {
         .await
         .unwrap();
 
-    // Let the two queryables propagate through zenoh's discovery before the
-    // wildcard get goes out.
-    wait_for_subscriber_discovery().await;
-
     // Server A: respond as soon as the query lands.
     let server_a = tokio::spawn(async move {
         let incoming = queryable_a
@@ -135,16 +135,18 @@ async fn wildcard_service_call_emits_no_fifo_errors() {
             .expect("server A respond");
     });
 
-    // Server B: hold the response back long enough that the consumer has
-    // already dropped its `ReplyStream` by the time we reply. 250ms is well
-    // beyond the consumer's "take first reply and return" window below.
+    // Server B: hold the response back until the consumer has dropped its
+    // `ReplyStream`.
+    let (stream_dropped_tx, stream_dropped_rx) = tokio::sync::oneshot::channel::<()>();
     let server_b = tokio::spawn(async move {
         let incoming = queryable_b
             .rx
             .recv_async()
             .await
             .expect("server B receives the wildcard query");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        stream_dropped_rx
+            .await
+            .expect("the consumer tells server B that it dropped its stream");
         incoming
             .token
             .respond_response(Payload::from_bytes(Bytes::from_static(b"reply_b_late")))
@@ -159,38 +161,34 @@ async fn wildcard_service_call_emits_no_fifo_errors() {
             &sender,
             Payload::from_bytes(Bytes::from_static(b"ping?")),
             ServiceQueryKind::UserRequest,
-            // The caller's deadline. The query's wire lifetime outlives it
-            // by `LATE_REPLY_GRACE`, so server B's late reply below lands on
-            // a still-open query and reaches the dropped `ReplyStream`.
-            Some(Duration::from_secs(1)),
+            // No deadline: the query stays open until both servers have
+            // replied, so server B's late reply lands on an open query and
+            // reaches the dropped `ReplyStream` however slow the host is.
+            None,
         )
         .await
         .unwrap();
 
-    // Consumer side: take whichever reply arrives first (expected: A) and
-    // drop the stream. This mirrors `discover_producer` / health-monitor
-    // poll semantics, the call site where a FIFO handler logs on every late
-    // reply.
-    let first = tokio::time::timeout(Duration::from_secs(2), reply_stream.rx.recv())
+    // Consumer side: take the first reply (server A's: server B replies only
+    // after the drop) and drop the stream. This mirrors `discover_producer` /
+    // health-monitor poll semantics, the call site where a FIFO handler logs
+    // on every late reply.
+    let first = tokio::time::timeout(RECV_TIMEOUT, reply_stream.rx.recv())
         .await
         .expect("first reply arrived within budget")
         .expect("reply stream did not close prematurely");
-    let reply_a = Bytes::from_static(b"reply_a");
-    let reply_b = Bytes::from_static(b"reply_b_late");
-    let payload = first.message().payload();
-    assert!(
-        payload == &reply_a || payload == &reply_b,
-        "first reply payload should be one of the two server responses",
+    assert_eq!(
+        first.message().payload(),
+        &Bytes::from_static(b"reply_a"),
+        "the first reply is server A's",
     );
     drop(reply_stream);
+    stream_dropped_tx
+        .send(())
+        .expect("server B waits for the drop");
 
-    // Hold past server B's reply so its late delivery reaches the dropped
-    // stream. With a FIFO handler, this is the window in which the ERROR log
-    // fires.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-
-    // Both server tasks should have completed (B's response went into the
-    // void, but the responding task itself finished without panicking).
+    // Server B's task ends when its late reply was delivered to the dropped
+    // stream: with a FIFO handler, the ERROR log fires inside that reply.
     server_a.await.expect("server A task did not panic");
     server_b.await.expect("server B task did not panic");
 

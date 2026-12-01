@@ -804,6 +804,7 @@ fn main() -> Result<()> {
 }
 
 fn build_cargo_project(dir: &Path) {
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), dir);
     let output = Command::new("cargo")
         .arg("build")
         .env("CARGO_NET_OFFLINE", "true")

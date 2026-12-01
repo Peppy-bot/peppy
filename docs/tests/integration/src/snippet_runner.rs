@@ -333,6 +333,7 @@ fn run_cargo_node_tests(node_dir: &Path, snippet_name: &str) -> Output {
         .join("docs-snippet-node-tests")
         .join(snippet_name);
     fs::create_dir_all(&target_dir).expect("failed to create shared snippet test target dir");
+    seed_snippet_lockfile(node_dir);
 
     let mut command = Command::new("cargo");
     command
@@ -345,6 +346,21 @@ fn run_cargo_node_tests(node_dir: &Path, snippet_name: &str) -> Output {
     command
         .output()
         .expect("failed to invoke cargo test on snippet node")
+}
+
+/// Gives the snippet in `node_dir` the lockfile of this workspace, for its
+/// offline build. The `Cargo.lock` of a snippet is gitignored and stays in the
+/// snippet directory after a run, so each run removes it first: a lockfile of
+/// an older run can lock other commits of a git dependency, which the offline
+/// build cannot fetch.
+fn seed_snippet_lockfile(node_dir: &Path) {
+    let lockfile = node_dir.join("Cargo.lock");
+    if let Err(error) = fs::remove_file(&lockfile)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("remove {}: {error}", lockfile.display());
+    }
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), node_dir);
 }
 
 /// `uv run --group dev pytest` inside a synced Python snippet: the snippet's

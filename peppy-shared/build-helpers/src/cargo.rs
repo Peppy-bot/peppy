@@ -241,7 +241,253 @@ fn find_peppy_shared_dir(start: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Compile a Rust binary from crates.io using `cargo install` with cross-compilation support.
+/// One commit of a git repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommit {
+    /// The URL that cargo fetches the repository from.
+    pub repository: String,
+    /// The full hash of the commit.
+    pub commit: String,
+}
+
+/// Where [`cargo_install_binary`] takes the crate of a binary from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrateSource {
+    /// A version of the crate on crates.io.
+    Registry { version: String },
+    /// A commit of a git repository that holds the crate. The install uses the
+    /// `Cargo.lock` of that commit (`--locked`), so the binary has the
+    /// dependencies that the repository tested.
+    Git(GitCommit),
+}
+
+impl CrateSource {
+    /// What tells two builds of a binary apart: the version or the commit. It
+    /// is part of the cache key, so each source has its own cached binary.
+    fn build_id(&self) -> &str {
+        match self {
+            Self::Registry { version } => version,
+            Self::Git(git) => &git.commit,
+        }
+    }
+
+    /// The arguments of `cargo install` that select the crate `name`.
+    fn install_args(&self, name: &str) -> Vec<String> {
+        match self {
+            Self::Registry { version } => vec![format!("{name}@{version}")],
+            Self::Git(git) => vec![
+                "--git".to_string(),
+                git.repository.clone(),
+                "--rev".to_string(),
+                git.commit.clone(),
+                "--locked".to_string(),
+                name.to_string(),
+            ],
+        }
+    }
+}
+
+/// Why [`locked_git_commit`] found no git commit for a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockedSourceError {
+    /// The lockfile has no package of that name.
+    Missing,
+    /// The lockfile has more than one package of that name.
+    Ambiguous { count: usize },
+    /// The package does not come from a git repository: it comes from a
+    /// registry (`source` names it) or from a path (no `source`).
+    NotGit { source: Option<String> },
+    /// The `source` of the package is not `git+<repository>[?<query>]#<commit>`.
+    Malformed { source: String },
+}
+
+impl fmt::Display for LockedSourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => write!(f, "the lockfile has no such package"),
+            Self::Ambiguous { count } => {
+                write!(f, "the lockfile has {count} packages of that name")
+            }
+            Self::NotGit {
+                source: Some(source),
+            } => {
+                write!(
+                    f,
+                    "the package comes from `{source}`, not from a git repository"
+                )
+            }
+            Self::NotGit { source: None } => {
+                write!(
+                    f,
+                    "the package comes from a path, not from a git repository"
+                )
+            }
+            Self::Malformed { source } => write!(
+                f,
+                "the source `{source}` is not `git+<repository>[?<query>]#<commit>`"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LockedSourceError {}
+
+/// The git commit that the `Cargo.lock` text `lockfile` resolves `package` to.
+///
+/// Cargo writes a git package as `source = "git+<repository>?branch=<name>#<commit>"`
+/// (the query names the reference of the manifest and is absent for the
+/// default branch). The commit after `#` is the one that the lockfile pins.
+pub fn locked_git_commit(lockfile: &str, package: &str) -> Result<GitCommit, LockedSourceError> {
+    let sources: Vec<Option<&str>> = locked_packages(lockfile)
+        .filter(|locked| locked.name == package)
+        .map(|locked| locked.source)
+        .collect();
+    let source = match sources.as_slice() {
+        [] => return Err(LockedSourceError::Missing),
+        [source] => *source,
+        _ => {
+            return Err(LockedSourceError::Ambiguous {
+                count: sources.len(),
+            });
+        }
+    };
+    let Some(git) = source.and_then(|source| source.strip_prefix("git+")) else {
+        return Err(LockedSourceError::NotGit {
+            source: source.map(str::to_string),
+        });
+    };
+    let malformed = || LockedSourceError::Malformed {
+        source: format!("git+{git}"),
+    };
+    let (location, commit) = git.split_once('#').ok_or_else(malformed)?;
+    let repository = location.split_once('?').map_or(location, |(url, _)| url);
+    if repository.is_empty() || !is_full_commit_hash(commit) {
+        return Err(malformed());
+    }
+    Ok(GitCommit {
+        repository: repository.to_string(),
+        commit: commit.to_string(),
+    })
+}
+
+/// A `Cargo.lock` file and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lockfile {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// Why [`agreed_locked_git_commit`] found no single git commit for a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockedCommitsError {
+    /// No lockfile has the package.
+    Missing,
+    /// The lockfile at `path` has the package, but no git commit for it.
+    Source {
+        path: PathBuf,
+        error: LockedSourceError,
+    },
+    /// The lockfiles that have the package lock it to different commits.
+    Disagree { commits: Vec<(PathBuf, GitCommit)> },
+}
+
+impl fmt::Display for LockedCommitsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => write!(f, "no lockfile has the package"),
+            Self::Source { path, error } => write!(f, "{}: {error}", path.display()),
+            Self::Disagree { commits } => {
+                let each: Vec<String> = commits
+                    .iter()
+                    .map(|(path, git)| {
+                        format!("{} has {}@{}", path.display(), git.repository, git.commit)
+                    })
+                    .collect();
+                write!(
+                    f,
+                    "the lockfiles lock the package to different commits: {}",
+                    each.join("; ")
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for LockedCommitsError {}
+
+/// The git commit that every lockfile of `lockfiles` that has `package` locks
+/// it to. A lockfile without the package does not count.
+///
+/// A crate can be read by more than one workspace: a build of the `peppy`
+/// workspace compiles `pmi` from `peppy-shared`, which has a lockfile of its
+/// own, so the lockfile nearest to the crate is not always the lockfile of the
+/// build. Requiring the lockfiles to agree makes the commit the same for each
+/// build.
+pub fn agreed_locked_git_commit(
+    lockfiles: &[Lockfile],
+    package: &str,
+) -> Result<GitCommit, LockedCommitsError> {
+    let mut commits = Vec::new();
+    for lockfile in lockfiles {
+        match locked_git_commit(&lockfile.text, package) {
+            Ok(git) => commits.push((lockfile.path.clone(), git)),
+            Err(LockedSourceError::Missing) => {}
+            Err(error) => {
+                return Err(LockedCommitsError::Source {
+                    path: lockfile.path.clone(),
+                    error,
+                });
+            }
+        }
+    }
+    let Some((_, first)) = commits.first() else {
+        return Err(LockedCommitsError::Missing);
+    };
+    if commits.iter().any(|(_, git)| git != first) {
+        return Err(LockedCommitsError::Disagree { commits });
+    }
+    Ok(first.clone())
+}
+
+/// The `name` and the `source` of a `[[package]]` table of a `Cargo.lock`.
+struct LockedPackage<'a> {
+    name: &'a str,
+    source: Option<&'a str>,
+}
+
+/// Each `[[package]]` table of the `Cargo.lock` text `lockfile`. Cargo writes
+/// one `key = "value"` line for each string key of a package, so a line reader
+/// gets the two keys without a TOML parser.
+fn locked_packages(lockfile: &str) -> impl Iterator<Item = LockedPackage<'_>> {
+    lockfile.split("[[package]]").skip(1).filter_map(|table| {
+        let table = table.split("\n[").next().unwrap_or(table);
+        Some(LockedPackage {
+            name: string_key(table, "name")?,
+            source: string_key(table, "source"),
+        })
+    })
+}
+
+/// The value of the line `key = "<value>"` of a lockfile table.
+fn string_key<'a>(table: &'a str, key: &str) -> Option<&'a str> {
+    table.lines().find_map(|line| {
+        let (line_key, value) = line.split_once(" = ")?;
+        (line_key.trim() == key).then_some(())?;
+        value.trim().strip_prefix('"')?.strip_suffix('"')
+    })
+}
+
+/// A SHA-1 commit hash in full: 40 lowercase hexadecimal digits, as cargo
+/// writes it.
+fn is_full_commit_hash(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Compile a Rust binary with `cargo install`, with cross-compilation support,
+/// from crates.io or from a commit of a git repository (see [`CrateSource`]).
 ///
 /// Returns `Some(path)` to the cached binary on success, `None` on failure.
 /// Uses a separate `CARGO_TARGET_DIR` to avoid lock conflicts with the outer
@@ -252,7 +498,7 @@ fn find_peppy_shared_dir(start: &Path) -> Option<PathBuf> {
 /// rename so a concurrent reader can never observe a partially written file.
 pub fn cargo_install_binary(
     name: &str,
-    version: &str,
+    source: &CrateSource,
     target: &str,
     cache_dir: &Path,
 ) -> Option<PathBuf> {
@@ -261,7 +507,7 @@ pub fn cargo_install_binary(
     // toolchain instead of whatever cargo happens to come first on PATH.
     let cargo_program = std::env::var_os("CARGO").map(PathBuf::from);
     let cargo_program = cargo_program.as_deref().unwrap_or(Path::new("cargo"));
-    cargo_install_binary_with(cargo_program, name, version, target, cache_dir)
+    cargo_install_binary_with(cargo_program, name, source, target, cache_dir)
 }
 
 /// Implementation of [`cargo_install_binary`] with the cargo executable made
@@ -269,7 +515,7 @@ pub fn cargo_install_binary(
 fn cargo_install_binary_with(
     cargo_program: &Path,
     name: &str,
-    version: &str,
+    source: &CrateSource,
     target: &str,
     cache_dir: &Path,
 ) -> Option<PathBuf> {
@@ -278,7 +524,8 @@ fn cargo_install_binary_with(
         cached_binary
     }
 
-    let cached_binary = cache_dir.join(format!("{name}-{version}-{target}"));
+    let build_id = source.build_id();
+    let cached_binary = cache_dir.join(format!("{name}-{build_id}-{target}"));
 
     if cached_binary.exists() {
         return Some(use_cached(name, cached_binary));
@@ -294,7 +541,7 @@ fn cargo_install_binary_with(
     }
 
     crate::progress!(
-        "Compiling {name} {version} from source for {target} (this may take several minutes)..."
+        "Compiling {name} {build_id} from source for {target} (this may take several minutes)..."
     );
 
     let install_root = cache_dir.join(format!("{name}-install-tmp"));
@@ -309,9 +556,10 @@ fn cargo_install_binary_with(
     let _install_guard = CleanupDir(install_root.clone());
     let _target_guard = CleanupDir(cargo_target_dir.clone());
 
-    let crate_spec = format!("{name}@{version}");
     let mut cmd = Command::new(cargo_program);
-    cmd.args(["install", &crate_spec, "--target", target, "--root"])
+    cmd.arg("install")
+        .args(source.install_args(name))
+        .args(["--target", target, "--root"])
         .arg(&install_root)
         .env("CARGO_TARGET_DIR", &cargo_target_dir);
 
@@ -334,7 +582,7 @@ fn cargo_install_binary_with(
     // so the lock-free fast path above never observes a torn binary. The
     // fixed staging name cannot collide, because staging only happens under
     // the lock, and a leftover from a killed build is truncated by the copy.
-    let staged = cache_dir.join(format!("{name}-{version}-{target}.tmp"));
+    let staged = cache_dir.join(format!("{name}-{build_id}-{target}.tmp"));
     let published = std::fs::copy(&built_binary, &staged)
         .and_then(|_| std::fs::rename(&staged, &cached_binary));
     if let Err(e) = published {
@@ -343,7 +591,7 @@ fn cargo_install_binary_with(
         return None;
     }
 
-    crate::progress!("Successfully compiled and cached {name} {version} for {target}");
+    crate::progress!("Successfully compiled and cached {name} {build_id} for {target}");
     Some(cached_binary)
 }
 
@@ -592,12 +840,47 @@ mod tests {
             cargo_install_binary_with(
                 &dir.path().join("no-such-cargo"),
                 "mytool",
-                "1.0.0",
+                &registry("1.0.0"),
                 "x86_64-unknown-linux-gnu",
                 dir.path()
             ),
             Some(cached)
         );
+    }
+
+    #[test]
+    fn a_git_source_has_a_cached_binary_for_each_commit() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cached = dir
+            .path()
+            .join(format!("mytool-{COMMIT}-x86_64-unknown-linux-gnu"));
+        std::fs::write(&cached, b"cached").expect("pre-populate cache");
+        assert_eq!(
+            cargo_install_binary_with(
+                &dir.path().join("no-such-cargo"),
+                "mytool",
+                &git_source(),
+                "x86_64-unknown-linux-gnu",
+                dir.path()
+            ),
+            Some(cached)
+        );
+    }
+
+    const REPOSITORY: &str = "https://github.com/example/mytool";
+    const COMMIT: &str = "2e802a3c18d1713e97e95e02c7723885bd4de1d4";
+
+    fn registry(version: &str) -> CrateSource {
+        CrateSource::Registry {
+            version: version.to_string(),
+        }
+    }
+
+    fn git_source() -> CrateSource {
+        CrateSource::Git(GitCommit {
+            repository: REPOSITORY.to_string(),
+            commit: COMMIT.to_string(),
+        })
     }
 
     /// Writes an executable shell script that stands in for `cargo` so the
@@ -627,25 +910,25 @@ mod tests {
         cache
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn cargo_install_binary_with_caches_built_binary_and_cleans_temp_dirs() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        // The script fakes a successful `cargo install` by writing
-        // bin/<name> under the --root it is given.
-        let script = write_fake_cargo(
-            dir.path(),
-            r#"root=""
+    /// The body of a fake `cargo` whose `install` succeeds: it writes
+    /// `bin/mytool` under the `--root` it is given.
+    const FAKE_INSTALL: &str = r#"root=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--root" ]; then root="$2"; shift; fi
   shift
 done
 mkdir -p "$root/bin"
-printf fake-binary > "$root/bin/mytool""#,
-        );
+printf fake-binary > "$root/bin/mytool""#;
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_install_binary_with_caches_built_binary_and_cleans_temp_dirs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = write_fake_cargo(dir.path(), FAKE_INSTALL);
         let cache = temp_cache_dir(dir.path());
 
-        let result = cargo_install_binary_with(&script, "mytool", "1.0.0", "test-target", &cache);
+        let result =
+            cargo_install_binary_with(&script, "mytool", &registry("1.0.0"), "test-target", &cache);
 
         let cached = cache.join("mytool-1.0.0-test-target");
         assert_eq!(result, Some(cached.clone()));
@@ -662,10 +945,281 @@ printf fake-binary > "$root/bin/mytool""#,
         let cache = temp_cache_dir(dir.path());
 
         assert_eq!(
-            cargo_install_binary_with(&script, "mytool", "1.0.0", "test-target", &cache),
+            cargo_install_binary_with(&script, "mytool", &registry("1.0.0"), "test-target", &cache),
             None
         );
         assert!(!cache.join("mytool-install-tmp").exists());
         assert!(!cache.join("cargo-build-mytool").exists());
+    }
+
+    /// The arguments that `cargo_install_binary_with` gives to a fake `cargo`
+    /// ([`FAKE_INSTALL`]) that first writes them, one for each line, to
+    /// `args.txt` next to it.
+    #[cfg(unix)]
+    fn install_args_of(source: &CrateSource) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let args_file = dir.path().join("args.txt");
+        let script = write_fake_cargo(
+            dir.path(),
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\n{FAKE_INSTALL}",
+                args_file.display()
+            ),
+        );
+        let cache = temp_cache_dir(dir.path());
+        cargo_install_binary_with(&script, "mytool", source, "test-target", &cache)
+            .expect("the fake install succeeds");
+        let args = std::fs::read_to_string(&args_file).expect("read the arguments");
+        let install_root = cache.join("mytool-install-tmp");
+        args.lines()
+            .map(|arg| arg.replace(install_root.to_str().expect("UTF-8 path"), "<root>"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_registry_source_installs_the_version_of_crates_io() {
+        assert_eq!(
+            install_args_of(&registry("1.0.0")),
+            [
+                "install",
+                "mytool@1.0.0",
+                "--target",
+                "test-target",
+                "--root",
+                "<root>"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_source_installs_the_commit_with_its_lockfile() {
+        assert_eq!(
+            install_args_of(&git_source()),
+            [
+                "install",
+                "--git",
+                REPOSITORY,
+                "--rev",
+                COMMIT,
+                "--locked",
+                "mytool",
+                "--target",
+                "test-target",
+                "--root",
+                "<root>",
+            ]
+        );
+    }
+
+    /// A lockfile as cargo writes it: a git package with the branch of its
+    /// manifest, a package of the same repository whose name starts with the
+    /// name of the first, a registry package and a path package.
+    const LOCKFILE: &str = r#"# This file is automatically @generated by Cargo.
+# It is not intended for manual editing.
+version = 4
+
+[[package]]
+name = "mytool"
+version = "1.10.2"
+source = "git+https://github.com/example/mytool?branch=main#2e802a3c18d1713e97e95e02c7723885bd4de1d4"
+dependencies = [
+ "mytool-ext",
+ "serde",
+]
+
+[[package]]
+name = "mytool-ext"
+version = "1.10.2"
+source = "git+https://github.com/example/mytool#0123456789abcdef0123456789abcdef01234567"
+
+[[package]]
+name = "serde"
+version = "1.0.228"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
+
+[[package]]
+name = "local"
+version = "0.1.0"
+dependencies = [
+ "mytool",
+]
+"#;
+
+    #[test]
+    fn the_locked_commit_of_a_git_package_drops_the_reference_of_the_manifest() {
+        assert_eq!(
+            locked_git_commit(LOCKFILE, "mytool"),
+            Ok(GitCommit {
+                repository: REPOSITORY.to_string(),
+                commit: COMMIT.to_string(),
+            })
+        );
+        assert_eq!(
+            locked_git_commit(LOCKFILE, "mytool-ext"),
+            Ok(GitCommit {
+                repository: REPOSITORY.to_string(),
+                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            })
+        );
+    }
+
+    /// The shared crates name zenoh by a release tag of its fork.
+    #[test]
+    fn the_locked_commit_of_a_package_named_by_a_tag_drops_the_tag() {
+        let lockfile = format!(
+            "version = 4\n\n[[package]]\nname = \"mytool\"\nversion = \"1.10.2\"\n\
+             source = \"git+{REPOSITORY}?tag=1.10.2-1#{COMMIT}\"\n"
+        );
+        assert_eq!(
+            locked_git_commit(&lockfile, "mytool"),
+            Ok(GitCommit {
+                repository: REPOSITORY.to_string(),
+                commit: COMMIT.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_package_that_is_not_from_git_has_no_locked_commit() {
+        assert_eq!(
+            locked_git_commit(LOCKFILE, "serde"),
+            Err(LockedSourceError::NotGit {
+                source: Some("registry+https://github.com/rust-lang/crates.io-index".to_string()),
+            })
+        );
+        assert_eq!(
+            locked_git_commit(LOCKFILE, "local"),
+            Err(LockedSourceError::NotGit { source: None })
+        );
+        assert_eq!(
+            locked_git_commit(LOCKFILE, "absent"),
+            Err(LockedSourceError::Missing)
+        );
+    }
+
+    #[test]
+    fn two_packages_of_one_name_have_no_locked_commit() {
+        let lockfile = format!(
+            "{LOCKFILE}\n[[package]]\nname = \"mytool\"\nversion = \"1.10.1\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        );
+        assert_eq!(
+            locked_git_commit(&lockfile, "mytool"),
+            Err(LockedSourceError::Ambiguous { count: 2 })
+        );
+    }
+
+    #[test]
+    fn a_git_source_without_a_full_commit_is_malformed() {
+        for source in [
+            "git+https://github.com/example/mytool?branch=main",
+            "git+https://github.com/example/mytool#2e802a3c",
+            "git+https://github.com/example/mytool#2E802A3C18D1713E97E95E02C7723885BD4DE1D4",
+            "git+#2e802a3c18d1713e97e95e02c7723885bd4de1d4",
+        ] {
+            let lockfile = format!("[[package]]\nname = \"mytool\"\nsource = \"{source}\"\n");
+            assert_eq!(
+                locked_git_commit(&lockfile, "mytool"),
+                Err(LockedSourceError::Malformed {
+                    source: source.to_string()
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    fn lockfile(path: &str, text: &str) -> Lockfile {
+        Lockfile {
+            path: PathBuf::from(path),
+            text: text.to_string(),
+        }
+    }
+
+    /// A lockfile that locks `mytool` to `commit` of [`REPOSITORY`].
+    fn lockfile_at(path: &str, commit: &str) -> Lockfile {
+        lockfile(
+            path,
+            &format!(
+                "[[package]]\nname = \"mytool\"\nversion = \"1.10.2\"\n\
+                 source = \"git+{REPOSITORY}?branch=main#{commit}\"\n"
+            ),
+        )
+    }
+
+    const OTHER_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn lockfiles_that_agree_give_their_commit_and_one_without_the_package_does_not_count() {
+        let lockfiles = [
+            lockfile_at("peppy-shared/Cargo.lock", COMMIT),
+            lockfile("other/Cargo.lock", "[[package]]\nname = \"serde\"\n"),
+            lockfile_at("Cargo.lock", COMMIT),
+        ];
+        assert_eq!(
+            agreed_locked_git_commit(&lockfiles, "mytool"),
+            Ok(GitCommit {
+                repository: REPOSITORY.to_string(),
+                commit: COMMIT.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn lockfiles_with_two_commits_disagree_and_name_each() {
+        let lockfiles = [
+            lockfile_at("peppy-shared/Cargo.lock", COMMIT),
+            lockfile_at("Cargo.lock", OTHER_COMMIT),
+        ];
+        let git = |commit: &str| GitCommit {
+            repository: REPOSITORY.to_string(),
+            commit: commit.to_string(),
+        };
+        assert_eq!(
+            agreed_locked_git_commit(&lockfiles, "mytool"),
+            Err(LockedCommitsError::Disagree {
+                commits: vec![
+                    (PathBuf::from("peppy-shared/Cargo.lock"), git(COMMIT)),
+                    (PathBuf::from("Cargo.lock"), git(OTHER_COMMIT)),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_lockfile_with_the_package_from_a_registry_has_no_agreed_commit() {
+        let lockfiles = [
+            lockfile_at("peppy-shared/Cargo.lock", COMMIT),
+            lockfile(
+                "Cargo.lock",
+                "[[package]]\nname = \"mytool\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+            ),
+        ];
+        assert_eq!(
+            agreed_locked_git_commit(&lockfiles, "mytool"),
+            Err(LockedCommitsError::Source {
+                path: PathBuf::from("Cargo.lock"),
+                error: LockedSourceError::NotGit {
+                    source: Some(
+                        "registry+https://github.com/rust-lang/crates.io-index".to_string()
+                    ),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn no_lockfile_with_the_package_has_no_agreed_commit() {
+        assert_eq!(
+            agreed_locked_git_commit(&[lockfile("Cargo.lock", LOCKFILE)], "absent"),
+            Err(LockedCommitsError::Missing)
+        );
+        assert_eq!(
+            agreed_locked_git_commit(&[], "mytool"),
+            Err(LockedCommitsError::Missing)
+        );
     }
 }

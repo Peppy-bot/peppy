@@ -19,6 +19,9 @@ daemon-config = { workspace = true }
 # inside the test environment (no `peppy` on PATH) it has nothing else to
 # resolve. Lives in [dependencies] because the helper is in the lib target.
 pmi = { workspace = true, features = ["zenoh", "build_zenoh"] }
+# `snippet_runner` gives a Rust snippet the lockfile of this workspace before
+# its offline `cargo test`.
+config-test-support = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tempfile = "3"

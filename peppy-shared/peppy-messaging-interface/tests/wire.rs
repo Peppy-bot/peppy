@@ -4,14 +4,13 @@
 //!
 //! Gated on `build_zenoh` because each test spawns a zenohd process. Serialized
 //! via [`common::ZENOH_SERIAL`] to avoid parallel-startup handshake flakiness.
+//! Each test runs the sender and the receiver on the router's session, which
+//! reaches its own subscribers and queryables with no discovery.
 
 #![cfg(feature = "build_zenoh")]
 
 mod common;
-use common::{
-    RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, test_node_target,
-    wait_for_subscriber_discovery,
-};
+use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, test_node_target};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
@@ -60,7 +59,6 @@ async fn run_topic_roundtrip(
         )
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     instance
         .messenger()
@@ -211,7 +209,6 @@ async fn run_service_roundtrip(sender: ServiceWireSender) {
         .listen_service(&receiver)
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     let request_payload = Payload::from_bytes(Bytes::from_static(b"ping?"));
     let mut reply_stream = instance
@@ -337,7 +334,6 @@ async fn action_goal_feedback_result() {
         .listen_service(&server.result_service())
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     // Client subscribes to feedback BEFORE sending the goal: otherwise early
     // feedback can be lost in tight in-process tests.
@@ -346,7 +342,6 @@ async fn action_goal_feedback_result() {
         .subscribe_action_feedback(&client, goal_id, feedback_buffer())
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     // Client sends the goal; the reply stream stays alive until we've
     // received the goal response.
@@ -439,7 +434,6 @@ async fn action_cancel_roundtrip() {
         .listen_service(&server.cancel_service())
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     let cancel_payload = Payload::from_bytes(Bytes::from_static(b"cancel_goal_xyz"));
     let mut cancel_replies = instance

@@ -3,8 +3,9 @@
 //! The tree lives inside the `peppy` repository, next to the `peppy` workspace
 //! (`crates/`), and the dependency between the two runs one way only. The
 //! `peppy` crates depend on the crates here; the crates here depend on each
-//! other and on the registry, never on `crates/` or anything else beyond the
-//! tree's root. That is what lets `platform-backend` consume these crates from
+//! other, on the registry and on git repositories (zenoh comes from the fork
+//! Peppy-bot/zenoh), never on `crates/` or anything else beyond the tree's
+//! root. That is what lets `platform-backend` consume these crates from
 //! the repository without building a line of `peppy` itself.
 //!
 //! This suite holds every manifest in the tree to that rule, so a reach outside
@@ -310,8 +311,8 @@ fn no_manifest_reaches_outside_the_tree() {
 
     assert!(
         violations.is_empty(),
-        "peppy-shared is a sealed tree: its crates may depend on each other \
-         and on the registry, never on anything outside {root:?}. The `peppy` \
+        "peppy-shared is a sealed tree: its crates may depend on each other, \
+         on the registry and on git repositories, never on anything outside {root:?}. The `peppy` \
          crates depend on these, not the other way around; move what is needed \
          into the tree instead. Offending manifest entries:\n{}",
         violations.join("\n")

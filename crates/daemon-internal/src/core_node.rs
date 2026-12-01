@@ -251,10 +251,11 @@ impl ServeAsyncCommand for CoreNodeRunner {
             // project's cloud router when enrolled, an operator-pinned
             // federation) are still being dialed. The boot presence check
             // queries liveliness once, so run it only after those links
-            // established or a same-name daemon behind them is invisible to the
-            // check and the collision is missed. Bounded and fail-open: an
-            // unreachable peer degrades to a standalone-looking boot, covered
-            // by the runtime collision watch.
+            // established and the router routes across them, or a same-name
+            // daemon behind them is invisible to the check and the collision
+            // is missed. Bounded and fail-open: an unreachable peer degrades
+            // to a standalone-looking boot, covered by the runtime collision
+            // watch.
             let links_probe = { messenger.lock().await.router_links_probe() };
             if let Some(probe) = links_probe {
                 let endpoints = probe.endpoints().join(", ");
@@ -265,9 +266,10 @@ impl ServeAsyncCommand for CoreNodeRunner {
                 if !probe.wait_established(ROUTER_LINKS_SETTLE_TIMEOUT).await {
                     warn!(
                         "Configured router links ({endpoints}) did not all \
-                         establish within {ROUTER_LINKS_SETTLE_TIMEOUT:?}; \
-                         running the core-node presence check against the \
-                         links that are up"
+                         establish and route within \
+                         {ROUTER_LINKS_SETTLE_TIMEOUT:?}; running the \
+                         core-node presence check against the links that \
+                         route"
                     );
                 }
             }

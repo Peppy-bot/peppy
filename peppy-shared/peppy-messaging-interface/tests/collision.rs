@@ -10,49 +10,52 @@
 //! keyexpr string. Gated on `build_zenoh` because each test spawns a zenohd
 //! process; serialized via [`common::ZENOH_SERIAL`] to avoid handshake
 //! flakiness.
+//!
+//! Each test runs every end on the router's session. The session calls its
+//! own subscribers and queryables inside the put or the query, in the order of
+//! the calls, so a test needs no discovery wait, and proves that a message did
+//! not come with a sentinel: a message that the same session sends after it
+//! to the same end. An end that reads its sentinel next received nothing in
+//! between.
 
 #![cfg(feature = "build_zenoh")]
 
 mod common;
-use common::{
-    RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, test_node_target,
-    wait_for_subscriber_discovery,
-};
+use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, test_node_target};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
     MessengerBackend, Payload, PublisherQoS, SenderTarget, ServiceKind, ServiceQueryKind,
     ServiceQueryable, ServiceWireReceiver, ServiceWireSender, SubscriberQoS, Subscription,
-    TopicBuffer, TopicWireReceiver, TopicWireSender, ZenohAdapter,
+    TopicBuffer, TopicWireReceiver, TopicWireSender, ZenohAdapter, ZenohdInstance,
 };
-use std::time::Duration;
 
-const NO_MESSAGE_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Asserts the subscriber receives a payload exactly equal to `expected`.
-async fn expect_payload(sub: &Subscription, expected: &Bytes, label: &str) {
-    let msg = next_message(sub, label).await;
-    assert_eq!(
-        msg.payload(),
-        expected,
-        "{label}: subscriber received the wrong payload"
-    );
+/// Asserts the subscriber reads exactly `expected`, in order: a payload that
+/// another sender's publish leaked in between takes the place of one of them.
+async fn expect_payloads(sub: &Subscription, expected: &[&Bytes], label: &str) {
+    for expected in expected {
+        let msg = next_message(sub, label).await;
+        assert_eq!(
+            msg.payload(),
+            *expected,
+            "{label}: subscriber received the wrong payload (collision)"
+        );
+    }
 }
 
-/// Asserts the subscriber receives no payload within `NO_MESSAGE_TIMEOUT`.
-async fn expect_no_payload(sub: &mut Subscription, label: &str) {
-    match tokio::time::timeout(NO_MESSAGE_TIMEOUT, sub.rx.recv_async()).await {
-        // The wait timed out or the channel closed: no payload arrived,
-        // which is the success case.
-        Err(_) | Ok(Err(_)) => {}
-        Ok(Ok(msg)) => {
-            panic!(
-                "{label}: subscriber received an unexpected payload of {} bytes (collision)",
-                msg.payload().len()
-            );
-        }
-    }
+/// Publishes `payload` from `sender` on the router's session.
+async fn publish(instance: &mut ZenohdInstance, sender: &TopicWireSender, payload: &Bytes) {
+    instance
+        .messenger()
+        .publish_topic(
+            sender,
+            Payload::from_bytes(payload.clone()),
+            PublisherQoS::Standard,
+            true,
+        )
+        .await
+        .unwrap();
 }
 
 /// Two publishers (one Node, one Contract) emit on the same topic with the
@@ -105,7 +108,7 @@ async fn topic_node_vs_contract_no_collision() {
     )
     .unwrap();
 
-    let mut node_sub = instance
+    let node_sub = instance
         .messenger()
         .subscribe_topic(
             &node_receiver,
@@ -115,7 +118,7 @@ async fn topic_node_vs_contract_no_collision() {
         )
         .await
         .unwrap();
-    let mut contract_sub = instance
+    let contract_sub = instance
         .messenger()
         .subscribe_topic(
             &contract_receiver,
@@ -125,43 +128,31 @@ async fn topic_node_vs_contract_no_collision() {
         )
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     let node_payload = Bytes::from_static(b"from_node_emission");
     let contract_payload = Bytes::from_static(b"from_contract_emission");
+    let node_sentinel = Bytes::from_static(b"node_sentinel");
+    let contract_sentinel = Bytes::from_static(b"contract_sentinel");
 
-    instance
-        .messenger()
-        .publish_topic(
-            &node_sender,
-            Payload::from_bytes(node_payload.clone()),
-            PublisherQoS::Standard,
-            true,
-        )
-        .await
-        .unwrap();
-    instance
-        .messenger()
-        .publish_topic(
-            &contract_sender,
-            Payload::from_bytes(contract_payload.clone()),
-            PublisherQoS::Standard,
-            true,
-        )
-        .await
-        .unwrap();
+    // Each sentinel follows both payloads, so each subscriber reads any
+    // payload of the other form before its sentinel.
+    publish(&mut instance, &node_sender, &node_payload).await;
+    publish(&mut instance, &contract_sender, &contract_payload).await;
+    publish(&mut instance, &node_sender, &node_sentinel).await;
+    publish(&mut instance, &contract_sender, &contract_sentinel).await;
 
-    expect_payload(&node_sub, &node_payload, "node-pinned subscriber").await;
-    expect_payload(
+    expect_payloads(
+        &node_sub,
+        &[&node_payload, &node_sentinel],
+        "node-pinned subscriber",
+    )
+    .await;
+    expect_payloads(
         &contract_sub,
-        &contract_payload,
+        &[&contract_payload, &contract_sentinel],
         "contract-pinned subscriber",
     )
     .await;
-
-    // Drain any stragglers: each subscriber should now have nothing more.
-    expect_no_payload(&mut node_sub, "node-pinned subscriber (post-drain)").await;
-    expect_no_payload(&mut contract_sub, "contract-pinned subscriber (post-drain)").await;
 }
 
 /// An untargeted subscriber (`from_target: None`) matches BOTH a node-shaped
@@ -214,46 +205,19 @@ async fn topic_untargeted_subscriber_matches_both_node_and_contract() {
         )
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     let node_payload = Bytes::from_static(b"untargeted_sees_node");
     let contract_payload = Bytes::from_static(b"untargeted_sees_contract");
 
-    instance
-        .messenger()
-        .publish_topic(
-            &node_sender,
-            Payload::from_bytes(node_payload.clone()),
-            PublisherQoS::Standard,
-            true,
-        )
-        .await
-        .unwrap();
-    instance
-        .messenger()
-        .publish_topic(
-            &contract_sender,
-            Payload::from_bytes(contract_payload.clone()),
-            PublisherQoS::Standard,
-            true,
-        )
-        .await
-        .unwrap();
+    publish(&mut instance, &node_sender, &node_payload).await;
+    publish(&mut instance, &contract_sender, &contract_payload).await;
 
-    // Collect both payloads (in either order: both publishers race).
-    let mut seen = Vec::with_capacity(2);
-    for _ in 0..2 {
-        let msg = next_message(&sub, "both publishers on the untargeted subscriber").await;
-        seen.push(msg.payload().clone());
-    }
-    assert!(
-        seen.iter().any(|p| p == &node_payload),
-        "untargeted subscriber missed the node publisher's payload"
-    );
-    assert!(
-        seen.iter().any(|p| p == &contract_payload),
-        "untargeted subscriber missed the contract publisher's payload"
-    );
+    expect_payloads(
+        &sub,
+        &[&node_payload, &contract_payload],
+        "both publishers on the untargeted subscriber",
+    )
+    .await;
 }
 
 /// Two service servers bind to the same name+tag, one as Node, one as
@@ -285,17 +249,16 @@ async fn service_node_vs_contract_no_collision() {
     )
     .unwrap();
 
-    let mut node_server_queryable = instance
+    let node_server_queryable = instance
         .messenger()
         .listen_service(&node_server_receiver)
         .await
         .unwrap();
-    let mut contract_server_queryable = instance
+    let contract_server_queryable = instance
         .messenger()
         .listen_service(&contract_server_receiver)
         .await
         .unwrap();
-    wait_for_subscriber_discovery().await;
 
     // Full-wildcard targets: the SenderTarget kind (node vs contract) must
     // be the only thing routing each call to its matching server, which is
@@ -319,67 +282,60 @@ async fn service_node_vs_contract_no_collision() {
     )
     .unwrap();
 
-    // Issue one get through each target, held alive for the duration of the
-    // test so dropping the reply stream doesn't cancel the query before the
-    // server side has a chance to observe it.
+    // One call through each target, then a sentinel call through each, so
+    // each server receives any call of the other form before its sentinel.
+    // The reply streams are held to the end of the test so that no query is
+    // cancelled before its server observes it.
     let node_request_payload = Bytes::from_static(b"to_node_server");
     let contract_request_payload = Bytes::from_static(b"to_contract_server");
-    let _node_replies = instance
-        .messenger()
-        .call_service(
-            &node_caller_sender,
-            Payload::from_bytes(node_request_payload.clone()),
-            ServiceQueryKind::UserRequest,
-            Some(RECV_TIMEOUT),
-        )
-        .await
-        .unwrap();
-    let _contract_replies = instance
-        .messenger()
-        .call_service(
-            &contract_caller_sender,
-            Payload::from_bytes(contract_request_payload.clone()),
-            ServiceQueryKind::UserRequest,
-            Some(RECV_TIMEOUT),
-        )
-        .await
-        .unwrap();
+    let node_sentinel = Bytes::from_static(b"node_sentinel");
+    let contract_sentinel = Bytes::from_static(b"contract_sentinel");
+    let mut replies = Vec::new();
+    for (sender, payload) in [
+        (&node_caller_sender, &node_request_payload),
+        (&contract_caller_sender, &contract_request_payload),
+        (&node_caller_sender, &node_sentinel),
+        (&contract_caller_sender, &contract_sentinel),
+    ] {
+        replies.push(
+            instance
+                .messenger()
+                .call_service(
+                    sender,
+                    Payload::from_bytes(payload.clone()),
+                    ServiceQueryKind::UserRequest,
+                    Some(RECV_TIMEOUT),
+                )
+                .await
+                .unwrap(),
+        );
+    }
 
-    // The node server must receive ONLY the node-shaped query.
-    let node_request = next_request(
+    // The node server must receive ONLY the node-shaped queries.
+    expect_requests(
         &node_server_queryable,
-        "the node server's query from its caller",
+        &[&node_request_payload, &node_sentinel],
+        "node server",
     )
     .await;
-    assert_eq!(
-        node_request.payload.to_bytes(),
-        node_request_payload,
-        "node server received the wrong payload (collision)"
-    );
-    assert_no_further_query(&mut node_server_queryable, "node server").await;
-
-    // The contract server must receive ONLY the contract-shaped query.
-    let contract_request = next_request(
+    // The contract server must receive ONLY the contract-shaped queries.
+    expect_requests(
         &contract_server_queryable,
-        "the contract server's query from its caller",
+        &[&contract_request_payload, &contract_sentinel],
+        "contract server",
     )
     .await;
-    assert_eq!(
-        contract_request.payload.to_bytes(),
-        contract_request_payload,
-        "contract server received the wrong payload (collision)"
-    );
-    assert_no_further_query(&mut contract_server_queryable, "contract server").await;
 }
 
-/// Fails the test if the queryable yields another request within
-/// `NO_MESSAGE_TIMEOUT`. Used after consuming the expected query to confirm
-/// no cross-talk from the opposite target.
-async fn assert_no_further_query(queryable: &mut ServiceQueryable, label: &str) {
-    if let Ok(Ok(req)) = tokio::time::timeout(NO_MESSAGE_TIMEOUT, queryable.rx.recv_async()).await {
-        panic!(
-            "{label}: received unexpected cross-talk payload of {} bytes",
-            req.payload.len()
+/// Asserts the queryable receives exactly `expected`, in order: a call of
+/// the opposite target that leaked in between takes the place of one of them.
+async fn expect_requests(queryable: &ServiceQueryable, expected: &[&Bytes], label: &str) {
+    for expected in expected {
+        let request = next_request(queryable, label).await;
+        assert_eq!(
+            request.payload.to_bytes(),
+            **expected,
+            "{label} received the wrong payload (collision)"
         );
     }
 }
