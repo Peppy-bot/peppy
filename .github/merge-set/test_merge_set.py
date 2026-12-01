@@ -20,7 +20,7 @@ import tempfile
 import unittest
 import zipfile
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -44,6 +44,7 @@ from merge_set import (
     MergeRefused,
     MergeSetError,
     PullRequest,
+    ReportStatus,
     RequiredCheck,
     ReviewDecision,
     TestedRef,
@@ -195,6 +196,52 @@ def blocker_texts(state, reports):
 def review(review_id, commit_id, author=REVIEWER, state="APPROVED"):
     """A review; an approval of the reviewer unless the case says otherwise."""
     return merge_set.Review(id=review_id, author=author, state=state, commit=commit_id)
+
+
+# The key of the set SET_NAME on the site of the review, and its page there.
+REVIEW_KEY = "set-feat-gripper-force-b6643ea71aab"
+REVIEW_URL = f"https://review.peppy.bot/sets/{REVIEW_KEY}/"
+# When the reviewer wrote each summary comment, unless a test names another
+# time.
+WRITTEN_AT = datetime(2026, 10, 27, 12, 0, tzinfo=UTC)
+
+
+def review_state(**changes):
+    """The state of the review of a pull request after round 4 of the review
+    of the set SET_NAME: 3 open findings in the set, 2 of them in the pull
+    request, and a review of the pull request that is complete."""
+    fields = {
+        "key": REVIEW_KEY,
+        "round": 4,
+        "open_in_pull_request": 2,
+        "open_in_set": 3,
+        "status": ReportStatus.SUCCESS,
+        "written_at": WRITTEN_AT,
+    }
+    fields.update(changes)
+    return merge_set.ReviewState(**fields)
+
+
+def reviewed(pr, state=None, approved_at=None, decision=None):
+    """The review of a pull request: with no state and no approval of the
+    reviewer unless the case gives them."""
+    return merge_set.PullRequestReview(pr, state, approved_at, decision)
+
+
+def set_review(*pull_requests):
+    return merge_set.SetReview(tuple(pull_requests))
+
+
+# The review of a set in a case that is about another part of its dashboard.
+NO_REVIEW = set_review()
+# The last section of the dashboard of a pull request that is alone and that
+# the reviewer wrote nothing on.
+NO_REVIEW_ALONE_SECTION = (
+    "\n### OpenCodeReview\n\n"
+    "**No review yet.** `peppy-open-code-review[bot]` wrote no state of a review "
+    "on this pull request.\n\n"
+    "`peppy-open-code-review[bot]` did not approve this pull request.\n"
+)
 
 
 def record_bundle(text, name=resolve.SET_RECORD_FILE):
@@ -951,15 +998,10 @@ def comment_edit(before, after, login="alice"):
     )
 
 
-# The key of the set SET_NAME on the site of the review, and its page there.
-REVIEW_KEY = "set-feat-gripper-force-b6643ea71aab"
-REVIEW_URL = f"https://review.peppy.bot/sets/{REVIEW_KEY}/"
-
-
 def state_marker(**changes):
     """The state marker of a summary comment of the reviewer on nodes-hub,
     after round 4 of the review of the set SET_NAME: 3 open findings in the
-    set, 2 of them in the pull request."""
+    set, 2 of them in the pull request. It says what `review_state()` is."""
     fields = {
         "key": REVIEW_KEY,
         "round": 4,
@@ -1022,6 +1064,195 @@ class ReviewStateMarkers(unittest.TestCase):
         ):
             with self.subTest(case=case):
                 self.assertIsNone(merge_set.review_state_marker(body))
+
+
+def comment_item(body, login=REVIEWER, updated_at="2026-10-27T12:00:00Z"):
+    """A comment of a pull request as the REST API lists it."""
+    return {"user": {"login": login}, "body": body, "updated_at": updated_at}
+
+
+class ReviewStates(unittest.TestCase):
+    def parse(self, marker):
+        return merge_set.parse_review_state(marker, WRITTEN_AT)
+
+    def test_a_state_marker_says_the_state_of_the_review_of_its_pull_request(self):
+        self.assertEqual(self.parse(state_marker()), review_state())
+
+    def test_each_status_of_a_report_is_read(self):
+        for status in ReportStatus:
+            with self.subTest(status=status):
+                self.assertEqual(
+                    self.parse(state_marker(status=status.value)),
+                    review_state(status=status),
+                )
+
+    def test_a_review_with_no_round_has_a_report_that_did_not_complete(self):
+        for status in (ReportStatus.FAILED, ReportStatus.CANCELLED):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    self.parse(
+                        state_marker(
+                            round=0, open_pr=0, open_set=0, status=status.value
+                        )
+                    ),
+                    review_state(
+                        round=0, open_in_pull_request=0, open_in_set=0, status=status
+                    ),
+                )
+        for status in ("success", "failure"):
+            with self.subTest(status=status):
+                self.assertIsNone(self.parse(state_marker(round=0, status=status)))
+
+    def test_the_key_of_a_pull_request_that_the_review_reads_alone_is_read(self):
+        key = "pull-nodes-hub-88"
+        marker = state_marker(key=key, url=f"https://review.peppy.bot/sets/{key}/")
+        self.assertEqual(self.parse(marker), review_state(key=key))
+
+    def test_the_key_of_a_branch_whose_name_has_no_letter_or_digit_is_read(self):
+        key = "set-0123456789ab"
+        marker = state_marker(key=key, url=f"https://review.peppy.bot/sets/{key}/")
+        self.assertEqual(self.parse(marker), review_state(key=key))
+
+    def test_a_marker_that_is_no_json_object_of_version_1_gives_no_state(self):
+        valid = state_marker()
+        document = valid.removeprefix("<!-- ocr-state:v1 ").removesuffix(" -->")
+        for case, marker in (
+            ("another version", f"<!-- ocr-state:v2 {document} -->"),
+            ("no version", f"<!-- ocr-state: {document} -->"),
+            ("no end of the comment", f"<!-- ocr-state:v1 {document}"),
+            ("text after the comment", f"{valid} more"),
+            ("text before the comment", f"more {valid}"),
+            ("two lines", f"{valid}\n{valid}"),
+            ("no JSON", "<!-- ocr-state:v1 {not json} -->"),
+            ("a JSON list", "<!-- ocr-state:v1 [] -->"),
+            ("an empty JSON object", "<!-- ocr-state:v1 {} -->"),
+            ("no space before the end", f"<!-- ocr-state:v1 {document}-->"),
+        ):
+            with self.subTest(case=case):
+                self.assertIsNone(self.parse(marker))
+
+    def test_a_marker_without_exactly_the_fields_of_version_1_gives_no_state(self):
+        fields = json.loads(
+            state_marker().removeprefix("<!-- ocr-state:v1 ").removesuffix(" -->")
+        )
+        self.assertEqual(fields.keys(), merge_set.REVIEW_STATE_FIELDS)
+
+        def marker_of(document):
+            return f"<!-- ocr-state:v1 {json.dumps(document)} -->"
+
+        self.assertEqual(self.parse(marker_of(fields)), review_state())
+        for name in fields:
+            with self.subTest(missing=name):
+                without = {key: value for key, value in fields.items() if key != name}
+                self.assertIsNone(self.parse(marker_of(without)))
+        self.assertIsNone(self.parse(marker_of({**fields, "approved": True})))
+
+    def test_a_key_of_another_form_gives_no_state(self):
+        for key in (
+            "feat/gripper-force",
+            "set-",
+            "set-feat-gripper-force-b6643ea71aa",
+            "set-feat-gripper-force-B6643EA71AAB",
+            "set-feat--gripper-b6643ea71aab",
+            "set-feat-gripper-force-b6643ea71aab\n",
+            "pull-nodes-hub-0",
+            "pull-nodes-hub-088",
+            "pull-88",
+            "..",
+            "",
+        ):
+            with self.subTest(key=key):
+                # The link is the page of the key, so the key alone is wrong.
+                marker = state_marker(
+                    key=key, url=f"https://review.peppy.bot/sets/{key}/"
+                )
+                self.assertIsNone(self.parse(marker))
+
+    def test_a_field_of_another_type_or_form_gives_no_state(self):
+        page = "https://review.peppy.bot/sets"
+        cases = {
+            "key": (7, None, [REVIEW_KEY]),
+            "round": (-1, 4.0, "4", True, None, [4]),
+            "open_pr": (-1, 2.5, "2", False, None),
+            "open_set": (-1, 3.5, "3", True, None, {}),
+            "head": ("abc1234", commit(NODES_HUB).upper(), commit(NODES_HUB) + "0", 7),
+            "status": ("passed", "SUCCESS", "", 3, None, ["success"], {}),
+            "url": (
+                f"{page}/{REVIEW_KEY}",
+                f"{page}/{REVIEW_KEY}/rounds/4/",
+                f"{page}/set-other-b6643ea71aab/",
+                f"http://review.peppy.bot/sets/{REVIEW_KEY}/",
+                f"https://review.peppy.bot.example.com/sets/{REVIEW_KEY}/",
+                f"https://example.com/sets/{REVIEW_KEY}/",
+                f"https://example.com/?next={REVIEW_URL}",
+                f"{REVIEW_URL}) [another link](https://example.com/",
+                "",
+                None,
+                [REVIEW_URL],
+            ),
+        }
+        self.assertEqual(cases.keys(), merge_set.REVIEW_STATE_FIELDS)
+        for name, values in cases.items():
+            for value in values:
+                with self.subTest(field=name, value=value):
+                    self.assertIsNone(self.parse(state_marker(**{name: value})))
+
+    def test_a_link_of_another_key_than_the_key_of_the_marker_gives_no_state(self):
+        # Each of the two is a key of the site, and the link is the page of
+        # the other one.
+        other = "pull-nodes-hub-88"
+        self.assertIsNone(self.parse(state_marker(key=other)))
+
+    def test_a_document_that_json_cannot_read_to_its_end_gives_no_state(self):
+        with patch.object(merge_set.json, "loads", side_effect=RecursionError):
+            self.assertIsNone(self.parse(state_marker()))
+
+    def test_the_state_is_of_the_newest_marker_comment_of_the_reviewer(self):
+        dashboard = f"{merge_set.DASHBOARD_MARKER}\nset"
+        comments = [
+            comment_item(summary_comment(state_marker(round=3))),
+            comment_item("Looks good."),
+            comment_item(
+                summary_comment(state_marker(round=4)),
+                updated_at="2026-10-27T13:30:00Z",
+            ),
+            # A comment of the reviewer without a marker is no summary.
+            comment_item("The review starts."),
+            # Anyone can write a marker; only the reviewer writes as the
+            # reviewer.
+            comment_item(summary_comment(state_marker(round=9)), login="mallory"),
+            comment_item(summary_comment(state_marker(round=9)), login=BOT),
+            comment_item(dashboard, login=BOT),
+        ]
+        self.assertEqual(
+            merge_set.review_state_of(comments),
+            review_state(
+                round=4, written_at=datetime(2026, 10, 27, 13, 30, tzinfo=UTC)
+            ),
+        )
+
+    def test_a_pull_request_without_a_marker_comment_of_the_reviewer_has_no_state(
+        self,
+    ):
+        nameless = {"user": None, "body": None, "updated_at": "2026-10-27T12:00:00Z"}
+        for case, comments in (
+            ("no comment", []),
+            ("a comment of the reviewer without a marker", [comment_item("Text.")]),
+            (
+                "a marker of another user",
+                [comment_item(summary_comment(state_marker()), login="mallory")],
+            ),
+            ("a comment of no user and no text", [nameless]),
+        ):
+            with self.subTest(case=case):
+                self.assertIsNone(merge_set.review_state_of(comments))
+
+    def test_a_newest_marker_of_another_form_hides_the_older_states(self):
+        comments = [
+            comment_item(summary_comment(state_marker())),
+            comment_item(summary_comment(state_marker(url="https://example.com/"))),
+        ]
+        self.assertIsNone(merge_set.review_state_of(comments))
 
 
 class TickedBoxesOfAnEdit(unittest.TestCase):
@@ -2392,7 +2623,7 @@ class Dashboards(unittest.TestCase):
         peppy, nodes = pull_request(PEPPY, 512), pull_request(NODES_HUB, 88)
         state = set_state(member(PEPPY, peppy), member(NODES_HUB, nodes))
         body = merge_set.render_set_dashboard(
-            state, reports_by_label(report(peppy), report(nodes))
+            state, reports_by_label(report(peppy), report(nodes)), NO_REVIEW
         )
         self.assertTrue(body.startswith(merge_set.DASHBOARD_MARKER))
         self.assertIn("| Repository | Pull request | Head | CI | State |", body)
@@ -2433,6 +2664,7 @@ class Dashboards(unittest.TestCase):
                 report(nodes, ci=running),
                 report(contracts, ci=failed),
             ),
+            NO_REVIEW,
         )
         self.assertIn(f"| `{commit(PEPPY)[:7]}` | not started |", body)
         self.assertIn(f"| `{commit(NODES_HUB)[:7]}` | [running]({running.url}) |", body)
@@ -2458,7 +2690,9 @@ class Dashboards(unittest.TestCase):
             hub_run(NODES_HUB), "check-index", (), (), record_expired=True
         )
         body = merge_set.render_set_dashboard(
-            state, reports_by_label(report(peppy), report(nodes, stale=(stale,)))
+            state,
+            reports_by_label(report(peppy), report(nodes, stale=(stale,))),
+            NO_REVIEW,
         )
         self.assertIn(
             f"| `{commit(NODES_HUB)[:7]}` | [passed]({run_url(NODES_HUB, 10)}) "
@@ -2487,6 +2721,7 @@ class Dashboards(unittest.TestCase):
                 report(peppy),
                 report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
             ),
+            NO_REVIEW,
         )
         self.assertIn("**Ready to merge for an admin.**", body)
         self.assertIn(merge_set.ADMIN_WAIVER, body)
@@ -2503,6 +2738,7 @@ class Dashboards(unittest.TestCase):
             reports_by_label(
                 report(peppy), report(nodes, review=ReviewDecision.REVIEW_REQUIRED)
             ),
+            NO_REVIEW,
         )
         self.assertIn(
             "**Ready to merge for an admin.** Each required check passed and "
@@ -2527,6 +2763,7 @@ class Dashboards(unittest.TestCase):
         body = merge_set.render_set_dashboard(
             state,
             reports_by_label(report(peppy), self.waivable_platform_report(platform)),
+            NO_REVIEW,
         )
         self.assertIn(
             "**Ready to merge for an admin.** Each pull request is approved and "
@@ -2549,6 +2786,7 @@ class Dashboards(unittest.TestCase):
                 report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
                 self.waivable_platform_report(platform),
             ),
+            NO_REVIEW,
         )
         current = merge_set.CURRENT_HUB_RUNS
         self.assertIn(
@@ -2567,6 +2805,7 @@ class Dashboards(unittest.TestCase):
         body = merge_set.render_set_dashboard(
             state,
             reports_by_label(report(peppy), self.waivable_platform_report(platform)),
+            NO_REVIEW,
         )
         self.assertIn(
             "**What blocks the merge**\n\n- peppy#512 is a draft: mark it ready for "
@@ -2585,6 +2824,7 @@ class Dashboards(unittest.TestCase):
                 report(peppy),
                 report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
             ),
+            NO_REVIEW,
         )
         self.assertIn(
             "**What blocks the merge**\n\n- peppy#512 is a draft: mark it ready for review.\n\n"
@@ -2710,7 +2950,9 @@ class MergedDashboards(unittest.TestCase):
         self,
     ):
         body = merge_set.render_set_dashboard(
-            self.state, reports_by_label(report(self.peppy), report(self.contracts))
+            self.state,
+            reports_by_label(report(self.peppy), report(self.contracts)),
+            NO_REVIEW,
         )
         rows = [
             line.split(" | ")[0]
@@ -2738,7 +2980,9 @@ class MergedDashboards(unittest.TestCase):
             self.state, merged=(merged_member(LAUNCHERS_HUB, self.launchers, later),)
         )
         body = merge_set.render_set_dashboard(
-            state, reports_by_label(report(self.peppy), report(self.contracts))
+            state,
+            reports_by_label(report(self.peppy), report(self.contracts)),
+            NO_REVIEW,
         )
         self.assertIn(
             f"| launchers-hub | [#132]({self.launchers.url}), [#140]({later.url}) |",
@@ -2911,6 +3155,277 @@ class ReviewerApprovals(unittest.TestCase):
         )
 
 
+class ReviewSections(unittest.TestCase):
+    """peppy#512 and nodes-hub#88 are the open pull requests of the set."""
+
+    REVIEWER_TEXT = "`peppy-open-code-review[bot]`"
+
+    def setUp(self):
+        self.peppy, self.nodes = pull_request(PEPPY, 512), pull_request(NODES_HUB, 88)
+
+    def section(self, *pull_requests, alone=False):
+        return "\n".join(merge_set.review_section(set_review(*pull_requests), alone))
+
+    def test_a_set_with_open_findings_names_them_and_how_it_gets_the_approval(self):
+        self.assertEqual(
+            self.section(
+                reviewed(self.peppy, review_state(open_in_pull_request=1)),
+                reviewed(self.nodes, review_state(open_in_pull_request=2)),
+            ),
+            "### OpenCodeReview\n\n"
+            f"Round 4 of [the review of this set]({REVIEW_URL}): **3 open "
+            f"findings** ({self.peppy.link}: 1, {self.nodes.link}: 2). The review "
+            "of each pull request of the round is complete.\n\n"
+            'Correct each finding with a commit, or mark it "Will not fix" on the '
+            f"page of the review. {self.REVIEWER_TEXT} approves each pull request of "
+            "this set when no finding of the set is open.\n\n"
+            f"{self.REVIEWER_TEXT} approved no pull request of this set.",
+        )
+
+    def test_a_set_with_no_open_finding_names_the_approvals_of_the_reviewer(self):
+        no_finding = review_state(round=5, open_in_pull_request=0, open_in_set=0)
+        self.assertEqual(
+            self.section(
+                reviewed(self.peppy, no_finding, approved_at=self.peppy.head_commit),
+                reviewed(self.nodes, no_finding, approved_at=self.nodes.head_commit),
+            ),
+            "### OpenCodeReview\n\n"
+            f"Round 5 of [the review of this set]({REVIEW_URL}): **no open "
+            "finding**. The review of each pull request of the round is "
+            "complete.\n\n"
+            f"Approved by {self.REVIEWER_TEXT}: {self.peppy.link} at "
+            f"`{self.peppy.head_commit[:7]}`, {self.nodes.link} at "
+            f"`{self.nodes.head_commit[:7]}`.",
+        )
+
+    def test_a_review_that_did_not_complete_says_so_and_how_a_new_one_starts(self):
+        for status, how in (
+            (ReportStatus.FAILED, "it failed"),
+            (ReportStatus.CANCELLED, "it was cancelled"),
+        ):
+            with self.subTest(status=status):
+                state = review_state(status=status)
+                self.assertEqual(
+                    self.section(
+                        reviewed(self.peppy, replace(state, open_in_pull_request=1)),
+                        reviewed(self.nodes, state),
+                    ),
+                    "### OpenCodeReview\n\n"
+                    f"Round 4 of [the review of this set]({REVIEW_URL}): **3 open "
+                    f"findings** ({self.peppy.link}: 1, {self.nodes.link}: 2). "
+                    f"**The newest review did not complete: {how}.** The page of "
+                    "the review gives the cause. A push to a pull request of this "
+                    "set, or a comment on it that starts with `/open-code-review`, "
+                    "starts a new review.\n\n"
+                    f"{self.REVIEWER_TEXT} approved no pull request of this set.",
+                )
+
+    def test_a_set_that_the_reviewer_wrote_nothing_on_has_no_review_yet(self):
+        self.assertEqual(
+            self.section(reviewed(self.peppy), reviewed(self.nodes)),
+            "### OpenCodeReview\n\n"
+            f"**No review yet.** {self.REVIEWER_TEXT} wrote no state of a review on "
+            "this set.\n\n"
+            f"{self.REVIEWER_TEXT} approved no pull request of this set.",
+        )
+
+    def test_a_first_review_that_did_not_complete_has_no_round(self):
+        state = review_state(
+            round=0, open_in_pull_request=0, open_in_set=0, status=ReportStatus.FAILED
+        )
+        self.assertIn(
+            f"\n\n[The review of this set]({REVIEW_URL}) completed no round. **The "
+            "newest review did not complete: it failed.** The page of the review "
+            "gives the cause.",
+            self.section(reviewed(self.peppy, state), reviewed(self.nodes, state)),
+        )
+
+    def test_a_pull_request_whose_review_is_not_complete_is_named(self):
+        text = self.section(
+            reviewed(self.peppy, review_state(status=ReportStatus.FAILURE)),
+            reviewed(self.nodes, review_state()),
+        )
+        self.assertIn(
+            f"**The review of {self.peppy.link} is not complete.** The page of the "
+            "review gives the cause.\n\nCorrect each finding with a commit",
+            text,
+        )
+        self.assertNotIn("of each pull request of the round is complete", text)
+
+    def test_the_section_shows_the_newest_round_of_the_set(self):
+        # The reviewer wrote round 5 on peppy#512 and not yet on nodes-hub#88,
+        # whose comment is of round 4.
+        older = review_state(
+            round=4,
+            open_in_pull_request=2,
+            open_in_set=3,
+            status=ReportStatus.FAILURE,
+            written_at=WRITTEN_AT + timedelta(hours=1),
+        )
+        newer = review_state(round=5, open_in_pull_request=1, open_in_set=1)
+        for order in ((older, newer), (newer, older)):
+            with self.subTest(order=order):
+                of_peppy, of_nodes = order
+                text = self.section(
+                    reviewed(self.peppy, of_peppy), reviewed(self.nodes, of_nodes)
+                )
+                newest_on = self.peppy if of_peppy is newer else self.nodes
+                self.assertIn(
+                    f"Round 5 of [the review of this set]({REVIEW_URL}): **1 open "
+                    f"finding** ({newest_on.link}: 1). The review of each pull "
+                    "request of the round is complete.",
+                    text,
+                )
+
+    def test_the_state_that_was_written_last_decides_among_those_of_a_round(self):
+        # The report of a review that failed after round 4 is on nodes-hub#88
+        # and not yet on peppy#512.
+        first = review_state()
+        last = review_state(
+            open_in_set=1,
+            open_in_pull_request=1,
+            status=ReportStatus.FAILED,
+            written_at=WRITTEN_AT + timedelta(minutes=1),
+        )
+        for order in ((first, last), (last, first)):
+            with self.subTest(order=order):
+                text = self.section(
+                    reviewed(self.peppy, order[0]), reviewed(self.nodes, order[1])
+                )
+                self.assertIn("**1 open finding** (", text)
+                self.assertIn(
+                    "**The newest review did not complete: it failed.**", text
+                )
+
+    def test_a_state_of_another_review_is_not_counted_with_the_newest_one(self):
+        # peppy#512 goes into another branch than `dev`, so the review reads
+        # it alone, under a key of its own, and that review has a round 4
+        # too.
+        alone = review_state(
+            key="pull-peppy-512",
+            status=ReportStatus.FAILURE,
+            written_at=WRITTEN_AT - timedelta(hours=1),
+        )
+        text = self.section(
+            reviewed(self.peppy, alone), reviewed(self.nodes, review_state())
+        )
+        self.assertIn(
+            f"Round 4 of [the review of this set]({REVIEW_URL}): **3 open "
+            f"findings** ({self.nodes.link}: 2). The review of each pull request "
+            "of the round is complete.",
+            text,
+        )
+
+    def test_a_pull_request_with_no_open_finding_is_not_named_with_the_count(self):
+        text = self.section(
+            reviewed(self.peppy, review_state(open_in_pull_request=0)),
+            reviewed(self.nodes, review_state(open_in_pull_request=3)),
+        )
+        self.assertIn(f"**3 open findings** ({self.nodes.link}: 3).", text)
+
+    def test_the_approvals_come_with_the_pull_requests_that_have_none(self):
+        old = commit(PEPPY, "old")
+        self.assertTrue(
+            self.section(
+                reviewed(self.peppy, review_state(), approved_at=old),
+                reviewed(self.nodes, review_state()),
+            ).endswith(
+                f"\n\nApproved by {self.REVIEWER_TEXT}: {self.peppy.link} at "
+                f"`{old[:7]}`. Not approved: {self.nodes.link}."
+            )
+        )
+
+    def test_an_approval_that_github_does_not_count_names_the_code_owner(self):
+        text = self.section(
+            reviewed(
+                self.peppy,
+                approved_at=self.peppy.head_commit,
+                decision=ReviewDecision.REVIEW_REQUIRED,
+            ),
+            reviewed(
+                self.nodes,
+                approved_at=self.nodes.head_commit,
+                decision=ReviewDecision.APPROVED,
+            ),
+        )
+        self.assertTrue(
+            text.endswith(
+                f"`{self.nodes.head_commit[:7]}`.\n"
+                "- peppy#512 changes a file with a code owner, so it also needs the "
+                "approval of that owner."
+            )
+        )
+        self.assertNotIn("- nodes-hub#88", text)
+
+    def test_the_section_of_a_pull_request_alone_names_no_set(self):
+        self.assertEqual(
+            self.section(reviewed(self.nodes, review_state()), alone=True),
+            "### OpenCodeReview\n\n"
+            f"Round 4 of [the review of this pull request]({REVIEW_URL}): **3 open "
+            "findings**. The review of this pull request is complete.\n\n"
+            'Correct each finding with a commit, or mark it "Will not fix" on the '
+            f"page of the review. {self.REVIEWER_TEXT} approves this pull request "
+            "when it has no open finding.\n\n"
+            f"{self.REVIEWER_TEXT} did not approve this pull request.",
+        )
+        failed = review_state(status=ReportStatus.FAILED)
+        self.assertIn(
+            "A push to this pull request, or a comment on it that starts with "
+            "`/open-code-review`, starts a new review.",
+            self.section(reviewed(self.nodes, failed), alone=True),
+        )
+        self.assertEqual(
+            self.section(reviewed(self.nodes), alone=True),
+            "### OpenCodeReview\n\n"
+            f"**No review yet.** {self.REVIEWER_TEXT} wrote no state of a review on "
+            "this pull request.\n\n"
+            f"{self.REVIEWER_TEXT} did not approve this pull request.",
+        )
+
+    def test_one_open_finding_is_no_plural(self):
+        state = review_state(open_in_pull_request=1, open_in_set=1)
+        self.assertIn(
+            "**1 open finding**.", self.section(reviewed(self.nodes, state), alone=True)
+        )
+
+    def test_the_section_is_the_last_one_of_each_dashboard(self):
+        review_of_set = set_review(
+            reviewed(self.peppy, review_state()), reviewed(self.nodes, review_state())
+        )
+        section = "\n".join(merge_set.review_section(review_of_set, alone=False))
+        state = set_state(member(PEPPY, self.peppy), member(NODES_HUB, self.nodes))
+        body = merge_set.render_set_dashboard(
+            state,
+            reports_by_label(report(self.peppy), report(self.nodes)),
+            review_of_set,
+        )
+        self.assertTrue(
+            body.endswith(
+                "- [ ] <!-- merge-set:merge --> Merge the 2 pull requests of this "
+                f"set together\n\n{section}\n"
+            )
+        )
+        review_alone = set_review(reviewed(self.nodes, review_state()))
+        section = "\n".join(merge_set.review_section(review_alone, alone=True))
+        self.assertTrue(
+            merge_set.render_alone_dashboard(
+                set_state(member(NODES_HUB, self.nodes)), review_alone
+            ).endswith(f"its own merge button merges it.\n\n{section}\n")
+        )
+
+    def test_a_review_started_when_the_reviewer_wrote_a_state_or_an_approval(self):
+        self.assertFalse(set_review().has_started)
+        self.assertFalse(
+            set_review(reviewed(self.peppy), reviewed(self.nodes)).has_started
+        )
+        for case, of_nodes in (
+            ("a state", reviewed(self.nodes, review_state())),
+            ("an approval", reviewed(self.nodes, approved_at=self.nodes.head_commit)),
+        ):
+            with self.subTest(case=case):
+                self.assertTrue(set_review(reviewed(self.peppy), of_nodes).has_started)
+
+
 class FakeComment:
     def __init__(self, comment_id, pull_request, author, body):
         self.id = comment_id
@@ -2979,6 +3494,10 @@ class FakeGitHub:
         self.sleeps = []
         # The reviews of each pull request, by label.
         self.reviews_of = {}
+        # The state that the summary comment of the reviewer gives of each
+        # pull request, by label; a pull request with no such comment has
+        # none.
+        self.review_states = {}
         # (label, review id, message) of each dismissal.
         self.dismissals = []
 
@@ -3189,6 +3708,9 @@ class FakeGitHub:
     def reviews(self, pr):
         return list(self.reviews_of.get(pr.label, []))
 
+    def review_state(self, pr):
+        return self.review_states.get(pr.label)
+
     def dismiss_review(self, pr, review, message):
         self.dismissals.append((pr.label, review.id, message))
         self.reviews_of[pr.label] = [
@@ -3231,7 +3753,9 @@ class SyncAlone(unittest.TestCase):
         sync(github)
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes))),
+            merge_set.render_alone_dashboard(
+                set_state(member(NODES_HUB, nodes)), set_review(reviewed(nodes))
+            ),
         )
         self.assertEqual(github.gates(nodes)[-1], merge_set.alone_gate(SET_NAME))
 
@@ -3248,7 +3772,9 @@ class SyncAlone(unittest.TestCase):
         self.assertEqual(github.merged, [])
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes))),
+            merge_set.render_alone_dashboard(
+                set_state(member(NODES_HUB, nodes)), set_review(reviewed(nodes))
+            ),
         )
 
     def test_the_last_pull_request_left_by_a_merge_on_its_own_is_alone(self):
@@ -3265,6 +3791,7 @@ class SyncAlone(unittest.TestCase):
             f"merge, so [nodes-hub#88]({nodes.url}) is alone: its own merge button "
             "merges it.\n\n"
             f"Merged from the set: [launchers-hub#132]({launchers.url}).\n"
+            f"{NO_REVIEW_ALONE_SECTION}"
         )
         for pr in (nodes, launchers):
             with self.subTest(pr=pr.label):
@@ -3662,6 +4189,7 @@ class SyncMerge(unittest.TestCase):
             "merge button merges it.\n\n"
             f"Merged from the set: [peppy#512]({self.peppy.url}), "
             f"[nodes-hub#88]({self.nodes.url}).\n"
+            f"{NO_REVIEW_ALONE_SECTION}"
         )
         self.assertEqual(self.github.dashboard_body(self.contracts), alone)
         # The syncs of the merges write it on the pull requests that merged.
@@ -4417,6 +4945,314 @@ class SyncReviewerApprovalsAlone(unittest.TestCase):
         )
 
 
+class SyncReviewState(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.peppy = self.github.open_pull_request(PEPPY, 512)
+        self.nodes = self.github.open_pull_request(NODES_HUB, 88)
+
+    def approve_both_at_their_heads(self):
+        self.github.reviews_of[self.peppy.label] = [review(1, self.peppy.head_commit)]
+        self.github.reviews_of[self.nodes.label] = [review(2, self.nodes.head_commit)]
+
+    def test_each_dashboard_of_the_set_shows_the_state_of_the_review(self):
+        self.github.review_states[self.peppy.label] = review_state(
+            open_in_pull_request=1
+        )
+        self.github.review_states[self.nodes.label] = review_state()
+        sync(self.github)
+        section = "\n".join(
+            merge_set.review_section(
+                set_review(
+                    reviewed(self.peppy, review_state(open_in_pull_request=1)),
+                    reviewed(self.nodes, review_state()),
+                ),
+                alone=False,
+            )
+        )
+        self.assertIn("**3 open findings**", section)
+        for pr in (self.peppy, self.nodes):
+            with self.subTest(pr=pr.label):
+                self.assertTrue(
+                    self.github.dashboard_body(pr).endswith(f"\n\n{section}\n")
+                )
+
+    def test_a_set_that_the_reviewer_wrote_nothing_on_has_no_review_yet(self):
+        sync(self.github)
+        self.assertIn(
+            "### OpenCodeReview\n\n**No review yet.**",
+            self.github.dashboard_body(self.nodes),
+        )
+
+    def test_a_new_state_of_the_review_changes_each_dashboard(self):
+        self.github.review_states[self.nodes.label] = review_state()
+        sync(self.github)
+        self.assertIn("Round 4 of", self.github.dashboard_body(self.peppy))
+        self.github.review_states[self.nodes.label] = review_state(
+            round=5, open_in_pull_request=0, open_in_set=0
+        )
+        sync(self.github)
+        for pr in (self.peppy, self.nodes):
+            with self.subTest(pr=pr.label):
+                body = self.github.dashboard_body(pr)
+                self.assertIn("Round 5 of", body)
+                self.assertIn("**no open finding**", body)
+
+    def test_the_approvals_of_the_reviewer_make_the_set_ready_with_no_person(self):
+        self.approve_both_at_their_heads()
+        sync(self.github)
+        body = self.github.dashboard_body(self.nodes)
+        self.assertIn("**Ready to merge.**", body)
+        self.assertTrue(
+            body.endswith(
+                f"Approved by `{REVIEWER}`: {self.peppy.link} at "
+                f"`{self.peppy.head_commit[:7]}`, {self.nodes.link} at "
+                f"`{self.nodes.head_commit[:7]}`.\n"
+            )
+        )
+        (comment,) = self.github.comments_on(self.nodes)
+        self.github.tick(comment, Action.MERGE)
+        sync(self.github)
+        self.assertEqual(
+            [label for label, _ in self.github.merged], ["peppy#512", "nodes-hub#88"]
+        )
+
+    def test_an_approval_that_the_sync_dismissed_is_not_shown(self):
+        self.approve_both_at_their_heads()
+        self.github.reviews_of[self.nodes.label] = [review(2, commit(NODES_HUB, "old"))]
+        sync(self.github)
+        self.assertTrue(
+            self.github.dashboard_body(self.nodes).endswith(
+                f"Approved by `{REVIEWER}`: {self.peppy.link} at "
+                f"`{self.peppy.head_commit[:7]}`. Not approved: {self.nodes.link}.\n"
+            )
+        )
+
+    def test_an_approval_kept_through_a_merge_of_the_base_shows_its_commit(self):
+        old = commit(NODES_HUB, "old")
+        self.github.reviews_of[self.nodes.label] = [review(2, old)]
+        self.github.clean_base_merges.add(("nodes-hub", old))
+        sync(self.github)
+        self.assertIn(
+            f"{self.nodes.link} at `{old[:7]}`", self.github.dashboard_body(self.nodes)
+        )
+
+    def test_the_approval_of_a_person_is_no_approval_of_the_reviewer(self):
+        self.github.reviews_of[self.nodes.label] = [
+            review(2, self.nodes.head_commit, author="bob")
+        ]
+        sync(self.github)
+        self.assertTrue(
+            self.github.dashboard_body(self.nodes).endswith(
+                f"`{REVIEWER}` approved no pull request of this set.\n"
+            )
+        )
+
+    def test_an_approval_github_does_not_count_names_the_code_owner(self):
+        self.approve_both_at_their_heads()
+        self.github.decisions[self.peppy.label] = ReviewDecision.REVIEW_REQUIRED
+        sync(self.github)
+        body = self.github.dashboard_body(self.nodes)
+        self.assertTrue(
+            body.endswith(
+                "- peppy#512 changes a file with a code owner, so it also needs the "
+                "approval of that owner.\n"
+            )
+        )
+        self.assertIn("peppy#512 needs an approving review.", body)
+
+
+class SyncReviewStateAlone(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.nodes = self.github.open_pull_request(NODES_HUB, 88)
+
+    def alone_dashboard(self, review_of_nodes):
+        return merge_set.render_alone_dashboard(
+            set_state(member(NODES_HUB, self.nodes)), set_review(review_of_nodes)
+        )
+
+    def test_a_pull_request_alone_gets_a_dashboard_when_its_review_has_a_state(self):
+        sync(self.github)
+        self.assertEqual(self.github.comments, [])
+        self.github.review_states[self.nodes.label] = review_state()
+        sync(self.github)
+        body = self.github.dashboard_body(self.nodes)
+        self.assertEqual(
+            body, self.alone_dashboard(reviewed(self.nodes, review_state()))
+        )
+        self.assertIn(
+            "this pull request is alone: its own merge button merges it.\n\n"
+            f"### OpenCodeReview\n\nRound 4 of [the review of this pull "
+            f"request]({REVIEW_URL}): **3 open findings**.",
+            body,
+        )
+        self.assertEqual(
+            self.github.gates(self.nodes), [merge_set.alone_gate(SET_NAME)]
+        )
+
+    def test_a_pull_request_alone_gets_a_dashboard_when_the_reviewer_approved_it(
+        self,
+    ):
+        self.github.reviews_of[self.nodes.label] = [review(2, self.nodes.head_commit)]
+        sync(self.github)
+        self.assertEqual(
+            self.github.dashboard_body(self.nodes),
+            self.alone_dashboard(
+                reviewed(
+                    self.nodes,
+                    approved_at=self.nodes.head_commit,
+                    decision=ReviewDecision.APPROVED,
+                )
+            ),
+        )
+
+    def test_the_dashboard_of_a_pull_request_alone_follows_its_review(self):
+        self.github.review_states[self.nodes.label] = review_state()
+        sync(self.github)
+        self.github.review_states[self.nodes.label] = review_state(
+            round=5, open_in_pull_request=0, open_in_set=0
+        )
+        self.github.reviews_of[self.nodes.label] = [review(2, self.nodes.head_commit)]
+        sync(self.github)
+        self.assertTrue(
+            self.github.dashboard_body(self.nodes).endswith(
+                f"Round 5 of [the review of this pull request]({REVIEW_URL}): **no "
+                "open finding**. The review of this pull request is complete.\n\n"
+                f"Approved by `{REVIEWER}`: {self.nodes.link} at "
+                f"`{self.nodes.head_commit[:7]}`.\n"
+            )
+        )
+        self.assertEqual(len(self.github.comments), 1)
+
+
+class EditedSummaryComment(unittest.TestCase):
+    """A user with write access to a repository can edit the summary comment
+    of the reviewer. What the comment says changes the section of the review
+    in the dashboards, and no decision of the bot.
+
+    In each case the reviewer did not approve nodes-hub#88, whose required
+    check `open-code-review` failed, and it approved an older commit of
+    peppy#512. The same set is synced with no summary comment, with the
+    comment of the reviewer, and with a comment edited to say that a newer
+    round left no finding open."""
+
+    # A state that the reviewer never wrote.
+    EDITED = review_state(round=9, open_in_pull_request=0, open_in_set=0)
+    SECTION = "### OpenCodeReview"
+
+    def outcome(self, state, login, ocr_bypassed):
+        """What the bot decided and wrote for a set whose summary comments
+        give `state`, when `login` ticked the box of the merge, and the
+        sections of the review of its dashboards from before the tick. The
+        App bypasses the ruleset that requires `open-code-review`, or not."""
+        github = FakeGitHub(self)
+        github.make_admin("carol")
+        peppy = github.open_pull_request(PEPPY, 512)
+        nodes = github.open_pull_request(NODES_HUB, 88)
+        github.rules["nodes-hub"] = OCR_RULES
+        if not ocr_bypassed:
+            github.unbypassed.add(("nodes-hub", OCR_RULESET))
+        github.statuses_of[("nodes-hub", nodes.head_commit)] = [
+            CommitStatus("open-code-review", "failure", "", None, "github-actions[bot]")
+        ]
+        github.decisions[nodes.label] = ReviewDecision.REVIEW_REQUIRED
+        github.reviews_of[peppy.label] = [review(1, commit(PEPPY, "old"))]
+        for pr in (peppy, nodes):
+            github.review_states[pr.label] = state
+        sync(github)
+        before_the_tick = [
+            github.dashboard_body(pr).partition(self.SECTION) for pr in (peppy, nodes)
+        ]
+        (comment,) = github.comments_on(nodes)
+        github.tick(comment, Action.MERGE, login)
+        sync(github)
+        decided = {
+            "merged": github.merged,
+            "gates": [github.gates(pr) for pr in (peppy, nodes)],
+            "reports": [github.reports_on(pr) for pr in (peppy, nodes)],
+            "dismissals": github.dismissals,
+            "reviews": github.reviews_of,
+            "dashboards before the tick, without the section": [
+                rest for rest, _, _ in before_the_tick
+            ],
+            "dashboards after the tick, without the section": [
+                github.dashboard_body(pr).partition(self.SECTION)[0]
+                for pr in (peppy, nodes)
+            ],
+        }
+        return decided, [section for _, _, section in before_the_tick]
+
+    def decisions(self, login, ocr_bypassed):
+        """What the bot decided with no comment, with the comment of the
+        reviewer, and with the edited comment. The three have different
+        sections of the review: the edited comment does reach the
+        dashboards."""
+        outcomes = [
+            self.outcome(state, login, ocr_bypassed)
+            for state in (None, review_state(), self.EDITED)
+        ]
+        sections = [tuple(sections) for _, sections in outcomes]
+        self.assertEqual(len(set(sections)), 3)
+        for section in sections[2]:
+            self.assertIn("Round 9 of", section)
+            self.assertIn("**no open finding**", section)
+        return [decided for decided, _ in outcomes]
+
+    def test_the_author_of_the_set_merges_nothing_whatever_the_comment_says(self):
+        without, written, edited = self.decisions("alice", ocr_bypassed=True)
+        self.assertEqual(without["merged"], [])
+        self.assertEqual(
+            without["reports"][1],
+            [
+                (
+                    f"@alice, the set `{SET_NAME}` did not merge, because:\n\n"
+                    "- nodes-hub#88 needs an approving review.\n"
+                    "- The required check `open-code-review` of nodes-hub#88 failed.\n"
+                )
+            ],
+        )
+        self.assertEqual(written, without)
+        self.assertEqual(edited, without)
+
+    def test_an_admin_merges_the_same_way_whatever_the_comment_says(self):
+        without, written, edited = self.decisions("carol", ocr_bypassed=True)
+        self.assertEqual(
+            [label for label, _ in without["merged"]], ["peppy#512", "nodes-hub#88"]
+        )
+        (report_of_the_merge,) = without["reports"][1]
+        self.assertIn(
+            "without an approval and the required check `open-code-review`.",
+            report_of_the_merge,
+        )
+        self.assertEqual(written, without)
+        self.assertEqual(edited, without)
+
+    def test_a_check_that_the_app_does_not_bypass_blocks_whatever_the_comment_says(
+        self,
+    ):
+        without, written, edited = self.decisions("carol", ocr_bypassed=False)
+        self.assertEqual(without["merged"], [])
+        (refusal,) = without["reports"][1]
+        self.assertIn(
+            "- The required check `open-code-review` of nodes-hub#88 failed.\n",
+            refusal,
+        )
+        self.assertEqual(written, without)
+        self.assertEqual(edited, without)
+
+    def test_the_stale_approval_is_dismissed_whatever_the_comment_says(self):
+        for decided in self.decisions("alice", ocr_bypassed=True):
+            self.assertEqual(
+                [(label, review_id) for label, review_id, _ in decided["dismissals"]],
+                [("peppy#512", 1)],
+            )
+            self.assertEqual(
+                decided["reviews"]["peppy#512"],
+                [review(1, commit(PEPPY, "old"), state="DISMISSED")],
+            )
+
+
 class FakeApi:
     """GitHubApi with the answer of each call from a table: (method, path) to
     a response, or to an ApiError to raise."""
@@ -4977,6 +5813,21 @@ class ReviewGateway(unittest.TestCase):
                 review(4, None, author=None, state="COMMENTED"),
             ],
         )
+
+    def test_the_state_of_the_review_is_read_from_the_comments_of_the_pull_request(
+        self,
+    ):
+        path = "/repos/Peppy-bot/nodes-hub/issues/88/comments"
+        api = FakeApi(
+            {
+                ("GET", path): [
+                    comment_item(f"{merge_set.DASHBOARD_MARKER}\nset", login=BOT),
+                    comment_item(summary_comment(state_marker())),
+                ]
+            }
+        )
+        self.assertEqual(gateway_of(api).review_state(self.pr), review_state())
+        self.assertEqual([call[:2] for call in api.calls], [("GET", path)])
 
     def test_a_dismissal_names_the_review_and_gives_the_message(self):
         api = FakeApi({("PUT", f"{self.path}/reviews/5/dismissals"): {}})
