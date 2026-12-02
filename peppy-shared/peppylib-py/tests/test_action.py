@@ -581,6 +581,33 @@ async def test_the_goal_of_a_sender_that_is_gone_receives_its_cancel_signal():
 
 
 @pytest.mark.asyncio
+async def test_a_goal_whose_caller_stops_waiting_for_its_admission_is_cancelled():
+    """A caller that cancels its send_goal after the provider got the goal
+    request cancels the goal: the provider admits the goal after the caller
+    stopped waiting, and the goal receives the cancel signal of its caller.
+    The admission budget is far longer than the test, which never waits on
+    it. Python mirror of
+    `a_goal_whose_caller_stops_waiting_for_its_admission_is_cancelled` in
+    peppy-shared/peppylib-rs/tests/actions.rs."""
+    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+        server_handle = await MessengerHandle.from_host_port(router.host, router.port)
+        client_handle = await MessengerHandle.from_host_port(router.host, router.port)
+
+        action = await _expose_test_action(server_handle)
+
+        sent = asyncio.create_task(_send_test_goal(client_handle, timeout_secs=3600.0))
+        pending = await action.recv_next_goal()
+        assert pending is not None
+        sent.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sent
+        ctx = await pending.accept(GOAL_RESPONSE_PAYLOAD)
+
+        await asyncio.wait_for(ctx.cancel_signal(), timeout=10.0)
+        assert ctx.cancel_cause == "caller"
+
+
+@pytest.mark.asyncio
 async def test_feedback_is_kept_in_full_up_to_the_bound():
     """The handle keeps every feedback message until it is read, up to its
     bound: the server publishes 1500 messages, more than any buffer of the

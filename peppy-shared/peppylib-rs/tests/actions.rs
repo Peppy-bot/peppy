@@ -6,11 +6,12 @@ use common::test_node_target;
 use config::node::{QoSProfile, TopicRetention};
 use peppylib::PeppyError;
 use peppylib::messaging::{
-    ActionFeedbackPublisher, ActionGoalHandle, ActionGoalReply, ActionMessenger, CancelState,
-    ConcurrentAction, DEFAULT_FEEDBACK_BOUND, EmptyPayloadError, GoalAnswer, GoalOutcome,
-    MessengerHandle, NonEmptyPayload, ProducerRef, SenderTarget, decode_cancel_ack,
+    ActionFeedbackPublisher, ActionGoalHandle, ActionGoalReply, ActionMessenger, CancelCause,
+    CancelState, ConcurrentAction, DEFAULT_FEEDBACK_BOUND, EmptyPayloadError, GoalAnswer,
+    GoalOutcome, MessengerHandle, NonEmptyPayload, ProducerRef, SenderTarget, decode_cancel_ack,
     encode_cancel_ack, wrap_goal_accepted, wrap_result_outcome,
 };
+use peppylib::testing::READINESS_TIMEOUT;
 use peppylib::types::Payload;
 use pmi::ZenohAdapter;
 use std::assert_matches;
@@ -435,6 +436,17 @@ impl ConcurrentActionFixture {
     /// Sends one goal carrying `payload` from the client session to the
     /// exposed action.
     async fn send_goal(&self, payload: &'static [u8]) -> peppylib::PeppyResult<ActionGoalHandle> {
+        self.send_goal_waiting(payload, Duration::from_secs(2))
+            .await
+    }
+
+    /// Sends one goal carrying `payload` from the client session to the
+    /// exposed action, and waits at most `admission` for its admission.
+    async fn send_goal_waiting(
+        &self,
+        payload: &'static [u8],
+        admission: Duration,
+    ) -> peppylib::PeppyResult<ActionGoalHandle> {
         ActionMessenger::send_goal(
             &self.client_handle,
             Self::CORE_NODE,
@@ -444,7 +456,7 @@ impl ConcurrentActionFixture {
             Some(&ProducerRef::new(Self::CORE_NODE, Self::EXPOSER)),
             Payload::from_static(payload),
             DEFAULT_FEEDBACK_BOUND,
-            Duration::from_secs(2),
+            admission,
         )
         .await
     }
@@ -594,6 +606,34 @@ async fn concurrent_action_cancel_targets_one_goal() {
 
     server.abort();
     drop(fixture.server_handle);
+}
+
+/// A caller that stops waiting for the admission of its goal, after the
+/// provider got the goal request, cancels the goal: the provider admits the
+/// goal after the caller dropped the future of `send_goal`, and the goal
+/// receives the cancel signal of its caller. The admission budget is far
+/// longer than the test, which never waits on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_whose_caller_stops_waiting_for_its_admission_is_cancelled() {
+    let (fixture, mut action) = ConcurrentActionFixture::start(false).await;
+    let mut sent = Box::pin(fixture.send_goal_waiting(b"A", Duration::from_secs(3600)));
+
+    let pending = tokio::select! {
+        sent = &mut sent => panic!("the goal waits for its admission: {sent:?}"),
+        pending = action.recv_next_goal() => pending
+            .expect("the goal service runs")
+            .expect("the goal reaches the provider"),
+    };
+    drop(sent);
+    let context = pending
+        .accept(Payload::from_static(b"accepted"))
+        .await
+        .expect("the provider admits the goal");
+
+    tokio::time::timeout(READINESS_TIMEOUT, context.cancel_signal())
+        .await
+        .expect("the caller cancels the goal it stopped waiting for");
+    assert_eq!(context.cancel_cause(), Some(CancelCause::Caller));
 }
 
 /// A refused goal is answered with its failure kind and message, and no goal
@@ -1695,7 +1735,7 @@ mod unread_feedback {
             .await
             .expect("the read must cancel the goal")
             .expect("the provider task ends");
-        assert_eq!(cause, Some(peppylib::messaging::CancelCause::Caller));
+        assert_eq!(cause, Some(CancelCause::Caller));
         assert_matches!(
             goal.try_next_feedback(),
             Err(PeppyError::ActionFeedbackOverflow { .. })
