@@ -38,6 +38,8 @@ describe("the summary comment", () => {
         "",
         "Set `feat/gripper-force`, round 4, head `abc1234`.",
         "",
+        "**Full review:** [https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/](https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/). Only members of the teams `peppy-devs` and `peppy-super-admin` can open it.",
+        "",
         "Open findings of this pull request: 3.",
         "",
         `[![bug · high](https://img.shields.io/badge/bug-high-red)](${PULL_URL}) ` +
@@ -45,8 +47,6 @@ describe("the summary comment", () => {
           `[![documentation · low](https://img.shields.io/badge/documentation-low-green)](${PULL_URL})`,
         "",
         "Open findings in the other pull requests of the set: 1.",
-        "",
-        "[Open the review](https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/). Only members of the teams `peppy-devs` and `peppy-super-admin` can open it.",
         "",
         `<!-- ocr-state:v1 {"key":"set-feat-gripper-force-0123456789ab","round":4,"head":"${HEAD}","open_pr":3,"open_set":4,"status":"success","url":"https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/"} -->`,
       ].join("\n"),
@@ -71,16 +71,20 @@ describe("the summary comment", () => {
   it("tells that the review did not complete, and keeps the badges of the newest round", () => {
     const comment = renderSummaryComment(input({ status: "failed" }));
 
-    expect(comment).toContain("The newest review did not complete. Open the review to see the cause.");
+    expect(comment).toContain("The newest review did not complete. Open the full review to see the cause.");
     expect(comment).toContain(`[![bug · high](https://img.shields.io/badge/bug-high-red)](${PULL_URL})`);
     expect(comment).toContain('"status":"failed"');
-    expect(comment).toContain("[Open the review](https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/)");
+    expect(comment.split("\n")[5]).toBe(
+      "**Full review:** [https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/](https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/). Only members of the teams `peppy-devs` and `peppy-super-admin` can open it.",
+    );
   });
 
   it("has no count and no badge when the set has no round", () => {
     const comment = renderSummaryComment(input({ status: "failed", round: 0, openOfPull: [], openOfSet: 0 }));
 
     expect(comment.split("\n")[3]).toBe("Set `feat/gripper-force`, no round, head `abc1234`.");
+    expect(comment.split("\n")[5]).toMatch(/^\*\*Full review:\*\* \[https:\/\/review\.peppy\.bot\/sets\/set-feat-gripper-force-0123456789ab\/\]/);
+    expect(comment).toContain("The newest review did not complete. Open the full review to see the cause.");
     expect(comment).not.toContain("Open findings of this pull request");
     expect(comment).not.toContain("img.shields.io");
     expect(comment).not.toContain("other pull requests");
@@ -283,6 +287,24 @@ describe("what the service sends to GitHub", () => {
     expect(ofPeppy?.body).toContain("Open findings of this pull request: 0.");
     expect(ofPeppy?.body).not.toContain("img.shields.io");
     expect(ofPrivate?.body).toContain("Set `feat/gripper-force`, round 1, head `bbbbbbb`.");
+  });
+
+  it("gives the link to the page of the set, which the sign-in comes back to", async () => {
+    await harness.postRound(round(100));
+
+    const [comment] = harness.github.commentsOf("peppy", 12);
+    const link = /^\*\*Full review:\*\* \[([^\]]+)\]\(([^)]+)\)/m.exec(comment?.body ?? "");
+    const path = new URL(link?.[2] ?? "https://review.peppy.bot/").pathname;
+    const signedOut = await harness.fetch(path);
+    const signedIn = await harness.browse(WRITER, path);
+
+    expect(link?.[1]).toBe(`https://review.peppy.bot/sets/${SET_KEY}/`);
+    expect(link?.[2]).toBe(link?.[1]);
+    expect(signedOut.headers.get("Location")).toBe(`/auth/login?return_to=${encodeURIComponent(`/sets/${SET_KEY}/`)}`);
+    expect(signedIn.status).toBe(200);
+    const page = await signedIn.text();
+    expect(page).toContain('id="pull-peppy-12"');
+    expect(page).toContain('id="pull-private-nodes-hub-7"');
   });
 
   it("links each badge to the section of its pull request on the page of the set", async () => {

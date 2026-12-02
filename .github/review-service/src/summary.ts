@@ -1,10 +1,10 @@
 // The summary comment that the App keeps on each pull request. It holds the
-// link to the review, the count of the open findings of the pull request and
-// of the set, a badge for each open finding of the pull request (MAX_BADGES
-// at most) and a state marker for the merge-set bot. A badge shows the
-// category and the severity of its finding alone. The comment never holds the
-// text of a finding, a file path, a code excerpt, a suggestion or the
-// identifier of a finding.
+// link to the full review on the page of the set, under the subject line,
+// the count of the open findings of the pull request and of the set, a badge
+// for each open finding of the pull request (MAX_BADGES at most) and a state
+// marker for the merge-set bot. A badge shows the category and the severity
+// of its finding alone. The comment never holds the text of a finding, a file
+// path, a code excerpt, a suggestion or the identifier of a finding.
 
 import { CATEGORIES, SEVERITIES, SEVERITY_COLORS, TEAM_SLUGS, pullOfSetUrl, setUrl } from "./constants";
 import type { SetKey } from "./keys";
@@ -46,6 +46,13 @@ export function codeSpan(text: string): string {
   const fence = "`".repeat(longestRun + 1);
   const padding = text.startsWith("`") || text.endsWith("`") ? " " : "";
   return `${fence}${padding}${text}${padding}${fence}`;
+}
+
+// The link to the page of the set, which holds the full review of each pull
+// request of the set. The text of the link is its address.
+function reviewLinkLine(key: SetKey): string {
+  const teams = TEAM_SLUGS.map(codeSpan).join(" and ");
+  return `**Full review:** [${setUrl(key)}](${setUrl(key)}). Only members of the teams ${teams} can open it.`;
 }
 
 function subjectLine(input: SummaryInput): string {
@@ -107,15 +114,14 @@ export function stateMarker(input: SummaryInput): string {
 
 export function renderSummaryComment(input: SummaryInput): string {
   const openOfPull = countOf(input.openOfPull);
-  const teams = TEAM_SLUGS.map(codeSpan).join(" and ");
   const paragraphs = [
     `${SUMMARY_MARKER}\n### OpenCodeReview`,
     subjectLine(input),
-    input.status === "failed" ? "The newest review did not complete. Open the review to see the cause." : null,
+    reviewLinkLine(input.key),
+    input.status === "failed" ? "The newest review did not complete. Open the full review to see the cause." : null,
     ...(input.round === 0 ? [] : badgeParagraphs(input)),
     input.round === 0 ? null : `Open findings in the other pull requests of the set: ${input.openOfSet - openOfPull}.`,
     input.reviewed ? null : "The App does not approve this pull request. A person approves it.",
-    `[Open the review](${setUrl(input.key)}). Only members of the teams ${teams} can open it.`,
     stateMarker(input),
   ];
   return paragraphs.filter((paragraph) => paragraph !== null).join("\n\n");

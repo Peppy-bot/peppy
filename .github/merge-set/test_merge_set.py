@@ -1021,7 +1021,7 @@ def summary_comment(marker):
     return (
         "<!-- ocr-summary -->\n### OpenCodeReview\n\n"
         f"Set `{SET_NAME}`, round 4, head `abc1234`.\n\n"
-        f"[Open the review]({REVIEW_URL}).\n\n"
+        f"**Full review:** [{REVIEW_URL}]({REVIEW_URL}).\n\n"
         f"{marker}\n"
     )
 
