@@ -27,6 +27,8 @@ export interface FakePull {
   state: "open" | "closed";
   merged: boolean;
   draft: boolean;
+  // The login of the user who opened the pull request.
+  author: string;
   head: string;
   headBranch: string;
   // The full name of the repository of the head branch. null for a deleted fork.
@@ -296,6 +298,7 @@ export class FakeGitHub {
       state: "open",
       merged: false,
       draft: false,
+      author: "author",
       headBranch: "feat/gripper-force",
       headRepository: `${ORGANIZATION}/${pull.repository}`,
       base: pull.repository === "peppy" ? "dev" : "main",
@@ -434,6 +437,7 @@ export class FakeGitHub {
         state: pull.state,
         merged: pull.merged,
         draft: pull.draft,
+        user: { login: pull.author },
         head: { sha: pull.head, ref: pull.headBranch, repo: pull.headRepository === null ? null : { full_name: pull.headRepository } },
         base: { ref: pull.base },
       });

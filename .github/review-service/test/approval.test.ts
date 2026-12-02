@@ -35,6 +35,7 @@ function livePull(repository: RepositoryName, change: Partial<LivePull> = {}): L
   return {
     state: "open",
     draft: false,
+    author: "author",
     head_sha: HEAD,
     head_branch: "feat/gripper-force",
     head_is_fork: false,

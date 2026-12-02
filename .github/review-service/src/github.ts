@@ -155,6 +155,7 @@ const pullAnswer = looseObject({
   state: oneOf(["open", "closed"]),
   merged: boolean,
   draft: boolean,
+  user: nullable(looseObject({ login: anyText })),
   head: looseObject({
     sha: commitSha,
     ref: anyText,
@@ -167,6 +168,9 @@ const pullAnswer = looseObject({
 export interface LivePull {
   state: GitHubPullState;
   draft: boolean;
+  // The login of the user who opened the pull request; null when GitHub
+  // gives no user.
+  author: string | null;
   head_sha: string;
   head_branch: string;
   // True when the head branch is in another repository, or when that
@@ -271,6 +275,7 @@ export class GitHubClient {
     return {
       state: pull.merged ? "merged" : pull.state,
       draft: pull.draft,
+      author: pull.user?.login ?? null,
       head_sha: pull.head.sha,
       head_branch: pull.head.ref,
       head_is_fork: pull.head.repo?.full_name !== `${ORGANIZATION}/${repository}`,
