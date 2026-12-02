@@ -3787,6 +3787,74 @@ mod engine_tests {
         assert_eq!(context.cancel_cause(), Some(CancelCause::Caller));
     }
 
+    /// The services of an action on `provider` with no engine behind them:
+    /// the test reads each goal request and each cancel request itself.
+    async fn expose_raw_action(provider: &MessengerHandle) -> ActionCreation {
+        ActionMessenger::expose(provider, CORE, PRODUCER, target(), ACTION)
+            .await
+            .unwrap()
+    }
+
+    /// The goal that the next request on `service` names, and the responder
+    /// of that request.
+    async fn next_request_of_a_goal(service: &mut ServiceEndpoint) -> (String, ServiceResponder) {
+        let (request, responder) = service.recv_next_request().await.unwrap().unwrap();
+        let goal_id = goal_id_from_request(request.message().payload_bytes().as_ref()).unwrap();
+        (goal_id, responder)
+    }
+
+    /// The goal that the next cancel request on `action` names, within the
+    /// time of the cancel that a caller sends on its own.
+    async fn next_cancelled_goal(action: &mut ActionCreation) -> String {
+        let (goal_id, _responder) = tokio::time::timeout(
+            OWN_CANCEL_TIMEOUT,
+            next_request_of_a_goal(&mut action.cancel_service),
+        )
+        .await
+        .expect("the caller sends a cancel of the goal");
+        goal_id
+    }
+
+    /// A goal request that its provider acknowledges and does not answer in
+    /// time gets a cancel from its caller: the provider may admit the goal
+    /// after the caller stopped waiting.
+    #[tokio::test(start_paused = true)]
+    async fn a_goal_whose_admission_does_not_come_in_time_is_cancelled() {
+        let session = mock_session().await;
+        let mut action = expose_raw_action(&process_on(&session)).await;
+        let caller = process_on(&session);
+
+        let (sent, (goal_id, _unanswered)) = tokio::join!(
+            send_from(&caller),
+            next_request_of_a_goal(&mut action.goal_service)
+        );
+
+        assert_matches!(sent, Err(Error::ServiceTimeout { .. }));
+        assert_eq!(next_cancelled_goal(&mut action).await, goal_id);
+    }
+
+    /// A goal request whose answer does not decode gets a cancel from its
+    /// caller: the caller cannot tell whether the provider admitted the
+    /// goal.
+    #[tokio::test(start_paused = true)]
+    async fn a_goal_whose_admission_does_not_decode_is_cancelled() {
+        let session = mock_session().await;
+        let mut action = expose_raw_action(&process_on(&session)).await;
+        let caller = process_on(&session);
+
+        let (sent, goal_id) = tokio::join!(send_from(&caller), async {
+            let (goal_id, responder) = next_request_of_a_goal(&mut action.goal_service).await;
+            responder
+                .respond(Payload::from_static(&[0x02]))
+                .await
+                .unwrap();
+            goal_id
+        });
+
+        assert_matches!(sent, Err(Error::InternalEncodingError { .. }));
+        assert_eq!(next_cancelled_goal(&mut action).await, goal_id);
+    }
+
     /// Sends a goal as `CALLER` from `caller`, whose handle keeps one
     /// unread feedback message, while `action` accepts it, and publishes two
     /// feedback messages: the feedback of the handle overflows.
