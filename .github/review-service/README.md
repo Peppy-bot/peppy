@@ -64,7 +64,7 @@ A fault of GitHub after the round is stored does not lose the round. The answer 
 
 ## Calls to GitHub
 
-A call to GitHub that gets an answer of HTTP 500 or more, or no answer, is sent again at once when its method is `GET`, `PUT`, `PATCH` or `DELETE`: 3 calls in total at most. A `POST` is never sent again, because a second comment or a second approval is worse than a fault that the report job or the page shows. A fault that stays after the last call goes to `github_errors` in the answer of a report, or to the page that answers the action of a user.
+A call to GitHub that gets an answer of HTTP 500 or more, or no answer, is sent again at once when its method is `GET`, `PUT`, `PATCH` or `DELETE`: 3 calls in total at most. A `POST` is never sent again, because a second comment or a second approval is worse than a fault that the report job or the page shows. A fault that stays after the last call goes to `github_errors` in the answer of a report, or to the page that answers the action of a user. When GitHub does not dismiss an approval of the App, the text of the fault tells that the pull request is still approved, and that a user can dismiss the approval in GitHub or start a new review with the comment `/open-code-review`.
 
 ## Apply of suggestions
 

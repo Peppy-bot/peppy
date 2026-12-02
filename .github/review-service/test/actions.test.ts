@@ -7,6 +7,9 @@ import { BOT_LOGIN } from "./fake-github";
 import { READER, SET_KEY, WRITER, createHarness, readContext, resetStore, setRound, sha, type Harness } from "./harness";
 
 const ORIGIN = "https://review.peppy.bot";
+const TRY_AGAIN =
+  "To try again, dismiss the approval of the App on the pull request in GitHub, " +
+  "or start a new review of the set with the comment /open-code-review on the pull request.";
 
 let harness: Harness;
 let peppyFinding: string;
@@ -244,6 +247,31 @@ describe("a reopen", () => {
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.approved_sha)).toEqual([null, null]);
   });
 
+  it("tells that the pull request is still approved, and how to try again, when GitHub fails each call of a dismissal", async () => {
+    const [approval] = harness.github.standingApprovals("peppy", 12);
+    harness.github.failNext("PUT", /\/pulls\/12\/reviews\/\d+\/dismissals$/, 502, GITHUB_CALL_ATTEMPTS);
+
+    const response = await harness.submit(WRITER, reopenPath(peppyFinding), []);
+
+    expect(response.status).toBe(502);
+    const page = await response.text();
+    expect(page).toContain("The change of the finding is stored.");
+    expect(page).toContain(
+      "The App could not dismiss its approval of peppy#12. The pull request is still approved. " +
+        `GitHub answered HTTP 502 to: dismiss the approval ${approval?.id} of peppy#12. ${TRY_AGAIN}`,
+    );
+    expect(page).not.toContain("nodes-hub#7");
+    expect(await stateOf(peppyFinding)).toBe("open");
+    expect(harness.github.standingApprovals("peppy", 12)).toHaveLength(1);
+    expect(harness.github.standingApprovals("nodes-hub", 7)).toEqual([]);
+    expect((await readPulls(env.DB, SET_KEY)).map((pull) => [pull.repository, pull.approved_sha])).toEqual([
+      ["nodes-hub", null],
+      ["peppy", sha("a")],
+    ]);
+    const setPage = await (await harness.browse(WRITER, `/sets/${SET_KEY}/`)).text();
+    expect(setPage).toContain('<span class="comment-badge state-approved">approved</span> by the App at <code>aaaaaaa</code>');
+  });
+
   it("records the event with its reason and removes the mark", async () => {
     await harness.submit(WRITER, reopenPath(peppyFinding), [["reason", "It is a fault after all."]]);
 
@@ -322,6 +350,34 @@ describe("a change of the set while the App approves a pull request", () => {
     });
     const pulls = await readPulls(env.DB, SET_KEY);
     expect(pulls.find((pull) => pull.repository === "peppy")?.approved_sha).toBeNull();
+  });
+
+  it("tells that the pull request is still approved when GitHub fails each call of the dismissal of the new approval", async () => {
+    harness.github.runBefore("POST", /\/pulls\/12\/reviews$/, async () => {
+      await reopenFinding(env.DB, {
+        key: SET_KEY,
+        findingId: peppyFinding,
+        actor: "another-user",
+        reason: null,
+        now: "2026-06-01T12:00:01.000Z",
+      });
+    });
+    harness.github.failNext("PUT", /\/pulls\/12\/reviews\/\d+\/dismissals$/, 503, GITHUB_CALL_ATTEMPTS);
+
+    const response = await harness.submit(WRITER, markPath(nodesFinding), [["reason", "Intended."]]);
+
+    expect(response.status).toBe(502);
+    const [approval] = harness.github.standingApprovals("peppy", 12);
+    expect(approval?.commit_id).toBe(sha("a"));
+    expect(await response.text()).toContain(
+      "The App could not dismiss its approval of peppy#12. The pull request is still approved. " +
+        `GitHub answered HTTP 503 to: dismiss the approval ${approval?.id} of peppy#12. ${TRY_AGAIN}`,
+    );
+    const pulls = await readPulls(env.DB, SET_KEY);
+    expect(pulls.find((pull) => pull.repository === "peppy")).toMatchObject({
+      approved_sha: sha("a"),
+      approved_review_id: approval?.id,
+    });
   });
 
   it("leaves no approval on a head that a new round does not read any more", async () => {
