@@ -62,7 +62,7 @@ permissions:
 
 jobs:
   install-test:
-    runs-on: runs-on=${{ github.run_id }}/${{ inputs.target == 'x86_64-unknown-linux-gnu' && 'runner=peppy-ci-ubuntu-24.04-x86_64/image=ubuntu24-full-x64/cpu=8+16/ram=16+64/family=*7a.2xlarge+*6i.4xlarge+*7i.4xlarge+*8i.4xlarge' || 'runner=release-arm64/image=ubuntu24-full-arm64/cpu=8/ram=16+32' }}/volume=60gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # stock RunsOn image
+    runs-on: runs-on=${{ github.run_id }}/${{ inputs.target == 'x86_64-unknown-linux-gnu' && 'runner=ci-8core/image=ubuntu24-full-x64' || 'runner=release-arm64/image=ubuntu24-full-arm64/cpu=8/ram=16+32' }}/volume=60gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # stock RunsOn image
     # About three times the slower leg: the aarch64 leg takes 13 minutes, 9 of
     # them in the launch of the quickstart test, which that test ends after
     # 30 minutes.
