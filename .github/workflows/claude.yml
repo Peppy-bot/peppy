@@ -90,11 +90,14 @@ jobs:
     needs: authorize
     if: needs.authorize.outputs.is_admin == 'true'
 
-    # A build runner of its own at half the suites' size, on the CI image, so
-    # Claude can build and test the workspace it edits. The job holds
+    # A runner of its own on the CI image, so Claude can build and test the
+    # workspace it edits: ci-8core, half the cores of ci-16core, the runner
+    # class of the cargo suites of tests.yml. The job holds
     # `contents: write` and the Claude credential, which the admin gate above
     # is what limits; the runner is discarded when the job ends.
     runs-on: runs-on=${{ github.run_id }}/runner=ci-8core${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    # Room for a session of Claude that builds and tests the workspace.
+    timeout-minutes: 60
 
     permissions:
       contents: write # push the branch when Claude is asked to make a change

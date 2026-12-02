@@ -28,25 +28,27 @@ env:
 # by the changes job and waits for that job alone, never for another suite.
 #
 # Every job runs on a RunsOn runner: an EC2 instance of its own, booted for
-# the job and discarded after it, sized by the job's runs-on label. Every job
-# but the two install-script jobs boots the peppy-ubuntu24 image. Every one of
-# these jobs but install-archive-aarch64 asks for the AMD families c8a, c7a,
-# m8a and m7a. On these, one vCPU is a full core and not a hyperthread, so a
-# compile gets twice the cores of an Intel instance of the same size for about
-# the same spot price. Four families in each zone give enough spot pools that
-# a spot instance is found at once. install-archive-aarch64 builds on
-# Graviton, from peppy-ubuntu24-aarch64, the arm64 build of the image. The
-# gates take 2 vCPU. The
-# cargo suites take 16 vCPU with 32 or 64 GB (the heaviest suite peaks near
-# 11 GB) and a root disk of about twice what the suite writes under
-# RUNNER_TEMP: 100 GB for the multi-daemon suite, whose Docker and apptainer
-# images peak near 45 GB, 80 GB for the workspace suite (36 GB), 60 GB for
-# the docs suite (25 GB), and 50 GB for the others (13 GB or less). The
-# shapes are labels on the org runner. The runners are defined in the RunsOn
-# org config (.github/runs-on.yml of Peppy-bot/.github-private), and this
-# repository has no runner config of its own, because RunsOn reads that file
-# of a public repository from dev only, so a pull request could not change or
-# test it.
+# the job and discarded after it. The runs-on label of each job names a
+# runner class of the RunsOn org config (.github/runs-on.yml of
+# Peppy-bot/.github-private), and the class sets the size of the instance.
+# This repository has no runner config of its own, because RunsOn reads that
+# file of a public repository from dev only, so a pull request could not
+# change or test it. Every job but the two install-script jobs boots the
+# peppy-ubuntu24 image. install-archive-aarch64 builds on release-arm64
+# (Graviton), from peppy-ubuntu24-aarch64, the arm64 build of the image. The
+# gates run on ci-small. The cargo suites run on ci-16core, 16 physical cores
+# with 32 GB or more (the heaviest suite peaks near 11 GB). Each cargo suite
+# adds a root disk of about twice what the suite writes under RUNNER_TEMP:
+# 100 GB for the multi-daemon suite, whose Docker and apptainer images peak
+# near 45 GB, 80 GB for the workspace suite (36 GB), 60 GB for the docs suite
+# (25 GB), and 50 GB for the others (13 GB or less).
+#
+# The timeout of each job is about two to three times the time of most of its
+# runs (the 90th percentile) and 5 minutes at least, and above its slowest
+# successful run with margin. A cargo suite builds from no cache after the weekly reset of its
+# sticky disk (see below), so its slowest run is a cold build. A job that
+# hangs thus fails before it holds its spot instance for long, and spot
+# instances are interrupted more often in long jobs.
 #
 # Each cargo job keeps its build cache on a sticky disk of its own (the
 # cargo-cache action): the target directory as the suite's last run left it,
@@ -88,6 +90,7 @@ jobs:
   # this job's annotations and summary.
   changes:
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -204,6 +207,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.workspace == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=80gb:gp3:500mbs:6000iops/sticky=workspace-tests:80gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 60
     permissions:
       contents: read
 
@@ -229,6 +233,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.container_e2e == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=50gb:gp3:500mbs:6000iops/sticky=container-e2e:30gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -257,6 +262,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.registry_e2e == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=50gb:gp3:500mbs:6000iops/sticky=registry-e2e:30gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -332,6 +338,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_integration == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=60gb:gp3:500mbs:6000iops/sticky=docs-integration:50gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 60
     permissions:
       contents: read
 
@@ -419,6 +426,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.concepts_video == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 10
     permissions:
       contents: read
     defaults:
@@ -594,6 +602,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.peppy_shared_packages != '' || needs.changes.outputs.peppy_shared_peppylib_py == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=50gb:gp3:500mbs:6000iops/sticky=peppy-shared:40gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -681,6 +690,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cross_check == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=50gb:gp3:500mbs:6000iops/sticky=cross-check:20gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -745,6 +755,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
     runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=50gb:gp3:500mbs:6000iops/sticky=lint:30gb:lazy-init${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -873,6 +884,7 @@ jobs:
     # cancelled suite would leave this check unreported instead of red.
     if: always()
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    timeout-minutes: 5
     permissions: {}
 
     steps:

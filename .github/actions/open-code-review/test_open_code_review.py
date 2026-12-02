@@ -6884,7 +6884,7 @@ jobs:
       group: open-code-review-${{ needs.plan.outputs.concurrency_key }}
       cancel-in-progress: true
     # A small RunsOn runner: Claude reads and the job builds nothing.
-    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     # Above the sum of the time limits of the steps of the action: a step at
     # its limit fails, and the report job then sends the cause. GitHub
     # cancels the job at its limit: no report job runs, and the heads get no

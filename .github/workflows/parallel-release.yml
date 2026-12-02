@@ -67,12 +67,13 @@ name: Parallel release
 # tag the definition files of the hubs name.
 #
 # The Linux stages run on RunsOn runners. All but the install-test legs boot a
-# peppy CI image: the x86_64 ones in the shape of the cargo suites of
-# tests.yml with the peppy-ubuntu24 image, the aarch64 ones on
-# `release-arm64` with its arm64 build, peppy-ubuntu24-aarch64 (see the
-# RunsOn org config, .github/runs-on.yml of Peppy-bot/.github-private). The
-# 2 vCPU jobs, prepare, hub-set, publish and live-check, run on demand, never
-# spot. They cost little, and two of them
+# peppy CI image: the x86_64 ones on `ci-16core`, the runner class of the
+# cargo suites of tests.yml, with the peppy-ubuntu24 image, the aarch64 ones
+# on `release-arm64` with its arm64 build, peppy-ubuntu24-aarch64. Each label
+# names a runner class of the RunsOn org config (.github/runs-on.yml of
+# Peppy-bot/.github-private), which sets its size. The jobs on `ci-small`,
+# prepare, hub-set, publish and live-check, run on demand, never spot. They
+# cost little, and two of them
 # act outside the run: prepare can push a docs pull request branch, and
 # publish tags the hubs, creates the release and moves `dev` and `main`.
 # Neither of the two may stop part way and start again.
