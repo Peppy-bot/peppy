@@ -38,8 +38,8 @@ description: >-
   checkout of OCR, the token and the upload have no limit of their own: the
   job holds them, with a `timeout-minutes` above the sum of the limits of the
   steps (test_open_code_review.py checks it). The upload runs also after a
-  failure or a cancellation, so that the report job gets the cause of a
-  review that did not complete.
+  failure, so that the report job gets the cause of a review that did not
+  complete.
 
 inputs:
   claude-code-oauth-token:
@@ -176,7 +176,7 @@ runs:
           python3 "$GITHUB_ACTION_PATH/open_code_review.py" review --results "$RUNNER_TEMP/open-code-review"
 
     # The file that the review step wrote, for the report job: also after a
-    # failure or a cancellation, so that it sends the cause. A run that
+    # failure, so that it sends the cause. A run that
     # stopped before the review step wrote a file uploads nothing. A job that
     # runs again replaces the artifact of its earlier attempt.
     - name: Upload the result of the review

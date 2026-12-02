@@ -294,7 +294,6 @@ class Contexts(unittest.TestCase):
         for status, completed in (
             ("completed", True),
             ("failed", False),
-            ("cancelled", False),
             (None, False),
         ):
             with self.subTest(status=status):
@@ -400,8 +399,10 @@ class FakeSend:
         return status, json.dumps(document).encode()
 
 
-def no_answer():
-    return ServiceError("the review service gave no answer: timed out")
+def no_answer(sent=False):
+    """The fault of send_request for a request that it could not send, or,
+    when `sent`, for a request whose answer did not come."""
+    return ServiceError("the review service gave no answer: timed out", sent=sent)
 
 
 class Calls(unittest.TestCase):
@@ -447,6 +448,12 @@ class Calls(unittest.TestCase):
         # A letter that is not ASCII goes as UTF-8.
         self.assertIn("café".encode(), body)
         self.assertNotIn(b"service-token", body)
+
+    def test_a_lone_surrogate_of_a_text_goes_as_a_question_mark(self):
+        api = self.api((201, {}))
+        api.post(review_service.ROUNDS_PATH, {"title": "a \ud800 b"})
+        ((_, _, _, body),) = self.send.requests
+        self.assertEqual(json.loads(body), {"title": "a ? b"})
 
     def test_the_paths_of_the_reports_are_those_of_the_service(self):
         self.assertEqual(review_service.ROUNDS_PATH, "/api/rounds")
@@ -494,7 +501,6 @@ class Calls(unittest.TestCase):
             "`kind` is not `set` or `pull`",
         )
         self.assertEqual(failed.exception.status, 400)
-        self.assertFalse(failed.exception.stale)
         self.assertEqual(len(self.send.requests), 1)
         self.assertEqual(self.waits, [])
 
@@ -510,26 +516,30 @@ class Calls(unittest.TestCase):
                     "(HTTP 401): it gives no cause",
                 )
 
-    def test_a_report_that_a_later_run_replaced_is_stale(self):
-        api = self.api((409, {"error": "a later run already reported", "stale": True}))
+    def test_a_report_that_reached_the_service_is_not_sent_again(self):
+        """The service can have stored the report and be writing to GitHub:
+        a second report would write a second summary comment."""
+        api = self.api(no_answer(sent=True), (201, {}))
         with self.assertRaises(ServiceError) as failed:
-            api.post(review_service.FAILED_ROUNDS_PATH, {})
-        self.assertTrue(failed.exception.stale)
-        self.assertEqual(failed.exception.status, 409)
+            api.post(review_service.ROUNDS_PATH, {})
+        self.assertTrue(failed.exception.sent)
         self.assertEqual(len(self.send.requests), 1)
+        self.assertEqual(self.waits, [])
 
-    def test_another_refusal_is_not_stale(self):
-        for status, document in (
-            (409, {"error": "the round that the report keeps is not the newest"}),
-            (409, {"error": "x", "stale": "true"}),
-            (409, {"error": "x", "stale": False}),
-            (400, {"error": "x", "stale": True}),
-        ):
-            with self.subTest(status=status, document=document):
-                api = self.api((status, document))
+    def test_a_read_that_got_no_answer_in_time_is_made_again(self):
+        api = self.api(no_answer(sent=True), (200, {"ok": True}))
+        self.assertEqual(api.request("GET", "/api/sets/x/context"), {"ok": True})
+        self.assertEqual(len(self.send.requests), 2)
+        self.assertEqual(self.waits, [10])
+
+    def test_each_refusal_of_the_service_fails_at_once(self):
+        for status in (400, 401, 404, 409, 413, 415):
+            with self.subTest(status=status):
+                api = self.api((status, {"error": "x"}), (201, {}))
                 with self.assertRaises(ServiceError) as failed:
                     api.post(review_service.ROUNDS_PATH, {})
-                self.assertFalse(failed.exception.stale)
+                self.assertEqual(failed.exception.status, status)
+                self.assertEqual(len(self.send.requests), 1)
 
     def test_an_answer_that_is_not_json_fails(self):
         api = self.api(*(((200, b"<html>ok</html>"),) * 3))
@@ -592,27 +602,37 @@ class Requests(unittest.TestCase):
             409,
             "Conflict",
             {},
-            io.BytesIO(b'{"stale": true}'),
+            io.BytesIO(b'{"error": "x"}'),
         )
         with patch("urllib.request.urlopen", side_effect=refusal):
             self.assertEqual(
                 review_service.send_request("POST", "https://x", {}, b"{}"),
-                (409, b'{"stale": true}'),
+                (409, b'{"error": "x"}'),
             )
 
-    def test_a_request_with_no_answer_fails_with_no_status(self):
-        for fault in (
-            urllib.error.URLError("no route"),
-            TimeoutError("timed out"),
-            ConnectionResetError("reset"),
+    def test_a_request_that_could_not_be_sent_fails_with_no_status(self):
+        # urllib wraps each fault of the send of the request in a URLError.
+        fault = urllib.error.URLError(TimeoutError("timed out"))
+        with (
+            patch("urllib.request.urlopen", side_effect=fault),
+            self.assertRaisesRegex(ServiceError, "gave no answer") as failed,
         ):
+            review_service.send_request("POST", "https://x", {}, b"{}")
+        self.assertIsNone(failed.exception.status)
+        self.assertFalse(failed.exception.sent)
+
+    def test_a_request_whose_answer_did_not_come_was_sent(self):
+        # A fault after the send, when urllib waits for the answer or reads
+        # it, is not wrapped.
+        for fault in (TimeoutError("timed out"), ConnectionResetError("reset")):
             with (
                 self.subTest(fault=type(fault).__name__),
                 patch("urllib.request.urlopen", side_effect=fault),
-                self.assertRaisesRegex(ServiceError, "gave no answer") as failed,
+                self.assertRaisesRegex(ServiceError, "did not come") as failed,
             ):
-                review_service.send_request("GET", "https://x", {}, None)
+                review_service.send_request("POST", "https://x", {}, b"{}")
             self.assertIsNone(failed.exception.status)
+            self.assertTrue(failed.exception.sent)
 
 
 if __name__ == "__main__":

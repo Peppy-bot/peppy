@@ -70,9 +70,12 @@ head, and its approval of each pull request of a set that has no open finding.
       to the review service.
 
 4. Its job `report` runs the action open-code-review/report, which runs
-   `report`, also after a review job that failed, was cancelled or lost its
-   runner: it sends the round to the review service, or the cause of a review
-   that did not complete (failed_document).
+   `report`, also after a review job that failed or lost its runner: it sends
+   the round to the review service, or the cause of a review that did not
+   complete (failed_document). A review job that GitHub cancelled sends no
+   report: a later review of the same key replaced it, and that review
+   reports. The service takes the reports of a set in the order in which
+   they arrive.
 
 peppy-superproject is private: the log of a run holds the answers of Claude,
 which read the code of the private repositories of a set.
@@ -252,9 +255,6 @@ STOPPED_CAUSE = "The review run stopped on an error: the log of the run gives it
 UNFINISHED_CAUSE = (
     "The run stopped before the review completed: the log of the run gives the cause."
 )
-# The cause of a review job that GitHub cancelled: a later event of the set
-# started a review, or a person cancelled the run.
-CANCELLED_CAUSE = "The run of the review was cancelled."
 
 # A function that makes the exception of a document that does not agree with
 # its schema, from the detail of the problem.
@@ -2239,13 +2239,12 @@ def round_document(plan: SetPlan, review_round: Round, run: Mapping) -> dict:
     }
 
 
-def failed_document(plan: SetPlan, cancelled: bool, cause: str, run: Mapping) -> dict:
+def failed_document(plan: SetPlan, cause: str, run: Mapping) -> dict:
     """The report of a review that did not complete, as the review service
     takes it (POST FAILED_ROUNDS_PATH)."""
     return {
         **set_document(plan),
         "run": dict(run),
-        "status": "cancelled" if cancelled else "failed",
         "error": cause[:WARNING_TEXT_LENGTH],
         "pulls": [ref_document(ref) for ref in plan.refs],
     }
@@ -2674,11 +2673,14 @@ permissions: {}
 # makes reads alone. The review jobs of a key enter its group in the order in
 # which their plans end, which need not be the order of the events, so the
 # review job reads the set again when it starts and reviews the pull requests
-# of that plan. The report job runs after each review job that ran and whose
-# own plan was not empty, one at a time for each set, on the smallest runner,
-# and gets the plan of the job `plan`, the result and the artifact of the
-# review job, and the write token of the review service. It holds no key of
-# the App. Each job gives its token no permission.
+# of that plan. The report job runs after each review job that ran, that
+# GitHub did not cancel and whose own plan was not empty, one at a time for
+# each set, on the smallest runner, and gets the plan of the job `plan`, the
+# result and the artifact of the review job, and the write token of the
+# review service. It holds no key of the App. GitHub cancels a review job
+# that a later review of its key replaced, which reports in its place, and a
+# job at its time limit: the head then has no status, and the required check
+# waits for the next review. Each job gives its token no permission.
 SET_WORKFLOW_FORM = WorkflowForm(
     lines=(
         "name: OpenCodeReview set",
@@ -2733,6 +2735,7 @@ permissions: {{}}
                 "always()",
                 "&& needs.plan.result == 'success'",
                 "&& needs.review.result != 'skipped'",
+                "&& needs.review.result != 'cancelled'",
                 "&& needs.review.outputs.pulls != '[]'",
                 "group: open-code-review-report-${{ needs.plan.outputs.key }}",
                 "cancel-in-progress: false",
@@ -2835,8 +2838,12 @@ def check_workflow(workflow: Path, form: WorkflowForm = WORKFLOW_FORM) -> int:
 
 
 def write_json(path: Path, document: object) -> None:
+    """Write a document as UTF-8. A text of Claude can hold a lone surrogate
+    (a JSON escape such as `\\ud800`), which UTF-8 cannot hold: it becomes
+    `?`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    path.write_text(text, errors="replace")
 
 
 def write_failure(results: Path, plan: SetPlan | None, cause: str) -> None:
@@ -2958,10 +2965,11 @@ def review_command(results: Path) -> int:
 # The report job ------------------------------------------------------------------
 
 
-# The results of a job, as `needs.<job>.result` gives them.
+# The results of a review job for which the report job runs, as
+# `needs.<job>.result` gives them: the workflow runs no report job for a
+# review job that GitHub cancelled.
 SUCCESS_RESULT = "success"
-CANCELLED_RESULT = "cancelled"
-JOB_RESULTS = frozenset({SUCCESS_RESULT, "failure", CANCELLED_RESULT})
+JOB_RESULTS = frozenset({SUCCESS_RESULT, "failure"})
 
 
 @dataclass(frozen=True)
@@ -2990,25 +2998,23 @@ def report_of(results: Path, plan: SetPlan, result: str, run: Mapping) -> Report
     cause of a review that did not complete, for the pull requests of the plan
     of the review step when it wrote one (the review job reads the set again
     when it starts) and of the plan of the job `plan` else. A review job that
-    wrote no cause was cancelled, or stopped before its review step
-    completed."""
+    wrote no cause stopped before its review step completed."""
     if result not in JOB_RESULTS:
-        raise MergeSetError(f"`{result}` is not the result of a job")
+        raise MergeSetError(
+            f"`{result}` is not the result of a review job that the report job reports"
+        )
     round_file = results / ROUND_FILE
     if result == SUCCESS_RESULT and round_file.exists():
         return Report(review_service.ROUNDS_PATH, read_round(round_file))
-    cancelled = result == CANCELLED_RESULT
     failure_file = results / FAILURE_FILE
     record = (
         parse_failure(failure_file.read_text())
         if failure_file.exists()
-        else ReviewFailureRecord(
-            CANCELLED_CAUSE if cancelled else UNFINISHED_CAUSE, None
-        )
+        else ReviewFailureRecord(UNFINISHED_CAUSE, None)
     )
     return Report(
         review_service.FAILED_ROUNDS_PATH,
-        failed_document(record.plan or plan, cancelled, record.cause, run),
+        failed_document(record.plan or plan, record.cause, run),
     )
 
 
@@ -3026,9 +3032,8 @@ def github_errors_of(answer: Mapping) -> list[str]:
 def report_command(results: Path) -> int:
     """Send the report of the run (report_of) to the review service, with its
     write token: the round that the review step wrote, or the cause of a
-    review that did not complete. A report that a later run of the set already
-    replaced is no failure. The step fails when the service stored the report
-    but could not write to GitHub."""
+    review that did not complete. The step fails when the service refused the
+    report, and when it stored the report but could not write to GitHub."""
     environment = os.environ
     required = claude_workspace.required
     try:
@@ -3043,13 +3048,6 @@ def report_command(results: Path) -> int:
         answer = api.post(report.path, report.document)
         errors = github_errors_of(answer)
     except ServiceError as failure:
-        if failure.stale:
-            print(
-                "::notice::A later run of the set already reported to the review "
-                "service: this report changes nothing.",
-                flush=True,
-            )
-            return 0
         return claude_workspace.error(f"A call to the review service failed: {failure}")
     except MergeSetError as failure:
         return claude_workspace.error(str(failure))

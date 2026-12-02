@@ -2603,14 +2603,13 @@ class RoundDocuments(unittest.TestCase):
     def test_a_review_that_did_not_complete_names_its_cause_and_its_set(self):
         self.assertEqual(
             open_code_review.failed_document(
-                self.PLAN, False, "The Claude login is at its usage limit.", RUN
+                self.PLAN, "The Claude login is at its usage limit.", RUN
             ),
             {
                 "key": SET_KEY,
                 "kind": "set",
                 "branch": BRANCH,
                 "run": {"id": 7, "attempt": 2, "url": RUN_URL},
-                "status": "failed",
                 "error": "The Claude login is at its usage limit.",
                 "pulls": [
                     {"repository": "peppy", "number": 42},
@@ -2619,15 +2618,8 @@ class RoundDocuments(unittest.TestCase):
             },
         )
 
-    def test_a_review_that_was_cancelled_says_so(self):
-        document = open_code_review.failed_document(
-            self.PLAN, True, open_code_review.CANCELLED_CAUSE, RUN
-        )
-        self.assertEqual(document["status"], "cancelled")
-        self.assertEqual(document["error"], "The run of the review was cancelled.")
-
     def test_the_cause_of_a_review_has_a_bounded_length(self):
-        document = open_code_review.failed_document(self.PLAN, False, "x" * 5000, RUN)
+        document = open_code_review.failed_document(self.PLAN, "x" * 5000, RUN)
         self.assertEqual(document["error"], "x" * 2000)
 
     def run_environment(self, **changes):
@@ -4614,6 +4606,14 @@ class RoutedApi:
         return self.lists.get(path, [])
 
 
+class ResultFiles(unittest.TestCase):
+    def test_a_lone_surrogate_of_a_text_is_written_as_a_question_mark(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "round" / "round.json"
+            open_code_review.write_json(path, {"title": "a \ud800 b"})
+            self.assertEqual(json.loads(path.read_text()), {"title": "a ? b"})
+
+
 class ReviewStep(unittest.TestCase):
     """The review that the review step runs."""
 
@@ -4727,10 +4727,10 @@ class Reports(unittest.TestCase):
         self.results.mkdir(parents=True, exist_ok=True)
         (self.results / open_code_review.ROUND_FILE).write_text(text)
 
-    def failed(self, plan, cancelled, cause):
+    def failed(self, plan, cause):
         return open_code_review.Report(
             review_service.FAILED_ROUNDS_PATH,
-            open_code_review.failed_document(plan, cancelled, cause, RUN),
+            open_code_review.failed_document(plan, cause, RUN),
         )
 
     def test_a_review_that_succeeded_sends_its_round_as_it_is(self):
@@ -4746,7 +4746,7 @@ class Reports(unittest.TestCase):
         """The artifact of the review job is lost."""
         self.assertEqual(
             self.report("success"),
-            self.failed(self.PLAN, False, open_code_review.UNFINISHED_CAUSE),
+            self.failed(self.PLAN, open_code_review.UNFINISHED_CAUSE),
         )
 
     def test_a_review_that_failed_sends_its_cause_for_its_own_plan(self):
@@ -4755,9 +4755,7 @@ class Reports(unittest.TestCase):
         )
         self.assertEqual(
             self.report("failure"),
-            self.failed(
-                self.REVIEW_PLAN, False, "The Claude login is at its usage limit."
-            ),
+            self.failed(self.REVIEW_PLAN, "The Claude login is at its usage limit."),
         )
 
     def test_a_cause_with_no_plan_names_the_plan_of_the_job(self):
@@ -4766,43 +4764,34 @@ class Reports(unittest.TestCase):
         )
         self.assertEqual(
             self.report("failure"),
-            self.failed(self.PLAN, False, open_code_review.STOPPED_CAUSE),
+            self.failed(self.PLAN, open_code_review.STOPPED_CAUSE),
         )
 
     def test_a_review_that_failed_with_no_cause_stopped_before_it_completed(self):
         """A step that reached its time limit, or a runner that was lost."""
         self.assertEqual(
             self.report("failure"),
-            self.failed(self.PLAN, False, open_code_review.UNFINISHED_CAUSE),
+            self.failed(self.PLAN, open_code_review.UNFINISHED_CAUSE),
         )
 
-    def test_a_review_that_was_cancelled_says_so(self):
-        self.assertEqual(
-            self.report("cancelled"),
-            self.failed(self.PLAN, True, open_code_review.CANCELLED_CAUSE),
-        )
-        open_code_review.write_failure(self.results, self.REVIEW_PLAN, "A cause.")
-        self.assertEqual(
-            self.report("cancelled"), self.failed(self.REVIEW_PLAN, True, "A cause.")
-        )
-
-    def test_a_review_that_did_not_succeed_sends_no_round(self):
+    def test_a_review_that_failed_sends_no_round(self):
         self.write_round()
-        for result, cancelled, cause in (
-            ("failure", False, open_code_review.UNFINISHED_CAUSE),
-            ("cancelled", True, open_code_review.CANCELLED_CAUSE),
-        ):
-            with self.subTest(result=result):
-                self.assertEqual(
-                    self.report(result), self.failed(self.PLAN, cancelled, cause)
-                )
+        self.assertEqual(
+            self.report("failure"),
+            self.failed(self.PLAN, open_code_review.UNFINISHED_CAUSE),
+        )
 
     def test_a_result_that_is_not_one_of_a_job_fails(self):
         self.write_round()
-        for result in ("skipped", "", "SUCCESS", "true"):
+        # The workflow runs no report job for a review job that GitHub
+        # cancelled: a later review of the key replaced it.
+        for result in ("cancelled", "skipped", "", "SUCCESS", "true"):
             with (
                 self.subTest(result=result),
-                self.assertRaisesRegex(MergeSetError, "is not the result of a job"),
+                self.assertRaisesRegex(
+                    MergeSetError,
+                    "is not the result of a review job that the report job reports",
+                ),
             ):
                 self.report(result)
 
@@ -4941,21 +4930,8 @@ class ReportCommand(unittest.TestCase):
         )
         self.assertEqual(
             json.loads(body),
-            open_code_review.failed_document(self.PLAN, False, "A cause.", RUN),
+            open_code_review.failed_document(self.PLAN, "A cause.", RUN),
         )
-
-    def test_a_report_that_a_later_run_replaced_is_no_failure(self):
-        code, output = self.run_command(
-            (409, {"error": "a later run already reported", "stale": True})
-        )
-        self.assertEqual(code, 0)
-        self.assertIn(
-            "::notice::A later run of the set already reported to the review "
-            "service: this report changes nothing.",
-            output,
-        )
-        self.assertNotIn("::error::", output)
-        self.assertEqual(len(self.requests), 1)
 
     def test_a_report_that_the_service_refuses_fails_the_step(self):
         for status, document in (
@@ -6839,16 +6815,16 @@ run-name: "OpenCodeReview of ${{ github.event.client_payload.repository }}#${{ g
 # The job `plan` reads the set of that pull request: the open pull requests of
 # the repositories of a set (peppy, public-peppy-libs, the hubs, platform) on
 # its branch, or the pull request alone when it is in no set. The job `review`
-# reads the set again when it starts and has Claude review all of its pull
-# requests in one run. The job `report` sends the round, or the cause of a
-# review that did not complete, to the review service
-# (https://review.peppy.bot, peppy/.github/review-service/), which keeps the
-# findings and shows them to the members of the teams `peppy-devs` and
-# `peppy-super-admin` alone. The service writes to GitHub as the App
-# `peppy-open-code-review`: one comment on each pull request with the link and
-# the counts of its open findings, the commit status `open-code-review` of
-# each head, and its approval of each pull request of a set that has no open
-# finding. No job of this workflow writes to GitHub.
+# reads the set again when it starts, reads the open findings of the set from
+# the review service (https://review.peppy.bot), and has Claude review all of
+# its pull requests in one run. The job `report` sends the round, or the cause
+# of a review that did not complete, to the review service. The findings stay
+# on that service, which only the members of the teams `peppy-devs` and
+# `peppy-super-admin` open. The service writes to GitHub as the App
+# `peppy-open-code-review`: one comment on each pull request of the set with
+# the link and the counts of its open findings, the commit status
+# `open-code-review` of each head, and its approval of each pull request of a
+# set that has no open finding. No job of this workflow writes to GitHub.
 #
 # This repository is private, because the log of a run keeps the answers of
 # Claude, which read the code of the private repositories of a set. The job
@@ -6909,8 +6885,9 @@ jobs:
     # A small RunsOn runner: Claude reads and the job builds nothing.
     runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     # Above the sum of the time limits of the steps of the action: a step at
-    # its limit fails, and the report job then sends the cause. The job at its
-    # limit is cancelled, and the report job then says so.
+    # its limit fails, and the report job then sends the cause. GitHub
+    # cancels the job at its limit: no report job runs, and the heads get no
+    # status until the next review.
     timeout-minutes: 120
     environment:
       name: open-code-review
@@ -6929,25 +6906,28 @@ jobs:
           review-service-read-token: ${{ secrets.REVIEW_SERVICE_READ_TOKEN }}
 
   # The report of the run to the review service, also when the review job
-  # failed, was cancelled or lost its runner: the round, or the cause of a
-  # review that did not complete. A review job that read a set with no pull
-  # request to review gets no report. The reports of a set go out one at a
-  # time: the report job that enters the group of the set last waits for the
-  # one in progress. The review service puts the reports of a set in the
-  # order of their runs, and takes none of a run that a later run replaced.
+  # failed or lost its runner: the round, or the cause of a review that did
+  # not complete. No report for a review job that GitHub cancelled: a later
+  # review of the same key replaced it and reports in its place. No report
+  # for a review job that read a set with no pull request to review. The
+  # reports of a set go out one at a time, in the order in which their
+  # reviews end: the review service takes them in that order. GitHub keeps
+  # one report job waiting in the group, and cancels the one that waited
+  # before it, whose review read an older state of the set.
   report:
     needs: [plan, review]
     if: >-
       always()
       && needs.plan.result == 'success'
       && needs.review.result != 'skipped'
+      && needs.review.result != 'cancelled'
       && needs.review.outputs.pulls != '[]'
     concurrency:
       group: open-code-review-report-${{ needs.plan.outputs.key }}
       cancel-in-progress: false
     runs-on: ubuntu-slim
-    # Above the limit of the step of the action and its download, and below
-    # the 15 minutes of ubuntu-slim.
+    # Above the limit of the step of the action and the download of the
+    # artifact.
     timeout-minutes: 10
     environment:
       name: open-code-review
@@ -7060,7 +7040,7 @@ class SetWorkflowContract(unittest.TestCase):
 
     def test_one_review_at_a_time_for_each_set(self):
         """The review job that enters the group of its key last cancels the
-        one in progress; no report job is cancelled."""
+        one in progress; a report job waits for the one in progress."""
         for job, old, new in (
             ("review", "cancel-in-progress: true", "cancel-in-progress: false"),
             (
@@ -7103,20 +7083,22 @@ class SetWorkflowContract(unittest.TestCase):
                 self.assertFalse(prefix.startswith("report-"))
 
     def test_each_review_job_that_ran_gets_its_report(self):
-        """The report job runs after a review job that failed or was
-        cancelled too, and not after one that read a set with no pull request
-        to review."""
+        """The report job runs after a review job that failed too, and not
+        after one that GitHub cancelled or that read a set with no pull
+        request to review."""
         report = job_text(SET_WORKFLOW, "report")
         self.assertEqual(
             condition_of(report, "if: >-", "concurrency:"),
             "always() && needs.plan.result == 'success' "
             "&& needs.review.result != 'skipped' "
+            "&& needs.review.result != 'cancelled' "
             "&& needs.review.outputs.pulls != '[]'",
         )
         for line in (
             "always()",
             "&& needs.plan.result == 'success'",
             "&& needs.review.result != 'skipped'",
+            "&& needs.review.result != 'cancelled'",
             "&& needs.review.outputs.pulls != '[]'",
             "set: ${{ needs.plan.outputs.set }}",
             "review-result: ${{ needs.review.result }}",
@@ -7314,8 +7296,9 @@ class SetWorkflowContract(unittest.TestCase):
                 )
 
     def test_the_review_job_outlasts_the_time_limits_of_the_steps_of_the_action(self):
-        """The job at its limit is cancelled: the report job then tells the
-        review service that the review did not complete."""
+        """GitHub cancels the job at its limit, and no report job runs: a
+        step at its limit fails in its place, so that the report job sends
+        the cause."""
         self.assertGreater(
             open_code_review.REVIEW_JOB_MINUTES,
             worst_minutes(step_limits(ACTION.read_text())) + UNLIMITED_STEPS_MINUTES,

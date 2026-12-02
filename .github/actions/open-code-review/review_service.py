@@ -14,7 +14,7 @@ GitHub as the App `peppy-open-code-review`.
   complete (ServiceApi.post), with the write token.
 
 A call that the service fails (a 5xx) or that gets no answer is made again,
-up to SERVICE_ATTEMPTS calls. Standard library only.
+up to SERVICE_ATTEMPTS calls (can_repeat). Standard library only.
 """
 
 from __future__ import annotations
@@ -73,14 +73,14 @@ class SetKind(Enum):
 
 class ServiceError(Exception):
     """A call to the review service that failed. `status` is the HTTP status
-    of its answer; None when the service gave no answer. `stale` tells that
-    the service refused a report because a later run of the set already
-    reported."""
+    of its answer; None when the service gave no answer. `sent` tells that
+    the request reached the service and no answer came in time: the service
+    can have done the request."""
 
-    def __init__(self, message: str, status: int | None = None, stale: bool = False):
+    def __init__(self, message: str, status: int | None = None, sent: bool = False):
         super().__init__(message)
         self.status = status
-        self.stale = stale
+        self.sent = sent
 
 
 # The context of a set ------------------------------------------------------------
@@ -146,7 +146,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 # and the URL of a mark hold.
 FINDING_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 COMPLETED_STATUS = "completed"
-REPORT_STATUSES = frozenset({COMPLETED_STATUS, "failed", "cancelled"})
+REPORT_STATUSES = frozenset({COMPLETED_STATUS, "failed"})
 SUCCESS_STATE = "success"
 STATUS_STATES = frozenset({SUCCESS_STATE, "failure"})
 
@@ -251,9 +251,6 @@ def parse_context(document: object, key: str) -> ReviewContext:
 SERVICE_ATTEMPTS = 3
 SERVICE_RETRY_SECONDS = 10
 SERVICE_TIMEOUT_SECONDS = 60
-# The status of the answer to a report that a later run of the set already
-# replaced, which also holds `"stale": true`.
-STALE_STATUS = 409
 
 # A function that sends one request (the method, the URL, the headers and the
 # body) and gives the status and the body of the answer. It raises
@@ -272,8 +269,14 @@ def send_request(
             return answer.status, answer.read()
     except urllib.error.HTTPError as error:
         return error.code, error.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except urllib.error.URLError as error:
+        # urllib raises it for a request that it could not send.
         raise ServiceError(f"the review service gave no answer: {error}") from error
+    except OSError as error:
+        # The request was sent, and its answer did not come in time.
+        raise ServiceError(
+            f"the answer of the review service did not come: {error}", sent=True
+        ) from error
 
 
 def refusal_of(method: str, path: str, status: int, body: bytes) -> ServiceError:
@@ -291,8 +294,17 @@ def refusal_of(method: str, path: str, status: int, body: bytes) -> ServiceError
     return ServiceError(
         f"the review service refused `{method} {path}` (HTTP {status}): {cause}",
         status,
-        stale=status == STALE_STATUS and document.get("stale") is True,
     )
+
+
+def can_repeat(method: str, error: ServiceError) -> bool:
+    """Whether a call that failed is made again: when the service failed it
+    (a 5xx), and when it gave no answer, but for a POST that reached the
+    service, which can have done it: a second report while the first one
+    still writes to GitHub writes two summary comments."""
+    if error.status is not None:
+        return error.status >= 500
+    return method == "GET" or not error.sent
 
 
 class ServiceApi:
@@ -314,13 +326,13 @@ class ServiceApi:
         data = None
         if body is not None:
             headers["Content-Type"] = "application/json"
-            data = json.dumps(body, ensure_ascii=False).encode()
+            # A lone surrogate in a text, which UTF-8 cannot hold, becomes `?`.
+            data = json.dumps(body, ensure_ascii=False).encode(errors="replace")
         for attempt in range(1, SERVICE_ATTEMPTS + 1):
             try:
                 return self.answer(method, path, headers, data)
             except ServiceError as error:
-                transient = error.status is None or error.status >= 500
-                if not transient or attempt == SERVICE_ATTEMPTS:
+                if not can_repeat(method, error) or attempt == SERVICE_ATTEMPTS:
                     raise
                 print(f"The call failed ({error}): attempt {attempt + 1}.", flush=True)
                 self.wait(SERVICE_RETRY_SECONDS * attempt)
