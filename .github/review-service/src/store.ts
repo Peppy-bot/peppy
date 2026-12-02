@@ -119,6 +119,14 @@ export interface RoundListEntry {
 
 export type SeverityCounts = Record<Severity, number>;
 
+// The count of the open findings of one pull request that have one severity
+// and one category.
+export interface KindCount {
+  severity: Severity;
+  category: Category;
+  count: number;
+}
+
 // A batch that a constraint of the store refused. Another write changed the
 // set after the caller read it, so the caller must read the set again.
 export class StoreConflict extends Error {
@@ -197,11 +205,11 @@ function decodeRound(row: StoredRound): Round {
   };
 }
 
-export function emptySeverityCounts(): SeverityCounts {
+function emptySeverityCounts(): SeverityCounts {
   return { critical: 0, high: 0, medium: 0, low: 0 };
 }
 
-export function totalOf(counts: SeverityCounts): number {
+function totalOf(counts: SeverityCounts): number {
   return SEVERITIES.reduce((sum, severity) => sum + counts[severity], 0);
 }
 
@@ -280,14 +288,14 @@ export async function readRoundList(db: D1Database, key: SetKey): Promise<RoundL
   return results;
 }
 
-type PullCounts = Map<string, SeverityCounts>;
+type PullCounts = Map<string, KindCount[]>;
 
 function pullCountKey(repository: string, number: number): string {
   return `${repository}#${number}`;
 }
 
-// The open findings of the sets of `keys`, counted for each set, pull request
-// and severity.
+// The open findings of the sets of `keys`, counted for each set, pull request,
+// severity and category.
 async function readOpenCountsOfSets(db: D1Database, keys: readonly SetKey[]): Promise<Map<SetKey, PullCounts>> {
   const counts = new Map<SetKey, PullCounts>();
   if (keys.length === 0) {
@@ -295,35 +303,37 @@ async function readOpenCountsOfSets(db: D1Database, keys: readonly SetKey[]): Pr
   }
   const { results } = await db
     .prepare(
-      `SELECT set_key, repository, pr_number, severity, COUNT(*) AS count FROM findings
+      `SELECT set_key, repository, pr_number, severity, category, COUNT(*) AS count FROM findings
        WHERE state = 'open' AND set_key IN (SELECT value FROM json_each(?1))
-       GROUP BY set_key, repository, pr_number, severity`,
+       GROUP BY set_key, repository, pr_number, severity, category`,
     )
     .bind(JSON.stringify(keys))
-    .all<{ set_key: SetKey; repository: string; pr_number: number; severity: Severity; count: number }>();
-  for (const row of results) {
-    const ofSet = counts.get(row.set_key) ?? new Map<string, SeverityCounts>();
-    const ofPull = ofSet.get(pullCountKey(row.repository, row.pr_number)) ?? emptySeverityCounts();
-    ofPull[row.severity] = row.count;
-    ofSet.set(pullCountKey(row.repository, row.pr_number), ofPull);
-    counts.set(row.set_key, ofSet);
+    .all<{ set_key: SetKey; repository: string; pr_number: number } & KindCount>();
+  for (const { set_key: key, repository, pr_number: number, severity, category, count } of results) {
+    const ofSet = counts.get(key) ?? new Map<string, KindCount[]>();
+    const ofPull = ofSet.get(pullCountKey(repository, number)) ?? [];
+    ofPull.push({ severity, category, count });
+    ofSet.set(pullCountKey(repository, number), ofPull);
+    counts.set(key, ofSet);
   }
   return counts;
 }
 
 // The open findings of one set: for each of its pull requests, and in total.
 export class OpenCounts {
-  constructor(private readonly counts: ReadonlyMap<string, SeverityCounts>) {}
+  constructor(private readonly counts: ReadonlyMap<string, readonly KindCount[]>) {}
 
-  ofPull(repository: string, number: number): SeverityCounts {
-    return this.counts.get(pullCountKey(repository, number)) ?? emptySeverityCounts();
+  // The counts of the open findings of the pull request, one for each pair
+  // of a severity and a category that its open findings have, in no order.
+  ofPull(repository: string, number: number): readonly KindCount[] {
+    return this.counts.get(pullCountKey(repository, number)) ?? [];
   }
 
   bySeverity(): SeverityCounts {
     const sum = emptySeverityCounts();
-    for (const counts of this.counts.values()) {
-      for (const severity of SEVERITIES) {
-        sum[severity] += counts[severity];
+    for (const kinds of this.counts.values()) {
+      for (const kind of kinds) {
+        sum[kind.severity] += kind.count;
       }
     }
     return sum;

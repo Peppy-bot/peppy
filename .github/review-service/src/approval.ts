@@ -44,8 +44,6 @@ export interface ApprovalInput {
   // The head that the newest round read. null while no round read the pull
   // request.
   roundHead: string | null;
-  // False when the newest round read no changed file of the pull request.
-  reviewed: boolean;
   // The open findings of all the pull requests of the set.
   openFindings: number;
   // True when the newest report of the set is a round that gave the status
@@ -75,7 +73,7 @@ export function decideApproval(input: ApprovalInput): ApprovalDecision {
     const stale = input.approvals.filter((approval) => approval.commit_id !== input.live.head_sha);
     return dismissal(stale, MOVED_HEAD_MESSAGE);
   }
-  if (!input.reviewed || !isApprovable(input.repository, input.live, input.roundHead)) {
+  if (!isApprovable(input.repository, input.live, input.roundHead)) {
     return { action: "none" };
   }
   const standing = input.approvals.find((approval) => approval.commit_id === input.live.head_sha);

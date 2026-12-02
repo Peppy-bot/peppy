@@ -3,7 +3,7 @@
 import type { SetKey } from "../keys";
 import type { Finding, FindingEvent } from "../store";
 import { REFUSAL_TEXTS, findingRefusalReason, type RefusalReason } from "../suggestions";
-import { badge, commitLink, formatTime } from "./format";
+import { badge, commitLink, findingBadge, formatTime } from "./format";
 import { html, type Html, type HtmlValue } from "./html";
 
 const STATE_LABELS: Readonly<Record<Finding["state"], string>> = {
@@ -194,8 +194,7 @@ export function renderFindingCard(
 ): Html {
   return html`<article class="comment-card" id="${findingAnchor(finding.id)}">
 <div class="comment-meta">
-${badge(finding.severity, `severity-${finding.severity}`)}
-${badge(finding.category, "")}
+${findingBadge(finding)}
 ${badge(STATE_LABELS[finding.state], `state-${finding.state}`)}
 <span class="file-path">${finding.path}</span>
 <span class="comment-lines">${lineSpan(finding)}</span>
