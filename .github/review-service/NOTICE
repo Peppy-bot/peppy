@@ -1,0 +1,34 @@
+Review service of OpenCodeReview
+Part of Peppy-bot/peppy, licensed under the Apache License, Version 2.0 (see
+the file LICENSE at the root of the repository).
+
+This service includes work derived from the viewer of OpenCodeReview:
+
+  Project:   alibaba/open-code-review
+             https://github.com/alibaba/open-code-review
+  Commit:    f6379f71edba1e59dbc056e8f455df1f84396498
+  Files:     internal/viewer/static/style.css
+             internal/viewer/templates/app-header.html
+             internal/viewer/templates/session.html
+             internal/viewer/templates/sessions.html
+  Copyright: Copyright 2026 alibaba/open-code-review Contributors
+  License:   Apache License, Version 2.0
+
+The derived files of this service are:
+
+  src/pages/stylesheet.ts
+    The stylesheet of the pages. Its design values (colors, fonts, spacing,
+    shadows, light and dark themes) and the rules of its header, tables,
+    cards, badges and code panels come from style.css. The rules were cut to
+    the ones that the pages of this service use, and rules were added for the
+    forms, the notices and the state badges of this service.
+
+  src/pages/layout.ts, src/pages/set.ts, src/pages/round.ts,
+  src/pages/finding.ts, src/pages/dashboard.ts
+    The pages. The structure of their HTML and the class names of their
+    elements (the header with its breadcrumbs, the tables, the header card,
+    the comment cards and the code panels) follow the templates of the
+    viewer. The pages are written again in TypeScript for the data of this
+    service.
+
+The icons of the viewer are not part of this service.
