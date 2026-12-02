@@ -376,8 +376,9 @@ pub(super) fn verify_completion(
     {
         return false;
     }
-    // The typed checks above ignore unknown keys, so also require every value
-    // of the original document to survive untouched in the completed one.
+    // The splice adds entries and changes no value of the user, so also require
+    // every value of the original document to survive untouched in the
+    // completed one, as written and not only as typed.
     let Ok(original_doc) = serde_json5::from_str::<Value>(original) else {
         return false;
     };
@@ -1016,16 +1017,15 @@ mod tests {
 
     #[test]
     fn user_content_survives_byte_for_byte() {
-        let content = r#"// my own note about a future setting
+        let content = r#"// my own note about the name of this core node
 {
-  future_setting: "keep", // an unknown key, preserved verbatim
-  future_knob: { nested: "}{" },
+  core_node_name: "keep}{", // a value of the user, preserved verbatim
   /* braces in comments: } { */
 }
 // trailing remark
 "#;
         let completed = complete_config_content(content)
-            .expect("core_node_name, honez, lifecycle, resource_servers missing")
+            .expect("honez, lifecycle, resource_servers missing")
             .content;
         parse(&completed);
 
@@ -1035,9 +1035,8 @@ mod tests {
         // byte of the user's file untouched.
         let close = content.rfind('}').unwrap();
         let expected = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}{}",
             &content[..close],
-            CORE_NODE_NAME_SECTION_SNIPPET,
             HONEZ_SECTION_SNIPPET,
             LIFECYCLE_SECTION_SNIPPET,
             PYPI_MIRROR_SECTION_SNIPPET,
@@ -1145,7 +1144,7 @@ mod tests {
     /// make it rotate brace pairings and splice into the wrong user object.
     #[test]
     fn lone_cr_terminates_line_comments_like_serde() {
-        let content = "{\nhonez: { managed: { subscriber_buffers: { standard_buffer_size: 1 // X\r } } },\njunk: // Y\r {\nb: 2 },\ncore_node_name: null\n}\n";
+        let content = "{\nhonez: { managed: { subscriber_buffers: { standard_buffer_size: 1 // X\r } } },\nlifecycle: // Y\r {\ndaemon_grace_secs: 2, shutdown_grace_secs: 3 },\ncore_node_name: null\n}\n";
         let completed = complete_config_content(content)
             .expect("fields missing")
             .content;
@@ -1160,13 +1159,13 @@ mod tests {
         );
 
         // The buffer field belongs inside `honez.managed.subscriber_buffers`,
-        // not inside the unknown `junk` object whose braces sit behind the
+        // not inside the `lifecycle` object whose braces sit behind the
         // CR-terminated comments.
-        let junk_block =
-            &completed[completed.find("junk").unwrap()..completed.find("core_node_name").unwrap()];
+        let lifecycle_block = &completed
+            [completed.find("lifecycle").unwrap()..completed.find("core_node_name").unwrap()];
         assert!(
-            !junk_block.contains("high_throughput_buffer_size"),
-            "spliced into junk:\n{completed}"
+            !lifecycle_block.contains("high_throughput_buffer_size"),
+            "spliced into lifecycle:\n{completed}"
         );
         assert!(verify_completion(content, &completed, &config));
         assert!(complete_config_content(&completed).is_none());
@@ -1184,23 +1183,15 @@ mod tests {
 
     #[test]
     fn verify_completion_rejects_unfaithful_results() {
-        let original = r#"{ note: "keep me" }"#;
+        let original = r"{ core_node_name: null }";
         let config: PeppyConfig = serde_json5::from_str(original).unwrap();
         let completed = complete_config_content(original)
-            .expect("everything missing")
+            .expect("everything but the core node name missing")
             .content;
         assert!(verify_completion(original, &completed, &config));
 
         // Still missing knobs: would splice again on every start.
-        assert!(!verify_completion(
-            original,
-            r#"{ note: "keep me", core_node_name: null }"#,
-            &config
-        ));
-        // An altered unknown-key value is corruption even though the typed
-        // config parses identically.
-        let tampered = completed.replace("keep me", "lost");
-        assert!(!verify_completion(original, &tampered, &config));
+        assert!(!verify_completion(original, original, &config));
         // A different parsed config is rejected outright.
         let topology_flipped = completed.replace(
             r#"local_nodes_topology: "peer""#,
@@ -1267,16 +1258,6 @@ mod tests {
             .content;
         assert_eq!(parse(&completed), PeppyConfig::default());
         assert!(complete_config_content(&completed).is_none());
-    }
-
-    #[test]
-    fn arrays_in_unknown_keys_do_not_confuse_the_scanner() {
-        let completed =
-            complete_config_content(r#"{ tags: ["a", "b", { x: 1 }], core_node_name: null }"#)
-                .expect("everything else missing")
-                .content;
-        assert_eq!(parse(&completed), PeppyConfig::default());
-        assert!(completed.contains(r#"tags: ["a", "b", { x: 1 }]"#));
     }
 
     #[test]

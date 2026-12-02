@@ -816,8 +816,10 @@ where
 }
 
 /// The whole `peppy_config.json5` document. Every field is serde-defaulted so a
-/// partial or older file still parses; extra unknown keys are tolerated (this is
-/// a user-edited file, forward-compat beats strictness here).
+/// partial file still parses. A key that this document does not have fails the
+/// load and the message names it, as in each section: a section under a name
+/// that peppy does not read would otherwise be dropped with no word, and the
+/// daemon would run on the defaults of that section.
 ///
 /// Every DEFAULTED field must also serialize under `Default` (no
 /// `skip_serializing_if`): the schema-coverage pin in `completion` enumerates
@@ -827,6 +829,7 @@ where
 /// variant (currently `honez.external.endpoint`) are pinned separately and
 /// deliberately are not invented by completion.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PeppyConfig {
     /// Fixed core-node name for this daemon; `None` (the template's explicit
     /// `null`) derives the machine-specific default. Checked by `validate`
@@ -1211,6 +1214,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
 
+    /// A top-level key that the document does not have fails the load and
+    /// names the key, and the file stays as it is: a section under another
+    /// name is never dropped while the daemon runs on its defaults.
+    #[test]
+    fn an_unknown_top_level_key_fails_loud_and_leaves_the_file() {
+        let content = r#"{ messaging: { external: { endpoint: "tcp/192.0.2.1:7447" } } }"#;
+        let (_tmp, peppy_dirs, path) = dirs_with_config(content);
+
+        let error = error_message(load_or_create(&peppy_dirs).unwrap_err());
+        assert!(error.contains("unknown field `messaging`"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
     #[test]
     fn env_override_source_unset_and_empty_are_none() {
         assert_eq!(env_override_source(None).unwrap(), None);
@@ -1364,7 +1380,7 @@ mod tests {
 
     #[test]
     fn override_outdated_lists_missing_paths() {
-        let message = error_message(load_override_config(r"{ future_setting: true }").unwrap_err());
+        let message = error_message(load_override_config(r"{}").unwrap_err());
 
         assert!(message.contains("PEPPY_CONFIG (inline document)"));
         assert!(message.contains("core_node_name"));
