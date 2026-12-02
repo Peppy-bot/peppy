@@ -290,8 +290,8 @@ mod tests {
     use crate::services::tests::started_mock_messenger;
     use crate::test_support::quiet_subscriber_guard;
     use pmi::{
-        Messenger, MessengerAdapter, MessengerBackend, SubscriberBufferSizes, HonezAdapter,
-        HonezNetProtocol,
+        HonezAdapter, HonezNetProtocol, Messenger, MessengerAdapter, MessengerBackend,
+        SubscriberBufferSizes,
     };
     use std::assert_matches;
     use std::sync::Arc;

@@ -1,8 +1,8 @@
 #![cfg(feature = "build_honez")]
 
 use pmi::{
-    Messenger, MessengerAdapter, MessengerBackend, RouterId, SubscriberBufferSizes, HonezAdapter,
-    HonezNetProtocol,
+    HonezAdapter, HonezNetProtocol, Messenger, MessengerAdapter, MessengerBackend, RouterId,
+    SubscriberBufferSizes,
 };
 use std::net::{TcpListener, TcpStream};
 use tokio::io::AsyncWriteExt;

@@ -17,16 +17,16 @@ mod call_proof;
 mod declared;
 mod error;
 mod failure;
+#[cfg(feature = "honez")]
+mod honez_config;
+#[cfg(feature = "honez")]
+mod honezd;
 mod probe;
 mod router_id;
 mod subscription_buffer;
 mod topic_stats;
 mod types;
 mod wire;
-#[cfg(feature = "honez")]
-mod honez_config;
-#[cfg(feature = "honez")]
-mod honezd;
 
 /// The validated project namespace applied to an application session.
 /// Defined in `config::namespace`; re-exported here so
@@ -82,11 +82,7 @@ pub use adapters::mock::{MockAdapter, MockInstance};
 #[cfg(feature = "router")]
 pub use adapters::honez::HonezdInstance;
 #[cfg(feature = "honez")]
-pub use adapters::honez::{LinkEvent, LinkWatch, LinkedNode, NodeId, NodeRole, HonezAdapter};
-#[cfg(feature = "router")]
-pub use honezd::RouterHealthChecker;
-#[cfg(feature = "router")]
-pub use honezd::RouterLinksProbe;
+pub use adapters::honez::{HonezAdapter, LinkEvent, LinkWatch, LinkedNode, NodeId, NodeRole};
 /// The environment variable naming an explicit `honezd` binary, taking
 /// precedence over every packaged/built candidate in router resolution.
 #[cfg(feature = "router")]
@@ -96,9 +92,13 @@ pub use honezd::HONEZD_PATH_VAR;
 #[cfg(feature = "router")]
 pub use honezd::HonezdFacade;
 #[cfg(feature = "router")]
-pub use honezd::{PROBE_SESSION_CLOSE_TIMEOUT, ROUTER_START_BOUND};
+pub use honezd::RouterHealthChecker;
+#[cfg(feature = "router")]
+pub use honezd::RouterLinksProbe;
 #[cfg(feature = "honez")]
 pub use honezd::{HonezEndpoint, HonezNetProtocol};
+#[cfg(feature = "router")]
+pub use honezd::{PROBE_SESSION_CLOSE_TIMEOUT, ROUTER_START_BOUND};
 // TLS material + the out-of-process router-config renderer. Available under the
 // base `honez` feature (no honezd binary needed) so a client/orchestrator that
 // only renders configs and opens TLS sessions can use them.

@@ -13,7 +13,7 @@ use peppylib::messaging::{
 };
 use peppylib::testing::{acquire_mesh_serial, ensure_test_fd_limit, wait_service_reachable};
 use peppylib::types::Payload;
-use pmi::{MessengerBackend, HonezAdapter};
+use pmi::{HonezAdapter, MessengerBackend};
 use std::assert_matches;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};

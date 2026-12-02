@@ -19,12 +19,12 @@
 #![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, HONEZ_SERIAL, test_node_target};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, test_node_target};
 
 use bytes::Bytes;
 use pmi::{
-    MessengerBackend, Payload, ServiceKind, ServiceQueryKind, ServiceWireReceiver,
-    ServiceWireSender, HonezAdapter,
+    HonezAdapter, MessengerBackend, Payload, ServiceKind, ServiceQueryKind, ServiceWireReceiver,
+    ServiceWireSender,
 };
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};

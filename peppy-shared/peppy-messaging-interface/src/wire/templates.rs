@@ -99,8 +99,8 @@ pub fn action_feedback_channel_address(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::test_support::node;
     use crate::wire::honez_format::HonezWireFormat;
+    use crate::wire::test_support::node;
     use crate::wire::{ActionWireReceiver, ServiceWireReceiver, TopicWireSender};
 
     /// The service helper must equal both a hand-written golden key expression

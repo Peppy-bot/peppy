@@ -23,17 +23,17 @@
 #![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, HONEZ_SERIAL, next_message, receiver, sender_as};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, next_message, receiver, sender_as};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
+use honez::internal::runtime::ZRuntime;
 use pmi::{
-    DropWait, MessengerBackend, MessengerPublisher, PublisherQoS, SubscriberBufferSizes,
-    SubscriberQoS, Subscription, TopicBuffer, HonezAdapter, HonezNetProtocol, HonezdInstance,
+    DropWait, HonezAdapter, HonezNetProtocol, HonezdInstance, MessengerBackend, MessengerPublisher,
+    PublisherQoS, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer,
 };
 use std::time::Duration;
 use tokio::sync::oneshot;
-use honez::internal::runtime::ZRuntime;
 
 /// The wait of the held session and of the router: so long that only a
 /// failure of a case reaches it. A case can then end the hold at any time,

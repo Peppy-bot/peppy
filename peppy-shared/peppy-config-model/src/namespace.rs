@@ -17,8 +17,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
 use honez_keyexpr::nonwild_keyexpr;
+use serde::{Deserialize, Serialize};
 
 /// Namespace used whenever the machine is not enrolled in a project. An
 /// unenrolled daemon never federates, so `local` never reaches the platform

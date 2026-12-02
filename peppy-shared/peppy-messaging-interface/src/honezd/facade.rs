@@ -3,11 +3,11 @@ use super::router_config::RouterConfigFile;
 use super::spawner::HonezdSpawner;
 use super::{HonezEndpoint, HonezNetProtocol};
 use crate::honez_config::connectable_host;
+use honez::config::Config;
 use std::env;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use honez::config::Config;
 
 /// Bound on one local TCP dial of the router endpoint (the port-in-use
 /// pre-flight and each readiness poll attempt): loopback answers within

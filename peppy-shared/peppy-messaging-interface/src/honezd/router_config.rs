@@ -5,10 +5,10 @@
 
 use super::HonezNetProtocol;
 use crate::error::{Error, Result};
-use crate::router_id::RouterId;
 use crate::honez_config::{
-    DropWait, TlsConfig, HonezConfigSpec, render_config_string, router_spec,
+    DropWait, HonezConfigSpec, TlsConfig, render_config_string, router_spec,
 };
+use crate::router_id::RouterId;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -173,7 +173,7 @@ pub(crate) fn config_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::honez_config::{HARNESS_DROP_WAIT, wait_before_drop_in, honez_wait_before_drop};
+    use crate::honez_config::{HARNESS_DROP_WAIT, honez_wait_before_drop, wait_before_drop_in};
 
     fn mode_of(path: &Path) -> u32 {
         std::fs::metadata(path)

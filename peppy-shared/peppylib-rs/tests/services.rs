@@ -8,7 +8,7 @@ use peppylib::messaging::{
     ServiceTarget, SessionScope,
 };
 use peppylib::types::Payload;
-use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter, HonezAdapter};
+use pmi::{HonezAdapter, Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
 use std::assert_matches;
 use std::sync::Arc;
 use std::time::Duration;

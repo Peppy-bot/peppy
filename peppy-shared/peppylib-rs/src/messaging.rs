@@ -78,11 +78,10 @@ use crate::error::{Error, Result};
 use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
 use pmi::{
-    ActionWireReceiver, CallSigner, CallSigning, Messenger, MessengerAdapter, MessengerBackend,
-    MessengerPublisher, Namespace, PresenceScope, PublisherQoS, ReplyStream, Segment,
-    ServiceQueryKind, ServiceReply, ServiceReplyKind, ServiceWireReceiver, ServiceWireSender,
-    Subscription as PmiSubscription, TopicWireReceiver, TopicWireSender, HonezAdapter,
-    HonezNetProtocol,
+    ActionWireReceiver, CallSigner, CallSigning, HonezAdapter, HonezNetProtocol, Messenger,
+    MessengerAdapter, MessengerBackend, MessengerPublisher, Namespace, PresenceScope, PublisherQoS,
+    ReplyStream, Segment, ServiceQueryKind, ServiceReply, ServiceReplyKind, ServiceWireReceiver,
+    ServiceWireSender, Subscription as PmiSubscription, TopicWireReceiver, TopicWireSender,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;

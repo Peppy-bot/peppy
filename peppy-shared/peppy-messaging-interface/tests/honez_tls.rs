@@ -16,18 +16,18 @@ mod common;
 
 mod honez_tls_tests {
     use crate::common::{
-        RECV_TIMEOUT, HONEZ_SERIAL, hold_dead_loopback_port, next_message, next_request,
+        HONEZ_SERIAL, RECV_TIMEOUT, hold_dead_loopback_port, next_message, next_request,
         open_client, open_peer, receiver, sender, started, test_node_target, wait_for_queryable,
         wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        ConnectIdentity, Messenger, MessengerAdapter, MessengerBackend, MessengerPublisher,
-        Payload, ProducerRef, PublisherQoS, RouterId, SESSION_RECONNECT_PERIOD_MAX_MS, ServiceKind,
-        ServiceQueryKind, ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes,
-        SubscriberQoS, Subscription, TlsConfig, TopicBuffer, HonezAdapter, HonezNetProtocol,
-        probe_tls_reachable, render_router_config,
+        ConnectIdentity, HonezAdapter, HonezNetProtocol, Messenger, MessengerAdapter,
+        MessengerBackend, MessengerPublisher, Payload, ProducerRef, PublisherQoS, RouterId,
+        SESSION_RECONNECT_PERIOD_MAX_MS, ServiceKind, ServiceQueryKind, ServiceWireReceiver,
+        ServiceWireSender, SubscriberBufferSizes, SubscriberQoS, Subscription, TlsConfig,
+        TopicBuffer, probe_tls_reachable, render_router_config,
     };
     use std::io::Write;
     use std::path::PathBuf;

@@ -239,7 +239,7 @@ mod endpoint_tests {
 #[cfg(feature = "router")]
 mod facade;
 #[cfg(feature = "router")]
-pub use facade::{ROUTER_START_BOUND, HONEZD_PATH_VAR, HonezdFacade};
+pub use facade::{HONEZD_PATH_VAR, HonezdFacade, ROUTER_START_BOUND};
 #[cfg(feature = "router")]
 mod spawner;
 

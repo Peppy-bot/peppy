@@ -778,7 +778,7 @@ mod tests {
     use daemon::state::DaemonState;
     use daemon_config::consts::PeppyDirs;
     use daemon_config::peppy_config::{
-        ExternalHonezConfig, ManagedHonezConfig, PeppyConfig, HonezConfig,
+        ExternalHonezConfig, HonezConfig, ManagedHonezConfig, PeppyConfig,
     };
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;

@@ -3,18 +3,18 @@ use super::call_proof::{CallProof, SignedCall};
 use super::error::Result;
 use super::failure::Failure;
 use super::topic_stats::TopicMeters;
-use super::wire::honez_format::{ServiceReplyAttachment, HonezWireFormat};
+use super::wire::honez_format::{HonezWireFormat, ServiceReplyAttachment};
 use super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceReplyKind,
     ServiceWireReceiver, ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
 use config::namespace::Namespace;
 use config::node::{QoSProfile, TopicRetention};
+#[cfg(feature = "honez")]
+use honez::bytes::ZBytes;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::net::SocketAddr;
-#[cfg(feature = "honez")]
-use honez::bytes::ZBytes;
 
 #[cfg(feature = "honez")]
 use super::adapters::honez::{HonezAdapter, HonezPublisher};
@@ -1468,15 +1468,15 @@ impl MessengerBackend for Messenger {
 #[cfg(test)]
 mod tests {
     use super::{
-        CoreNodePresence, CoreNodePresenceList, Payload, PresenceScope, ServiceReply,
-        SubscriberBufferSizes, SubscriberQoS, TopicMessage, HonezWireFormat,
+        CoreNodePresence, CoreNodePresenceList, HonezWireFormat, Payload, PresenceScope,
+        ServiceReply, SubscriberBufferSizes, SubscriberQoS, TopicMessage,
     };
     use crate::error::Error;
     use crate::wire::ServiceReplyKind;
-    use std::assert_matches;
-    use std::borrow::Cow;
     #[cfg(feature = "honez")]
     use honez::bytes::ZBytes;
+    use std::assert_matches;
+    use std::borrow::Cow;
 
     /// A buffer large enough that a copy would land at a different address:
     /// small allocations can be recycled onto the same block, which would make

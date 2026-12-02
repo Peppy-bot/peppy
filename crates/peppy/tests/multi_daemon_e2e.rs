@@ -11,15 +11,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::consts::{PEPPY_CONFIG_ENV, PEPPY_HOME_ENV};
 use daemon_config::peppy_config::{
-    ExternalHonezConfig, MachineCertificatePaths, ManagedHonezConfig, OtlpEndpoint, PeppyConfig,
-    HonezConfig,
+    ExternalHonezConfig, HonezConfig, MachineCertificatePaths, ManagedHonezConfig, OtlpEndpoint,
+    PeppyConfig,
 };
 use futures::{Stream, StreamExt};
 use log_export::test_support::{OtlpReceiver, ReceivedRecord};
 use node_stack::action_log::restart_separator;
 use node_stack::action_log::test_support::time_of;
 use peppy::test_support::CACHED_BUILD_REUSE_PREFIX;
-use pmi::{RouterId, HonezAdapter, HonezNetProtocol, render_router_config};
+use pmi::{HonezAdapter, HonezNetProtocol, RouterId, render_router_config};
 use testcontainers::GenericBuildableImage;
 use testcontainers::bollard::Docker;
 use testcontainers::bollard::container::LogOutput;

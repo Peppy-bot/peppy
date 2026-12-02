@@ -93,9 +93,9 @@ pub mod per_boot_root {
 // -- peppy_config --
 pub mod peppy_config {
     pub use crate::internal::peppy_config::{
-        DAEMON_HEARTBEAT_INTERVAL_SECS, DEFAULT_API_URL, ExternalHonezConfig, LifecycleConfig,
-        LocalNodesTopology, MachineCertificatePaths, ManagedHonezConfig, OtlpEndpoint,
-        OtlpMinSeverity, PackagesBaseUrl, PeppyConfig, ResourceServers, Severity, HonezConfig,
+        DAEMON_HEARTBEAT_INTERVAL_SECS, DEFAULT_API_URL, ExternalHonezConfig, HonezConfig,
+        LifecycleConfig, LocalNodesTopology, MachineCertificatePaths, ManagedHonezConfig,
+        OtlpEndpoint, OtlpMinSeverity, PackagesBaseUrl, PeppyConfig, ResourceServers, Severity,
         config_source, load_or_create,
     };
 }

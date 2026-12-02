@@ -6,7 +6,7 @@ use core_node::{
 use daemon::state::DaemonState;
 use daemon_config::consts::PeppyDirs;
 use peppylib::MessengerHandle;
-use pmi::{Messenger, MessengerBackend, MockAdapter, MockInstance, HonezAdapter, HonezdInstance};
+use pmi::{HonezAdapter, HonezdInstance, Messenger, MessengerBackend, MockAdapter, MockInstance};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

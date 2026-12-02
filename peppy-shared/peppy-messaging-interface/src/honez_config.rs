@@ -15,8 +15,8 @@
 //! otherwise-independent peer groups (and would cross-link unrelated test runs),
 //! and with a known seed it adds nothing gossip does not already cover.
 
-use crate::router_id::RouterId;
 use crate::honezd::HonezNetProtocol;
+use crate::router_id::RouterId;
 use config::namespace::Namespace;
 use serde_json::json;
 use std::path::{Path, PathBuf};

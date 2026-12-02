@@ -19,7 +19,7 @@ use config::failure_kind::{FailureKindName, PeppyFailureKind};
 use config::namespace::Namespace;
 use peppylib::PeppyError;
 use peppylib::messaging::{Failure, MessengerHandle, PeerInfo, ProducerRef, SessionScope};
-use pmi::{DropWait, MessengerBackend, HonezAdapter, HonezdInstance};
+use pmi::{DropWait, HonezAdapter, HonezdInstance, MessengerBackend};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;

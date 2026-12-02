@@ -11,7 +11,7 @@ use super::super::types::{
     ReplyStream, ResponseToken, ServiceQueryable, ServiceReply, SubscriberBufferSizes,
     SubscriberQoS, Subscription, TopicBuffer, TopicMessage, service_query_lifetime,
 };
-use super::super::wire::honez_format::{TopicAttachment, HonezWireFormat};
+use super::super::wire::honez_format::{HonezWireFormat, TopicAttachment};
 use super::super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,

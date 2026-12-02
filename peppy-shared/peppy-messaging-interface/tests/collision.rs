@@ -21,14 +21,14 @@
 #![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, HONEZ_SERIAL, next_message, next_request, test_node_target};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, next_message, next_request, test_node_target};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    MessengerBackend, Payload, PublisherQoS, SenderTarget, ServiceKind, ServiceQueryKind,
-    ServiceQueryable, ServiceWireReceiver, ServiceWireSender, SubscriberQoS, Subscription,
-    TopicBuffer, TopicWireReceiver, TopicWireSender, HonezAdapter, HonezdInstance,
+    HonezAdapter, HonezdInstance, MessengerBackend, Payload, PublisherQoS, SenderTarget,
+    ServiceKind, ServiceQueryKind, ServiceQueryable, ServiceWireReceiver, ServiceWireSender,
+    SubscriberQoS, Subscription, TopicBuffer, TopicWireReceiver, TopicWireSender,
 };
 
 /// Asserts the subscriber reads exactly `expected`, in order: a payload that

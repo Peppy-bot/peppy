@@ -39,7 +39,7 @@ use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
 use core_node_api::encoding::ClockTick;
 use core_node_api::{ServiceId, TopicId, names};
-use pmi::{DropWait, MessengerBackend, HonezAdapter, HonezdInstance};
+use pmi::{DropWait, HonezAdapter, HonezdInstance, MessengerBackend};
 use tracing::warn;
 
 // The identity segment generated test surfaces pin the node-under-test with;

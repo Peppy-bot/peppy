@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use config::namespace::Namespace;
 use daemon_config::consts::PeppyDirs;
-use pmi::{ConnectIdentity, RouterId, TlsConfig, HonezEndpoint, HonezNetProtocol};
+use pmi::{ConnectIdentity, HonezEndpoint, HonezNetProtocol, RouterId, TlsConfig};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 

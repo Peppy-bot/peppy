@@ -4,7 +4,7 @@ use common::{publish_once, test_node_target, wait_for_topic_subscriber};
 use config::node::{QoSProfile, TopicRetention};
 use peppylib::messaging::{MessengerHandle, ProducerRef, TopicBuffer, TopicMessenger};
 use peppylib::types::Payload;
-use pmi::{MessengerBackend, HonezAdapter};
+use pmi::{HonezAdapter, MessengerBackend};
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

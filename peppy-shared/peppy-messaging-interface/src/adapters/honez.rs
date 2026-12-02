@@ -27,27 +27,27 @@
 
 use crate::declared::DeclaredTopics;
 use crate::error::{Error, Result};
+use crate::honez_config::{
+    DropWait, HonezConfigSpec, SessionMode, TlsConfig, connectable_host, peer_listen_endpoint,
+    render_config,
+};
 #[cfg(feature = "router")]
 use crate::router_id::RouterId;
 use crate::subscription_buffer::{Buffering, queue_capacity, subscription_channel};
 use crate::topic_stats::{Measured, PublishStream, TopicMeters};
 use crate::types::{
-    ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, Guard, IncomingRequest,
-    LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Payload, PresenceScope,
-    PublisherQoS, ReplyStream, ResponseToken, ServiceQueryable, ServiceReply,
-    SubscriberBufferSizes, SubscriberQoS, TopicBuffer, TopicMessage, HonezResponseToken,
-    service_query_lifetime,
+    ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, Guard,
+    HonezResponseToken, IncomingRequest, LivelinessEvent, LivelinessProbe, LivelinessToken,
+    LivelinessWatch, Payload, PresenceScope, PublisherQoS, ReplyStream, ResponseToken,
+    ServiceQueryable, ServiceReply, SubscriberBufferSizes, SubscriberQoS, TopicBuffer,
+    TopicMessage, service_query_lifetime,
 };
 use crate::wire::honez_format::{
-    ReadAttachment, ServiceReplyAttachment, TopicAttachment, HonezWireFormat,
+    HonezWireFormat, ReadAttachment, ServiceReplyAttachment, TopicAttachment,
 };
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
-};
-use crate::honez_config::{
-    DropWait, SessionMode, TlsConfig, HonezConfigSpec, connectable_host, peer_listen_endpoint,
-    render_config,
 };
 use config::namespace::Namespace;
 use config::node::{RetentionDepth, TopicRetention};
@@ -1990,7 +1990,7 @@ impl HonezPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::honez_config::{HARNESS_DROP_WAIT, wait_before_drop_in, honez_wait_before_drop};
+    use crate::honez_config::{HARNESS_DROP_WAIT, honez_wait_before_drop, wait_before_drop_in};
 
     /// The value the rendered `config` holds under `key`, as JSON text.
     fn rendered(config: &honez::config::Config, key: &str) -> String {

@@ -717,7 +717,7 @@ async fn concurrent_action_abandoned_goal_yields_typed_abandoned() {
 /// Python binding uses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned() {
-    use pmi::{Messenger, MessengerAdapter, MessengerBackend, Namespace, HonezNetProtocol};
+    use pmi::{HonezNetProtocol, Messenger, MessengerAdapter, MessengerBackend, Namespace};
 
     let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await

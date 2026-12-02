@@ -21,7 +21,7 @@
 
 mod common;
 use common::{
-    RECV_TIMEOUT, HONEZ_SERIAL, next_message_within, receiver, sender, started, test_node_target,
+    HONEZ_SERIAL, RECV_TIMEOUT, next_message_within, receiver, sender, started, test_node_target,
     wait_for_subscriber,
 };
 use std::assert_matches;
@@ -29,9 +29,9 @@ use std::assert_matches;
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    DeliverySamples, MessengerBackend, MessengerPublisher, Payload, PeppyMessagingInterfaceError,
-    PublisherQoS, SourceStats, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer,
-    TopicWireSender, HonezAdapter, HonezNetProtocol, HonezdInstance,
+    DeliverySamples, HonezAdapter, HonezNetProtocol, HonezdInstance, MessengerBackend,
+    MessengerPublisher, Payload, PeppyMessagingInterfaceError, PublisherQoS, SourceStats,
+    SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, TopicWireSender,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;

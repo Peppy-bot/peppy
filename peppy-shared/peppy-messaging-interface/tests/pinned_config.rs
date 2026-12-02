@@ -11,7 +11,7 @@
 
 #![cfg(feature = "router")]
 
-use pmi::{RouterId, SubscriberBufferSizes, HonezAdapter, HonezNetProtocol, render_router_config};
+use pmi::{HonezAdapter, HonezNetProtocol, RouterId, SubscriberBufferSizes, render_router_config};
 
 #[test]
 fn a_router_built_under_an_operator_pinned_config_reports_it_and_leaves_it_untouched() {

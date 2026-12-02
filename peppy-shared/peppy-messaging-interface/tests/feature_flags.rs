@@ -3,8 +3,8 @@
 fn test_with_honez_feature() {
     use bytes::Bytes;
     use pmi::{
-        Payload, PeppyMessagingInterfaceError, SubscriberBufferSizes, SubscriberQoS,
-        HonezNetProtocol,
+        HonezNetProtocol, Payload, PeppyMessagingInterfaceError, SubscriberBufferSizes,
+        SubscriberQoS,
     };
 
     const { assert!(cfg!(feature = "honez"), "honez feature should be enabled") };

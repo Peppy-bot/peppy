@@ -4,16 +4,16 @@ mod common;
 
 mod honez_tests {
     use crate::common::{
-        RECV_TIMEOUT, HONEZ_SERIAL, hold_dead_loopback_port, next_message, open_client, open_peer,
+        HONEZ_SERIAL, RECV_TIMEOUT, hold_dead_loopback_port, next_message, open_client, open_peer,
         receiver, sender, started, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        DeliverySamples, DropWait, LinkEvent, LinkWatch, LinkedNode, LivelinessEvent,
-        LivelinessWatch, MessengerBackend, NodeRole, Payload, PresenceScope, PublisherQoS,
-        RouterId, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, HonezAdapter,
-        HonezNetProtocol,
+        DeliverySamples, DropWait, HonezAdapter, HonezNetProtocol, LinkEvent, LinkWatch,
+        LinkedNode, LivelinessEvent, LivelinessWatch, MessengerBackend, NodeRole, Payload,
+        PresenceScope, PublisherQoS, RouterId, SubscriberBufferSizes, SubscriberQoS, Subscription,
+        TopicBuffer,
     };
     use std::assert_matches;
     use std::net::{Ipv4Addr, SocketAddr};
@@ -968,7 +968,7 @@ mod honez_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_with_router_creates_adapter_with_router() {
         let _lock = HONEZ_SERIAL.lock().await;
-        use pmi::{Messenger, MessengerAdapter, HonezNetProtocol};
+        use pmi::{HonezNetProtocol, Messenger, MessengerAdapter};
 
         // Reserve a port first to ensure we have an available one
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -17,9 +17,9 @@
 #![allow(dead_code, reason = "each test binary uses a part of this module")]
 
 use pmi::{
-    IncomingRequest, MessengerBackend, Namespace, SenderTarget, ServiceQueryable,
-    ServiceWireReceiver, SubscriberBufferSizes, Subscription, TopicMessage, TopicWireReceiver,
-    TopicWireSender, HonezAdapter, HonezNetProtocol,
+    HonezAdapter, HonezNetProtocol, IncomingRequest, MessengerBackend, Namespace, SenderTarget,
+    ServiceQueryable, ServiceWireReceiver, SubscriberBufferSizes, Subscription, TopicMessage,
+    TopicWireReceiver, TopicWireSender,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;

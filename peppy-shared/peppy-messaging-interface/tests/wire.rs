@@ -10,15 +10,15 @@
 #![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, HONEZ_SERIAL, next_message, next_request, test_node_target};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, next_message, next_request, test_node_target};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    ActionWireReceiver, ActionWireSender, FeedbackBound, FeedbackBuffer, MessengerBackend, Payload,
-    ProducerRef, PublisherQoS, ReplyStream, SenderTarget, ServiceKind, ServiceQueryKind,
-    ServiceWireReceiver, ServiceWireSender, SubscriberQoS, TopicBuffer, TopicMessage,
-    TopicWireReceiver, TopicWireSender, HonezAdapter,
+    ActionWireReceiver, ActionWireSender, FeedbackBound, FeedbackBuffer, HonezAdapter,
+    MessengerBackend, Payload, ProducerRef, PublisherQoS, ReplyStream, SenderTarget, ServiceKind,
+    ServiceQueryKind, ServiceWireReceiver, ServiceWireSender, SubscriberQoS, TopicBuffer,
+    TopicMessage, TopicWireReceiver, TopicWireSender,
 };
 
 /// Waits for the next reply on a service `ReplyStream` and returns its
