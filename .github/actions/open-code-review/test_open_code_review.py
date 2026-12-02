@@ -3461,8 +3461,9 @@ class WholeReview(RepositoriesOnDisk):
         self.assertTrue(item.reviewed)
 
     def test_files_that_ocr_excludes_each_are_a_review_that_read_no_change(self):
-        """The head has its status, so a person can merge it, but the App
-        does not approve a change that the review did not read."""
+        """The head has the status of a complete review and no finding, so
+        the App approves it, and the round says that the review read no
+        changed file of it."""
         claude = FakeClaude(peppy_answer())
         item = self.review(FakeOcr((), excluded=(LIB_EXCLUDED, *OTHER_CHANGES)), claude)
         self.assertEqual(claude.calls, [])

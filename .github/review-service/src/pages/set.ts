@@ -4,6 +4,7 @@
 import { FINDING_STATES, SEVERITIES, isSetRepository, pullAnchor, type FindingState } from "../constants";
 import type { Finding, FindingEvent, PullRow, Round, RoundListEntry, RoundWarning, SetRow } from "../store";
 import { REFUSAL_TEXTS, appliedCommits, pullRefusalReason } from "../suggestions";
+import { UNREVIEWED_NOTE } from "../summary";
 import { renderFindingCard, suggestionRefusal, type FindingControls } from "./finding";
 import {
   badge,
@@ -20,7 +21,6 @@ import {
 import { html, type Html, type HtmlValue } from "./html";
 import type { Page } from "./layout";
 
-export const UNREVIEWED_NOTE = "The review read no file of this pull request: a person approves it.";
 
 export interface SetPageData {
   set: SetRow;
@@ -101,9 +101,6 @@ The newest review did not complete. The findings on this page are those of the n
 function renderApproval(pull: PullRow): HtmlValue {
   if (!isSetRepository(pull.repository)) {
     return "The App does not approve in this repository: a person approves it.";
-  }
-  if (pull.reviewed === false) {
-    return UNREVIEWED_NOTE;
   }
   if (pull.approved_sha !== null && pull.approved_sha === pull.head_sha) {
     return html`${badge("approved", "state-approved")} by the App at <code>${shortSha(pull.approved_sha)}</code>`;
@@ -256,7 +253,7 @@ function renderPullSection(data: SetPageData, pull: PullRow): HtmlValue {
   const counts = html`<span class="findings-count">(${openCount} open of ${findings.length} findings)</span>`;
   return html`<section class="comments-section" id="${pullAnchor(pull.repository, pull.number)}">
 <h3>${pullLink(pull.repository, pull.number)}${leftSetNote(data.set, pull)} ${counts}</h3>
-${pull.reviewed === false ? html`<div class="notice notice-warning">${UNREVIEWED_NOTE}</div>` : null}
+${pull.reviewed === false ? html`<div class="notice">${UNREVIEWED_NOTE}</div>` : null}
 ${renderApplyToolbar(data, pull, findings, controls)}
 ${findings.length === 0 ? html`<p class="empty">The review has no finding for this pull request.</p>` : null}
 ${FINDING_STATES.map((state) => renderStateGroup(state, findings, data.events, controls))}

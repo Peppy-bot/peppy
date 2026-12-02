@@ -2,11 +2,12 @@
 // the findings.
 
 import type { Finding, FindingEvent, PullRow, Round, RoundHead, SetRow } from "../store";
+import { UNREVIEWED_NOTE } from "../summary";
 import { renderFindingCard } from "./finding";
 import { badge, commitLink, formatTime, metaItem, pullLink, tableHead } from "./format";
 import { html, type Html, type HtmlValue } from "./html";
 import type { Page } from "./layout";
-import { UNREVIEWED_NOTE, renderWarnings, setTitle } from "./set";
+import { renderWarnings, setTitle } from "./set";
 
 export interface RoundPageData {
   set: SetRow;

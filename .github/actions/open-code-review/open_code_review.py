@@ -90,9 +90,11 @@ success when Claude reviewed a file of the pull request at least and
 accounted for each of its files to review, with no changed file that OCR
 leaves out, or when the head keeps an earlier round; and failure else. The
 status tells that a review ran, not what it found: the approval of the App
-tells that no finding of the set is open. The App does not approve a pull
-request none of whose changed files the review read (is_reviewed): a person
-approves it.
+tells that no finding of the set is open. The round also tells whether the
+review read a changed file of each pull request (is_reviewed): a pull request
+that changes only files that OCR does not review, such as lockfiles and
+Markdown, has nothing to review, and the App approves it as a pull request
+with no finding.
 
 The keys of the App are secrets of the environment `open-code-review` of each
 reviewed repository, which only the integration branch reaches. A workflow of
@@ -1985,9 +1987,9 @@ def answer_status(
 
 def is_reviewed(prepared: PreparedPullRequest, answer: ReviewAnswer | None) -> bool:
     """Whether the review read the change of the pull request: it changes no
-    file, or Claude reviewed one of its changed files at least. The App does
-    not approve a pull request whose changed files the review did not read,
-    each of them: a person approves it."""
+    file, or Claude reviewed one of its changed files at least. The page of
+    the set and the summary comment say so of a pull request that the review
+    did not read."""
     if not prepared.changed:
         return True
     if answer is None:

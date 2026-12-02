@@ -12,6 +12,12 @@ import type { KindCount } from "./store";
 
 export const SUMMARY_MARKER = "<!-- ocr-summary -->";
 
+// The note on a pull request of which the newest round read no changed file:
+// OCR does not review the kinds of files that it changes, such as lockfiles
+// and Markdown. Such a pull request has nothing to review, and the App
+// approves it as a pull request with no finding.
+export const UNREVIEWED_NOTE = "The review read no changed file of this pull request.";
+
 // The state of the status that the newest round gave the pull request, or
 // `failed` when the newest report of the set is a review that did not
 // complete.
@@ -121,7 +127,7 @@ export function renderSummaryComment(input: SummaryInput): string {
     input.status === "failed" ? "The newest review did not complete. Open the full review to see the cause." : null,
     ...(input.round === 0 ? [] : badgeParagraphs(input)),
     input.round === 0 ? null : `Open findings in the other pull requests of the set: ${input.openOfSet - openOfPull}.`,
-    input.reviewed ? null : "The App does not approve this pull request. A person approves it.",
+    input.reviewed ? null : UNREVIEWED_NOTE,
     stateMarker(input),
   ];
   return paragraphs.filter((paragraph) => paragraph !== null).join("\n\n");

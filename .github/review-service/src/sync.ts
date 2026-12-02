@@ -73,7 +73,6 @@ async function approvalStillHolds(context: Context, key: SetKey, pull: PullRow, 
     state.openCounts.total() === 0 &&
     state.roundIsComplete &&
     current.in_set &&
-    current.reviewed !== false &&
     current.head_sha === commitId
   );
 }
@@ -248,7 +247,6 @@ async function writeApproval(
     repository: pull.repository,
     live,
     roundHead: pull.head_sha,
-    reviewed: pull.reviewed !== false,
     openFindings: state.openCounts.total(),
     roundIsComplete: state.roundIsComplete,
     approvals,

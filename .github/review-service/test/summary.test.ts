@@ -181,11 +181,12 @@ describe("the summary comment", () => {
     expect(comment.length).toBeLessThan(65_536);
   });
 
-  it("tells that the App does not approve a pull request of which the review read no file", () => {
+  it("tells that the review read no changed file of the pull request", () => {
     expect(renderSummaryComment(input({ reviewed: false }))).toContain(
-      "The App does not approve this pull request. A person approves it.",
+      "\n\nThe review read no changed file of this pull request.\n\n",
     );
-    expect(renderSummaryComment(input())).not.toContain("does not approve");
+    expect(renderSummaryComment(input())).not.toContain("read no changed file");
+    expect(renderSummaryComment(input({ reviewed: false }))).not.toContain("approve");
   });
 
   it("keeps a branch name with backticks in one code span", () => {

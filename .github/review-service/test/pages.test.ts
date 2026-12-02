@@ -218,7 +218,9 @@ describe("the set page", () => {
     expect(document).toContain(`<a href="/sets/${SET_KEY}/rounds/2/">Round 2</a>, 2026-06-01 12:00 UTC, kept round 1`);
     expect(document).toContain(`<a href="/sets/${SET_KEY}/rounds/1/">Round 1</a>`);
     expect(document).toContain("<tr><td>Open</td><td>0</td><td>1</td><td>0</td><td>1</td><td>2</td></tr>");
-    expect(document.match(/The review read no file of this pull request: a person approves it\./g)).toHaveLength(2);
+    expect(document.match(/The review read no changed file of this pull request\./g)).toHaveLength(1);
+    expect(document).toContain('<div class="notice">The review read no changed file of this pull request.</div>');
+    expect(document).not.toContain("a person approves it");
     expect(document).toContain("<h4>With a suggestion</h4>");
     expect(document).toContain('<span class="comment-lines">L2-L3</span>');
     expect(document).toContain('<span class="comment-lines">whole file</span>');
