@@ -496,6 +496,28 @@ async fn a_marked_goal_that_its_client_stops_waiting_for_is_followed_until_it_en
     );
 }
 
+/// A follow of the changes that the daemon admits after the last goal on a
+/// marked member ended gets its cancel: the server stops each follow that
+/// reaches the daemon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follow_admitted_after_its_last_marked_goal_ended_gets_its_cancel() {
+    let mut mesh = mesh().await;
+    let rules = rules(&mesh);
+    let marked = rules.follow_marked_goal(cleared_at(0));
+    let asked = mesh
+        .changes
+        .next_goal(READINESS_TIMEOUT)
+        .await
+        .expect("the server follows the changes");
+
+    drop(marked);
+    let follow = asked
+        .accept(Payload::new())
+        .await
+        .expect("the daemon admits the follow");
+    cancel_seen(&follow).await;
+}
+
 /// A tool of a member that moves a robot, which the daemon refuses, ends
 /// with the move refusal of the stack and never reaches its provider, whose
 /// service does not even listen.
