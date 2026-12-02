@@ -21,7 +21,7 @@ import type {
   Warning,
 } from "./reports";
 
-export type ReportStatus = "completed" | "failed" | "cancelled";
+export type ReportStatus = "completed" | "failed";
 export type GitHubPullState = "open" | "closed" | "merged";
 export type EventType = "addressed" | "will_not_fix" | "reopened" | "out_of_set" | "rejoined" | "suggestion_applied";
 
@@ -599,7 +599,7 @@ export async function storeFailedReport(
       kind: report.kind,
       branch: report.branch,
       run: report.run,
-      status: report.status,
+      status: "failed",
       last_error: report.error,
       latest_round_number: snapshot?.latest_round_number ?? 0,
       last_round_at: snapshot?.last_round_at ?? null,
@@ -858,7 +858,7 @@ const DASHBOARD_CONDITIONS: Record<DashboardState, string> = {
   active: IS_ACTIVE,
   "open-findings": `${IS_ACTIVE} AND ${HAS_OPEN_FINDINGS}`,
   "no-open-findings": `${IS_ACTIVE} AND NOT ${HAS_OPEN_FINDINGS}`,
-  failed: `${IS_ACTIVE} AND s.status IN ('failed', 'cancelled')`,
+  failed: `${IS_ACTIVE} AND s.status = 'failed'`,
   inactive: `NOT ${IS_ACTIVE}`,
   all: "1 = 1",
 };

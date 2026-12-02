@@ -316,13 +316,25 @@ describe("a review that did not complete", () => {
   });
 
   it("holds the set with no round when the first review of the set fails", async () => {
-    const response = await harness.postFailed(failedReport({ status: "cancelled", pulls: [PEPPY] }));
+    const response = await harness.postFailed(failedReport({ pulls: [PEPPY] }));
 
     expect(((await response.json()) as { round: number }).round).toBe(0);
-    expect(await readContext(harness)).toEqual({ key: SET_KEY, round: 0, status: "cancelled", pulls: [], findings: [] });
+    expect(await readContext(harness)).toEqual({ key: SET_KEY, round: 0, status: "failed", pulls: [], findings: [] });
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => [pull.repository, pull.in_set, pull.head_sha])).toEqual([
       ["peppy", false, null],
     ]);
+  });
+
+  it("is the one result of a report that is not a round in the store", async () => {
+    const insert = env.DB.prepare(
+      `INSERT INTO sets (key, kind, latest_round_number, status, last_run_id, last_run_attempt, last_run_url, report_revision,
+         created_at, updated_at)
+       VALUES (?1, 'set', 0, ?2, 1, 1, 'u', 1, 't', 't')`,
+    );
+
+    await expect(insert.bind("set-000000000001", "cancelled").run()).rejects.toThrow("CHECK constraint failed");
+    await insert.bind("set-000000000002", "failed").run();
+    expect((await readSet(env.DB, "set-000000000002" as typeof SET_KEY))?.status).toBe("failed");
   });
 
   it("sets the status failure on the live head with the run as its target", async () => {

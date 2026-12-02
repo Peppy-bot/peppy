@@ -144,13 +144,21 @@ describe("the body of a round report", () => {
 
 describe("the body of a failed report", () => {
   it("parses a report", async () => {
-    const report = await parseFailedReport(failedReport({ status: "cancelled", pulls: [{ repository: "peppy", number: 12 }] }));
+    const report = await parseFailedReport(failedReport({ pulls: [{ repository: "peppy", number: 12 }] }));
 
-    expect(report).toMatchObject({ key: SET_KEY, status: "cancelled", pulls: [{ repository: "peppy", number: 12 }] });
+    expect(report).toEqual({
+      key: SET_KEY,
+      kind: "set",
+      branch: "feat/gripper-force",
+      run: { id: 200, attempt: 1, url: "https://github.com/Peppy-bot/peppy-superproject/actions/runs/200" },
+      error: "The Claude login is at its usage limit.",
+      pulls: [{ repository: "peppy", number: 12 }],
+    });
   });
 
   it.each([
-    ["a status that is not a failure", { status: "completed" }, "body.status must be one of: failed, cancelled"],
+    ["a status", { status: "failed" }, 'body has the unknown field "status"'],
+    ["the status cancelled", { status: "cancelled" }, 'body has the unknown field "status"'],
     ["an empty error", { error: "" }, "body.error must have 1 to 2000 characters"],
     ["a field of a round report", { model: "m" }, 'body has the unknown field "model"'],
     ["no pull request", { pulls: [] }, "body.pulls must have 1 to 12 entries"],

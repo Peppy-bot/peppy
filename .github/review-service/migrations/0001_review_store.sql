@@ -10,7 +10,7 @@ CREATE TABLE sets (
   -- The number of the newest round. 0 while the set has no round.
   latest_round_number INTEGER NOT NULL,
   -- The result of the newest report: a round, or a review that did not complete.
-  status TEXT NOT NULL CHECK (status IN ('completed', 'failed', 'cancelled')),
+  status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
   last_error TEXT,
   -- The run of the newest report. A report of an earlier run is stale.
   last_run_id INTEGER NOT NULL,

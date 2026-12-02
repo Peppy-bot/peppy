@@ -79,7 +79,6 @@ describe("the retention of the sets", () => {
       kind: "set",
       branch: "feat/gripper-force",
       run: { id: 9, attempt: 1, url: "https://github.com/Peppy-bot/peppy-superproject/actions/runs/9" },
-      status: "failed",
       error: "The runner was lost.",
       pulls: [{ repository: "peppy", number: 12 }],
     });
@@ -142,7 +141,6 @@ describe("the refresh of the states of the pull requests", () => {
       kind: "pull",
       branch: null,
       run: { id: 3, attempt: 1, url: "https://github.com/Peppy-bot/peppy-superproject/actions/runs/3" },
-      status: "failed",
       error: "The runner was lost.",
       pulls: [{ repository: "platform", number: 9 }],
     });

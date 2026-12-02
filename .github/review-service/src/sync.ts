@@ -106,8 +106,8 @@ function describeFault(error: unknown, pull: PullRow | null): string {
 }
 
 function summaryStatusOf(set: SetRow, pull: PullRow): SummaryStatus {
-  if (set.status !== "completed") {
-    return set.status;
+  if (set.status === "failed") {
+    return "failed";
   }
   if (pull.status_state === null) {
     throw new Error("A pull request of the newest round has no status.");

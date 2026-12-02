@@ -10,8 +10,9 @@ import { totalOf, type SeverityCounts } from "./store";
 export const SUMMARY_MARKER = "<!-- ocr-summary -->";
 
 // The state of the status that the newest round gave the pull request, or
-// the result of the newest report when the review did not complete.
-export type SummaryStatus = "success" | "failure" | "failed" | "cancelled";
+// `failed` when the newest report of the set is a review that did not
+// complete.
+export type SummaryStatus = "success" | "failure" | "failed";
 
 export interface SummaryInput {
   key: SetKey;
@@ -68,11 +69,10 @@ export function stateMarker(input: SummaryInput): string {
 export function renderSummaryComment(input: SummaryInput): string {
   const openOfPull = totalOf(input.openOfPull);
   const teams = TEAM_SLUGS.map(codeSpan).join(" and ");
-  const didComplete = input.status === "success" || input.status === "failure";
   const paragraphs = [
     `${SUMMARY_MARKER}\n### OpenCodeReview`,
     subjectLine(input),
-    didComplete ? null : "The newest review did not complete. Open the review to see the cause.",
+    input.status === "failed" ? "The newest review did not complete. Open the review to see the cause." : null,
     input.round === 0 ? null : countsTable(input.openOfPull),
     input.round === 0 ? null : `Open findings in the other pull requests of the set: ${input.openOfSet - openOfPull}.`,
     input.reviewed ? null : "The App does not approve this pull request. A person approves it.",

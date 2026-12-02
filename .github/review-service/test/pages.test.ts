@@ -107,7 +107,7 @@ describe("the pages with hostile text of a review", () => {
     const document = await page(`/sets/${SET_KEY}/`);
 
     expect(document).toContain(`<pre>${HOSTILE_ESCAPED}</pre>`);
-    expect(document).toContain("The newest review did not complete (failed).");
+    expect(document).toContain("The newest review did not complete. The findings on this page are those of the newest round.");
   });
 
   it("have no inline script, no inline style and no event attribute", async () => {
@@ -313,12 +313,12 @@ describe("the set page", () => {
   });
 
   it("shows a set whose first review did not complete", async () => {
-    await harness.postFailed(failedReport({ run: 7, status: "cancelled", pulls: [{ repository: "peppy", number: 12 }] }));
+    await harness.postFailed(failedReport({ run: 7, pulls: [{ repository: "peppy", number: 12 }] }));
 
     const document = await page(`/sets/${SET_KEY}/`);
 
     expect(document).toContain("<span><strong>Round</strong>none</span>");
-    expect(document).toContain("The newest review did not complete (cancelled).");
+    expect(document).toContain("The newest review did not complete. The findings on this page are those of the newest round.");
     expect(document).toContain("<pre>The Claude login is at its usage limit.</pre>");
     expect(document).toContain('<a href="https://github.com/Peppy-bot/peppy-superproject/actions/runs/7">GitHub Actions</a>');
     expect(document).toContain("The set has no round.");
