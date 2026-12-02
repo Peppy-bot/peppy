@@ -494,6 +494,32 @@ async fn a_bridge_dropped_while_it_follows_its_goal_cancels_the_goal() {
     cancel_seen(&context).await;
 }
 
+/// A bridge dropped while the provider has not admitted its goal yet
+/// cancels the goal: the provider admits the goal after the drop, and the
+/// goal receives the cancel. The runtime drops the bridge of each call when
+/// the endpoint stops, and of a task when its TTL runs out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bridge_dropped_before_the_admission_of_its_goal_cancels_the_goal() {
+    let (mesh, mut provider) = mesh(true).await;
+    let task = prepared_task(&mesh, Some(percent_codec()));
+    let surface = ScriptedSurface::new();
+    let mut bridge = Box::pin(drive(&mesh, &task, &surface));
+
+    let asked = tokio::select! {
+        outcome = &mut bridge => panic!("the goal waits for its admission: {outcome:?}"),
+        asked = provider.next_goal(READINESS_TIMEOUT) => {
+            asked.expect("the goal reaches the provider")
+        }
+    };
+    drop(bridge);
+    let context = asked
+        .accept(Payload::new())
+        .await
+        .expect("the provider admits the goal");
+
+    cancel_seen(&context).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_cancel_reaches_a_whole_goal_after_feedback_that_does_not_convert() {
     let (mesh, mut provider) = mesh(true).await;
