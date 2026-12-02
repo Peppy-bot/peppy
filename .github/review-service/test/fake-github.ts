@@ -534,6 +534,12 @@ export class FakeGitHub {
       const [parent = null] = body.parents as string[];
       return json(201, { sha: repository.addCommit({ tree: String(body.tree), parent, message: String(body.message) }) });
     }
+    const readRefMatch = /^git\/ref\/heads\/(.+)$/.exec(rest);
+    if (readRefMatch !== null && method === "GET") {
+      const branch = decodeURIComponent(readRefMatch[1] ?? "");
+      const current = repository.branches.get(branch);
+      return current === undefined ? notFound() : json(200, { ref: `refs/heads/${branch}`, object: { sha: current, type: "commit" } });
+    }
     const refMatch = /^git\/refs\/heads\/(.+)$/.exec(rest);
     if (refMatch !== null && method === "PATCH") {
       const branch = decodeURIComponent(refMatch[1] ?? "");

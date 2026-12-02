@@ -468,4 +468,18 @@ describe("the apply of suggestions on a pull request", () => {
     expect(headOfBranch()).toBe(reviewedHead);
     expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
   });
+
+  it("answers 502 with the status, not a moved branch, when a ruleset refuses the move of the branch", async () => {
+    const ids = await report([{ title: "A", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } }]);
+    harness.github.failNext("PATCH", /\/git\/refs\/heads\//, 422, 1, '{"message":"Repository rule violations found"}');
+
+    const response = await apply([ids.A ?? ""]);
+
+    expect(response.status).toBe(502);
+    const page = await response.text();
+    expect(page).toContain("GitHub answered HTTP 422 to: move a branch of peppy.");
+    expect(page).not.toContain("got another commit");
+    expect(headOfBranch()).toBe(reviewedHead);
+    expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
+  });
 });

@@ -426,19 +426,38 @@ export class GitHubClient {
   // Moves the branch forward to the commit, never with force. Gives false
   // when GitHub refuses the move because the branch is not at the parent of
   // the commit.
-  async advanceBranch(repository: string, branch: string, commitSha: string): Promise<boolean> {
+  // Moves a branch from the commit `from` to the commit `to`, with no force.
+  // False when the branch is on another commit than `from`: a push came
+  // first. GitHub also refuses a move for other causes (a ruleset, a
+  // protection of the branch, a deleted branch), and each of them is a
+  // GitHubError with the status of the refusal.
+  async advanceBranch(repository: string, branch: string, move: { from: string; to: string }): Promise<boolean> {
     const operation = `move a branch of ${repository}`;
     const answer = await this.call(
       operation,
       "PATCH",
       this.repositoryUrl(repository, `git/refs/heads/${encodeBranch(branch)}`),
-      { sha: commitSha, force: false },
+      { sha: move.to, force: false },
     );
     if (answer.status === 409 || answer.status === 422) {
-      return false;
+      const head = await this.getBranchHead(repository, branch);
+      if (head !== null && head !== move.from) {
+        return false;
+      }
+      throw new GitHubError(operation, answer.status);
     }
     parseAnswer(operation, answer, 200, looseObject({ ref: anyText }));
     return true;
+  }
+
+  // The commit of a branch; null when the repository has no such branch.
+  async getBranchHead(repository: string, branch: string): Promise<string | null> {
+    const operation = `read a branch of ${repository}`;
+    const answer = await this.call(operation, "GET", this.repositoryUrl(repository, `git/ref/heads/${encodeBranch(branch)}`));
+    if (answer.status === 404) {
+      return null;
+    }
+    return parseAnswer(operation, answer, 200, looseObject({ object: withSha })).object.sha;
   }
 
   async getAuthenticatedUser(): Promise<GitHubUser> {

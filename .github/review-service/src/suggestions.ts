@@ -416,7 +416,7 @@ export async function applySuggestions(context: Context, request: ApplyRequest):
     tree,
     parent: live.head_sha,
   });
-  if (!(await client.advanceBranch(request.repository, live.head_branch, commitSha))) {
+  if (!(await client.advanceBranch(request.repository, live.head_branch, { from: live.head_sha, to: commitSha }))) {
     return { outcome: "branch_moved", refusals };
   }
   await recordSuggestionsApplied(context.db, {
