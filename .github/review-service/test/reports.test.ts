@@ -71,7 +71,7 @@ describe("the body of a round report", () => {
     ["a run URL with a line feed", (round) => (round.run.url += "\n"), "body.run.url must be a URL of a run"],
     ["a run attempt of 0", (round) => (round.run.attempt = 0), "body.run.attempt must be an integer from 1 to 9007199254740991"],
     ["no pull request", (round) => (round.pulls = []), "body.pulls must have 1 to 12 entries"],
-    ["a repository that is not reviewed", (round) => (round.pulls[0].repository = "zenoh"), "body.pulls[0].repository must be one of: peppy,"],
+    ["a repository that is not reviewed", (round) => (round.pulls[0].repository = "honez"), "body.pulls[0].repository must be one of: peppy,"],
     ["a set with a repository that is always alone", (round) => { round.pulls[0].repository = "infraops"; round.findings = []; }, 'body.pulls of the kind "set" must not hold the repository infraops'],
     ["two pull requests of one repository", (round) => round.pulls.push({ ...round.pulls[0], number: 13 }), "body.pulls must have one pull request per repository at most"],
     ["a head that is not a commit", (round) => (round.pulls[0].head = "abc"), "body.pulls[0].head must be a commit of 40 hexadecimal characters"],
