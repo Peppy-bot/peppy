@@ -17,7 +17,7 @@
 &lt;ul&gt;
 &lt;li&gt;&lt;code&gt;peppy platform list&lt;/code&gt; is removed; &lt;code&gt;peppy platform peers&lt;/code&gt; now lists a project's router peers, with columns for peer name, status, certificate expiry, and id.&lt;/li&gt;
 &lt;li&gt;&lt;code&gt;PEPPY_API_KEY&lt;/code&gt; personal-access-token authentication is removed; sign in with &lt;code&gt;peppy platform login&lt;/code&gt; instead.&lt;/li&gt;
-&lt;li&gt;The &lt;code&gt;honez.managed.federation&lt;/code&gt; block (with &lt;code&gt;connect_timeout_secs&lt;/code&gt;) is gone from &lt;code&gt;peppy_config.json5&lt;/code&gt;; remove it or the daemon refuses to load the config.&lt;/li&gt;
+&lt;li&gt;The &lt;code&gt;zenoh.managed.federation&lt;/code&gt; block (with &lt;code&gt;connect_timeout_secs&lt;/code&gt;) is gone from &lt;code&gt;peppy_config.json5&lt;/code&gt;; remove it or the daemon refuses to load the config.&lt;/li&gt;
 &lt;li&gt;&lt;code&gt;peppy platform status&lt;/code&gt; now reports this machine's enrollment and router link; use &lt;code&gt;peppy platform whoami&lt;/code&gt; for the signed-in identity.&lt;/li&gt;
 &lt;li&gt;Run &lt;code&gt;peppy platform login&lt;/code&gt; again after upgrading, because the previous credentials file is no longer read.&lt;/li&gt;
 &lt;/ul&gt;
