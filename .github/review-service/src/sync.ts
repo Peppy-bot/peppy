@@ -16,7 +16,6 @@ import { isSetRepository, roundUrl, setUrl } from "./constants";
 import type { Context } from "./env";
 import { GitHubError, installationClient, type GitHubClient, type LivePull, type TokenScope } from "./github";
 import type { SetKey } from "./keys";
-import type { PullReference } from "./reports";
 import {
   readOpenCounts,
   readPulls,
@@ -33,12 +32,11 @@ import { renderSummaryComment, type SummaryStatus } from "./summary";
 
 export const FAILED_REVIEW_DESCRIPTION = "The review did not complete.";
 
-// What starts the updates: a stored round, a change of a finding by a user,
-// or a report of a review that did not complete.
-export type SyncTrigger =
-  | { kind: "round" }
-  | { kind: "finding_change" }
-  | { kind: "failed_report"; pulls: readonly PullReference[]; runUrl: string };
+// What starts the updates: a report (a round or a review that did not
+// complete, stored or sent again), or a change of a finding by a user. The
+// updates of a report are the updates of the newest report of the set at
+// this time, as the store holds it.
+export type SyncTrigger = "report" | "finding_change";
 
 // What the store holds for a set at one time.
 interface SetState {
@@ -81,16 +79,15 @@ async function approvalStillHolds(context: Context, key: SetKey, pull: PullRow, 
   );
 }
 
-function isTarget(trigger: SyncTrigger, pull: PullRow): boolean {
-  if (trigger.kind !== "failed_report") {
-    return pull.in_set;
-  }
-  return trigger.pulls.some((entry) => entry.repository === pull.repository && entry.number === pull.number);
+// The updates of a failed report go to the pull requests of that report.
+// The other updates go to the pull requests of the newest round.
+function isTarget(trigger: SyncTrigger, set: SetRow, pull: PullRow): boolean {
+  return trigger === "report" && set.status === "failed" ? pull.in_failed_report : pull.in_set;
 }
 
 function scopeOf(trigger: SyncTrigger, targets: readonly PullRow[]): TokenScope {
   const repositories = targets.map((pull) => pull.repository);
-  if (trigger.kind === "finding_change") {
+  if (trigger === "finding_change") {
     return { repositories, permissions: { pull_requests: "write" } };
   }
   return { repositories, permissions: { pull_requests: "write", statuses: "write" } };
@@ -122,14 +119,14 @@ async function writeStatus(
   live: LivePull,
   trigger: SyncTrigger,
 ): Promise<void> {
-  if (trigger.kind === "finding_change" || !goesIntoIntegrationBranch(pull.repository, live)) {
+  if (trigger === "finding_change" || !goesIntoIntegrationBranch(pull.repository, live)) {
     return;
   }
-  if (trigger.kind === "failed_report") {
+  if (state.set.status === "failed") {
     await client.setStatus(pull.repository, live.head_sha, {
       state: "failure",
       description: FAILED_REVIEW_DESCRIPTION,
-      target_url: trigger.runUrl,
+      target_url: state.set.last_run_url,
     });
     return;
   }
@@ -274,15 +271,13 @@ async function syncPull(
 }
 
 // Does the GitHub updates of the set and gives the faults, one text for each
-// update that failed. A report of a review that did not complete does
-// nothing when a round is the newest report of the set at this time: the
-// updates of that round are the ones that count.
+// update that failed.
 export async function syncGitHub(context: Context, key: SetKey, trigger: SyncTrigger): Promise<string[]> {
   const state = await readSetState(context, key);
-  if (state === null || (trigger.kind === "failed_report" && state.set.status === "completed")) {
+  if (state === null) {
     return [];
   }
-  const targets = state.pulls.filter((pull) => isTarget(trigger, pull));
+  const targets = state.pulls.filter((pull) => isTarget(trigger, state.set, pull));
   if (targets.length === 0) {
     return [];
   }

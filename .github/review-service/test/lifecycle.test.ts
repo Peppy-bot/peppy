@@ -13,6 +13,7 @@ import {
   storeRound,
 } from "../src/store";
 import {
+  RUN_URL,
   SET_KEY,
   WRITER,
   createHarness,
@@ -26,6 +27,7 @@ import {
 
 const PEPPY = { repository: "peppy", number: 12 };
 const NODES = { repository: "nodes-hub", number: 7 };
+const SET_URL = `https://review.peppy.bot/sets/${SET_KEY}/`;
 
 let harness: Harness;
 
@@ -325,11 +327,10 @@ describe("a review that did not complete", () => {
     ]);
   });
 
-  it("is the one result of a report that is not a round in the store", async () => {
+  it("is the only result other than completed that the store takes", async () => {
     const insert = env.DB.prepare(
-      `INSERT INTO sets (key, kind, latest_round_number, status, last_run_id, last_run_attempt, last_run_url, report_revision,
-         created_at, updated_at)
-       VALUES (?1, 'set', 0, ?2, 1, 1, 'u', 1, 't', 't')`,
+      `INSERT INTO sets (key, kind, latest_round_number, status, last_run_url, report_revision, created_at, updated_at)
+       VALUES (?1, 'set', 0, ?2, 'u', 1, 't', 't')`,
     );
 
     await expect(insert.bind("set-000000000001", "cancelled").run()).rejects.toThrow("CHECK constraint failed");
@@ -356,29 +357,39 @@ describe("a review that did not complete", () => {
 });
 
 describe("the order of the reports of one set", () => {
-  it("refuses a report of an earlier run as stale and changes nothing", async () => {
-    await harness.postRound(firstRound());
+  it("takes a round of an earlier run that arrives after a round of a later run", async () => {
+    await harness.postRound(setRound({ run: 101, pulls: [{ ...PEPPY, head: sha("a") }, { ...NODES, head: sha("b") }] }));
 
-    const olderRun = await harness.postRound(setRound({ run: 99, pulls: [{ ...PEPPY, head: sha("a") }] }));
-    const olderFailed = await harness.postFailed(failedReport({ run: 99, pulls: [PEPPY] }));
+    const earlierRun = await harness.postRound(
+      setRound({ run: 100, pulls: [{ ...PEPPY, head: sha("c") }, { ...NODES, head: sha("b") }] }),
+    );
 
-    for (const response of [olderRun, olderFailed]) {
-      expect(response.status).toBe(409);
-      expect(await response.json()).toEqual({ error: "a later run already reported", stale: true });
-    }
-    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 1, status: "completed", last_run_id: 100 });
-    expect((await readContext(harness)).pulls).toHaveLength(2);
+    expect(earlierRun.status).toBe(201);
+    expect(((await earlierRun.json()) as { round: number }).round).toBe(2);
+    expect((await readRound(env.DB, SET_KEY, 2))?.run.id).toBe(100);
+    expect((await readContext(harness)).pulls.find((pull) => pull.repository === "peppy")?.head).toBe(sha("c"));
   });
 
-  it("compares the attempt when the run is the same", async () => {
+  it("takes an earlier attempt of a run that arrives after a later attempt", async () => {
     await harness.postRound(setRound({ run: 100, attempt: 2, pulls: [{ ...PEPPY, head: sha("a") }] }));
 
     const earlierAttempt = await harness.postRound(setRound({ run: 100, attempt: 1, pulls: [{ ...PEPPY, head: sha("a") }] }));
-    const laterAttempt = await harness.postRound(setRound({ run: 100, attempt: 3, pulls: [{ ...PEPPY, head: sha("a") }] }));
 
-    expect(earlierAttempt.status).toBe(409);
-    expect(laterAttempt.status).toBe(201);
-    expect(((await laterAttempt.json()) as { round: number }).round).toBe(2);
+    expect(earlierAttempt.status).toBe(201);
+    expect(((await earlierAttempt.json()) as { round: number }).round).toBe(2);
+  });
+
+  it("takes a failed report of an earlier run that arrives after a round", async () => {
+    await harness.postRound(setRound({ run: 101, pulls: [{ ...PEPPY, head: sha("a") }, { ...NODES, head: sha("b") }] }));
+
+    const earlierRun = await harness.postFailed(failedReport({ run: 100, pulls: [PEPPY] }));
+
+    expect(earlierRun.status).toBe(201);
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({
+      latest_round_number: 1,
+      status: "failed",
+      last_run_url: `${RUN_URL}100`,
+    });
   });
 
   it("answers 200 with the same round, and creates no second round, when a round is sent again", async () => {
@@ -402,6 +413,52 @@ describe("the order of the reports of one set", () => {
     expect(harness.github.commentsOf("peppy", 12)).toHaveLength(1);
   });
 
+  it("answers a round that is sent again after a later round with its round, and does the updates of the newest round", async () => {
+    await harness.postRound(firstRound());
+    await harness.postRound(setRound({ run: 101, pulls: [{ ...PEPPY, head: sha("c") }, { ...NODES, head: sha("b") }] }));
+    harness.github.statuses.length = 0;
+
+    const again = await harness.postRound(firstRound());
+
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({
+      key: SET_KEY,
+      round: 1,
+      url: `https://review.peppy.bot/sets/${SET_KEY}/rounds/1/`,
+      open: 3,
+      github_errors: [],
+    });
+    expect((await readSet(env.DB, SET_KEY))?.latest_round_number).toBe(2);
+    expect(await readRound(env.DB, SET_KEY, 3)).toBeNull();
+    expect(harness.github.statuses.map((status) => [status.repository, status.sha, status.target_url]).sort()).toEqual([
+      ["nodes-hub", sha("b"), `https://review.peppy.bot/sets/${SET_KEY}/rounds/2/`],
+      ["peppy", sha("c"), `https://review.peppy.bot/sets/${SET_KEY}/rounds/2/`],
+    ]);
+  });
+
+  it("answers a round that is sent again after a failed report of another run, and does the updates of that failed report", async () => {
+    await harness.postRound(firstRound());
+    await harness.postFailed(failedReport({ run: 101, pulls: [PEPPY, NODES] }));
+    await harness.postFailed(failedReport({ run: 102, pulls: [PEPPY] }));
+    harness.github.statuses.length = 0;
+
+    const again = await harness.postRound(firstRound());
+
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { round: number }).round).toBe(1);
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 1, status: "failed" });
+    expect(harness.github.statuses).toEqual([
+      {
+        repository: "peppy",
+        sha: sha("a"),
+        state: "failure",
+        description: "The review did not complete.",
+        context: "open-code-review",
+        target_url: `${RUN_URL}102`,
+      },
+    ]);
+  });
+
   it("answers a kept round that is sent again with its round", async () => {
     await harness.postRound(firstRound());
     const kept = setRound({ run: 101, kept_from_round: 1, pulls: [{ ...PEPPY, head: sha("a") }, { ...NODES, head: sha("b") }] });
@@ -413,14 +470,41 @@ describe("the order of the reports of one set", () => {
     expect(((await again.json()) as { round: number }).round).toBe(2);
   });
 
-  it("does a failed report again when it is sent again", async () => {
+  it("does the updates of a failed report again, and stores nothing, when the report is sent again", async () => {
     await harness.postFailed(failedReport({ run: 200, pulls: [PEPPY] }));
+    const stored = await readSet(env.DB, SET_KEY);
 
     const again = await harness.postFailed(failedReport({ run: 200, pulls: [PEPPY] }));
 
-    expect(again.status).toBe(201);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ key: SET_KEY, round: 0, url: SET_URL, github_errors: [] });
+    expect(await readSet(env.DB, SET_KEY)).toEqual(stored);
     expect(harness.github.statuses).toHaveLength(2);
     expect(harness.github.commentsOf("peppy", 12)).toHaveLength(1);
+  });
+
+  it("answers a failed report that is sent again after a round with the newest round, and keeps that round", async () => {
+    await harness.postFailed(failedReport({ run: 200, pulls: [PEPPY] }));
+    await harness.postRound(setRound({ run: 201, pulls: [{ ...PEPPY, head: sha("a") }] }));
+    harness.github.statuses.length = 0;
+
+    const again = await harness.postFailed(failedReport({ run: 200, pulls: [PEPPY] }));
+
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ key: SET_KEY, round: 1, url: SET_URL, github_errors: [] });
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 1, status: "completed", last_error: null });
+    expect(harness.github.statuses).toMatchObject([
+      { sha: sha("a"), state: "success", target_url: `https://review.peppy.bot/sets/${SET_KEY}/rounds/1/` },
+    ]);
+  });
+
+  it("takes a failed report of another attempt of the run of the newest failed report as a new report", async () => {
+    await harness.postFailed(failedReport({ run: 200, pulls: [PEPPY] }));
+
+    const nextAttempt = await harness.postFailed(failedReport({ run: 200, attempt: 2, pulls: [PEPPY] }));
+
+    expect(nextAttempt.status).toBe(201);
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ failed_run_id: 200, failed_run_attempt: 2 });
   });
 
   it("stores a round of the run whose failed report is the newest report", async () => {
@@ -450,7 +534,7 @@ describe("two reports that write one set at the same time", () => {
     });
 
     await expect(store).rejects.toBeInstanceOf(StoreConflict);
-    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 2, last_run_id: 101 });
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 2, last_run_url: `${RUN_URL}101` });
     expect(Object.keys(await statesByTitle())).not.toContain("Late");
     expect((await readPulls(env.DB, SET_KEY)).every((pull) => pull.in_set)).toBe(true);
   });
@@ -469,7 +553,7 @@ describe("two reports that write one set at the same time", () => {
     });
 
     await expect(store).rejects.toBeInstanceOf(StoreConflict);
-    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 1, status: "failed", last_run_id: 150 });
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 1, status: "failed", failed_run_id: 150 });
     expect(await readRound(env.DB, SET_KEY, 2)).toBeNull();
   });
 
@@ -482,7 +566,29 @@ describe("two reports that write one set at the same time", () => {
     const store = storeFailedReport(env.DB, { report: late, snapshot: staleSnapshot, now: "2026-06-01T13:00:00.000Z" });
 
     await expect(store).rejects.toBeInstanceOf(StoreConflict);
-    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 2, status: "completed", last_run_id: 101 });
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({
+      latest_round_number: 2,
+      status: "completed",
+      last_run_url: `${RUN_URL}101`,
+      failed_run_id: null,
+    });
+  });
+
+  it("changes nothing for a second round of the run of a round that the set holds", async () => {
+    await harness.postRound(firstRound());
+    const report = await parseRoundReport(firstRound());
+    let count = 0;
+
+    const second = storeRound(env.DB, {
+      report,
+      snapshot: await readSet(env.DB, SET_KEY),
+      newFindingId: () => `f_second_${(count += 1)}`,
+      now: "2026-06-01T13:00:00.000Z",
+    });
+
+    await expect(second).rejects.toBeInstanceOf(StoreConflict);
+    expect(await readRound(env.DB, SET_KEY, 2)).toBeNull();
+    expect(await readFindings(env.DB, SET_KEY)).toHaveLength(3);
   });
 
   it("changes nothing for the second of two reports that both saw no set", async () => {

@@ -10,12 +10,16 @@ CREATE TABLE sets (
   -- The number of the newest round. 0 while the set has no round.
   latest_round_number INTEGER NOT NULL,
   -- The result of the newest report: a round, or a review that did not complete.
+  -- The newest report is the one that arrived last.
   status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+  -- The error of the newest report. NULL when the newest report is a round.
   last_error TEXT,
-  -- The run of the newest report. A report of an earlier run is stale.
-  last_run_id INTEGER NOT NULL,
-  last_run_attempt INTEGER NOT NULL,
+  -- The URL of the run of the newest report.
   last_run_url TEXT NOT NULL,
+  -- The run of the newest failed report. NULL while the set has none. A
+  -- failed report of the same run is that report sent again.
+  failed_run_id INTEGER,
+  failed_run_attempt INTEGER,
   -- The number of the reports that the set holds. A report writes the set
   -- only when this number is the one that it read.
   report_revision INTEGER NOT NULL,
@@ -32,6 +36,9 @@ CREATE TABLE set_pull_requests (
   number INTEGER NOT NULL,
   -- 1 while the pull request is one of the pull requests of the newest round.
   in_set INTEGER NOT NULL CHECK (in_set IN (0, 1)),
+  -- 1 while the pull request is one of the pull requests of the newest failed
+  -- report.
+  in_failed_report INTEGER NOT NULL DEFAULT 0 CHECK (in_failed_report IN (0, 1)),
   -- What the newest round that read the pull request gave. NULL while no
   -- round read it.
   head_sha TEXT,
@@ -71,6 +78,10 @@ CREATE TABLE rounds (
   created_at TEXT NOT NULL,
   PRIMARY KEY (set_key, round_number)
 ) STRICT;
+
+-- A run gives one round of a set at most. A round report of the run of a
+-- round that the set holds is that round sent again.
+CREATE UNIQUE INDEX rounds_by_run ON rounds (set_key, run_id, run_attempt);
 
 CREATE TABLE findings (
   id TEXT PRIMARY KEY,

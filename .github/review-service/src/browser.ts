@@ -221,7 +221,7 @@ async function changeFinding(
       html`<p>The finding is not ${expected} at this time.</p>${backToSet(key)}`,
     );
   }
-  const faults = await syncGitHub(context, key, { kind: "finding_change" });
+  const faults = await syncGitHub(context, key, "finding_change");
   if (faults.length > 0) {
     const list = html`<ul class="plain-list">${faults.map((fault) => html`<li>${fault}</li>`)}</ul>`;
     return messageResponse(

@@ -160,8 +160,8 @@ describe("the refresh of the states of the pull requests", () => {
     const total = STATE_REFRESH_LIMIT + 5;
     const statements = [
       env.DB.prepare(
-        `INSERT INTO sets (key, kind, latest_round_number, status, last_run_id, last_run_attempt, last_run_url, report_revision, created_at, updated_at, last_round_at)
-         VALUES ('pull-landing-page-1', 'pull', 1, 'completed', 1, 1, 'u', 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`,
+        `INSERT INTO sets (key, kind, latest_round_number, status, last_run_url, report_revision, created_at, updated_at, last_round_at)
+         VALUES ('pull-landing-page-1', 'pull', 1, 'completed', 'u', 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`,
       ),
     ];
     for (let number = 1; number <= total; number += 1) {
