@@ -94,7 +94,8 @@ interface PlannedAction {
 interface PlannedFault {
   method: string;
   pattern: RegExp;
-  status: number;
+  // The status of the answer, or null for a call that gets no answer.
+  status: number | null;
   remaining: number;
   // The body of the answer. GitHub answers a fault of its front end with HTML.
   body: string;
@@ -247,6 +248,9 @@ export class FakeGitHub {
     );
     if (fault !== undefined) {
       fault.remaining -= 1;
+      if (fault.status === null) {
+        throw new TypeError("Network connection lost.");
+      }
       return new Response(fault.body, { status: fault.status });
     }
     if (parsed.origin === "https://github.com") {
@@ -262,6 +266,12 @@ export class FakeGitHub {
   // fail with the status.
   failNext(method: string, pattern: RegExp, status: number, times = 1, body = '{"message":"planned fault"}'): void {
     this.faults.push({ method, pattern, status, remaining: times, body });
+  }
+
+  // Makes the next `times` calls that agree with the method and the pattern
+  // get no answer, as when the connection to GitHub is lost.
+  dropNext(method: string, pattern: RegExp, times = 1): void {
+    this.faults.push({ method, pattern, status: null, remaining: times, body: "" });
   }
 
   // Runs the action when the next call that agrees with the method and the

@@ -2,6 +2,11 @@
 // value here. A call that GitHub refuses, or that gives an answer of another
 // form, throws a GitHubError whose text holds the name of the operation and
 // the status alone.
+//
+// A call that gets an answer of 500 or more, or no answer, is sent again at
+// once when its method is safe to repeat, GITHUB_CALL_ATTEMPTS calls in total
+// at most. A POST is never sent again: a second comment or a second approval
+// is worse than a fault that the caller shows.
 
 import { base64Decode, base64Encode } from "./codec";
 import { GITHUB_API, GITHUB_WEB, ORGANIZATION, STATUS_CONTEXT } from "./constants";
@@ -53,6 +58,9 @@ interface Answer {
 const MAX_PAGES = 50;
 const PAGE_SIZE = 100;
 
+export const GITHUB_CALL_ATTEMPTS = 3;
+const REPEATABLE_METHODS: readonly string[] = ["GET", "PUT", "PATCH", "DELETE"];
+
 // The URL of the next page of a list, from the `Link` header of GitHub. A
 // URL of another host is not followed, so that the token goes to GitHub only.
 function nextPageOf(response: Response): string | null {
@@ -73,9 +81,24 @@ function parseJsonOrNull(text: string): unknown {
   }
 }
 
-// Sends one request and gives the status and the JSON of the answer. An
-// answer whose body is not JSON has the body null, so that a refusal of
-// GitHub keeps its status.
+// Sends the request one time. Gives the status and the JSON of the answer,
+// or null when the request got no answer. An answer whose body is not JSON
+// has the body null, so that a refusal of GitHub keeps its status.
+async function sendOnce(fetcher: HttpFetch, url: string, request: HttpRequest): Promise<Answer | null> {
+  try {
+    const response = await fetcher(url, request);
+    return { status: response.status, body: parseJsonOrNull(await response.text()), nextPage: nextPageOf(response) };
+  } catch {
+    return null;
+  }
+}
+
+function isFaultOfGitHub(answer: Answer | null): boolean {
+  return answer === null || answer.status >= 500;
+}
+
+// Sends the request, and sends it again after a fault of GitHub when its
+// method is safe to repeat. Gives the last answer.
 async function send(
   fetcher: HttpFetch,
   operation: string,
@@ -93,16 +116,20 @@ async function send(
   if (request.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  try {
-    const response = await fetcher(url, {
-      method: request.method,
-      headers,
-      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-    });
-    return { status: response.status, body: parseJsonOrNull(await response.text()), nextPage: nextPageOf(response) };
-  } catch {
+  const httpRequest: HttpRequest = {
+    method: request.method,
+    headers,
+    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+  };
+  const maxCalls = REPEATABLE_METHODS.includes(request.method) ? GITHUB_CALL_ATTEMPTS : 1;
+  let answer = await sendOnce(fetcher, url, httpRequest);
+  for (let call = 2; call <= maxCalls && isFaultOfGitHub(answer); call += 1) {
+    answer = await sendOnce(fetcher, url, httpRequest);
+  }
+  if (answer === null) {
     throw new GitHubError(operation, null);
   }
+  return answer;
 }
 
 function parseAnswer<T>(operation: string, answer: Answer, expectedStatus: number, parser: Parser<T>): T {

@@ -62,6 +62,10 @@ For a report that is sent again, the service does the GitHub updates of the newe
 
 A fault of GitHub after the round is stored does not lose the round. The answer of the report lists each fault in `github_errors`.
 
+## Calls to GitHub
+
+A call to GitHub that gets an answer of HTTP 500 or more, or no answer, is sent again at once when its method is `GET`, `PUT`, `PATCH` or `DELETE`: 3 calls in total at most. A `POST` is never sent again, because a second comment or a second approval is worse than a fault that the report job or the page shows. A fault that stays after the last call goes to `github_errors` in the answer of a report, or to the page that answers the action of a user.
+
 ## Apply of suggestions
 
 The service applies the selected suggestions of one pull request in one commit, as the App, with a `Co-authored-by` trailer for the user. The commit has the live head of the branch as its parent, and the branch moves without force, so GitHub refuses the move when the branch got another commit in that time. The service then answers HTTP 409 and applies nothing.

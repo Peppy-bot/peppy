@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { STATE_REFRESH_LIMIT } from "../src/constants";
+import { GITHUB_CALL_ATTEMPTS } from "../src/github";
 import { retentionCutoff } from "../src/scheduled";
 import { readSet } from "../src/store";
 import { SET_KEY, createHarness, pullRound, readContext, resetStore, setRound, sha, type Harness } from "./harness";
@@ -156,17 +157,18 @@ describe("the refresh of the states of the pull requests", () => {
     expect((await storedStates())["platform#9"]).toBe("closed");
   });
 
-  it("reads a bounded number of pull requests in one run, the least recently checked first", async () => {
-    const total = STATE_REFRESH_LIMIT + 5;
+  // Stores more open pull requests than one run reads. GitHub holds each of
+  // them as closed. The pull requests 1 to 5 were checked last, and the
+  // others were never checked.
+  async function storeMorePullsThanOneRunReads(): Promise<void> {
     const statements = [
       env.DB.prepare(
         `INSERT INTO sets (key, kind, latest_round_number, status, last_run_url, report_revision, created_at, updated_at, last_round_at)
          VALUES ('pull-landing-page-1', 'pull', 1, 'completed', 'u', 1, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')`,
       ),
     ];
-    for (let number = 1; number <= total; number += 1) {
+    for (let number = 1; number <= STATE_REFRESH_LIMIT + 5; number += 1) {
       harness.github.addPull({ repository: "landing-page", number, head: sha("a"), state: "closed" });
-      // The pull requests 1 to 5 were checked last. The others were never checked.
       const checkedAt = number <= 5 ? "2026-06-01T02:00:00.000Z" : null;
       statements.push(
         env.DB.prepare(
@@ -175,6 +177,10 @@ describe("the refresh of the states of the pull requests", () => {
       );
     }
     await env.DB.batch(statements);
+  }
+
+  it("reads a bounded number of pull requests in one run, the least recently checked first", async () => {
+    await storeMorePullsThanOneRunReads();
 
     await harness.runSchedule("2026-06-02T03:00:00.000Z");
 
@@ -192,13 +198,25 @@ describe("the refresh of the states of the pull requests", () => {
     expect(await count("set_pull_requests WHERE github_state = 'open'")).toBe(0);
   });
 
+  it("stays below the limit of 1000 subrequests of one invocation when GitHub fails each call", async () => {
+    await storeMorePullsThanOneRunReads();
+    harness.github.failNext("GET", /\/orgs\/Peppy-bot\/installation$/, 502, GITHUB_CALL_ATTEMPTS - 1);
+    harness.github.failNext("GET", /\/pulls\/\d+$/, 502, Number.MAX_SAFE_INTEGER);
+
+    await harness.runSchedule("2026-06-02T03:00:00.000Z");
+
+    expect(harness.github.requestsTo("GET", /\/pulls\/\d+$/)).toHaveLength(STATE_REFRESH_LIMIT * GITHUB_CALL_ATTEMPTS);
+    expect(harness.github.requests.length).toBeLessThan(1000);
+    expect(await count("set_pull_requests WHERE github_state = 'open'")).toBe(STATE_REFRESH_LIMIT + 5);
+  });
+
   it("keeps the state and moves on when GitHub does not answer for one pull request", async () => {
     harness.github.addPull({ repository: "peppy", number: 12, head: sha("a") });
     harness.github.addPull({ repository: "nodes-hub", number: 7, head: sha("b") });
     await harness.postRound(setRound({ pulls: [{ repository: "peppy", number: 12, head: sha("a") }, { repository: "nodes-hub", number: 7, head: sha("b") }] }));
     harness.github.pull("peppy", 12).state = "closed";
     harness.github.pull("nodes-hub", 7).state = "closed";
-    harness.github.failNext("GET", /\/repos\/Peppy-bot\/peppy\/pulls\/12$/, 500);
+    harness.github.failNext("GET", /\/repos\/Peppy-bot\/peppy\/pulls\/12$/, 500, GITHUB_CALL_ATTEMPTS);
     harness.clock.now = new Date("2026-06-02T03:00:05.000Z");
 
     await harness.runSchedule("2026-06-02T03:00:00.000Z");

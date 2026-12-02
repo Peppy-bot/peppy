@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import { GITHUB_CALL_ATTEMPTS } from "../src/github";
 import { parseRoundReport } from "../src/reports";
 import { readEvents, readFindings, readPulls, readSet, reopenFinding, storeRound } from "../src/store";
 import { BOT_LOGIN } from "./fake-github";
@@ -186,7 +187,7 @@ describe("a Will not fix mark", () => {
   });
 
   it("stores the mark and tells the faults when an update of GitHub fails", async () => {
-    harness.github.failNext("PATCH", /\/issues\/comments\//, 500, 2);
+    harness.github.failNext("PATCH", /\/issues\/comments\//, 500, 2 * GITHUB_CALL_ATTEMPTS);
 
     const response = await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
 
@@ -198,7 +199,7 @@ describe("a Will not fix mark", () => {
   });
 
   it("answers 502 and changes nothing when GitHub does not give the permission of the user", async () => {
-    harness.github.failNext("GET", /\/collaborators\//, 500);
+    harness.github.failNext("GET", /\/collaborators\//, 500, GITHUB_CALL_ATTEMPTS);
 
     const response = await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
 
@@ -228,6 +229,19 @@ describe("a reopen", () => {
     ]);
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.approved_sha)).toEqual([null, null]);
     expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain('"open_pr":0,"open_set":1');
+  });
+
+  it("dismisses the approvals when GitHub fails the first call of a dismissal", async () => {
+    harness.github.failNext("PUT", /\/pulls\/12\/reviews\/\d+\/dismissals$/, 502);
+    harness.github.dropNext("PUT", /\/pulls\/7\/reviews\/\d+\/dismissals$/);
+
+    const response = await harness.submit(WRITER, reopenPath(peppyFinding), []);
+
+    expect(response.status).toBe(303);
+    expect(harness.github.standingApprovals("peppy", 12)).toEqual([]);
+    expect(harness.github.standingApprovals("nodes-hub", 7)).toEqual([]);
+    expect(harness.github.requestsTo("PUT", /\/dismissals$/)).toHaveLength(4);
+    expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.approved_sha)).toEqual([null, null]);
   });
 
   it("records the event with its reason and removes the mark", async () => {
