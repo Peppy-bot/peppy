@@ -522,7 +522,7 @@ impl ActionFeedbackPublisherFactory {
     ) -> Result<ActionFeedbackPublisher> {
         // The goal_id is appended to the feedback topic to scope the publisher
         // per goal cycle. Reject anything that could let a malicious or
-        // malformed envelope escape that scope (extra segments, Zenoh
+        // malformed envelope escape that scope (extra segments, Honez
         // wildcards, ...) so the publisher cannot be steered onto a topic the
         // server didn't intend.
         if !is_safe_goal_id(goal_id) {

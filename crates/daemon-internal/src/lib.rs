@@ -2,7 +2,7 @@
 //!
 //! Boundary contract: this crate owns the supervised generation loop
 //! ([`serve()`]: build a generation, run it, restart in-process on an identity
-//! change), the zenoh router host and its watchdog, the core-node runner, the
+//! change), the honez router host and its watchdog, the core-node runner, the
 //! router-federation lifecycle and its UDS control socket, the renewal of the
 //! peer certificate of an enrolled machine, and the two
 //! CLI<->daemon shared surfaces: the on-disk [`state::DaemonState`] handoff

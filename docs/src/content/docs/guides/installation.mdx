@@ -82,7 +82,7 @@ peppy update
 1. Downloads the release archive and checks its gzip checksum.
 2. Runs the new `peppy --version`, and stops before it changes anything if the new binary does not run on this machine or is not the release that it installs.
 3. Stops and uninstalls the background service if one is installed at the level of the update (user-level, or system-wide when you run it with sudo).
-4. Replaces `peppy`, `zenohd`, and the bundled Apptainer and Lima in the installation directory. If a replacement fails, it puts the previous files back and starts the service again.
+4. Replaces `peppy`, `honezd`, and the bundled Apptainer and Lima in the installation directory. If a replacement fails, it puts the previous files back and starts the service again.
 5. On Linux, runs `peppy container setup`.
 6. Syncs the default repositories (`peppy repo init`).
 7. If it stopped the background service: installs and starts the service with the new binary, then refreshes the repository indexes (`peppy repo update`).

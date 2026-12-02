@@ -11,15 +11,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::consts::{PEPPY_CONFIG_ENV, PEPPY_HOME_ENV};
 use daemon_config::peppy_config::{
-    ExternalZenohConfig, MachineCertificatePaths, ManagedZenohConfig, OtlpEndpoint, PeppyConfig,
-    ZenohConfig,
+    ExternalHonezConfig, MachineCertificatePaths, ManagedHonezConfig, OtlpEndpoint, PeppyConfig,
+    HonezConfig,
 };
 use futures::{Stream, StreamExt};
 use log_export::test_support::{OtlpReceiver, ReceivedRecord};
 use node_stack::action_log::restart_separator;
 use node_stack::action_log::test_support::time_of;
 use peppy::test_support::CACHED_BUILD_REUSE_PREFIX;
-use pmi::{RouterId, ZenohAdapter, ZenohNetProtocol, render_router_config};
+use pmi::{RouterId, HonezAdapter, HonezNetProtocol, render_router_config};
 use testcontainers::GenericBuildableImage;
 use testcontainers::bollard::Docker;
 use testcontainers::bollard::container::LogOutput;
@@ -312,7 +312,7 @@ fn external_daemon_config(
         machine_certificate: Some(machine_certificate_of(core_node)),
         ..PeppyConfig::default()
     };
-    config.zenoh = ZenohConfig::External(ExternalZenohConfig {
+    config.honez = HonezConfig::External(ExternalHonezConfig {
         endpoint: format!("tcp/host.docker.internal:{router_port}"),
     });
     serde_json::to_string(&config).expect("full daemon config should serialize")
@@ -321,7 +321,7 @@ fn external_daemon_config(
 fn managed_daemon_config(core_node: &str) -> String {
     let config = PeppyConfig {
         core_node_name: Some(core_node.to_string()),
-        zenoh: ZenohConfig::Managed(ManagedZenohConfig::default()),
+        honez: HonezConfig::Managed(ManagedHonezConfig::default()),
         machine_certificate: Some(machine_certificate_of(core_node)),
         ..PeppyConfig::default()
     };
@@ -330,7 +330,7 @@ fn managed_daemon_config(core_node: &str) -> String {
 
 fn write_router_pin(path: &Path, connect_endpoints: Vec<String>) {
     let config = render_router_config(
-        ZenohNetProtocol::Tcp,
+        HonezNetProtocol::Tcp,
         "0.0.0.0",
         MANAGED_ROUTER_PORT,
         true,
@@ -340,7 +340,7 @@ fn write_router_pin(path: &Path, connect_endpoints: Vec<String>) {
         // persisted identity is never rendered over it.
         &RouterId::generate(),
     );
-    std::fs::write(path, config).expect("write pinned zenohd config");
+    std::fs::write(path, config).expect("write pinned honezd config");
 }
 
 /// The Ubuntu release the e2e image is based on.
@@ -704,7 +704,7 @@ struct DaemonLaunch<'a> {
 
 #[derive(Clone, Copy)]
 struct ManagedRouterMount<'a> {
-    zenohd_binary: &'a Path,
+    honezd_binary: &'a Path,
     config: &'a Path,
 }
 
@@ -1173,8 +1173,8 @@ async fn start_daemon(
     }
     if let Some(router) = managed_router {
         mounts.push(read_only_bind(
-            router.zenohd_binary,
-            "/usr/local/bin/zenohd",
+            router.honezd_binary,
+            "/usr/local/bin/honezd",
         ));
         mounts.push(read_only_bind(router.config, CONTAINER_ROUTER_CONFIG));
         env.push(format!("ZENOH_CONFIG={CONTAINER_ROUTER_CONFIG}"));
@@ -1297,7 +1297,7 @@ async fn two_container_daemons_are_enumerated_and_collisions_are_refused() {
 ///
 /// No machine is enrolled in a platform project, so each daemon boots its
 /// router standalone and the federation task only reports the pinned config.
-/// The static cross-machine links belong to zenohd itself, not that task, and a
+/// The static cross-machine links belong to honezd itself, not that task, and a
 /// pinned config survives peppy's router watchdog restarts unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn federated_router_peer_topology_daemons_are_enumerated_and_collisions_are_refused() {
@@ -1306,9 +1306,9 @@ async fn federated_router_peer_topology_daemons_are_enumerated_and_collisions_ar
     let image = e2e_image().await;
 
     let peppy_binary = Path::new(env!("CARGO_BIN_EXE_peppy"));
-    let zenohd_binary = PathBuf::from(
-        pmi::ZenohdFacade::resolved_zenohd_binary()
-            .expect("the multi_daemon_e2e feature builds zenohd through pmi's build_zenoh"),
+    let honezd_binary = PathBuf::from(
+        pmi::HonezdFacade::resolved_honezd_binary()
+            .expect("the multi_daemon_e2e feature builds honezd through pmi's build_honez"),
     );
     let apptainer_dir = containers::Apptainer::resolve_apptainer_dir()
         .expect("the test-built daemon should have a host Apptainer installation");
@@ -1331,7 +1331,7 @@ async fn federated_router_peer_topology_daemons_are_enumerated_and_collisions_ar
         "robo-fed-a",
         &managed_daemon_config("daemon-a"),
         Some(ManagedRouterMount {
-            zenohd_binary: &zenohd_binary,
+            honezd_binary: &honezd_binary,
             config: &router_a_pin,
         }),
         None,
@@ -1350,7 +1350,7 @@ async fn federated_router_peer_topology_daemons_are_enumerated_and_collisions_ar
         "robo-fed-b",
         &managed_daemon_config("daemon-b"),
         Some(ManagedRouterMount {
-            zenohd_binary: &zenohd_binary,
+            honezd_binary: &honezd_binary,
             config: &router_b_pin,
         }),
         None,
@@ -1407,7 +1407,7 @@ async fn federated_router_peer_topology_daemons_are_enumerated_and_collisions_ar
         "robo-fed-c",
         &managed_daemon_config("daemon-a"),
         Some(ManagedRouterMount {
-            zenohd_binary: &zenohd_binary,
+            honezd_binary: &honezd_binary,
             config: &collision_pin,
         }),
         None,
@@ -2159,7 +2159,7 @@ fn unique_container_suffix() -> String {
 /// while they run.
 struct Substrate {
     image: String,
-    router: pmi::ZenohdInstance,
+    router: pmi::HonezdInstance,
     apptainer_dir: PathBuf,
     fixture: FixtureRepository,
     launcher_dir: tempfile::TempDir,
@@ -2173,7 +2173,7 @@ impl Substrate {
         require_unprivileged_userns();
         let image = e2e_image().await;
 
-        let router = ZenohAdapter::start_router_ephemeral_in_mode(
+        let router = HonezAdapter::start_router_ephemeral_in_mode(
             "0.0.0.0",
             None,
             false,
@@ -2182,7 +2182,7 @@ impl Substrate {
             pmi::DropWait::Deployed,
         )
         .await
-        .expect("host zenohd should start");
+        .expect("host honezd should start");
 
         let apptainer_dir = containers::Apptainer::resolve_apptainer_dir()
             .expect("the test-built daemon should have a host Apptainer installation");

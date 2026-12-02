@@ -1,15 +1,15 @@
-//! Spawns a managed zenohd from a thread that lives as long as the router
+//! Spawns a managed honezd from a thread that lives as long as the router
 //! facade owning it.
 //!
 //! On Linux the child is armed with `PR_SET_PDEATHSIG(SIGKILL)`. The kernel
 //! delivers that signal when the thread that forked the child exits, so the
 //! forking thread is one this module owns and keeps alive until the
-//! [`ZenohdSpawner`] drops. When the process dies by any path (SIGKILL, abort,
-//! OOM kill) the thread dies with it and zenohd ends. The facade stops zenohd
+//! [`HonezdSpawner`] drops. When the process dies by any path (SIGKILL, abort,
+//! OOM kill) the thread dies with it and honezd ends. The facade stops honezd
 //! itself before it drops the spawner, so on a clean shutdown the thread exits
 //! with no child left to signal.
 //!
-//! Other targets spawn inline; nothing ends zenohd when the process dies.
+//! Other targets spawn inline; nothing ends honezd when the process dies.
 //!
 //! This module holds the crate's one `unsafe` block, the `pre_exec` call (see
 //! `lib.rs`).
@@ -22,7 +22,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
 /// Linux keeps 15 bytes of a thread name.
 #[cfg(target_os = "linux")]
-const THREAD_NAME: &str = "zenohd-spawner";
+const THREAD_NAME: &str = "honezd-spawner";
 
 /// One spawn for the thread to perform, with the channel its result goes to.
 #[cfg(target_os = "linux")]
@@ -32,14 +32,14 @@ struct Request {
 }
 
 #[derive(Debug)]
-pub(super) struct ZenohdSpawner {
+pub(super) struct HonezdSpawner {
     /// Hands each request to the thread; dropping the last clone ends the thread.
     #[cfg(target_os = "linux")]
     requests: Sender<Request>,
 }
 
-impl ZenohdSpawner {
-    /// Starts the thread that forks this router's zenohd.
+impl HonezdSpawner {
+    /// Starts the thread that forks this router's honezd.
     #[cfg(target_os = "linux")]
     pub(super) fn start() -> io::Result<Self> {
         let (requests, inbox) = mpsc::channel::<Request>();
@@ -84,11 +84,11 @@ impl ZenohdSpawner {
 fn spawner_gone() -> io::Error {
     io::Error::new(
         io::ErrorKind::BrokenPipe,
-        "the zenohd spawner thread has ended",
+        "the honezd spawner thread has ended",
     )
 }
 
-/// The spawner thread: answers each request until every [`ZenohdSpawner`]
+/// The spawner thread: answers each request until every [`HonezdSpawner`]
 /// handle is gone.
 #[cfg(target_os = "linux")]
 fn answer_requests(inbox: Receiver<Request>) {
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn child_outlives_the_requesting_thread_and_dies_with_the_spawner() {
-        let spawner = ZenohdSpawner::start().expect("start the spawner");
+        let spawner = HonezdSpawner::start().expect("start the spawner");
         let (mut kept, mut control) = std::thread::scope(|scope| {
             scope
                 .spawn(|| {

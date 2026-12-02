@@ -1,6 +1,6 @@
-//! Generation of Zenoh session and router configs.
+//! Generation of Honez session and router configs.
 //!
-//! A typed [`ZenohConfigSpec`] describes every config shape peppy renders (the
+//! A typed [`HonezConfigSpec`] describes every config shape peppy renders (the
 //! fail-fast client, the reconnecting client, the watchdog probe, and the
 //! router) and keeps the mode / connect / listen / scouting / timestamping
 //! settings in one place, so adding a knob touches one struct.
@@ -16,7 +16,7 @@
 //! and with a known seed it adds nothing gossip does not already cover.
 
 use crate::router_id::RouterId;
-use crate::zenohd::ZenohNetProtocol;
+use crate::honezd::HonezNetProtocol;
 use config::namespace::Namespace;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -32,14 +32,14 @@ pub const SESSION_RECONNECT_PERIOD_MAX_MS: u64 = 4000;
 /// stays full for longer drops the message, and tells neither its publisher
 /// nor its subscriber.
 ///
-/// By zenoh's own config the transmit queue of a link holds two batches for
+/// By honez's own config the transmit queue of a link holds two batches for
 /// each priority, and a `sensor_data` message takes a batch of its own. So a
 /// message finds no room while the task that writes the batches to the link
 /// does not run, as on a host with no free core, and while the reader at the
 /// other end of the link takes no message.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DropWait {
-    /// Zenoh's own wait, 1 ms: a deployed session or router sheds the
+    /// Honez's own wait, 1 ms: a deployed session or router sheds the
     /// messages a link cannot carry in time.
     #[default]
     Deployed,
@@ -52,12 +52,12 @@ pub enum DropWait {
     /// A wait of the caller's choice. A test that proves that a link holds a
     /// message until the link has room gives a wait that only a failure of
     /// the test reaches, so the result does not depend on the speed of the
-    /// host. Zenoh's config holds a wait of `i64::MAX` microseconds at most,
+    /// host. Honez's config holds a wait of `i64::MAX` microseconds at most,
     /// about 292,000 years: a longer wait renders as that one.
     UpTo(Duration),
 }
 
-/// The wait of [`DropWait::Harness`], a thousand times zenoh's own.
+/// The wait of [`DropWait::Harness`], a thousand times honez's own.
 ///
 /// It is long against the time a host with no free core takes to run the
 /// task that empties a transmit queue, which is the wait a harness is for: a
@@ -69,15 +69,15 @@ pub enum DropWait {
 /// publisher: the session at the other end of its link is gone.
 pub const HARNESS_DROP_WAIT: Duration = Duration::from_secs(1);
 
-/// Where zenoh's config holds the wait of a message that may drop, in
-/// microseconds: the path that [`build_zenoh_config`] writes the wait to, and
+/// Where honez's config holds the wait of a message that may drop, in
+/// microseconds: the path that [`build_honez_config`] writes the wait to, and
 /// that `Config::get_json` reads it from.
 pub(crate) const WAIT_BEFORE_DROP_KEY: &str =
     "transport/link/tx/queue/congestion_control/drop/wait_before_drop";
 
 impl DropWait {
-    /// The value of zenoh's `wait_before_drop`, in microseconds, or `None`
-    /// for the wait zenoh has when the key is absent. Zenoh reads the value
+    /// The value of honez's `wait_before_drop`, in microseconds, or `None`
+    /// for the wait honez has when the key is absent. Honez reads the value
     /// as an `i64`.
     fn wait_before_drop_micros(self) -> Option<i64> {
         let wait = match self {
@@ -89,29 +89,29 @@ impl DropWait {
     }
 }
 
-/// The wait of a message that may drop that zenoh reads from `config`, in
+/// The wait of a message that may drop that honez reads from `config`, in
 /// microseconds, as JSON text.
 #[cfg(test)]
-pub(crate) fn wait_before_drop_in(config: &zenoh::config::Config) -> String {
+pub(crate) fn wait_before_drop_in(config: &honez::config::Config) -> String {
     config
         .get_json(WAIT_BEFORE_DROP_KEY)
-        .expect("zenoh has a wait of a message that may drop in each config")
+        .expect("honez has a wait of a message that may drop in each config")
 }
 
-/// Zenoh's own wait of a message that may drop, in microseconds, as JSON
+/// Honez's own wait of a message that may drop, in microseconds, as JSON
 /// text: the wait of [`DropWait::Deployed`].
 #[cfg(test)]
-pub(crate) fn zenoh_wait_before_drop() -> String {
-    wait_before_drop_in(&zenoh::config::Config::default())
+pub(crate) fn honez_wait_before_drop() -> String {
+    wait_before_drop_in(&honez::config::Config::default())
 }
 
-/// TLS material for a `tls/` (or `quic/`) session, rendered into the zenoh
+/// TLS material for a `tls/` (or `quic/`) session, rendered into the honez
 /// `transport.link.tls` block. One type serves every role: a router/listener
 /// sets `listen_certificate`/`listen_private_key` (its server identity); a
 /// client sets `root_ca_certificate` (to verify that server) and
 /// `verify_name_on_connect`; a client that must prove its own identity adds a
 /// [`ConnectIdentity`], and a listener that demands one sets
-/// `require_client_certificate`. The keys map 1:1 to zenoh 1.10's
+/// `require_client_certificate`. The keys map 1:1 to honez 1.10's
 /// `transport.link.tls.*` (verified against its `DEFAULT_CONFIG.json5`); unset
 /// path fields are omitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,19 +124,19 @@ pub struct TlsConfig {
     /// Listener (router/server) private key.
     pub listen_private_key: Option<PathBuf>,
     /// The client certificate and key presented on a `tls/` connect. Rendering
-    /// it turns `enable_mtls` on, which is what makes zenoh 1.10 send the
+    /// it turns `enable_mtls` on, which is what makes honez 1.10 send the
     /// certificate at all.
     pub connect_identity: Option<ConnectIdentity>,
     /// A `tls/` listener requires and verifies client certificates against
     /// `root_ca_certificate`. Rendering it turns `enable_mtls` on.
     pub require_client_certificate: bool,
     /// Verify the server cert's name matches the dialed host (client side).
-    /// zenoh defaults this to `true`; keep it on unless a test needs otherwise.
+    /// honez defaults this to `true`; keep it on unless a test needs otherwise.
     pub verify_name_on_connect: bool,
 }
 
 /// The identity a `tls/` client presents to a listener that requires mutual
-/// TLS: a leaf certificate (followed by any intermediates, since zenoh sends the
+/// TLS: a leaf certificate (followed by any intermediates, since honez sends the
 /// whole PEM bundle) and its private key. Both or neither, so a rendered config
 /// can never name a certificate without the key that proves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,16 +168,16 @@ impl Default for TlsConfig {
 /// client certificates (mutual TLS) accepts the probe exactly as it accepts the
 /// router, and rejects it for the same reasons (expired leaf, unknown issuer).
 ///
-/// ## Why a raw handshake and not `zenoh::open`
+/// ## Why a raw handshake and not `honez::open`
 ///
-/// In zenoh *client* mode `zenoh::open` returns `Ok` as soon as the local
+/// In honez *client* mode `honez::open` returns `Ok` as soon as the local
 /// session is created, even if the configured connect endpoint cannot be
 /// reached or its certificate cannot be validated. The link failure is
 /// asynchronous and silent (no data ever flows, but nothing errors), so a
 /// successful `open` is NOT a usable "the federation link validates" signal.
 /// The only deterministic way to know the link is good is to perform the TLS
 /// handshake ourselves and observe the result. This probe does exactly that
-/// with rustls directly (no zenoh session involved): a TCP connect followed by
+/// with rustls directly (no honez session involved): a TCP connect followed by
 /// a full TLS handshake that trusts the configured roots and verifies the
 /// server name. `Ok(())` is returned iff the chain is trusted and the server
 /// name matches; any other outcome returns a human-readable `Err` naming
@@ -222,7 +222,7 @@ pub async fn probe_tls_reachable(
 
     // Select the crypto backend explicitly rather than relying on rustls's
     // process-default provider. In this dependency tree rustls is built with BOTH
-    // its `ring` and `aws-lc-rs` features enabled (zenoh's stack pulls `aws-lc-rs`
+    // its `ring` and `aws-lc-rs` features enabled (honez's stack pulls `aws-lc-rs`
     // via tokio-rustls's default, while quinn/tls-listener pull `ring`), so rustls
     // cannot auto-determine a single default provider and a bare
     // `ClientConfig::builder()` would panic. tokio-rustls's default features
@@ -361,7 +361,7 @@ impl TlsConfig {
     }
 }
 
-/// The Zenoh roles this codebase generates configs for.
+/// The Honez roles this codebase generates configs for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionMode {
     /// A node/daemon session: connects to a seed (the router), then forms direct
@@ -370,16 +370,16 @@ pub(crate) enum SessionMode {
     /// A short-lived liveness probe: connects to exactly one router endpoint and
     /// never discovers peers, so "is *our* router up?" stays deterministic.
     Client,
-    /// The zenohd router itself.
+    /// The honezd router itself.
     Router,
 }
 
 impl SessionMode {
-    /// The name zenoh gives this mode. Zenoh reads every per-mode map
+    /// The name honez gives this mode. Honez reads every per-mode map
     /// (`listen.endpoints`, `timestamping.enabled`) against the session's own
     /// mode, so this name is also the key of the session's entry in each map:
     /// an entry under another key is silently ignored.
-    fn zenoh_name(self) -> &'static str {
+    fn honez_name(self) -> &'static str {
         match self {
             Self::Peer => "peer",
             Self::Client => "client",
@@ -388,12 +388,12 @@ impl SessionMode {
     }
 }
 
-/// Inputs for [`build_zenoh_config`].
-pub(crate) struct ZenohConfigSpec {
+/// Inputs for [`build_honez_config`].
+pub(crate) struct HonezConfigSpec {
     pub mode: SessionMode,
     /// Seed endpoints to dial (`<proto>/<host>:<port>`). Empty for the router.
     pub connect_endpoints: Vec<String>,
-    /// Endpoints to listen on. Empty leaves Zenoh's default (clients do not
+    /// Endpoints to listen on. Empty leaves Honez's default (clients do not
     /// listen). Peers listen on a loopback ephemeral port by default.
     pub listen_endpoints: Vec<String>,
     /// Retry the connection forever (`timeout_ms: -1`, `exit_on_failure: false`)
@@ -409,13 +409,13 @@ pub(crate) struct ZenohConfigSpec {
     /// Workspace namespace for an application session. Rendered into the
     /// session-level `namespace` field for
     /// `Peer`/`Client` sessions only; `None` for the router and for liveness
-    /// probes. Zenoh prepends `<ns>/` to every declared key on egress and strips
+    /// probes. Honez prepends `<ns>/` to every declared key on egress and strips
     /// it on ingress, so two sessions interoperate iff their namespaces match.
     pub namespace: Option<Namespace>,
     /// The transport identity to pin as the config's `id`. `Some` for every
     /// router (see [`router_spec`]), `None` for the peer/client/probe sessions,
     /// which are short-lived or process-scoped and have nothing to correlate
-    /// across restarts. Unpinned, zenoh mints a fresh random zid on every start.
+    /// across restarts. Unpinned, honez mints a fresh random zid on every start.
     pub id: Option<RouterId>,
     /// How long each link of the session or router holds a message of a QoS
     /// profile that drops before it drops the message.
@@ -423,8 +423,8 @@ pub(crate) struct ZenohConfigSpec {
 }
 
 /// Builds the JSON5-equivalent config value for a session or the router.
-pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
-    let mode = spec.mode.zenoh_name();
+pub(crate) fn build_honez_config(spec: &HonezConfigSpec) -> serde_json::Value {
+    let mode = spec.mode.honez_name();
 
     let mut config = json!({
         "mode": mode,
@@ -434,10 +434,10 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
         }
     });
 
-    // The pinned transport identity. Without it zenoh mints a fresh random zid
+    // The pinned transport identity. Without it honez mints a fresh random zid
     // per start, so nothing observing this process's sessions (another router's
     // session list, this one's own logs) can tie two runs together. Only routers
-    // pin one; see `ZenohConfigSpec::id`.
+    // pin one; see `HonezConfigSpec::id`.
     if let Some(id) = &spec.id {
         config["id"] = json!(id.as_str());
     }
@@ -466,7 +466,7 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
     // par with router mode, where the client/router already stamps.
     config["timestamping"] = json!({ "enabled": { mode: true }, "drop_future_timestamp": false });
 
-    // Workspace routing namespace. zenoh's `namespace` is a
+    // Workspace routing namespace. honez's `namespace` is a
     // session-level field: it is applied to the application session opened
     // against a router, where egress prepends `<ns>/` to every declared key and
     // ingress strips it, so two sessions interoperate iff their namespaces
@@ -482,14 +482,14 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
         config["namespace"] = json!(namespace.as_str());
     }
 
-    // TLS material maps to zenoh's `transport.link.tls`. Rendered only when
+    // TLS material maps to honez's `transport.link.tls`. Rendered only when
     // present, so a plaintext config carries no TLS keys. The output is a
     // pure function of [`TlsConfig`]: every field renders, and nothing else does.
-    // Path fields are omitted when unset (zenoh treats a missing key as `null`);
+    // Path fields are omitted when unset (honez treats a missing key as `null`);
     // `verify_name_on_connect` always renders, having no "absent" meaning.
     //
-    // `enable_mtls` is one zenoh key serving two roles: on the connect side it is
-    // what makes zenoh present `connect_certificate` at all, and on the listen
+    // `enable_mtls` is one honez key serving two roles: on the connect side it is
+    // what makes honez present `connect_certificate` at all, and on the listen
     // side it makes the listener demand and verify a client certificate. It is
     // rendered only when a role asks for it and never as a literal `false`, so a
     // one-way TLS config carries no mTLS key. A router that both connects with an
@@ -519,7 +519,7 @@ pub(crate) fn build_zenoh_config(spec: &ZenohConfigSpec) -> serde_json::Value {
     }
 
     // The wait of a message that may drop, in each link's transmit queue.
-    // Rendered only for a wait other than zenoh's own, so a deployed config
+    // Rendered only for a wait other than honez's own, so a deployed config
     // carries no transmit key.
     if let Some(micros) = spec.drop_wait.wait_before_drop_micros() {
         *json_entry(&mut config, WAIT_BEFORE_DROP_KEY) = json!(micros);
@@ -536,15 +536,15 @@ fn json_entry<'a>(config: &'a mut serde_json::Value, path: &str) -> &'a mut serd
         .fold(config, |object, member| &mut object[member])
 }
 
-/// Serializes a spec to a JSON string (valid JSON5) for the zenohd config file.
-pub(crate) fn render_config_string(spec: &ZenohConfigSpec) -> String {
-    serde_json::to_string(&build_zenoh_config(spec)).expect("zenoh config value serializes to JSON")
+/// Serializes a spec to a JSON string (valid JSON5) for the honezd config file.
+pub(crate) fn render_config_string(spec: &HonezConfigSpec) -> String {
+    serde_json::to_string(&build_honez_config(spec)).expect("honez config value serializes to JSON")
 }
 
-/// Renders a spec into a parsed [`zenoh::config::Config`] for opening a session.
-pub(crate) fn render_config(spec: &ZenohConfigSpec) -> zenoh::config::Config {
-    zenoh::config::Config::from_json5(&render_config_string(spec))
-        .expect("generated zenoh config parses")
+/// Renders a spec into a parsed [`honez::config::Config`] for opening a session.
+pub(crate) fn render_config(spec: &HonezConfigSpec) -> honez::config::Config {
+    honez::config::Config::from_json5(&render_config_string(spec))
+        .expect("generated honez config parses")
 }
 
 /// Rewrites the unroutable wildcard bind address to a connectable loopback host.
@@ -555,16 +555,16 @@ pub(crate) fn connectable_host(host: &str) -> &str {
 /// The liveness-probe config shared by the router watchdog and the
 /// ephemeral-router readiness check: a plain client targeting one router
 /// endpoint, no peer discovery. Only the `router` paths probe, so this is
-/// `router`-gated (a `zenoh`-without-`router` consumer, such as the backend,
+/// `router`-gated (a `honez`-without-`router` consumer, such as the backend,
 /// which only renders configs, would otherwise see it as dead code).
 #[cfg(feature = "router")]
 pub(crate) fn render_probe_config(
-    protocol: ZenohNetProtocol,
+    protocol: HonezNetProtocol,
     host: &str,
     port: u16,
     tls: Option<TlsConfig>,
-) -> zenoh::config::Config {
-    render_config(&ZenohConfigSpec {
+) -> honez::config::Config {
+    render_config(&HonezConfigSpec {
         mode: SessionMode::Client,
         connect_endpoints: vec![format!("{protocol}/{}:{port}", connectable_host(host))],
         listen_endpoints: Vec::new(),
@@ -584,13 +584,13 @@ pub(crate) fn render_probe_config(
     })
 }
 
-/// The config spec for a zenohd router listening on `protocol/host:port`. Shared
-/// by the in-process spawn path ([`crate::zenohd::router_config_path`]) and the
+/// The config spec for a honezd router listening on `protocol/host:port`. Shared
+/// by the in-process spawn path ([`crate::honezd::router_config_path`]) and the
 /// out-of-process render path ([`render_router_config`]) so both produce an
 /// identical router config. `gossip` seeds the peer mesh (the daemon wants it on;
 /// a platform's project router wants it off so routers cannot mesh).
 ///
-/// `connect_endpoints` makes this router *federate* to other zenohd routers it
+/// `connect_endpoints` makes this router *federate* to other honezd routers it
 /// dials (`<proto>/<host>:<port>` each), distinct from gossip, which is peer
 /// auto-discovery. Empty is the standalone router; a non-empty
 /// list (e.g. the daemon's local router dialing a remote `tls/` router) turns the
@@ -603,21 +603,21 @@ pub(crate) fn render_probe_config(
 ///
 /// `id` pins the router's transport identity, and is required rather than
 /// optional on purpose: an `Option` would leave two behaviours to reason about
-/// and test, and would let a caller silently fall back to zenoh's fresh-random
+/// and test, and would let a caller silently fall back to honez's fresh-random
 /// zid, which makes the router anonymous to anything observing its sessions
 /// (see [`RouterId`]).
 ///
 /// The spec has the wait of a deployed router, [`DropWait::Deployed`].
 pub(crate) fn router_spec(
-    protocol: ZenohNetProtocol,
+    protocol: HonezNetProtocol,
     host: &str,
     port: u16,
     gossip: bool,
     connect_endpoints: Vec<String>,
     tls: Option<TlsConfig>,
     id: &RouterId,
-) -> ZenohConfigSpec {
-    ZenohConfigSpec {
+) -> HonezConfigSpec {
+    HonezConfigSpec {
         mode: SessionMode::Router,
         reconnect: !connect_endpoints.is_empty(),
         connect_endpoints,
@@ -634,19 +634,19 @@ pub(crate) fn router_spec(
     }
 }
 
-/// Renders a zenohd router config to a JSON5 string, for callers that run the
+/// Renders a honezd router config to a JSON5 string, for callers that run the
 /// router out of process (e.g. a container) rather than spawning it via
-/// [`crate::ZenohAdapter::with_router`]. With `protocol = Tls` and a server
+/// [`crate::HonezAdapter::with_router`]. With `protocol = Tls` and a server
 /// [`TlsConfig`] this emits the `transport.link.tls` listener block; a non-empty
 /// `connect_endpoints` emits a `connect` block so the router federates to those
-/// upstreams (see `router_spec`). Available under the base `zenoh` feature (no
-/// `router`/zenohd binary needed) because rendering a config is independent of
+/// upstreams (see `router_spec`). Available under the base `honez` feature (no
+/// `router`/honezd binary needed) because rendering a config is independent of
 /// spawning a process.
 ///
 /// `id` is the router's pinned transport identity and is required; see
 /// `router_spec` for why it is not an `Option`.
 pub fn render_router_config(
-    protocol: ZenohNetProtocol,
+    protocol: HonezNetProtocol,
     host: &str,
     port: u16,
     gossip: bool,
@@ -665,19 +665,19 @@ pub fn render_router_config(
     ))
 }
 
-/// The wildcard ephemeral listen endpoint a peer binds. Zenoh 1.10 gossips
+/// The wildcard ephemeral listen endpoint a peer binds. Honez 1.10 gossips
 /// only non-loopback locators (`LinkState` filters loopback addresses out of
 /// the advertised set), so a loopback-only listener is never advertised and
 /// direct peer links can never form: peers would sit behind the router with
-/// no route to each other. Binding the wildcard address makes zenoh advertise
+/// no route to each other. Binding the wildcard address makes honez advertise
 /// every routable interface address instead, which co-located peers can dial
 /// (a host can always reach its own interface addresses) and remote peers
 /// could too, should a mesh ever span hosts. The trade is that the listener
-/// leaves loopback: it is reachable from the network, and the zenoh transport
+/// leaves loopback: it is reachable from the network, and the honez transport
 /// is unauthenticated. A deployment that must not accept inbound peer links
 /// sets `gossip: false` in its discovery config (the `router` topology of the
 /// daemon) to keep every session a relay-only client with no listener at all.
-pub(crate) fn peer_listen_endpoint(protocol: ZenohNetProtocol) -> String {
+pub(crate) fn peer_listen_endpoint(protocol: HonezNetProtocol) -> String {
     format!("{protocol}/0.0.0.0:0")
 }
 
@@ -691,11 +691,11 @@ mod tests {
         RouterId::parse("7f3a9c1e").expect("a valid router id literal")
     }
 
-    fn peer_spec(reconnect: bool, gossip: bool) -> ZenohConfigSpec {
-        ZenohConfigSpec {
+    fn peer_spec(reconnect: bool, gossip: bool) -> HonezConfigSpec {
+        HonezConfigSpec {
             mode: SessionMode::Peer,
             connect_endpoints: vec!["tcp/127.0.0.1:7448".to_string()],
-            listen_endpoints: vec![peer_listen_endpoint(ZenohNetProtocol::Tcp)],
+            listen_endpoints: vec![peer_listen_endpoint(HonezNetProtocol::Tcp)],
             reconnect,
             gossip,
             tls: None,
@@ -707,17 +707,17 @@ mod tests {
 
     #[test]
     fn peer_config_has_peer_mode_listen_and_gossip_only_scouting() {
-        let cfg = build_zenoh_config(&peer_spec(false, true));
+        let cfg = build_honez_config(&peer_spec(false, true));
 
         assert_eq!(cfg["mode"], "peer");
         assert_eq!(cfg["connect"]["endpoints"][0], "tcp/127.0.0.1:7448");
         // Peers listen on a wildcard ephemeral port under the per-mode key, so
-        // zenoh 1.10+ gossips the host's routable addresses for direct links.
+        // honez 1.10+ gossips the host's routable addresses for direct links.
         assert_eq!(cfg["listen"]["endpoints"]["peer"][0], "tcp/0.0.0.0:0");
         // Discovery is gossip-only.
         assert_eq!(cfg["scouting"]["multicast"]["enabled"], false);
         assert_eq!(cfg["scouting"]["gossip"]["enabled"], true);
-        // A peer session stamps under its own role, not `client`: Zenoh reads
+        // A peer session stamps under its own role, not `client`: Honez reads
         // `enabled` against the session's mode, so an `enabled.client` entry here
         // would be silently ignored and leave samples unstamped.
         assert_eq!(cfg["timestamping"]["enabled"]["peer"], true);
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn reconnecting_peer_config_retries_forever() {
-        let cfg = build_zenoh_config(&peer_spec(true, true));
+        let cfg = build_honez_config(&peer_spec(true, true));
 
         assert_eq!(cfg["mode"], "peer");
         assert_eq!(cfg["connect"]["timeout_ms"], -1);
@@ -740,13 +740,13 @@ mod tests {
 
     #[test]
     fn gossip_can_be_disabled_to_force_router_relay() {
-        let cfg = build_zenoh_config(&peer_spec(false, false));
+        let cfg = build_honez_config(&peer_spec(false, false));
         assert_eq!(cfg["scouting"]["gossip"]["enabled"], false);
     }
 
     #[test]
     fn probe_config_is_a_multicast_free_client() {
-        let cfg = build_zenoh_config(&ZenohConfigSpec {
+        let cfg = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Client,
             connect_endpoints: vec!["tcp/127.0.0.1:7448".to_string()],
             listen_endpoints: Vec::new(),
@@ -771,8 +771,8 @@ mod tests {
     fn client_listen_endpoints_land_under_the_client_key() {
         // No client listens, so this guards the per-role-map rule directly: a
         // client given a listen endpoint must have it under its own `client`
-        // key, not misfiled under `peer`, where zenoh would silently ignore it.
-        let cfg = build_zenoh_config(&ZenohConfigSpec {
+        // key, not misfiled under `peer`, where honez would silently ignore it.
+        let cfg = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Client,
             connect_endpoints: vec!["tcp/127.0.0.1:7448".to_string()],
             listen_endpoints: vec!["tcp/127.0.0.1:0".to_string()],
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn router_config_listens_under_router_key_with_router_timestamping() {
-        let cfg = build_zenoh_config(&ZenohConfigSpec {
+        let cfg = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Router,
             connect_endpoints: Vec::new(),
             listen_endpoints: vec!["tcp/0.0.0.0:7448".to_string()],
@@ -812,15 +812,15 @@ mod tests {
     }
 
     /// The wire shape the whole network-status feature rests on: a rendered
-    /// router config carries *exactly* the id it was given, under zenoh's own
-    /// `id` key, and zenoh accepts it. If this drifts, every router silently
+    /// router config carries *exactly* the id it was given, under honez's own
+    /// `id` key, and honez accepts it. If this drifts, every router silently
     /// falls back to a fresh random zid per start and the platform's session
     /// list becomes anonymous again.
     #[test]
     fn a_rendered_router_config_pins_exactly_the_id_it_was_given() {
         let id = test_router_id();
         let rendered = render_router_config(
-            ZenohNetProtocol::Tcp,
+            HonezNetProtocol::Tcp,
             "0.0.0.0",
             7448,
             true,
@@ -832,21 +832,21 @@ mod tests {
         let cfg: serde_json::Value =
             serde_json::from_str(&rendered).expect("a rendered router config is JSON");
         assert_eq!(cfg["id"], serde_json::json!(id.as_str()));
-        // And zenoh reads it back as the very id it will run under. Its config
+        // And honez reads it back as the very id it will run under. Its config
         // struct is `deny_unknown_fields`, so this also proves `id` is a real key
         // rather than one silently ignored.
-        let parsed = zenoh::config::Config::from_json5(&rendered)
+        let parsed = honez::config::Config::from_json5(&rendered)
             .expect("a rendered router config with a pinned id parses");
         let stored: serde_json::Value = serde_json::from_str(
             &parsed
                 .get_json("id")
-                .expect("zenoh exposes the configured id under its own `id` key"),
+                .expect("honez exposes the configured id under its own `id` key"),
         )
-        .expect("zenoh returns the id as JSON");
+        .expect("honez returns the id as JSON");
         assert_eq!(
             stored,
             serde_json::json!(id.as_str()),
-            "zenoh must run under the very id that was rendered, or the platform's \
+            "honez must run under the very id that was rendered, or the platform's \
              session list cannot be matched against it"
         );
     }
@@ -857,12 +857,12 @@ mod tests {
     #[test]
     fn session_configs_pin_no_id() {
         assert!(
-            build_zenoh_config(&peer_spec(true, true))
+            build_honez_config(&peer_spec(true, true))
                 .get("id")
                 .is_none()
         );
         assert!(
-            build_zenoh_config(&ZenohConfigSpec {
+            build_honez_config(&HonezConfigSpec {
                 mode: SessionMode::Client,
                 connect_endpoints: vec!["tcp/127.0.0.1:7448".to_string()],
                 listen_endpoints: Vec::new(),
@@ -879,12 +879,12 @@ mod tests {
     }
 
     #[test]
-    fn generated_session_configs_parse_as_zenoh_config() {
+    fn generated_session_configs_parse_as_honez_config() {
         // Guards the JSON5 schema: a malformed block would otherwise only
         // surface as a panic at session/router open.
         render_config(&peer_spec(true, true));
         render_config(&peer_spec(false, true));
-        render_probe_config(ZenohNetProtocol::Tcp, "0.0.0.0", 7448, None);
+        render_probe_config(HonezNetProtocol::Tcp, "0.0.0.0", 7448, None);
     }
 
     // ---- TLS rendering ----
@@ -897,7 +897,7 @@ mod tests {
     /// flaky across builds.)
     #[test]
     fn non_tls_spec_emits_no_transport_block() {
-        let value = build_zenoh_config(&peer_spec(false, true));
+        let value = build_honez_config(&peer_spec(false, true));
         assert!(
             value.get("transport").is_none(),
             "a non-TLS spec must not render a transport block: {value}"
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn tls_router_config_emits_listen_cert_and_key() {
         let spec = router_spec(
-            ZenohNetProtocol::Tls,
+            HonezNetProtocol::Tls,
             "0.0.0.0",
             7447,
             false,
@@ -919,7 +919,7 @@ mod tests {
             )),
             &test_router_id(),
         );
-        let cfg = build_zenoh_config(&spec);
+        let cfg = build_honez_config(&spec);
 
         // The endpoint scheme is `tls/`, driven by the protocol's Display.
         assert_eq!(cfg["listen"]["endpoints"]["router"][0], "tls/0.0.0.0:7447");
@@ -944,7 +944,7 @@ mod tests {
 
     #[test]
     fn tls_client_config_emits_root_ca_and_verify_name() {
-        let cfg = build_zenoh_config(&ZenohConfigSpec {
+        let cfg = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Client,
             connect_endpoints: vec!["tls/router.example:7443".to_string()],
             listen_endpoints: Vec::new(),
@@ -968,7 +968,7 @@ mod tests {
 
     #[test]
     fn mtls_client_config_emits_connect_identity_and_enables_mtls() {
-        let cfg = build_zenoh_config(&ZenohConfigSpec {
+        let cfg = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Client,
             connect_endpoints: vec!["tls/router.example:7447".to_string()],
             listen_endpoints: Vec::new(),
@@ -1005,8 +1005,8 @@ mod tests {
 
     #[test]
     fn mtls_listener_config_requires_client_certificates() {
-        let cfg = build_zenoh_config(&router_spec(
-            ZenohNetProtocol::Tls,
+        let cfg = build_honez_config(&router_spec(
+            HonezNetProtocol::Tls,
             "0.0.0.0",
             7447,
             false,
@@ -1038,13 +1038,13 @@ mod tests {
     /// renders for such a machine. Two divergences are deliberate and asserted:
     /// the daemon listens on the host it is configured with (not loopback only)
     /// so LAN nodes reach it, and it keeps gossip on so its own peers discover
-    /// each other. `adminspace` is never rendered: zenohd turns it on regardless
+    /// each other. `adminspace` is never rendered: honezd turns it on regardless
     /// when it loads a config file.
     #[test]
     fn enrolled_daemon_router_config_matches_the_platform_peer_shape() {
         let id = RouterId::parse("2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5").expect("a platform-shaped id");
         let rendered = render_router_config(
-            ZenohNetProtocol::Tcp,
+            HonezNetProtocol::Tcp,
             "0.0.0.0",
             7448,
             true,
@@ -1086,7 +1086,7 @@ mod tests {
         assert!(cfg.get("adminspace").is_none());
         assert!(cfg.get("namespace").is_none());
 
-        zenoh::config::Config::from_json5(&rendered).expect("zenoh accepts the enrolled shape");
+        honez::config::Config::from_json5(&rendered).expect("honez accepts the enrolled shape");
     }
 
     /// The keys of a rendered `transport.link.tls` block, sorted, so a test can
@@ -1103,12 +1103,12 @@ mod tests {
     }
 
     #[test]
-    fn rendered_tls_router_config_parses_as_zenoh_config() {
-        // The authoritative schema check: zenoh must accept the rendered
+    fn rendered_tls_router_config_parses_as_honez_config() {
+        // The authoritative schema check: honez must accept the rendered
         // `transport.link.tls` block (a wrong key would be silently dropped, so
-        // the real validation is the handshake integration test in tests/zenoh.rs).
+        // the real validation is the handshake integration test in tests/honez.rs).
         let s = render_router_config(
-            ZenohNetProtocol::Tls,
+            HonezNetProtocol::Tls,
             "0.0.0.0",
             7447,
             false,
@@ -1119,7 +1119,7 @@ mod tests {
             )),
             &test_router_id(),
         );
-        zenoh::config::Config::from_json5(&s).expect("rendered tls router config parses");
+        honez::config::Config::from_json5(&s).expect("rendered tls router config parses");
         assert!(s.contains("tls/0.0.0.0:7447"));
     }
 
@@ -1129,11 +1129,11 @@ mod tests {
         // `tls/` connect endpoint federating it to a remote router, trusting
         // that router via a CA and presenting no identity of its own.
         let s = render_router_config(
-            ZenohNetProtocol::Tcp,
+            HonezNetProtocol::Tcp,
             "0.0.0.0",
             7448,
             true,
-            vec!["tls/cap.zenoh.localhost:7443".to_string()],
+            vec!["tls/cap.honez.localhost:7443".to_string()],
             Some(TlsConfig::client(PathBuf::from("/certs/ca.pem"))),
             &test_router_id(),
         );
@@ -1147,7 +1147,7 @@ mod tests {
         // remote restart/reprovision is recovered (reconnect ⇒ `timeout_ms: -1`).
         assert_eq!(
             cfg["connect"]["endpoints"][0],
-            "tls/cap.zenoh.localhost:7443"
+            "tls/cap.honez.localhost:7443"
         );
         assert_eq!(cfg["connect"]["timeout_ms"], -1);
         assert_eq!(cfg["connect"]["exit_on_failure"], false);
@@ -1158,32 +1158,32 @@ mod tests {
         assert_eq!(tls["verify_name_on_connect"], true);
         assert!(tls.get("listen_certificate").is_none());
 
-        // And the whole thing is a config zenoh accepts.
-        zenoh::config::Config::from_json5(&s).expect("federated router config parses");
+        // And the whole thing is a config honez accepts.
+        honez::config::Config::from_json5(&s).expect("federated router config parses");
     }
 
     // ---- The wait of a message that may drop ----
 
-    /// The wait zenoh reads from the rendered `spec`, as JSON text.
-    fn wait_before_drop_zenoh_reads(spec: &ZenohConfigSpec) -> String {
+    /// The wait honez reads from the rendered `spec`, as JSON text.
+    fn wait_before_drop_honez_reads(spec: &HonezConfigSpec) -> String {
         wait_before_drop_in(&render_config(spec))
     }
 
-    /// The wait zenoh reads from a peer config with `drop_wait`, as JSON
+    /// The wait honez reads from a peer config with `drop_wait`, as JSON
     /// text.
     fn peer_wait_before_drop(drop_wait: DropWait) -> String {
-        wait_before_drop_zenoh_reads(&ZenohConfigSpec {
+        wait_before_drop_honez_reads(&HonezConfigSpec {
             drop_wait,
             ..peer_spec(true, true)
         })
     }
 
     /// A harness config holds a message that may drop for
-    /// [`HARNESS_DROP_WAIT`], under the key zenoh reads the wait from. Zenoh's
+    /// [`HARNESS_DROP_WAIT`], under the key honez reads the wait from. Honez's
     /// config refuses a key it does not know, and the wait is read back from
-    /// the parsed config, so a key zenoh ignores cannot pass.
+    /// the parsed config, so a key honez ignores cannot pass.
     #[test]
-    fn a_harness_config_renders_the_drop_wait_that_zenoh_reads() {
+    fn a_harness_config_renders_the_drop_wait_that_honez_reads() {
         assert_eq!(
             peer_wait_before_drop(DropWait::Harness),
             "1000000",
@@ -1191,10 +1191,10 @@ mod tests {
         );
     }
 
-    /// A wait of the caller's choice renders as it is. A wait that zenoh's
+    /// A wait of the caller's choice renders as it is. A wait that honez's
     /// config cannot hold renders as the longest one it holds.
     #[test]
-    fn a_wait_of_the_callers_choice_renders_up_to_the_longest_one_zenoh_holds() {
+    fn a_wait_of_the_callers_choice_renders_up_to_the_longest_one_honez_holds() {
         assert_eq!(
             peer_wait_before_drop(DropWait::UpTo(Duration::from_secs(3600))),
             "3600000000",
@@ -1206,21 +1206,21 @@ mod tests {
         );
     }
 
-    /// A deployed config renders no transmit key, so zenoh keeps its own
+    /// A deployed config renders no transmit key, so honez keeps its own
     /// wait, which is far shorter than the harness one.
     #[test]
-    fn a_deployed_config_keeps_the_drop_wait_of_zenoh() {
-        let cfg = build_zenoh_config(&peer_spec(true, true));
+    fn a_deployed_config_keeps_the_drop_wait_of_honez() {
+        let cfg = build_honez_config(&peer_spec(true, true));
         assert!(
             cfg.get("transport").is_none(),
             "a deployed plaintext config renders no transport block: {cfg}"
         );
-        let zenoh_wait = zenoh_wait_before_drop();
-        assert_eq!(peer_wait_before_drop(DropWait::Deployed), zenoh_wait);
-        let zenoh_wait = Duration::from_micros(zenoh_wait.parse().expect("microseconds"));
+        let honez_wait = honez_wait_before_drop();
+        assert_eq!(peer_wait_before_drop(DropWait::Deployed), honez_wait);
+        let honez_wait = Duration::from_micros(honez_wait.parse().expect("microseconds"));
         assert!(
-            zenoh_wait < HARNESS_DROP_WAIT,
-            "the harness wait must be the longer one: zenoh waits {zenoh_wait:?}"
+            honez_wait < HARNESS_DROP_WAIT,
+            "the harness wait must be the longer one: honez waits {honez_wait:?}"
         );
     }
 
@@ -1228,10 +1228,10 @@ mod tests {
     /// block: neither replaces the other.
     #[test]
     fn a_tls_config_keeps_its_tls_block_beside_the_drop_wait() {
-        let spec = ZenohConfigSpec {
+        let spec = HonezConfigSpec {
             drop_wait: DropWait::Harness,
             ..router_spec(
-                ZenohNetProtocol::Tls,
+                HonezNetProtocol::Tls,
                 "0.0.0.0",
                 7447,
                 false,
@@ -1244,12 +1244,12 @@ mod tests {
             )
         };
 
-        let cfg = build_zenoh_config(&spec);
+        let cfg = build_honez_config(&spec);
         assert_eq!(
             cfg["transport"]["link"]["tls"]["listen_certificate"],
             "/certs/leaf.pem"
         );
-        assert_eq!(wait_before_drop_zenoh_reads(&spec), "1000000");
+        assert_eq!(wait_before_drop_honez_reads(&spec), "1000000");
     }
 
     // ---- Workspace session namespace rendering ----
@@ -1257,24 +1257,24 @@ mod tests {
     /// The `namespace` key is rendered for application sessions (`Peer`/`Client`)
     /// and only for them: it is a session-level field, so a router (which only
     /// forwards between faces) must never carry one. A namespaced spec must also
-    /// still parse as a real zenoh config.
+    /// still parse as a real honez config.
     #[test]
     fn namespace_rendered_for_sessions_never_for_router() {
         let ns = Namespace::parse("550e8400-e29b-41d4-a716-446655440000").unwrap();
 
         // Peer session: namespace present with the workspace value.
-        let peer = build_zenoh_config(&ZenohConfigSpec {
+        let peer = build_honez_config(&HonezConfigSpec {
             namespace: Some(ns.clone()),
             ..peer_spec(true, true)
         });
         assert_eq!(peer["namespace"], ns.as_str());
-        render_config(&ZenohConfigSpec {
+        render_config(&HonezConfigSpec {
             namespace: Some(ns.clone()),
             ..peer_spec(true, true)
         });
 
         // Client session: namespace present.
-        let client = build_zenoh_config(&ZenohConfigSpec {
+        let client = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Client,
             connect_endpoints: vec!["tcp/127.0.0.1:7448".to_string()],
             listen_endpoints: Vec::new(),
@@ -1289,7 +1289,7 @@ mod tests {
 
         // Router: even when a namespace is supplied it is NOT rendered, because a
         // router never opens an application session.
-        let router = build_zenoh_config(&ZenohConfigSpec {
+        let router = build_honez_config(&HonezConfigSpec {
             mode: SessionMode::Router,
             connect_endpoints: Vec::new(),
             listen_endpoints: vec!["tcp/0.0.0.0:7448".to_string()],
@@ -1306,7 +1306,7 @@ mod tests {
         );
 
         // A session with no namespace omits the key entirely.
-        let bare = build_zenoh_config(&peer_spec(false, true));
+        let bare = build_honez_config(&peer_spec(false, true));
         assert!(bare.get("namespace").is_none());
     }
 }

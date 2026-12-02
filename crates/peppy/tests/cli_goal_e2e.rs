@@ -3,12 +3,12 @@
 //! the goal of a process that is gone, and a Ctrl-C of a command cancels its
 //! goal.
 //!
-//! Linux only: the managed zenohd is what lets a second process reach the
+//! Linux only: the managed honezd is what lets a second process reach the
 //! daemon.
 
 #![cfg(target_os = "linux")]
 
-use super::common::{ZenohDaemon, install_node_manifest, poll_for, publish_repo_index};
+use super::common::{HonezDaemon, install_node_manifest, poll_for, publish_repo_index};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -31,12 +31,12 @@ const DEFAULT_REPOSITORIES: &str =
 
 /// Boots a daemon that excludes the default repositories and reads the fs
 /// repository `repository`.
-fn boot(repository: &Path) -> ZenohDaemon {
+fn boot(repository: &Path) -> HonezDaemon {
     let repositories = format!(
         r#"[{{ id: 1, type: "fs", path: {:?} }}]"#,
         repository.display().to_string()
     );
-    ZenohDaemon::boot(CORE_NODE_NAME, "", &[], move |dirs| {
+    HonezDaemon::boot(CORE_NODE_NAME, "", &[], move |dirs| {
         std::fs::write(
             dirs.conf_dir().join("excluded_repositories.json5"),
             DEFAULT_REPOSITORIES,
@@ -51,7 +51,7 @@ fn boot(repository: &Path) -> ZenohDaemon {
 /// and a launcher of one instance of it, which the repository caches
 /// resolve. Returns the nodes directory, which holds both, and the
 /// launcher.
-fn write_the_waiting_launch(daemon: &ZenohDaemon) -> (tempfile::TempDir, PathBuf) {
+fn write_the_waiting_launch(daemon: &HonezDaemon) -> (tempfile::TempDir, PathBuf) {
     let manifest = format!(
         r#"{{
             peppy_schema: "node/v1",
@@ -77,12 +77,12 @@ fn write_the_waiting_launch(daemon: &ZenohDaemon) -> (tempfile::TempDir, PathBuf
 }
 
 /// Whether `peppy stack list` on `daemon` lists the instance of the launch.
-fn lists_the_instance(daemon: &ZenohDaemon) -> bool {
+fn lists_the_instance(daemon: &HonezDaemon) -> bool {
     daemon.peppy(&["stack", "list"]).contains(INSTANCE_ID)
 }
 
 /// Starts `peppy` with `args` against `daemon` as a process of its own.
-fn spawn_peppy(daemon: &ZenohDaemon, args: &[&str]) -> Child {
+fn spawn_peppy(daemon: &HonezDaemon, args: &[&str]) -> Child {
     daemon
         .peppy_command(args)
         .stdout(Stdio::piped())
@@ -162,7 +162,7 @@ impl PrintedLines {
 }
 
 /// A launch log of `daemon` that holds `text`.
-fn launch_log_holding(daemon: &ZenohDaemon, text: &str) -> Option<PathBuf> {
+fn launch_log_holding(daemon: &HonezDaemon, text: &str) -> Option<PathBuf> {
     std::fs::read_dir(daemon.dirs().logs_dir_launch())
         .ok()?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))

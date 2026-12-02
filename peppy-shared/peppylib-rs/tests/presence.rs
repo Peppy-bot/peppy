@@ -6,7 +6,7 @@ use std::time::Duration;
 use peppylib::{
     CoreNodePresence, CoreNodePresenceMessenger, LivelinessEvent, LivelinessWatch, MessengerHandle,
 };
-use pmi::ZenohAdapter;
+use pmi::HonezAdapter;
 
 use common::get_client_server;
 
@@ -111,10 +111,10 @@ async fn presence_facade_rejects_wildcard_identity_segments() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn presence_facade_round_trips_over_zenoh() {
-    let router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+async fn presence_facade_round_trips_over_honez() {
+    let router = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("start zenoh router");
+        .expect("start honez router");
     let first_handle = MessengerHandle::connect(&router.host, router.port)
         .await
         .expect("connect first daemon");

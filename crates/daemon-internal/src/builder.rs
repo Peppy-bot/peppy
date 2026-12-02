@@ -17,7 +17,7 @@ use pmi::MessengerAdapter;
 use pmi::MockAdapter;
 use pmi::RouterId;
 use pmi::SubscriberBufferSizes;
-use pmi::{ZenohAdapter, ZenohNetProtocol};
+use pmi::{HonezAdapter, HonezNetProtocol};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +27,7 @@ use tracing::{info, warn};
 
 const DEFAULT_NODE_STARTUP_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// The address that the managed zenoh router listens on: the loopback
+/// The address that the managed honez router listens on: the loopback
 /// interface. Each client of the router is on this machine: the command
 /// line, the processes of the nodes, the containers of Linux (which share the
 /// network of the host), and the containers of macOS (whose Lima VM reaches
@@ -35,7 +35,7 @@ const DEFAULT_NODE_STARTUP_TIMEOUT: Duration = Duration::from_mins(10);
 /// machine reach this machine through the link that this router dials to the
 /// cloud router of the project. The transport of this listener has no
 /// authentication, so no host of the network can connect to it. An operator
-/// who wants a router that the network reaches runs one (`zenoh.external`)
+/// who wants a router that the network reaches runs one (`honez.external`)
 /// or pins its config (`ZENOH_CONFIG`).
 const MANAGED_ROUTER_LISTEN_HOST: &str = config::consts::DEFAULT_MESSAGING_HOST;
 
@@ -72,10 +72,10 @@ pub(crate) struct ServeCommandBuilder {
     /// certificate of the enrollment. `None`: the core node takes no
     /// call of another machine.
     machine_certificate: Option<MachineCertificate>,
-    /// The managed zenoh router of this generation, set by
+    /// The managed honez router of this generation, set by
     /// [`with_messaging_router`](Self::with_messaging_router). `None` for an
     /// external router (the operator owns its identity and its federation) and
-    /// for the non-zenoh engines, which arm no federation task and bind no
+    /// for the non-honez engines, which arm no federation task and bind no
     /// control socket.
     managed_router: Option<ManagedRouter>,
     /// The shared coordinator token for this generation: cloned into every serve
@@ -98,10 +98,10 @@ struct MessagingChannels {
     core_node_done_tx: watch::Sender<bool>,
 }
 
-/// What [`ServeCommandBuilder::build`] needs to know about a managed zenoh
+/// What [`ServeCommandBuilder::build`] needs to know about a managed honez
 /// router.
 struct ManagedRouter {
-    /// The router's transport identity: the enrollment's zenoh id when
+    /// The router's transport identity: the enrollment's honez id when
     /// enrolled, a fresh per-boot id otherwise. Recorded in [`DaemonState`] so
     /// the CLI can tell the generation it poked from the one that replaced it.
     router_id: RouterId,
@@ -126,7 +126,7 @@ impl ServeCommandBuilder {
             peppy_dirs,
             peppy_config: PeppyConfig::default(),
             // The identity of the mock/other engines, which read no enrollment;
-            // the zenoh path overwrites this in `with_messaging_router`.
+            // the honez path overwrites this in `with_messaging_router`.
             identity: FederationIdentity::of(None),
             machine_certificate: None,
             managed_router: None,
@@ -154,13 +154,13 @@ impl ServeCommandBuilder {
             .map(|messaging| Arc::clone(&messaging.messenger))
     }
 
-    /// Selects the messaging engine (`zenoh`, or `mock`, which an unknown
+    /// Selects the messaging engine (`honez`, or `mock`, which an unknown
     /// engine also falls back to with a warning) and adds the messaging router
     /// task, which carries the messages between the nodes and between the
     /// nodes and the daemon.
     pub(crate) fn with_messaging_router(mut self, engine: &str) -> Result<Self> {
         let adapter = match engine.to_lowercase().as_str() {
-            "zenoh" => MessengerAdapter::Zenoh(self.build_zenoh_adapter()?),
+            "honez" => MessengerAdapter::Honez(self.build_honez_adapter()?),
             "mock" => MessengerAdapter::Mock(MockAdapter::default()),
             other => {
                 warn!(target: "daemon::serve", "Unsupported messaging engine '{}', using mock", other);
@@ -193,16 +193,16 @@ impl ServeCommandBuilder {
         Ok(self)
     }
 
-    /// Builds the zenoh adapter of this generation and records the identity
+    /// Builds the honez adapter of this generation and records the identity
     /// the enrollment on disk gives it.
-    fn build_zenoh_adapter(&mut self) -> Result<ZenohAdapter> {
-        // Reconnecting session: if the router watchdog respawns zenohd,
+    fn build_honez_adapter(&mut self) -> Result<HonezAdapter> {
+        // Reconnecting session: if the router watchdog respawns honezd,
         // the daemon's own session re-establishes (and re-declares the
         // core node's services) instead of going silent. The session's
         // topology (peer vs router-relay) and subscriber buffer sizes come
         // from the daemon-global config read at startup.
         let subscriber_buffers =
-            SubscriberBufferSizes::from(self.peppy_config.zenoh.subscriber_buffers());
+            SubscriberBufferSizes::from(self.peppy_config.honez.subscriber_buffers());
 
         // This generation's identity comes from the enrollment on disk:
         // not enrolled means a standalone router under `local`; enrolled
@@ -221,10 +221,10 @@ impl ServeCommandBuilder {
             enrollment.as_ref(),
         )?;
 
-        let gossip = self.peppy_config.zenoh.gossip();
+        let gossip = self.peppy_config.honez.gossip();
         let external_endpoint = self
             .peppy_config
-            .zenoh
+            .honez
             .external_endpoint()
             .map(str::to_string);
         let adapter = match external_endpoint {
@@ -232,7 +232,7 @@ impl ServeCommandBuilder {
             // federation; only the session namespace follows the
             // enrollment here.
             Some(endpoint) => {
-                ZenohAdapter::with_external_router(&endpoint, gossip, subscriber_buffers)?
+                HonezAdapter::with_external_router(&endpoint, gossip, subscriber_buffers)?
             }
             None => self.managed_router_adapter(enrollment.as_ref(), gossip, subscriber_buffers)?,
         };
@@ -241,7 +241,7 @@ impl ServeCommandBuilder {
             .with_namespace(Some(self.identity.namespace.clone())))
     }
 
-    /// Builds the managed zenoh router: standalone under a per-boot id when
+    /// Builds the managed honez router: standalone under a per-boot id when
     /// not enrolled; under the platform-minted id, dialing the project's cloud
     /// router over mutual TLS, when enrolled. Records the router for
     /// [`Self::build`] to arm the federation task and the control socket.
@@ -250,7 +250,7 @@ impl ServeCommandBuilder {
         enrollment: Option<&Enrollment>,
         gossip: bool,
         subscriber_buffers: SubscriberBufferSizes,
-    ) -> Result<ZenohAdapter> {
+    ) -> Result<HonezAdapter> {
         let (router_id, connect_endpoints, tls) = match enrollment {
             Some(enrollment) => {
                 if enrollment.certificate.is_expired(auth::storage::now_unix()) {
@@ -263,15 +263,15 @@ impl ServeCommandBuilder {
                 }
                 let (locator, tls) = enrollment.federation_target();
                 (
-                    enrollment.document.zenoh_id.clone(),
+                    enrollment.document.honez_id.clone(),
                     vec![locator],
                     Some(tls),
                 )
             }
             None => (RouterId::generate(), Vec::new(), None),
         };
-        let adapter = ZenohAdapter::with_router(
-            ZenohNetProtocol::Tcp,
+        let adapter = HonezAdapter::with_router(
+            HonezNetProtocol::Tcp,
             MANAGED_ROUTER_LISTEN_HOST,
             extract_messaging_port(),
             gossip,
@@ -377,11 +377,11 @@ impl ServeCommandBuilder {
             .composite_command
             .add_async_command(Box::new(core_node));
 
-        // The federation task and its control socket (managed zenoh only). The
+        // The federation task and its control socket (managed honez only). The
         // router already boots federated or standalone from the enrollment; the
         // task answers `peppy platform enroll`/`unenroll` pokes by restarting the
         // generation when the enrollment changed its identity and by verifying
-        // the link when it did not. External zenoh and the mock engine have no
+        // the link when it did not. External honez and the mock engine have no
         // control channel and never restart through this path.
         let mut restart_rx: Option<watch::Receiver<bool>> = None;
         if let Some(router) = self.managed_router.take() {
@@ -614,10 +614,10 @@ mod tests {
     /// copies its host + port into `DaemonState`.
     #[test]
     fn external_router_endpoint_flows_from_config_through_builder_into_daemon_state() {
-        const ENDPOINT: &str = "tcp/zenoh-router.regression.test:17555";
+        const ENDPOINT: &str = "tcp/honez-router.regression.test:17555";
         let peppy_config = PeppyConfig {
-            zenoh: daemon_config::peppy_config::ZenohConfig::External(
-                daemon_config::peppy_config::ExternalZenohConfig {
+            honez: daemon_config::peppy_config::HonezConfig::External(
+                daemon_config::peppy_config::ExternalHonezConfig {
                     endpoint: ENDPOINT.to_string(),
                 },
             ),
@@ -627,7 +627,7 @@ mod tests {
         let builder =
             ServeCommandBuilder::new("/unused", "regression-git-hash", PeppyDirs::new("/unused"))
                 .with_peppy_config(peppy_config)
-                .with_messaging_router("zenoh")
+                .with_messaging_router("honez")
                 .expect("build external messaging adapter without starting it");
         assert!(
             builder.managed_router.is_none(),
@@ -639,13 +639,13 @@ mod tests {
         let messenger = messenger.blocking_lock();
 
         let adapter = match &messenger.adapter {
-            MessengerAdapter::Zenoh(adapter) => adapter,
-            MessengerAdapter::Mock(_) => panic!("zenoh config must select the Zenoh adapter"),
+            MessengerAdapter::Honez(adapter) => adapter,
+            MessengerAdapter::Mock(_) => panic!("honez config must select the Honez adapter"),
         };
         assert_eq!(adapter.client_locator().to_string(), ENDPOINT);
         assert_eq!(
             adapter.client_endpoint(),
-            ("zenoh-router.regression.test", 17555)
+            ("honez-router.regression.test", 17555)
         );
         assert!(
             !messenger.router_config_is_pinned(),
@@ -664,7 +664,7 @@ mod tests {
                 .map(|router| router.router_id.clone()),
             "/peppy/credentials/command_line.key".into(),
         );
-        assert_eq!(state.messaging_host, "zenoh-router.regression.test");
+        assert_eq!(state.messaging_host, "honez-router.regression.test");
         assert_eq!(state.messaging_port, 17555);
         assert_eq!(
             state.router_id, None,
@@ -678,14 +678,14 @@ mod tests {
 
     fn managed_builder(data_root: &std::path::Path) -> ServeCommandBuilder {
         let peppy_config = PeppyConfig {
-            zenoh: daemon_config::peppy_config::ZenohConfig::Managed(
-                daemon_config::peppy_config::ManagedZenohConfig::default(),
+            honez: daemon_config::peppy_config::HonezConfig::Managed(
+                daemon_config::peppy_config::ManagedHonezConfig::default(),
             ),
             ..PeppyConfig::default()
         };
         ServeCommandBuilder::new("/unused", "regression-git-hash", PeppyDirs::new(data_root))
             .with_peppy_config(peppy_config)
-            .with_messaging_router("zenoh")
+            .with_messaging_router("honez")
             .expect("build managed messaging adapter without starting it")
     }
 
@@ -758,9 +758,9 @@ mod tests {
         let data_root = tempfile::tempdir().expect("temp data root");
         write_enrollment(data_root.path());
         let peppy_config = PeppyConfig {
-            zenoh: daemon_config::peppy_config::ZenohConfig::External(
-                daemon_config::peppy_config::ExternalZenohConfig {
-                    endpoint: "tcp/zenoh-router.regression.test:17555".to_string(),
+            honez: daemon_config::peppy_config::HonezConfig::External(
+                daemon_config::peppy_config::ExternalHonezConfig {
+                    endpoint: "tcp/honez-router.regression.test:17555".to_string(),
                 },
             ),
             ..PeppyConfig::default()
@@ -772,7 +772,7 @@ mod tests {
             PeppyDirs::new(data_root.path()),
         )
         .with_peppy_config(peppy_config)
-        .with_messaging_router("zenoh")
+        .with_messaging_router("honez")
         .expect("build external messaging adapter without starting it");
 
         assert!(builder.managed_router.is_none());
@@ -795,15 +795,15 @@ mod tests {
         std::fs::create_dir_all(dirs.peer_dir()).unwrap();
         std::fs::write(dirs.peer_dir().join("enrollment.json5"), "{ version: 2 }").unwrap();
         let peppy_config = PeppyConfig {
-            zenoh: daemon_config::peppy_config::ZenohConfig::Managed(
-                daemon_config::peppy_config::ManagedZenohConfig::default(),
+            honez: daemon_config::peppy_config::HonezConfig::Managed(
+                daemon_config::peppy_config::ManagedHonezConfig::default(),
             ),
             ..PeppyConfig::default()
         };
 
         let Err(err) = ServeCommandBuilder::new("/unused", "hash", dirs)
             .with_peppy_config(peppy_config)
-            .with_messaging_router("zenoh")
+            .with_messaging_router("honez")
         else {
             panic!("a malformed enrollment must fail startup");
         };

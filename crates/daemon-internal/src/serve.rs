@@ -109,7 +109,7 @@ pub(crate) struct Serve {
     /// `handle_conn` (after it has written, or failed to write, the
     /// `Restarting` ack) makes the coordinator record
     /// [`ServeOutcome::Restart`]. `None` when no federation control task exists
-    /// (an external zenoh router or the mock engine).
+    /// (an external honez router or the mock engine).
     restart_rx: Option<watch::Receiver<bool>>,
 }
 
@@ -321,7 +321,7 @@ impl Serve {
 pub struct ServeOptions {
     /// The working root the core node resolves node sources against.
     pub root_dir: PathBuf,
-    /// Messaging engine: `"zenoh"` or `"mock"` (an unknown value warns and
+    /// Messaging engine: `"honez"` or `"mock"` (an unknown value warns and
     /// falls back to mock).
     pub messaging_engine: String,
     /// Explicit core-node name; `None` falls back to `core_node_name` in
@@ -466,7 +466,7 @@ fn finalize_before_restart(router_adopted: bool) {
 
     // Verify the messaging listen endpoint is free before the next generation's
     // start_router. The local router listens on TCP only (`tcp/`); if the old
-    // zenohd has not released the port after a short bounded retry the in-process
+    // honezd has not released the port after a short bounded retry the in-process
     // loop cannot recover, so exit for the supervisor rather than spin.
     let port = crate::builder::extract_messaging_port();
     if !wait_port_free(port, Duration::from_secs(5)) {

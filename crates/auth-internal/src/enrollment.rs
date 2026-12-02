@@ -12,7 +12,7 @@
 //!   the project CA. The daemon gives it with the leaf to the daemons of the
 //!   other machines of the project, which check the leaf against their own
 //!   `ca.crt` through it ([`crate::machine_proof`]).
-//! * `zenohd.platform.json5`: the peer config the platform rendered, kept for
+//! * `honezd.platform.json5`: the peer config the platform rendered, kept for
 //!   inspection only. The daemon renders its own config from the document.
 //!
 //! The daemon reads the directory at startup and on every control-socket poke;
@@ -20,14 +20,14 @@
 //! ([`crate::renewal`]) replaces the certificates and the document, and leaves
 //! the key as it is. An absent `enrollment.json5` means "not enrolled", and a
 //! present one is parsed in full before anything uses it: an unsupported
-//! version, an id zenoh would refuse, a missing key file, or a leaf that is not
+//! version, an id honez would refuse, a missing key file, or a leaf that is not
 //! a certificate fails the load rather than reaching a router.
 
 use std::path::{Path, PathBuf};
 
 use config::namespace::Namespace;
 use daemon_config::consts::PeppyDirs;
-use pmi::{ConnectIdentity, RouterId, TlsConfig, ZenohEndpoint, ZenohNetProtocol};
+use pmi::{ConnectIdentity, RouterId, TlsConfig, HonezEndpoint, HonezNetProtocol};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,7 @@ const PEER_KEY_FILE: &str = "peer.key";
 pub const PEER_CERTIFICATE_FILE: &str = "peer.crt";
 const TRUST_ANCHOR_FILE: &str = "ca.crt";
 const CHAIN_FILE: &str = "chain.crt";
-const PLATFORM_ZENOH_CONFIG_FILE: &str = "zenohd.platform.json5";
+const PLATFORM_HONEZ_CONFIG_FILE: &str = "honezd.platform.json5";
 
 /// Where the enrolled machine's router dials: the project's cloud router.
 ///
@@ -67,8 +67,8 @@ struct RawRouterEndpoint {
 
 impl RouterEndpoint {
     pub fn parse(host: &str, port: u16) -> Result<Self> {
-        let locator = format!("{}/{host}:{port}", ZenohNetProtocol::Tls);
-        let endpoint: ZenohEndpoint = locator
+        let locator = format!("{}/{host}:{port}", HonezNetProtocol::Tls);
+        let endpoint: HonezEndpoint = locator
             .parse()
             .map_err(|e| Error::Auth(format!("invalid router endpoint {locator:?}: {e}")))?;
         Ok(Self {
@@ -87,7 +87,7 @@ impl RouterEndpoint {
 
     /// The `tls/<host>:<port>` locator the router's `connect` block dials.
     pub fn locator(&self) -> String {
-        format!("{}/{}:{}", ZenohNetProtocol::Tls, self.host, self.port)
+        format!("{}/{}:{}", HonezNetProtocol::Tls, self.host, self.port)
     }
 }
 
@@ -126,7 +126,7 @@ pub struct EnrollmentDocument {
     /// The transport identity the daemon's router runs under. The platform
     /// marks the peer connected only while a session with exactly this id is
     /// present, so the daemon never mints its own while enrolled.
-    pub zenoh_id: RouterId,
+    pub honez_id: RouterId,
     /// The project's routing namespace, applied to every application session
     /// the daemon and its nodes open.
     pub namespace: Namespace,
@@ -234,7 +234,7 @@ pub struct IssuedMaterial {
     pub trust_anchor_pem: String,
     /// The chain above the leaf, kept for inspection.
     pub chain_pem: String,
-    pub platform_zenoh_config: String,
+    pub platform_honez_config: String,
 }
 
 impl IssuedMaterial {
@@ -254,7 +254,7 @@ impl IssuedMaterial {
             project_id: project_id.to_string(),
             peer_id: enrolled.peer.id.clone(),
             peer_name: enrolled.peer.name.clone(),
-            zenoh_id: enrolled.zenoh_id.clone(),
+            honez_id: enrolled.honez_id.clone(),
             namespace: enrolled.namespace.clone(),
             router: enrolled.address.clone(),
             enrolled_at,
@@ -264,12 +264,12 @@ impl IssuedMaterial {
 
     /// The material of a renewal of `enrolled`, from the platform's answer. A
     /// renewal gives a new leaf to the same peer: an answer that names a
-    /// different peer, zenoh id, namespace or router address is refused,
+    /// different peer, honez id, namespace or router address is refused,
     /// because the running daemon cannot take any of them without a restart.
     pub fn for_renewal(enrolled: &EnrollmentDocument, renewed: RouterPeerEnrolled) -> Result<Self> {
         let differences = [
             ("peer id", renewed.peer.id != enrolled.peer_id),
-            ("zenoh id", renewed.zenoh_id != enrolled.zenoh_id),
+            ("honez id", renewed.honez_id != enrolled.honez_id),
             ("namespace", renewed.namespace != enrolled.namespace),
             ("router address", renewed.address != enrolled.router),
         ];
@@ -294,7 +294,7 @@ impl IssuedMaterial {
             peer_certificate_pem: issued.certificate,
             trust_anchor_pem: issued.trust_anchor,
             chain_pem: issued.chain,
-            platform_zenoh_config: issued.zenoh_config,
+            platform_honez_config: issued.honez_config,
         })
     }
 }
@@ -396,7 +396,7 @@ fn publish_issued(peer_dir: &Path, issued: &IssuedMaterial) -> Result<()> {
         (PEER_CERTIFICATE_FILE, &issued.peer_certificate_pem),
         (TRUST_ANCHOR_FILE, &issued.trust_anchor_pem),
         (CHAIN_FILE, &issued.chain_pem),
-        (PLATFORM_ZENOH_CONFIG_FILE, &issued.platform_zenoh_config),
+        (PLATFORM_HONEZ_CONFIG_FILE, &issued.platform_honez_config),
     ] {
         document::publish(&peer_dir.join(file), content)?;
     }
@@ -428,13 +428,13 @@ pub struct FederationIdentity {
 }
 
 impl FederationIdentity {
-    /// The identity `enrollment` prescribes: the project namespace and zenoh
+    /// The identity `enrollment` prescribes: the project namespace and honez
     /// id when enrolled, `local` and no pinned id otherwise.
     pub fn of(enrollment: Option<&Enrollment>) -> Self {
         match enrollment {
             Some(enrollment) => Self {
                 namespace: enrollment.document.namespace.clone(),
-                router_id: Some(enrollment.document.zenoh_id.clone()),
+                router_id: Some(enrollment.document.honez_id.clone()),
             },
             None => Self {
                 namespace: Namespace::local(),
@@ -484,9 +484,9 @@ mod tests {
             certificate: leaf_pem(ISSUED_AT, EXPIRES_AT),
             chain: certificate("issuer"),
             trust_anchor: certificate("ca"),
-            zenoh_id: RouterId::parse(ZID).unwrap(),
+            honez_id: RouterId::parse(ZID).unwrap(),
             namespace: Namespace::parse(PROJECT).unwrap(),
-            zenoh_config: "{ mode: \"router\" }".into(),
+            honez_config: "{ mode: \"router\" }".into(),
         }
     }
 
@@ -497,7 +497,7 @@ mod tests {
         renewed.certificate = leaf_pem(ISSUED_AT + 60 * DAY, EXPIRES_AT + 60 * DAY);
         renewed.chain = certificate("renewed issuer");
         renewed.trust_anchor = certificate("renewed ca");
-        renewed.zenoh_config = "{ mode: \"router\", renewed: true }".into();
+        renewed.honez_config = "{ mode: \"router\", renewed: true }".into();
         renewed
     }
 
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(doc.project_id, PROJECT);
         assert_eq!(doc.peer_id, "peer-1");
         assert_eq!(doc.peer_name, "robot-7");
-        assert_eq!(doc.zenoh_id.as_str(), ZID);
+        assert_eq!(doc.honez_id.as_str(), ZID);
         assert_eq!(doc.namespace.as_str(), PROJECT);
         assert_eq!(doc.router.host(), ROUTER_HOST);
         assert_eq!(doc.router.port(), 7447);
@@ -603,8 +603,8 @@ mod tests {
         type Change = fn(&mut RouterPeerEnrolled);
         let cases: [(&str, Change); 4] = [
             ("peer id", |answer| answer.peer.id = "peer-2".into()),
-            ("zenoh id", |answer| {
-                answer.zenoh_id = RouterId::parse("7f3a9c1e").unwrap();
+            ("honez id", |answer| {
+                answer.honez_id = RouterId::parse("7f3a9c1e").unwrap();
             }),
             ("namespace", |answer| {
                 answer.namespace =
@@ -670,8 +670,8 @@ mod tests {
             bundle.issued.chain_pem
         );
         assert_eq!(
-            std::fs::read_to_string(dirs.peer_dir().join(PLATFORM_ZENOH_CONFIG_FILE)).unwrap(),
-            bundle.issued.platform_zenoh_config
+            std::fs::read_to_string(dirs.peer_dir().join(PLATFORM_HONEZ_CONFIG_FILE)).unwrap(),
+            bundle.issued.platform_honez_config
         );
         assert_eq!(
             FederationIdentity::on_disk(&dirs).unwrap(),
@@ -728,8 +728,8 @@ mod tests {
         assert_eq!(read(TRUST_ANCHOR_FILE), certificate("renewed ca"));
         assert_eq!(read(CHAIN_FILE), certificate("renewed issuer"));
         assert_eq!(
-            read(PLATFORM_ZENOH_CONFIG_FILE),
-            renewed.platform_zenoh_config
+            read(PLATFORM_HONEZ_CONFIG_FILE),
+            renewed.platform_honez_config
         );
         #[cfg(unix)]
         {
@@ -757,7 +757,7 @@ mod tests {
             PEER_CERTIFICATE_FILE,
             TRUST_ANCHOR_FILE,
             CHAIN_FILE,
-            PLATFORM_ZENOH_CONFIG_FILE,
+            PLATFORM_HONEZ_CONFIG_FILE,
         ] {
             let mode = std::fs::metadata(dirs.peer_dir().join(name))
                 .unwrap()
@@ -795,7 +795,7 @@ mod tests {
 
     /// The identity of an unenrolled generation is `local` with no pinned id;
     /// a generation matches it under any per-boot id. An enrolled identity is
-    /// matched by its namespace and its zenoh id together.
+    /// matched by its namespace and its honez id together.
     #[test]
     fn the_identity_follows_the_enrollment_and_pins_the_id_only_when_enrolled() {
         let local = Namespace::local();

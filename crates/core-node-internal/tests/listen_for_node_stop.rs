@@ -463,7 +463,7 @@ async fn node_stop_force_kills_whole_process_group() {
 
 /// Full end-to-end graceful stop with a REAL peppylib node: a compiled
 /// `NodeBuilder` binary is started through the real `node_run` action over
-/// real zenoh messaging, then stopped through the real `node_stop` service.
+/// real honez messaging, then stopped through the real `node_stop` service.
 /// The node's runtime must receive the cooperative `SHUTDOWN_SERVICE`, cancel
 /// its cancellation token, and exit within the grace window, so the stop is
 /// classified graceful (`force_killed == false`) rather than force-killed.

@@ -3,8 +3,8 @@
 //! The platform signs again the request the peer enrolled with, so a renewal
 //! sends no key and no request: it names the peer, and the answer carries a
 //! new leaf for the key that is on disk. The identity of the peer (its id, its
-//! zenoh id, its namespace and the router it dials) stays as it is, so the
-//! daemon's router takes the new leaf without a restart: zenoh reads
+//! honez id, its namespace and the router it dials) stays as it is, so the
+//! daemon's router takes the new leaf without a restart: honez reads
 //! `peer.crt` each time it opens the link to the cloud router.
 //!
 //! The platform accepts a renewal from a signed-in person only. [`renew`] uses
@@ -120,9 +120,9 @@ mod tests {
             certificate: leaf.into(),
             chain: "chain".into(),
             trust_anchor: "ca".into(),
-            zenoh_id: RouterId::parse(ZID).unwrap(),
+            honez_id: RouterId::parse(ZID).unwrap(),
             namespace: Namespace::parse(PROJECT).unwrap(),
-            zenoh_config: "{}".into(),
+            honez_config: "{}".into(),
         }
     }
 

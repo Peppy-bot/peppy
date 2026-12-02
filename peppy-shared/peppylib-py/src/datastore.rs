@@ -186,7 +186,7 @@ impl PyDatastoreRemoveResponse {
 }
 
 /// Python wrapper for `peppylib::datastore::StoredValue`, the value returned
-/// by [`peppylib::datastore::get`]: the raw bytes plus their Zenoh-style
+/// by [`peppylib::datastore::get`]: the raw bytes plus their Honez-style
 /// encoding tag. The `encoding` getter returns a plain `str` (the open set of
 /// tags means an arbitrary value may come back); it compares equal to the
 /// `peppylib.datastore.Encoding` members.

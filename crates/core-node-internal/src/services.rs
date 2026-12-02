@@ -544,8 +544,8 @@ impl CoreNode {
     /// Dropping the token is what sends the undeclare, and dropping the
     /// `CoreNode` value would eventually do it. That is too late for a
     /// federated daemon: the serve runner releases the `CoreNode` only after
-    /// the messaging router has closed the Zenoh session and stopped the
-    /// managed `zenohd`, so the undeclare never leaves the process. An upstream
+    /// the messaging router has closed the Honez session and stopped the
+    /// managed `honezd`, so the undeclare never leaves the process. An upstream
     /// router holding a routed copy of the declaration then keeps advertising a
     /// core node that has already exited, which shows up as a stale entry in
     /// cross-daemon presence enumeration and as a same-name restart being

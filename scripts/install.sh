@@ -405,12 +405,12 @@ EOF
     # Detect running daemon and warn before overwriting
     DAEMON_RUNNING=false
     if command -v pgrep >/dev/null 2>&1; then
-        if pgrep -x peppy >/dev/null 2>&1 || pgrep -x zenohd >/dev/null 2>&1; then
+        if pgrep -x peppy >/dev/null 2>&1 || pgrep -x honezd >/dev/null 2>&1; then
             DAEMON_RUNNING=true
         fi
     elif command -v ps >/dev/null 2>&1; then
         # shellcheck disable=SC2009
-        if ps -e -o comm= 2>/dev/null | grep -qxE 'peppy|zenohd'; then
+        if ps -e -o comm= 2>/dev/null | grep -qxE 'peppy|honezd'; then
             DAEMON_RUNNING=true
         fi
     fi
@@ -888,9 +888,9 @@ EOF
     mv "$TEMP_DIR/bin/peppy" "$PEPPY_BIN_DIR/peppy"
     chmod +x "$PEPPY_BIN_DIR/peppy"
 
-    if [ -f "$TEMP_DIR/bin/zenohd" ]; then
-        mv "$TEMP_DIR/bin/zenohd" "$PEPPY_BIN_DIR/zenohd"
-        chmod +x "$PEPPY_BIN_DIR/zenohd"
+    if [ -f "$TEMP_DIR/bin/honezd" ]; then
+        mv "$TEMP_DIR/bin/honezd" "$PEPPY_BIN_DIR/honezd"
+        chmod +x "$PEPPY_BIN_DIR/honezd"
     fi
 
     if [ "$PEPPY_BIN_DIR" = "$PEPPY_HOME/bin" ]; then
@@ -900,9 +900,9 @@ EOF
         flush_progress_line
         echo "peppy installed to '${PEPPY_BIN_DIR}' (PEPPY_HOME=${PEPPY_HOME})"
     fi
-    if [ ! -f "$PEPPY_BIN_DIR/zenohd" ]; then
+    if [ ! -f "$PEPPY_BIN_DIR/honezd" ]; then
         flush_progress_line
-        echo "warning: 'zenohd' was not found in the archive. 'peppy service serve' requires zenohd on PATH or next to the peppy binary." >&2
+        echo "warning: 'honezd' was not found in the archive. 'peppy service serve' requires honezd on PATH or next to the peppy binary." >&2
     fi
 
     # ---- Apptainer container setup (post-install) ----------------------------

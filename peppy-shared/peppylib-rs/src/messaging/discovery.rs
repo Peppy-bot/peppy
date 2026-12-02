@@ -19,7 +19,7 @@ use tokio::time::{Duration, Instant};
 /// and starvation-free even when multiple producers match the wildcard.
 ///
 /// The first responder wins. Subsequent producer replies are ignored: they
-/// drop on the floor when `poll_service` returns. The Zenoh keyexpr embedded
+/// drop on the floor when `poll_service` returns. The Honez keyexpr embedded
 /// in the reply yields the responder's identity via the existing
 /// `TopicMessage` parser.
 ///

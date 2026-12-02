@@ -1,11 +1,11 @@
 //! Unit tests for [`pmi::probe_tls_reachable`]: a raw rustls handshake against a
-//! tokio-rustls TLS server built from the same fixtures as `tests/zenoh_tls.rs`
+//! tokio-rustls TLS server built from the same fixtures as `tests/honez_tls.rs`
 //! (`minica_ca.pem` CA, `server_localhost.pem` leaf with SAN `localhost`, and its
-//! key). Deliberately needs neither `build_zenoh` nor a compiled `zenohd`: the
+//! key). Deliberately needs neither `build_honez` nor a compiled `honezd`: the
 //! probe is a pure TLS handshake, so the test stands up its own bare TLS acceptor
-//! rather than a zenoh router.
+//! rather than a honez router.
 
-#![cfg(feature = "zenoh")]
+#![cfg(feature = "honez")]
 
 mod probe_tls_tests {
     use pmi::{TlsConfig, probe_tls_reachable};

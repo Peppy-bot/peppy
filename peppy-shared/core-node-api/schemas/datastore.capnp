@@ -1,8 +1,8 @@
 @0xd3d201f00b06c9a6;
 
 # Datastore service messages. Keys are arbitrary strings carried in the
-# payload (not a Zenoh keyexpr), so any character is allowed. Values are
-# arbitrary bytes plus a Zenoh-style encoding tag (e.g. "text/plain",
+# payload (not a Honez keyexpr), so any character is allowed. Values are
+# arbitrary bytes plus a Honez-style encoding tag (e.g. "text/plain",
 # "application/json", "application/octet-stream").
 
 struct DatastoreStoreRequest {

@@ -145,7 +145,7 @@ pub(crate) async fn claim_name(
             CoreNodePresenceMessenger::LIST_TIMEOUT,
         )
         .await?;
-        // A routed Zenoh liveliness query can return the same logical token
+        // A routed Honez liveliness query can return the same logical token
         // through more than one matching path. Arbitrate identities as a set:
         // counting the raw replies makes one candidate reported twice look like
         // two contenders and leaves the winner spinning here forever.
@@ -290,20 +290,20 @@ mod tests {
     use crate::services::tests::started_mock_messenger;
     use crate::test_support::quiet_subscriber_guard;
     use pmi::{
-        Messenger, MessengerAdapter, MessengerBackend, SubscriberBufferSizes, ZenohAdapter,
-        ZenohNetProtocol,
+        Messenger, MessengerAdapter, MessengerBackend, SubscriberBufferSizes, HonezAdapter,
+        HonezNetProtocol,
     };
     use std::assert_matches;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
     /// A single daemon using the router-relay topology must finish the
-    /// candidate-token election. The in-memory mock cannot reproduce Zenoh's
+    /// candidate-token election. The in-memory mock cannot reproduce Honez's
     /// client/router liveliness routing, so keep this as a real-router
     /// regression test.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn router_topology_name_claim_settles() {
-        let router = ZenohAdapter::start_router_ephemeral_in_mode(
+        let router = HonezAdapter::start_router_ephemeral_in_mode(
             "127.0.0.1",
             None,
             false,
@@ -312,9 +312,9 @@ mod tests {
             pmi::DropWait::Deployed,
         )
         .await
-        .expect("start a router-topology Zenoh router");
-        let adapter = ZenohAdapter::connect_to_with_discovery(
-            ZenohNetProtocol::Tcp,
+        .expect("start a router-topology Honez router");
+        let adapter = HonezAdapter::connect_to_with_discovery(
+            HonezNetProtocol::Tcp,
             &router.host,
             router.port,
             Vec::new(),
@@ -325,7 +325,7 @@ mod tests {
         .expect("build a router-topology daemon session")
         .with_session_reconnect()
         .with_namespace(Some(config::namespace::Namespace::local()));
-        let mut client = Messenger::new(MessengerAdapter::Zenoh(adapter));
+        let mut client = Messenger::new(MessengerAdapter::Honez(adapter));
         client
             .start_session()
             .await

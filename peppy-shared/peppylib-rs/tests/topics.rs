@@ -4,14 +4,14 @@ use common::{publish_once, test_node_target, wait_for_topic_subscriber};
 use config::node::{QoSProfile, TopicRetention};
 use peppylib::messaging::{MessengerHandle, ProducerRef, TopicBuffer, TopicMessenger};
 use peppylib::types::Payload;
-use pmi::{MessengerBackend, ZenohAdapter};
+use pmi::{MessengerBackend, HonezAdapter};
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_messenger_communication() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -85,9 +85,9 @@ async fn topic_messenger_communication() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn node_session_recovers_after_router_restart() {
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("failed to start zenoh router for test");
+            .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -146,7 +146,7 @@ async fn node_session_recovers_after_router_restart() {
         assert_eq!(msg.payload(), &Payload::from_static(b"before-restart"));
     }
 
-    // Kill and respawn zenohd on the same port, exactly as the watchdog does.
+    // Kill and respawn honezd on the same port, exactly as the watchdog does.
     instance
         .messenger()
         .stop_router()
@@ -217,9 +217,9 @@ async fn node_session_recovers_after_router_restart() {
 /// materialization checked in `crates/peppy/tests/stack_launch.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bidirectional_bound_topics_with_late_bound_producer() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";

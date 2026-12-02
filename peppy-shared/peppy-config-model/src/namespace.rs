@@ -1,4 +1,4 @@
-//! Project namespace: the zenoh session-level namespace prefix used to route
+//! Project namespace: the honez session-level namespace prefix used to route
 //! one project's robot traffic separately from another's across the platform
 //! hub.
 //!
@@ -7,8 +7,8 @@
 //! to that project's id (a stable UUID). An unenrolled daemon never dials the
 //! platform router, so `local` never reaches it, while two unenrolled robots on
 //! the same LAN share `local` and interoperate. The value is parsed into a
-//! zenoh non-wild key expression up front, so an invalid id can never reach a
-//! live session: zenoh's egress prepends `<ns>/` to every declared key and
+//! honez non-wild key expression up front, so an invalid id can never reach a
+//! live session: honez's egress prepends `<ns>/` to every declared key and
 //! ingress strips it, so two sessions interoperate iff their namespaces are
 //! equal.
 //!
@@ -18,18 +18,18 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use zenoh_keyexpr::nonwild_keyexpr;
+use honez_keyexpr::nonwild_keyexpr;
 
 /// Namespace used whenever the machine is not enrolled in a project. An
 /// unenrolled daemon never federates, so `local` never reaches the platform
 /// router; two unenrolled robots on the same LAN share it and interoperate.
 pub const LOCAL_NAMESPACE: &str = "local";
 
-/// A validated zenoh session namespace prefix for one project.
+/// A validated honez session namespace prefix for one project.
 ///
 /// Constructed only through [`Namespace::parse`] or the infallible
 /// [`Namespace::local`]; the wrapped string is guaranteed to be a valid
-/// non-wild key expression, so it is always safe to render into a zenoh session
+/// non-wild key expression, so it is always safe to render into a honez session
 /// config's `namespace` field. It serializes as a plain string and fails loudly
 /// when deserializing an invalid value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub struct Namespace(String);
 
 /// A candidate namespace that is not a valid non-wild key expression (empty,
 /// contains a wildcard such as `*`/`**`/`$*`, ...) and so cannot be used as a
-/// zenoh session namespace.
+/// honez session namespace.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("invalid namespace {value:?}: {message}")]
 pub struct InvalidNamespace {
@@ -62,10 +62,10 @@ impl Namespace {
     }
 
     /// Parse and validate a candidate namespace (a project id or the local
-    /// constant). Rejects anything zenoh would not accept as a non-wild key
+    /// constant). Rejects anything honez would not accept as a non-wild key
     /// expression so the value can never poison a live session.
     ///
-    /// A namespace must be a *single* chunk: zenoh prepends `<ns>/` on egress and
+    /// A namespace must be a *single* chunk: honez prepends `<ns>/` on egress and
     /// strips it chunk-by-chunk on ingress, so a multi-chunk value like `a/b`
     /// would collide with namespace `a` + key `b/...`. A UUID and the `local`
     /// constant contain no `/`, so this never rejects a legitimate id.
@@ -137,7 +137,7 @@ mod tests {
             assert!(
                 Namespace::parse(bad).is_err(),
                 "{bad:?} must be rejected: a namespace is a single chunk \
-                 (multi-chunk collides once zenoh prepends the namespace)"
+                 (multi-chunk collides once honez prepends the namespace)"
             );
         }
     }
@@ -152,18 +152,18 @@ mod tests {
         }
     }
 
-    /// A zenoh session config holds its namespace as an
+    /// A honez session config holds its namespace as an
     /// `OwnedNonWildKeyExpr`, so a rejected namespace carries the error that
-    /// zenoh gives for the same value.
+    /// honez gives for the same value.
     #[test]
-    fn an_invalid_namespace_carries_the_zenoh_key_expression_error() {
+    fn an_invalid_namespace_carries_the_honez_key_expression_error() {
         for bad in ["", "a*", "$*", "**"] {
             let error = Namespace::parse(bad).unwrap_err();
-            let zenoh_error = zenoh_keyexpr::OwnedNonWildKeyExpr::try_from(bad.to_owned())
+            let honez_error = honez_keyexpr::OwnedNonWildKeyExpr::try_from(bad.to_owned())
                 .unwrap_err()
                 .to_string();
             assert_eq!(error.value(), bad);
-            assert_eq!(error.message, zenoh_error, "{bad:?}");
+            assert_eq!(error.message, honez_error, "{bad:?}");
         }
     }
 

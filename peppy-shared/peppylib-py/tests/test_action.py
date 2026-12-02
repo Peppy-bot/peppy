@@ -18,7 +18,7 @@ from peppylib import (
     MessengerHandle,
     ProducerRef,
     SenderTarget,
-    ZenohdInstance,
+    HonezdInstance,
 )
 
 # Wire tags returned by the typed action replies (see peppylib::messaging).
@@ -97,7 +97,7 @@ async def test_action_messenger_communication():
     typed `status` plus the raw result `body`.
     """
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -145,7 +145,7 @@ async def test_action_messenger_communication():
 async def test_cancel_goal_concurrent_with_feedback():
     """cancel_goal must not deadlock when on_next_feedback is waiting."""
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -199,7 +199,7 @@ async def test_producer_gone_unblocks_feedback_and_yields_abandoned():
     consumer.
     """
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -261,7 +261,7 @@ async def test_producer_gone_unblocks_feedback_and_yields_abandoned():
 @pytest.mark.asyncio
 async def test_send_goal_rejects_invalid_timeout():
     """send_goal validates timeout input and raises ValueError for invalid values."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
         with pytest.raises(ValueError, match="goal_timeout_secs"):
@@ -277,7 +277,7 @@ async def test_send_goal_honors_target_pair():
     must fail unreachable even though the instance_id alone would match
     (cross-core safety).
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -312,7 +312,7 @@ async def test_send_goal_honors_target_pair():
 @pytest.mark.asyncio
 async def test_action_iface_scoped_native_and_conformed_do_not_collide():
     """Same action name exposed natively AND under an implemented contract must wire to distinct paths."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         native_handle = await MessengerHandle.from_host_port(router.host, router.port)
         iface_handle = await MessengerHandle.from_host_port(router.host, router.port)
         caller_handle = await MessengerHandle.from_host_port(router.host, router.port)
@@ -402,7 +402,7 @@ async def test_refuse_then_accept_through_concurrent_action():
     accept/refuse mapping and the typed-result framing for the engine path,
     which the Rust tests do not cover from Python.
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -451,7 +451,7 @@ async def test_refusal_with_an_invalid_kind_name_raises_before_the_wire():
     """A kind that is not a failure kind name raises ValueError in the
     provider: nothing reaches the wire, and the goal stays pending until the
     provider answers it with a valid kind."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -478,7 +478,7 @@ async def test_refusal_with_an_invalid_kind_name_raises_before_the_wire():
 async def test_failed_goal_gives_its_kind_and_message_and_no_result():
     """`fail` ends the goal with the status failed: the result reply carries
     the failure kind and message, and no result body."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -509,7 +509,7 @@ async def test_cancelled_goal_gives_its_reason_and_result():
     """A cancel request reaches the worker with the cause "caller" and the
     reason of that cause; the worker ends the goal cancelled for a reason of
     its own, and the client reads the reason with the result."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -549,7 +549,7 @@ async def test_the_goal_of_a_sender_that_is_gone_receives_its_cancel_signal():
     (zero here), and the reason of that cause. Python mirror of
     `the_goal_of_a_sender_that_is_gone_receives_its_cancel_signal` in
     peppy-shared/peppylib-rs/src/messaging/actions.rs."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -588,7 +588,7 @@ async def test_feedback_is_kept_in_full_up_to_the_bound():
     reads one. The client then reads all of them, in order, and the end of
     the stream."""
     message_count = 1500
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -623,7 +623,7 @@ async def test_a_caller_that_reads_no_feedback_keeps_its_goal_past_its_bound():
     the feedback goes past its bound: only a caller that reads the feedback
     follows it, and cancels the goal when it falls behind. The server publishes more messages than the bound,
     then completes the goal, and the caller reads the completed result."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -651,7 +651,7 @@ async def test_a_caller_that_reads_no_feedback_keeps_its_goal_past_its_bound():
 @pytest.mark.asyncio
 async def test_send_goal_rejects_a_zero_feedback_bound():
     """A feedback bound holds one message or more."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
         with pytest.raises(ValueError, match="feedback_bound"):

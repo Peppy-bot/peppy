@@ -76,7 +76,7 @@ mod tests {
     fn the_level_after_a_timestamp_is_read() {
         for (line, expected) in [
             (
-                "2026-09-21T23:33:53.793516Z  INFO zenoh::net::runtime: Using ZID: 1d2e",
+                "2026-09-21T23:33:53.793516Z  INFO honez::net::runtime: Using ZID: 1d2e",
                 (Severity::Info, "INFO"),
             ),
             (
@@ -155,11 +155,11 @@ mod tests {
     #[test]
     fn escape_sequences_are_removed() {
         let line = "\u{1b}[2m2026-09-21T23:33:53.793516Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \
-                    \u{1b}[2mzenoh::net::runtime\u{1b}[0m\u{1b}[2m:\u{1b}[0m Using ZID";
+                    \u{1b}[2mhonez::net::runtime\u{1b}[0m\u{1b}[2m:\u{1b}[0m Using ZID";
         let plain = without_escapes(line);
         assert_eq!(
             plain,
-            "2026-09-21T23:33:53.793516Z  INFO zenoh::net::runtime: Using ZID"
+            "2026-09-21T23:33:53.793516Z  INFO honez::net::runtime: Using ZID"
         );
         assert_eq!(level(&plain), Some((Severity::Info, "INFO")));
     }

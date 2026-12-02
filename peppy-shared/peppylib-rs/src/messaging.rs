@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod deadline_tests;
-#[cfg(all(test, feature = "zenoh"))]
+#[cfg(all(test, feature = "honez"))]
 mod tests;
 
 mod actions;
@@ -81,8 +81,8 @@ use pmi::{
     ActionWireReceiver, CallSigner, CallSigning, Messenger, MessengerAdapter, MessengerBackend,
     MessengerPublisher, Namespace, PresenceScope, PublisherQoS, ReplyStream, Segment,
     ServiceQueryKind, ServiceReply, ServiceReplyKind, ServiceWireReceiver, ServiceWireSender,
-    Subscription as PmiSubscription, TopicWireReceiver, TopicWireSender, ZenohAdapter,
-    ZenohNetProtocol,
+    Subscription as PmiSubscription, TopicWireReceiver, TopicWireSender, HonezAdapter,
+    HonezNetProtocol,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -287,7 +287,7 @@ pub struct MessengerConnect {
 
 impl MessengerConnect {
     /// Opt into a *reconnecting* session: if the router is restarted under it
-    /// (e.g. the daemon's watchdog respawning zenohd), the session re-establishes
+    /// (e.g. the daemon's watchdog respawning honezd), the session re-establishes
     /// and re-declares its subscriptions/queryables instead of going dead. Used
     /// by long-lived node processes; short-lived / CLI connections leave it off
     /// so a dead daemon fails fast rather than blocking on connection retries.
@@ -361,12 +361,12 @@ impl IntoFuture for MessengerConnect {
         Box::pin(async move {
             let adapter = match (self.transport, self.kind) {
                 (Transport::Tcp, SessionKind::GossipPeer) => {
-                    ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &self.host, self.port)?
+                    HonezAdapter::connect_to(HonezNetProtocol::Tcp, &self.host, self.port)?
                 }
                 // Empty seeds fall back to `host:port`; `gossip = false`
                 // selects client mode, so no listener is bound.
-                (Transport::Tcp, SessionKind::Client) => ZenohAdapter::connect_to_with_discovery(
-                    ZenohNetProtocol::Tcp,
+                (Transport::Tcp, SessionKind::Client) => HonezAdapter::connect_to_with_discovery(
+                    HonezNetProtocol::Tcp,
                     &self.host,
                     self.port,
                     Vec::new(),
@@ -377,11 +377,11 @@ impl IntoFuture for MessengerConnect {
                 // TLS sessions are always client mode, whichever kind the
                 // builder holds.
                 (Transport::Tls(tls), SessionKind::GossipPeer | SessionKind::Client) => {
-                    ZenohAdapter::connect_to_tls(&self.host, self.port, tls)?
+                    HonezAdapter::connect_to_tls(&self.host, self.port, tls)?
                 }
                 (Transport::Tcp, SessionKind::Discovery(d)) => {
-                    ZenohAdapter::connect_to_with_discovery(
-                        ZenohNetProtocol::Tcp,
+                    HonezAdapter::connect_to_with_discovery(
+                        HonezNetProtocol::Tcp,
                         &self.host,
                         self.port,
                         d.seed_peers,
@@ -615,8 +615,8 @@ impl MessengerHandle {
     pub async fn drop_wait(&self) -> Option<pmi::DropWait> {
         let messenger = self.messenger.lock().await;
         match &messenger.adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => adapter.drop_wait(),
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => adapter.drop_wait(),
             _ => None,
         }
     }
@@ -631,7 +631,7 @@ impl MessengerHandle {
     /// Pre-bind a per-topic publisher. Locks the messenger once at
     /// declaration to extract the per-adapter handle, then never again: the
     /// returned [`pmi::MessengerPublisher`] holds its own state (an
-    /// `Arc<zenoh::Session>` clone or `Arc<Mutex<HashMap>>` clones for the
+    /// `Arc<honez::Session>` clone or `Arc<Mutex<HashMap>>` clones for the
     /// mock) and `publish` skips the central messenger mutex.
     pub(crate) async fn declare_topic_publisher(
         &self,
@@ -668,8 +668,8 @@ impl MessengerHandle {
     pub async fn messaging_endpoint(&self) -> Option<(String, u16)> {
         let messenger = self.messenger.lock().await;
         match &messenger.adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => {
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => {
                 let (host, port) = adapter.client_endpoint();
                 (!host.is_empty() && port != 0).then(|| (host.to_string(), port))
             }
@@ -706,8 +706,8 @@ impl MessengerHandle {
         }
     }
 
-    async fn new_session(adapter: ZenohAdapter) -> Result<Messenger> {
-        let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
+    async fn new_session(adapter: HonezAdapter) -> Result<Messenger> {
+        let mut messenger = Messenger::new(MessengerAdapter::Honez(adapter));
         messenger.start_session().await?;
 
         Ok(messenger)
@@ -746,8 +746,8 @@ impl MessengerHandle {
         let subscription_map = {
             let messenger = self.messenger.lock().await;
             match &messenger.adapter {
-                #[cfg(feature = "zenoh")]
-                MessengerAdapter::Zenoh(adapter) => {
+                #[cfg(feature = "honez")]
+                MessengerAdapter::Honez(adapter) => {
                     let wait = adapter.topic_subscriber_wait(sender)?;
                     drop(messenger);
                     return wait

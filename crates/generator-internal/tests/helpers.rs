@@ -489,8 +489,8 @@ pub(crate) fn peppygen_dev_dependency_line(crate_dir: &Path) -> String {
 
 /// Runs `cargo test` inside a generated node crate (the node-author loop the
 /// generated mock/fixtures surfaces exist for), against the shared test
-/// target dir. Forwards the zenohd binary this test toolchain resolved: the
-/// node's vendored pmi is built without `build_zenoh`, so inside the test
+/// target dir. Forwards the honezd binary this test toolchain resolved: the
+/// node's vendored pmi is built without `build_honez`, so inside the test
 /// environment (no `peppy` on PATH) it has nothing else to resolve.
 pub(crate) fn run_cargo_test(dir: impl AsRef<Path>) {
     run_cargo_test_with(dir, |_| {});
@@ -512,8 +512,8 @@ pub(crate) fn run_cargo_test_with(dir: impl AsRef<Path>, adjust: impl FnOnce(&mu
         .env("CARGO_TARGET_DIR", &target_dir)
         .current_dir(dir)
         .stdin(Stdio::null());
-    if let Some(zenohd) = pmi::ZenohdFacade::resolved_zenohd_binary() {
-        command.env(pmi::ZENOHD_PATH_VAR, zenohd);
+    if let Some(honezd) = pmi::HonezdFacade::resolved_honezd_binary() {
+        command.env(pmi::HONEZD_PATH_VAR, honezd);
     }
     adjust(&mut command);
     let output = command
@@ -909,7 +909,7 @@ fn cargo_build(dir: &Path) -> std::process::Output {
     // unpinned `fire_goal`, which then discovers instead of pinning. A unique
     // name forces cargo to compile (and link) the peppygen this test just
     // generated. Mirrors the unique `user_node` wrapper name; the heavy shared
-    // dependencies (peppylib, zenoh, …) are still reused across builds.
+    // dependencies (peppylib, honez, …) are still reused across builds.
     rename_peppygen_package(dir);
     config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), dir);
 
@@ -1063,7 +1063,7 @@ pub(crate) fn test_wait_context(messenger: &MessengerHandle) -> WaitContext<'_> 
 }
 
 /// Default deadline for the wait-family helpers. Long enough for slow CI
-/// (zenoh discovery + queryable propagation can take a couple of seconds
+/// (honez discovery + queryable propagation can take a couple of seconds
 /// on a cold session); short enough that a true hang (e.g. a probed
 /// endpoint that will never come up) fails loudly with a clear panic
 /// instead of stalling the whole test binary. Each helper accepts an

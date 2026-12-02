@@ -771,16 +771,16 @@ mod tests {
         }
     }
 
-    /// The archive of a release with `bin/peppy` and `bin/zenohd`.
+    /// The archive of a release with `bin/peppy` and `bin/honezd`.
     fn release_tgz(peppy: &[u8]) -> Vec<u8> {
         archive::test_support::build_tgz(&[
             ("./bin/peppy", peppy, 0o755),
-            ("./bin/zenohd", b"new-zenohd", 0o755),
+            ("./bin/honezd", b"new-honezd", 0o755),
         ])
     }
 
     /// An installation directory `<tmp>/bin` with an old `peppy` and
-    /// `zenohd`, and an unmanaged `capnp`.
+    /// `honezd`, and an unmanaged `capnp`.
     struct Installation {
         tmp: tempfile::TempDir,
         bin_dir: PathBuf,
@@ -792,7 +792,7 @@ mod tests {
             let bin_dir = tmp.path().join("bin");
             fs::create_dir_all(&bin_dir).unwrap();
             fs::write(bin_dir.join("peppy"), "old-peppy").unwrap();
-            fs::write(bin_dir.join("zenohd"), "old-zenohd").unwrap();
+            fs::write(bin_dir.join("honezd"), "old-honezd").unwrap();
             fs::write(bin_dir.join("capnp"), "keep-me").unwrap();
             Self { tmp, bin_dir }
         }
@@ -953,7 +953,7 @@ mod tests {
         fs::create_dir_all(leftover.join("bin")).unwrap();
         let tgz = archive::test_support::build_tgz(&[
             ("./bin/peppy", b"new-peppy", 0o755),
-            ("./bin/zenohd", b"new-zenohd", 0o755),
+            ("./bin/honezd", b"new-honezd", 0o755),
             ("./bin/lima/bin/limactl", b"limactl", 0o755),
         ]);
         let server = MockServer::start();
@@ -975,11 +975,11 @@ mod tests {
             assert_eq!(program, &installation.bin_dir.join("peppy"), "{args}");
         }
         assert_eq!(installation.read("peppy"), "new-peppy");
-        assert_eq!(installation.read("zenohd"), "new-zenohd");
+        assert_eq!(installation.read("honezd"), "new-honezd");
         assert_eq!(installation.read("capnp"), "keep-me");
         assert_eq!(
             installation.names(),
-            ["capnp", "lima", "peppy", "zenohd"],
+            ["capnp", "lima", "peppy", "honezd"],
             "no staging, backup, or leftover directory stays"
         );
         assert!(
@@ -1231,7 +1231,7 @@ mod tests {
         assert!(err.to_string().contains("--version broke"), "{err}");
         assert_eq!(runner.commands(), ["--version"]);
         assert_eq!(installation.read("peppy"), "old-peppy");
-        assert_eq!(installation.names(), ["capnp", "peppy", "zenohd"]);
+        assert_eq!(installation.names(), ["capnp", "peppy", "honezd"]);
     }
 
     #[test]
@@ -1298,13 +1298,13 @@ mod tests {
     }
 
     /// The installation holds a directory where the release holds the file
-    /// `zenohd`: the swap fails after it replaced `peppy`, the rollback puts
+    /// `honezd`: the swap fails after it replaced `peppy`, the rollback puts
     /// the old `peppy` back, and the previous binary starts the service again.
     fn installation_whose_swap_fails() -> Installation {
         let installation = Installation::new();
-        fs::remove_file(installation.bin_dir.join("zenohd")).unwrap();
-        fs::create_dir_all(installation.bin_dir.join("zenohd")).unwrap();
-        fs::write(installation.bin_dir.join("zenohd/keep"), "a directory").unwrap();
+        fs::remove_file(installation.bin_dir.join("honezd")).unwrap();
+        fs::create_dir_all(installation.bin_dir.join("honezd")).unwrap();
+        fs::write(installation.bin_dir.join("honezd/keep"), "a directory").unwrap();
         installation
     }
 
@@ -1331,7 +1331,7 @@ mod tests {
         );
         assert_eq!(runner.calls[3].0, env.current_peppy);
         assert_eq!(installation.read("peppy"), "old-peppy");
-        assert_eq!(installation.names(), ["capnp", "peppy", "zenohd"]);
+        assert_eq!(installation.names(), ["capnp", "peppy", "honezd"]);
     }
 
     #[test]

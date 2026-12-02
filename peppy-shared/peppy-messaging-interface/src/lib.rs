@@ -1,12 +1,12 @@
 // The MockAdapter in-process backend is compiled into every build alongside the
-// zenoh transport, but it is not a standalone zenoh-less build target: the mock
+// honez transport, but it is not a standalone honez-less build target: the mock
 // uses tokio's `time` and multi-thread runtime, which this crate only obtains
-// transitively through the `zenoh` dependency. A `--no-default-features` build
-// (no zenoh) therefore does not compile. Every supported configuration enables
-// `zenoh` (the default). See the `tokio` note in Cargo.toml.
+// transitively through the `honez` dependency. A `--no-default-features` build
+// (no honez) therefore does not compile. Every supported configuration enables
+// `honez` (the default). See the `tokio` note in Cargo.toml.
 
 // `deny` rather than `forbid` so exactly one scoped opt-out can exist: the
-// `pre_exec` + `prctl(PR_SET_PDEATHSIG)` block in `zenohd::spawner` that lets
+// `pre_exec` + `prctl(PR_SET_PDEATHSIG)` block in `honezd::spawner` that lets
 // the kernel end a managed router when its owner process dies without running
 // any Drop. `pre_exec` is unsafe by signature; any other unsafe stays denied
 // crate-wide (mirrors peppylib-rs's policy).
@@ -23,10 +23,10 @@ mod subscription_buffer;
 mod topic_stats;
 mod types;
 mod wire;
-#[cfg(feature = "zenoh")]
-mod zenoh_config;
-#[cfg(feature = "zenoh")]
-mod zenohd;
+#[cfg(feature = "honez")]
+mod honez_config;
+#[cfg(feature = "honez")]
+mod honezd;
 
 /// The validated project namespace applied to an application session.
 /// Defined in `config::namespace`; re-exported here so
@@ -47,7 +47,7 @@ pub use failure::{Failure, FailureDecodeError};
 pub use probe::{MAX_PROBE_REPLY_SIZE, build_sized_probe_request};
 /// The stable transport identity every peppy-rendered router config pins.
 /// Ungated: it is pure lexical parsing, so a caller can mint and persist one
-/// without pulling in the zenoh transport.
+/// without pulling in the honez transport.
 pub use router_id::RouterId;
 /// What a session measures of its topics: the handle that reads it, and the
 /// snapshot it gives.
@@ -55,7 +55,7 @@ pub use topic_stats::{
     DELIVERY_RING_CAPACITY, DeliverySamples, MAX_MEASURED_SOURCES, PublisherStats, REORDER_WINDOW,
     SourceStats, SubscriptionStats, TopicMeters, TopicStatsSnapshot,
 };
-// `ZenohResponseToken` / `MockResponseToken` are intentionally NOT re-exported:
+// `HonezResponseToken` / `MockResponseToken` are intentionally NOT re-exported:
 // they are opaque, non-constructible payloads of the public `ResponseToken` enum
 // (reached only through `ResponseToken`'s methods), so naming them directly is
 // not part of the crate's public surface.
@@ -66,7 +66,7 @@ pub use types::{
     PresenceScope, PublisherQoS, ReplyStream, ResponseToken, ServiceQueryable, ServiceReply,
     SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, TopicMessage,
 };
-/// Channel-address template helpers (`pmi::templates`) that render the zenoh
+/// Channel-address template helpers (`pmi::templates`) that render the honez
 /// key-expression grammar with caller-supplied identity slots. Consumed by
 /// `platform-backend`'s AsyncAPI generator; pinned to the real wire builders.
 pub use wire::templates;
@@ -80,30 +80,30 @@ pub use wire::{
 pub use adapters::mock::{MockAdapter, MockInstance};
 
 #[cfg(feature = "router")]
-pub use adapters::zenoh::ZenohdInstance;
-#[cfg(feature = "zenoh")]
-pub use adapters::zenoh::{LinkEvent, LinkWatch, LinkedNode, NodeId, NodeRole, ZenohAdapter};
+pub use adapters::honez::HonezdInstance;
+#[cfg(feature = "honez")]
+pub use adapters::honez::{LinkEvent, LinkWatch, LinkedNode, NodeId, NodeRole, HonezAdapter};
 #[cfg(feature = "router")]
-pub use zenohd::RouterHealthChecker;
+pub use honezd::RouterHealthChecker;
 #[cfg(feature = "router")]
-pub use zenohd::RouterLinksProbe;
-/// The environment variable naming an explicit `zenohd` binary, taking
+pub use honezd::RouterLinksProbe;
+/// The environment variable naming an explicit `honezd` binary, taking
 /// precedence over every packaged/built candidate in router resolution.
 #[cfg(feature = "router")]
-pub use zenohd::ZENOHD_PATH_VAR;
-/// Router-process facade; its [`ZenohdFacade::resolved_zenohd_binary`] lets
+pub use honezd::HONEZD_PATH_VAR;
+/// Router-process facade; its [`HonezdFacade::resolved_honezd_binary`] lets
 /// test tooling forward the resolved binary to child processes.
 #[cfg(feature = "router")]
-pub use zenohd::ZenohdFacade;
+pub use honezd::HonezdFacade;
 #[cfg(feature = "router")]
-pub use zenohd::{PROBE_SESSION_CLOSE_TIMEOUT, ROUTER_START_BOUND};
-#[cfg(feature = "zenoh")]
-pub use zenohd::{ZenohEndpoint, ZenohNetProtocol};
+pub use honezd::{PROBE_SESSION_CLOSE_TIMEOUT, ROUTER_START_BOUND};
+#[cfg(feature = "honez")]
+pub use honezd::{HonezEndpoint, HonezNetProtocol};
 // TLS material + the out-of-process router-config renderer. Available under the
-// base `zenoh` feature (no zenohd binary needed) so a client/orchestrator that
+// base `honez` feature (no honezd binary needed) so a client/orchestrator that
 // only renders configs and opens TLS sessions can use them.
-#[cfg(feature = "zenoh")]
-pub use zenoh_config::{
+#[cfg(feature = "honez")]
+pub use honez_config::{
     ConnectIdentity, DropWait, HARNESS_DROP_WAIT, SESSION_RECONNECT_PERIOD_MAX_MS, TlsConfig,
     probe_tls_reachable, render_router_config,
 };

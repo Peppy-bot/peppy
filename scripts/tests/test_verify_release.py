@@ -110,7 +110,7 @@ def _create_archive(
 
 def _all_required_members(triple: str) -> list[str]:
     """Return all required member paths for a given triple."""
-    members = ["bin/peppy", "bin/zenohd", "bin/apptainer/bin/apptainer"]
+    members = ["bin/peppy", "bin/honezd", "bin/apptainer/bin/apptainer"]
     if "apple-darwin" in triple:
         members.append("bin/lima/bin/limactl")
     return members
@@ -128,7 +128,7 @@ def test_verify_archive_all_present(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("triple", "left_out"),
     [
-        ("x86_64-unknown-linux-gnu", "bin/zenohd"),
+        ("x86_64-unknown-linux-gnu", "bin/honezd"),
         ("aarch64-unknown-linux-gnu", "bin/apptainer/bin/apptainer"),
         ("aarch64-apple-darwin", "bin/lima/bin/limactl"),
     ],
@@ -177,12 +177,12 @@ def test_verify_all_releases_missing_binary(tmp_path: Path) -> None:
     for triple in RELEASE_TRIPLES:
         archive = tmp_path / f"peppy-{triple}.tgz"
         members = _all_required_members(triple)
-        # Remove zenohd from one archive
+        # Remove honezd from one archive
         if triple == "aarch64-unknown-linux-gnu":
-            members = [m for m in members if m != "bin/zenohd"]
+            members = [m for m in members if m != "bin/honezd"]
         _create_archive(archive, members, triple)
 
-    with pytest.raises(ReleaseError, match="missing bin/zenohd"):
+    with pytest.raises(ReleaseError, match="missing bin/honezd"):
         verify_all_releases(tmp_path, ships_other_platform=False)
 
 
@@ -212,7 +212,7 @@ def test_verify_archive_rejects_a_link_member(tmp_path: Path) -> None:
     archive = tmp_path / f"peppy-{triple}.tgz"
     with tarfile.open(archive, "w:gz") as tar:
         data = _binary_for(triple)
-        for name in ("bin/peppy", "bin/zenohd"):
+        for name in ("bin/peppy", "bin/honezd"):
             _add_member(tar, f"./{name}", data)
         link = tarfile.TarInfo(name="./bin/apptainer/bin/apptainer")
         link.type = tarfile.SYMTYPE
@@ -245,13 +245,13 @@ def test_verify_archive_rejects_a_binary_that_is_not_elf64(tmp_path: Path) -> No
         _all_required_members(triple),
         triple,
         content_overrides={
-            "bin/zenohd": _elf_bytes(ELF_MACHINE_BY_ARCH["aarch64"], elf_class=1)
+            "bin/honezd": _elf_bytes(ELF_MACHINE_BY_ARCH["aarch64"], elf_class=1)
         },
     )
 
     problems = verify_release_archive(archive, triple, ships_other_platform=False)
     assert (
-        "bin/zenohd is not a readable ELF file: "
+        "bin/honezd is not a readable ELF file: "
         "it is not a 64-bit little-endian ELF file"
     ) in problems
 
@@ -359,12 +359,12 @@ def test_verify_archive_rejects_a_load_segment_off_the_16k_page_grid(
         archive,
         _all_required_members(triple),
         triple,
-        content_overrides={"bin/zenohd": elf},
+        content_overrides={"bin/honezd": elf},
     )
 
     problems = verify_release_archive(archive, triple, ships_other_platform=False)
     assert problems == [
-        "bin/zenohd has a LOAD segment at file offset 0x1000 and address "
+        "bin/honezd has a LOAD segment at file offset 0x1000 and address "
         "0x10000, which fall at different positions in a 16384-byte page, the "
         "page size Raspberry Pi OS runs the Raspberry Pi 5 with"
     ]
@@ -436,7 +436,7 @@ def test_verify_archive_ignores_a_binary_outside_the_archive_root(
     archive = tmp_path / f"peppy-{triple}.tgz"
     with tarfile.open(archive, "w:gz") as tar:
         _add_member(tar, "../bin/peppy", _binary_for(triple))
-        for name in ("bin/zenohd", "bin/apptainer/bin/apptainer"):
+        for name in ("bin/honezd", "bin/apptainer/bin/apptainer"):
             _add_member(tar, f"./{name}", _binary_for(triple))
 
     problems = verify_release_archive(archive, triple, ships_other_platform=False)

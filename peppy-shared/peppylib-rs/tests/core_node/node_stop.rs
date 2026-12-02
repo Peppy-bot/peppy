@@ -63,7 +63,7 @@ async fn spawn_node_stop_stub_listener(
 /// `bound_core_node` would let the decoy answer instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_stop_discovery_scopes_to_scope_core_node_not_bound() {
-    let router = EphemeralRouter::start().await.expect("start zenoh router");
+    let router = EphemeralRouter::start().await.expect("start honez router");
 
     let decoy_server = router.connect().await.expect("decoy server handle");
     let remote_server = router.connect().await.expect("remote server handle");
@@ -113,7 +113,7 @@ async fn node_stop_discovery_scopes_to_scope_core_node_not_bound() {
 /// back to the bound core node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_stop_does_not_fall_back_to_bound_core_node() {
-    let router = EphemeralRouter::start().await.expect("start zenoh router");
+    let router = EphemeralRouter::start().await.expect("start honez router");
 
     let server = router.connect().await.expect("server handle");
     let client = router.connect().await.expect("client handle");

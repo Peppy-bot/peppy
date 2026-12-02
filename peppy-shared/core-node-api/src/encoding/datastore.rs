@@ -1,10 +1,10 @@
 //! Cap'n Proto encoding utilities for datastore messages.
 //!
 //! Keys are arbitrary, non-empty strings (see [`DatastoreKey`]). They are
-//! carried in the payload (not a Zenoh keyexpr), so any character is allowed:
+//! carried in the payload (not a Honez keyexpr), so any character is allowed:
 //! slashes, dots, spaces and Unicode all round-trip. Values are arbitrary bytes
-//! carried in a Cap'n Proto `Data` field, paired with a Zenoh-style encoding
-//! tag, so any value type accepted by Zenoh round-trips faithfully.
+//! carried in a Cap'n Proto `Data` field, paired with a Honez-style encoding
+//! tag, so any value type accepted by Honez round-trips faithfully.
 
 use std::fmt;
 
@@ -18,7 +18,7 @@ use super::{capnp_list_len, decode_message, encode_message};
 /// A datastore key: any non-empty string.
 ///
 /// The datastore stores and retrieves values by exact key. Keys are carried in
-/// the message payload (not a Zenoh keyexpr), so any character is allowed:
+/// the message payload (not a Honez keyexpr), so any character is allowed:
 /// slashes, dots, spaces and Unicode all round-trip. The only requirement is
 /// that the key is non-empty.
 ///
@@ -665,7 +665,7 @@ mod tests {
 
     #[test]
     fn datastore_key_accepts_arbitrary_non_empty_keys() {
-        // Keys are arbitrary strings carried in the payload (not a Zenoh
+        // Keys are arbitrary strings carried in the payload (not a Honez
         // keyexpr), so any character is allowed: node-name-style keys plus
         // slashes, dots, spaces, other punctuation and non-ASCII text.
         for key in [
@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn store_request_round_trips_key_with_special_characters() {
         // Keys are arbitrary strings, so slashes and other punctuation that a
-        // Zenoh keyexpr would reserve must round-trip unchanged.
+        // Honez keyexpr would reserve must round-trip unchanged.
         let key = "robot/state.last?v=2";
         let request =
             DatastoreStoreRequest::new(key, b"v".to_vec(), "text/plain").expect("valid key");

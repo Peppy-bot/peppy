@@ -256,9 +256,9 @@ const ACTION_CONSUMER_CONFIG: &str = r#"{
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn actions_preserve_result_field_order() {
     let instance =
-        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        pmi::HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("failed to start zenoh router for test");
+            .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Producer (server) project
@@ -534,9 +534,9 @@ const SERVICE_CONSUMER_CONFIG: &str = r#"{
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn services_preserve_response_field_order() {
     let instance =
-        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        pmi::HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("failed to start zenoh router for test");
+            .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Producer (server) project
@@ -791,9 +791,9 @@ const TOPIC_CONSUMER_CONFIG: &str = r#"{
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn topics_preserve_message_field_order() {
     let instance =
-        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        pmi::HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("failed to start zenoh router for test");
+            .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Producer (emitter) project

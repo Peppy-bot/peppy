@@ -71,7 +71,7 @@ impl From<&NativeExposedAction> for ConsumedActionMessage {
 /// declaration; `Some` means it is a contract-backed entry resolved through a
 /// `manifest.implements` slot. `link_id` is that slot's identifier and drives
 /// the generated module nesting (`emitted_topics::{link_id}::{topic}`).
-/// `(contract_name, contract_tag)` drive the two extra Zenoh segments on the
+/// `(contract_name, contract_tag)` drive the two extra Honez segments on the
 /// wire path and the scoped schema key, both of which stay keyed on contract
 /// identity. `failure_kinds` are the kinds of the contract and the kinds
 /// that each of its members lists: with the kinds of peppy, the closed set

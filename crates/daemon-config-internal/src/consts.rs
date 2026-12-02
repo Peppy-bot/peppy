@@ -293,7 +293,7 @@ impl PeppyDirs {
     /// Directory holding peppy-managed runtime binaries.
     ///
     /// This resolves to `$PEPPY_HOME/bin`, defaulting to `~/.peppy/bin` in a
-    /// production build. The installer places `peppy`, `zenohd`, and the
+    /// production build. The installer places `peppy`, `honezd`, and the
     /// container tools there by default, and peppy extracts its bundled Cap'n
     /// Proto compiler there on first use. A custom installer `PEPPY_BIN_DIR`
     /// relocates the installer-managed tools only; it does not change this

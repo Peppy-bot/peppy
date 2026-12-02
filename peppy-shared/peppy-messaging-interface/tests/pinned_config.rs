@@ -11,21 +11,21 @@
 
 #![cfg(feature = "router")]
 
-use pmi::{RouterId, SubscriberBufferSizes, ZenohAdapter, ZenohNetProtocol, render_router_config};
+use pmi::{RouterId, SubscriberBufferSizes, HonezAdapter, HonezNetProtocol, render_router_config};
 
 #[test]
 fn a_router_built_under_an_operator_pinned_config_reports_it_and_leaves_it_untouched() {
     let port = 59250;
 
     // An operator hand-writes a router config and points `ZENOH_CONFIG` at it.
-    // `render_router_config` produces exactly the shape zenohd (and the facade's
+    // `render_router_config` produces exactly the shape honezd (and the facade's
     // config parser) expect, so this stands in for a real operator-owned file.
     // The operator's own identity for their own router: `with_router`'s
     // `router_id` below is deliberately different, so this test also pins that a
     // pinned config's `id` is never overwritten by the one peppy would have used.
     let operator_id = RouterId::parse("a11ce").expect("a valid router id literal");
     let pinned_config = render_router_config(
-        ZenohNetProtocol::Tcp,
+        HonezNetProtocol::Tcp,
         "127.0.0.1",
         port,
         false,
@@ -45,8 +45,8 @@ fn a_router_built_under_an_operator_pinned_config_reports_it_and_leaves_it_untou
 
     // Started the proper way: `with_router` resolves the config via `ZENOH_CONFIG`,
     // adopts the pinned file verbatim, and the facade records that it is pinned.
-    let adapter = ZenohAdapter::with_router(
-        ZenohNetProtocol::Tcp,
+    let adapter = HonezAdapter::with_router(
+        HonezNetProtocol::Tcp,
         "127.0.0.1",
         port,
         false,
@@ -72,7 +72,7 @@ fn a_router_built_under_an_operator_pinned_config_reports_it_and_leaves_it_untou
     );
 
     // A client adapter owns no router and is therefore never pinned.
-    let client = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", port)
+    let client = HonezAdapter::connect_to(HonezNetProtocol::Tcp, "127.0.0.1", port)
         .expect("build client adapter");
     assert!(!client.router_config_is_pinned());
 

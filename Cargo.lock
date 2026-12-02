@@ -2074,6 +2074,511 @@ dependencies = [
 ]
 
 [[package]]
+name = "honez"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "ahash",
+ "arc-swap",
+ "async-trait",
+ "bytes",
+ "const_format",
+ "flate2",
+ "flume 0.11.1",
+ "futures",
+ "git-version",
+ "honez-buffers",
+ "honez-codec",
+ "honez-collections",
+ "honez-config",
+ "honez-core",
+ "honez-keyexpr",
+ "honez-link",
+ "honez-link-commons",
+ "honez-macros",
+ "honez-plugin-trait",
+ "honez-protocol",
+ "honez-result",
+ "honez-runtime",
+ "honez-sync",
+ "honez-task",
+ "honez-transport",
+ "honez-util",
+ "itertools 0.14.0",
+ "json5",
+ "lazy_static",
+ "nonempty-collections",
+ "once_cell",
+ "petgraph",
+ "phf",
+ "rand 0.8.8",
+ "rustc_version",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uhlc",
+ "vec_map",
+]
+
+[[package]]
+name = "honez-buffers"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-collections",
+]
+
+[[package]]
+name = "honez-codec"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-buffers",
+ "honez-protocol",
+ "rand 0.8.8",
+ "tracing",
+ "uhlc",
+]
+
+[[package]]
+name = "honez-collections"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "ahash",
+]
+
+[[package]]
+name = "honez-config"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-core",
+ "honez-keyexpr",
+ "honez-macros",
+ "honez-protocol",
+ "honez-result",
+ "honez-util",
+ "json5",
+ "nonempty-collections",
+ "num_cpus",
+ "secrecy 0.8.0",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "serde_yaml",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "uhlc",
+ "validated_struct",
+]
+
+[[package]]
+name = "honez-core"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-result",
+ "honez-runtime",
+ "lazy_static",
+ "tokio",
+]
+
+[[package]]
+name = "honez-crypto"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "aes",
+ "hmac",
+ "honez-result",
+ "rand 0.8.8",
+ "rand_chacha",
+ "sha3",
+]
+
+[[package]]
+name = "honez-ext"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "bincode",
+ "flume 0.11.1",
+ "futures",
+ "honez",
+ "honez-macros",
+ "honez-util",
+ "leb128",
+ "lru",
+ "serde",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uhlc",
+]
+
+[[package]]
+name = "honez-keyexpr"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "getrandom 0.2.17",
+ "hashbrown 0.16.1",
+ "honez-result",
+ "keyed-set",
+ "rand 0.8.8",
+ "schemars 1.2.3",
+ "serde",
+ "token-cell",
+]
+
+[[package]]
+name = "honez-link"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-config",
+ "honez-link-commons",
+ "honez-link-quic",
+ "honez-link-quic_datagram",
+ "honez-link-tcp",
+ "honez-link-tls",
+ "honez-link-udp",
+ "honez-link-unixsock_stream",
+ "honez-link-ws",
+ "honez-protocol",
+ "honez-result",
+]
+
+[[package]]
+name = "honez-link-commons"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "flume 0.11.1",
+ "futures",
+ "honez-buffers",
+ "honez-codec",
+ "honez-config",
+ "honez-core",
+ "honez-protocol",
+ "honez-result",
+ "honez-runtime",
+ "honez-util",
+ "quinn",
+ "quinn-proto",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "secrecy 0.8.0",
+ "serde",
+ "socket2 0.5.10",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
+name = "honez-link-quic"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "honez-core",
+ "honez-link-commons",
+ "honez-link-quic_datagram",
+ "honez-protocol",
+ "honez-result",
+ "rustls-webpki",
+ "time",
+ "tracing",
+]
+
+[[package]]
+name = "honez-link-quic_datagram"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "honez-core",
+ "honez-link-commons",
+ "honez-protocol",
+ "honez-result",
+ "rustls-webpki",
+ "time",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "honez-link-tcp"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "honez-config",
+ "honez-core",
+ "honez-link-commons",
+ "honez-protocol",
+ "honez-result",
+ "socket2 0.5.10",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "honez-link-tls"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "honez-config",
+ "honez-core",
+ "honez-link-commons",
+ "honez-protocol",
+ "honez-result",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "secrecy 0.8.0",
+ "socket2 0.5.10",
+ "time",
+ "tls-listener",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "webpki-roots",
+ "x509-parser",
+]
+
+[[package]]
+name = "honez-link-udp"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "honez-buffers",
+ "honez-core",
+ "honez-link-commons",
+ "honez-link-quic_datagram",
+ "honez-protocol",
+ "honez-result",
+ "honez-sync",
+ "honez-util",
+ "libc",
+ "socket2 0.5.10",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "honez-link-unixsock_stream"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "honez-core",
+ "honez-link-commons",
+ "honez-protocol",
+ "honez-result",
+ "honez-runtime",
+ "nix 0.29.0",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "honez-link-ws"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "honez-core",
+ "honez-link-commons",
+ "honez-protocol",
+ "honez-result",
+ "honez-runtime",
+ "honez-util",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "honez-macros"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-keyexpr",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "honez-plugin-trait"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "git-version",
+ "honez-config",
+ "honez-keyexpr",
+ "honez-macros",
+ "honez-result",
+ "honez-util",
+ "libloading",
+ "serde",
+ "stabby",
+ "tracing",
+]
+
+[[package]]
+name = "honez-protocol"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "const_format",
+ "honez-buffers",
+ "honez-keyexpr",
+ "honez-macros",
+ "honez-result",
+ "rand 0.8.8",
+ "serde",
+ "uhlc",
+]
+
+[[package]]
+name = "honez-result"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
+name = "honez-runtime"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "honez-macros",
+ "honez-result",
+ "lazy_static",
+ "ron",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "honez-sync"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "arc-swap",
+ "event-listener",
+ "futures",
+ "honez-buffers",
+ "honez-collections",
+ "honez-core",
+ "tokio",
+]
+
+[[package]]
+name = "honez-task"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "futures",
+ "honez-core",
+ "honez-runtime",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "honez-transport"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "crossbeam-utils",
+ "flume 0.11.1",
+ "futures",
+ "honez-buffers",
+ "honez-codec",
+ "honez-config",
+ "honez-core",
+ "honez-crypto",
+ "honez-link",
+ "honez-link-commons",
+ "honez-protocol",
+ "honez-result",
+ "honez-runtime",
+ "honez-sync",
+ "honez-task",
+ "honez-util",
+ "lazy_static",
+ "lz4_flex",
+ "rand 0.8.8",
+ "ringbuffer-spsc",
+ "rsa",
+ "serde",
+ "sha3",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "honez-util"
+version = "1.10.2"
+source = "git+https://github.com/Peppy-bot/honez?branch=feat%2Fhonez-rename#289394c6a5f6fedc849553d2da439ba9c95a7977"
+dependencies = [
+ "async-trait",
+ "const_format",
+ "flume 0.11.1",
+ "home",
+ "honez-core",
+ "honez-result",
+ "humantime",
+ "lazy_static",
+ "libc",
+ "libloading",
+ "pnet_datalink",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "shellexpand",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "winapi",
+]
+
+[[package]]
 name = "hostname"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3848,6 +4353,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "clap",
+ "honez-keyexpr",
  "indexmap 2.14.2",
  "serde",
  "serde_json",
@@ -3856,7 +4362,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
- "zenoh-keyexpr",
 ]
 
 [[package]]
@@ -4113,6 +4618,8 @@ dependencies = [
  "bytes",
  "derive_more",
  "flume 0.12.0",
+ "honez",
+ "honez-ext",
  "libc",
  "peppy-config-model",
  "rand 0.10.4",
@@ -4126,8 +4633,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "zenoh",
- "zenoh-ext",
 ]
 
 [[package]]
@@ -6886,511 +7391,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure 0.14.0",
-]
-
-[[package]]
-name = "zenoh"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "ahash",
- "arc-swap",
- "async-trait",
- "bytes",
- "const_format",
- "flate2",
- "flume 0.11.1",
- "futures",
- "git-version",
- "itertools 0.14.0",
- "json5",
- "lazy_static",
- "nonempty-collections",
- "once_cell",
- "petgraph",
- "phf",
- "rand 0.8.8",
- "rustc_version",
- "serde",
- "serde_json",
- "socket2 0.5.10",
- "tokio",
- "tokio-util",
- "tracing",
- "uhlc",
- "vec_map",
- "zenoh-buffers",
- "zenoh-codec",
- "zenoh-collections",
- "zenoh-config",
- "zenoh-core",
- "zenoh-keyexpr",
- "zenoh-link",
- "zenoh-link-commons",
- "zenoh-macros",
- "zenoh-plugin-trait",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-sync",
- "zenoh-task",
- "zenoh-transport",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-buffers"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "zenoh-collections",
-]
-
-[[package]]
-name = "zenoh-codec"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "rand 0.8.8",
- "tracing",
- "uhlc",
- "zenoh-buffers",
- "zenoh-protocol",
-]
-
-[[package]]
-name = "zenoh-collections"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "ahash",
-]
-
-[[package]]
-name = "zenoh-config"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "json5",
- "nonempty-collections",
- "num_cpus",
- "secrecy 0.8.0",
- "serde",
- "serde_json",
- "serde_with",
- "serde_yaml",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
- "uhlc",
- "validated_struct",
- "zenoh-core",
- "zenoh-keyexpr",
- "zenoh-macros",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-core"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "lazy_static",
- "tokio",
- "zenoh-result",
- "zenoh-runtime",
-]
-
-[[package]]
-name = "zenoh-crypto"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "aes",
- "hmac",
- "rand 0.8.8",
- "rand_chacha",
- "sha3",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-ext"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "bincode",
- "flume 0.11.1",
- "futures",
- "leb128",
- "lru",
- "serde",
- "tokio",
- "tokio-util",
- "tracing",
- "uhlc",
- "zenoh",
- "zenoh-macros",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-keyexpr"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "getrandom 0.2.17",
- "hashbrown 0.16.1",
- "keyed-set",
- "rand 0.8.8",
- "schemars 1.2.3",
- "serde",
- "token-cell",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "zenoh-config",
- "zenoh-link-commons",
- "zenoh-link-quic",
- "zenoh-link-quic_datagram",
- "zenoh-link-tcp",
- "zenoh-link-tls",
- "zenoh-link-udp",
- "zenoh-link-unixsock_stream",
- "zenoh-link-ws",
- "zenoh-protocol",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link-commons"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "flume 0.11.1",
- "futures",
- "quinn",
- "quinn-proto",
- "rcgen",
- "rustls",
- "rustls-pemfile",
- "rustls-pki-types",
- "rustls-webpki",
- "secrecy 0.8.0",
- "serde",
- "socket2 0.5.10",
- "time",
- "tokio",
- "tokio-util",
- "tracing",
- "webpki-roots",
- "x509-parser",
- "zenoh-buffers",
- "zenoh-codec",
- "zenoh-config",
- "zenoh-core",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-link-quic"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "rustls-webpki",
- "time",
- "tracing",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-link-quic_datagram",
- "zenoh-protocol",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link-quic_datagram"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "rustls-webpki",
- "time",
- "tokio-util",
- "tracing",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link-tcp"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "socket2 0.5.10",
- "tokio",
- "tokio-util",
- "tracing",
- "zenoh-config",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link-tls"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "rustls",
- "rustls-pemfile",
- "rustls-pki-types",
- "rustls-webpki",
- "secrecy 0.8.0",
- "socket2 0.5.10",
- "time",
- "tls-listener",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
- "webpki-roots",
- "x509-parser",
- "zenoh-config",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link-udp"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "libc",
- "socket2 0.5.10",
- "tokio",
- "tokio-util",
- "tracing",
- "windows-sys 0.61.2",
- "zenoh-buffers",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-link-quic_datagram",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-sync",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-link-unixsock_stream"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "nix 0.29.0",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
-]
-
-[[package]]
-name = "zenoh-link-ws"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "futures-util",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "url",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-macros"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "zenoh-keyexpr",
-]
-
-[[package]]
-name = "zenoh-plugin-trait"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "git-version",
- "libloading",
- "serde",
- "stabby",
- "tracing",
- "zenoh-config",
- "zenoh-keyexpr",
- "zenoh-macros",
- "zenoh-result",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-protocol"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "const_format",
- "rand 0.8.8",
- "serde",
- "uhlc",
- "zenoh-buffers",
- "zenoh-keyexpr",
- "zenoh-macros",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-result"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "anyhow",
-]
-
-[[package]]
-name = "zenoh-runtime"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "lazy_static",
- "ron",
- "serde",
- "tokio",
- "tracing",
- "zenoh-macros",
- "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-sync"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "arc-swap",
- "event-listener",
- "futures",
- "tokio",
- "zenoh-buffers",
- "zenoh-collections",
- "zenoh-core",
-]
-
-[[package]]
-name = "zenoh-task"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "futures",
- "tokio",
- "tokio-util",
- "tracing",
- "zenoh-core",
- "zenoh-runtime",
-]
-
-[[package]]
-name = "zenoh-transport"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "crossbeam-utils",
- "flume 0.11.1",
- "futures",
- "lazy_static",
- "lz4_flex",
- "rand 0.8.8",
- "ringbuffer-spsc",
- "rsa",
- "serde",
- "sha3",
- "tokio",
- "tokio-util",
- "tracing",
- "zenoh-buffers",
- "zenoh-codec",
- "zenoh-config",
- "zenoh-core",
- "zenoh-crypto",
- "zenoh-link",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
- "zenoh-sync",
- "zenoh-task",
- "zenoh-util",
-]
-
-[[package]]
-name = "zenoh-util"
-version = "1.10.2"
-source = "git+https://github.com/Peppy-bot/zenoh?tag=1.10.2-3#720e38849e137db934e0469f789bbfdec8a16b51"
-dependencies = [
- "async-trait",
- "const_format",
- "flume 0.11.1",
- "home",
- "humantime",
- "lazy_static",
- "libc",
- "libloading",
- "pnet_datalink",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "shellexpand",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "winapi",
- "zenoh-core",
- "zenoh-result",
 ]
 
 [[package]]

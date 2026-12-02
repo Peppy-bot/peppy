@@ -247,7 +247,7 @@ fn enrollment_section(
     );
     let _ = writeln!(out, "  peer      : {} ({})", d.peer_name, d.peer_id);
     let _ = writeln!(out, "  router    : {}", d.router.locator());
-    let _ = writeln!(out, "  zenoh id  : {}", d.zenoh_id);
+    let _ = writeln!(out, "  honez id  : {}", d.honez_id);
     let _ = writeln!(
         out,
         "  cert      : {}",
@@ -392,7 +392,7 @@ fn json_document(
             "project_id": d.project_id,
             "peer_id": d.peer_id,
             "peer_name": d.peer_name,
-            "zenoh_id": d.zenoh_id.as_str(),
+            "honez_id": d.honez_id.as_str(),
             "namespace": d.namespace.as_str(),
             "router": d.router.locator(),
             "certificate_not_before": certificate.not_before,
@@ -673,7 +673,7 @@ mod tests {
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
             "  router    : tls/rtr-p.example:7447",
-            "  zenoh id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
+            "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
             "              needs a session: run `peppy platform login`",
@@ -723,7 +723,7 @@ mod tests {
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
             "  router    : tls/rtr-p.example:7447",
-            "  zenoh id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
+            "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
             "  backend   : https://api.example",
@@ -795,7 +795,7 @@ mod tests {
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
             "  router    : tls/rtr-p.example:7447",
-            "  zenoh id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
+            "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
             "  backend   : https://api.example",
@@ -839,7 +839,7 @@ mod tests {
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
             "  router    : tls/rtr-p.example:7447",
-            "  zenoh id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
+            "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
             "              needs the daemon: start it with `peppy service serve`",

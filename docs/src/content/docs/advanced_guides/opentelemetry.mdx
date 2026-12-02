@@ -108,7 +108,7 @@ Local log files keep their paths, format, and full content regardless of export 
 - **Progress repaints and blank lines:** Overwritten progress-bar fragments and lines containing only whitespace after stripping terminal escape sequences.
 - **Lines below `otlp_min_severity`:** Filtered out when `otlp_min_severity` is configured.
 
-Repeated transfer/build progress samples (such as `received 120/480 objects` and `Build progress: 463.6 MB written`) appear only in the terminal and are neither written to log files nor exported. Daemon stdout (`peppy service serve`) and the Zenoh router log are also not exported.
+Repeated transfer/build progress samples (such as `received 120/480 objects` and `Build progress: 463.6 MB written`) appear only in the terminal and are neither written to log files nor exported. Daemon stdout (`peppy service serve`) and the Honez router log are also not exported.
 
 ## The fields of a record
 

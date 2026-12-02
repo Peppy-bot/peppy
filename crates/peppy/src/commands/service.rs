@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 #[derive(Debug, Subcommand)]
 pub enum ServiceCommands {
-    /// Run the peppy service that listen to node communication, node configuration file changes and also act as a Zenoh router.
+    /// Run the peppy service that listen to node communication, node configuration file changes and also act as a Honez router.
     /// This is the background service that runs with the systemd peppy service.
     Serve {
-        /// Messaging engine to use (zenoh by default)
-        #[arg(long, default_value = "zenoh")]
+        /// Messaging engine to use (honez by default)
+        #[arg(long, default_value = "honez")]
         messaging_engine: String,
         /// Optional name for the core node. Overrides `core_node_name` in
         /// `~/.peppy/conf/peppy_config.json5`; when both are absent a

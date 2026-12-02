@@ -1,19 +1,19 @@
-//! Generation of the zenohd router's own config file. This is the daemon's
+//! Generation of the honezd router's own config file. This is the daemon's
 //! deployment config (how to run the router), distinct from the client session
 //! configs that live with the messaging adapter. Both are produced by the
-//! shared [`crate::zenoh_config`] builder.
+//! shared [`crate::honez_config`] builder.
 
-use super::ZenohNetProtocol;
+use super::HonezNetProtocol;
 use crate::error::{Error, Result};
 use crate::router_id::RouterId;
-use crate::zenoh_config::{
-    DropWait, TlsConfig, ZenohConfigSpec, render_config_string, router_spec,
+use crate::honez_config::{
+    DropWait, TlsConfig, HonezConfigSpec, render_config_string, router_spec,
 };
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-/// The config file that a managed zenohd runs.
+/// The config file that a managed honezd runs.
 #[derive(Debug)]
 pub(crate) enum RouterConfigFile {
     /// A file that peppy does not own and leaves in place: the operator's
@@ -37,7 +37,7 @@ impl RouterConfigFile {
 /// which only the user of the daemon can open (mode `0700`). Another user of
 /// the machine can neither read the config, nor put a file at its path before
 /// the daemon writes it, nor change it after. The file name holds the port
-/// (`zenohd_config_<port>.json5`), so the command line of the router names
+/// (`honezd_config_<port>.json5`), so the command line of the router names
 /// its port.
 ///
 /// The process that rendered the config removes the directory when it drops
@@ -51,16 +51,16 @@ pub(crate) struct RenderedRouterConfig {
 }
 
 impl RenderedRouterConfig {
-    /// Writes `content` to `zenohd_config_<messaging_port>.json5` in a new
+    /// Writes `content` to `honezd_config_<messaging_port>.json5` in a new
     /// directory of `parent` that only the user of this process can open.
     fn write(parent: &Path, messaging_port: u16, content: &str) -> std::io::Result<Self> {
         let dir = tempfile::Builder::new()
-            .prefix("peppy-zenohd-")
+            .prefix("peppy-honezd-")
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(parent)?;
         let path = dir
             .path()
-            .join(format!("zenohd_config_{messaging_port}.json5"));
+            .join(format!("honezd_config_{messaging_port}.json5"));
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -83,21 +83,21 @@ impl Drop for RenderedRouterConfig {
     }
 }
 
-/// Resolves the zenohd router config. Honors a `ZENOH_CONFIG` override;
+/// Resolves the honezd router config. Honors a `ZENOH_CONFIG` override;
 /// otherwise renders a router config into a private directory of the
 /// temporary directory (see [`RenderedRouterConfig`]). `tls` (when the
 /// protocol is `Tls`, or when a `tls/` `connect_endpoint` is present) carries
 /// the listener's certificate/key and/or the connect-side trust root and
 /// client identity; `None` renders a plaintext listener. `connect_endpoints`
 /// federates this router to those upstream routers (empty for a standalone
-/// router); see [`crate::zenoh_config::router_spec`].
+/// router); see [`crate::honez_config::router_spec`].
 ///
 /// `router_id` pins the spawned router's transport identity, and `drop_wait`
 /// is how long each of its links holds a message that may drop. Both are
 /// ignored on the `ZENOH_CONFIG` path, where the operator owns the whole
 /// config including whatever `id` and waits it does or does not carry.
 pub(crate) fn router_config_file(
-    protocol: ZenohNetProtocol,
+    protocol: HonezNetProtocol,
     host: &str,
     messaging_port: u16,
     connect_endpoints: Vec<String>,
@@ -121,16 +121,16 @@ pub(crate) fn router_config_file(
 
     RenderedRouterConfig::write(&std::env::temp_dir(), messaging_port, &config_content)
         .map(RouterConfigFile::Rendered)
-        .map_err(|e| Error::ConfigurationError(format!("Failed to write zenohd config: {e}")))
+        .map_err(|e| Error::ConfigurationError(format!("Failed to write honezd config: {e}")))
 }
 
 /// The config of a router that peppy starts, as the text of its file. The
 /// router seeds gossip discovery for the peer mesh, so gossip stays on;
-/// multicast is off everywhere (see `crate::zenoh_config`). The router listens
+/// multicast is off everywhere (see `crate::honez_config`). The router listens
 /// on `host` as given. Shares `router_spec` with the out-of-process render
 /// path (`render_router_config`).
 fn render_managed_router_config(
-    protocol: ZenohNetProtocol,
+    protocol: HonezNetProtocol,
     host: &str,
     messaging_port: u16,
     connect_endpoints: Vec<String>,
@@ -138,7 +138,7 @@ fn render_managed_router_config(
     router_id: &RouterId,
     drop_wait: DropWait,
 ) -> String {
-    render_config_string(&ZenohConfigSpec {
+    render_config_string(&HonezConfigSpec {
         drop_wait,
         ..router_spec(
             protocol,
@@ -155,7 +155,7 @@ fn render_managed_router_config(
 /// The operator-pinned router config path from `ZENOH_CONFIG`, if set. When
 /// present, [`router_config_file`] returns it untouched: peppy never renders its
 /// own config over an operator-owned one, and
-/// [`ZenohdFacade::managed`](super::ZenohdFacade::managed) records the pin so
+/// [`HonezdFacade::managed`](super::HonezdFacade::managed) records the pin so
 /// the daemon can report it instead of pretending to own the router's
 /// federation. This is the single source of truth for the override so the two
 /// call sites cannot drift.
@@ -173,7 +173,7 @@ pub(crate) fn config_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zenoh_config::{HARNESS_DROP_WAIT, wait_before_drop_in, zenoh_wait_before_drop};
+    use crate::honez_config::{HARNESS_DROP_WAIT, wait_before_drop_in, honez_wait_before_drop};
 
     fn mode_of(path: &Path) -> u32 {
         std::fs::metadata(path)
@@ -187,7 +187,7 @@ mod tests {
     /// `drop_wait`.
     fn managed_router_config(drop_wait: DropWait) -> String {
         render_managed_router_config(
-            ZenohNetProtocol::Tcp,
+            HonezNetProtocol::Tcp,
             "127.0.0.1",
             7448,
             Vec::new(),
@@ -199,13 +199,13 @@ mod tests {
 
     /// The router of a test harness relays the messages of its sessions until
     /// they link to each other, so it holds a message that may drop as long
-    /// as they do. The router of a deployment keeps zenoh's own wait.
+    /// as they do. The router of a deployment keeps honez's own wait.
     #[test]
     fn a_managed_router_config_carries_the_drop_wait_it_was_given() {
         let wait_of = |drop_wait| {
             wait_before_drop_in(
-                &zenoh::config::Config::from_json5(&managed_router_config(drop_wait))
-                    .expect("zenoh accepts the config of a managed router"),
+                &honez::config::Config::from_json5(&managed_router_config(drop_wait))
+                    .expect("honez accepts the config of a managed router"),
             )
         };
 
@@ -213,7 +213,7 @@ mod tests {
             wait_of(DropWait::Harness),
             HARNESS_DROP_WAIT.as_micros().to_string()
         );
-        assert_eq!(wait_of(DropWait::Deployed), zenoh_wait_before_drop());
+        assert_eq!(wait_of(DropWait::Deployed), honez_wait_before_drop());
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
 
         assert_eq!(
             rendered.path.file_name().and_then(|name| name.to_str()),
-            Some("zenohd_config_7448.json5")
+            Some("honezd_config_7448.json5")
         );
         let dir = rendered
             .path
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn two_rendered_configs_of_one_port_are_two_files() {
         let parent = tempfile::tempdir().expect("temp dir");
-        std::fs::write(parent.path().join("zenohd_config_7448.json5"), "planted")
+        std::fs::write(parent.path().join("honezd_config_7448.json5"), "planted")
             .expect("plant a file");
 
         let first = RenderedRouterConfig::write(parent.path(), 7448, "first").expect("write");
@@ -278,6 +278,6 @@ mod tests {
 
         drop(rendered);
 
-        assert!(dir.join("zenohd_config_7448.json5").is_file());
+        assert!(dir.join("honezd_config_7448.json5").is_file());
     }
 }

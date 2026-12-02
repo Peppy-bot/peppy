@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 ///
 /// A test builds the node it generates offline (`CARGO_NET_OFFLINE`), against
 /// the packages that the build of its workspace fetched. The shared crates take
-/// zenoh from a tag of a git repository, and a `--locked` build fetches only the
+/// honez from a tag of a git repository, and a `--locked` build fetches only the
 /// commit that its lockfile holds, not the tag: with no lockfile, cargo cannot
 /// resolve the tag offline. With the lockfile of the workspace, the
 /// node resolves each package that the workspace locked to the same version or

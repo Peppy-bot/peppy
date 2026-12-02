@@ -6,7 +6,7 @@
 //! dependency cycle), so the stub here stands in for the daemon: it holds a
 //! real in-memory map and serves all five datastore endpoints, letting genuine
 //! store→get/list/remove round trips flow through the client wrappers over a
-//! real ephemeral zenoh router. The stub records the caller's `instance_id`
+//! real ephemeral honez router. The stub records the caller's `instance_id`
 //! (from the wire envelope, exactly as the real daemon does) so the
 //! `last_modified_by` contract is exercised too.
 

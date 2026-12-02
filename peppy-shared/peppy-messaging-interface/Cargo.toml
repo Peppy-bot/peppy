@@ -15,12 +15,12 @@ bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 # `sync` + `rt` are what pmi's own code names directly. The MockAdapter also uses
-# tokio `time` and the multi-thread runtime; those arrive transitively via zenoh,
-# so the mock is not built as a standalone zenoh-less backend (see lib.rs).
+# tokio `time` and the multi-thread runtime; those arrive transitively via honez,
+# so the mock is not built as a standalone honez-less backend (see lib.rs).
 tokio = { version = "1", features = ["sync", "rt"] }
 # Used for Subscription / ServiceQueryable channels: a flume channel lets the
-# zenoh reception callback hand a message over synchronously from any thread,
-# including zenoh's runtime worker where
+# honez reception callback hand a message over synchronously from any thread,
+# including honez's runtime worker where
 # `tokio::sync::mpsc::Sender::blocking_send` would panic. A topic's or a
 # queryable's bounded channel blocks that callback when full (backpressure);
 # a goal's feedback channel never does (see src/subscription_buffer.rs).
@@ -33,7 +33,7 @@ tempfile = "3"
 # (peppylib-rs, peppylib-py), so this adds no new crate to the tree.
 rand = "0.10"
 # The Ed25519 keys and signatures of the proofs of the calls to a daemon
-# (`call_proof`), and their random nonces. zenoh's TLS links already build
+# (`call_proof`), and their random nonces. honez's TLS links already build
 # ring 0.17, so this adds no new crate to the tree.
 ring = "0.17"
 # The text of a key file of a client (`call_proof::ClientCredential`).
@@ -41,23 +41,23 @@ base64 = "0.23"
 thiserror = "2.0"
 
 # Optional deps
-# zenoh comes from a release of the fork Peppy-bot/zenoh, named by its tag
+# honez comes from a release of the fork Peppy-bot/honez, named by its tag
 # `<version>-<n>` (PEPPY.md of the fork), and Cargo.lock holds its commit. A
 # release tag never moves, so a node that gets this manifest from `peppy node
-# init` or `peppy node sync` builds with the same zenoh. The `zenoh-ext` below,
-# the [dev-dependencies] of peppylib and the `zenoh-keyexpr` of
-# peppy-config-model name the same release, so that one zenoh build serves the
-# whole tree: change the four together. The build script builds zenohd from the
-# same commit (`build_zenoh`).
-zenoh = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-3", optional = true }
+# init` or `peppy node sync` builds with the same honez. The `honez-ext` below,
+# the [dev-dependencies] of peppylib and the `honez-keyexpr` of
+# peppy-config-model name the same release, so that one honez build serves the
+# whole tree: change the four together. The build script builds honezd from the
+# same commit (`build_honez`).
+honez = { git = "https://github.com/Peppy-bot/honez", branch = "feat/honez-rename", optional = true }
 # The publisher and subscriber of a retaining topic. Its `unstable` feature
-# also enables `zenoh/unstable` and `zenoh/internal` for the whole build.
-zenoh-ext = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-3", features = [
+# also enables `honez/unstable` and `honez/internal` for the whole build.
+honez-ext = { git = "https://github.com/Peppy-bot/honez", branch = "feat/honez-rename", features = [
     "unstable",
 ], optional = true }
 # Raw-TLS reachability probe (`probe_tls_reachable`): a real rustls handshake to
-# verify a federation link validates (zenoh client-mode `open` is not a usable
-# signal). Versions match what zenoh 1.10 already resolves (rustls 0.23.46,
+# verify a federation link validates (honez client-mode `open` is not a usable
+# signal). Versions match what honez 1.10 already resolves (rustls 0.23.46,
 # tokio-rustls 0.26.6, rustls-pemfile 2.2.0, rustls-native-certs 0.8.5) so no
 # duplicate `rustls` enters the tree. tokio-rustls's default `ring` feature
 # provides the crypto provider, so `ClientConfig::builder()` works without
@@ -68,12 +68,12 @@ rustls-pemfile = { version = "2", optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 
 # `PR_SET_PDEATHSIG` so the kernel ends a managed router with its owner process
-# (see `zenohd::spawner`). Linux-only by construction.
+# (see `honezd::spawner`). Linux-only by construction.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
 [build-dependencies]
-# Used only by the build.rs step of the `build_zenoh` feature (compiling zenohd
+# Used only by the build.rs step of the `build_honez` feature (compiling honezd
 # from source), so that feature alone turns it on: cargo reports a dependency
 # that no code of a build uses.
 build-helpers = { path = "../build-helpers", optional = true }
@@ -90,32 +90,32 @@ tokio = { version = "1", features = [
 ] }
 serde_json5 = "0.2"
 # Used by the FIFO-noise regression test in `tests/fifo_noise.rs` to install a
-# process-wide tracing subscriber that counts `zenoh::api::handlers::fifo`
-# ERROR events. Already in the dependency tree transitively via zenoh.
+# process-wide tracing subscriber that counts `honez::api::handlers::fifo`
+# ERROR events. Already in the dependency tree transitively via honez.
 tracing-subscriber = "0.3"
 
 [features]
 # `router` is on by default so the daemon build is unchanged; a client-only
 # build (publish/subscribe/services against an existing router, no process
-# supervision) is `default-features = false, features = ["zenoh"]`.
-default = ["zenoh", "router"]
-# Zenoh client transport: publish/subscribe/services against an existing router.
+# supervision) is `default-features = false, features = ["honez"]`.
+default = ["honez", "router"]
+# Honez client transport: publish/subscribe/services against an existing router.
 # Also pulls the raw-TLS probe deps and the tokio features it needs (`net`/`time`
 # for the bounded TCP connect + handshake) used by `probe_tls_reachable`.
-zenoh = [
-    "dep:zenoh",
-    "dep:zenoh-ext",
+honez = [
+    "dep:honez",
+    "dep:honez-ext",
     "tokio/net",
     "tokio/time",
     "dep:tokio-rustls",
     "dep:rustls-pemfile",
     "dep:rustls-native-certs",
 ]
-# Router management: spawn and supervise the external zenohd daemon process
-# (ZenohdFacade, ZenohdInstance, RouterHealthChecker, ZenohAdapter::with_router).
-router = ["zenoh"]
-# Also compile the external zenohd daemon from source at build time (from the
-# commit of zenoh that the lockfiles of the workspaces that build pmi from its
+# Router management: spawn and supervise the external honezd daemon process
+# (HonezdFacade, HonezdInstance, RouterHealthChecker, HonezAdapter::with_router).
+router = ["honez"]
+# Also compile the external honezd daemon from source at build time (from the
+# commit of honez that the lockfiles of the workspaces that build pmi from its
 # path hold, which must agree) and cache it via build.rs. Off in the default
 # build so ordinary consumers skip the (multi-minute) compile.
-build_zenoh = ["router", "dep:build-helpers"]
+build_honez = ["router", "dep:build-helpers"]

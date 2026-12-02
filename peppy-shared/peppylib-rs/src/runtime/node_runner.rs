@@ -83,7 +83,7 @@ impl NodeRunner {
         drop_wait: pmi::DropWait,
     ) -> Result<Self> {
         // Nodes are long-lived: use a reconnecting session so a router restart
-        // (e.g. the daemon's watchdog respawning zenohd) is recovered
+        // (e.g. the daemon's watchdog respawning honezd) is recovered
         // transparently instead of leaving the node off the bus. The session is
         // a peer that forms direct links per the node's discovery settings.
         let messenger =

@@ -1,7 +1,7 @@
 //! How long a link holds a message of a QoS profile that drops, over the real
 //! transport: a session with a long [`DropWait`] holds the message until the
 //! link has room, where a session with [`DropWait::Deployed`] drops it after
-//! zenoh's own wait.
+//! honez's own wait.
 //!
 //! A link has no room for a message when its transmit queue is full and the
 //! task that writes the queue to the link does not run. Each case makes that
@@ -11,29 +11,29 @@
 //! result of a case does not depend on how fast the host ends the hold.
 //! Every read is bounded by a timeout that only a failure reaches.
 //!
-//! The suite proves the zenoh behaviour that each [`DropWait`] relies on. The
+//! The suite proves the honez behaviour that each [`DropWait`] relies on. The
 //! config tests of `pmi` prove that [`DropWait::Harness`] renders its 1 s under
 //! the key whose wait the suite proves.
 //!
 //! The hold stops the transmission of every session of the process. The cases
 //! are alone in this test binary for that reason, and they take
-//! [`common::ZENOH_SERIAL`], so one case holds the transmission at a time.
-//! Gated on `build_zenoh` because each case spawns a zenohd process.
+//! [`common::HONEZ_SERIAL`], so one case holds the transmission at a time.
+//! Gated on `build_honez` because each case spawns a honezd process.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, receiver, sender_as};
+use common::{RECV_TIMEOUT, HONEZ_SERIAL, next_message, receiver, sender_as};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
     DropWait, MessengerBackend, MessengerPublisher, PublisherQoS, SubscriberBufferSizes,
-    SubscriberQoS, Subscription, TopicBuffer, ZenohAdapter, ZenohNetProtocol, ZenohdInstance,
+    SubscriberQoS, Subscription, TopicBuffer, HonezAdapter, HonezNetProtocol, HonezdInstance,
 };
 use std::time::Duration;
 use tokio::sync::oneshot;
-use zenoh::internal::runtime::ZRuntime;
+use honez::internal::runtime::ZRuntime;
 
 /// The wait of the held session and of the router: so long that only a
 /// failure of a case reaches it. A case can then end the hold at any time,
@@ -41,7 +41,7 @@ use zenoh::internal::runtime::ZRuntime;
 const HELD_WAIT: Duration = Duration::from_hours(1);
 
 /// How many batches the transmit queue of a link holds for one priority, by
-/// zenoh's own config. While the hold is on, the messages `1..=QUEUE_BATCHES`
+/// honez's own config. While the hold is on, the messages `1..=QUEUE_BATCHES`
 /// of a burst fill the queue, and their publishes return.
 const QUEUE_BATCHES: u8 = 2;
 
@@ -59,7 +59,7 @@ struct DroppingProfile {
 }
 
 impl DroppingProfile {
-    /// `sensor_data`: zenoh sends each message at once, in a batch of its
+    /// `sensor_data`: honez sends each message at once, in a batch of its
     /// own.
     const SENSOR_DATA: Self = Self {
         publisher: PublisherQoS::BestEffort,
@@ -67,7 +67,7 @@ impl DroppingProfile {
         payload_len: 8,
     };
 
-    /// `standard`: zenoh puts the messages that fit into one batch. The batch
+    /// `standard`: honez puts the messages that fit into one batch. The batch
     /// of a TCP link over IPv4 holds the largest multiple of half the MSS of
     /// its socket that is under 65495 bytes: between 43664 and 65494 bytes,
     /// whatever the MSS of the host. A message of 38 KiB fits in each such
@@ -84,7 +84,7 @@ impl DroppingProfile {
     }
 }
 
-/// Holds every worker of the runtime on which zenoh runs the transmit task of
+/// Holds every worker of the runtime on which honez runs the transmit task of
 /// each link of this process. While the hold is on, no batch leaves a
 /// transmit queue and none comes back to it. Dropping the hold ends it.
 struct TransmitHold {
@@ -137,9 +137,9 @@ impl TransmitHold {
 /// A client session against `router`, with `drop_wait`. A client has one
 /// link, to the router, so each of its messages goes through one transmit
 /// queue.
-async fn open_client(router: &ZenohdInstance, drop_wait: DropWait) -> ZenohAdapter {
-    let mut adapter = ZenohAdapter::connect_to_with_discovery(
-        ZenohNetProtocol::Tcp,
+async fn open_client(router: &HonezdInstance, drop_wait: DropWait) -> HonezAdapter {
+    let mut adapter = HonezAdapter::connect_to_with_discovery(
+        HonezNetProtocol::Tcp,
         &router.host,
         router.port,
         Vec::new(),
@@ -156,7 +156,7 @@ async fn open_client(router: &ZenohdInstance, drop_wait: DropWait) -> ZenohAdapt
 /// A publisher of `topic` on `session`, once `session` knows the subscriber
 /// of the topic, so no message is published to nobody.
 async fn declare_matched(
-    session: &ZenohAdapter,
+    session: &HonezAdapter,
     instance: &str,
     topic: &str,
     profile: DroppingProfile,
@@ -164,7 +164,7 @@ async fn declare_matched(
     let sender = sender_as(instance, topic);
     let publisher = session
         .declare_topic_publisher(&sender, profile.publisher, TopicRetention::LiveOnly)
-        .map(MessengerPublisher::Zenoh)
+        .map(MessengerPublisher::Honez)
         .expect("declare the publisher");
     let matched = session
         .wait_for_topic_subscriber(&sender, RECV_TIMEOUT)
@@ -174,7 +174,7 @@ async fn declare_matched(
     publisher
 }
 
-async fn subscribe(session: &ZenohAdapter, topic: &str, profile: DroppingProfile) -> Subscription {
+async fn subscribe(session: &HonezAdapter, topic: &str, profile: DroppingProfile) -> Subscription {
     session
         .subscribe_topic(
             &receiver(topic),
@@ -221,17 +221,17 @@ async fn expect_burst_message(subscription: &Subscription, profile: DroppingProf
 /// thread reports when only [`WAITING_MESSAGE`] is left to publish. The
 /// publish of that message does not return while the hold is on, which the
 /// case checks after the deployed burst. A held session that drops the
-/// message after zenoh's own wait, as the deployed one does, fails that
-/// check or loses the message, unless its publish starts within zenoh's wait
+/// message after honez's own wait, as the deployed one does, fails that
+/// check or loses the message, unless its publish starts within honez's wait
 /// of the end of the hold.
 ///
 /// The deployed session proves that the hold leaves no room: the message
 /// after its burst comes right after the messages that filled its queue.
 async fn a_session_holds_its_burst_until_its_link_has_room(profile: DroppingProfile) {
-    let _serial = ZENOH_SERIAL.lock().await;
-    let router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::UpTo(HELD_WAIT))
+    let _serial = HONEZ_SERIAL.lock().await;
+    let router = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::UpTo(HELD_WAIT))
         .await
-        .expect("zenohd should start");
+        .expect("honezd should start");
     // The subscriber publishes nothing, so its wait plays no part.
     let subscriber = open_client(&router, DropWait::Deployed).await;
     let held_session = open_client(&router, DropWait::UpTo(HELD_WAIT)).await;
@@ -272,7 +272,7 @@ async fn a_session_holds_its_burst_until_its_link_has_room(profile: DroppingProf
         .expect("the burst thread reports");
 
     // The burst of the deployed session finds no room either. It returns:
-    // zenoh waited its own wait for room, then dropped the waiting message.
+    // honez waited its own wait for room, then dropped the waiting message.
     publish_burst(&shed, profile, 1..=WAITING_MESSAGE).await;
 
     assert!(

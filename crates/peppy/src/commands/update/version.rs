@@ -314,7 +314,7 @@ mod tests {
             ReleaseVersion::from_version_output("peppy v0.40.0\n"),
             Some(ReleaseVersion::parse("v0.40.0").unwrap())
         );
-        for output in ["peppy unknown\n", "v0.40.0", "zenohd v0.40.0", ""] {
+        for output in ["peppy unknown\n", "v0.40.0", "honezd v0.40.0", ""] {
             assert_eq!(
                 ReleaseVersion::from_version_output(output),
                 None,

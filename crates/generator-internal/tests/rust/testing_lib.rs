@@ -2,7 +2,7 @@
 //! consumer node with topic + service + action + pairing links, write a real
 //! node (`lib.rs` setup) and a real test using `fixtures::harness::Harness` +
 //! the per-link mocks, then run `cargo test` in the node: the full loop over
-//! real zenoh: mock publish → node consumes → node polls the mock service →
+//! real honez: mock publish → node consumes → node polls the mock service →
 //! node drives the mock action (accept → feedback → complete) → node's own
 //! emissions observed via fixtures (emitted topic + pairing slot), plus the
 //! deterministic producer-loss path (`Mock::stop` mid-goal → the node sees

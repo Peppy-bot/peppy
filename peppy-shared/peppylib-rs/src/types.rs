@@ -31,7 +31,7 @@ impl Message {
     }
 
     /// Borrow the payload bytes without copying when the underlying buffer is
-    /// contiguous (the common Zenoh/mock case); returns an owned buffer only for
+    /// contiguous (the common Honez/mock case); returns an owned buffer only for
     /// a non-contiguous multi-slice payload. Unlike [`payload`](Self::payload),
     /// this does not allocate on the receive hot path for read-only callers.
     pub fn payload_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
@@ -101,12 +101,12 @@ mod tests {
 
     /// The two accessors return the same bytes, so pointer identity is the only
     /// way to see the difference that matters: `payload_bytes` reaches into the
-    /// zenoh buffer, while `payload` has to allocate and memcpy because it hands
+    /// honez buffer, while `payload` has to allocate and memcpy because it hands
     /// back ownership. Receive paths take the borrowing one.
-    #[cfg(feature = "zenoh")]
+    #[cfg(feature = "honez")]
     #[test]
     fn payload_bytes_borrows_the_wire_buffer_where_payload_copies_it() {
-        let message = received_message(pmi::Payload::from_zbytes(zenoh::bytes::ZBytes::from(
+        let message = received_message(pmi::Payload::from_zbytes(honez::bytes::ZBytes::from(
             vec![4u8; WIRE_BUFFER_LEN],
         )));
         let wire_address = message.payload_bytes().as_ptr();

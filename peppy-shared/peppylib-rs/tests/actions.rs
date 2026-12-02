@@ -12,7 +12,7 @@ use peppylib::messaging::{
     encode_cancel_ack, wrap_goal_accepted, wrap_result_outcome,
 };
 use peppylib::types::Payload;
-use pmi::ZenohAdapter;
+use pmi::HonezAdapter;
 use std::assert_matches;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,9 +27,9 @@ fn accepted_response(reply: &ActionGoalReply) -> Payload {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_messenger_communication() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -153,7 +153,7 @@ async fn action_messenger_communication() {
 }
 
 /// Scaffolding kept alive across a test. Holds both server and client
-/// `MessengerHandle`s so their underlying Zenoh sessions don't tear down
+/// `MessengerHandle`s so their underlying Honez sessions don't tear down
 /// while the test is still publishing or draining feedback (subscription
 /// background task fails the moment the session that produced the
 /// subscriber drops). `shutdown_tx` ends the goal-handler task at cleanup.
@@ -258,9 +258,9 @@ async fn setup_goal_handshake(
 /// relies on; protect it with a direct test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_feedback_publish_end_signals_channel_closed() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let feedback_payload = Payload::from_static(b"50% done");
@@ -308,9 +308,9 @@ async fn action_feedback_publish_end_signals_channel_closed() {
 /// actions.rs that is easy to miss in a refactor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_feedback_publish_end_signals_channel_closed_via_try_next() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let (publisher, mut goal_handle, scaffold) = setup_goal_handshake(
@@ -356,7 +356,7 @@ async fn action_feedback_publish_end_signals_channel_closed_via_try_next() {
 /// only way to construct one is through [`NonEmptyPayload::try_new`],
 /// which rejects empty payloads with [`EmptyPayloadError`]. This test pins
 /// that constructor contract so a refactor that loosens the check at the
-/// type boundary fails immediately, without needing a Zenoh router to
+/// type boundary fails immediately, without needing a Honez router to
 /// reach `publish()`.
 #[test]
 fn non_empty_payload_rejects_empty_payload() {
@@ -391,7 +391,7 @@ fn cancel_ack_encode_decode_roundtrip() {
 struct ConcurrentActionFixture {
     server_handle: MessengerHandle,
     client_handle: MessengerHandle,
-    _router: pmi::ZenohdInstance,
+    _router: pmi::HonezdInstance,
 }
 
 impl ConcurrentActionFixture {
@@ -405,9 +405,9 @@ impl ConcurrentActionFixture {
     /// when `has_feedback` is set.
     async fn start(has_feedback: bool) -> (Self, ConcurrentAction) {
         let router =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
                 .await
-                .expect("failed to start zenoh router for test");
+                .expect("failed to start honez router for test");
         let server_handle = MessengerHandle::connect(&router.host, router.port)
             .await
             .expect("server handle");
@@ -717,11 +717,11 @@ async fn concurrent_action_abandoned_goal_yields_typed_abandoned() {
 /// Python binding uses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned() {
-    use pmi::{Messenger, MessengerAdapter, MessengerBackend, Namespace, ZenohNetProtocol};
+    use pmi::{Messenger, MessengerAdapter, MessengerBackend, Namespace, HonezNetProtocol};
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -740,10 +740,10 @@ async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned
     // workspace namespace, so the hand-built producer has to open under the
     // same namespace or every keyexpr is prefix-mismatched and the goal query
     // never reaches the server (surfacing as `ServiceUnreachable`).
-    let producer_adapter = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
+    let producer_adapter = HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port)
         .expect("producer adapter")
         .with_namespace(Some(Namespace::local()));
-    let mut producer_messenger = Messenger::new(MessengerAdapter::Zenoh(producer_adapter));
+    let mut producer_messenger = Messenger::new(MessengerAdapter::Honez(producer_adapter));
     producer_messenger
         .start_session()
         .await
@@ -1077,9 +1077,9 @@ async fn action_contract_scoped_native_and_implemented_do_not_collide() {
     use peppylib::messaging::ActionFeedbackPublisherFactory;
     use tokio::sync::oneshot;
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -1224,9 +1224,9 @@ async fn action_wildcard_send_goal_runs_handler_on_winner_only() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::oneshot;
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let action_target = SenderTarget::contract("manipulator", "v1").expect("contract target");

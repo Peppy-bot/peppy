@@ -204,9 +204,9 @@ fn mock_enroll_in<'a>(
             "chain": "-----BEGIN CERTIFICATE-----\nissuer\n-----END CERTIFICATE-----\n",
             "trust_anchor": "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n",
             "address": { "host": ROUTER_HOST, "port": 7447 },
-            "zenoh_id": zid,
+            "honez_id": zid,
             "namespace": project,
-            "zenoh_config": "{ mode: \"router\" }",
+            "honez_config": "{ mode: \"router\" }",
         }));
     })
 }
@@ -238,13 +238,13 @@ fn dirs(dir: &tempfile::TempDir) -> PeppyDirs {
 }
 
 /// Writes the minimal explicit external-router variant. Config completion fills
-/// unrelated defaulted sections while leaving `zenoh.external` untouched.
-fn write_external_zenoh_config(dir: &tempfile::TempDir) {
+/// unrelated defaulted sections while leaving `honez.external` untouched.
+fn write_external_honez_config(dir: &tempfile::TempDir) {
     let config_dir = dir.path().join("conf");
     std::fs::create_dir_all(&config_dir).expect("config dir");
     std::fs::write(
         config_dir.join("peppy_config.json5"),
-        r#"{ zenoh: { external: { endpoint: "tcp/127.0.0.1:7447" } } }"#,
+        r#"{ honez: { external: { endpoint: "tcp/127.0.0.1:7447" } } }"#,
     )
     .expect("write external peppy config");
 }
@@ -286,7 +286,7 @@ fn write_enrollment(dir: &tempfile::TempDir, peer_id: &str, zid: &str) {
         EnrollmentDocument {
             workspace_id: WORKSPACE.into(),
             peer_id: peer_id.into(),
-            zenoh_id: pmi::RouterId::parse(zid).unwrap(),
+            honez_id: pmi::RouterId::parse(zid).unwrap(),
             router: RouterEndpoint::parse(ROUTER_HOST, 7447).unwrap(),
             ..test_support::enrollment_document()
         },
@@ -1668,7 +1668,7 @@ fn enroll_writes_the_bundle_and_waits_for_the_daemon_to_restart() {
     assert_eq!(document.project_id, PROJECT);
     assert_eq!(document.peer_id, "peer-1");
     assert_eq!(document.peer_name, "robot-7");
-    assert_eq!(document.zenoh_id.as_str(), ZID);
+    assert_eq!(document.honez_id.as_str(), ZID);
     assert_eq!(document.namespace.as_str(), PROJECT);
     assert_eq!(document.router.locator(), format!("tls/{ROUTER_HOST}:7447"));
     assert_eq!(document.api_url, server.base_url());
@@ -1892,7 +1892,7 @@ fn enroll_in_external_mode_writes_the_bundle_without_poking() {
     mock_workspaces_and_projects(&server);
     let _enroll = mock_enroll(&server, ZID);
     let dir = authenticated_dir(&server);
-    write_external_zenoh_config(&dir);
+    write_external_honez_config(&dir);
     write_external_daemon_state(&dir);
 
     enroll_in(&server, &dir, false).expect("external enroll");
@@ -1905,7 +1905,7 @@ fn enroll_in_external_mode_writes_the_bundle_without_poking() {
 }
 
 #[test]
-fn enroll_rejects_a_zenoh_id_the_router_would_refuse() {
+fn enroll_rejects_a_honez_id_the_router_would_refuse() {
     let server = MockServer::start();
     mock_workspaces_and_projects(&server);
     let _enroll = mock_enroll(&server, "0abc");
@@ -1929,9 +1929,9 @@ fn enroll_rejects_an_answer_with_no_router_address() {
                       "status": "unknown", "certificate_expires_at": "2027-01-01T00:00:00Z",
                       "created_at": "2026-10-03T00:00:00Z" },
             "certificate": "leaf", "chain": "issuer", "trust_anchor": "ca",
-            "zenoh_id": ZID,
+            "honez_id": ZID,
             "namespace": PROJECT,
-            "zenoh_config": format!("{{ connect: {{ endpoints: [\"tls/{ROUTER_HOST}:7447\"] }} }}"),
+            "honez_config": format!("{{ connect: {{ endpoints: [\"tls/{ROUTER_HOST}:7447\"] }} }}"),
         }));
     });
     let dir = enrollable_dir(&server);

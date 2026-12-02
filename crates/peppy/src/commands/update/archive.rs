@@ -17,7 +17,7 @@ pub(crate) const MANAGED_DIRS: &[&str] =
     &["apptainer", "apptainer-x86_64", "apptainer-aarch64", "lima"];
 
 /// Executable files from `bin/` in a release archive that `peppy update` replaces.
-pub(crate) const MANAGED_FILES: &[&str] = &["peppy", "zenohd"];
+pub(crate) const MANAGED_FILES: &[&str] = &["peppy", "honezd"];
 
 /// Name prefix of the directory in the installation directory that holds the
 /// extracted release archive until the swap.
@@ -66,9 +66,9 @@ pub(crate) fn extract_release_archive(
     }
     ensure_executable(&staged_peppy)?;
 
-    let staged_zenohd = staging_dir.join("bin").join("zenohd");
-    if staged_zenohd.is_file() {
-        ensure_executable(&staged_zenohd)?;
+    let staged_honezd = staging_dir.join("bin").join("honezd");
+    if staged_honezd.is_file() {
+        ensure_executable(&staged_honezd)?;
     }
 
     Ok(())
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn extract_release_archive_rejects_missing_peppy_binary() {
-        let tgz = test_support::build_tgz(&[("bin/zenohd", b"zenoh", 0o755)]);
+        let tgz = test_support::build_tgz(&[("bin/honezd", b"honez", 0o755)]);
         let staging = tempfile::tempdir().unwrap();
         let err = extract_release_archive(tgz.as_slice(), "peppy.tgz", staging.path())
             .expect_err("archive without bin/peppy must fail");
@@ -588,11 +588,11 @@ mod tests {
     fn swap_installation_replaces_managed_entries_and_preserves_unmanaged_files() {
         let fixture = SwapFixture::new();
         write_file(&fixture.installed("peppy"), "old-peppy");
-        write_file(&fixture.installed("zenohd"), "old-zenohd");
+        write_file(&fixture.installed("honezd"), "old-honezd");
         write_file(&fixture.installed("capnp"), "keep-capnp");
         write_file(&fixture.installed("apptainer/bin/apptainer"), "old-app");
         write_file(&fixture.staging_bin.join("peppy"), "new-peppy");
-        write_file(&fixture.staging_bin.join("zenohd"), "new-zenohd");
+        write_file(&fixture.staging_bin.join("honezd"), "new-honezd");
         write_file(
             &fixture.staging_bin.join("apptainer/bin/apptainer"),
             "new-app",
@@ -602,18 +602,18 @@ mod tests {
         fixture.swap().expect("swap should succeed");
 
         assert_eq!(fixture.read_installed("peppy"), "new-peppy");
-        assert_eq!(fixture.read_installed("zenohd"), "new-zenohd");
+        assert_eq!(fixture.read_installed("honezd"), "new-honezd");
         assert_eq!(fixture.read_installed("apptainer/bin/apptainer"), "new-app");
         assert_eq!(fixture.read_installed("lima/bin/limactl"), "new-lima");
         assert_eq!(fixture.read_installed("capnp"), "keep-capnp");
         assert_eq!(
             fixture.installed_names(),
-            ["apptainer", "capnp", "lima", "peppy", "zenohd"],
+            ["apptainer", "capnp", "lima", "peppy", "honezd"],
             "the backup directory is removed"
         );
     }
 
-    /// The release holds a file `zenohd` while the installation holds a
+    /// The release holds a file `honezd` while the installation holds a
     /// directory there: the swap fails after it replaced `apptainer` and
     /// `peppy`, and the rollback restores both and removes the new `lima`.
     #[test]
@@ -621,9 +621,9 @@ mod tests {
         let fixture = SwapFixture::new();
         write_file(&fixture.installed("peppy"), "old-peppy");
         write_file(&fixture.installed("apptainer/bin/apptainer"), "old-app");
-        write_file(&fixture.installed("zenohd/keep"), "a directory");
+        write_file(&fixture.installed("honezd/keep"), "a directory");
         write_file(&fixture.staging_bin.join("peppy"), "new-peppy");
-        write_file(&fixture.staging_bin.join("zenohd"), "new-zenohd");
+        write_file(&fixture.staging_bin.join("honezd"), "new-honezd");
         write_file(
             &fixture.staging_bin.join("apptainer/bin/apptainer"),
             "new-app",
@@ -642,10 +642,10 @@ mod tests {
         );
         assert_eq!(fixture.read_installed("peppy"), "old-peppy");
         assert_eq!(fixture.read_installed("apptainer/bin/apptainer"), "old-app");
-        assert_eq!(fixture.read_installed("zenohd/keep"), "a directory");
+        assert_eq!(fixture.read_installed("honezd/keep"), "a directory");
         assert_eq!(
             fixture.installed_names(),
-            ["apptainer", "peppy", "zenohd"],
+            ["apptainer", "peppy", "honezd"],
             "the new lima and the backup directory are removed"
         );
     }

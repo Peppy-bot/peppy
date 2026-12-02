@@ -125,7 +125,7 @@ impl ServiceTarget<'_> {
 /// request carries its own [`ResponseToken`], so responding does not take
 /// the central messenger mutex.
 ///
-/// `_messenger` is kept solely to anchor the underlying Zenoh session's
+/// `_messenger` is kept solely to anchor the underlying Honez session's
 /// lifetime: the queryable's inbound callback (and the flume sender feeding
 /// `queryable.rx`) lives in the session's queryable registry, so once every
 /// strong reference to the messenger drops the session disappears and the
@@ -310,7 +310,7 @@ impl ServiceEndpoint {
             match incoming.kind {
                 ServiceQueryKind::Probe => {
                     // Probes are answered by the transport adapter's query
-                    // dispatch (see pmi's zenoh/mock adapters) and must never
+                    // dispatch (see pmi's honez/mock adapters) and must never
                     // reach this channel: answering them here would starve
                     // discovery and liveness whenever user code holds this
                     // recv loop. Defensive drop so a misbehaving adapter
@@ -437,7 +437,7 @@ impl ServiceMessenger {
     }
 
     /// Poll a service. The `link_id` wire slot is always emitted as `*`;
-    /// producers advertise under the reserved `_` segment and Zenoh's
+    /// producers advertise under the reserved `_` segment and Honez's
     /// matcher unifies the two.
     ///
     /// `target` scopes which producer answers.

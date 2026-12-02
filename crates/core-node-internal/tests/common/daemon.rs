@@ -296,7 +296,7 @@ pub(crate) async fn start_core_node_publishing_to(
     .await
 }
 
-/// Boots the core node on a real zenoh router in the messaging `topology`
+/// Boots the core node on a real honez router in the messaging `topology`
 /// (peer vs router). The core node's own session is built in that topology,
 /// and its `PeppyConfig` carries it so spawned nodes are injected with the
 /// same topology (faithful to production).
@@ -313,7 +313,7 @@ async fn start_real_core_node_with(
     publish_repository: Option<core_node_api::encoding::OciRepository>,
 ) -> StartedCoreNode {
     let (data_dir, peppy_dirs) = init_test_data_dir();
-    let mut instance = pmi::ZenohAdapter::start_router_ephemeral_in_mode(
+    let mut instance = pmi::HonezAdapter::start_router_ephemeral_in_mode(
         DEFAULT_MESSAGING_HOST,
         None,
         topology.gossip(),
@@ -327,16 +327,16 @@ async fn start_real_core_node_with(
         pmi::DropWait::Deployed,
     )
     .await
-    .expect("failed to start zenoh router for test");
+    .expect("failed to start honez router for test");
     instance
         .messenger()
         .start_session()
         .await
-        .expect("failed to start zenoh session");
+        .expect("failed to start honez session");
     let shared_messenger = Arc::new(Mutex::new(instance.take_messenger()));
     let peppy_config = daemon_config::peppy_config::PeppyConfig {
-        zenoh: daemon_config::peppy_config::ZenohConfig::Managed(
-            daemon_config::peppy_config::ManagedZenohConfig {
+        honez: daemon_config::peppy_config::HonezConfig::Managed(
+            daemon_config::peppy_config::ManagedHonezConfig {
                 local_nodes_topology: topology,
                 ..Default::default()
             },

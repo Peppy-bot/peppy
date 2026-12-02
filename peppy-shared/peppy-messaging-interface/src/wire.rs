@@ -1,8 +1,8 @@
 //! Transport-neutral addressing structs for peppy's messaging protocol.
 //!
 //! The schema (`core_node` / `instance_id` / target / topic|service|action / name)
-//! is peppy-specific. The zenoh-shaped wire format that encodes it lives in
-//! `wire::zenoh_format`.
+//! is peppy-specific. The honez-shaped wire format that encodes it lives in
+//! `wire::honez_format`.
 
 use crate::call_proof::CallSigning;
 use config::runtime::ProducerRef;
@@ -538,7 +538,7 @@ impl TopicWireSender {
     /// [`crate::SourceStats::keyexpr`]). It tells which measurements are this
     /// sender's; a message goes out through a declared publisher.
     pub fn publish_keyexpr(&self) -> String {
-        zenoh_format::ZenohWireFormat::topic_publish(self)
+        honez_format::HonezWireFormat::topic_publish(self)
     }
 }
 
@@ -565,7 +565,7 @@ impl TopicPublishKey {
     /// [`TopicWireSender::publish_keyexpr`]. `None` for a key expression of
     /// another shape, such as the one of a goal's feedback.
     pub fn parse(keyexpr: &str) -> Option<Self> {
-        zenoh_format::ZenohWireFormat::parse_topic_publish(keyexpr)
+        honez_format::HonezWireFormat::parse_topic_publish(keyexpr)
     }
 }
 
@@ -723,7 +723,7 @@ impl TopicWireReceiver {
     /// Wire rule shared by every adapter: a subscriber that wildcards the
     /// `link_id` slot (`from_link_id: None`) matches the publish under every
     /// `link_id` and drops the ones marked secondary (see `TopicAttachment` in
-    /// `wire::zenoh_format`). A pinned subscriber ignores the marker, because
+    /// `wire::honez_format`). A pinned subscriber ignores the marker, because
     /// its keyexpr selects one publish.
     pub fn drops_secondary_publishes(&self) -> bool {
         self.from_link_id.is_none()
@@ -753,7 +753,7 @@ fn producer_slots(
 /// the producer's per-boot `instance_id`. Instance-without-core stays
 /// unrepresentable at this boundary.
 /// The `link_id` wire slot is always emitted as `*`: producers advertise under
-/// the reserved `_` segment, and Zenoh's matcher unifies the two.
+/// the reserved `_` segment, and Honez's matcher unifies the two.
 /// `signing` says how the sender signs the call, when it signs it (see
 /// `crate::call_proof`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1023,13 +1023,13 @@ impl ActionWireReceiver {
     }
 }
 
-pub(crate) mod zenoh_format;
+pub(crate) mod honez_format;
 
 /// Public channel-address templates, re-exported at the crate root as
 /// `pmi::templates`. Pure string code, compiled in every feature config.
 pub mod templates;
 
-pub use zenoh_format::{ServiceQueryKind, ServiceReplyKind};
+pub use honez_format::{ServiceQueryKind, ServiceReplyKind};
 
 /// Test support shared by this crate's unit tests.
 #[cfg(test)]

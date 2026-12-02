@@ -717,7 +717,7 @@ jobs:
           suite: cross-check
 
       # The linker matters even though `cargo check` itself never links:
-      # pmi's build script cargo-installs zenohd for the target, a real
+      # pmi's build script cargo-installs honezd for the target, a real
       # release build that links. Without the cross gcc as the target's
       # linker driver, the host cc runs the linker in x86_64 mode, which
       # rejects the aarch64-only flags rustc passes (the release script

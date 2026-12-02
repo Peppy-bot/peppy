@@ -7,29 +7,29 @@
 //! timeout is a bound that only a failure reaches.
 //!
 //! - A session reaches its own subscribers and queryables with no discovery:
-//!   zenoh calls them inside the put or the query. A test that runs both ends
+//!   honez calls them inside the put or the query. A test that runs both ends
 //!   on one session publishes or calls at once.
 //! - Across two sessions, the publishing or calling session waits until it
 //!   knows the other end: [`wait_for_subscriber`] and [`wait_for_queryable`]
-//!   wait on zenoh's matching status.
+//!   wait on honez's matching status.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 #![allow(dead_code, reason = "each test binary uses a part of this module")]
 
 use pmi::{
     IncomingRequest, MessengerBackend, Namespace, SenderTarget, ServiceQueryable,
     ServiceWireReceiver, SubscriberBufferSizes, Subscription, TopicMessage, TopicWireReceiver,
-    TopicWireSender, ZenohAdapter, ZenohNetProtocol,
+    TopicWireSender, HonezAdapter, HonezNetProtocol,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-/// Each integration test spawns a zenohd process. Their transient handshakes
+/// Each integration test spawns a honezd process. Their transient handshakes
 /// step on each other when run in parallel, so each test takes this mutex
 /// before starting its router. Within-binary serialization only: cargo test
 /// already runs different test binaries sequentially.
-pub(crate) static ZENOH_SERIAL: Mutex<()> = Mutex::const_new(());
+pub(crate) static HONEZ_SERIAL: Mutex<()> = Mutex::const_new(());
 
 pub(crate) const RECV_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -100,16 +100,16 @@ pub(crate) fn receiver(to_topic: &str) -> TopicWireReceiver {
 }
 
 /// Starts the session of `adapter` and returns the adapter.
-pub(crate) async fn started(mut adapter: ZenohAdapter) -> ZenohAdapter {
+pub(crate) async fn started(mut adapter: HonezAdapter) -> HonezAdapter {
     adapter.start_session().await.expect("session should start");
     adapter
 }
 
 /// Opens a non-reconnecting peer session (gossip on) seeded by the router at
 /// `host:port`, under `namespace` when one is given.
-pub(crate) async fn open_peer(host: &str, port: u16, namespace: Option<&str>) -> ZenohAdapter {
+pub(crate) async fn open_peer(host: &str, port: u16, namespace: Option<&str>) -> HonezAdapter {
     started(
-        ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, host, port)
+        HonezAdapter::connect_to(HonezNetProtocol::Tcp, host, port)
             .expect("peer adapter")
             .with_namespace(namespace.map(parse_namespace)),
     )
@@ -120,10 +120,10 @@ pub(crate) async fn open_peer(host: &str, port: u16, namespace: Option<&str>) ->
 /// at `host:port`, under `namespace` when one is given. A client session has
 /// no link but the one to its router: it learns only what the router knows,
 /// and every message it publishes or receives relays through the router.
-pub(crate) async fn open_client(host: &str, port: u16, namespace: Option<&str>) -> ZenohAdapter {
+pub(crate) async fn open_client(host: &str, port: u16, namespace: Option<&str>) -> HonezAdapter {
     started(
-        ZenohAdapter::connect_to_with_discovery(
-            ZenohNetProtocol::Tcp,
+        HonezAdapter::connect_to_with_discovery(
+            HonezNetProtocol::Tcp,
             host,
             port,
             Vec::new(),
@@ -144,8 +144,8 @@ fn parse_namespace(namespace: &str) -> Namespace {
 /// Waits until `publisher`'s session knows a subscriber of the topic of
 /// `sender`. With one subscriber declared on the same router, the next publish
 /// reaches it. Across routers, it reaches it once each router between them
-/// routes to the next (see `federate` in `zenoh_tls.rs`).
-pub(crate) async fn wait_for_subscriber(publisher: &ZenohAdapter, sender: &TopicWireSender) {
+/// routes to the next (see `federate` in `honez_tls.rs`).
+pub(crate) async fn wait_for_subscriber(publisher: &HonezAdapter, sender: &TopicWireSender) {
     assert!(
         publisher
             .wait_for_topic_subscriber(sender, RECV_TIMEOUT)
@@ -158,8 +158,8 @@ pub(crate) async fn wait_for_subscriber(publisher: &ZenohAdapter, sender: &Topic
 /// Waits until `caller`'s session knows the queryable that `receiver`
 /// declares. On the same router, the next call of the caller that the
 /// queryable matches reaches it. Across routers, it reaches it once each
-/// router between them routes to the next (see `federate` in `zenoh_tls.rs`).
-pub(crate) async fn wait_for_queryable(caller: &ZenohAdapter, receiver: &ServiceWireReceiver) {
+/// router between them routes to the next (see `federate` in `honez_tls.rs`).
+pub(crate) async fn wait_for_queryable(caller: &HonezAdapter, receiver: &ServiceWireReceiver) {
     assert!(
         caller
             .wait_for_service_queryable(receiver, RECV_TIMEOUT)
@@ -178,7 +178,7 @@ pub(crate) async fn wait_for_queryable(caller: &ZenohAdapter, receiver: &Service
 /// port, so no other socket takes it while the caller waits. A port given
 /// back to the OS has no such guard: the next ephemeral listener can get
 /// it, and every peer session binds one. A router can still listen on the
-/// held port, because zenoh binds its listener with `SO_REUSEADDR` too, and
+/// held port, because honez binds its listener with `SO_REUSEADDR` too, and
 /// Linux lets two such sockets share an address and port while at most one
 /// of them listens.
 pub(crate) fn hold_dead_loopback_port() -> (tokio::net::TcpSocket, u16) {
