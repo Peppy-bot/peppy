@@ -79,8 +79,8 @@ CREATE TABLE rounds (
   PRIMARY KEY (set_key, round_number)
 ) STRICT;
 
--- A run gives one round of a set at most. A round report of the run of a
--- round that the set holds is that round sent again.
+-- A run gives one round of a set at most. A report of the run of a round
+-- that the set holds is that round sent again.
 CREATE UNIQUE INDEX rounds_by_run ON rounds (set_key, run_id, run_attempt);
 
 CREATE TABLE findings (

@@ -55,7 +55,7 @@ The service takes the reports of a set in the order in which they arrive. The re
 
 The service records the run (`run.id` and `run.attempt`) of each round and of the newest failed report of a set. A report that is sent again, because its first answer was lost, gets HTTP 200, and the service stores nothing for it:
 
-- A round report with the run of a round that the set holds is that round sent again. The answer gives that round.
+- A report with the run of a round that the set holds is that round sent again. The answer gives that round. This is also true for a failed report: the run already gave its round, so the failed report changes nothing.
 - A failed report with the run of the newest failed report of the set is that report sent again. The answer gives the newest round of the set.
 
 For a report that is sent again, the service does the GitHub updates of the newest report of the set again.

@@ -2,11 +2,12 @@
 // reports of the report job. Each one takes a bearer token.
 //
 // The service takes the reports of a set in the order in which they arrive.
-// A round report of the run of a round that the set holds is that round sent
+// A report of the run of a round that the set holds is that round sent
 // again, and a failed report of the run of the newest failed report is that
 // report sent again: the first answer was lost. The service then stores
 // nothing, does the GitHub updates of the newest report again, and answers
-// 200.
+// 200. A failed report of the run of a round thus changes nothing: the run
+// already gave its round.
 
 import { MAX_REPORT_BYTES, roundUrl, setUrl } from "./constants";
 import { newFindingId, secretsAreEqual } from "./crypto";
@@ -84,6 +85,20 @@ async function readReport<T>(request: Request, parse: (value: unknown) => Promis
     }
     throw error;
   }
+}
+
+// Reads the set, and then the number of the round that the run gave the set.
+// The order is necessary: when another report stores a round of the run
+// after the read of the set, the set changes, and the batch of this report
+// changes nothing and starts again.
+async function readSetAndRoundOfRun(
+  context: Context,
+  key: SetKey,
+  run: RunReference,
+): Promise<{ set: SetRow | null; roundOfRun: number | null }> {
+  const set = await readSet(context.db, key);
+  const roundOfRun = await readRoundNumberOfRun(context.db, key, run);
+  return { set, roundOfRun };
 }
 
 // True when the run is the run of the newest failed report of the set.
@@ -164,10 +179,7 @@ async function answerFailedReport(
 async function receiveRound(context: Context, report: RoundReport): Promise<Response> {
   const { now, randomBytes } = context.dependencies;
   for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-    const [set, roundOfRun] = await Promise.all([
-      readSet(context.db, report.key),
-      readRoundNumberOfRun(context.db, report.key, report.run),
-    ]);
+    const { set, roundOfRun } = await readSetAndRoundOfRun(context, report.key, report.run);
     if (roundOfRun !== null) {
       return answerRound(context, report.key, roundOfRun, 200);
     }
@@ -195,7 +207,10 @@ async function receiveRound(context: Context, report: RoundReport): Promise<Resp
 
 async function receiveFailedReport(context: Context, report: FailedReport): Promise<Response> {
   for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-    const set = await readSet(context.db, report.key);
+    const { set, roundOfRun } = await readSetAndRoundOfRun(context, report.key, report.run);
+    if (roundOfRun !== null) {
+      return answerRound(context, report.key, roundOfRun, 200);
+    }
     const newestRound = set?.latest_round_number ?? 0;
     if (isRunOfNewestFailedReport(set, report.run)) {
       return answerFailedReport(context, report.key, newestRound, 200);

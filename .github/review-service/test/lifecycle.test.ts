@@ -498,6 +498,51 @@ describe("the order of the reports of one set", () => {
     ]);
   });
 
+  it("answers a failed report of the run of a round as that round sent again, and changes nothing", async () => {
+    await harness.postRound(setRound({ run: 100, pulls: [{ ...PEPPY, head: sha("a") }, { ...NODES, head: sha("b") }] }));
+    expect(harness.github.standingApprovals("peppy", 12)).toHaveLength(1);
+    harness.github.pull("peppy", 12).head = sha("c");
+    const stored = await readSet(env.DB, SET_KEY);
+    const pulls = await readPulls(env.DB, SET_KEY);
+    harness.github.statuses.length = 0;
+
+    const response = await harness.postFailed(failedReport({ run: 100, pulls: [PEPPY, NODES] }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      key: SET_KEY,
+      round: 1,
+      url: `https://review.peppy.bot/sets/${SET_KEY}/rounds/1/`,
+      open: 0,
+      github_errors: [],
+    });
+    expect(await readSet(env.DB, SET_KEY)).toEqual(stored);
+    expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.in_failed_report)).toEqual(pulls.map(() => false));
+    expect(harness.github.statuses.map((status) => [status.repository, status.sha, status.state]).sort()).toEqual([
+      ["nodes-hub", sha("b"), "success"],
+      ["peppy", sha("a"), "success"],
+    ]);
+    expect(harness.github.standingApprovals("peppy", 12)).toHaveLength(1);
+    expect(harness.github.standingApprovals("nodes-hub", 7)).toHaveLength(1);
+    expect(harness.github.commentsOf("peppy", 12)[0]?.body).toContain('"status":"success"');
+  });
+
+  it("answers a failed report of the run of an earlier round with that round, and does the updates of the newest round", async () => {
+    await harness.postRound(firstRound());
+    await harness.postRound(setRound({ run: 101, pulls: [{ ...PEPPY, head: sha("c") }, { ...NODES, head: sha("b") }] }));
+    harness.github.statuses.length = 0;
+
+    const response = await harness.postFailed(failedReport({ run: 100, pulls: [PEPPY] }));
+
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { round: number }).round).toBe(1);
+    expect(await readSet(env.DB, SET_KEY)).toMatchObject({ latest_round_number: 2, status: "completed", failed_run_id: null });
+    expect(harness.github.statuses.map((status) => status.target_url)).toEqual([
+      `https://review.peppy.bot/sets/${SET_KEY}/rounds/2/`,
+      `https://review.peppy.bot/sets/${SET_KEY}/rounds/2/`,
+    ]);
+  });
+
   it("takes a failed report of another attempt of the run of the newest failed report as a new report", async () => {
     await harness.postFailed(failedReport({ run: 200, pulls: [PEPPY] }));
 
