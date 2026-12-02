@@ -8,5 +8,8 @@ from __future__ import annotations
 
 
 def last_lines(lines: list[str], count: int) -> list[str]:
-    """Return the last `count` lines of `lines`, and no line when `count` is 0."""
+    """Return the last `count` lines of `lines`, and no line when `count` is 0
+    or less."""
+    if count <= 0:
+        return []
     return lines[-count:]
