@@ -16,17 +16,18 @@ mod common;
 
 mod zenoh_tls_tests {
     use crate::common::{
-        RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, open_client, open_peer, receiver,
-        sender, started, test_node_target, wait_for_queryable, wait_for_subscriber,
+        RECV_TIMEOUT, ZENOH_SERIAL, hold_dead_loopback_port, next_message, next_request,
+        open_client, open_peer, receiver, sender, started, test_node_target, wait_for_queryable,
+        wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
         ConnectIdentity, Messenger, MessengerAdapter, MessengerBackend, MessengerPublisher,
-        Payload, ProducerRef, PublisherQoS, RouterId, ServiceKind, ServiceQueryKind,
-        ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes, SubscriberQoS, Subscription,
-        TlsConfig, TopicBuffer, ZenohAdapter, ZenohNetProtocol, probe_tls_reachable,
-        render_router_config,
+        Payload, ProducerRef, PublisherQoS, RouterId, SESSION_RECONNECT_PERIOD_MAX_MS, ServiceKind,
+        ServiceQueryKind, ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes,
+        SubscriberQoS, Subscription, TlsConfig, TopicBuffer, ZenohAdapter, ZenohNetProtocol,
+        probe_tls_reachable, render_router_config,
     };
     use std::io::Write;
     use std::path::PathBuf;
@@ -140,7 +141,24 @@ mod zenoh_tls_tests {
         tls: TlsConfig,
         router_id: RouterId,
     ) -> (Messenger, u16) {
-        let port = free_port();
+        let (_port_holder, port) = hold_dead_loopback_port();
+        let router = start_router_on(port, protocol, connect_endpoints, tls, router_id).await;
+        (router, port)
+    }
+
+    /// Starts a `zenohd` router under the zenoh id `router_id` that listens on
+    /// `<protocol>/127.0.0.1:<port>`, dials `connect_endpoints` and carries
+    /// `tls`. Returns the owning `Messenger` (drop it to stop zenohd) once the
+    /// router listens. The caller holds `port` with
+    /// [`hold_dead_loopback_port`] until then, so that no other socket takes
+    /// the port before the router listens on it.
+    async fn start_router_on(
+        port: u16,
+        protocol: ZenohNetProtocol,
+        connect_endpoints: Vec<String>,
+        tls: TlsConfig,
+        router_id: RouterId,
+    ) -> Messenger {
         let adapter = ZenohAdapter::with_router(
             protocol,
             "127.0.0.1",
@@ -154,13 +172,7 @@ mod zenoh_tls_tests {
         .expect("build router adapter");
         let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
         messenger.start_router().await.expect("start zenohd router");
-        (messenger, port)
-    }
-
-    /// A port of `127.0.0.1` that no listener holds now.
-    fn free_port() -> u16 {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve port");
-        listener.local_addr().expect("local addr").port()
+        messenger
     }
 
     /// Opens a `tls/` client session. A router that `start_router` returned
@@ -585,6 +597,67 @@ mod zenoh_tls_tests {
         );
     }
 
+    /// Two routers that each pin the other in `connect`: the shape of two
+    /// daemons that federate with each other. The first router starts while
+    /// nothing serves the port of the second one, so its first dial fails and
+    /// its connector dials again later. The second router dials the first one
+    /// as it starts. So the link that the second router dialed usually makes
+    /// the session of the two routers, and the first router has only that
+    /// inbound link to the second one until its connector dials again. zenoh
+    /// adds the link of that dial to the same session, and the probe of each
+    /// router matches its configured endpoint against the link that it
+    /// dialed, in either order of the dials.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_link_probes_of_two_routers_that_pin_each_other_return() {
+        let _lock = ZENOH_SERIAL.lock().await;
+        let certs = write_certs();
+        let listening_and_trusting_tls = TlsConfig {
+            root_ca_certificate: Some(certs.ca.clone()),
+            verify_name_on_connect: false,
+            ..TlsConfig::server(certs.cert.clone(), certs.key.clone())
+        };
+        // Held until the end: each router listens on its port.
+        let (_first_port_holder, first_port) = hold_dead_loopback_port();
+        let (_second_port_holder, second_port) = hold_dead_loopback_port();
+        let first = start_router_on(
+            first_port,
+            ZenohNetProtocol::Tls,
+            vec![format!("tls/127.0.0.1:{second_port}")],
+            listening_and_trusting_tls.clone(),
+            RouterId::generate(),
+        )
+        .await;
+        let second = start_router_on(
+            second_port,
+            ZenohNetProtocol::Tls,
+            vec![format!("tls/127.0.0.1:{first_port}")],
+            listening_and_trusting_tls,
+            RouterId::generate(),
+        )
+        .await;
+
+        assert!(
+            second
+                .router_links_probe()
+                .expect("the second router dials the first one")
+                .wait_established(LINK_TIMEOUT)
+                .await,
+            "the second router linked to the first one"
+        );
+        // The connector of the first router dials again within its longest
+        // retry period.
+        let first_dials_again_within =
+            LINK_TIMEOUT + Duration::from_millis(SESSION_RECONNECT_PERIOD_MAX_MS);
+        assert!(
+            first
+                .router_links_probe()
+                .expect("the first router dials the second one")
+                .wait_established(first_dials_again_within)
+                .await,
+            "the first router linked to the second one over the link that it dialed"
+        );
+    }
+
     /// Federates a local `zenohd` to a remote TLS router that runs in this
     /// process, from the config that pmi renders with `settings` (key and
     /// JSON5 value) on top, and returns whether the probe of the local
@@ -593,7 +666,8 @@ mod zenoh_tls_tests {
     /// router is not one.
     async fn the_link_probe_returns_with_a_remote_router(settings: &[(&str, &str)]) -> bool {
         let certs = write_certs();
-        let remote_port = free_port();
+        // Held until the end: the remote router below listens on the port.
+        let (_remote_port_holder, remote_port) = hold_dead_loopback_port();
         let mut config = zenoh::Config::from_json5(&render_router_config(
             ZenohNetProtocol::Tls,
             "127.0.0.1",

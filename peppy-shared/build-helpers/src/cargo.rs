@@ -449,6 +449,47 @@ pub fn agreed_locked_git_commit(
     Ok(first.clone())
 }
 
+/// The lockfile of each workspace in `start_dir` or above it that builds the
+/// path package `package`, nearest first. Pass the directory of the package.
+///
+/// Cargo locks a package that a workspace builds from its path with no
+/// `source`, and a package from a registry or a git repository with its
+/// source. So a `Cargo.lock` above a crate is the lockfile of a build of that
+/// crate only when it locks the crate with no source: the lockfile of another
+/// project in a directory above the checkout does not count.
+///
+/// The walk ends at the root of the checkout of the package, the first
+/// directory that has a `.git` entry (a directory in a clone, a file in a
+/// worktree). A lockfile above it belongs to another checkout, also when that
+/// checkout has a package of the same name: a worktree in the main checkout
+/// of the same repository. Without a `.git` entry, the walk goes up to `/`.
+///
+/// A path that is not a file does not count. A file that this process cannot
+/// read as text does not count either: cargo, which runs as the same user,
+/// cannot read it, so it is the lockfile of no build of this user.
+pub fn lockfiles_building_path_package(start_dir: &Path, package: &str) -> Vec<Lockfile> {
+    let mut lockfiles = Vec::new();
+    for dir in start_dir.ancestors() {
+        let path = dir.join("Cargo.lock");
+        if path.is_file()
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && locks_path_package(&text, package)
+        {
+            lockfiles.push(Lockfile { path, text });
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    lockfiles
+}
+
+/// Whether the `Cargo.lock` text `lockfile` locks `package` with no `source`,
+/// that is, from a path of its workspace.
+fn locks_path_package(lockfile: &str, package: &str) -> bool {
+    locked_packages(lockfile).any(|locked| locked.name == package && locked.source.is_none())
+}
+
 /// The `name` and the `source` of a `[[package]]` table of a `Cargo.lock`.
 struct LockedPackage<'a> {
     name: &'a str,
@@ -1220,6 +1261,115 @@ dependencies = [
         assert_eq!(
             agreed_locked_git_commit(&[], "mytool"),
             Err(LockedCommitsError::Missing)
+        );
+    }
+
+    /// A path package with a name that no lockfile outside a test has, so a
+    /// `Cargo.lock` above the temporary directory of the host does not count.
+    const PATH_PACKAGE: &str = "build-helpers-lockfile-walk-test";
+
+    /// The text of a lockfile that locks [`PATH_PACKAGE`] with `source`, or
+    /// with no source (from a path) when `source` is `None`.
+    fn lockfile_with_path_package(source: Option<&str>) -> String {
+        let source_line = source.map_or(String::new(), |source| format!("source = \"{source}\"\n"));
+        format!(
+            "version = 4\n\n[[package]]\nname = \"{PATH_PACKAGE}\"\nversion = \"0.1.0\"\n\
+             {source_line}\n[[package]]\nname = \"serde\"\nversion = \"1.0.228\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        )
+    }
+
+    /// Writes `text` to `dir/Cargo.lock`, and makes `dir` first.
+    fn write_lockfile(dir: &Path, text: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).expect("create the lockfile dir");
+        let path = dir.join("Cargo.lock");
+        std::fs::write(&path, text).expect("write the lockfile");
+        path
+    }
+
+    #[test]
+    fn the_lockfiles_that_build_a_path_package_are_those_that_lock_it_with_no_source() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let repository = root.path().join("repository");
+        let shared = repository.join("shared");
+        let package_dir = shared.join("package");
+        std::fs::create_dir_all(&package_dir).expect("create the package dir");
+        // Another project in a directory above the checkout.
+        write_lockfile(root.path(), LOCKFILE);
+        let repository_lockfile = write_lockfile(&repository, &lockfile_with_path_package(None));
+        let shared_lockfile = write_lockfile(&shared, &lockfile_with_path_package(None));
+
+        let paths: Vec<PathBuf> = lockfiles_building_path_package(&package_dir, PATH_PACKAGE)
+            .into_iter()
+            .map(|lockfile| lockfile.path)
+            .collect();
+
+        assert_eq!(paths, vec![shared_lockfile, repository_lockfile]);
+    }
+
+    #[test]
+    fn the_walk_ends_at_the_root_of_the_checkout_of_the_package() {
+        let root = tempfile::tempdir().expect("temp dir");
+        // The main checkout of the repository, which builds the package from its
+        // path too, around a worktree of the same repository.
+        let main_checkout = root.path().join("main");
+        std::fs::create_dir_all(main_checkout.join(".git")).expect("the git directory of a clone");
+        write_lockfile(&main_checkout, &lockfile_with_path_package(None));
+        let worktree = main_checkout.join(".worktrees").join("feature");
+        let package_dir = worktree.join("package");
+        std::fs::create_dir_all(&package_dir).expect("create the package dir");
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../.git/worktrees/feature\n",
+        )
+        .expect("the git file of a worktree");
+        let worktree_lockfile = write_lockfile(&worktree, &lockfile_with_path_package(None));
+
+        let paths: Vec<PathBuf> = lockfiles_building_path_package(&package_dir, PATH_PACKAGE)
+            .into_iter()
+            .map(|lockfile| lockfile.path)
+            .collect();
+
+        assert_eq!(paths, vec![worktree_lockfile]);
+    }
+
+    #[test]
+    fn a_lockfile_that_takes_the_package_from_git_or_a_registry_builds_another_copy() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let package_dir = root.path().join("vendor").join("package");
+        std::fs::create_dir_all(&package_dir).expect("create the package dir");
+        write_lockfile(
+            &root.path().join("vendor"),
+            &lockfile_with_path_package(Some(&format!("git+{REPOSITORY}#{COMMIT}"))),
+        );
+        write_lockfile(
+            root.path(),
+            &lockfile_with_path_package(Some(
+                "registry+https://github.com/rust-lang/crates.io-index",
+            )),
+        );
+
+        assert_eq!(
+            lockfiles_building_path_package(&package_dir, PATH_PACKAGE),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_directory_or_a_file_that_is_not_text_named_cargo_lock_does_not_count() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let package_dir = root.path().join("text").join("package");
+        std::fs::create_dir_all(package_dir.join("Cargo.lock")).expect("a directory named so");
+        let text_dir = root.path().join("text");
+        std::fs::write(text_dir.join("Cargo.lock"), [0xff, 0xfe, 0x00]).expect("write bytes");
+        let lockfile = write_lockfile(root.path(), &lockfile_with_path_package(None));
+
+        assert_eq!(
+            lockfiles_building_path_package(&package_dir, PATH_PACKAGE),
+            vec![Lockfile {
+                path: lockfile,
+                text: lockfile_with_path_package(None),
+            }]
         );
     }
 }
