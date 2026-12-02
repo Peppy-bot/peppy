@@ -53,7 +53,10 @@ impl Default for Credentials {
 impl Versioned for Credentials {
     const VERSION: u32 = CREDENTIALS_VERSION;
     const WHAT: &'static str = "credentials";
-    const REMEDY: &'static str = "peppy platform login";
+
+    fn remedy(_path: &Path) -> String {
+        "run `peppy platform login` again".to_owned()
+    }
 
     fn version(&self) -> u32 {
         self.version

@@ -215,6 +215,7 @@ impl ServeCommandBuilder {
         self.machine_certificate = machine_certificate_of(
             self.peppy_config.machine_certificate.as_ref(),
             enrollment.as_ref(),
+            &self.peppy_dirs,
         )?;
 
         let gossip = self.peppy_config.honez.gossip();
@@ -442,10 +443,12 @@ impl ServeCommandBuilder {
 /// (the mock) records the default loopback host and the messenger's port.
 /// The certificate of this machine: the one that the operator gives, else the
 /// platform certificate of `enrollment`, else none. A certificate that does
-/// not read fails the start of the daemon, as a broken enrollment does.
+/// not read fails the start of the daemon, as a broken enrollment does, and
+/// its message names the remedy of an unreadable enrollment of `dirs`.
 fn machine_certificate_of(
     operator: Option<&MachineCertificatePaths>,
     enrollment: Option<&Enrollment>,
+    dirs: &PeppyDirs,
 ) -> Result<Option<MachineCertificate>> {
     let certificate = match (operator, enrollment) {
         (Some(paths), _) => MachineCertificate::of_operator(
@@ -461,8 +464,8 @@ fn machine_certificate_of(
         (None, Some(enrollment)) => {
             MachineCertificate::of_enrollment(enrollment).map_err(|error| {
                 Error::ExecutionFailed(format!(
-                    "could not read the platform certificate of this machine: {error}; run \
-                     `peppy platform enroll` again"
+                    "could not read the platform certificate of this machine: {error}; {}",
+                    auth::enrollment::unreadable_remedy(dirs)
                 ))
             })?
         }

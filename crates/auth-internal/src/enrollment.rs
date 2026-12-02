@@ -181,7 +181,10 @@ impl CertificateValidity {
 impl Versioned for EnrollmentDocument {
     const VERSION: u32 = ENROLLMENT_VERSION;
     const WHAT: &'static str = "enrollment";
-    const REMEDY: &'static str = "peppy platform enroll";
+
+    fn remedy(path: &Path) -> String {
+        remedy_in(path.parent().unwrap_or(path))
+    }
 
     fn version(&self) -> u32 {
         self.version
@@ -311,11 +314,28 @@ fn document_path(dirs: &PeppyDirs) -> PathBuf {
     dirs.peer_dir().join(ENROLLMENT_FILE)
 }
 
+/// What the user does when the enrollment in `peer_dir` cannot be read.
+/// `peppy platform enroll` reads the enrollment before it writes a new one,
+/// and the daemon that it needs does not start with an unreadable enrollment,
+/// so the directory goes first, as `peppy platform unenroll` removes it.
+fn remedy_in(peer_dir: &Path) -> String {
+    format!(
+        "delete the directory {} and run `peppy platform enroll`",
+        peer_dir.display()
+    )
+}
+
+/// What the user does when the enrollment of `dirs` cannot be read (see
+/// [`remedy_in`]).
+#[must_use]
+pub fn unreadable_remedy(dirs: &PeppyDirs) -> String {
+    remedy_in(&dirs.peer_dir())
+}
+
 /// Loads this machine's enrollment. `Ok(None)` when `enrollment.json5` is
 /// absent (not enrolled). An error when it is present but unreadable, of
 /// another version, missing any of its four PEM files, or with a leaf that is
-/// not a certificate; every message names `peppy platform enroll` as the
-/// remedy.
+/// not a certificate; every message names the remedy of [`remedy_in`].
 pub fn load(dirs: &PeppyDirs) -> Result<Option<Enrollment>> {
     let Some(document) = document::load::<EnrollmentDocument>(&document_path(dirs))? else {
         return Ok(None);
@@ -325,8 +345,9 @@ pub fn load(dirs: &PeppyDirs) -> Result<Option<Enrollment>> {
         let file = peer_dir.join(name);
         if !file.is_file() {
             return Err(Error::Auth(format!(
-                "enrollment material {} is missing; run `peppy platform enroll` again",
-                file.display()
+                "enrollment material {} is missing; {}",
+                file.display(),
+                remedy_in(&peer_dir)
             )));
         }
         Ok(file)
@@ -334,8 +355,9 @@ pub fn load(dirs: &PeppyDirs) -> Result<Option<Enrollment>> {
     let peer_certificate = material(PEER_CERTIFICATE_FILE)?;
     let certificate = read_certificate_validity(&peer_certificate).map_err(|e| {
         Error::Auth(format!(
-            "enrollment material {} cannot be read: {e}; run `peppy platform enroll` again",
-            peer_certificate.display()
+            "enrollment material {} cannot be read: {e}; {}",
+            peer_certificate.display(),
+            remedy_in(&peer_dir)
         ))
     })?;
     Ok(Some(Enrollment {
@@ -381,9 +403,9 @@ pub(crate) fn save_renewal(dirs: &PeppyDirs, renewed: &IssuedMaterial) -> Result
     let peer_key = peer_dir.join(PEER_KEY_FILE);
     if !peer_key.is_file() {
         return Err(Error::Auth(format!(
-            "enrollment material {} is missing, so the renewed certificate was not written; \
-             run `peppy platform enroll` again",
-            peer_key.display()
+            "enrollment material {} is missing, so the renewed certificate was not written; {}",
+            peer_key.display(),
+            remedy_in(&peer_dir)
         )));
     }
     publish_issued(&peer_dir, renewed)
@@ -836,7 +858,9 @@ mod tests {
     }
 
     /// Every way the directory can be present but unusable fails the load with
-    /// the remedy named, rather than reaching the daemon's router.
+    /// the remedy named, rather than reaching the daemon's router. The remedy
+    /// deletes the directory first: `peppy platform enroll` reads the
+    /// enrollment before it writes one, so "enroll again" alone cannot run.
     #[test]
     fn a_broken_enrollment_fails_the_load_naming_enroll() {
         let dir = tempfile::tempdir().unwrap();
@@ -844,6 +868,17 @@ mod tests {
         save(&dirs, &bundle()).unwrap();
         let document_file = dirs.peer_dir().join(ENROLLMENT_FILE);
         let good = std::fs::read_to_string(&document_file).unwrap();
+        let remedy = format!(
+            "delete the directory {} and run `peppy platform enroll`",
+            dirs.peer_dir().display()
+        );
+        assert_eq!(unreadable_remedy(&dirs), remedy);
+        let without_router_id: String = good
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("honez_id"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(without_router_id, good, "the document names its honez_id");
 
         for (label, content) in [
             ("version", good.replace("version: 1", "version: 2")),
@@ -853,13 +888,11 @@ mod tests {
             ("namespace", good.replace(PROJECT, "**")),
             ("host", good.replace(ROUTER_HOST, "")),
             ("syntax", "{ not json5".to_string()),
+            ("no honez_id", without_router_id),
         ] {
             std::fs::write(&document_file, content).unwrap();
             let err = load(&dirs).expect_err(label);
-            assert!(
-                err.to_string().contains("peppy platform enroll"),
-                "{label}: {err}"
-            );
+            assert!(err.to_string().contains(&remedy), "{label}: {err}");
         }
 
         std::fs::write(&document_file, &good).unwrap();
@@ -867,7 +900,7 @@ mod tests {
         std::fs::write(&leaf_file, certificate("not x509")).unwrap();
         let err = load(&dirs).expect_err("a leaf that is not a certificate");
         assert!(err.to_string().contains(PEER_CERTIFICATE_FILE), "{err}");
-        assert!(err.to_string().contains("peppy platform enroll"), "{err}");
+        assert!(err.to_string().contains(&remedy), "{err}");
 
         std::fs::write(&leaf_file, leaf_pem(ISSUED_AT, EXPIRES_AT)).unwrap();
         std::fs::remove_file(dirs.peer_dir().join(PEER_KEY_FILE)).unwrap();
