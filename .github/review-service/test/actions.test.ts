@@ -95,16 +95,52 @@ describe("a Will not fix mark", () => {
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.approved_sha)).toEqual([sha("b"), sha("a")]);
   });
 
-  it("reads the permission of the user with a token for the repository of the finding and metadata alone", async () => {
+  it("reads the permission of the user and the author of the pull request with a token for the repository of the finding", async () => {
     await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
 
     expect(harness.github.installationTokens[0]).toEqual({
       token: "ghs_installation_1",
       repositories: ["peppy"],
-      permissions: { metadata: "read" },
+      permissions: { metadata: "read", pull_requests: "read" },
     });
     expect(harness.github.requestsTo("GET", /\/repos\/Peppy-bot\/peppy\/collaborators\/writer\/permission$/)).toHaveLength(1);
+    expect(harness.github.requestsTo("GET", /\/repos\/Peppy-bot\/peppy\/pulls\/12$/)[0]?.authorization).toBe(
+      "Bearer ghs_installation_1",
+    );
     expect(harness.github.installationTokens[1]?.permissions).toEqual({ pull_requests: "write" });
+  });
+
+  it("is refused with 403 for the user who opened the pull request of the finding", async () => {
+    harness.github.pull("peppy", 12).author = WRITER.login;
+
+    const response = await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
+
+    expect(response.status).toBe(403);
+    const page = await response.text();
+    expect(page).toContain("You opened the pull request peppy#12");
+    expect(page).toContain("Another user with write access to the repository peppy can mark this finding");
+    expect(await stateOf(peppyFinding)).toBe("open");
+    expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
+    expect(harness.github.requestsTo("PATCH", /\/issues\/comments\//)).toEqual([]);
+    expect(harness.github.requestsTo("POST", /\/reviews$/)).toEqual([]);
+  });
+
+  it("knows the author of the pull request with no regard to the case of the login", async () => {
+    harness.github.pull("peppy", 12).author = WRITER.login.toUpperCase();
+
+    const response = await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
+
+    expect(response.status).toBe(403);
+    expect(await stateOf(peppyFinding)).toBe("open");
+  });
+
+  it("is accepted for the author of another pull request of the set", async () => {
+    harness.github.pull("nodes-hub", 7).author = WRITER.login;
+
+    const response = await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
+
+    expect(response.status).toBe(303);
+    expect(await stateOf(peppyFinding)).toBe("will_not_fix");
   });
 
   it("is refused with 403 for a user with no write access to the repository of the finding", async () => {
@@ -209,6 +245,15 @@ describe("a Will not fix mark", () => {
     expect(response.status).toBe(502);
     expect(await stateOf(peppyFinding)).toBe("open");
   });
+
+  it("answers 502 and changes nothing when GitHub does not give the pull request of the finding", async () => {
+    harness.github.failNext("GET", /\/pulls\/12$/, 500, GITHUB_CALL_ATTEMPTS);
+
+    const response = await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
+
+    expect(response.status).toBe(502);
+    expect(await stateOf(peppyFinding)).toBe("open");
+  });
 });
 
 describe("a reopen", () => {
@@ -232,6 +277,19 @@ describe("a reopen", () => {
     ]);
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.approved_sha)).toEqual([null, null]);
     expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain('"open_pr":0,"open_set":1');
+  });
+
+  it("is accepted for the user who opened the pull request of the finding, with a token for metadata alone", async () => {
+    harness.github.pull("peppy", 12).author = WRITER.login;
+    harness.github.requests.length = 0;
+    harness.github.installationTokens.length = 0;
+
+    const response = await harness.submit(WRITER, reopenPath(peppyFinding), []);
+
+    expect(response.status).toBe(303);
+    expect(await stateOf(peppyFinding)).toBe("open");
+    expect(harness.github.installationTokens[0]?.permissions).toEqual({ metadata: "read" });
+    expect(harness.github.requestsTo("GET", /\/pulls\/12$/).every((request) => request.authorization !== "Bearer ghs_installation_1")).toBe(true);
   });
 
   it("dismisses the approvals when GitHub fails the first call of a dismissal", async () => {

@@ -16,6 +16,7 @@ No text of a finding, no file path, no code excerpt and no suggestion goes to Gi
 - The set page (`/sets/<key>/`) shows the newest round of a set: its pull requests, its warnings, its earlier rounds and its findings.
 - The round page (`/sets/<key>/rounds/<n>/`) shows what one round read, the findings that it reported first and the findings that it judged addressed.
 - A user with write access to the repository of a finding marks the finding "Will not fix" with a reason, reopens a marked finding, or applies selected suggestions. The service does the change at once, with no GitHub Actions run.
+- The user who opened a pull request cannot mark its findings "Will not fix": a mark closes a finding for the approval of the App, and the author of a change does not clear a finding of it alone. Another user with write access marks it, or a member of `peppy-super-admin` approves the pull request. The author can reopen a marked finding.
 
 ## Routes
 
@@ -37,7 +38,7 @@ Browser routes:
 | `GET /` | The dashboard. Query: `repository`, `state`, `page`. |
 | `GET /sets/<key>/` | The set page. |
 | `GET /sets/<key>/rounds/<n>/` | The round page. |
-| `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. |
+| `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. Refused with 403 for the user who opened the pull request of the finding. |
 | `POST /sets/<key>/findings/<id>/reopen` | Reopens a marked finding. Form field: `reason`, which can be empty. |
 | `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. |
 | `GET /static/review.css`, `GET /static/review.js` | The stylesheet and the script of the pages. |
@@ -110,7 +111,7 @@ The Worker reads these secrets. A person sets each one with `npx wrangler secret
 
 While a secret is not set, the service answers HTTP 503 on each route but `/healthz`.
 
-The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
+The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `metadata: read` and `pull_requests: read` for the permission of a user and the author of the pull request before a mark, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
 
 ## Source
 
