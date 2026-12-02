@@ -1087,7 +1087,7 @@ class ReviewStates(unittest.TestCase):
                 )
 
     def test_a_review_with_no_round_has_a_report_that_did_not_complete(self):
-        for status in (ReportStatus.FAILED, ReportStatus.CANCELLED):
+        for status in (ReportStatus.FAILED,):
             with self.subTest(status=status):
                 self.assertEqual(
                     self.parse(
@@ -1102,6 +1102,11 @@ class ReviewStates(unittest.TestCase):
         for status in ("success", "failure"):
             with self.subTest(status=status):
                 self.assertIsNone(self.parse(state_marker(round=0, status=status)))
+
+    def test_a_status_that_the_review_service_does_not_write_gives_no_state(self):
+        for status in ("cancelled", "completed", "", "FAILED"):
+            with self.subTest(status=status):
+                self.assertIsNone(self.parse(state_marker(status=status)))
 
     def test_the_key_of_a_pull_request_that_the_review_reads_alone_is_read(self):
         key = "pull-nodes-hub-88"
@@ -3199,26 +3204,20 @@ class ReviewSections(unittest.TestCase):
         )
 
     def test_a_review_that_did_not_complete_says_so_and_how_a_new_one_starts(self):
-        for status, how in (
-            (ReportStatus.FAILED, "it failed"),
-            (ReportStatus.CANCELLED, "it was cancelled"),
-        ):
-            with self.subTest(status=status):
-                state = review_state(status=status)
-                self.assertEqual(
-                    self.section(
-                        reviewed(self.peppy, replace(state, open_in_pull_request=1)),
-                        reviewed(self.nodes, state),
-                    ),
-                    "### OpenCodeReview\n\n"
-                    f"Round 4 of [the review of this set]({REVIEW_URL}): **3 open "
-                    f"findings** ({self.peppy.link}: 1, {self.nodes.link}: 2). "
-                    f"**The newest review did not complete: {how}.** The page of "
-                    "the review gives the cause. A push to a pull request of this "
-                    "set, or a comment on it that starts with `/open-code-review`, "
-                    "starts a new review.\n\n"
-                    f"{self.REVIEWER_TEXT} approved no pull request of this set.",
-                )
+        state = review_state(status=ReportStatus.FAILED)
+        self.assertEqual(
+            self.section(
+                reviewed(self.peppy, replace(state, open_in_pull_request=1)),
+                reviewed(self.nodes, state),
+            ),
+            "### OpenCodeReview\n\n"
+            f"Round 4 of [the review of this set]({REVIEW_URL}): **3 open "
+            f"findings** ({self.peppy.link}: 1, {self.nodes.link}: 2). "
+            "**The newest review did not complete.** The page of the review gives "
+            "the cause. A push to a pull request of this set, or a comment on it "
+            "that starts with `/open-code-review`, starts a new review.\n\n"
+            f"{self.REVIEWER_TEXT} approved no pull request of this set.",
+        )
 
     def test_a_set_that_the_reviewer_wrote_nothing_on_has_no_review_yet(self):
         self.assertEqual(
@@ -3235,8 +3234,8 @@ class ReviewSections(unittest.TestCase):
         )
         self.assertIn(
             f"\n\n[The review of this set]({REVIEW_URL}) completed no round. **The "
-            "newest review did not complete: it failed.** The page of the review "
-            "gives the cause.",
+            "newest review did not complete.** The page of the review gives the "
+            "cause.",
             self.section(reviewed(self.peppy, state), reviewed(self.nodes, state)),
         )
 
@@ -3294,7 +3293,7 @@ class ReviewSections(unittest.TestCase):
                 )
                 self.assertIn("**1 open finding** (", text)
                 self.assertIn(
-                    "**The newest review did not complete: it failed.**", text
+                    "**The newest review did not complete.**", text
                 )
 
     def test_a_state_of_another_review_is_not_counted_with_the_newest_one(self):

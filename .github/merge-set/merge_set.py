@@ -2107,10 +2107,8 @@ class ReportStatus(Enum):
     # The newest round gave the pull request the status `failure`: its review
     # is not complete.
     FAILURE = "failure"
-    # The newest review of the set made no round: it failed, or it was
-    # cancelled.
+    # The newest review of the set made no round: it failed.
     FAILED = "failed"
-    CANCELLED = "cancelled"
 
     @property
     def is_of_a_round(self) -> bool:
@@ -2269,13 +2267,6 @@ class SetReview:
 
 # The reviewer, as the dashboard names it.
 REVIEWER_TEXT = f"`{REVIEWER_LOGIN}`"
-# How a review that made no round ended, as the dashboard words it.
-INCOMPLETE_REVIEW_TEXTS = {
-    ReportStatus.FAILED: "it failed",
-    ReportStatus.CANCELLED: "it was cancelled",
-}
-
-
 def counted(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
@@ -2313,7 +2304,7 @@ def review_state_lines(review: SetReview, alone: bool) -> list[str]:
     current = review.in_the_round_of(newest)
     round_line = round_text(newest, current, alone)
     if not newest.status.is_of_a_round:
-        return [f"{round_line} {incomplete_review_text(newest.status, alone)}"]
+        return [f"{round_line} {incomplete_review_text(alone)}"]
     state_line = f"{round_line} {complete_review_text(current, alone)}"
     if newest.open_in_set == 0:
         return [state_line]
@@ -2353,11 +2344,11 @@ def open_findings_text(
     return f"{findings} ({where})"
 
 
-def incomplete_review_text(status: ReportStatus, alone: bool) -> str:
+def incomplete_review_text(alone: bool) -> str:
     """What the dashboard says of a newest review that made no round."""
     pushed_to = "this pull request" if alone else "a pull request of this set"
     return (
-        f"**The newest review did not complete: {INCOMPLETE_REVIEW_TEXTS[status]}.** "
+        "**The newest review did not complete.** "
         f"The page of the review gives the cause. A push to {pushed_to}, or a "
         "comment on it that starts with `/open-code-review`, starts a new review."
     )
