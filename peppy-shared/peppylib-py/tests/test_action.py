@@ -589,7 +589,7 @@ async def test_a_goal_whose_caller_stops_waiting_for_its_admission_is_cancelled(
     it. Python mirror of
     `a_goal_whose_caller_stops_waiting_for_its_admission_is_cancelled` in
     peppy-shared/peppylib-rs/tests/actions.rs."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
