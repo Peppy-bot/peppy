@@ -4,8 +4,8 @@ mod common;
 
 mod zenoh_tests {
     use crate::common::{
-        RECV_TIMEOUT, ZENOH_SERIAL, next_message, open_client, open_peer, receiver, sender,
-        started, wait_for_queryable, wait_for_subscriber,
+        RECV_TIMEOUT, ZENOH_SERIAL, hold_dead_loopback_port, next_message, open_client, open_peer,
+        receiver, sender, started, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
@@ -1557,30 +1557,6 @@ mod zenoh_tests {
             !observer.is_linked().await,
             "a closed session holds no link, so an empty presence list means nothing"
         );
-    }
-
-    /// Holds a loopback port that nothing serves for as long as the returned
-    /// socket lives, and returns the socket with its port.
-    ///
-    /// The socket is bound with `SO_REUSEADDR` and never listens. Linux refuses
-    /// every connection to the port, so the endpoint is dead, and never gives
-    /// the port to an automatic bind (port 0) or to a connect as its source
-    /// port, so no other socket takes it while the caller waits. A port given
-    /// back to the OS has no such guard: the next ephemeral listener can get
-    /// it, and every peer session binds one. A router can still listen on the
-    /// held port, because zenoh binds its listener with `SO_REUSEADDR` too, and
-    /// Linux lets two such sockets share an address and port while at most one
-    /// of them listens.
-    fn hold_dead_loopback_port() -> (tokio::net::TcpSocket, u16) {
-        let socket = tokio::net::TcpSocket::new_v4().expect("dead port socket");
-        socket
-            .set_reuseaddr(true)
-            .expect("SO_REUSEADDR on the dead port socket");
-        socket
-            .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .expect("hold a loopback port");
-        let port = socket.local_addr().expect("held port address").port();
-        (socket, port)
     }
 
     /// Serves the loopback `port`, which the caller holds with

@@ -37,44 +37,26 @@ fn nearest_lockfile(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A directory of its own under the system temp dir, removed on drop.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("config-test-support-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create the scratch dir");
-            Self(dir)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use tempfile::TempDir;
 
     /// A workspace with a lockfile at its root and a crate two levels below.
-    fn workspace(scratch: &Scratch) -> PathBuf {
-        let root = scratch.0.join("workspace");
+    fn workspace(scratch: &TempDir) -> PathBuf {
+        let root = scratch.path().join("workspace");
         let manifest_dir = root.join("crates").join("member");
         std::fs::create_dir_all(&manifest_dir).expect("create the member");
         std::fs::write(root.join("Cargo.lock"), "workspace lock").expect("write the lock");
         manifest_dir
     }
 
-    fn project(scratch: &Scratch) -> PathBuf {
-        let dir = scratch.0.join("generated_node");
+    fn project(scratch: &TempDir) -> PathBuf {
+        let dir = scratch.path().join("generated_node");
         std::fs::create_dir_all(&dir).expect("create the project");
         dir
     }
 
     #[test]
     fn a_project_without_a_lockfile_gets_the_nearest_lockfile_of_the_workspace() {
-        let scratch = Scratch::new("seed");
+        let scratch = tempfile::tempdir().expect("temp dir");
         let manifest_dir = workspace(&scratch);
         let project_dir = project(&scratch);
 
@@ -88,7 +70,7 @@ mod tests {
 
     #[test]
     fn a_project_with_a_lockfile_keeps_it() {
-        let scratch = Scratch::new("keep");
+        let scratch = tempfile::tempdir().expect("temp dir");
         let manifest_dir = workspace(&scratch);
         let project_dir = project(&scratch);
         std::fs::write(project_dir.join("Cargo.lock"), "project lock").expect("write the lock");

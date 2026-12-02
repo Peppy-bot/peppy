@@ -23,7 +23,7 @@ pub use cargo::{
     CrateSource, GitCommit, LockedCommitsError, LockedSourceError, Lockfile,
     UnsupportedCapnpTarget, agreed_locked_git_commit, build_target_triple,
     bundled_capnp_for_embedding, cargo_install_binary, embed_git_tag, host_capnp_for_execution,
-    locked_git_commit, peppy_shared_dir,
+    locked_git_commit, lockfiles_building_path_package, peppy_shared_dir,
 };
 pub use command::{CommandOutput, run_command, run_command_streaming, run_command_with_timeout};
 pub use download::{CURL_DOWNLOAD_OPTIONS, download_file};

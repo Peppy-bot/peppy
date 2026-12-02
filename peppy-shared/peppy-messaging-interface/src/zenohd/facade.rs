@@ -115,6 +115,12 @@ fn router_endpoints(section: &serde_json::Value) -> Vec<&str> {
 /// Linux the kernel ends a managed zenohd with the peppy process only for a
 /// binary without file capabilities: `execve` of a setcap binary clears
 /// `PR_SET_PDEATHSIG`.
+///
+/// The binary must be the zenohd of the release of the fork Peppy-bot/zenoh
+/// that the `zenoh` dependency of pmi names, as the packaged and built
+/// candidates are. An upstream zenohd panics on the route query of
+/// [`super::RouterLinksProbe`], so each start of a router with `connect`
+/// endpoints then waits for the full bound of the probe.
 pub const ZENOHD_PATH_VAR: &str = "PEPPY_ZENOHD_PATH";
 
 /// Resolve only release-authorized router artifacts: a binary packaged beside
@@ -180,13 +186,15 @@ fn resolve_zenohd_binary(
     }
 
     // Developer builds may use an explicitly installed zenohd for fast
-    // iteration. Release builds deliberately compile this branch out: a
-    // bare `zenohd` picked up from PATH has no provenance and no guaranteed
-    // version relationship to the `zenoh` library this binary links, while
-    // every candidate above is packaged or built alongside it (or an explicit
-    // operator choice). Note that this follows the Cargo profile's
-    // `debug-assertions` setting rather than the profile name, so a release
-    // profile that turns debug assertions back on opts back into it.
+    // iteration: the zenohd of the release of the fork Peppy-bot/zenoh that
+    // pmi names, as for `ZENOHD_PATH_VAR`. Release builds deliberately
+    // compile this branch out: a bare `zenohd` picked up from PATH has no
+    // provenance and no guaranteed version relationship to the `zenoh`
+    // library this binary links, while every candidate above is packaged or
+    // built alongside it (or an explicit operator choice). Note that this
+    // follows the Cargo profile's `debug-assertions` setting rather than the
+    // profile name, so a release profile that turns debug assertions back on
+    // opts back into it.
     #[cfg(debug_assertions)]
     if let Some(path_var) = path_var
         && let Some(candidate) = env::split_paths(path_var)
@@ -559,8 +567,9 @@ impl ZenohdFacade {
                  environment variable (unset), a `zenohd` packaged beside the current \
                  executable, the exact artifact produced by pmi's `build_zenoh` feature, \
                  and a `zenohd` beside the `peppy` binary on PATH. Fix: set \
-                 `{ZENOHD_PATH_VAR}` to an explicit zenohd binary, or install a peppy \
-                 distribution (which ships zenohd next to `peppy`). A bare `zenohd` on \
+                 `{ZENOHD_PATH_VAR}` to the zenohd of the release of the fork \
+                 Peppy-bot/zenoh that pmi names, or install a peppy distribution \
+                 (which ships zenohd next to `peppy`). A bare `zenohd` on \
                  PATH is honored only in debug builds, because it has no guaranteed \
                  version relationship to the linked zenoh library."
             ))
