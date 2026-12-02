@@ -979,7 +979,7 @@ mod tests {
         assert_eq!(installation.read("capnp"), "keep-me");
         assert_eq!(
             installation.names(),
-            ["capnp", "lima", "peppy", "honezd"],
+            ["capnp", "honezd", "lima", "peppy"],
             "no staging, backup, or leftover directory stays"
         );
         assert!(
@@ -1231,7 +1231,7 @@ mod tests {
         assert!(err.to_string().contains("--version broke"), "{err}");
         assert_eq!(runner.commands(), ["--version"]);
         assert_eq!(installation.read("peppy"), "old-peppy");
-        assert_eq!(installation.names(), ["capnp", "peppy", "honezd"]);
+        assert_eq!(installation.names(), ["capnp", "honezd", "peppy"]);
     }
 
     #[test]
@@ -1331,7 +1331,7 @@ mod tests {
         );
         assert_eq!(runner.calls[3].0, env.current_peppy);
         assert_eq!(installation.read("peppy"), "old-peppy");
-        assert_eq!(installation.names(), ["capnp", "peppy", "honezd"]);
+        assert_eq!(installation.names(), ["capnp", "honezd", "peppy"]);
     }
 
     #[test]

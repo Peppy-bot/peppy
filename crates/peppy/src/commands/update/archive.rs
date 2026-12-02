@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(fixture.read_installed("capnp"), "keep-capnp");
         assert_eq!(
             fixture.installed_names(),
-            ["apptainer", "capnp", "lima", "peppy", "honezd"],
+            ["apptainer", "capnp", "honezd", "lima", "peppy"],
             "the backup directory is removed"
         );
     }
@@ -645,7 +645,7 @@ mod tests {
         assert_eq!(fixture.read_installed("honezd/keep"), "a directory");
         assert_eq!(
             fixture.installed_names(),
-            ["apptainer", "peppy", "honezd"],
+            ["apptainer", "honezd", "peppy"],
             "the new lima and the backup directory are removed"
         );
     }
