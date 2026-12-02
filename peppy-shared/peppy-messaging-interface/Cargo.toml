@@ -49,10 +49,10 @@ thiserror = "2.0"
 # peppy-config-model name the same release, so that one honez build serves the
 # whole tree: change the four together. The build script builds honezd from the
 # same commit (`build_honez`).
-honez = { git = "https://github.com/Peppy-bot/honez", branch = "feat/honez-rename", optional = true }
+honez = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-4", optional = true }
 # The publisher and subscriber of a retaining topic. Its `unstable` feature
 # also enables `honez/unstable` and `honez/internal` for the whole build.
-honez-ext = { git = "https://github.com/Peppy-bot/honez", branch = "feat/honez-rename", features = [
+honez-ext = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-4", features = [
     "unstable",
 ], optional = true }
 # Raw-TLS reachability probe (`probe_tls_reachable`): a real rustls handshake to
