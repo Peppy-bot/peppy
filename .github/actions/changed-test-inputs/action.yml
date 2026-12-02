@@ -48,6 +48,11 @@ outputs:
       Whether the inputs of the concepts video checks changed: the video
       project.
     value: ${{ steps.detect.outputs.concepts_video }}
+  review_service:
+    description: >-
+      Whether the inputs of the tests of the review service changed: the
+      directory of the Worker.
+    value: ${{ steps.detect.outputs.review_service }}
   install_script:
     description: >-
       Whether scripts/install.sh changed: the one file whose change starts the
