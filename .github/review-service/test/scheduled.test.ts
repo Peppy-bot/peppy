@@ -33,6 +33,16 @@ describe("the retention of the sets", () => {
     await harness.postRound(pullRound({ run: 2, pulls: [{ repository: "infraops", number: 3, head: sha("b") }], findings: [{ repository: "infraops", number: 3 }] }));
   });
 
+  it("finds the events of a finding by an index, so that the delete of a finding does not read each event", async () => {
+    const { results } = await env.DB.prepare("EXPLAIN QUERY PLAN SELECT id FROM finding_events WHERE finding_id = ?1")
+      .bind("f_aaaaaaaaaaaaaaaaaaaa")
+      .all<{ detail: string }>();
+
+    expect(results.map((row) => row.detail)).toEqual([
+      "SEARCH finding_events USING COVERING INDEX finding_events_by_finding (finding_id=?)",
+    ]);
+  });
+
   it("counts 180 days back from the scheduled time", () => {
     expect(retentionCutoff(new Date("2026-06-30T03:00:00.000Z"))).toBe("2026-01-01T03:00:00.000Z");
   });

@@ -125,3 +125,5 @@ CREATE TABLE finding_events (
 ) STRICT;
 
 CREATE INDEX finding_events_by_set ON finding_events (set_key, finding_id);
+-- The delete of a finding finds its events by this index, not by a scan of the table.
+CREATE INDEX finding_events_by_finding ON finding_events (finding_id);
