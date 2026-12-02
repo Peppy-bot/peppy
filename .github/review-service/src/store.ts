@@ -56,7 +56,6 @@ export interface PullRow {
   github_state: GitHubPullState;
   head_branch: string | null;
   head_is_fork: boolean | null;
-  approvable: boolean;
   state_checked_at: string | null;
   summary_comment_id: number | null;
   approved_sha: string | null;
@@ -139,13 +138,12 @@ function truth(value: Flag | null): boolean | null {
   return value === null ? null : value === 1;
 }
 
-type StoredPullRow = Omit<PullRow, "in_set" | "in_failed_report" | "draft" | "reviewed" | "head_is_fork" | "approvable"> & {
+type StoredPullRow = Omit<PullRow, "in_set" | "in_failed_report" | "draft" | "reviewed" | "head_is_fork"> & {
   in_set: Flag;
   in_failed_report: Flag;
   draft: Flag | null;
   reviewed: Flag | null;
   head_is_fork: Flag | null;
-  approvable: Flag;
 };
 
 function decodePullRow(row: StoredPullRow): PullRow {
@@ -156,7 +154,6 @@ function decodePullRow(row: StoredPullRow): PullRow {
     draft: truth(row.draft),
     reviewed: truth(row.reviewed),
     head_is_fork: truth(row.head_is_fork),
-    approvable: row.approvable === 1,
   };
 }
 
@@ -721,7 +718,6 @@ export interface PullObservation {
   github_state: GitHubPullState;
   head_branch: string;
   head_is_fork: boolean;
-  approvable: boolean;
   checked_at: string;
 }
 
@@ -732,8 +728,7 @@ export async function recordPullObservation(
 ): Promise<void> {
   await db
     .prepare(
-      `UPDATE set_pull_requests SET github_state = ?4, head_branch = ?5, head_is_fork = ?6, approvable = ?7,
-         state_checked_at = ?8
+      `UPDATE set_pull_requests SET github_state = ?4, head_branch = ?5, head_is_fork = ?6, state_checked_at = ?7
        WHERE set_key = ?1 AND repository = ?2 AND number = ?3`,
     )
     .bind(
@@ -743,7 +738,6 @@ export async function recordPullObservation(
       observation.github_state,
       observation.head_branch,
       flag(observation.head_is_fork),
-      flag(observation.approvable),
       observation.checked_at,
     )
     .run();

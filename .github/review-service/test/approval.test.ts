@@ -165,7 +165,7 @@ describe("the approvals that the service writes on GitHub", () => {
         { commit_id: HEAD, body: `No finding of the review is open. [Open the review](https://review.peppy.bot/sets/${SET_KEY}/).` },
       ]);
     }
-    expect((await readPulls(env.DB, SET_KEY)).every((pull) => pull.approvable && pull.approved_sha === HEAD)).toBe(true);
+    expect((await readPulls(env.DB, SET_KEY)).every((pull) => pull.approved_sha === HEAD)).toBe(true);
   });
 
   it.each(OTHER_REPOSITORIES)("sets the status of a pull request of %s and does not approve it", async (repository) => {
@@ -233,11 +233,11 @@ describe("the approvals that the service writes on GitHub", () => {
     );
 
     expect(harness.github.reviews.map((review) => review.repository)).toEqual(["platform"]);
-    expect((await readPulls(env.DB, SET_KEY)).map((pull) => [pull.repository, pull.approvable])).toEqual([
-      ["mcp-hub", true],
-      ["nodes-hub", false],
-      ["peppy", false],
-      ["platform", true],
+    expect((await readPulls(env.DB, SET_KEY)).map((pull) => [pull.repository, pull.approved_sha])).toEqual([
+      ["mcp-hub", null],
+      ["nodes-hub", null],
+      ["peppy", null],
+      ["platform", HEAD],
     ]);
   });
 

@@ -51,7 +51,6 @@ CREATE TABLE set_pull_requests (
   github_state TEXT NOT NULL CHECK (github_state IN ('open', 'closed', 'merged')),
   head_branch TEXT,
   head_is_fork INTEGER CHECK (head_is_fork IN (0, 1)),
-  approvable INTEGER NOT NULL DEFAULT 0 CHECK (approvable IN (0, 1)),
   state_checked_at TEXT,
   -- What the App wrote on the pull request.
   summary_comment_id INTEGER,

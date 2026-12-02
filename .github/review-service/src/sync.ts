@@ -9,7 +9,6 @@ import {
   appApprovalsOf,
   decideApproval,
   goesIntoIntegrationBranch,
-  isApprovable,
   type AppApproval,
 } from "./approval";
 import { isSetRepository, roundUrl, setUrl } from "./constants";
@@ -300,7 +299,6 @@ async function syncPull(
         github_state: live.state,
         head_branch: live.head_branch,
         head_is_fork: live.head_is_fork,
-        approvable: isApprovable(pull.repository, live, pull.head_sha),
         checked_at: context.dependencies.now().toISOString(),
       }),
     () => writeStatus(client, state, pull, live, trigger),
