@@ -1,6 +1,6 @@
 // Small texts that more than one page shows.
 
-import { SEVERITIES, commitUrl, pullRequestUrl } from "../constants";
+import { SEVERITIES, commitUrl, pullRequestUrl, type Category, type Severity } from "../constants";
 import type { SeverityCounts } from "../store";
 import { html, type Html, type HtmlValue } from "./html";
 
@@ -50,9 +50,23 @@ export function badge(label: string, style: string): Html {
   return html`<span class="comment-badge ${style}">${label}</span>`;
 }
 
+// A badge in the look of a flat badge of shields.io: a label on gray, then
+// a message in the color of a severity.
+function shield(label: string, message: string, severity: Severity): Html {
+  return html`<span class="shield shield-${severity}"><span class="shield-label">${label}</span><span class="shield-message">${message}</span></span>`;
+}
+
+// The badge of OpenCodeReview for a finding: its category, then its
+// severity, as the summary comment on GitHub shows it.
+export function findingBadge(finding: { category: Category; severity: Severity }): Html {
+  return shield(finding.category, finding.severity, finding.severity);
+}
+
+// One badge for each severity that has open findings: the severity, then
+// the count.
 export function severityBadges(counts: SeverityCounts): Html {
   const badges = SEVERITIES.filter((severity) => counts[severity] > 0).map((severity) =>
-    badge(`${counts[severity]} ${severity}`, `severity-${severity}`),
+    shield(severity, String(counts[severity]), severity),
   );
   return badges.length === 0 ? html`0` : html`${badges}`;
 }

@@ -1,11 +1,14 @@
 // The summary comment that the App keeps on each pull request. It holds the
-// link to the review, the counts of the open findings and a state marker for
-// the merge-set bot. It never holds the text of a finding, a file path, a
-// code excerpt or a suggestion.
+// link to the review, the count of the open findings of the pull request and
+// of the set, a badge for each open finding of the pull request (MAX_BADGES
+// at most) and a state marker for the merge-set bot. A badge shows the
+// category and the severity of its finding alone. The comment never holds the
+// text of a finding, a file path, a code excerpt, a suggestion or the
+// identifier of a finding.
 
-import { SEVERITIES, TEAM_SLUGS, setUrl } from "./constants";
+import { CATEGORIES, SEVERITIES, SEVERITY_COLORS, TEAM_SLUGS, pullOfSetUrl, setUrl } from "./constants";
 import type { SetKey } from "./keys";
-import { totalOf, type SeverityCounts } from "./store";
+import type { KindCount } from "./store";
 
 export const SUMMARY_MARKER = "<!-- ocr-summary -->";
 
@@ -14,8 +17,14 @@ export const SUMMARY_MARKER = "<!-- ocr-summary -->";
 // complete.
 export type SummaryStatus = "success" | "failure" | "failed";
 
+// The most badges that the comment shows. GitHub refuses a comment of more
+// than 65 536 characters, and 100 badges are less than 25 000 characters.
+export const MAX_BADGES = 100;
+
 export interface SummaryInput {
   key: SetKey;
+  repository: string;
+  number: number;
   kind: "set" | "pull";
   branch: string | null;
   // The number of the newest round. 0 while the set has no round.
@@ -26,7 +35,7 @@ export interface SummaryInput {
   status: SummaryStatus;
   // False when the review read no changed file of this pull request.
   reviewed: boolean;
-  openOfPull: SeverityCounts;
+  openOfPull: readonly KindCount[];
   openOfSet: number;
 }
 
@@ -45,12 +54,42 @@ function subjectLine(input: SummaryInput): string {
   return `${subject}, ${round}, head ${codeSpan(input.head.slice(0, 7))}.`;
 }
 
-function countsTable(counts: SeverityCounts): string {
+// The badge of OpenCodeReview for a finding of this kind: a shields.io
+// badge with the category and the severity, in the color of the severity.
+// The values of CATEGORIES and SEVERITIES are lower-case letters alone, so
+// they need no escape in the text of the image or in the address.
+export function badgeImage(kind: Omit<KindCount, "count">): string {
+  const { category, severity } = kind;
+  return `![${category} · ${severity}](https://img.shields.io/badge/${category}-${severity}-${SEVERITY_COLORS[severity].shields})`;
+}
+
+function countOf(kinds: readonly KindCount[]): number {
+  return kinds.reduce((sum, kind) => sum + kind.count, 0);
+}
+
+// The most severe first, then in the order of CATEGORIES.
+function compareKinds(first: KindCount, second: KindCount): number {
+  return (
+    SEVERITIES.indexOf(first.severity) - SEVERITIES.indexOf(second.severity) ||
+    CATEGORIES.indexOf(first.category) - CATEGORIES.indexOf(second.category)
+  );
+}
+
+// One badge for each open finding of the pull request, at most MAX_BADGES.
+// Each badge is a link to the pull request on the page of its set.
+function badgeParagraphs(input: SummaryInput): string[] {
+  const total = countOf(input.openOfPull);
+  const link = pullOfSetUrl(input.key, input.repository, input.number);
+  const badges = [...input.openOfPull]
+    .sort(compareKinds)
+    .flatMap((kind) => Array.from({ length: kind.count }, () => `[${badgeImage(kind)}](${link})`))
+    .slice(0, MAX_BADGES);
+  const hidden = total - badges.length;
   return [
-    "| Severity | Open findings of this pull request |",
-    "| --- | --- |",
-    ...SEVERITIES.map((severity) => `| ${severity} | ${counts[severity]} |`),
-  ].join("\n");
+    `Open findings of this pull request: ${total}.`,
+    ...(badges.length === 0 ? [] : [badges.join(" ")]),
+    ...(hidden === 0 ? [] : [`The review shows the other ${hidden} open findings of this pull request.`]),
+  ];
 }
 
 export function stateMarker(input: SummaryInput): string {
@@ -58,7 +97,7 @@ export function stateMarker(input: SummaryInput): string {
     key: input.key,
     round: input.round,
     head: input.head,
-    open_pr: totalOf(input.openOfPull),
+    open_pr: countOf(input.openOfPull),
     open_set: input.openOfSet,
     status: input.status,
     url: setUrl(input.key),
@@ -67,13 +106,13 @@ export function stateMarker(input: SummaryInput): string {
 }
 
 export function renderSummaryComment(input: SummaryInput): string {
-  const openOfPull = totalOf(input.openOfPull);
+  const openOfPull = countOf(input.openOfPull);
   const teams = TEAM_SLUGS.map(codeSpan).join(" and ");
   const paragraphs = [
     `${SUMMARY_MARKER}\n### OpenCodeReview`,
     subjectLine(input),
     input.status === "failed" ? "The newest review did not complete. Open the review to see the cause." : null,
-    input.round === 0 ? null : countsTable(input.openOfPull),
+    ...(input.round === 0 ? [] : badgeParagraphs(input)),
     input.round === 0 ? null : `Open findings in the other pull requests of the set: ${input.openOfSet - openOfPull}.`,
     input.reviewed ? null : "The App does not approve this pull request. A person approves it.",
     `[Open the review](${setUrl(input.key)}). Only members of the teams ${teams} can open it.`,

@@ -178,6 +178,16 @@ describe("the static files", () => {
     expect(script.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
     expect(await script.text()).toContain("data-select-all");
   });
+
+  it("give the badge of each severity the color of the badges in the summary comment on GitHub", async () => {
+    const stylesheet = await (await harness.browse(WRITER, "/static/review.css")).text();
+
+    expect(stylesheet).toContain(".shield-label { background-color: #555; }");
+    expect(stylesheet).toContain(".shield-critical > .shield-message { background-color: #8b0000; }");
+    expect(stylesheet).toContain(".shield-high > .shield-message { background-color: #e05d44; }");
+    expect(stylesheet).toContain(".shield-medium > .shield-message { background-color: #fe7d37; }");
+    expect(stylesheet).toContain(".shield-low > .shield-message { background-color: #97ca00; }");
+  });
 });
 
 describe("the set page", () => {
@@ -191,7 +201,7 @@ describe("the set page", () => {
         ],
         findings: [
           { repository: "peppy", number: 12, title: "With a suggestion", excerpt: { start_line: 1, lines: ["one", "two", "three"] }, suggestion: { lines: ["TWO"] } },
-          { repository: "peppy", number: 12, title: "Whole file", start_line: 0, end_line: 0, severity: "low" },
+          { repository: "peppy", number: 12, title: "Whole file", start_line: 0, end_line: 0, severity: "low", category: "documentation" },
         ],
       }),
     );
@@ -212,6 +222,12 @@ describe("the set page", () => {
     expect(document).toContain("<h4>With a suggestion</h4>");
     expect(document).toContain('<span class="comment-lines">L2-L3</span>');
     expect(document).toContain('<span class="comment-lines">whole file</span>');
+    expect(document).toContain(
+      '<span class="shield shield-high"><span class="shield-label">bug</span><span class="shield-message">high</span></span>',
+    );
+    expect(document).toContain(
+      '<span class="shield shield-low"><span class="shield-label">documentation</span><span class="shield-message">low</span></span>',
+    );
     expect(document).toContain('<span class="code-line is-marked"><span class="line-no">2</span><span class="line-text">two</span></span>');
     expect(document).toContain('<span class="code-line"><span class="line-no">1</span><span class="line-text">one</span></span>');
     expect(document).toContain("Suggestion in place of the lines 2 to 3");
@@ -455,7 +471,10 @@ describe("the dashboard", () => {
   it("shows the round, the open findings by severity, the approval and the update time of each set", async () => {
     const document = await page("/");
 
-    expect(document).toContain('<span class="comment-badge severity-critical">1 critical</span><span class="comment-badge severity-low">1 low</span>');
+    expect(document).toContain(
+      '<span class="shield shield-critical"><span class="shield-label">critical</span><span class="shield-message">1</span></span>' +
+        '<span class="shield shield-low"><span class="shield-label">low</span><span class="shield-message">1</span></span>',
+    );
     expect(document).toContain("0 of 2 approved by the App");
     expect(document).toContain("2026-06-01 10:00 UTC");
     expect(document).toContain('<td>none <span class="comment-badge state-failed">failed</span></td>');

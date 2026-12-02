@@ -67,6 +67,15 @@ export const CATEGORIES = [
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
 
+// The color of each severity in the badges of OpenCodeReview: the name that
+// shields.io takes in the address of a badge, and the same color in CSS.
+export const SEVERITY_COLORS: Readonly<Record<Severity, { shields: string; css: string }>> = {
+  critical: { shields: "darkred", css: "#8b0000" },
+  high: { shields: "red", css: "#e05d44" },
+  medium: { shields: "orange", css: "#fe7d37" },
+  low: { shields: "green", css: "#97ca00" },
+};
+
 export const FINDING_STATES = ["open", "will_not_fix", "addressed", "out_of_set"] as const;
 export type FindingState = (typeof FINDING_STATES)[number];
 
@@ -93,6 +102,15 @@ export const MAX_STORED_WARNINGS_BYTES = 1_000_000;
 
 export function setUrl(key: string): string {
   return `${ORIGIN}/sets/${key}/`;
+}
+
+// The identifier of the section of a pull request on the page of its set.
+export function pullAnchor(repository: string, number: number): string {
+  return `pull-${repository}-${number}`;
+}
+
+export function pullOfSetUrl(key: string, repository: string, number: number): string {
+  return `${setUrl(key)}#${pullAnchor(repository, number)}`;
 }
 
 export function roundUrl(key: string, round: number): string {

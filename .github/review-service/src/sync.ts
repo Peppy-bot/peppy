@@ -165,6 +165,8 @@ async function writeSummaryComment(
 ): Promise<void> {
   const body = renderSummaryComment({
     key: state.set.key,
+    repository: pull.repository,
+    number: pull.number,
     kind: state.set.kind,
     branch: state.set.branch,
     round: state.set.latest_round_number,

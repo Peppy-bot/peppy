@@ -4,11 +4,13 @@ The review service is a Cloudflare Worker with a D1 database. It is served at `h
 
 The workflow `OpenCodeReview set` of `peppy-superproject` sends each round of a review to the service. The service stores the round and, as the GitHub App `peppy-open-code-review`, writes on each pull request of the set:
 
-- one summary comment, with the link to the review, the counts of the open findings and a state marker for the merge-set bot,
+- one summary comment, with the link to the review, the count of the open findings of the pull request and of the set, one badge for each open finding of the pull request (100 at most) and a state marker for the merge-set bot,
 - the commit status `open-code-review`,
 - the approval of the App, when no finding of the set is open, and the dismissal of that approval when a finding is open again.
 
-No text of a finding, no file path, no code excerpt and no suggestion goes to GitHub in a comment, a status or a review. The code of a suggestion goes to GitHub only when a user applies it, in the commit on the branch of the pull request.
+No text of a finding, no file path, no code excerpt, no suggestion and no identifier of a finding goes to GitHub in a comment, a status or a review. The code of a suggestion goes to GitHub only when a user applies it, in the commit on the branch of the pull request.
+
+The badge of a finding is the badge of OpenCodeReview: a shields.io image with the category and the severity of the finding (`bug · high`), in the color of its severity (critical dark red, high red, medium orange, low green). The comment puts the most severe first, and each badge is a link to the section of the pull request on the page of its set. The category and the severity are on GitHub, so a reader of a public pull request sees them. The pages of the service show the same badges, which the stylesheet draws: a page loads no image of shields.io.
 
 ## What a user does on the site
 

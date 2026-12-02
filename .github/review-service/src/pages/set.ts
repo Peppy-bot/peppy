@@ -1,7 +1,7 @@
 // The page of a set: its newest round, its pull requests, and its findings
 // with their controls.
 
-import { FINDING_STATES, SEVERITIES, isSetRepository, type FindingState } from "../constants";
+import { FINDING_STATES, SEVERITIES, isSetRepository, pullAnchor, type FindingState } from "../constants";
 import type { Finding, FindingEvent, PullRow, Round, RoundListEntry, RoundWarning, SetRow } from "../store";
 import { REFUSAL_TEXTS, appliedCommits, pullRefusalReason } from "../suggestions";
 import { renderFindingCard, suggestionRefusal, type FindingControls } from "./finding";
@@ -254,7 +254,7 @@ function renderPullSection(data: SetPageData, pull: PullRow): HtmlValue {
   };
   const openCount = findings.filter((finding) => finding.state === "open").length;
   const counts = html`<span class="findings-count">(${openCount} open of ${findings.length} findings)</span>`;
-  return html`<section class="comments-section" id="pull-${pull.repository}-${pull.number}">
+  return html`<section class="comments-section" id="${pullAnchor(pull.repository, pull.number)}">
 <h3>${pullLink(pull.repository, pull.number)}${leftSetNote(data.set, pull)} ${counts}</h3>
 ${pull.reviewed === false ? html`<div class="notice notice-warning">${UNREVIEWED_NOTE}</div>` : null}
 ${renderApplyToolbar(data, pull, findings, controls)}
