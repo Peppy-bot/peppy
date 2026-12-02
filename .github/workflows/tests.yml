@@ -176,12 +176,14 @@ jobs:
             --start-directory .github/merge-set \
             --pattern 'test_*.py' --verbose
 
-      # The OpenCodeReview review (the action open-code-review, which the
-      # workflow open-code-review.yml of each reviewed repository runs) uses
-      # the Claude run and the checkouts of the Claude review of a set.
-      # Its cases hold the action and the workflow to the names its script
-      # reads and run the git of the runner on local repositories, so they run
-      # on every change, as a change of the merge-set bot can break them.
+      # The OpenCodeReview review (the actions open-code-review, which the
+      # workflow open-code-review.yml of each reviewed repository and the
+      # workflow open-code-review-set.yml of peppy-superproject run) uses the
+      # set reader of the merge-set bot. Its cases hold the action and the
+      # workflow to the names its script reads, hold the repositories of the
+      # review service (.github/review-service) to those of the script, and
+      # run the git of the runner on local repositories, so they run on every
+      # change, as a change of the merge-set bot can break them.
       - name: Test the OpenCodeReview review
         run: |
           python3 -m unittest discover \

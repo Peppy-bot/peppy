@@ -50,7 +50,6 @@ function input(change: Partial<ApprovalInput> = {}): ApprovalInput {
     repository,
     live: livePull(repository),
     roundHead: HEAD,
-    reviewed: true,
     openFindings: 0,
     roundIsComplete: true,
     approvals: [],
@@ -89,10 +88,6 @@ describe("the decision on the approval of the App", () => {
   it("does not approve a pull request that is closed or merged", () => {
     expect(decideApproval(input({ live: livePull("peppy", { state: "closed" }) }))).toEqual({ action: "none" });
     expect(decideApproval(input({ live: livePull("peppy", { state: "merged" }) }))).toEqual({ action: "none" });
-  });
-
-  it("does not approve a pull request of which the review read no file", () => {
-    expect(decideApproval(input({ reviewed: false }))).toEqual({ action: "none" });
   });
 
   it("keeps an approval of the App that exists already on the head", () => {
@@ -215,7 +210,7 @@ describe("the approvals that the service writes on GitHub", () => {
     expect(harness.github.standingApprovals("peppy", 12)).toMatchObject([{ commit_id: sha("c") }]);
   });
 
-  it("does not approve a draft, a moved head, or a pull request that the review did not read", async () => {
+  it("does not approve a draft or a moved head, and approves a pull request of which the review read no changed file", async () => {
     harness.github.addPull({ repository: "peppy", number: 12, head: HEAD, draft: true });
     harness.github.addPull({ repository: "nodes-hub", number: 7, head: sha("f") });
     harness.github.addPull({ repository: "mcp-hub", number: 5, head: HEAD });
@@ -232,9 +227,9 @@ describe("the approvals that the service writes on GitHub", () => {
       }),
     );
 
-    expect(harness.github.reviews.map((review) => review.repository)).toEqual(["platform"]);
+    expect(harness.github.reviews.map((review) => review.repository).sort()).toEqual(["mcp-hub", "platform"]);
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => [pull.repository, pull.approved_sha])).toEqual([
-      ["mcp-hub", null],
+      ["mcp-hub", HEAD],
       ["nodes-hub", null],
       ["peppy", null],
       ["platform", HEAD],

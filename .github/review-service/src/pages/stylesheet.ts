@@ -3,6 +3,12 @@
 // and code panels come from the stylesheet of the viewer of OpenCodeReview
 // (see the NOTICE file of the service).
 
+import { SEVERITIES, SEVERITY_COLORS } from "../constants";
+
+const SEVERITY_RULES = SEVERITIES.map(
+  (severity) => `.shield-${severity} > .shield-message { background-color: ${SEVERITY_COLORS[severity].css}; }`,
+).join("\n");
+
 export const STYLESHEET = `/*
 SPDX-License-Identifier: Apache-2.0
 Derived from internal/viewer/static/style.css of alibaba/open-code-review,
@@ -42,14 +48,6 @@ Copyright 2026 alibaba/open-code-review Contributors.
     --badge-warn-fg: #854d0e;
     --badge-neutral-bg: var(--surface-inset);
     --badge-neutral-fg: var(--text-secondary);
-    --severity-critical-bg: var(--badge-error-bg);
-    --severity-critical-fg: var(--badge-error-fg);
-    --severity-high-bg: #fff7ed;
-    --severity-high-fg: #c2410c;
-    --severity-medium-bg: #fefce8;
-    --severity-medium-fg: #a16207;
-    --severity-low-bg: var(--badge-neutral-bg);
-    --severity-low-fg: var(--badge-neutral-fg);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.06);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
     --radius: 10px;
@@ -87,10 +85,6 @@ Copyright 2026 alibaba/open-code-review Contributors.
         --badge-warn-bg: rgba(251, 191, 36, 0.12);
         --badge-warn-fg: #fcd34d;
         --badge-neutral-bg: var(--surface-alt);
-        --severity-high-bg: rgba(234, 88, 12, 0.12);
-        --severity-high-fg: #fdba74;
-        --severity-medium-bg: rgba(251, 191, 36, 0.12);
-        --severity-medium-fg: #fcd34d;
         --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2);
         --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
     }
@@ -306,10 +300,22 @@ p { margin-bottom: 0.75rem; }
     color: var(--badge-neutral-fg);
     white-space: nowrap;
 }
-.severity-critical { background: var(--severity-critical-bg); color: var(--severity-critical-fg); }
-.severity-high { background: var(--severity-high-bg); color: var(--severity-high-fg); }
-.severity-medium { background: var(--severity-medium-bg); color: var(--severity-medium-fg); }
-.severity-low { background: var(--severity-low-bg); color: var(--severity-low-fg); }
+/* The badges of the findings have the look of a flat badge of shields.io,
+   as in the summary comment on GitHub, and the same colors in both themes. */
+.shield {
+    display: inline-flex;
+    vertical-align: middle;
+    border-radius: 3px;
+    overflow: hidden;
+    font: 11px/20px Verdana, Geneva, "DejaVu Sans", sans-serif;
+    color: #fff;
+    text-shadow: 0 1px 0 rgba(1, 1, 1, 0.3);
+    white-space: nowrap;
+}
+.shield + .shield { margin-left: 0.3rem; }
+.shield > span { padding: 0 5px; background-image: linear-gradient(rgba(187, 187, 187, 0.1), rgba(0, 0, 0, 0.1)); }
+.shield-label { background-color: #555; }
+${SEVERITY_RULES}
 .state-open, .state-failure, .state-failed { background: var(--badge-error-bg); color: var(--badge-error-fg); }
 .state-addressed, .state-success, .state-completed, .state-approved { background: var(--badge-ok-bg); color: var(--badge-ok-fg); }
 .state-will_not_fix, .state-out_of_set { background: var(--badge-warn-bg); color: var(--badge-warn-fg); }

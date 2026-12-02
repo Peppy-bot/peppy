@@ -812,10 +812,12 @@ impl Drop for OverflowCancel {
 }
 
 /// A cancel of a goal that goes out when this guard is dropped armed, from
-/// a task of its own: its caller stops following the goal before the goal
-/// ended, also when the caller's future is dropped. [`Self::disarm`] keeps
-/// the cancel from going out, once the caller read the end of the goal or
-/// sent a cancel of its own.
+/// a task of its own: its caller stops waiting for the admission of the
+/// goal (see [`ActionMessenger::send_goal`]), or stops following the goal
+/// before the goal ended, also when the caller's future is dropped.
+/// [`Self::disarm`] keeps the cancel from going out once the goal needs
+/// none: the caller read the admission or the end of the goal, or sent a
+/// cancel of its own.
 #[derive(Debug)]
 pub struct CancelOnDrop {
     messenger: MessengerHandle,
@@ -826,6 +828,24 @@ pub struct CancelOnDrop {
 }
 
 impl CancelOnDrop {
+    /// A guard that cancels the goal `goal_id` of `sender` when it is
+    /// dropped armed. `why` names the cause in the log of a cancel that
+    /// fails.
+    fn armed(
+        messenger: &MessengerHandle,
+        sender: &ActionWireSender,
+        goal_id: &str,
+        why: &'static str,
+    ) -> Self {
+        Self {
+            messenger: messenger.clone(),
+            sender: sender.clone(),
+            goal_id: goal_id.to_owned(),
+            why,
+            armed: true,
+        }
+    }
+
     /// Keeps the cancel from going out.
     pub fn disarm(&mut self) {
         self.armed = false;
@@ -961,13 +981,7 @@ impl ActionGoalHandle {
     /// [`CancelOnDrop`]). `why` names the cause in the log of a cancel that
     /// fails.
     pub fn cancel_on_drop(&self, why: &'static str) -> CancelOnDrop {
-        CancelOnDrop {
-            messenger: self.messenger.clone(),
-            sender: self.sender.clone(),
-            goal_id: self.goal_id.clone(),
-            why,
-            armed: true,
-        }
+        CancelOnDrop::armed(&self.messenger, &self.sender, &self.goal_id, why)
     }
 
     fn overflow_error(&self) -> Error {
@@ -1114,11 +1128,13 @@ impl ActionMessenger {
     /// The goal carries the presence generation of this messenger as the
     /// sender `(as_core_node, as_instance_id)`: the provider cancels the
     /// goal once that sender is gone (see
-    /// `MessengerHandle::client_presence`). When the goal request gets no
-    /// answer this caller can read (the goal service times out, or its
-    /// answer does not decode), the caller sends a cancel of the goal before
-    /// it returns the error, so a goal the provider accepted does not run on
-    /// with no handle.
+    /// `MessengerHandle::client_presence`). A goal request that may have
+    /// reached its provider, and whose answer this caller does not read,
+    /// gets a cancel from a task of its own: the goal service times out, its
+    /// answer does not decode, or the caller drops this future before the
+    /// answer comes. So a goal that the provider admits never runs on with
+    /// no handle to cancel it. A goal request that reached no provider
+    /// started no goal, and gets no cancel.
     ///
     /// `to_target` must match the [`SenderTarget`] the action server used
     /// in [`Self::expose`].
@@ -1208,18 +1224,19 @@ impl ActionMessenger {
         let remaining_goal_budget =
             budget_left_after_discovery(goal_timeout, started_at, &resolved, to_action_name)?;
         // A goal whose answer this caller never reads may still run on the
-        // provider, and no handle could cancel it: the caller sends the
-        // cancel itself before it reports the error. A goal request that
-        // reached no provider started no goal, and gets no cancel (see
-        // [`request_may_have_started_a_goal`]).
-        let cancel_unread_goal = || {
-            spawn_own_cancel(
-                messenger.clone(),
-                sender.clone(),
-                goal_id.clone(),
-                "its caller did not read the answer of the goal",
-            );
-        };
+        // provider, and no handle could cancel it. The guard sends a cancel
+        // of the goal as it drops, unless it is disarmed: when the request
+        // fails in a way that started no goal (see
+        // [`request_may_have_started_a_goal`]), and once the answer decodes.
+        // So the cancel goes out when the goal service times out, when the
+        // answer does not decode, and when the caller drops this future
+        // while it waits for the answer.
+        let mut unread_goal = CancelOnDrop::armed(
+            messenger,
+            &sender,
+            &goal_id,
+            "its caller did not read the answer of the goal",
+        );
         let goal_response = match messenger
             .poll_service(
                 &sender.goal_service(),
@@ -1231,8 +1248,8 @@ impl ActionMessenger {
         {
             Ok(response) => response,
             Err(err) => {
-                if request_may_have_started_a_goal(&err) {
-                    cancel_unread_goal();
+                if !request_may_have_started_a_goal(&err) {
+                    unread_goal.disarm();
                 }
                 return Err(err);
             }
@@ -1241,13 +1258,8 @@ impl ActionMessenger {
         // Strip the admission ack here (in the messenger, mirroring how the
         // result path decodes its outcome envelope) so generated Rust and
         // Python read the same typed reply.
-        let answer = match unwrap_goal_ack(&goal_response.payload().into_inner()) {
-            Ok(answer) => answer,
-            Err(err) => {
-                cancel_unread_goal();
-                return Err(err);
-            }
-        };
+        let answer = unwrap_goal_ack(&goal_response.payload().into_inner())?;
+        unread_goal.disarm();
         let goal_reply = ActionGoalReply {
             answer,
             instance_id: goal_response.instance_id().to_string(),
@@ -3785,6 +3797,74 @@ mod engine_tests {
         reply.unwrap();
         assert!(context.is_cancelled());
         assert_eq!(context.cancel_cause(), Some(CancelCause::Caller));
+    }
+
+    /// The services of an action on `provider` with no engine behind them:
+    /// the test reads each goal request and each cancel request itself.
+    async fn expose_raw_action(provider: &MessengerHandle) -> ActionCreation {
+        ActionMessenger::expose(provider, CORE, PRODUCER, target(), ACTION)
+            .await
+            .unwrap()
+    }
+
+    /// The goal that the next request on `service` names, and the responder
+    /// of that request.
+    async fn next_request_of_a_goal(service: &mut ServiceEndpoint) -> (String, ServiceResponder) {
+        let (request, responder) = service.recv_next_request().await.unwrap().unwrap();
+        let goal_id = goal_id_from_request(request.message().payload_bytes().as_ref()).unwrap();
+        (goal_id, responder)
+    }
+
+    /// The goal that the next cancel request on `action` names, within the
+    /// time of the cancel that a caller sends on its own.
+    async fn next_cancelled_goal(action: &mut ActionCreation) -> String {
+        let (goal_id, _responder) = tokio::time::timeout(
+            OWN_CANCEL_TIMEOUT,
+            next_request_of_a_goal(&mut action.cancel_service),
+        )
+        .await
+        .expect("the caller sends a cancel of the goal");
+        goal_id
+    }
+
+    /// A goal request that its provider acknowledges and does not answer in
+    /// time gets a cancel from its caller: the provider may admit the goal
+    /// after the caller stopped waiting.
+    #[tokio::test(start_paused = true)]
+    async fn a_goal_whose_admission_does_not_come_in_time_is_cancelled() {
+        let session = mock_session().await;
+        let mut action = expose_raw_action(&process_on(&session)).await;
+        let caller = process_on(&session);
+
+        let (sent, (goal_id, _unanswered)) = tokio::join!(
+            send_from(&caller),
+            next_request_of_a_goal(&mut action.goal_service)
+        );
+
+        assert_matches!(sent, Err(Error::ServiceTimeout { .. }));
+        assert_eq!(next_cancelled_goal(&mut action).await, goal_id);
+    }
+
+    /// A goal request whose answer does not decode gets a cancel from its
+    /// caller: the caller cannot tell whether the provider admitted the
+    /// goal.
+    #[tokio::test(start_paused = true)]
+    async fn a_goal_whose_admission_does_not_decode_is_cancelled() {
+        let session = mock_session().await;
+        let mut action = expose_raw_action(&process_on(&session)).await;
+        let caller = process_on(&session);
+
+        let (sent, goal_id) = tokio::join!(send_from(&caller), async {
+            let (goal_id, responder) = next_request_of_a_goal(&mut action.goal_service).await;
+            responder
+                .respond(Payload::from_static(&[0x02]))
+                .await
+                .unwrap();
+            goal_id
+        });
+
+        assert_matches!(sent, Err(Error::InternalEncodingError { .. }));
+        assert_eq!(next_cancelled_goal(&mut action).await, goal_id);
     }
 
     /// Sends a goal as `CALLER` from `caller`, whose handle keeps one

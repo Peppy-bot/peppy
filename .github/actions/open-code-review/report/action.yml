@@ -1,0 +1,66 @@
+name: OpenCodeReview report
+description: >-
+  Sends the report of a run of the workflow `OpenCodeReview set` to the
+  review service (open_code_review.py report): the round that the review job
+  wrote (the artifact of the action open-code-review), or the cause of a
+  review that did not complete, for a review job that failed or lost its
+  runner. The review service stores the report, and writes to GitHub as the
+  App `peppy-open-code-review`: one comment on each pull request of the set
+  with the link and the counts of its open findings, the commit status
+  `open-code-review` of each head, and its approval of each pull request of
+  a set that has no open finding.
+
+  The workflow `OpenCodeReview set` of peppy-superproject runs it in its job
+  `report`, on the smallest runner, after each review job that ran and that
+  GitHub did not cancel, one at a time for each set, in the environment
+  `open-code-review` of peppy-superproject, whose secrets hold the write
+  token of the review service. Only the integration branch reaches the
+  environment, so a workflow of another branch cannot read the token. The
+  job runs no Claude run and no code of a pull request, and holds no key of
+  the App. The round is data that the review service parses: the job only
+  carries it.
+
+inputs:
+  set:
+    description: >-
+      The output `set` of the job `plan`: the plan of the set as one JSON
+      document. The report names its pull requests when the review job wrote
+      no plan of its own.
+    required: true
+  review-result:
+    description: The result of the review job (`needs.review.result`).
+    required: true
+  artifact-id:
+    description: >-
+      The output `artifact-id` of the review job; empty when the review job
+      uploaded nothing.
+    required: true
+  review-service-write-token:
+    description: >-
+      The token that writes the reports of the review service, the secret
+      REVIEW_SERVICE_WRITE_TOKEN.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The file of the review step, at the path where it wrote it.
+    - name: Download the result of the review
+      if: inputs.artifact-id != ''
+      uses: actions/download-artifact@v8.0.2
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ runner.temp }}/open-code-review
+
+    # Every value reaches the script through the environment rather than a
+    # `${{ }}` expansion in its source, so it is data the script parses. The
+    # limit holds each attempt of the call and the waits between them.
+    - name: Send the report to the review service
+      shell: bash
+      env:
+        REVIEW_SET: ${{ inputs.set }}
+        REVIEW_RESULT: ${{ inputs.review-result }}
+        REVIEW_SERVICE_WRITE_TOKEN: ${{ inputs.review-service-write-token }}
+      run: |
+        timeout --kill-after=1m 5m \
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" report --results "$RUNNER_TEMP/open-code-review"
