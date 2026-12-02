@@ -72,14 +72,14 @@ describe("the summary comment", () => {
 
   it("has no table of counts when the set has no round", () => {
     const comment = renderSummaryComment(
-      input({ status: "cancelled", round: 0, openOfPull: { critical: 0, high: 0, medium: 0, low: 0 }, openOfSet: 0 }),
+      input({ status: "failed", round: 0, openOfPull: { critical: 0, high: 0, medium: 0, low: 0 }, openOfSet: 0 }),
     );
 
     expect(comment.split("\n")[3]).toBe("Set `feat/gripper-force`, no round, head `abc1234`.");
     expect(comment).not.toContain("| Severity |");
     expect(comment).not.toContain("other pull requests");
     expect(comment).toContain('"round":0');
-    expect(comment).toContain('"status":"cancelled"');
+    expect(comment).toContain('"status":"failed"');
   });
 
   it("tells that the App does not approve a pull request of which the review read no file", () => {
@@ -202,11 +202,11 @@ describe("what the service sends to GitHub", () => {
   it("writes the comment of a failed report with the live head when the set has no round", async () => {
     harness.github.pull("peppy", 12).head = sha("e");
 
-    await harness.postFailed(failedReport({ run: 100, status: "cancelled", pulls: [{ repository: "peppy", number: 12 }] }));
+    await harness.postFailed(failedReport({ run: 100, pulls: [{ repository: "peppy", number: 12 }] }));
 
     const [comment] = harness.github.commentsOf("peppy", 12);
     expect(comment?.body).toContain("Set `feat/gripper-force`, no round, head `eeeeeee`.");
-    expect(comment?.body).toContain(`{"key":"${SET_KEY}","round":0,"head":"${sha("e")}","open_pr":0,"open_set":0,"status":"cancelled"`);
+    expect(comment?.body).toContain(`{"key":"${SET_KEY}","round":0,"head":"${sha("e")}","open_pr":0,"open_set":0,"status":"failed"`);
   });
 
   it("writes the comment of a failed report with the head and the counts of the newest round", async () => {

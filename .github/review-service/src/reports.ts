@@ -175,7 +175,6 @@ const roundReportBody = strictObject({
 
 const failedReportBody = strictObject({
   ...reportHead,
-  status: oneOf(["failed", "cancelled"]),
   error: text({ min: 1, max: 2000 }),
   pulls: list(strictObject({ repository: repositoryName, number: pullNumber }), { min: 1, max: MAX_PULLS }),
 });

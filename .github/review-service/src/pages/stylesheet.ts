@@ -310,7 +310,7 @@ p { margin-bottom: 0.75rem; }
 .severity-high { background: var(--severity-high-bg); color: var(--severity-high-fg); }
 .severity-medium { background: var(--severity-medium-bg); color: var(--severity-medium-fg); }
 .severity-low { background: var(--severity-low-bg); color: var(--severity-low-fg); }
-.state-open, .state-failure, .state-failed, .state-cancelled { background: var(--badge-error-bg); color: var(--badge-error-fg); }
+.state-open, .state-failure, .state-failed { background: var(--badge-error-bg); color: var(--badge-error-fg); }
 .state-addressed, .state-success, .state-completed, .state-approved { background: var(--badge-ok-bg); color: var(--badge-ok-fg); }
 .state-will_not_fix, .state-out_of_set { background: var(--badge-warn-bg); color: var(--badge-warn-fg); }
 .file-path { font-family: var(--mono); font-size: 0.8rem; color: var(--text-strong); overflow-wrap: anywhere; }

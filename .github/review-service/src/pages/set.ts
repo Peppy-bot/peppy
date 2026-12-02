@@ -93,7 +93,7 @@ function renderFailure(set: SetRow): HtmlValue {
     return null;
   }
   return html`<div class="notice notice-error">
-The newest review did not complete (${set.status}). The findings on this page are those of the newest round.
+The newest review did not complete. The findings on this page are those of the newest round.
 <pre>${set.last_error}</pre>
 </div>`;
 }

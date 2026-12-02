@@ -74,8 +74,10 @@ export type FindingState = (typeof FINDING_STATES)[number];
 export const RETENTION_DAYS = 180;
 
 // The scheduled handler reads at most this number of pull requests from
-// GitHub in one run. With the two calls that make the installation token, a
-// run stays far below the limit of 1000 subrequests of one invocation.
+// GitHub in one run. A read is GITHUB_CALL_ATTEMPTS calls at most, and the
+// installation token is GITHUB_CALL_ATTEMPTS + 1 calls at most (see
+// src/github.ts), so a run stays below the limit of 1000 subrequests of one
+// invocation.
 export const STATE_REFRESH_LIMIT = 200;
 
 export const SESSION_LIFETIME_SECONDS = 24 * 60 * 60;

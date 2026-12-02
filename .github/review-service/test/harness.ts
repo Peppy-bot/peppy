@@ -227,14 +227,13 @@ export function pullRound(round: RoundInput): Record<string, unknown> {
   return { ...setRound(round), key: keyOfPull(pull.repository, pull.number), kind: "pull", branch: null };
 }
 
-export function failedReport(report: { run?: number; attempt?: number; status?: string; pulls: { repository: string; number: number }[] }): Record<string, unknown> {
+export function failedReport(report: { run?: number; attempt?: number; pulls: { repository: string; number: number }[] }): Record<string, unknown> {
   const run = report.run ?? 200;
   return {
     key: SET_KEY,
     kind: "set",
     branch: BRANCH,
     run: { id: run, attempt: report.attempt ?? 1, url: `${RUN_URL}${run}` },
-    status: report.status ?? "failed",
     error: "The Claude login is at its usage limit.",
     pulls: report.pulls,
   };

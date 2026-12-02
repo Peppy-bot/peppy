@@ -16,7 +16,6 @@ import { isSetRepository, roundUrl, setUrl } from "./constants";
 import type { Context } from "./env";
 import { GitHubError, installationClient, type GitHubClient, type LivePull, type TokenScope } from "./github";
 import type { SetKey } from "./keys";
-import type { PullReference } from "./reports";
 import {
   readOpenCounts,
   readPulls,
@@ -33,12 +32,11 @@ import { renderSummaryComment, type SummaryStatus } from "./summary";
 
 export const FAILED_REVIEW_DESCRIPTION = "The review did not complete.";
 
-// What starts the updates: a stored round, a change of a finding by a user,
-// or a report of a review that did not complete.
-export type SyncTrigger =
-  | { kind: "round" }
-  | { kind: "finding_change" }
-  | { kind: "failed_report"; pulls: readonly PullReference[]; runUrl: string };
+// What starts the updates: a report (a round or a review that did not
+// complete, stored or sent again), or a change of a finding by a user. The
+// updates of a report are the updates of the newest report of the set at
+// this time, as the store holds it.
+export type SyncTrigger = "report" | "finding_change";
 
 // What the store holds for a set at one time.
 interface SetState {
@@ -81,23 +79,36 @@ async function approvalStillHolds(context: Context, key: SetKey, pull: PullRow, 
   );
 }
 
-function isTarget(trigger: SyncTrigger, pull: PullRow): boolean {
-  if (trigger.kind !== "failed_report") {
-    return pull.in_set;
-  }
-  return trigger.pulls.some((entry) => entry.repository === pull.repository && entry.number === pull.number);
+// The updates of a failed report go to the pull requests of that report.
+// The other updates go to the pull requests of the newest round.
+function isTarget(trigger: SyncTrigger, set: SetRow, pull: PullRow): boolean {
+  return trigger === "report" && set.status === "failed" ? pull.in_failed_report : pull.in_set;
 }
 
 function scopeOf(trigger: SyncTrigger, targets: readonly PullRow[]): TokenScope {
   const repositories = targets.map((pull) => pull.repository);
-  if (trigger.kind === "finding_change") {
+  if (trigger === "finding_change") {
     return { repositories, permissions: { pull_requests: "write" } };
   }
   return { repositories, permissions: { pull_requests: "write", statuses: "write" } };
 }
 
+// An approval of the App that GitHub did not dismiss after each call. The
+// pull request stays approved, so the text tells the user that, and how to
+// try again.
+class ApprovalNotDismissed extends Error {
+  constructor(pull: PullRow, cause: GitHubError) {
+    super(
+      `The App could not dismiss its approval of ${pull.repository}#${pull.number}. The pull request is still ` +
+        `approved. ${cause.message} To try again, dismiss the approval of the App on the pull request in GitHub, ` +
+        "or start a new review of the set with the comment /open-code-review on the pull request.",
+    );
+    this.name = "ApprovalNotDismissed";
+  }
+}
+
 function describeFault(error: unknown, pull: PullRow | null): string {
-  if (error instanceof GitHubError) {
+  if (error instanceof GitHubError || error instanceof ApprovalNotDismissed) {
     return error.message;
   }
   console.error("fault in a GitHub update", error instanceof Error ? error.name : typeof error);
@@ -106,8 +117,8 @@ function describeFault(error: unknown, pull: PullRow | null): string {
 }
 
 function summaryStatusOf(set: SetRow, pull: PullRow): SummaryStatus {
-  if (set.status !== "completed") {
-    return set.status;
+  if (set.status === "failed") {
+    return "failed";
   }
   if (pull.status_state === null) {
     throw new Error("A pull request of the newest round has no status.");
@@ -122,14 +133,14 @@ async function writeStatus(
   live: LivePull,
   trigger: SyncTrigger,
 ): Promise<void> {
-  if (trigger.kind === "finding_change" || !goesIntoIntegrationBranch(pull.repository, live)) {
+  if (trigger === "finding_change" || !goesIntoIntegrationBranch(pull.repository, live)) {
     return;
   }
-  if (trigger.kind === "failed_report") {
+  if (state.set.status === "failed") {
     await client.setStatus(pull.repository, live.head_sha, {
       state: "failure",
       description: FAILED_REVIEW_DESCRIPTION,
-      target_url: trigger.runUrl,
+      target_url: state.set.last_run_url,
     });
     return;
   }
@@ -183,6 +194,30 @@ function standingApproval(approvals: readonly AppApproval[], live: LivePull): { 
   return { sha: approval.commit_id, review_id: approval.review_id };
 }
 
+// Dismisses each of the approvals. Gives the approvals that GitHub did not
+// dismiss, and the fault of the last of them.
+async function dismissApprovals(
+  client: GitHubClient,
+  pull: PullRow,
+  approvals: readonly AppApproval[],
+  message: string,
+): Promise<{ notDismissed: AppApproval[]; fault: GitHubError | null }> {
+  const notDismissed: AppApproval[] = [];
+  let fault: GitHubError | null = null;
+  for (const approval of approvals) {
+    try {
+      await client.dismissReview(pull.repository, pull.number, approval.review_id, message);
+    } catch (error) {
+      if (!(error instanceof GitHubError)) {
+        throw error;
+      }
+      notDismissed.push(approval);
+      fault = error;
+    }
+  }
+  return { notDismissed, fault };
+}
+
 // Approves the pull request, or dismisses approvals of the App, as
 // `decideApproval` tells. The reviews come from GitHub at this time. The App
 // approves in the set repositories only, so the other repositories have no
@@ -194,6 +229,9 @@ function standingApproval(approvals: readonly AppApproval[], live: LivePull): { 
 // the store does not allow it any more. The updates of that other change
 // read the reviews after its write: they dismiss an approval that was there
 // before, and this check dismisses an approval that came after.
+//
+// The store records the approval that stands after the calls, also when
+// GitHub did not dismiss an approval.
 async function writeApproval(
   context: Context,
   client: GitHubClient,
@@ -221,16 +259,23 @@ async function writeApproval(
       await recordApproval(context.db, pull, { sha: decision.commit_id, review_id: reviewId });
       return;
     }
-    await client.dismissReview(pull.repository, pull.number, reviewId, CHANGED_SET_MESSAGE);
-    await recordApproval(context.db, pull, standingApproval(approvals, live));
+    const newApproval = { review_id: reviewId, commit_id: decision.commit_id };
+    const { notDismissed, fault } = await dismissApprovals(client, pull, [newApproval], CHANGED_SET_MESSAGE);
+    await recordApproval(context.db, pull, standingApproval([...approvals, ...notDismissed], live));
+    if (fault !== null) {
+      throw new ApprovalNotDismissed(pull, fault);
+    }
     return;
   }
   if (decision.action === "dismiss") {
-    for (const approval of decision.approvals) {
-      await client.dismissReview(pull.repository, pull.number, approval.review_id, decision.message);
-    }
-    const kept = approvals.filter((approval) => !decision.approvals.includes(approval));
+    const { notDismissed, fault } = await dismissApprovals(client, pull, decision.approvals, decision.message);
+    const kept = approvals.filter(
+      (approval) => !decision.approvals.includes(approval) || notDismissed.includes(approval),
+    );
     await recordApproval(context.db, pull, standingApproval(kept, live));
+    if (fault !== null) {
+      throw new ApprovalNotDismissed(pull, fault);
+    }
     return;
   }
   await recordApproval(context.db, pull, standingApproval(approvals, live));
@@ -274,15 +319,13 @@ async function syncPull(
 }
 
 // Does the GitHub updates of the set and gives the faults, one text for each
-// update that failed. A report of a review that did not complete does
-// nothing when a round is the newest report of the set at this time: the
-// updates of that round are the ones that count.
+// update that failed.
 export async function syncGitHub(context: Context, key: SetKey, trigger: SyncTrigger): Promise<string[]> {
   const state = await readSetState(context, key);
-  if (state === null || (trigger.kind === "failed_report" && state.set.status === "completed")) {
+  if (state === null) {
     return [];
   }
-  const targets = state.pulls.filter((pull) => isTarget(trigger, pull));
+  const targets = state.pulls.filter((pull) => isTarget(trigger, state.set, pull));
   if (targets.length === 0) {
     return [];
   }

@@ -21,7 +21,7 @@ import type {
   Warning,
 } from "./reports";
 
-export type ReportStatus = "completed" | "failed" | "cancelled";
+export type ReportStatus = "completed" | "failed";
 export type GitHubPullState = "open" | "closed" | "merged";
 export type EventType = "addressed" | "will_not_fix" | "reopened" | "out_of_set" | "rejoined" | "suggestion_applied";
 
@@ -32,9 +32,9 @@ export interface SetRow {
   latest_round_number: number;
   status: ReportStatus;
   last_error: string | null;
-  last_run_id: number;
-  last_run_attempt: number;
   last_run_url: string;
+  failed_run_id: number | null;
+  failed_run_attempt: number | null;
   report_revision: number;
   created_at: string;
   updated_at: string;
@@ -46,6 +46,7 @@ export interface PullRow {
   repository: RepositoryName;
   number: number;
   in_set: boolean;
+  in_failed_report: boolean;
   head_sha: string | null;
   base_branch: string | null;
   draft: boolean | null;
@@ -138,8 +139,9 @@ function truth(value: Flag | null): boolean | null {
   return value === null ? null : value === 1;
 }
 
-type StoredPullRow = Omit<PullRow, "in_set" | "draft" | "reviewed" | "head_is_fork" | "approvable"> & {
+type StoredPullRow = Omit<PullRow, "in_set" | "in_failed_report" | "draft" | "reviewed" | "head_is_fork" | "approvable"> & {
   in_set: Flag;
+  in_failed_report: Flag;
   draft: Flag | null;
   reviewed: Flag | null;
   head_is_fork: Flag | null;
@@ -150,6 +152,7 @@ function decodePullRow(row: StoredPullRow): PullRow {
   return {
     ...row,
     in_set: row.in_set === 1,
+    in_failed_report: row.in_failed_report === 1,
     draft: truth(row.draft),
     reviewed: truth(row.reviewed),
     head_is_fork: truth(row.head_is_fork),
@@ -256,6 +259,20 @@ export async function readRound(db: D1Database, key: SetKey, roundNumber: number
   return row === null ? null : decodeRound(row);
 }
 
+// The number of the round that the run gave the set, or null when the set
+// holds no round of the run.
+export async function readRoundNumberOfRun(
+  db: D1Database,
+  key: SetKey,
+  run: Pick<RunReference, "id" | "attempt">,
+): Promise<number | null> {
+  const row = await db
+    .prepare("SELECT round_number FROM rounds WHERE set_key = ?1 AND run_id = ?2 AND run_attempt = ?3")
+    .bind(key, run.id, run.attempt)
+    .first<{ round_number: number }>();
+  return row?.round_number ?? null;
+}
+
 export async function readRoundList(db: D1Database, key: SetKey): Promise<RoundListEntry[]> {
   const { results } = await db
     .prepare(
@@ -340,7 +357,10 @@ interface ReportWrite {
   key: SetKey;
   kind: "set" | "pull";
   branch: string | null;
-  run: RunReference;
+  run_url: string;
+  // The run of a failed report. null for a round, which keeps the run of the
+  // newest failed report.
+  failed_run: RunReference | null;
   status: ReportStatus;
   last_error: string | null;
   latest_round_number: number;
@@ -358,8 +378,8 @@ function writeSetOfReport(db: D1Database, snapshot: SetRow | null, write: Report
   if (snapshot === null) {
     return db
       .prepare(
-        `INSERT INTO sets (key, kind, branch, latest_round_number, status, last_error, last_run_id, last_run_attempt,
-           last_run_url, report_revision, created_at, updated_at, last_round_at)
+        `INSERT INTO sets (key, kind, branch, latest_round_number, status, last_error, last_run_url, failed_run_id,
+           failed_run_attempt, report_revision, created_at, updated_at, last_round_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10, ?11)`,
       )
       .bind(
@@ -369,9 +389,9 @@ function writeSetOfReport(db: D1Database, snapshot: SetRow | null, write: Report
         write.latest_round_number,
         write.status,
         write.last_error,
-        write.run.id,
-        write.run.attempt,
-        write.run.url,
+        write.run_url,
+        write.failed_run?.id ?? null,
+        write.failed_run?.attempt ?? null,
         write.now,
         write.last_round_at,
       );
@@ -380,8 +400,9 @@ function writeSetOfReport(db: D1Database, snapshot: SetRow | null, write: Report
     .prepare(
       `UPDATE sets SET
          report_revision = CASE WHEN report_revision = ?2 THEN ?2 + 1 ELSE NULL END,
-         latest_round_number = ?3, status = ?4, last_error = ?5, last_run_id = ?6, last_run_attempt = ?7,
-         last_run_url = ?8, updated_at = ?9, last_round_at = ?10
+         latest_round_number = ?3, status = ?4, last_error = ?5, last_run_url = ?6,
+         failed_run_id = COALESCE(?7, failed_run_id), failed_run_attempt = COALESCE(?8, failed_run_attempt),
+         updated_at = ?9, last_round_at = ?10
        WHERE key = ?1`,
     )
     .bind(
@@ -390,9 +411,9 @@ function writeSetOfReport(db: D1Database, snapshot: SetRow | null, write: Report
       write.latest_round_number,
       write.status,
       write.last_error,
-      write.run.id,
-      write.run.attempt,
-      write.run.url,
+      write.run_url,
+      write.failed_run?.id ?? null,
+      write.failed_run?.attempt ?? null,
       write.now,
       write.last_round_at,
     );
@@ -558,7 +579,7 @@ function writeRound(db: D1Database, report: RoundReport, roundNumber: number, no
 // Stores a round as the round after the newest round of `snapshot`, and gives
 // its number. `newFindingId` gives the identifier of each new finding. Throws
 // StoreConflict, with no change, when another report wrote the set after the
-// snapshot.
+// snapshot, or when the set holds a round of the same run.
 export async function storeRound(
   db: D1Database,
   input: { report: RoundReport; snapshot: SetRow | null; newFindingId: () => string; now: string },
@@ -570,7 +591,8 @@ export async function storeRound(
       key: report.key,
       kind: report.kind,
       branch: report.branch,
-      run: report.run,
+      run_url: report.run.url,
+      failed_run: null,
       status: "completed",
       last_error: null,
       latest_round_number: roundNumber,
@@ -586,8 +608,11 @@ export async function storeRound(
 }
 
 // Stores a review that did not complete. It changes no round, no finding and
-// no `in_set`. A pull request of the report that the set does not hold gets a
-// row, so that the service can keep the identifier of its summary comment.
+// no `in_set`. It records the run and the pull requests of the report, so
+// that the service knows the report when it is sent again and can do its
+// GitHub updates again. A pull request of the report that the set does not
+// hold gets a row, so that the service can keep the identifier of its
+// summary comment.
 export async function storeFailedReport(
   db: D1Database,
   input: { report: FailedReport; snapshot: SetRow | null; now: string },
@@ -598,18 +623,21 @@ export async function storeFailedReport(
       key: report.key,
       kind: report.kind,
       branch: report.branch,
-      run: report.run,
-      status: report.status,
+      run_url: report.run.url,
+      failed_run: report.run,
+      status: "failed",
       last_error: report.error,
       latest_round_number: snapshot?.latest_round_number ?? 0,
       last_round_at: snapshot?.last_round_at ?? null,
       now,
     }),
+    db.prepare("UPDATE set_pull_requests SET in_failed_report = 0 WHERE set_key = ?1").bind(report.key),
     ...report.pulls.map((pull) =>
       db
         .prepare(
-          `INSERT INTO set_pull_requests (set_key, repository, number, in_set, github_state)
-           VALUES (?1, ?2, ?3, 0, 'open') ON CONFLICT (set_key, repository, number) DO NOTHING`,
+          `INSERT INTO set_pull_requests (set_key, repository, number, in_set, in_failed_report, github_state)
+           VALUES (?1, ?2, ?3, 0, 1, 'open')
+           ON CONFLICT (set_key, repository, number) DO UPDATE SET in_failed_report = 1`,
         )
         .bind(report.key, pull.repository, pull.number),
     ),
@@ -858,7 +886,7 @@ const DASHBOARD_CONDITIONS: Record<DashboardState, string> = {
   active: IS_ACTIVE,
   "open-findings": `${IS_ACTIVE} AND ${HAS_OPEN_FINDINGS}`,
   "no-open-findings": `${IS_ACTIVE} AND NOT ${HAS_OPEN_FINDINGS}`,
-  failed: `${IS_ACTIVE} AND s.status IN ('failed', 'cancelled')`,
+  failed: `${IS_ACTIVE} AND s.status = 'failed'`,
   inactive: `NOT ${IS_ACTIVE}`,
   all: "1 = 1",
 };

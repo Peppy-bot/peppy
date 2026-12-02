@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MOVED_HEAD_MESSAGE, OPEN_FINDINGS_MESSAGE, appApprovalsOf, decideApproval, isApprovable, type ApprovalInput } from "../src/approval";
 import { REPOSITORY_NAMES, type RepositoryName } from "../src/constants";
-import type { LivePull } from "../src/github";
+import { GITHUB_CALL_ATTEMPTS, type LivePull } from "../src/github";
 import { readPulls } from "../src/store";
 import { BOT_LOGIN } from "./fake-github";
 import {
@@ -379,10 +379,11 @@ describe("a fault of GitHub after a round is stored", () => {
       "GitHub answered HTTP 503 to: make an installation token of the App.",
     ]);
     expect(harness.github.comments.size).toBe(0);
+    expect(harness.github.requestsTo("POST", /\/access_tokens$/)).toHaveLength(1);
   });
 
   it("does the updates when the same round is sent again", async () => {
-    harness.github.failNext("GET", /\/repos\/Peppy-bot\/peppy\/pulls\/12$/, 502);
+    harness.github.failNext("GET", /\/repos\/Peppy-bot\/peppy\/pulls\/12$/, 502, GITHUB_CALL_ATTEMPTS);
     const first = await harness.postRound(round());
     expect(((await first.json()) as { github_errors: string[] }).github_errors).toEqual([
       "GitHub answered HTTP 502 to: read the pull request peppy#12.",
@@ -407,5 +408,103 @@ describe("a fault of GitHub after a round is stored", () => {
     expect(comments[0]?.id).not.toBe(first?.id);
     const stored = await env.DB.prepare("SELECT summary_comment_id FROM set_pull_requests WHERE repository = 'peppy'").first<{ summary_comment_id: number }>();
     expect(stored?.summary_comment_id).toBe(comments[0]?.id);
+  });
+});
+
+describe("a call to GitHub after a fault of GitHub", () => {
+  const PULL = /\/repos\/Peppy-bot\/peppy\/pulls\/12$/;
+  let harness: Harness;
+
+  beforeEach(async () => {
+    await resetStore();
+    harness = createHarness();
+    harness.github.addPull({ repository: "peppy", number: 12, head: HEAD });
+  });
+
+  const round = (run = 100): Record<string, unknown> =>
+    setRound({ run, pulls: [{ repository: "peppy", number: 12, head: HEAD }] });
+
+  async function githubErrorsOf(response: Response): Promise<string[]> {
+    return ((await response.json()) as { github_errors: string[] }).github_errors;
+  }
+
+  it("is sent again after an answer of 500 or more, and after no answer", async () => {
+    harness.github.failNext("GET", PULL, 503);
+    harness.github.dropNext("GET", PULL);
+
+    const response = await harness.postRound(round());
+
+    expect(await githubErrorsOf(response)).toEqual([]);
+    expect(harness.github.requestsTo("GET", PULL)).toHaveLength(3);
+    expect(harness.github.commentsOf("peppy", 12)).toHaveLength(1);
+    expect(harness.github.standingApprovals("peppy", 12)).toHaveLength(1);
+  });
+
+  it("gives the fault of the last call when each call fails", async () => {
+    harness.github.failNext("GET", PULL, 502, GITHUB_CALL_ATTEMPTS);
+
+    const response = await harness.postRound(round());
+
+    expect(await githubErrorsOf(response)).toEqual(["GitHub answered HTTP 502 to: read the pull request peppy#12."]);
+    expect(harness.github.requestsTo("GET", PULL)).toHaveLength(GITHUB_CALL_ATTEMPTS);
+  });
+
+  it("tells that GitHub gave no usable answer when no call gets an answer", async () => {
+    harness.github.dropNext("GET", PULL, GITHUB_CALL_ATTEMPTS);
+
+    const response = await harness.postRound(round());
+
+    expect(await githubErrorsOf(response)).toEqual(["GitHub gave no usable answer to: read the pull request peppy#12."]);
+    expect(harness.github.requestsTo("GET", PULL)).toHaveLength(GITHUB_CALL_ATTEMPTS);
+  });
+
+  it("is not sent again after a refusal below 500", async () => {
+    harness.github.failNext("GET", PULL, 404);
+
+    const response = await harness.postRound(round());
+
+    expect(await githubErrorsOf(response)).toEqual(["GitHub answered HTTP 404 to: read the pull request peppy#12."]);
+    expect(harness.github.requestsTo("GET", PULL)).toHaveLength(1);
+  });
+
+  it("updates the summary comment after a fault of GitHub, and makes no second comment", async () => {
+    await harness.postRound(round(100));
+    harness.github.failNext("PATCH", /\/issues\/comments\/\d+$/, 500);
+
+    const response = await harness.postRound(round(101));
+
+    expect(await githubErrorsOf(response)).toEqual([]);
+    expect(harness.github.requestsTo("PATCH", /\/issues\/comments\/\d+$/)).toHaveLength(2);
+    expect(harness.github.requestsTo("POST", /\/issues\/12\/comments$/)).toHaveLength(1);
+    expect(harness.github.commentsOf("peppy", 12).map((comment) => comment.body.split("\n")[3])).toEqual([
+      "Set `feat/gripper-force`, round 2, head `aaaaaaa`.",
+    ]);
+  });
+
+  it("finds the installation of the App after a fault of GitHub", async () => {
+    harness.github.failNext("GET", /\/orgs\/Peppy-bot\/installation$/, 502);
+
+    const response = await harness.postRound(round());
+
+    expect(await githubErrorsOf(response)).toEqual([]);
+    expect(harness.github.installationTokens).toHaveLength(1);
+  });
+
+  it("is never sent again for a POST", async () => {
+    harness.github.failNext("POST", /\/statuses\//, 502);
+    harness.github.dropNext("POST", /\/issues\/12\/comments$/);
+    harness.github.failNext("POST", /\/pulls\/12\/reviews$/, 500);
+
+    const response = await harness.postRound(round());
+
+    expect((await githubErrorsOf(response)).sort()).toEqual([
+      "GitHub answered HTTP 500 to: approve peppy#12.",
+      `GitHub answered HTTP 502 to: set the status of peppy at ${HEAD.slice(0, 7)}.`,
+      "GitHub gave no usable answer to: create the summary comment of peppy#12.",
+    ]);
+    expect(harness.github.requestsTo("POST", /\/statuses\//)).toHaveLength(1);
+    expect(harness.github.requestsTo("POST", /\/issues\/12\/comments$/)).toHaveLength(1);
+    expect(harness.github.requestsTo("POST", /\/pulls\/12\/reviews$/)).toHaveLength(1);
+    expect(harness.github.reviews).toEqual([]);
   });
 });

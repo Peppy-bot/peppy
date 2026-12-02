@@ -1,5 +1,13 @@
 // The CI endpoints: the context of a set for the review job, and the two
 // reports of the report job. Each one takes a bearer token.
+//
+// The service takes the reports of a set in the order in which they arrive.
+// A report of the run of a round that the set holds is that round sent
+// again, and a failed report of the run of the newest failed report is that
+// report sent again: the first answer was lost. The service then stores
+// nothing, does the GitHub updates of the newest report again, and answers
+// 200. A failed report of the run of a round thus changes nothing: the run
+// already gave its round.
 
 import { MAX_REPORT_BYTES, roundUrl, setUrl } from "./constants";
 import { newFindingId, secretsAreEqual } from "./crypto";
@@ -13,6 +21,7 @@ import {
   readFindings,
   readOpenCounts,
   readPulls,
+  readRoundNumberOfRun,
   readSet,
   storeFailedReport,
   storeRound,
@@ -78,25 +87,23 @@ async function readReport<T>(request: Request, parse: (value: unknown) => Promis
   }
 }
 
-// How the run of a report compares with the run of the newest report of the
-// set, by the run identifier and then by the attempt.
-export type ReportOrder = "stale" | "same_run" | "new";
-
-export function orderOfReport(set: SetRow | null, run: RunReference): ReportOrder {
-  if (set === null) {
-    return "new";
-  }
-  if (run.id !== set.last_run_id) {
-    return run.id < set.last_run_id ? "stale" : "new";
-  }
-  if (run.attempt !== set.last_run_attempt) {
-    return run.attempt < set.last_run_attempt ? "stale" : "new";
-  }
-  return "same_run";
+// Reads the set, and then the number of the round that the run gave the set.
+// The order is necessary: when another report stores a round of the run
+// after the read of the set, the set changes, and the batch of this report
+// changes nothing and starts again.
+async function readSetAndRoundOfRun(
+  context: Context,
+  key: SetKey,
+  run: RunReference,
+): Promise<{ set: SetRow | null; roundOfRun: number | null }> {
+  const set = await readSet(context.db, key);
+  const roundOfRun = await readRoundNumberOfRun(context.db, key, run);
+  return { set, roundOfRun };
 }
 
-function staleResponse(): Response {
-  return jsonResponse(409, { error: "a later run already reported", stale: true });
+// True when the run is the run of the newest failed report of the set.
+function isRunOfNewestFailedReport(set: SetRow | null, run: RunReference): boolean {
+  return set !== null && set.failed_run_id === run.id && set.failed_run_attempt === run.attempt;
 }
 
 function contendedResponse(): Response {
@@ -143,9 +150,10 @@ async function contextOf(context: Context, key: SetKey): Promise<Response> {
   });
 }
 
-// Does the GitHub updates of a round and gives the answer of the report.
+// Does the GitHub updates of the newest report of the set and gives the
+// answer of a round report.
 async function answerRound(context: Context, key: SetKey, roundNumber: number, status: 200 | 201): Promise<Response> {
-  const githubErrors = await syncGitHub(context, key, { kind: "round" });
+  const githubErrors = await syncGitHub(context, key, "report");
   const openCounts = await readOpenCounts(context.db, key);
   return jsonResponse(status, {
     key,
@@ -156,16 +164,24 @@ async function answerRound(context: Context, key: SetKey, roundNumber: number, s
   });
 }
 
+// Does the GitHub updates of the newest report of the set and gives the
+// answer of a failed report. `roundNumber` is the newest round of the set.
+async function answerFailedReport(
+  context: Context,
+  key: SetKey,
+  roundNumber: number,
+  status: 200 | 201,
+): Promise<Response> {
+  const githubErrors = await syncGitHub(context, key, "report");
+  return jsonResponse(status, { key, round: roundNumber, url: setUrl(key), github_errors: githubErrors });
+}
+
 async function receiveRound(context: Context, report: RoundReport): Promise<Response> {
   const { now, randomBytes } = context.dependencies;
   for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-    const set = await readSet(context.db, report.key);
-    const order = orderOfReport(set, report.run);
-    if (order === "stale") {
-      return staleResponse();
-    }
-    if (set !== null && order === "same_run" && set.status === "completed") {
-      return answerRound(context, report.key, set.latest_round_number, 200);
+    const { set, roundOfRun } = await readSetAndRoundOfRun(context, report.key, report.run);
+    if (roundOfRun !== null) {
+      return answerRound(context, report.key, roundOfRun, 200);
     }
     if (report.kept_from_round !== null && report.kept_from_round !== (set?.latest_round_number ?? 0)) {
       return errorResponse(409, "the kept round is not the newest round of the set");
@@ -191,9 +207,13 @@ async function receiveRound(context: Context, report: RoundReport): Promise<Resp
 
 async function receiveFailedReport(context: Context, report: FailedReport): Promise<Response> {
   for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
-    const set = await readSet(context.db, report.key);
-    if (orderOfReport(set, report.run) === "stale") {
-      return staleResponse();
+    const { set, roundOfRun } = await readSetAndRoundOfRun(context, report.key, report.run);
+    if (roundOfRun !== null) {
+      return answerRound(context, report.key, roundOfRun, 200);
+    }
+    const newestRound = set?.latest_round_number ?? 0;
+    if (isRunOfNewestFailedReport(set, report.run)) {
+      return answerFailedReport(context, report.key, newestRound, 200);
     }
     try {
       await storeFailedReport(context.db, { report, snapshot: set, now: context.dependencies.now().toISOString() });
@@ -203,17 +223,7 @@ async function receiveFailedReport(context: Context, report: FailedReport): Prom
       }
       throw error;
     }
-    const githubErrors = await syncGitHub(context, report.key, {
-      kind: "failed_report",
-      pulls: report.pulls,
-      runUrl: report.run.url,
-    });
-    return jsonResponse(201, {
-      key: report.key,
-      round: set?.latest_round_number ?? 0,
-      url: setUrl(report.key),
-      github_errors: githubErrors,
-    });
+    return answerFailedReport(context, report.key, newestRound, 201);
   }
   return contendedResponse();
 }

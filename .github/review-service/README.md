@@ -51,9 +51,20 @@ Each answer has the header `Content-Security-Policy: default-src 'self'; base-ur
 
 D1 has no transaction that stays open between two calls. The service reads the set, decides, and writes each report in one `db.batch`, which D1 runs as one transaction. The first statement of the batch writes the set only when the set is as the service read it (the column `report_revision`). When another report wrote the set in that time, a constraint refuses the statement, D1 changes nothing, and the service reads the set again.
 
-The run of a report (`run.id`, then `run.attempt`) gives the order of the reports of a set. A report of an earlier run is stale and gets HTTP 409. A round that is sent again gets HTTP 200 with the same round, and the service does its GitHub updates again.
+The service takes the reports of a set in the order in which they arrive. The review jobs of a set run in the order in which their plans end, which is not always the order of their runs, and a re-run of an earlier run reviews the set as it is at that time.
+
+The service records the run (`run.id` and `run.attempt`) of each round and of the newest failed report of a set. A report that is sent again, because its first answer was lost, gets HTTP 200, and the service stores nothing for it:
+
+- A report with the run of a round that the set holds is that round sent again. The answer gives that round. This is also true for a failed report: the run already gave its round, so the failed report changes nothing.
+- A failed report with the run of the newest failed report of the set is that report sent again. The answer gives the newest round of the set.
+
+For a report that is sent again, the service does the GitHub updates of the newest report of the set again.
 
 A fault of GitHub after the round is stored does not lose the round. The answer of the report lists each fault in `github_errors`.
+
+## Calls to GitHub
+
+A call to GitHub that gets an answer of HTTP 500 or more, or no answer, is sent again at once when its method is `GET`, `PUT`, `PATCH` or `DELETE`: 3 calls in total at most. A `POST` is never sent again, because a second comment or a second approval is worse than a fault that the report job or the page shows. A fault that stays after the last call goes to `github_errors` in the answer of a report, or to the page that answers the action of a user. When GitHub does not dismiss an approval of the App, the text of the fault tells that the pull request is still approved, and that a user can dismiss the approval in GitHub or start a new review with the comment `/open-code-review`.
 
 ## Apply of suggestions
 
@@ -74,9 +85,9 @@ The migrations are in `migrations/`. A delete of a row of `sets` deletes each ro
 
 | Table | What it holds |
 | --- | --- |
-| `sets` | One row for each set or pull request alone: its key, its branch, the number of its newest round, the result and the run of its newest report. |
-| `set_pull_requests` | The pull requests of a set: what the newest round gave each one (head, base branch, status, `in_set`), what GitHub gave when the service last read it, and what the App wrote on it (comment, approval). |
-| `rounds` | One row for each round: its run, its model, the heads that it read and its warnings. |
+| `sets` | One row for each set or pull request alone: its key, its branch, the number of its newest round, the result and the run of its newest report, and the run of its newest failed report. |
+| `set_pull_requests` | The pull requests of a set: what the newest round gave each one (head, base branch, status, `in_set`), whether the newest failed report names it (`in_failed_report`), what GitHub gave when the service last read it, and what the App wrote on it (comment, approval). |
+| `rounds` | One row for each round: its run, its model, the heads that it read and its warnings. A run gives one round of a set at most. |
 | `findings` | The findings, each with its state: `open`, `will_not_fix`, `addressed` or `out_of_set`. |
 | `finding_events` | The history of each finding: addressed, marked, reopened, out of the set, in the set again, suggestion applied. |
 
