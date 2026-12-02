@@ -28,6 +28,7 @@ mod daemon_lock;
 mod error;
 mod federation_control;
 mod log_export;
+mod messaging_engine;
 mod messaging_router;
 mod router_federation;
 mod serve;
@@ -35,4 +36,5 @@ mod shutdown_signal;
 
 pub use core_node::STACK_TOPICS_ANSWER_BOUND;
 pub use error::Error as DaemonError;
+pub use messaging_engine::{MessagingEngine, UnknownMessagingEngine};
 pub use serve::{ServeOptions, serve};

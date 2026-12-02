@@ -6,6 +6,7 @@ use super::router_federation::RouterFederation;
 use super::serve::{CompositeCommand, Serve};
 use crate::error::{Error, Result};
 use crate::log_export::LogExport;
+use crate::messaging_engine::MessagingEngine;
 use crate::state::DaemonState;
 use auth::machine_proof::MachineCertificate;
 use auth::{Enrollment, FederationIdentity};
@@ -154,18 +155,13 @@ impl ServeCommandBuilder {
             .map(|messaging| Arc::clone(&messaging.messenger))
     }
 
-    /// Selects the messaging engine (`honez`, or `mock`, which an unknown
-    /// engine also falls back to with a warning) and adds the messaging router
-    /// task, which carries the messages between the nodes and between the
-    /// nodes and the daemon.
-    pub(crate) fn with_messaging_router(mut self, engine: &str) -> Result<Self> {
-        let adapter = match engine.to_lowercase().as_str() {
-            "honez" => MessengerAdapter::Honez(self.build_honez_adapter()?),
-            "mock" => MessengerAdapter::Mock(MockAdapter::default()),
-            other => {
-                warn!(target: "daemon::serve", "Unsupported messaging engine '{}', using mock", other);
-                MessengerAdapter::Mock(MockAdapter::default())
-            }
+    /// Selects the messaging engine and adds the messaging router task, which
+    /// carries the messages between the nodes and between the nodes and the
+    /// daemon.
+    pub(crate) fn with_messaging_router(mut self, engine: MessagingEngine) -> Result<Self> {
+        let adapter = match engine {
+            MessagingEngine::Honez => MessengerAdapter::Honez(self.build_honez_adapter()?),
+            MessagingEngine::Mock => MessengerAdapter::Mock(MockAdapter::default()),
         };
         let messenger = Arc::new(Mutex::new(Messenger::new(adapter)));
         let (messaging_ready_tx, messaging_ready_rx) = watch::channel(false);
@@ -627,7 +623,7 @@ mod tests {
         let builder =
             ServeCommandBuilder::new("/unused", "regression-git-hash", PeppyDirs::new("/unused"))
                 .with_peppy_config(peppy_config)
-                .with_messaging_router("honez")
+                .with_messaging_router(MessagingEngine::Honez)
                 .expect("build external messaging adapter without starting it");
         assert!(
             builder.managed_router.is_none(),
@@ -685,7 +681,7 @@ mod tests {
         };
         ServeCommandBuilder::new("/unused", "regression-git-hash", PeppyDirs::new(data_root))
             .with_peppy_config(peppy_config)
-            .with_messaging_router("honez")
+            .with_messaging_router(MessagingEngine::Honez)
             .expect("build managed messaging adapter without starting it")
     }
 
@@ -772,7 +768,7 @@ mod tests {
             PeppyDirs::new(data_root.path()),
         )
         .with_peppy_config(peppy_config)
-        .with_messaging_router("honez")
+        .with_messaging_router(MessagingEngine::Honez)
         .expect("build external messaging adapter without starting it");
 
         assert!(builder.managed_router.is_none());
@@ -803,7 +799,7 @@ mod tests {
 
         let Err(err) = ServeCommandBuilder::new("/unused", "hash", dirs)
             .with_peppy_config(peppy_config)
-            .with_messaging_router("honez")
+            .with_messaging_router(MessagingEngine::Honez)
         else {
             panic!("a malformed enrollment must fail startup");
         };

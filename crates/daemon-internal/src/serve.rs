@@ -8,6 +8,7 @@ use tracing::{error, info};
 
 use crate::builder::ServeCommandBuilder;
 use crate::error::{Error, Result};
+use crate::messaging_engine::MessagingEngine;
 use crate::shutdown_signal::ShutdownSignal;
 use daemon_config::consts::PeppyDirs;
 use tokio_util::sync::CancellationToken;
@@ -321,9 +322,8 @@ impl Serve {
 pub struct ServeOptions {
     /// The working root the core node resolves node sources against.
     pub root_dir: PathBuf,
-    /// Messaging engine: `"honez"` or `"mock"` (an unknown value warns and
-    /// falls back to mock).
-    pub messaging_engine: String,
+    /// The engine that carries the messages of the run.
+    pub messaging_engine: MessagingEngine,
     /// Explicit core-node name; `None` falls back to `core_node_name` in
     /// `peppy_config.json5`, then to a machine-specific derivation.
     pub core_node_name: Option<String>,
@@ -404,7 +404,7 @@ fn run_one_generation(options: &ServeOptions) -> Result<(ServeOutcome, bool)> {
         options.peppy_dirs.clone(),
     )
     .with_peppy_config(peppy_config)
-    .with_messaging_router(&options.messaging_engine)?
+    .with_messaging_router(options.messaging_engine)?
     .with_core_node_name(options.core_node_name.clone());
 
     if let Some(token) = &options.shutdown_token {
