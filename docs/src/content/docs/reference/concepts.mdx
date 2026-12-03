@@ -200,7 +200,7 @@ On clean shutdown, the core node asks every spawned instance to stop cooperative
 Key deployment rules:
 
 - **One daemon per data root**: `peppy service serve` holds an exclusive lock on its Peppy data root; a second daemon refuses to start while the first is running.
-- **Unique name across the network**: Every core node sharing a Zenoh router or federation needs a unique name. By default each daemon derives a stable machine-specific name (`cn-...`), or you can set [`core_node_name`](/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name). A daemon refuses to boot if its name is already live.
+- **Unique name across the network**: Every core node sharing a Honez router or federation needs a unique name. By default each daemon derives a stable machine-specific name (`cn-...`), or you can set [`core_node_name`](/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name). A daemon refuses to boot if its name is already live.
 - **Distributed stacks**: In a multi-machine [federation](/advanced_guides/federation/), each machine runs its own core node and owns its local stack. The daemon that receives a `peppy stack launch` acts as the coordinator, resolving all deployments once and instructing each participating core node what to run.
 
 ## The fleet

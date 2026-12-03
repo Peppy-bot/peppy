@@ -116,7 +116,7 @@ mod container_e2e_tests {
             .caller_handle
             .messaging_endpoint()
             .await
-            .expect("zenoh endpoint should be available");
+            .expect("honez endpoint should be available");
 
         let instance_plan = common::default_instance_plan(instance_id);
 

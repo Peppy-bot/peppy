@@ -540,8 +540,10 @@ mod tests {
     #[test]
     fn download_and_extract_streams_valid_archive() {
         let server = MockServer::start();
-        let tgz =
-            archive::test_support::build_tgz(&[("bin/peppy", b"#!/bin/sh\necho ok\n", 0o755)]);
+        let tgz = archive::test_support::build_tgz(&[
+            ("bin/peppy", b"#!/bin/sh\necho ok\n", 0o755),
+            ("bin/honezd", b"honezd", 0o755),
+        ]);
         server.mock(|when, then| {
             when.method(GET).path(format!("/v0.40.0/{ARCHIVE}"));
             then.status(200).body(tgz.clone());

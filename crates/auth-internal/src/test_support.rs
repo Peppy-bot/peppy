@@ -33,7 +33,7 @@ pub fn enrollment_document() -> EnrollmentDocument {
         project_id: PROJECT.into(),
         peer_id: PEER_ID.into(),
         peer_name: PEER_NAME.into(),
-        zenoh_id: pmi::RouterId::parse(ZID).expect("a valid router id"),
+        honez_id: pmi::RouterId::parse(ZID).expect("a valid router id"),
         namespace: config::namespace::Namespace::parse(PROJECT).expect("a valid namespace"),
         router: RouterEndpoint::parse(ROUTER_HOST, 7447).expect("a valid endpoint"),
         enrolled_at: ISSUED_AT,
@@ -99,7 +99,7 @@ pub fn write_enrollment(dirs: &PeppyDirs, document: EnrollmentDocument) {
             peer_certificate_pem: leaf_pem,
             trust_anchor_pem: project.trust_anchor_pem(),
             chain_pem: issuer.chain_pem(),
-            platform_zenoh_config: "{}".into(),
+            platform_honez_config: "{}".into(),
         },
     };
     save(dirs, &bundle).expect("write the enrollment");

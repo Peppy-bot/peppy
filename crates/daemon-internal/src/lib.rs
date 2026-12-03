@@ -2,7 +2,7 @@
 //!
 //! Boundary contract: this crate owns the supervised generation loop
 //! ([`serve()`]: build a generation, run it, restart in-process on an identity
-//! change), the zenoh router host and its watchdog, the core-node runner, the
+//! change), the honez router host and its watchdog, the core-node runner, the
 //! router-federation lifecycle and its UDS control socket, the renewal of the
 //! peer certificate of an enrolled machine, and the two
 //! CLI<->daemon shared surfaces: the on-disk [`state::DaemonState`] handoff
@@ -28,6 +28,7 @@ mod daemon_lock;
 mod error;
 mod federation_control;
 mod log_export;
+mod messaging_engine;
 mod messaging_router;
 mod router_federation;
 mod serve;
@@ -35,4 +36,5 @@ mod shutdown_signal;
 
 pub use core_node::STACK_TOPICS_ANSWER_BOUND;
 pub use error::Error as DaemonError;
-pub use serve::{ServeOptions, serve};
+pub use messaging_engine::{MessagingEngine, UnknownMessagingEngine};
+pub use serve::{ServeOptions, read_start_files, serve};

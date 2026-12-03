@@ -8,7 +8,7 @@ types (`StoredValue`, `DatastoreEntry`), the answer of an exclusive store
 classes encode a core node's answers, for test stubs that stand in for it.
 
 `Encoding` is the Python mirror of `peppylib::datastore::Encoding`: a set of
-Zenoh-style content-type tags describing how a stored value's bytes should be
+Honez-style content-type tags describing how a stored value's bytes should be
 interpreted. The members below cover the common cases, but the set is **open**:
 because `Encoding` subclasses `str`, any arbitrary tag (e.g. ``"application/cbor"``)
 is still accepted by `store`. The datastore treats the tag as an opaque label and

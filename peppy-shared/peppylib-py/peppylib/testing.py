@@ -55,7 +55,7 @@ from peppylib import (
     TopicMessenger,
     TopicPublisher,
     TopicRetention,
-    ZenohdInstance,
+    HonezdInstance,
 )
 from peppylib.clock import ClockBinding, ClockRequest, ClockResponse, ClockTick
 from peppylib.messaging.services import (
@@ -248,10 +248,10 @@ async def acquire_mesh_serial() -> asyncio.Lock:
     return lock
 
 
-async def _start_harness_router(host: str, port: int | None) -> ZenohdInstance:
+async def _start_harness_router(host: str, port: int | None) -> HonezdInstance:
     """Start the router of a test mesh on ``host``: it gives each message it
     relays up to 1 s to find room on its link (``DropWait.Harness``)."""
-    return await ZenohdInstance.start_ephemeral(host, port, DropWait.Harness)
+    return await HonezdInstance.start_ephemeral(host, port, DropWait.Harness)
 
 
 async def connect_messenger(host: str, port: int) -> MessengerHandle:
@@ -268,7 +268,7 @@ async def connect_messenger(host: str, port: int) -> MessengerHandle:
 
 
 class EphemeralRouter:
-    """An external zenohd on an ephemeral port, wrapped for tests: started
+    """An external honezd on an ephemeral port, wrapped for tests: started
     with a real readiness probe (no sleeps), stopped by :meth:`shutdown` /
     ``async with``.
 
@@ -287,7 +287,7 @@ class EphemeralRouter:
     the discovery-contention flake risk.
     """
 
-    def __init__(self, instance: ZenohdInstance, serial: asyncio.Lock | None) -> None:
+    def __init__(self, instance: HonezdInstance, serial: asyncio.Lock | None) -> None:
         self._instance = instance
         self._serial = serial
 
@@ -338,7 +338,7 @@ class EphemeralRouter:
                 self._serial = None
 
     async def stop(self) -> None:
-        """Alias for :meth:`shutdown`, matching ``ZenohdInstance.stop`` so the
+        """Alias for :meth:`shutdown`, matching ``HonezdInstance.stop`` so the
         wrapper drops into call sites written against the raw instance."""
         await self.shutdown()
 

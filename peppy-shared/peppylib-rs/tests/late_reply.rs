@@ -1,6 +1,6 @@
 //! A routed reply is discarded quietly after the real service caller times out.
 //!
-//! Only the caller's Tokio clock advances. Zenoh's independent runtimes keep a
+//! Only the caller's Tokio clock advances. Honez's independent runtimes keep a
 //! long native query budget, bounded here by an external-I/O watchdog. The PMI
 //! lifetime unit tests separately establish the exact ten-second wire grace.
 
@@ -13,7 +13,7 @@ use peppylib::messaging::{
 };
 use peppylib::testing::{acquire_mesh_serial, ensure_test_fd_limit, wait_service_reachable};
 use peppylib::types::Payload;
-use pmi::{MessengerBackend, ZenohAdapter};
+use pmi::{HonezAdapter, MessengerBackend};
 use std::assert_matches;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,7 @@ const CLIENT_INSTANCE: &str = "client_instance";
 /// The trace message `peppylib::messaging` emits when a producer acknowledges
 /// a service request.
 const ACKNOWLEDGED_EVENT: &str = "service request acknowledged";
-/// The message the pmi zenoh adapter logs when it drops a reply that arrives
+/// The message the pmi honez adapter logs when it drops a reply that arrives
 /// after its caller stopped waiting.
 const DISCARDED_EVENT: &str = "discarding service reply after caller stopped waiting";
 const CALL_BUDGET: Duration = Duration::from_secs(3600);
@@ -104,8 +104,8 @@ impl<S: Subscriber> Layer<S> for RecordingLayer {
         let metadata = event.metadata();
         let target = metadata.target();
         let level = *metadata.level();
-        let watched = target.starts_with("zenoh::")
-            || target.starts_with("pmi::adapters::zenoh")
+        let watched = target.starts_with("honez::")
+            || target.starts_with("pmi::adapters::honez")
             || target.starts_with("peppylib::messaging");
         if !watched {
             return;
@@ -138,7 +138,7 @@ impl<S: Subscriber> Layer<S> for RecordingLayer {
         if fields.message == DISCARDED_EVENT && fields.key_expr.contains(SERVICE) {
             events.discarded = true;
         }
-        if target == "zenoh::api::session" {
+        if target == "honez::api::session" {
             // Readiness is complete before recording starts. This service call
             // is the only query issuer, including any cold-start retries.
             if let Some(id) = fields.message.strip_prefix("Register query ") {
@@ -160,9 +160,9 @@ async fn routed_late_reply_is_discarded_after_caller_timeout() {
     let _serial = acquire_mesh_serial().await;
     ensure_test_fd_limit();
     assert!(
-        std::env::var_os("PEPPY_ZENOHD_LOG").is_none()
-            || std::env::var("PEPPY_ZENOHD_LOG").as_deref() == Ok("zenoh=warn"),
-        "this test requires PEPPY_ZENOHD_LOG unset or zenoh=warn to observe router warnings"
+        std::env::var_os("PEPPY_HONEZD_LOG").is_none()
+            || std::env::var("PEPPY_HONEZD_LOG").as_deref() == Ok("honez=warn"),
+        "this test requires PEPPY_HONEZD_LOG unset or honez=warn to observe router warnings"
     );
     let recorder = Arc::new(Recorder::default());
     tracing::subscriber::set_global_default(
@@ -182,9 +182,9 @@ async fn routed_late_reply_is_discarded_after_caller_timeout() {
 
 async fn run_routed_late_reply(recorder: &Arc<Recorder>) {
     let mut router =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("start zenohd");
+            .expect("start honezd");
     let namespace = config::namespace::Namespace::parse("late-reply-workspace").unwrap();
     // Namespace-scoped clients have neither listeners nor gossip links. The
     // producer and caller can exchange replies only through this router.
@@ -320,5 +320,5 @@ async fn run_routed_late_reply(recorder: &Arc<Recorder>) {
     drop(service);
     drop(client);
     drop(server);
-    router.messenger().stop_router().await.expect("stop zenohd");
+    router.messenger().stop_router().await.expect("stop honezd");
 }

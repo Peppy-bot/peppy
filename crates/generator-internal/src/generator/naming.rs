@@ -37,7 +37,7 @@ pub(crate) fn sanitize_component(raw: &str) -> String {
 }
 
 /// Sanitizes a contract tag for use as a generated module segment and as a
-/// Zenoh wire-path segment: it converts hyphens to underscores and nothing
+/// Honez wire-path segment: it converts hyphens to underscores and nothing
 /// else. The rest of [`sanitize_component`]'s heuristics would lose
 /// information (e.g. case) for no gain, since interface tags are constrained
 /// to letters, digits, underscores and hyphens.

@@ -338,7 +338,7 @@ async fn a_producer_entering_the_set_again_delivers_its_retained_value_again() {
 /// Over the real transport: the slot switches producer, and the first value
 /// read after the switch is the new producer's retained one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_switch_of_producer_over_zenoh_starts_from_the_new_producers_retained_value() {
+async fn a_switch_of_producer_over_honez_starts_from_the_new_producers_retained_value() {
     let router = EphemeralRouter::start().await.expect("start router");
     let producer_handle = router.connect().await.expect("producer session");
     let arm_1 = declare_producer_publisher_with(&producer_handle, "arm_1", RETAINS_LATEST).await;

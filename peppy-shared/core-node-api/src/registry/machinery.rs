@@ -13,7 +13,7 @@ use capnp::introspect::Type;
 /// The three interaction styles a core-node method can have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MethodKind {
-    /// A zenoh queryable: the caller `get`s and the daemon replies.
+    /// A honez queryable: the caller `get`s and the daemon replies.
     Service,
     /// Goal / cancel / result queryables plus a per-goal feedback pub/sub topic.
     Action,

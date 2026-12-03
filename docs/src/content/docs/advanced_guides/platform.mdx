@@ -245,16 +245,16 @@ What happens:
    subject is the peer name. The private key never leaves the machine.
 3. It posts the request to the project's `router/peers` endpoint. The platform
    signs it and answers with the certificate, the project CA, the address of
-   the project router, the routing namespace (the project id), and the zenoh
+   the project router, the routing namespace (the project id), and the honez
    identity the daemon's router must run under.
 4. It writes the enrollment bundle under `~/.peppy/conf/peer/`:
    `enrollment.json5` (the record), `peer.key` (the private key, owner-only),
    `peer.crt` (the signed certificate alone), `ca.crt` (the project CA),
    `chain.crt` (the chain above the certificate, for `openssl verify`), and
-   `zenohd.platform.json5` (the peer config the platform rendered, kept for
+   `honezd.platform.json5` (the peer config the platform rendered, kept for
    inspection). The daemon presents `peer.crt` and nothing above it, so the
    cloud router closes the link when that certificate expires.
-5. Under `zenoh.managed`, it pokes the running daemon over its control socket.
+5. Under `honez.managed`, it pokes the running daemon over its control socket.
    The daemon's router identity and session namespace cannot change while
    live, so the daemon restarts its generation under the new identity and the
    CLI waits for it to come back. A second poke then verifies the mutual-TLS
@@ -265,7 +265,7 @@ The restart wipes the running node stack. When a daemon is running with user
 nodes on a terminal, the command asks for confirmation first; `--yes` skips
 the prompt, and a script (no TTY) is never prompted.
 
-Under `zenoh.external` the daemon is left alone and the command prints where
+Under `honez.external` the daemon is left alone and the command prints where
 the material is for the operator's router to use.
 
 When the platform refuses the enrollment, the command prints the platform's
@@ -283,7 +283,7 @@ reason. Two refusals come with a remedy:
 ### The local listener
 
 The managed router listens in plain TCP on the loopback interface alone (see
-[`zenoh`: managed or external router](/advanced_guides/daemon_config/#zenoh-managed-or-external-router)).
+[`honez`: managed or external router](/advanced_guides/daemon_config/#honez-managed-or-external-router)).
 The other machines of the project reach this machine through the link that the
 router dials to the cloud router. So no machine of the network can open a
 session to this router and, through it, reach the project under this peer's
@@ -296,7 +296,7 @@ renewal becomes due after two thirds of the lifetime of the certificate, which
 is day 60 of 90. The lifetime is the one the certificate in `peer.crt` states,
 so the schedule follows the certificate and not a clock of this machine. The
 daemon then asks the platform for a new certificate for the same key and
-writes it over `peer.crt`. The peer keeps its id, its zenoh identity and its
+writes it over `peer.crt`. The peer keeps its id, its honez identity and its
 slot on the router. The daemon does not restart, and the router does not
 restart.
 
@@ -332,7 +332,7 @@ To mint a new certificate by hand, run:
 peppy platform enroll --replace
 ```
 
-This enrolls anew (a new key, a new peer and a new zenoh identity), restarts
+This enrolls anew (a new key, a new peer and a new honez identity), restarts
 the daemon under it, and removes the previous peer from the platform. The
 previous peer keeps its slot until the router restarts; see
 [The project router](#the-project-router).
@@ -380,6 +380,12 @@ session; a machine that cannot sign in can delete only its local enrollment
 with `--local-only` and have the peer removed from the web app. The same
 restart prompt and `--yes` bypass apply as for `enroll`.
 
+When the enrollment of this machine cannot be read, the daemon does not start,
+and `unenroll` and `enroll` stop, because each reads the enrollment first. The
+error then gives the steps of `unenroll` by hand: remove the peer of this
+machine on the router page of its project in the web app, delete
+`~/.peppy/conf/peer/`, and run `peppy platform enroll`.
+
 The cloud router reads its trust anchors when it starts. It refuses the removed
 peer, and frees its slot, from its next restart. The platform does not restart
 a router by itself: the command prints each change that waits and the `router
@@ -426,12 +432,12 @@ who can enroll a machine cannot always restart the router.
 ## Federation outside the Peppy platform
 
 You do not need the Peppy platform to run nodes across several machines. Point
-every machine at a Zenoh router you run yourself with
-[`zenoh.external`](/advanced_guides/daemon_config/#zenohexternal-use-an-operator-run-router)
+every machine at a Honez router you run yourself with
+[`honez.external`](/advanced_guides/daemon_config/#honezexternal-use-an-operator-run-router)
 in `~/.peppy/conf/peppy_config.json5`:
 
 ```json5
-zenoh: {
+honez: {
   external: {
     endpoint: "tcp/router.internal:7448",
   },
@@ -439,13 +445,13 @@ zenoh: {
 ```
 
 `endpoint` is a dial address, so start the router first (for example
-`zenohd -l tcp/0.0.0.0:7448`) and make sure every machine, and every node
+`honezd -l tcp/0.0.0.0:7448`) and make sure every machine, and every node
 environment on it, can reach that host and port. Peppy dials this router, adopts
 it, and never starts, restarts, reconfigures, or federates it: its lifecycle is
 yours. No sign-in, no backend, and no cloud router is involved.
 
-Every session carries a namespace under `zenoh.external` exactly as it does
-under `zenoh.managed`: `local` when the machine is not enrolled, the project
+Every session carries a namespace under `honez.external` exactly as it does
+under `honez.managed`: `local` when the machine is not enrolled, the project
 namespace when it is. A shared router forwards traffic between namespaces
 without matching it, so an enrolled machine and an unenrolled one discover
 nothing from each other even though both are connected to your router. Keep

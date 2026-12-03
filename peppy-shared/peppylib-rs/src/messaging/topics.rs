@@ -504,7 +504,7 @@ fn pairing_sender(
 ///
 /// Cloneable so action handlers (e.g. feedback streams) can hand the same
 /// publisher to multiple background tasks; clones share the same underlying
-/// adapter handle (`Arc<zenoh::Session>` or mock `Arc<Mutex<HashMap>>`).
+/// adapter handle (`Arc<honez::Session>` or mock `Arc<Mutex<HashMap>>`).
 ///
 /// The publisher of a topic of a scalar pairing slot
 /// ([`crate::runtime::declare_sole_peer_publisher`]) addresses each publish

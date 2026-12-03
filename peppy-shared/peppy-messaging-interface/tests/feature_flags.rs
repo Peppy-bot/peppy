@@ -1,13 +1,13 @@
-#[cfg(feature = "zenoh")]
+#[cfg(feature = "honez")]
 #[test]
-fn test_with_zenoh_feature() {
+fn test_with_honez_feature() {
     use bytes::Bytes;
     use pmi::{
-        Payload, PeppyMessagingInterfaceError, SubscriberBufferSizes, SubscriberQoS,
-        ZenohNetProtocol,
+        HonezNetProtocol, Payload, PeppyMessagingInterfaceError, SubscriberBufferSizes,
+        SubscriberQoS,
     };
 
-    const { assert!(cfg!(feature = "zenoh"), "zenoh feature should be enabled") };
+    const { assert!(cfg!(feature = "honez"), "honez feature should be enabled") };
 
     let payload = Payload::from_bytes(Bytes::from_static(b"test payload"));
     assert_eq!(payload.len(), b"test payload".len());
@@ -16,7 +16,7 @@ fn test_with_zenoh_feature() {
     let qos = SubscriberQoS::Standard;
     assert_eq!(SubscriberBufferSizes::default().size_for(qos), 128);
 
-    assert_eq!(ZenohNetProtocol::default(), ZenohNetProtocol::Tcp);
+    assert_eq!(HonezNetProtocol::default(), HonezNetProtocol::Tcp);
 
     let err = PeppyMessagingInterfaceError::UnsupportedEngine;
     assert_eq!(format!("{err}"), "UnsupportedEngine");
@@ -28,15 +28,15 @@ fn test_with_zenoh_feature() {
     );
 }
 
-#[cfg(not(feature = "zenoh"))]
+#[cfg(not(feature = "honez"))]
 #[test]
-fn test_without_zenoh_feature() {
+fn test_without_honez_feature() {
     use bytes::Bytes;
     use pmi::{Payload, PeppyMessagingInterfaceError, SubscriberBufferSizes, SubscriberQoS};
 
     assert!(
-        !cfg!(feature = "zenoh"),
-        "zenoh feature should be disabled for this test"
+        !cfg!(feature = "honez"),
+        "honez feature should be disabled for this test"
     );
 
     let payload = Payload::from_bytes(Bytes::from_static(b"test payload"));

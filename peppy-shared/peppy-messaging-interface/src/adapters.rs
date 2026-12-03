@@ -1,3 +1,3 @@
+#[cfg(feature = "honez")]
+pub(crate) mod honez;
 pub(crate) mod mock;
-#[cfg(feature = "zenoh")]
-pub(crate) mod zenoh;

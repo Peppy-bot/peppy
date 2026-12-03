@@ -134,7 +134,7 @@ pub(crate) struct PausedRuntime<T> {
 impl<T: Send + 'static> PausedRuntime<T> {
     /// Starts the work `start` gives on a paused runtime, counting the
     /// warnings `module` logs there. `session` is the mesh session the work
-    /// uses: Zenoh refuses to close a session from a current-thread runtime,
+    /// uses: Honez refuses to close a session from a current-thread runtime,
     /// so the session outlives the runtime even when the test ends first, and
     /// the tasks the runtime drops never hold its last handle.
     pub(crate) fn spawn<F, Fut>(session: MessengerHandle, module: &'static str, start: F) -> Self

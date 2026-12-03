@@ -1,7 +1,7 @@
-//! End-to-end clock tests against a real `zenohd` router.
+//! End-to-end clock tests against a real `honezd` router.
 //!
 //! The other `listen_for_clock` / `publish_clock` tests run against
-//! [`MockAdapter`], whose best-effort QoS is just a label. Zenoh has real
+//! [`MockAdapter`], whose best-effort QoS is just a label. Honez has real
 //! QoS-driven drop semantics, real discovery, and cross-process
 //! serialization that the mock can't reproduce.
 //!
@@ -20,7 +20,7 @@ use std::time::Duration;
 #[case::peer(LocalNodesTopology::Peer)]
 #[case::router(LocalNodesTopology::Router)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn clock_service_round_trip_over_real_zenoh(#[case] topology: LocalNodesTopology) {
+async fn clock_service_round_trip_over_real_honez(#[case] topology: LocalNodesTopology) {
     let started = start_core_node_with_real_messenger_topology(topology).await;
     assert_clock_round_trip(&started).await;
 }
@@ -29,7 +29,7 @@ async fn clock_service_round_trip_over_real_zenoh(#[case] topology: LocalNodesTo
 #[case::peer(LocalNodesTopology::Peer)]
 #[case::router(LocalNodesTopology::Router)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn clock_topic_publishes_ticks_over_real_zenoh(#[case] topology: LocalNodesTopology) {
+async fn clock_topic_publishes_ticks_over_real_honez(#[case] topology: LocalNodesTopology) {
     let started = start_core_node_with_real_messenger_topology(topology).await;
     assert_clock_topic_emits_monotonic_ticks(&started, Duration::from_secs(3)).await;
 }

@@ -3,8 +3,8 @@
 //! The tree lives inside the `peppy` repository, next to the `peppy` workspace
 //! (`crates/`), and the dependency between the two runs one way only. The
 //! `peppy` crates depend on the crates here; the crates here depend on each
-//! other, on the registry and on git repositories (zenoh comes from the fork
-//! Peppy-bot/zenoh), never on `crates/` or anything else beyond the tree's
+//! other, on the registry and on git repositories (honez comes from the fork
+//! Peppy-bot/honez), never on `crates/` or anything else beyond the tree's
 //! root. That is what lets `platform-backend` consume these crates from
 //! the repository without building a line of `peppy` itself.
 //!

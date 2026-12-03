@@ -98,16 +98,16 @@ mod tests {
     #[test]
     fn progress_line_carries_the_package_prefix() {
         assert_eq!(
-            progress_line(Some("pmi"), "Compiling zenohd"),
-            "\r\u{1b}[2Kpmi: Compiling zenohd\n"
+            progress_line(Some("pmi"), "Compiling honezd"),
+            "\r\u{1b}[2Kpmi: Compiling honezd\n"
         );
     }
 
     #[test]
     fn progress_line_without_a_package_holds_the_bare_message() {
         assert_eq!(
-            progress_line(None, "Compiling zenohd"),
-            "\r\u{1b}[2KCompiling zenohd\n"
+            progress_line(None, "Compiling honezd"),
+            "\r\u{1b}[2KCompiling honezd\n"
         );
     }
 

@@ -12,7 +12,7 @@ from peppylib import (
     ProducerRef,
     SenderTarget,
     ServiceMessenger,
-    ZenohdInstance,
+    HonezdInstance,
 )
 from peppylib.config import NODE_READY_SERVICE
 from peppylib.services import NodeReadyService
@@ -28,7 +28,7 @@ async def test_ready_node():
     - fully pinned producer ((core_node, instance_id) pair)
     - full broadcast (None: discover-then-pin wildcard)
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         messenger = await MessengerHandle.from_host_port(router.host, router.port)
 
         # Start the ready service directly
@@ -47,8 +47,8 @@ async def test_ready_node():
             ("broadcast", None),
         ]
 
-        # Each poll uses a fresh MessengerHandle (Zenoh session) because
-        # Zenoh client-mode routing tables become unreliable when a session
+        # Each poll uses a fresh MessengerHandle (Honez session) because
+        # Honez client-mode routing tables become unreliable when a session
         # rapidly creates/drops wildcard subscribers (the response
         # subscription in poll_service) interleaved with put() calls to
         # varying key prefixes. A fresh session avoids this interference.

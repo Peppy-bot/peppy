@@ -1,14 +1,14 @@
 ---
 title: Daemon configuration
-description: Configure a Peppy-managed or operator-run Zenoh router, messaging behavior, node lifecycle grace periods, the PyPI mirror of Python builds, the OCI repository nodes are published to, and the OpenTelemetry log export through peppy_config.json5
+description: Configure a Peppy-managed or operator-run Honez router, messaging behavior, node lifecycle grace periods, the PyPI mirror of Python builds, the OCI repository nodes are published to, and the OpenTelemetry log export through peppy_config.json5
 sidebar:
   order: 11
 ---
 
-By default, the Peppy daemon reads one global configuration file, `~/.peppy/conf/peppy_config.json5`. It sets the daemon's core-node name, selects either a Peppy-managed or operator-run Zenoh router, controls the managed router's messaging behavior, defines the grace periods that govern node lifecycle, can name a PyPI mirror for Python builds, can name the OCI repository that container nodes are published to, and can name an OpenTelemetry endpoint the daemon exports its log files to. The daemon applies it to its own core-node session and to every node it spawns. The same file also records the backend resource-server URL the `peppy platform` commands talk to; that block is read by the CLI, not the daemon. [`PEPPY_CONFIG`](#override-with-peppy_config) can supply a read-only alternative source.
+By default, the Peppy daemon reads one global configuration file, `~/.peppy/conf/peppy_config.json5`. It sets the daemon's core-node name, selects either a Peppy-managed or operator-run Honez router, controls the managed router's messaging behavior, defines the grace periods that govern node lifecycle, can name a PyPI mirror for Python builds, can name the OCI repository that container nodes are published to, and can name an OpenTelemetry endpoint the daemon exports its log files to. The daemon applies it to its own core-node session and to every node it spawns. The same file also records the backend resource-server URL the `peppy platform` commands talk to; that block is read by the CLI, not the daemon. [`PEPPY_CONFIG`](#override-with-peppy_config) can supply a read-only alternative source.
 
 :::note
-The daemon reads its settings (`core_node_name`, `zenoh`, `lifecycle`, `pypi_mirror`, `publish_repository`, `otlp_endpoint`, `otlp_min_severity`) from the active source **once, at daemon startup**. Editing them has no effect on a running stack; restart the daemon (`peppy service serve`, or `systemctl restart` your service) to apply changes. The `resource_servers` block in the active source is read fresh by each `peppy platform` command, so an edit there takes effect on the next one without a daemon restart.
+The daemon reads its settings (`core_node_name`, `honez`, `lifecycle`, `pypi_mirror`, `publish_repository`, `otlp_endpoint`, `otlp_min_severity`) from the active source **once, at daemon startup**. Editing them has no effect on a running stack; restart the daemon (`peppy service serve`, or `systemctl restart` your service) to apply changes. The `resource_servers` block in the active source is read fresh by each `peppy platform` command, so an edit there takes effect on the next one without a daemon restart.
 :::
 
 ## How the file is managed
@@ -16,10 +16,10 @@ The daemon reads its settings (`core_node_name`, `zenoh`, `lifecycle`, `pypi_mir
 In the normal on-disk flow, you never need to create or migrate this file by hand:
 
 - **First load.** If the file does not exist, Peppy creates it with every setting at its default value, annotated with explanatory comments.
-- **Missing settings.** If the file exists but omits settings this release defines, Peppy detects every omission and appends each setting it can safely place, together with its default value and comments. Your own values, comments, formatting, and any unrecognized top-level keys are otherwise preserved exactly as you wrote them; when appending defaults, completion may add a structural separator comma after the prior final entry. Peppy logs each setting it added. An unusual JSON5 spelling or layout, such as an escaped section key that the text scanner cannot safely pair with its block, produces a warning naming every setting that could not be inserted; the daemon continues with those defaults in memory. Fields required inside a non-default variant are not invented: if you select `zenoh.external`, you must supply `zenoh.external.endpoint`.
+- **Missing settings.** If the file exists but omits settings this release defines, Peppy detects every omission and appends each setting it can safely place, together with its default value and comments. Your own values, comments, formatting, and any unrecognized top-level keys are otherwise preserved exactly as you wrote them; when appending defaults, completion may add a structural separator comma after the prior final entry. Peppy logs each setting it added. An unusual JSON5 spelling or layout, such as an escaped section key that the text scanner cannot safely pair with its block, produces a warning naming every setting that could not be inserted; the daemon continues with those defaults in memory. Fields required inside a non-default variant are not invented: if you select `honez.external`, you must supply `honez.external.endpoint`.
 - **Malformed file.** If the file cannot be parsed, or a value is out of range, Peppy refuses to continue and reports the error instead of silently falling back to defaults. A file that fails to load is never modified.
 
-In a normally spelled section, a defaulted setting you delete from the file therefore comes back with its default the next time Peppy loads the configuration. To change one, edit its value instead of removing it. If Peppy warns that an unusual spelling or layout prevented insertion, add the named setting manually if you want it written; the daemon already uses its default in memory. Removing `zenoh.external.endpoint` from an external block instead makes the file invalid and leaves it untouched.
+In a normally spelled section, a defaulted setting you delete from the file therefore comes back with its default the next time Peppy loads the configuration. To change one, edit its value instead of removing it. If Peppy warns that an unusual spelling or layout prevented insertion, add the named setting manually if you want it written; the daemon already uses its default in memory. Removing `honez.external.endpoint` from an external block instead makes the file invalid and leaves it untouched.
 
 ### Override with `PEPPY_CONFIG`
 
@@ -52,27 +52,27 @@ PEPPY_CONFIG="$(cat ./deploy/peppy_config.json5)" peppy service serve
   // `peppy service serve --core-node-name` overrides this for one run.
   core_node_name: null,
 
-  // The zenoh messaging transport. Configure exactly one of two blocks:
+  // The honez messaging transport. Configure exactly one of two blocks:
   //   managed:  peppy starts, monitors, restarts, and stops its bundled
-  //             zenohd router, and every knob inside `managed` applies.
+  //             honezd router, and every knob inside `managed` applies.
   //   external: you run the router and peppy only dials it; peppy never
   //             starts, reconfigures, restarts, stops, or federates it,
   //             local nodes always relay through it, and the managed knobs
   //             do not exist. Spelled, in place of `managed`, as:
   //               external: { endpoint: "tcp/<host>:<port>" },
-  zenoh: {
+  honez: {
     // Settings peppy can only honor because it owns the router process. Replace
     // this whole block with `external` to use your own router.
     managed: {
       // How the nodes on this machine exchange data with each other. Traffic to
-      // and from other machines always relays through the local zenohd router and
+      // and from other machines always relays through the local honezd router and
       // its federation, regardless of this setting (each node seeds gossip from
       // the local router, so direct peer links form only between co-located nodes).
-      //   "peer"   - Zenoh peer sessions with gossip: local nodes form direct
+      //   "peer"   - Honez peer sessions with gossip: local nodes form direct
       //              peer-to-peer links and data stops relaying through the router.
       //              Each session binds a wildcard listener on an ephemeral port,
       //              reachable from the network.
-      //   "router" - gossip off: all traffic relays through the central zenohd
+      //   "router" - gossip off: all traffic relays through the central honezd
       //              router, and a session binds no listener of its own.
       // Container nodes in a separate network namespace (Lima on macOS) always use
       // the router path regardless of this setting.
@@ -152,14 +152,14 @@ Core-node names must be **unique across every daemon reachable over the same rou
 
 The value must be non-empty, at most **63 characters**, and use only the node-name character set (letters, digits, `_`, `-`); the literal name `self` is reserved and rejected. An invalid value stops the daemon at startup with an error instead of failing later when the core node boots. `peppy service serve --core-node-name <name>` overrides the config for one run (the flag wins over the file); if both are absent, the derived default is used.
 
-## `zenoh`: managed or external router
+## `honez`: managed or external router
 
-The `zenoh` section holds exactly one of `managed` or `external`. Block presence selects the mode. `managed` is the default: omitting `zenoh` or writing `zenoh: {}` loads all managed defaults, and normal file completion materializes the explicit `managed` block.
+The `honez` section holds exactly one of `managed` or `external`. Block presence selects the mode. `managed` is the default: omitting `honez` or writing `honez: {}` loads all managed defaults, and normal file completion materializes the explicit `managed` block.
 
-Use `managed` when Peppy should start, monitor, restart, and stop its bundled `zenohd`:
+Use `managed` when Peppy should start, monitor, restart, and stop its bundled `honezd`:
 
 ```json5
-zenoh: {
+honez: {
   managed: {
     local_nodes_topology: "peer",
     subscriber_buffers: {
@@ -170,12 +170,12 @@ zenoh: {
 },
 ```
 
-The managed router listens on the loopback interface, `127.0.0.1`, at the port of `PEPPY_MESSAGING_PORT`. Each client of the router is on its machine: the command line, the processes of the nodes, the [containers](/advanced_guides/containers/) of Linux, which share the network of the host, and the containers of macOS, whose Lima VM reaches the loopback interface of the Mac. The nodes of another machine reach this machine through the link that the router dials to the cloud router of the project (see [Platform](/advanced_guides/platform/#enrolling)). The Zenoh transport has no authentication, so no host of the network can connect to the managed router. For a router that the network reaches, run it yourself and use `external`.
+The managed router listens on the loopback interface, `127.0.0.1`, at the port of `PEPPY_MESSAGING_PORT`. Each client of the router is on its machine: the command line, the processes of the nodes, the [containers](/advanced_guides/containers/) of Linux, which share the network of the host, and the containers of macOS, whose Lima VM reaches the loopback interface of the Mac. The nodes of another machine reach this machine through the link that the router dials to the cloud router of the project (see [Platform](/advanced_guides/platform/#enrolling)). The Honez transport has no authentication, so no host of the network can connect to the managed router. For a router that the network reaches, run it yourself and use `external`.
 
 Use `external` when Peppy should dial a router that you run:
 
 ```json5
-zenoh: {
+honez: {
   external: {
     endpoint: "tcp/127.0.0.1:7448",
   },
@@ -184,46 +184,46 @@ zenoh: {
 
 The managed knobs exist only because Peppy controls that router process. Under `external`, `local_nodes_topology` and `subscriber_buffers` are not part of the document, and writing them is an error. Local nodes always relay through the external router, local subscriber queues use Peppy's built-in capacity defaults, and router federation belongs entirely to the operator.
 
-## `zenoh.managed.local_nodes_topology`: local messaging topology
+## `honez.managed.local_nodes_topology`: local messaging topology
 
-`zenoh.managed.local_nodes_topology` selects how the nodes **on this machine** exchange data with each other:
+`honez.managed.local_nodes_topology` selects how the nodes **on this machine** exchange data with each other:
 
-- **`"peer"`** (default): nodes run Zenoh peer sessions with gossip discovery enabled. After discovery, nodes form direct peer-to-peer links and data stops relaying through the central router, which removes a network hop from every message.
-- **`"router"`**: gossip is off and all traffic relays through the central `zenohd` router. Use this when direct node-to-node connectivity is unreliable or undesirable, or to simplify debugging by funneling all traffic through one process.
+- **`"peer"`** (default): nodes run Honez peer sessions with gossip discovery enabled. After discovery, nodes form direct peer-to-peer links and data stops relaying through the central router, which removes a network hop from every message.
+- **`"router"`**: gossip is off and all traffic relays through the central `honezd` router. Use this when direct node-to-node connectivity is unreliable or undesirable, or to simplify debugging by funneling all traffic through one process.
 
 The setting is local by construction, which is why it carries the `local_nodes_` prefix: each node seeds gossip discovery from the local router, so a peer session only ever discovers, and forms direct links with, sessions co-located on this machine. Traffic to and from nodes on other machines always relays through the local router and its link to the project's cloud router (see [Platform](/advanced_guides/platform/#enrolling)), whichever topology you pick.
 
-In `"peer"` mode a session binds a wildcard listener (`0.0.0.0` on an ephemeral port) so Zenoh can advertise the host's routable interface addresses for those direct links: Zenoh does not advertise a loopback address to the peers, so a listener on the loopback interface alone gives no direct link. That listener is therefore reachable from the network, not confined to loopback, and the Zenoh transport has no authentication: a host of the network that finds the port of a node can subscribe to the topics of that node and call its services. The calls to a daemon carry the signature of their sender, which the daemon verifies, so a program on the network cannot call a daemon as one of its clients (see [The senders of the calls to a daemon](/advanced_guides/call_senders/)); topics and the calls between nodes carry no signature. `"router"` mode leaves a session with no listener at all, because with gossip off nothing needs to advertise a dialable address, so pick it for a deployment that must not accept inbound links from the network.
+In `"peer"` mode a session binds a wildcard listener (`0.0.0.0` on an ephemeral port) so Honez can advertise the host's routable interface addresses for those direct links: Honez does not advertise a loopback address to the peers, so a listener on the loopback interface alone gives no direct link. That listener is therefore reachable from the network, not confined to loopback, and the Honez transport has no authentication: a host of the network that finds the port of a node can subscribe to the topics of that node and call its services. The calls to a daemon carry the signature of their sender, which the daemon verifies, so a program on the network cannot call a daemon as one of its clients (see [The senders of the calls to a daemon](/advanced_guides/call_senders/)); topics and the calls between nodes carry no signature. `"router"` mode leaves a session with no listener at all, because with gossip off nothing needs to advertise a dialable address, so pick it for a deployment that must not accept inbound links from the network.
 
 [Container nodes](/advanced_guides/containers/) that live in a separate network namespace (such as the Lima VM peppy uses on macOS) always take the router path, regardless of this setting: gossip cannot establish direct links across the namespace boundary.
 
-## `zenoh.managed.subscriber_buffers`: subscriber buffer sizes
+## `honez.managed.subscriber_buffers`: subscriber buffer sizes
 
-Each Peppy subscriber buffers in-flight messages in a bounded process-local queue. The `zenoh.managed.subscriber_buffers` block sets that queue's capacity (number of messages, not bytes) per QoS tier:
+Each Peppy subscriber buffers in-flight messages in a bounded process-local queue. The `honez.managed.subscriber_buffers` block sets that queue's capacity (number of messages, not bytes) per QoS tier:
 
 - **`standard_buffer_size`** (default `128`): the local queue for topics on the standard QoS tier, which most topics use. The same capacity also sizes the queues behind service requests and replies.
 - **`high_throughput_buffer_size`** (default `1024`): the local queue for topics on the high-throughput QoS tier, such as sensor-data streams, where short bursts well above the average rate are normal.
 
 These sizes do not apply to [action feedback](/advanced_guides/actions/#receiving-feedback): the client of a goal keeps every feedback message until it reads it, up to the feedback bound it passes to `fire_goal`.
 
-These are local Peppy queue capacities, not Zenoh router buffers, and they apply under both managed local topologies. They matter most in the peer topology: with nodes peering directly there is no router relay between a publisher and a subscriber, so the local queue is all that absorbs a burst.
+These are local Peppy queue capacities, not Honez router buffers, and they apply under both managed local topologies. They matter most in the peer topology: with nodes peering directly there is no router relay between a publisher and a subscriber, so the local queue is all that absorbs a burst.
 
 **What happens when a subscriber falls behind:**
 
 1. When the local queue fills, the node's session stops reading from that connection until the subscriber catches up.
 2. This pauses all traffic arriving on that same connection (all traffic in `router` mode; that peer's or router's traffic in `peer` mode).
-3. Once OS network buffers fill, backpressure reaches the publisher: `standard` and `sensor_data` messages drop at the sender, while `reliable` and `critical` publishers block waiting for space (Zenoh closes the connection if a reliable publish stalls for 5 seconds).
+3. Once OS network buffers fill, backpressure reaches the publisher: `standard` and `sensor_data` messages drop at the sender, while `reliable` and `critical` publishers block waiting for space (Honez closes the connection if a reliable publish stalls for 5 seconds).
 
 **Exceptions:** [Action feedback](/advanced_guides/actions/#receiving-feedback) never stalls the session; exceeding `feedback_bound` drops unread messages and cancels the goal if the caller is reading feedback. [Test harness](/advanced_guides/testing/#emitted-topics) subscriptions use keep-latest buffers and never stall either. [Retaining topics](/advanced_guides/topics/#retaining-the-latest-value) always allocate at least their retention depth.
 
 Raise buffer sizes to absorb larger bursts (at the cost of memory and worst-case latency); lower them to surface backpressure sooner. Both values must be `> 0`.
 
-## `zenoh.external`: use an operator-run router
+## `honez.external`: use an operator-run router
 
-To use a router you start yourself, configure `zenoh.external` with the Zenoh endpoint Peppy should dial:
+To use a router you start yourself, configure `honez.external` with the Honez endpoint Peppy should dial:
 
 ```json5
-zenoh: {
+honez: {
   external: {
     endpoint: "tcp/127.0.0.1:7448",
   },
@@ -237,16 +237,16 @@ Peppy propagates this host and port to its CLI sessions and spawned nodes, so th
 Start the external router before Peppy. Its listener may bind a wildcard even though Peppy's dial endpoint must be connectable. For a router on the same machine, for example:
 
 ```sh
-zenohd -l tcp/0.0.0.0:7448
+honezd -l tcp/0.0.0.0:7448
 ```
 
-At startup, Peppy requires a responsive Zenoh router at the configured endpoint. Nothing listening is a startup error; a non-Zenoh service at the address is a distinct startup error. Peppy observes a responsive router's health but never kills it on daemon exit, restarts it after a failure, or changes its configuration to federate it to the cloud router. The operator controls the router's lifecycle and federation. If it becomes unresponsive while the daemon is running, the watchdog logs a prominent warning but leaves it alone; sessions reconnect automatically after the operator restores it.
+At startup, Peppy requires a responsive Honez router at the configured endpoint. Nothing listening is a startup error; a non-Honez service at the address is a distinct startup error. Peppy observes a responsive router's health but never kills it on daemon exit, restarts it after a failure, or changes its configuration to federate it to the cloud router. The operator controls the router's lifecycle and federation. If it becomes unresponsive while the daemon is running, the watchdog logs a prominent warning but leaves it alone; sessions reconnect automatically after the operator restores it.
 
-`peppy platform enroll` and `unenroll` leave external federation untouched and print a note instead of poking the daemon. They do not restart the daemon; an enrollment change reaches its sessions on the next manual daemon restart. `PEPPY_MESSAGING_PORT` configures the listener for Peppy's managed router, while external mode uses the port written in `zenoh.external.endpoint`.
+`peppy platform enroll` and `unenroll` leave external federation untouched and print a note instead of poking the daemon. They do not restart the daemon; an enrollment change reaches its sessions on the next manual daemon restart. `PEPPY_MESSAGING_PORT` configures the listener for Peppy's managed router, while external mode uses the port written in `honez.external.endpoint`.
 
 ## `machine_certificate`: the certificate of the machine
 
-Federated daemons authenticate calls to one another using machine certificates (see [Machines of a federation](/advanced_guides/call_senders/#machines-of-a-federation)). Platform-enrolled machines use their enrollment certificate automatically (`null`). For self-managed federations (via `zenoh.external` or a pinned router config), configure your own CA and machine certificate on each daemon:
+Federated daemons authenticate calls to one another using machine certificates (see [Machines of a federation](/advanced_guides/call_senders/#machines-of-a-federation)). Platform-enrolled machines use their enrollment certificate automatically (`null`). For self-managed federations (via `honez.external` or a pinned router config), configure your own CA and machine certificate on each daemon:
 
 ```json5
 machine_certificate: {
@@ -321,10 +321,10 @@ The URL is resolved in precedence order: `--api-url`, then `PEPPY_API_URL`, then
 | Setting | Default | Constraint | Effect |
 |---|---|---|---|
 | `core_node_name` | `null` (derived `cn-...`) | Non-empty, ≤ 63 chars, node-name charset, `self` reserved | Fixed name for this daemon's core node; must be unique across all daemons on the same router/federation or the daemon refuses to boot. Overridable per run with `--core-node-name`. |
-| `zenoh.managed.local_nodes_topology` | `"peer"` | `"peer"` or `"router"` | Topology of this machine's nodes: direct peer links with gossip, or relay everything through the central router. Cross-machine traffic always goes through the routers. |
-| `zenoh.managed.subscriber_buffers.standard_buffer_size` | `128` | `> 0` | Local Peppy subscriber queue capacity (messages) for standard-QoS topics; also sizes service request/reply queues. |
-| `zenoh.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | Local Peppy subscriber queue capacity (messages) for high-throughput-QoS topics such as sensor-data streams. |
-| `zenoh.external.endpoint` | No default | Required inside `external`; `tcp/<dial-host>:<port>`; no wildcard host | Network endpoint of the operator-run router. Peppy dials it without changing its federation or managing its lifecycle. |
+| `honez.managed.local_nodes_topology` | `"peer"` | `"peer"` or `"router"` | Topology of this machine's nodes: direct peer links with gossip, or relay everything through the central router. Cross-machine traffic always goes through the routers. |
+| `honez.managed.subscriber_buffers.standard_buffer_size` | `128` | `> 0` | Local Peppy subscriber queue capacity (messages) for standard-QoS topics; also sizes service request/reply queues. |
+| `honez.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | Local Peppy subscriber queue capacity (messages) for high-throughput-QoS topics such as sensor-data streams. |
+| `honez.external.endpoint` | No default | Required inside `external`; `tcp/<dial-host>:<port>`; no wildcard host | Network endpoint of the operator-run router. Peppy dials it without changing its federation or managing its lifecycle. |
 | `machine_certificate` | `null` (the platform certificate of an enrolled machine) | `null`, or a block of the absolute paths `trust_anchor`, `certificate` and `private_key` | The certificate of this machine from a CA of the operator, which proves the calls of this machine to the daemons of the other machines and gives the CA that the daemon checks their calls against. |
 | `lifecycle.daemon_grace_secs` | `180` | `>= 30` | Seconds without a daemon heartbeat before a spawned node self-terminates (unclean daemon death only). |
 | `lifecycle.shutdown_grace_secs` | `5` | `>= 1` | Seconds a clean shutdown and `peppy node stop` wait for cooperative exit (plus a fixed runtime-teardown allowance) before force-killing. |
@@ -334,4 +334,4 @@ The URL is resolved in precedence order: `--api-url`, then `PEPPY_API_URL`, then
 | `otlp_min_severity` | `null` (every line) | `null`, or one of `"trace"`, `"debug"`, `"info"`, `"warn"` | Lowest severity the daemon exports; a line that prints no level is always exported. |
 | `resource_servers.api` | `https://api.peppy.bot` (release), `https://api.dev.peppy.bot` (debug) | `https`, or `http` for local hosts | Backend the CLI auth commands talk to. Read by the CLI, not the daemon. |
 
-Both Zenoh variants at once, a value outside its constraint, an unsupported `zenoh.external.endpoint`, an unknown `zenoh.managed.local_nodes_topology` value, an unknown key inside `zenoh` or either variant, or a syntax error all stop the operation that loaded the configuration with an error pointing at the problem. An out-of-range value names the offending field, and a parse error reports the bad value or its position, so a typo can never silently revert your stack to defaults. Unknown top-level keys remain accepted and preserved.
+Both Honez variants at once, a value outside its constraint, an unsupported `honez.external.endpoint`, an unknown `honez.managed.local_nodes_topology` value, an unknown key inside `honez` or either variant, or a syntax error all stop the operation that loaded the configuration with an error pointing at the problem. An out-of-range value names the offending field, and a parse error reports the bad value or its position, so a typo can never silently revert your stack to defaults. Unknown top-level keys remain accepted and preserved.

@@ -14,10 +14,10 @@ jiff = { workspace = true, features = ["serde"] }
 config = { workspace = true, features = ["atomic_write"] }
 daemon-config = { workspace = true }
 json5-pretty = { workspace = true }
-pmi = { workspace = true, features = ["zenoh"] }
+pmi = { workspace = true, features = ["honez"] }
 # Mints the peer's key pair and certificate signing request. `ring` rather than
 # the default `aws_lc_rs` provider so the CSR shares the crypto backend pmi's
-# TLS probe and zenoh's TLS link already build with.
+# TLS probe and honez's TLS link already build with.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -33,7 +33,7 @@ x509-parser = "0.18"
 # The machine proofs (`machine_proof`): the boot statement signed with the key
 # of the machine certificate, and the check of a certificate chain of another
 # machine against the CA of this one. All three are in the build already
-# (zenoh's TLS links, the platform verifier of `ureq`).
+# (honez's TLS links, the platform verifier of `ureq`).
 ring = "0.17"
 rustls-pki-types = "1"
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }

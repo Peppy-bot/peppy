@@ -69,17 +69,17 @@ config = { package = "peppy-config-model", path = "../peppy-config-model", featu
     "fingerprint_test_helpers",
 ] }
 pmi = { path = "../peppy-messaging-interface", features = [
-    "zenoh",
-    "build_zenoh",
+    "honez",
+    "build_honez",
 ] }
-# Raw zenoh session for wire-level observation in messaging tests (probe
-# accounting). The same source as the zenoh of pmi, so the test binary shares
-# pmi's zenoh build instead of compiling a second one.
-zenoh = { git = "https://github.com/Peppy-bot/zenoh", tag = "1.10.2-3" }
+# Raw honez session for wire-level observation in messaging tests (probe
+# accounting). The same source as the honez of pmi, so the test binary shares
+# pmi's honez build instead of compiling a second one.
+honez = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-4" }
 
 [features]
-default = ["zenoh"]
-zenoh = ["pmi/zenoh"]
+default = ["honez"]
+honez = ["pmi/honez"]
 # Node-invariant test machinery (`peppylib::testing`: ephemeral router, mock
 # cores, harness core) plus the test-only `GoalContext::disarm_close_on_drop`
 # hook. Off by default and meant to be enabled from a node crate's

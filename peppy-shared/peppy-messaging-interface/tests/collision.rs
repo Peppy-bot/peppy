@@ -5,10 +5,10 @@
 //! discriminator embedded in the wire format is the protocol-level guarantee
 //! that makes the two identifier namespaces disjoint.
 //!
-//! Mirrors the unit-level checks in `wire/zenoh_format/tests.rs` but exercises
-//! the full transport stack (zenohd routing + adapter) instead of just the
-//! keyexpr string. Gated on `build_zenoh` because each test spawns a zenohd
-//! process; serialized via [`common::ZENOH_SERIAL`] to avoid handshake
+//! Mirrors the unit-level checks in `wire/honez_format/tests.rs` but exercises
+//! the full transport stack (honezd routing + adapter) instead of just the
+//! keyexpr string. Gated on `build_honez` because each test spawns a honezd
+//! process; serialized via [`common::HONEZ_SERIAL`] to avoid handshake
 //! flakiness.
 //!
 //! Each test runs every end on the router's session. The session calls its
@@ -18,17 +18,17 @@
 //! to the same end. An end that reads its sentinel next received nothing in
 //! between.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, test_node_target};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, next_message, next_request, test_node_target};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    MessengerBackend, Payload, PublisherQoS, SenderTarget, ServiceKind, ServiceQueryKind,
-    ServiceQueryable, ServiceWireReceiver, ServiceWireSender, SubscriberQoS, Subscription,
-    TopicBuffer, TopicWireReceiver, TopicWireSender, ZenohAdapter, ZenohdInstance,
+    HonezAdapter, HonezdInstance, MessengerBackend, Payload, PublisherQoS, SenderTarget,
+    ServiceKind, ServiceQueryKind, ServiceQueryable, ServiceWireReceiver, ServiceWireSender,
+    SubscriberQoS, Subscription, TopicBuffer, TopicWireReceiver, TopicWireSender,
 };
 
 /// Asserts the subscriber reads exactly `expected`, in order: a payload that
@@ -45,7 +45,7 @@ async fn expect_payloads(sub: &Subscription, expected: &[&Bytes], label: &str) {
 }
 
 /// Publishes `payload` from `sender` on the router's session.
-async fn publish(instance: &mut ZenohdInstance, sender: &TopicWireSender, payload: &Bytes) {
+async fn publish(instance: &mut HonezdInstance, sender: &TopicWireSender, payload: &Bytes) {
     instance
         .messenger()
         .publish_topic(
@@ -63,11 +63,11 @@ async fn publish(instance: &mut ZenohdInstance, sender: &TopicWireSender, payloa
 /// receive ONLY its matching publisher's payload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_node_vs_contract_no_collision() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd");
+            .expect("Failed to start honezd");
     instance.messenger().start_session().await.unwrap();
 
     let node_sender = TopicWireSender::new(
@@ -160,11 +160,11 @@ async fn topic_node_vs_contract_no_collision() {
 /// the wildcard semantic for the discriminator segment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_untargeted_subscriber_matches_both_node_and_contract() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd");
+            .expect("Failed to start honezd");
     instance.messenger().start_session().await.unwrap();
 
     let node_sender = TopicWireSender::new(
@@ -225,11 +225,11 @@ async fn topic_untargeted_subscriber_matches_both_node_and_contract() {
 /// caller targeting Contract must reach only the contract server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_node_vs_contract_no_collision() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd");
+            .expect("Failed to start honezd");
     instance.messenger().start_session().await.unwrap();
 
     let node_server_receiver = ServiceWireReceiver::new(

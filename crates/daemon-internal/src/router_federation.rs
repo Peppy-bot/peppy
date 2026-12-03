@@ -3,7 +3,7 @@
 //!
 //! The router itself is built federated, or standalone, by the builder from
 //! the enrollment on disk ([`auth::enrollment`]): a machine enrolled in a
-//! platform project runs its zenohd under the platform-minted id, dials the
+//! platform project runs its honezd under the platform-minted id, dials the
 //! project's cloud router over mutual TLS with the enrolled certificate, and
 //! opens its application sessions under the project namespace. Both the id
 //! and the namespace are fixed for the life of a generation, so a change to
@@ -306,7 +306,7 @@ mod tests {
     fn enrollment(zid: &str) -> Enrollment {
         Enrollment {
             document: EnrollmentDocument {
-                zenoh_id: RouterId::parse(zid).unwrap(),
+                honez_id: RouterId::parse(zid).unwrap(),
                 ..test_support::enrollment_document()
             },
             ..test_support::enrollment()

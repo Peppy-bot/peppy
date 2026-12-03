@@ -45,7 +45,7 @@ fn serve_command() {
     });
 
     ServeCommand {
-        messaging_engine: "mock".to_string(),
+        messaging_engine: daemon::MessagingEngine::Mock,
         core_node_name: Some("core-node".to_string()),
         shutdown_token: Some(shutdown_token),
         peppy_dirs: peppy_dirs.clone(),

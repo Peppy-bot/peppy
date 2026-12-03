@@ -29,6 +29,6 @@ futures = "0.3"
 # The ephemeral router and the mock daemon action the tests drive a goal
 # through.
 peppylib = { workspace = true, features = ["testing"] }
-# The zenohd binary the ephemeral router runs, built from source.
-pmi = { workspace = true, features = ["zenoh", "build_zenoh"] }
+# The honezd binary the ephemeral router runs, built from source.
+pmi = { workspace = true, features = ["honez", "build_honez"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

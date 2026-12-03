@@ -8,7 +8,7 @@ use peppylib::messaging::{
     ServiceTarget, SessionScope,
 };
 use peppylib::types::Payload;
-use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter, ZenohAdapter};
+use pmi::{HonezAdapter, Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
 use std::assert_matches;
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,7 +144,7 @@ async fn a_failure_answer_reaches_the_caller_with_its_kind_and_message() {
 async fn queryable_declarations(session: &Mutex<Messenger>) -> Vec<String> {
     match &session.lock().await.adapter {
         MessengerAdapter::Mock(adapter) => adapter.queryable_declarations(),
-        MessengerAdapter::Zenoh(_) => unreachable!("the session is a mock"),
+        MessengerAdapter::Honez(_) => unreachable!("the session is a mock"),
     }
 }
 
@@ -222,9 +222,9 @@ async fn an_endpoint_that_handles_its_requests_answers_calls_with_no_deadline_ba
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_messenger_communication() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let server_handle = MessengerHandle::connect(&host, port)
@@ -243,9 +243,9 @@ async fn service_messenger_communication() {
 /// responses from the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_contract_scoped_native_and_implemented_do_not_collide() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -344,9 +344,9 @@ async fn service_contract_scoped_native_and_implemented_do_not_collide() {
 /// `"v2_stable"` end up on the same wire path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_contract_tag_hyphen_normalized() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let core_node = "test_core";
@@ -413,9 +413,9 @@ async fn service_wildcard_poll_runs_handler_on_winner_only() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let producer_node_name = "manipulator";
@@ -572,9 +572,9 @@ async fn service_wildcard_poll_runs_handler_on_winner_only() {
 /// must still round-trip a service call end to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn namespace_scoped_client_sessions_round_trip_via_router() {
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (host, port) = (instance.host.clone(), instance.port);
 
     let namespace =

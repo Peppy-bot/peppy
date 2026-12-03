@@ -120,7 +120,7 @@ fn partition_reservations<'a>(
 }
 
 /// The core nodes live on the federation right now, this daemon included,
-/// read from zenoh presence.
+/// read from honez presence.
 pub(in crate::services::stack) async fn live_core_nodes(
     ctx: &StackChangeContext,
 ) -> Result<BTreeSet<String>, String> {
@@ -135,7 +135,7 @@ pub(in crate::services::stack) async fn live_core_nodes(
 
 /// Refuses any wired core node that is not live on the federation.
 ///
-/// Liveness is read from zenoh presence, not from the platform HTTP roster: a
+/// Liveness is read from honez presence, not from the platform HTTP roster: a
 /// launch depends on being able to TALK to a machine right now, which the
 /// roster does not attest. `peppy platform peers` stays the human-facing view.
 fn reject_unreachable_core_nodes(
@@ -438,7 +438,7 @@ pub(in crate::services::stack) async fn preflight(
     )
     .map_err(rejected)?;
 
-    // A wired core node is validated by live zenoh presence, not the platform
+    // A wired core node is validated by live honez presence, not the platform
     // HTTP roster: what a launch needs is to be able to talk to the machine
     // right now, which the roster does not attest. A change that already
     // asked the federation hands its answer in.

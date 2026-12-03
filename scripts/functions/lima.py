@@ -11,7 +11,7 @@ from pathlib import Path
 from .build import (
     APPTAINER_BUILD_OUTPUT,
     LIMA_BUILD_OUTPUT,
-    ZENOHD_BUILD_OUTPUT,
+    HONEZD_BUILD_OUTPUT,
     _get_target_dir,
     build_cache_root,
 )
@@ -75,12 +75,12 @@ PREBUILT_SO_FILES = (*RELEASE_PLATFORM_SO, SO_BUILD_STATE_MARKER)
 # {target_dir}/{target_triple}/release/. The in-VM build compiles on the
 # guest's own disk and copies only these back to the host-visible target dir;
 # everything else cargo produced stays (and is deleted) guest-side. These are
-# what find_peppy_binary, find_zenohd_binary and the find_build_dir calls of
+# what find_peppy_binary, find_honezd_binary and the find_build_dir calls of
 # build.py's build_and_package read (lima-install is macOS-only, so it is never
 # produced by a Linux cross build).
 GUEST_COPY_BACK_ARTIFACTS = (
     "peppy",
-    f"build/{ZENOHD_BUILD_OUTPUT}",
+    f"build/{HONEZD_BUILD_OUTPUT}",
     f"build/{APPTAINER_BUILD_OUTPUT}",
 )
 

@@ -81,7 +81,7 @@ async def test_subscribe_clock_yields_typed_ticks(tmp_path):
     router, node_runner, server_handle = await start_router_and_runner(tmp_path)
     try:
         sub = await clock.subscribe(node_runner, TopicBuffer.Backpressure)
-        # Brief settle for zenoh discovery, the same idiom as test_topics.py.
+        # Brief settle for honez discovery, the same idiom as test_topics.py.
         await asyncio.sleep(0.05)
 
         canned = clock.ClockTick(time=1_700_000_000_123_456_789)

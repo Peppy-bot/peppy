@@ -279,10 +279,10 @@ fn enrolling_a_peer_posts_the_csr_and_parses_the_material() {
             "certificate": "-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----\n",
             "chain": "-----BEGIN CERTIFICATE-----\nissuer\n-----END CERTIFICATE-----\n",
             "trust_anchor": "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n",
-            "zenoh_id": ZID,
+            "honez_id": ZID,
             "namespace": PROJECT,
             "address": { "host": ROUTER_HOST, "port": 7447 },
-            "zenoh_config": "{ connect: { endpoints: [\"tls/rtr-p.example:7447\"] } }",
+            "honez_config": "{ connect: { endpoints: [\"tls/rtr-p.example:7447\"] } }",
         }));
     });
     let (_dir, mut api) = seeded_api(&server);
@@ -297,7 +297,7 @@ fn enrolling_a_peer_posts_the_csr_and_parses_the_material() {
     assert_eq!(enroll.calls(), 1);
     assert_eq!(enrolled.peer.id, "peer-1");
     assert_eq!(
-        enrolled.zenoh_id.as_str(),
+        enrolled.honez_id.as_str(),
         "2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5"
     );
     assert_eq!(enrolled.namespace.as_str(), PROJECT);
@@ -520,9 +520,9 @@ fn peer_material(leaf: &str) -> serde_json::Value {
         "certificate": leaf,
         "chain": "chain",
         "trust_anchor": "ca",
-        "zenoh_id": ZID,
+        "honez_id": ZID,
         "namespace": PROJECT,
-        "zenoh_config": "{}",
+        "honez_config": "{}",
     })
 }
 
@@ -592,7 +592,7 @@ fn a_renewal_posts_no_body_and_writes_the_new_leaf() {
         "the validity is the new leaf's"
     );
     assert_eq!(renewed.document.enrolled_at, ISSUED_AT);
-    assert_eq!(renewed.document.zenoh_id.as_str(), ZID);
+    assert_eq!(renewed.document.honez_id.as_str(), ZID);
     assert_eq!(
         renewed.document.router,
         RouterEndpoint::parse("rtr-p.example", 7447).unwrap()

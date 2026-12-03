@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from common import start_runner_thread
 
-from peppylib import QoSProfile, ZenohdInstance
+from peppylib import QoSProfile, HonezdInstance
 from peppylib.config import NODE_CONFIG_FILE, RUNTIME_CONFIG_VAR_NAME
 from peppylib.runtime import NodeBuilder, NodeRunner, StandaloneConfig
 
@@ -130,7 +130,7 @@ async def test_standalone_bound_members_carry_their_copy(monkeypatch):
     """A producer seeded in a copy reads back with that copy, beside one seeded
     outside any, in call order."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = str(Path(temp_dir) / NODE_CONFIG_FILE)
             Path(peppy_config_path).write_text(SEEDED_SLOTS_CONFIG)
@@ -164,7 +164,7 @@ async def test_standalone_bound_members_carry_their_copy(monkeypatch):
 async def test_standalone_seeds_every_slot_kind(monkeypatch):
     """Each slot reads back what it seeded."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = str(Path(temp_dir) / NODE_CONFIG_FILE)
             Path(peppy_config_path).write_text(SEEDED_SLOTS_CONFIG)
@@ -246,7 +246,7 @@ async def test_standalone_peer_publisher_publish_to_resolves_to_none(monkeypatch
     """A publish to one peer of a seeded multi pairing slot resolves to `None`,
     like every other void async binding."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = str(Path(temp_dir) / NODE_CONFIG_FILE)
             Path(peppy_config_path).write_text(SEEDED_SLOTS_CONFIG)
@@ -270,7 +270,7 @@ async def test_standalone_unseeded_floored_observer_fails_startup(monkeypatch):
     that stands in for it.
     """
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = str(Path(temp_dir) / NODE_CONFIG_FILE)
             Path(peppy_config_path).write_text(SEEDED_SLOTS_CONFIG)

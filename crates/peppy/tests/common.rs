@@ -55,13 +55,13 @@ impl Drop for DaemonGuard {
 #[derive(Clone, Copy)]
 pub(crate) enum MessagingEngine {
     Mock,
-    /// A managed zenohd listening on this port. Only the Linux e2e in
+    /// A managed honezd listening on this port. Only the Linux e2e in
     /// `daemon_lifecycle_e2e` boots one.
     #[cfg_attr(
         not(target_os = "linux"),
-        expect(dead_code, reason = "only the Linux end-to-end tests start a zenohd")
+        expect(dead_code, reason = "only the Linux end-to-end tests start a honezd")
     )]
-    Zenoh {
+    Honez {
         port: u16,
     },
 }
@@ -87,7 +87,7 @@ pub(crate) fn spawn_daemon_with_env(
         .args(["service", "serve", "--messaging-engine"])
         .arg(match engine {
             MessagingEngine::Mock => "mock",
-            MessagingEngine::Zenoh { .. } => "zenoh",
+            MessagingEngine::Honez { .. } => "honez",
         })
         // Pin the child's data root to this per-test home explicitly, so it stays
         // isolated even when the CI job exports its own per-run PEPPY_HOME. The
@@ -101,7 +101,7 @@ pub(crate) fn spawn_daemon_with_env(
         .env_remove("RUST_LOG")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let MessagingEngine::Zenoh { port } = engine {
+    if let MessagingEngine::Honez { port } = engine {
         command.env(
             daemon_config::consts::PEPPY_MESSAGING_PORT_VAR_NAME,
             port.to_string(),
@@ -152,26 +152,26 @@ fn the_drain_reads_past_a_line_that_is_not_utf8() {
 
 /// The line a daemon prints once its serve loop is up.
 pub(crate) const SERVE_INITIALIZED: &str = "Serve command initialized!";
-/// The daemon's refusal of a taken zenoh port, and zenohd's own bind failure
-/// quoted from its log. The zenoh boot helpers below serve the Linux e2e in
+/// The daemon's refusal of a taken honez port, and honezd's own bind failure
+/// quoted from its log. The honez boot helpers below serve the Linux e2e in
 /// `daemon_lifecycle_e2e` and every `log_export_e2e` test.
 #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux end-to-end tests start a zenohd")
+    expect(dead_code, reason = "only the Linux end-to-end tests start a honezd")
 )]
-const PORT_IN_USE: [&str; 2] = ["Zenoh router port already in use", "Address already in use"];
-/// How many times a test boots a zenoh daemon again on a new port. The port
-/// comes from the ephemeral range other tests' zenoh sessions draw from.
+const PORT_IN_USE: [&str; 2] = ["Honez router port already in use", "Address already in use"];
+/// How many times a test boots a honez daemon again on a new port. The port
+/// comes from the ephemeral range other tests' honez sessions draw from.
 #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux end-to-end tests start a zenohd")
+    expect(dead_code, reason = "only the Linux end-to-end tests start a honezd")
 )]
 pub(crate) const PORT_ATTEMPTS: usize = 3;
 
 /// A port that was free a moment ago.
 #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux end-to-end tests start a zenohd")
+    expect(dead_code, reason = "only the Linux end-to-end tests start a honezd")
 )]
 pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind("0.0.0.0:0")
@@ -181,21 +181,21 @@ pub(crate) fn free_port() -> u16 {
         .port()
 }
 
-/// How the boot of a zenoh daemon went.
+/// How the boot of a honez daemon went.
 #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux end-to-end tests start a zenohd")
+    expect(dead_code, reason = "only the Linux end-to-end tests start a honezd")
 )]
 pub(crate) enum Boot {
     Ready,
-    /// Another process took the zenoh port first.
+    /// Another process took the honez port first.
     PortCollision,
 }
 
 /// Waits for `ready` in the daemon's logs, or a port collision.
 #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux end-to-end tests start a zenohd")
+    expect(dead_code, reason = "only the Linux end-to-end tests start a honezd")
 )]
 pub(crate) fn wait_for_boot(
     daemon: &mut DaemonGuard,
@@ -210,12 +210,12 @@ pub(crate) fn wait_for_boot(
     })
 }
 
-/// A daemon on its own home and zenoh port, spawned from the `peppy`
+/// A daemon on its own home and honez port, spawned from the `peppy`
 /// binary: the `peppy` commands a test runs reach it as second processes.
-/// Linux only: the managed zenohd is what lets a second process reach the
+/// Linux only: the managed honezd is what lets a second process reach the
 /// daemon.
 #[cfg(target_os = "linux")]
-pub(crate) struct ZenohDaemon {
+pub(crate) struct HonezDaemon {
     pub home: tempfile::TempDir,
     pub port: u16,
     pub guard: DaemonGuard,
@@ -223,7 +223,7 @@ pub(crate) struct ZenohDaemon {
 }
 
 #[cfg(target_os = "linux")]
-impl ZenohDaemon {
+impl HonezDaemon {
     /// Boots a daemon whose config file holds its core node name and
     /// `config_fields`, with `envs` added to its environment. `prepare`
     /// writes the other files of its home before the boot. A port that
@@ -248,7 +248,7 @@ impl ZenohDaemon {
 
             let port = free_port();
             let (mut guard, logs) =
-                spawn_daemon_with_env(home.path(), MessagingEngine::Zenoh { port }, envs);
+                spawn_daemon_with_env(home.path(), MessagingEngine::Honez { port }, envs);
             if matches!(
                 wait_for_boot(&mut guard, &logs, SERVE_INITIALIZED),
                 Boot::Ready

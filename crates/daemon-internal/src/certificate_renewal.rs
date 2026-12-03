@@ -4,7 +4,7 @@
 //! that peer expires. This task asks the platform for a new leaf when the
 //! renewal is due ([`auth::CertificateValidity::renewal_due_at`], read from
 //! `peer.crt` itself), and [`auth::renewal::renew`] writes it over `peer.crt`. The identity of the
-//! peer does not change, so the generation does not restart: zenoh reads
+//! peer does not change, so the generation does not restart: honez reads
 //! `peer.crt` each time it opens the link, and the link that the cloud router
 //! closes at the expiry of the old leaf opens again with the new one.
 //!

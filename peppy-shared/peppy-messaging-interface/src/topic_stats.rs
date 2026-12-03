@@ -19,7 +19,7 @@
 //! which [`TopicMeters::snapshot`] reads at any time.
 
 use crate::subscription_buffer::SubscriptionSink;
-use crate::wire::zenoh_format::{ReadAttachment, TopicAttachment};
+use crate::wire::honez_format::{ReadAttachment, TopicAttachment};
 use config::node::TopicRetention;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

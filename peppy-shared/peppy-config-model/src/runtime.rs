@@ -646,7 +646,7 @@ impl LifecycleRuntimeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscoveryConfig {
-    /// Gossip seed endpoints (full Zenoh endpoints, e.g. `"tcp/127.0.0.1:7448"`).
+    /// Gossip seed endpoints (full Honez endpoints, e.g. `"tcp/127.0.0.1:7448"`).
     /// Empty means "derive the router endpoint from `messaging_host:messaging_port`".
     pub seed_peers: Vec<String>,
     /// Enable gossip so peers form direct links. Setting this to `false` forces

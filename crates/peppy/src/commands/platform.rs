@@ -59,7 +59,7 @@ const PINNED_NOTE: &str = "Note: this daemon's router uses an operator-pinned ZE
 /// alone and tells them where the material is.
 fn external_router_note(dirs: &PeppyDirs) -> String {
     format!(
-        "Note: this daemon dials an operator-run router (`zenoh.external`); federation belongs \
+        "Note: this daemon dials an operator-run router (`honez.external`); federation belongs \
          to the operator and was left untouched. The enrollment material is under {} for the \
          operator's router to dial the project router with. Restart the daemon to apply the new \
          namespace to its sessions.",
@@ -68,7 +68,7 @@ fn external_router_note(dirs: &PeppyDirs) -> String {
 }
 
 /// Re-poke cadence and overall deadline while waiting for the daemon to restart
-/// under the new identity. The deadline covers zenohd's readiness ceiling (30s)
+/// under the new identity. The deadline covers honezd's readiness ceiling (30s)
 /// plus slack.
 const RESTART_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const RESTART_POLL_DEADLINE: Duration = Duration::from_secs(60);
@@ -113,7 +113,7 @@ pub(crate) fn federation_is_managed(
 ) -> bool {
     match state {
         Some(state) if state.is_running() => state.has_federation_control(),
-        _ => config.zenoh.external_endpoint().is_none(),
+        _ => config.honez.external_endpoint().is_none(),
     }
 }
 
@@ -272,7 +272,7 @@ fn reject_core_node_override(ctx: &AppContext) -> Result<()> {
 
 /// Confirms (before any platform call) an enroll/unenroll that restarts the
 /// daemon and wipes the running node stack, unless `--yes` was passed. Callers
-/// skip this entirely for `zenoh.external`, where the command never pokes or
+/// skip this entirely for `honez.external`, where the command never pokes or
 /// restarts the daemon. Returns `Ok(true)` to proceed. Only prompts when a
 /// daemon is actually running (else there is nothing to restart), stdin is a
 /// TTY (so a script is never blocked on a prompt, and never waits on the probe
@@ -778,7 +778,7 @@ mod tests {
     use daemon::state::DaemonState;
     use daemon_config::consts::PeppyDirs;
     use daemon_config::peppy_config::{
-        ExternalZenohConfig, ManagedZenohConfig, PeppyConfig, ZenohConfig,
+        ExternalHonezConfig, HonezConfig, ManagedHonezConfig, PeppyConfig,
     };
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -794,14 +794,14 @@ mod tests {
 
     fn managed_config() -> PeppyConfig {
         PeppyConfig {
-            zenoh: ZenohConfig::Managed(ManagedZenohConfig::default()),
+            honez: HonezConfig::Managed(ManagedHonezConfig::default()),
             ..PeppyConfig::default()
         }
     }
 
     fn external_config() -> PeppyConfig {
         PeppyConfig {
-            zenoh: ZenohConfig::External(ExternalZenohConfig {
+            honez: HonezConfig::External(ExternalHonezConfig {
                 endpoint: "tcp/router.example:7447".to_string(),
             }),
             ..PeppyConfig::default()

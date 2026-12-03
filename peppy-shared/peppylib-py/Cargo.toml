@@ -18,7 +18,7 @@ bytes = "1"
 # sealed tree (build-helpers/tests/sealed_tree.rs).
 config = { package = "peppy-config-model", path = "../peppy-config-model" }
 core-node-api = { path = "../core-node-api" }
-pmi = { path = "../peppy-messaging-interface", features = ["zenoh", "build_zenoh"] }
+pmi = { path = "../peppy-messaging-interface", features = ["honez", "build_honez"] }
 # The `peppylib-rs` package (lib `peppylib`).
 # `testing` is on so the wheel can bind the test-only hooks
 # (`GoalContext.disarm_close_on_drop`) that `peppylib/testing.py` builds on —

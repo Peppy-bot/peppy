@@ -8,9 +8,9 @@
 //! re-read the enrollment, restart under the new identity when it changed, or
 //! verify the link to the cloud router when it did not.
 //!
-//! The transport is a UDS rather than the daemon's Zenoh session on purpose: an
+//! The transport is a UDS rather than the daemon's Honez session on purpose: an
 //! identity change restarts the whole generation, which would tear down a
-//! Zenoh-carried ack. A UDS is independent of the router, so the `Restarting`
+//! Honez-carried ack. A UDS is independent of the router, so the `Restarting`
 //! ack is flushed before the teardown begins.
 //!
 //! The socket path is *derived* from [`PeppyDirs`] (not stored anywhere): both

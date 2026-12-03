@@ -529,7 +529,7 @@ mod tests {
             ),
             (
                 EntryType::Link,
-                "./bin/zenohd",
+                "./bin/honezd",
                 Some("bin/peppy"),
                 "a hard link",
             ),
