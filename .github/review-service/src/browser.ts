@@ -1,9 +1,9 @@
 // The routes of the site for a browser. Each route but the two routes of the
 // sign-in needs a session, and a browser with no session goes to the sign-in.
 // Each route that changes something also needs the `Origin` of the site and
-// write access of the user to the repository that it changes. A "Will not
-// fix" mark also needs a user who did not open the pull request of the
-// finding.
+// write access of the user to the repository that it changes, the user who
+// opened the pull request of a finding too for a "Will not fix" mark: the
+// page of the set keeps the user and the reason of each mark.
 
 import {
   clearedSessionCookie,

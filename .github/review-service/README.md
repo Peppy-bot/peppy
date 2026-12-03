@@ -113,7 +113,7 @@ The Worker reads these secrets. A person sets each one with `npx wrangler secret
 
 While a secret is not set, the service answers HTTP 503 on each route but `/healthz`.
 
-The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `metadata: read` and `pull_requests: read` for the permission of a user and the author of the pull request before a mark, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
+The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
 
 ## Source
 
