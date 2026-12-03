@@ -4,7 +4,7 @@ The review service is a Cloudflare Worker with a D1 database. It is served at `h
 
 The workflow `OpenCodeReview set` of `peppy-superproject` sends each round of a review to the service. The service stores the round and, as the GitHub App `peppy-open-code-review`, writes on each pull request of the set:
 
-- one summary comment, with the link to the full review on the page of the set under its first line, the count of the open findings of the pull request and of the set, one badge for each open finding of the pull request (100 at most) and a state marker for the merge-set bot,
+- one summary comment, with the link to the full review on the page of the set under its first line, the count of the open findings of the pull request and of the set, and one badge for each open finding of the pull request (100 at most),
 - the commit status `open-code-review`,
 - the approval of the App, when no finding of the set is open, and the dismissal of that approval when a finding is open again.
 
