@@ -27,7 +27,7 @@ import {
   type PullRow,
   type SetRow,
 } from "./store";
-import { renderSummaryComment, type SummaryStatus } from "./summary";
+import { renderSummaryComment } from "./summary";
 
 export const FAILED_REVIEW_DESCRIPTION = "The review did not complete.";
 
@@ -114,16 +114,6 @@ function describeFault(error: unknown, pull: PullRow | null): string {
   return `The service had an internal fault in the GitHub updates of ${subject}.`;
 }
 
-function summaryStatusOf(set: SetRow, pull: PullRow): SummaryStatus {
-  if (set.status === "failed") {
-    return "failed";
-  }
-  if (pull.status_state === null) {
-    throw new Error("A pull request of the newest round has no status.");
-  }
-  return pull.status_state;
-}
-
 async function writeStatus(
   client: GitHubClient,
   state: SetState,
@@ -170,7 +160,7 @@ async function writeSummaryComment(
     branch: state.set.branch,
     round: state.set.latest_round_number,
     head: pull.head_sha ?? live.head_sha,
-    status: summaryStatusOf(state.set, pull),
+    failed: state.set.status === "failed",
     reviewed: pull.reviewed !== false,
     openOfPull: state.openCounts.ofPull(pull.repository, pull.number),
     openOfSet: state.openCounts.total(),

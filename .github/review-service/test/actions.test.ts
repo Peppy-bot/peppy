@@ -77,8 +77,10 @@ describe("a Will not fix mark", () => {
   it("updates the comment of each pull request of the set", async () => {
     await harness.submit(WRITER, markPath(peppyFinding), [["reason", "Intended."]]);
 
-    expect(harness.github.commentsOf("peppy", 12)[0]?.body).toContain('"open_pr":0,"open_set":1');
-    expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain('"open_pr":1,"open_set":1');
+    expect(harness.github.commentsOf("peppy", 12)[0]?.body).toContain("Open findings of this pull request: 0.");
+    expect(harness.github.commentsOf("peppy", 12)[0]?.body).toContain("Open findings in the other pull requests of the set: 1.");
+    expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain("Open findings of this pull request: 1.");
+    expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain("Open findings in the other pull requests of the set: 0.");
     expect(harness.github.comments.size).toBe(2);
     expect(harness.github.requestsTo("POST", /\/statuses\//)).toEqual([]);
   });
@@ -243,7 +245,8 @@ describe("a reopen", () => {
       "The review of the set has open findings.",
     ]);
     expect((await readPulls(env.DB, SET_KEY)).map((pull) => pull.approved_sha)).toEqual([null, null]);
-    expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain('"open_pr":0,"open_set":1');
+    expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain("Open findings of this pull request: 0.");
+    expect(harness.github.commentsOf("nodes-hub", 7)[0]?.body).toContain("Open findings in the other pull requests of the set: 1.");
   });
 
   it("is accepted for the user who opened the pull request of the finding, with a token for metadata alone", async () => {
