@@ -18,4 +18,6 @@ def last_lines(lines: list[str], count: int) -> list[str]:
 def first_lines(lines: list[str], count: int) -> list[str]:
     """Return the first `count` lines of `lines`, and no line when `count` is 0
     or less."""
+    if count <= 0:
+        return []
     return lines[:count]
