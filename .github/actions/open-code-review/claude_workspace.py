@@ -18,7 +18,9 @@ Claude only reads, and nothing of a pull request can change what it runs:
   prompt, and the rules of the review are in the prompt alone.
 
 The model, the effort and the version of the CLI are pinned, so that a change
-of a default or a new release does not change the reviewer. Standard library
+of a default or a new release does not change the reviewer. The CLI runs at
+its default effort when it does not know the value of `--effort`, and says so
+on its standard error alone: such a run fails the review. Standard library
 only: the run uses the python3 and the git of its runner.
 """
 
@@ -164,10 +166,19 @@ def claude_environment(environment: Mapping[str, str]) -> dict[str, str]:
 
 
 USAGE_LIMIT = re.compile(r"usage limit|limit reached|rate limit", re.IGNORECASE)
+# The warning of the CLI when it does not know the value of `--effort`. The
+# CLI then runs at the default effort of the model and exits as usual.
+IGNORED_EFFORT = re.compile(r"Unknown --effort value")
 
 
 def parse_envelope(returncode: int, stdout: str, stderr: str) -> object:
-    """The structured answer in the JSON envelope that the CLI prints."""
+    """The structured answer in the JSON envelope that the CLI prints, of a
+    run at the pinned effort."""
+    if IGNORED_EFFORT.search(stderr):
+        raise ReviewFailure(
+            f"The Claude CLI did not take the effort `{CLAUDE_EFFORT}` and ran at its "
+            "default effort: the log of the run gives its warning."
+        )
     try:
         envelope = json.loads(stdout)
     except json.JSONDecodeError:

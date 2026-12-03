@@ -119,7 +119,7 @@ class Claude(unittest.TestCase):
         pairs = [command[index : index + 2] for index in range(len(command) - 1)]
         for pair in (
             ["--model", claude_workspace.CLAUDE_MODEL],
-            ["--effort", claude_workspace.CLAUDE_EFFORT],
+            ["--effort", "xhigh"],
             ["--tools", "Read Grep Glob"],
             ["--allowed-tools", "Read Grep Glob"],
             ["--permission-mode", "dontAsk"],
@@ -202,6 +202,37 @@ class Claude(unittest.TestCase):
         )
         self.assertEqual(
             claude_workspace.parse_envelope(0, envelope, ""), {"findings": []}
+        )
+
+    def test_a_run_that_the_cli_moved_to_its_default_effort_fails_the_review(self):
+        # The warning of CLI 2.1.327 for a value of `--effort` that it does not
+        # know. It then runs at the default effort and exits 0.
+        warning = (
+            "Warning: Unknown --effort value 'bogus' \u2014 ignoring it and using "
+            "the default effort. Valid values: low, medium, high, xhigh, max.\n"
+        )
+        envelope = json.dumps(
+            {"is_error": False, "structured_output": {"findings": []}}
+        )
+        for case, returncode, stdout in (
+            ("a valid answer", 0, envelope),
+            ("a failed run", 1, json.dumps({"is_error": True, "result": "x"})),
+        ):
+            with self.subTest(case=case), self.assertRaises(ReviewFailure) as failed:
+                claude_workspace.parse_envelope(returncode, stdout, warning)
+            self.assertEqual(
+                str(failed.exception),
+                "The Claude CLI did not take the effort `xhigh` and ran at its default "
+                "effort: the log of the run gives its warning.",
+            )
+
+    def test_another_text_on_the_standard_error_keeps_a_valid_answer(self):
+        envelope = json.dumps(
+            {"is_error": False, "structured_output": {"findings": []}}
+        )
+        self.assertEqual(
+            claude_workspace.parse_envelope(0, envelope, "Warning: something else.\n"),
+            {"findings": []},
         )
 
     def test_a_failure_of_the_cli_fails_the_review_with_its_cause(self):
