@@ -2454,10 +2454,13 @@ PLAN_COMMAND = f"python3 {PARENT_SCRIPT} plan"
 REVIEW_REPOSITORIES_COMMAND = f"python3 {SCRIPT} repositories"
 REVIEW_PLAN_COMMAND = f"python3 {SCRIPT} plan"
 # The workflow of each reviewed repository, which check/action.yml checks in
-# the checkout of the job.
+# the checkout of the job against the form of the visibility of the
+# repository, which the step reads from the event of the run.
 WORKFLOW_PATH = ".github/workflows/open-code-review.yml"
+CHECK_VISIBILITY_LINE = "VISIBILITY: ${{ github.event.repository.visibility }}"
 CHECK_COMMAND = (
-    f'python3 {PARENT_SCRIPT} check-workflow "$GITHUB_WORKSPACE/{WORKFLOW_PATH}"'
+    f"python3 {PARENT_SCRIPT} check-workflow"
+    f' --visibility "$VISIBILITY" "$GITHUB_WORKSPACE/{WORKFLOW_PATH}"'
 )
 # The artifact of the run that carries the files of the review step from the
 # review job to the report job.
@@ -2573,10 +2576,41 @@ class WorkflowForm:
     exclusions: Mapping[str, tuple[str, ...]]
 
 
+class Visibility(Enum):
+    """The visibility of a repository, as each event of its workflows gives
+    it (`github.event.repository.visibility`)."""
+
+    PUBLIC = "public"
+    PRIVATE = "private"
+
+
+def parse_visibility(text: str) -> Visibility:
+    try:
+        return Visibility(text)
+    except ValueError:
+        names = " or ".join(visibility.value for visibility in Visibility)
+        raise argparse.ArgumentTypeError(
+            f"`{text}` is not the visibility of a repository: {names}"
+        ) from None
+
+
+# The runner of each job of a review but the review job: the smallest runner.
+# A GitHub-hosted runner costs nothing in a public repository, and in a
+# private one each of its minutes counts against the minutes that the plan of
+# the organization includes, so a job of a private repository runs on the
+# smallest runner class of RunsOn, on spot in attempts 1 and 2 of its run.
+SMALL_RUNNER_LINES = {
+    Visibility.PUBLIC: "runs-on: ubuntu-slim",
+    Visibility.PRIVATE: (
+        "runs-on: runs-on=${{ github.run_id }}/runner=ci-small"
+        "${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}"
+    ),
+}
 # The time limits of the jobs, which test_open_code_review.py checks against
 # the steps of their actions: the review job above the sum of the limits of
-# the steps of its action, and each other job above the limits of its steps
-# and below the 15 minutes of ubuntu-slim.
+# the steps of its action, and each other job above the limits of its steps.
+# The jobs `author` and `start` run on ubuntu-slim in a public repository, so
+# their limits are also below the 15 minutes of ubuntu-slim.
 AUTHOR_JOB_MINUTES = 5
 START_JOB_MINUTES = 8
 PLAN_JOB_MINUTES = 8
@@ -2595,26 +2629,31 @@ APP_JOB_LINES = (
     f"client-id: ${{{{ secrets.{OCR_APP_SECRETS[0]} }}}}",
     f"private-key: ${{{{ secrets.{OCR_APP_SECRETS[1]} }}}}",
 )
-# The workflow `OpenCodeReview` of each reviewed repository, which
-# check-workflow checks: test_open_code_review.py for the workflow of peppy,
-# and the action open-code-review/check in the CI of each other repository,
-# whose workflow runs the actions of peppy at `dev`.
-#
-# The job `author` takes the events of a review and the departure of a pull
-# request from its set on the smallest runner, and reads the permission of the
-# author with the token of the job. It holds no secret: it runs for each event
-# that its condition takes, a pull request from a fork too. The job `start`
-# runs after it, only for an event that starts a review, on the smallest
-# runner, and sends the event of the review with a token of the App.
-WORKFLOW_FORM = WorkflowForm(
-    lines=(
-        "name: OpenCodeReview",
-        (
-            'run-name: "OpenCodeReview of #${{ github.event.pull_request.number '
-            '|| github.event.issue.number }}"'
+
+
+def workflow_form(visibility: Visibility) -> WorkflowForm:
+    """The form of the workflow `OpenCodeReview` of a reviewed repository of
+    this visibility, which check-workflow checks: test_open_code_review.py for
+    the workflow of peppy, and the action open-code-review/check in the CI of
+    each other repository, whose workflow runs the actions of peppy at `dev`.
+
+    The job `author` takes the events of a review and the departure of a pull
+    request from its set on the smallest runner, and reads the permission of
+    the author with the token of the job. It holds no secret: it runs for each
+    event that its condition takes, a pull request from a fork too. The job
+    `start` runs after it, only for an event that starts a review, on the
+    smallest runner, and sends the event of the review with a token of the
+    App. The smallest runner of the repository is the one of its visibility
+    (SMALL_RUNNER_LINES)."""
+    return WorkflowForm(
+        lines=(
+            "name: OpenCodeReview",
+            (
+                'run-name: "OpenCodeReview of #${{ github.event.pull_request.number '
+                '|| github.event.issue.number }}"'
+            ),
         ),
-    ),
-    events="""on:
+        events="""on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited, closed, converted_to_draft]
   issue_comment:
@@ -2622,46 +2661,48 @@ WORKFLOW_FORM = WorkflowForm(
 
 permissions: {}
 """,
-    jobs={
-        "author": (
-            "open-code-review/author",
-            (
-                "github.event_name == 'pull_request_target'",
-                "&& (github.event.action != 'edited' || github.event.changes.base)",
-                "&& github.event.pull_request.user.type != 'Bot'",
-                "github.event.action == 'converted_to_draft'",
-                "|| (github.event.action == 'closed' && !github.event.pull_request.merged)",
-                "|| (github.event.action != 'closed' && !github.event.pull_request.draft)",
-                "github.event_name == 'issue_comment'",
-                "&& github.event.issue.pull_request",
-                "&& github.event.issue.state == 'open'",
-                "&& github.event.comment.user.type != 'Bot'",
-                f"&& startsWith(github.event.comment.body, '{COMMENT_COMMAND}')",
-                "runs-on: ubuntu-slim",
-                f"timeout-minutes: {AUTHOR_JOB_MINUTES}",
-                "permissions:",
-                "contents: read",
-                "review: ${{ steps.author.outputs.review }}",
-                "- id: author",
+        jobs={
+            "author": (
+                "open-code-review/author",
+                (
+                    "github.event_name == 'pull_request_target'",
+                    "&& (github.event.action != 'edited' || github.event.changes.base)",
+                    "&& github.event.pull_request.user.type != 'Bot'",
+                    "github.event.action == 'converted_to_draft'",
+                    "|| (github.event.action == 'closed' && !github.event.pull_request.merged)",
+                    "|| (github.event.action != 'closed' && !github.event.pull_request.draft)",
+                    "github.event_name == 'issue_comment'",
+                    "&& github.event.issue.pull_request",
+                    "&& github.event.issue.state == 'open'",
+                    "&& github.event.comment.user.type != 'Bot'",
+                    f"&& startsWith(github.event.comment.body, '{COMMENT_COMMAND}')",
+                    SMALL_RUNNER_LINES[visibility],
+                    f"timeout-minutes: {AUTHOR_JOB_MINUTES}",
+                    "permissions:",
+                    "contents: read",
+                    "review: ${{ steps.author.outputs.review }}",
+                    "- id: author",
+                ),
             ),
-        ),
-        "start": (
-            "open-code-review/start",
-            (
-                "needs: author",
-                "if: needs.author.outputs.review == 'true'",
-                "runs-on: ubuntu-slim",
-                f"timeout-minutes: {START_JOB_MINUTES}",
-                *APP_JOB_LINES,
-                "permissions: {}",
+            "start": (
+                "open-code-review/start",
+                (
+                    "needs: author",
+                    "if: needs.author.outputs.review == 'true'",
+                    SMALL_RUNNER_LINES[visibility],
+                    f"timeout-minutes: {START_JOB_MINUTES}",
+                    *APP_JOB_LINES,
+                    "permissions: {}",
+                ),
             ),
-        ),
-    },
-    exclusions={
-        "author": ("CLAUDE_CODE_OAUTH_TOKEN", *OCR_APP_SECRETS, "environment:"),
-        "start": ("CLAUDE_CODE_OAUTH_TOKEN",),
-    },
-)
+        },
+        exclusions={
+            "author": ("CLAUDE_CODE_OAUTH_TOKEN", *OCR_APP_SECRETS, "environment:"),
+            "start": ("CLAUDE_CODE_OAUTH_TOKEN",),
+        },
+    )
+
+
 # The workflow `OpenCodeReview set` of SET_REVIEW_REPOSITORY
 # (SET_WORKFLOW_PATH), which check-set-workflow checks in the CI of that
 # repository. Its runs carry the name from which the merge-set bot reads the
@@ -2684,6 +2725,8 @@ permissions: {}
 # that a later review of its key replaced, which reports in its place, and a
 # job at its time limit: the head then has no status, and the required check
 # waits for the next review. Each job gives its token no permission.
+# SET_REVIEW_REPOSITORY is private, so the smallest runner of the jobs `plan`
+# and `report` is the one of a private repository.
 SET_WORKFLOW_FORM = WorkflowForm(
     lines=(
         "name: OpenCodeReview set",
@@ -2703,7 +2746,7 @@ permissions: {{}}
             "open-code-review/plan",
             (
                 f"if: github.actor == '{OCR_APP_LOGIN}'",
-                "runs-on: ubuntu-slim",
+                SMALL_RUNNER_LINES[Visibility.PRIVATE],
                 f"timeout-minutes: {PLAN_JOB_MINUTES}",
                 *APP_JOB_LINES,
                 "permissions: {}",
@@ -2742,7 +2785,7 @@ permissions: {{}}
                 "&& needs.review.outputs.pulls != '[]'",
                 "group: open-code-review-report-${{ needs.plan.outputs.key }}",
                 "cancel-in-progress: false",
-                "runs-on: ubuntu-slim",
+                SMALL_RUNNER_LINES[Visibility.PRIVATE],
                 f"timeout-minutes: {REPORT_JOB_MINUTES}",
                 *ENVIRONMENT_LINES,
                 "permissions: {}",
@@ -2785,7 +2828,7 @@ def uses_action(job: str, action: str) -> bool:
     return f"uses: $/{path}" in lines or f"uses: Peppy-bot/peppy/{path}@dev" in lines
 
 
-def workflow_problems(text: str, form: WorkflowForm = WORKFLOW_FORM) -> list[str]:
+def workflow_problems(text: str, form: WorkflowForm) -> list[str]:
     """What a workflow that runs the actions lacks or holds against its form
     and WRITE_PERMISSION; none when it agrees with each of them."""
     lines = {line.strip() for line in text.splitlines()}
@@ -2830,7 +2873,7 @@ def workflow_problems(text: str, form: WorkflowForm = WORKFLOW_FORM) -> list[str
     return problems
 
 
-def check_workflow(workflow: Path, form: WorkflowForm = WORKFLOW_FORM) -> int:
+def check_workflow(workflow: Path, form: WorkflowForm) -> int:
     problems = workflow_problems(workflow.read_text(), form)
     for problem in problems:
         claude_workspace.error(f"{workflow}: {problem}")
@@ -3303,12 +3346,20 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     commands.add_parser(
         "plan", help="Give the set to review in the outputs of the step."
     )
-    for name, text in (
-        ("check-workflow", "Check the workflow `OpenCodeReview` of a repository."),
-        ("check-set-workflow", "Check the workflow `OpenCodeReview set`."),
-    ):
-        command = commands.add_parser(name, help=text)
-        command.add_argument("workflow", type=Path)
+    check = commands.add_parser(
+        "check-workflow", help="Check the workflow `OpenCodeReview` of a repository."
+    )
+    check.add_argument(
+        "--visibility",
+        type=parse_visibility,
+        required=True,
+        help="The visibility of the repository: public or private.",
+    )
+    check.add_argument("workflow", type=Path)
+    check_set = commands.add_parser(
+        "check-set-workflow", help="Check the workflow `OpenCodeReview set`."
+    )
+    check_set.add_argument("workflow", type=Path)
     return parser.parse_args(argv)
 
 
@@ -3328,7 +3379,9 @@ def main(argv: Sequence[str]) -> int:
         case "plan":
             return plan_command()
         case "check-workflow":
-            return check_workflow(arguments.workflow)
+            return check_workflow(
+                arguments.workflow, workflow_form(arguments.visibility)
+            )
         case "check-set-workflow":
             return check_workflow(arguments.workflow, SET_WORKFLOW_FORM)
 
