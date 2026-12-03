@@ -80,7 +80,7 @@ sha256 = "b756cf9e5949afa5e7e4612f81b6e3e08ff02dc567f3c4d91d3a9d125d5c6235"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "The Core Node"
-sha256 = "baba823c8af5a1fbf6686b882211034be00545109c6300c014d6b6415a45ff78"
+sha256 = "48ebbeea70d261b69cbf3372509d20b8636354e1eb2b0d012064d9d46056f5f3"
 
 [[segment.source]]
 page = "quickstart.mdx"
@@ -201,7 +201,7 @@ sha256 = "c68ee69e8b8d4bf7e07d2deb3eedd03cb97d210e7755d1412ec46f7a1bb87a86"
 [[segment.source]]
 page = "advanced_guides/node_or_library.mdx"
 section = "Make it a node"
-sha256 = "9162e76465da177dc6c8c0a1ae276cb5b2d7beb3d8ad4977251e9ab3af5215bf"
+sha256 = "830e6bce8604846df73d61497a8cc1cb1bd7d9dd99cd751279953d8e699957a2"
 
 [[segment.voice]]
 id = "act"
@@ -458,7 +458,7 @@ sha256 = "3062b97f349fc47a2879366050edb77b65196b370a2ea22cc82ef8524780a2e5"
 [[segment.source]]
 page = "advanced_guides/testing.mdx"
 section = "Testing"
-sha256 = "e534bba3583a331126ca33cbd9ccd9dcb460e34eab8df3fee149006829ea77f0"
+sha256 = "78c7bbf25a91489f008e738a793ff47ef4a40d5fa6fb51d2f1f649420e1023f8"
 
 [[segment.source]]
 page = "advanced_guides/testing.mdx"
@@ -640,7 +640,7 @@ sha256 = "278e14be3f3b749def507e275e01480fa0f9a689f4ec42ba94a7f7d8afff84bc"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "The Core Node"
-sha256 = "baba823c8af5a1fbf6686b882211034be00545109c6300c014d6b6415a45ff78"
+sha256 = "48ebbeea70d261b69cbf3372509d20b8636354e1eb2b0d012064d9d46056f5f3"
 
 [[segment.source]]
 page = "reference/concepts.mdx"
@@ -1135,12 +1135,12 @@ sha256 = "c533ea585556b3d7f1f484af28c83feb56a0b7f07349a0cf87ffd1eb72121f51"
 [[segment.source]]
 page = "reference/concepts.mdx"
 section = "The Core Node"
-sha256 = "baba823c8af5a1fbf6686b882211034be00545109c6300c014d6b6415a45ff78"
+sha256 = "48ebbeea70d261b69cbf3372509d20b8636354e1eb2b0d012064d9d46056f5f3"
 
 [[segment.source]]
 page = "reference/coming_from_ros2.mdx"
 section = "Several machines"
-sha256 = "33477ad1ff11905fc5885c746a45d52f9b70bfe26244304a73a199bf4e0ec4d8"
+sha256 = "a9c13559bfa5f9885a6e7423f95c47a292cf0ce3b900d364fbff583db4e7817a"
 
 [[segment.voice]]
 id = "problem"
