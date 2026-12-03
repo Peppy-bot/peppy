@@ -1411,6 +1411,36 @@ mod tests {
         );
     }
 
+    /// The update to a release whose archive has no `bin/honezd`, a pinned
+    /// downgrade also, stops before it stops the daemon or changes the
+    /// installation.
+    #[test]
+    fn a_pinned_release_without_honezd_leaves_the_installation_as_it_is() {
+        let installation = Installation::new();
+        let server = MockServer::start();
+        mock_release(
+            &server,
+            "v0.38.0",
+            archive::test_support::build_tgz(&[("./bin/peppy", b"v38-peppy", 0o755)]),
+        );
+        let env = installation.env_with_running_service(&server, Some("v0.39.0"));
+        let mut runner = ScriptedRunner::reporting("peppy v0.38.0");
+        let cmd = UpdateCommand {
+            version: Some(ReleaseVersion::parse("v0.38.0").unwrap()),
+            yes: true,
+            ..update()
+        };
+
+        let err = run(&installation, &cmd, &env, &mut runner)
+            .expect_err("a release without honezd is refused");
+
+        assert!(err.to_string().contains("`bin/honezd`"), "{err}");
+        assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+        assert_eq!(installation.read("peppy"), "old-peppy");
+        assert_eq!(installation.read("honezd"), "old-honezd");
+        assert_eq!(installation.names(), ["capnp", "honezd", "peppy"]);
+    }
+
     #[test]
     fn poll_until_ready_retries_until_success_and_reports_timeout_deterministically() {
         use std::cell::Cell;

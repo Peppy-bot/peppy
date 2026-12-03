@@ -314,13 +314,17 @@ fn document_path(dirs: &PeppyDirs) -> PathBuf {
     dirs.peer_dir().join(ENROLLMENT_FILE)
 }
 
-/// What the user does when the enrollment in `peer_dir` cannot be read.
-/// `peppy platform enroll` reads the enrollment before it writes a new one,
-/// and the daemon that it needs does not start with an unreadable enrollment,
-/// so the directory goes first, as `peppy platform unenroll` removes it.
+/// What the user does when the enrollment in `peer_dir` cannot be read, the
+/// steps of `peppy platform unenroll` by hand. `unenroll` and `enroll` read
+/// the enrollment first, and the daemon that `enroll` needs does not start
+/// with an unreadable enrollment, so the user deletes the directory. The peer
+/// of the enrollment stays on the platform and holds a slot of the router, and
+/// each enrollment adds a peer, so the user also removes that peer on the
+/// router page of the project in the web app.
 fn remedy_in(peer_dir: &Path) -> String {
     format!(
-        "delete the directory {} and run `peppy platform enroll`",
+        "remove the peer of this machine on the router page of its project in the web app, \
+         delete the directory {} and run `peppy platform enroll`",
         peer_dir.display()
     )
 }
@@ -859,8 +863,9 @@ mod tests {
 
     /// Every way the directory can be present but unusable fails the load with
     /// the remedy named, rather than reaching the daemon's router. The remedy
-    /// deletes the directory first: `peppy platform enroll` reads the
-    /// enrollment before it writes one, so "enroll again" alone cannot run.
+    /// is the unenroll by hand and then the enroll: `peppy platform enroll`
+    /// reads the enrollment before it writes one, so "enroll again" alone
+    /// cannot run, and the peer of the old enrollment stays on the platform.
     #[test]
     fn a_broken_enrollment_fails_the_load_naming_enroll() {
         let dir = tempfile::tempdir().unwrap();
@@ -869,7 +874,8 @@ mod tests {
         let document_file = dirs.peer_dir().join(ENROLLMENT_FILE);
         let good = std::fs::read_to_string(&document_file).unwrap();
         let remedy = format!(
-            "delete the directory {} and run `peppy platform enroll`",
+            "remove the peer of this machine on the router page of its project in the web \
+             app, delete the directory {} and run `peppy platform enroll`",
             dirs.peer_dir().display()
         );
         assert_eq!(unreadable_remedy(&dirs), remedy);

@@ -380,6 +380,12 @@ session; a machine that cannot sign in can delete only its local enrollment
 with `--local-only` and have the peer removed from the web app. The same
 restart prompt and `--yes` bypass apply as for `enroll`.
 
+When the enrollment of this machine cannot be read, the daemon does not start,
+and `unenroll` and `enroll` stop, because each reads the enrollment first. The
+error then gives the steps of `unenroll` by hand: remove the peer of this
+machine on the router page of its project in the web app, delete
+`~/.peppy/conf/peer/`, and run `peppy platform enroll`.
+
 The cloud router reads its trust anchors when it starts. It refuses the removed
 peer, and frees its slot, from its next restart. The platform does not restart
 a router by itself: the command prints each change that waits and the `router
