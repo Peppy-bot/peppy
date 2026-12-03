@@ -142,7 +142,6 @@ class Detection(unittest.TestCase):
         # The install tests start for install.sh alone.
         for path in (
             ".github/workflows/tests.yml",
-            ".github/runs-on.yml",
             ".github/actions/rust-build-env/action.yml",
         ):
             with self.subTest(path=path):

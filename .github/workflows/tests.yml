@@ -42,9 +42,11 @@ env:
 # RUNNER_TEMP: 100 GB for the multi-daemon suite, whose Docker and apptainer
 # images peak near 45 GB, 80 GB for the workspace suite (36 GB), 60 GB for
 # the docs suite (25 GB), and 50 GB for the others (13 GB or less). The
-# shapes are labels on the org runner rather than a runner of
-# .github/runs-on.yml because RunsOn reads that file from dev only, so a pull
-# request could not change or test them.
+# shapes are labels on the org runner. The runners are defined in the RunsOn
+# org config (.github/runs-on.yml of Peppy-bot/.github-private), and this
+# repository has no runner config of its own, because RunsOn reads that file
+# of a public repository from dev only, so a pull request could not change or
+# test it.
 #
 # Each cargo job keeps its build cache on a sticky disk of its own (the
 # cargo-cache action): the target directory as the suite's last run left it,
@@ -69,7 +71,7 @@ env:
 #
 # From attempt 3 of a run, each RunsOn job runs on demand and not on spot,
 # because RunsOn runs an interrupted job again only after attempt 1 or 2 (see
-# .github/runs-on.yml).
+# the RunsOn org config, .github/runs-on.yml of Peppy-bot/.github-private).
 #
 # install-script and install-script-aarch64 run install.sh, and boot a stock
 # image of RunsOn (see install-tests.yml). install.sh changes the machine it
@@ -519,7 +521,7 @@ jobs:
   # Builds the release archive of this change for aarch64 Linux, natively on
   # Graviton, as install-archive builds the x86_64 one. No hub reads it, so
   # it builds only for install-script-aarch64, when scripts/install.sh
-  # changed. release-arm64 (.github/runs-on.yml) is the runner that boots
+  # changed. release-arm64 (RunsOn org config) is the runner that boots
   # peppy-ubuntu24-aarch64; the labels give this job the disk and the sticky
   # disk of install-archive.
   install-archive-aarch64:

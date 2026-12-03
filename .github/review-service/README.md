@@ -20,6 +20,21 @@ The badge of a finding is the badge of OpenCodeReview: a shields.io image with t
 - A user with write access to the repository of a finding marks the finding "Will not fix" with a reason, reopens a marked finding, or applies selected suggestions. The service does the change at once, with no GitHub Actions run.
 - Each user with write access to the repository of a finding marks it "Will not fix" or reopens it, the user who opened its pull request too: the review is a reviewer whose findings the author can decline. A mark closes the finding for the approval of the App, and the page of the set keeps the user and the reason of each mark.
 
+## Approval of the App
+
+The App approves only in the repositories of a set: peppy, public-peppy-libs, the hubs and platform (`REPOSITORIES` in `src/constants.ts`). It never approves a pull request of infraops, of landing-page or of `peppy-superproject`: a person approves it. The App never requests changes.
+
+The App approves a pull request when each of these conditions is true:
+
+- the pull request is open, is not a draft, and goes into the integration branch of its repository,
+- the newest report of its set is a round that gave the status `success` to each pull request of the set,
+- the newest round read the head of the pull request,
+- no finding of the set is open.
+
+A pull request that changes only files that the review does not read, such as lockfiles and Markdown, has nothing to review, and the App approves it as a pull request with no finding. The service decides the approval after each report and after each mark or reopen of a finding, so the App approves at once when a user marks the last open finding of a set.
+
+When a finding of a set is open again (a new round finds one, or a user reopens a marked finding), the service dismisses the approval of the App on each pull request of the set. When the newest report of a set is not a complete round, the service dismisses each approval of the App on a commit that is not the head of its pull request. The merge-set bot (`.github/merge-set/merge_set.py`) also dismisses an approval of the App when the head of the pull request moves away from the approved commit, unless the head differs from that commit by a clean merge of its base alone.
+
 ## Routes
 
 CI endpoints, with `Authorization: Bearer <token>`:

@@ -19,9 +19,10 @@ name: Install tests
 # ubuntu24-full-arm64 on aarch64. Each is compatible with the GitHub runner
 # image of Ubuntu 24.04. A peppy CI image is provisioned for builds and
 # carries what install.sh is there to install, so the install-test action
-# refuses it. Each label names a runner of .github/runs-on.yml, because RunsOn
-# sets the EC2 tags of an instance from a runner definition only, and replaces
-# the image and the size of that runner.
+# refuses it. Each label names a runner of the RunsOn org config
+# (.github/runs-on.yml of Peppy-bot/.github-private), because RunsOn sets the
+# EC2 tags of an instance from a runner definition only, and replaces the
+# image and the size of that runner.
 #
 # The quickstart test launches the quickstart on a machine with no cache, so
 # each node of the launch builds from nothing. Thus each instance has the
@@ -34,7 +35,7 @@ name: Install tests
 # images of the container tests.
 #
 # Each instance is a spot instance in attempts 1 and 2 of the run, and an
-# on-demand instance from attempt 3 (see .github/runs-on.yml).
+# on-demand instance from attempt 3 (see the RunsOn org config).
 on:
   workflow_call:
     inputs:
