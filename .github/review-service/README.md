@@ -18,7 +18,7 @@ The badge of a finding is the badge of OpenCodeReview: a shields.io image with t
 - The set page (`/sets/<key>/`) shows the newest round of a set: its pull requests, its warnings, its earlier rounds and its findings.
 - The round page (`/sets/<key>/rounds/<n>/`) shows what one round read, the findings that it reported first and the findings that it judged addressed.
 - A user with write access to the repository of a finding marks the finding "Will not fix" with a reason, reopens a marked finding, or applies selected suggestions. The service does the change at once, with no GitHub Actions run.
-- The user who opened a pull request cannot mark its findings "Will not fix": a mark closes a finding for the approval of the App, and the author of a change does not clear a finding of it alone. Another user with write access marks it, or a member of `peppy-super-admin` approves the pull request. The author can reopen a marked finding.
+- Each user with write access to the repository of a finding marks it "Will not fix" or reopens it, the user who opened its pull request too: the review is a reviewer whose findings the author can decline. A mark closes the finding for the approval of the App, and the page of the set keeps the user and the reason of each mark.
 
 ## Routes
 
@@ -40,7 +40,7 @@ Browser routes:
 | `GET /` | The dashboard. Query: `repository`, `state`, `page`. |
 | `GET /sets/<key>/` | The set page. |
 | `GET /sets/<key>/rounds/<n>/` | The round page. |
-| `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. Refused with 403 for the user who opened the pull request of the finding. |
+| `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. |
 | `POST /sets/<key>/findings/<id>/reopen` | Reopens a marked finding. Form field: `reason`, which can be empty. |
 | `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. |
 | `GET /static/review.css`, `GET /static/review.js` | The stylesheet and the script of the pages. |
