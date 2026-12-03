@@ -12,6 +12,7 @@ use peppylib::messaging::{
 };
 use peppylib::runtime::CancellationToken;
 use peppylib::runtime::{NodeBuilder, StandaloneConfig};
+use peppylib::testing::DaemonBeats;
 use peppylib::types::Payload;
 use pmi::HonezAdapter;
 use std::assert_matches;
@@ -1279,6 +1280,214 @@ async fn daemon_sigint_runs_hooks_and_exits() {
     hook_rx
         .await
         .expect("shutdown hook should have run on SIGINT");
+}
+
+/// Set in the environment of the node process that
+/// [`node_process_whose_output_loses_its_reader`] runs.
+const LOST_OUTPUT_NODE_PROCESS: &str = "PEPPYLIB_TEST_LOST_OUTPUT_NODE";
+/// The line that the node process logs when its setup ends: its watchdog and
+/// its signal bridge run from then on.
+const LOST_OUTPUT_NODE_RUNS: &str = "the node whose output loses its reader runs";
+/// The per-boot instance id of a new daemon of the test core node.
+const NEW_DAEMON_INSTANCE_ID: &str = "test-core-new-boot";
+/// Hang guard only: a node process that stops ends the wait long before it.
+const NODE_PROCESS_STOP_BOUND: Duration = Duration::from_mins(1);
+
+/// The node process of the tests whose node loses the reader of its output: a
+/// node in daemon mode that logs to stdout through `tracing-subscriber`, as
+/// the Rust nodes of the hubs do. It runs only in the process that
+/// [`NodeProcess::spawn_running`] starts, which inherits the runtime config
+/// and the directory of the daemon stack of the test.
+#[test]
+fn node_process_whose_output_loses_its_reader() {
+    if std::env::var_os(LOST_OUTPUT_NODE_PROCESS).is_none() {
+        return;
+    }
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stdout)
+        .init();
+    NodeBuilder::new()
+        .run(async |_parameters: Parameters, _node_runner| {
+            tracing::info!("{LOST_OUTPUT_NODE_RUNS}");
+            Ok(())
+        })
+        .expect("the node stops cleanly");
+}
+
+/// A node in a process of its own, whose stdout and stderr go to one pipe that
+/// the test reads, as the daemon reads the output of each node it starts.
+struct NodeProcess {
+    child: std::process::Child,
+    output: Option<std::io::BufReader<std::io::PipeReader>>,
+}
+
+impl NodeProcess {
+    /// Starts [`node_process_whose_output_loses_its_reader`] in a process of
+    /// its own, and reads its output until its setup ends.
+    fn spawn_running() -> Self {
+        use std::io::BufRead as _;
+
+        let (reader, writer) = std::io::pipe().expect("a pipe for the output of the node");
+        let child = std::process::Command::new(
+            std::env::current_exe().expect("the path of this test binary"),
+        )
+        .args([
+            "--exact",
+            "node_process_whose_output_loses_its_reader",
+            "--nocapture",
+        ])
+        .env(LOST_OUTPUT_NODE_PROCESS, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(writer.try_clone().expect("a second end to write the pipe"))
+        .stderr(writer)
+        .spawn()
+        .expect("the node process starts");
+        let mut node = Self {
+            child,
+            output: Some(std::io::BufReader::new(reader)),
+        };
+        let output = node.output.as_mut().expect("the reader is kept");
+        let mut read = String::new();
+        loop {
+            let mut line = String::new();
+            let length = output
+                .read_line(&mut line)
+                .expect("the output of the node reads");
+            assert!(
+                length > 0,
+                "the node process ended before its setup ended:\n{read}"
+            );
+            read.push_str(&line);
+            if line.contains(LOST_OUTPUT_NODE_RUNS) {
+                return node;
+            }
+        }
+    }
+
+    /// Waits until the node process catches SIGTERM, so that a SIGTERM goes
+    /// to its signal bridge and not to the default action, which kills the
+    /// process. Reads the mask of caught signals (`SigCgt`) of the process.
+    /// Kills the process and fails if it does not catch SIGTERM within
+    /// [`NODE_PROCESS_STOP_BOUND`].
+    async fn wait_until_it_catches_sigterm(&mut self) {
+        let status_path = format!("/proc/{}/status", self.child.id());
+        let sigterm_bit = 1_u64 << (libc::SIGTERM - 1);
+        let deadline = Instant::now() + NODE_PROCESS_STOP_BOUND;
+        loop {
+            let status = std::fs::read_to_string(&status_path)
+                .expect("the status of the node process reads");
+            let caught = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigCgt:"))
+                .map(|mask| u64::from_str_radix(mask.trim(), 16).expect("SigCgt is a hex mask"))
+                .expect("the status names the caught signals");
+            if caught & sigterm_bit != 0 {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the node process does not catch SIGTERM {NODE_PROCESS_STOP_BOUND:?} after its setup ended"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Drops the reader of the output of the node, as a daemon that stops
+    /// with no teardown drops it.
+    fn drop_output_reader(&mut self) {
+        self.output = None;
+    }
+
+    /// Waits until the node process ends, and runs `meanwhile` before each
+    /// look. Kills the process and fails if it still runs after
+    /// [`NODE_PROCESS_STOP_BOUND`].
+    async fn wait_for_exit<F: AsyncFnMut()>(
+        &mut self,
+        mut meanwhile: F,
+    ) -> std::process::ExitStatus {
+        let deadline = Instant::now() + NODE_PROCESS_STOP_BOUND;
+        loop {
+            meanwhile().await;
+            if let Some(status) = self
+                .child
+                .try_wait()
+                .expect("the node process can be waited on")
+            {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the node process still runs {NODE_PROCESS_STOP_BOUND:?} after the reader of \
+                     its output went"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// Kills a node process that a failed test leaves running.
+impl Drop for NodeProcess {
+    fn drop(&mut self) {
+        if self.child.try_wait().is_ok_and(|status| status.is_none()) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// A node whose daemon stopped with no teardown has lost the reader of its
+/// output. When a new daemon of its core node beats, its watchdog stops it,
+/// and the node exits cleanly: no log line on the way panics.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_whose_output_lost_its_reader_stops_when_a_new_daemon_beats() {
+    // A grace that the test never reaches: only the beat of the new daemon
+    // can stop the node.
+    let stack = start_daemon_stack_with_lifecycle(TEST_NODE_PEPPY_CONFIG, |lifecycle| {
+        lifecycle.daemon_grace_secs = 3600;
+    })
+    .await;
+    let new_daemon = stack.connect_control_messenger().await;
+    let beats = DaemonBeats::declare(&new_daemon, TEST_CORE_NODE, NEW_DAEMON_INSTANCE_ID)
+        .await
+        .expect("the beat publisher of the new daemon is declared");
+
+    let mut node = NodeProcess::spawn_running();
+    node.drop_output_reader();
+    // The new daemon beats until the node stops, as a daemon beats.
+    let status = node
+        .wait_for_exit(async || {
+            beats.beat().await.expect("the beat is published");
+        })
+        .await;
+
+    assert!(status.success(), "the node exits cleanly, got {status:?}");
+}
+
+/// A node whose output lost its reader stops on SIGTERM, and exits cleanly:
+/// no log line on the way panics. Reads the caught signals in `/proc`.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_whose_output_lost_its_reader_stops_on_sigterm() {
+    let _stack = start_daemon_stack(TEST_NODE_PEPPY_CONFIG, None).await;
+
+    let mut node = NodeProcess::spawn_running();
+    node.wait_until_it_catches_sigterm().await;
+    node.drop_output_reader();
+    let pid = libc::pid_t::try_from(node.child.id()).expect("a pid fits pid_t");
+    // SAFETY: kill(2) of the child process that this test started and has not
+    // waited on, so its pid names no other process.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let status = node.wait_for_exit(async || {}).await;
+
+    assert!(status.success(), "the node exits cleanly, got {status:?}");
 }
 
 /// Standalone mode awaits hooks on cancellation too (it has no daemon, so the

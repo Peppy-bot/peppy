@@ -26,14 +26,20 @@
 //! token keeps the node: a read can miss a live token under load, so a token
 //! missing from a read is no evidence that the daemon lives.
 //!
-//! A clean ctrl+C / `systemctl stop` of the daemon kills its nodes immediately
-//! and never relies on this; this only handles an *uncatchable* daemon death
-//! (SIGKILL / OOM / crash) where the daemon runs no cleanup. A restart of the
-//! daemon's messaging router is not a new daemon: the daemon process keeps its
-//! instance id and its session, its beats resume inside the grace period, and
-//! its presence token comes back. Beats and presence tokens of another core
-//! node never reach the watchdog: both are filtered by the core node name on
-//! the wire.
+//! The daemon reads the stdout and stderr of the node, so a lost daemon is
+//! also a lost reader of the node's output, and a log line can fail to write.
+//! Before the watchdog logs on a beat of another daemon or on a loss, it
+//! points the output that lost its reader at /dev/null (see
+//! [`crate::lost_output`]), and it cancels the token before it logs the loss.
+//!
+//! A clean stop of the daemon (ctrl+C, `systemctl stop`, a closed terminal)
+//! kills its nodes immediately and never relies on this; this only handles an
+//! *uncatchable* daemon death (SIGKILL / OOM / crash) where the daemon runs no
+//! cleanup. A restart of the daemon's messaging router is not a new daemon:
+//! the daemon process keeps its instance id and its session, its beats resume
+//! inside the grace period, and its presence token comes back. Beats and
+//! presence tokens of another core node never reach the watchdog: both are
+//! filtered by the core node name on the wire.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -227,8 +233,12 @@ async fn run_watchdog<S: DaemonSignals>(
     let Some(loss) = loss else {
         return Ok(());
     };
-    tracing::warn!("{loss}; shutting down the node");
+    // The daemon that read the output of this node is gone, so a log line can
+    // fail to write: the output that lost its reader goes to /dev/null, and
+    // the cancel comes before the log line, so that no log line stops it.
+    crate::lost_output::discard_lost_output();
     cancellation_token.cancel();
+    tracing::warn!("{loss}; shutting down the node");
     Ok(())
 }
 
@@ -260,6 +270,10 @@ async fn watch_own_daemon<S: DaemonSignals>(
             DaemonSignal::Absent(daemon) if daemon == own => own_token_live = false,
             DaemonSignal::Present(_) | DaemonSignal::Absent(_) => {}
             DaemonSignal::Beat(other) => {
+                // A new daemon can mean that the own daemon is gone, and with
+                // it the reader of this node's output: the presence read and
+                // the collision below log.
+                crate::lost_output::discard_lost_output();
                 let own_lives = own_token_live || daemons.reads_present(&own).await;
                 if !own_lives {
                     return Some(DaemonLoss::Replaced { own, new: other });
@@ -280,14 +294,11 @@ async fn watch_own_daemon<S: DaemonSignals>(
 mod tests {
     use std::collections::VecDeque;
 
-    use config::node::{QoSProfile, TopicRetention};
-    use core_node_api::encoding::ClockTick;
-    use core_node_api::names::CORE_NODE_TAG;
     use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
 
     use super::*;
-    use crate::messaging::{SenderTarget, TopicMessenger};
     use crate::runtime::{Processor, STANDALONE_CORE_NODE, StandaloneConfig};
+    use crate::testing::DaemonBeats;
 
     /// A grace period no scripted test reaches unless it waits for it: a watch
     /// that ends under it ends for a signal, never for the timeout.
@@ -423,6 +434,93 @@ mod tests {
             token.is_cancelled(),
             "watchdog did not fire after the grace period"
         );
+    }
+
+    /// A writer whose each write panics, as the fmt layer of
+    /// `tracing-subscriber` does when a write fails and stderr has no reader
+    /// either.
+    struct PanickingWriter;
+
+    impl std::io::Write for PanickingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            panic!("the output of the node has no reader");
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Set in the environment of the process that
+    /// [`a_log_line_that_panics_does_not_keep_the_node_running`] starts.
+    const PANICKING_LOG_PROCESS: &str = "PEPPYLIB_TEST_PANICKING_LOG_PROCESS";
+
+    /// The watchdog cancels the token before it logs the loss: a log line
+    /// that panics, because the daemon that read the output of the node is
+    /// gone, does not keep the node running.
+    ///
+    /// The scenario runs in a process of its own (this test binary again,
+    /// with [`PANICKING_LOG_PROCESS`] set), whose global subscriber writes
+    /// through [`PanickingWriter`]. Tracing keeps one interest for each log
+    /// call site in a process, and other tests of this binary reach the same
+    /// call site with no subscriber, so a subscriber of one thread alone
+    /// cannot be sure to see the log line.
+    #[test]
+    fn a_log_line_that_panics_does_not_keep_the_node_running() {
+        if std::env::var_os(PANICKING_LOG_PROCESS).is_some() {
+            cancel_with_a_log_line_that_panics();
+            return;
+        }
+        let output = std::process::Command::new(
+            std::env::current_exe().expect("the path of this test binary"),
+        )
+        .args([
+            "--exact",
+            "services::daemon_watchdog::tests::a_log_line_that_panics_does_not_keep_the_node_running",
+        ])
+        .env(PANICKING_LOG_PROCESS, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the process of the scenario runs");
+        assert!(
+            output.status.success(),
+            "the scenario fails in its process: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    /// The scenario of [`a_log_line_that_panics_does_not_keep_the_node_running`]:
+    /// a watchdog with no beat reaches its grace while each log line panics.
+    fn cancel_with_a_log_line_that_panics() {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| PanickingWriter)
+                .finish(),
+        )
+        .expect("the process has no other subscriber");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let token = CancellationToken::new();
+            let grace = Duration::from_secs(120);
+            let watch = tokio::spawn(run_watchdog(NoSignals, daemon(OWN), grace, token.clone()));
+
+            tokio::time::advance(grace + Duration::from_secs(1)).await;
+            let ended = watch.await;
+
+            assert!(
+                ended.is_err_and(|error| error.is_panic()),
+                "the log line of the loss panics"
+            );
+            assert!(
+                token.is_cancelled(),
+                "the token is cancelled before the log line"
+            );
+        });
     }
 
     /// While beats keep arriving inside the window, the watchdog never fires,
@@ -691,30 +789,16 @@ mod tests {
         (node_runner, messenger)
     }
 
-    /// Publishes one beat the way a daemon does: on the target of its core
-    /// node, under its per-boot instance id, on the default link.
+    /// Publishes one beat the way a daemon does (see [`DaemonBeats`]).
     async fn publish_daemon_beat(
         messenger: &MessengerHandle,
         core_node: &str,
         daemon_instance_id: &str,
     ) {
-        let publisher = TopicMessenger::declare_publisher(
-            messenger,
-            core_node,
-            daemon_instance_id,
-            SenderTarget::node(core_node, CORE_NODE_TAG).expect("a valid target"),
-            None,
-            TopicId::DaemonHeartbeat.name(),
-            QoSProfile::SensorData,
-            TopicRetention::LiveOnly,
-        )
-        .await
-        .expect("the beat publisher is declared");
-        let beat = ClockTick::new(ClockTick::MIN_TIME_NS)
-            .encode()
-            .expect("the beat encodes");
-        publisher
-            .publish(beat)
+        DaemonBeats::declare(messenger, core_node, daemon_instance_id)
+            .await
+            .expect("the beat publisher is declared")
+            .beat()
             .await
             .expect("the beat is published");
     }

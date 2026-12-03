@@ -9,7 +9,7 @@ use tracing::{error, info};
 use crate::builder::{ServeCommandBuilder, enrollment_of, machine_certificate_of};
 use crate::error::{Error, Result};
 use crate::messaging_engine::MessagingEngine;
-use crate::shutdown_signal::ShutdownSignal;
+use crate::shutdown_signal::{Hangup, ShutdownSignal};
 use daemon_config::consts::PeppyDirs;
 use tokio_util::sync::CancellationToken;
 
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 /// supervisor loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeOutcome {
-    /// A real stop (SIGINT/SIGTERM, `peppy service stop`, or all tasks done):
+    /// A real stop (SIGINT/SIGTERM/SIGHUP, `peppy service stop`, or all tasks done):
     /// the daemon exits 0 and the supervisor (systemd/launchd) leaves it stopped.
     Stop,
     /// An identity change (enroll or unenroll) requested an in-process
@@ -150,7 +150,7 @@ impl Serve {
         self
     }
 
-    pub(crate) fn execute(self) -> Result<ServeOutcome> {
+    pub(crate) fn execute(self, hangup: Hangup) -> Result<ServeOutcome> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
@@ -166,7 +166,7 @@ impl Serve {
             // and a signal reaches only the listeners that exist when it
             // arrives. So the coordinator listens before any handler runs, and
             // a signal at any point of the run stops it, the startup included.
-            let mut shutdown_signal = ShutdownSignal::listen().map_err(|e| {
+            let mut shutdown_signal = ShutdownSignal::listen(hangup).map_err(|e| {
                 Error::ExecutionFailed(format!("Failed to listen for shutdown signal: {e}"))
             })?;
 
@@ -340,10 +340,13 @@ pub struct ServeOptions {
     /// External shutdown injection (tests / embedders): when `Some` and
     /// cancelled, the run stops cleanly. `None` in production (the CLI path).
     pub shutdown_token: Option<CancellationToken>,
+    /// What SIGHUP does to the daemon: the embedding binary reads whether the
+    /// process started with SIGHUP ignored (`nohup`).
+    pub hangup: Hangup,
 }
 
-/// Runs the daemon until a real stop (SIGINT/SIGTERM, external token, or all
-/// tasks done).
+/// Runs the daemon until a real stop (SIGINT/SIGTERM/SIGHUP, external token,
+/// or all tasks done).
 ///
 /// In-process supervised restart loop: an identity change (enroll/unenroll)
 /// tears down the current generation and rebuilds a fresh one under the
@@ -440,7 +443,7 @@ fn run_one_generation(options: &ServeOptions) -> Result<(ServeOutcome, bool)> {
     let messenger = builder.messenger_handle();
     let executor = builder.build()?;
     let outcome = executor
-        .execute()
+        .execute(options.hangup)
         .inspect_err(|e| error!("Serve command failed: {}", e))?;
     let router_adopted =
         messenger.is_some_and(|messenger| messenger.blocking_lock().router_is_adopted());
@@ -559,7 +562,7 @@ mod tests {
         let _turn = COORDINATOR_TURN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        serve.execute()
+        serve.execute(Hangup::Stops)
     }
 
     /// A test async command that fires (or drops) its readiness gate then exits.

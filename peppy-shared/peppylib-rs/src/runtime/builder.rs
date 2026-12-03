@@ -665,6 +665,10 @@ where
             }
 
             // Daemon mode: full service lifecycle
+            // The daemon reads the output of this node through pipes. On Linux,
+            // when the daemon goes, the output that lost its reader goes to
+            // /dev/null, so that no log line panics on its way to the shutdown.
+            crate::lost_output::watch_for_lost_output();
             // Create cancellation token for daemon mode so it can be triggered on shutdown
             let cancellation_token = CancellationToken::new();
             self.cancellation_token = Some(cancellation_token.clone());
@@ -799,6 +803,11 @@ async fn converge_on_shutdown(node_runner: &NodeRunner, cancellation_token: &Can
 /// shutdown is in flight force-exits immediately with the conventional
 /// `128 + signo` code, so stuck cleanup can always be overridden from the
 /// terminal.
+///
+/// A signal can come after the reader of the node's output is gone (a
+/// `kill` of a node whose daemon stopped with no teardown), so the bridge
+/// points the output that lost its reader at /dev/null before it logs, and
+/// cancels before it logs.
 #[cfg(unix)]
 fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
     crate::runtime::spawn(async move {
@@ -822,14 +831,16 @@ fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
             _ = sigint.recv() => "SIGINT",
             _ = sigterm.recv() => "SIGTERM",
         };
-        info!("Received {name}, initiating graceful shutdown...");
+        crate::lost_output::discard_lost_output();
         token.cancel();
+        info!("Received {name}, initiating graceful shutdown...");
         // If no second signal arrives this select never resolves; the bridge
         // task is simply dropped when the runtime tears down on exit.
         let code = tokio::select! {
             _ = sigint.recv() => 130,
             _ = sigterm.recv() => 143,
         };
+        crate::lost_output::discard_lost_output();
         info!("Received a second signal; exiting immediately");
         std::process::exit(code);
     })
@@ -840,8 +851,8 @@ fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
     crate::runtime::spawn(async move {
         match tokio::signal::ctrl_c().await {
             Ok(()) => {
-                info!("Received Ctrl+C, initiating graceful shutdown...");
                 token.cancel();
+                info!("Received Ctrl+C, initiating graceful shutdown...");
             }
             Err(e) => {
                 tracing::error!("Failed to listen for Ctrl+C signal: {}", e);
