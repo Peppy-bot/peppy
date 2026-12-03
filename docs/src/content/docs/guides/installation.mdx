@@ -136,7 +136,7 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
-`peppy service install` loads the daemon settings (`~/.peppy/conf/peppy_config.json5`) before it installs the service. When the daemon cannot start with them, for example because of a top-level key that the settings do not have, the command stops with the error, which names the key and the file, and installs nothing.
+Before it installs the service, `peppy service install` reads the files that the daemon reads when it starts: the daemon settings (`~/.peppy/conf/peppy_config.json5`), the platform enrollment and the certificate of this machine. When the daemon cannot start with them, the command stops with the error of the daemon and installs nothing. For example, a top-level key that the settings do not have gives an error that names the key and the file, and an enrollment that cannot be read gives an error that tells how to enroll this machine again.
 
 To drive the service through the platform's own service manager instead:
 

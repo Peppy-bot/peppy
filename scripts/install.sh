@@ -950,8 +950,9 @@ EOF
         SERVICE_INSTALL_OUTPUT=""
         if ! SERVICE_INSTALL_OUTPUT=$("$PEPPY_BIN_DIR/peppy" service install 2>&1); then
             flush_progress_line
-            # The output names the cause: a refused permission, or settings
-            # that the daemon cannot start with (the key and the file).
+            # The output names the cause: a refused permission, or a file
+            # that the daemon cannot start with (its settings, the platform
+            # enrollment or the certificate of this machine).
             if [ -n "${SERVICE_INSTALL_OUTPUT-}" ]; then
                 printf '%s\n' "$SERVICE_INSTALL_OUTPUT" >&2
             fi

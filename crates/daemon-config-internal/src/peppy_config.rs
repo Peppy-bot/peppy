@@ -817,9 +817,9 @@ where
 
 /// The whole `peppy_config.json5` document. Every field is serde-defaulted so a
 /// partial file still parses. A key that this document does not have fails the
-/// load and the message names it, as in each section: a section under a name
-/// that peppy does not read would otherwise be dropped with no word, and the
-/// daemon would run on the defaults of that section.
+/// load and the message names it, as in the section `honez`: a section under a
+/// name that peppy does not read would otherwise be dropped with no word, and
+/// the daemon would run on the defaults of that section.
 ///
 /// Every DEFAULTED field must also serialize under `Default` (no
 /// `skip_serializing_if`): the schema-coverage pin in `completion` enumerates

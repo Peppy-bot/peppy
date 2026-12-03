@@ -6,7 +6,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tracing::{error, info};
 
-use crate::builder::ServeCommandBuilder;
+use crate::builder::{ServeCommandBuilder, enrollment_of, machine_certificate_of};
 use crate::error::{Error, Result};
 use crate::messaging_engine::MessagingEngine;
 use crate::shutdown_signal::ShutdownSignal;
@@ -388,6 +388,32 @@ pub fn serve(options: &ServeOptions) -> Result<()> {
     }
 }
 
+/// Reads the files of `dirs` that each start of the daemon reads before it
+/// serves, as that start reads them: `peppy_config.json5`, the platform
+/// enrollment and the certificate of this machine. Fails with the error that
+/// stops that start. As the daemon does, it writes the settings file when it
+/// is missing and adds the settings that the file does not have.
+///
+/// It reads the `peppy_config.json5` of `dirs` and no `PEPPY_CONFIG`
+/// override: a service manager starts the daemon without one.
+pub fn read_start_files(dirs: &PeppyDirs) -> Result<()> {
+    let peppy_config = daemon_config::peppy_config::load_or_create_file(dirs)
+        .map_err(|error| settings_load_failed(&error))?;
+    let enrollment = enrollment_of(dirs)?;
+    machine_certificate_of(
+        peppy_config.machine_certificate.as_ref(),
+        enrollment.as_ref(),
+        dirs,
+    )?;
+    Ok(())
+}
+
+/// The error of a `peppy_config.json5` that does not load, which stops the
+/// start of the daemon.
+fn settings_load_failed(error: &daemon_config::DaemonConfigError) -> Error {
+    Error::ExecutionFailed(format!("Failed to load peppy_config.json5: {error}"))
+}
+
 /// Builds and runs one daemon generation, returning why it stopped. Each call
 /// is a clean generation: fresh sessions, a fresh `CoreNode` (so its
 /// declaration guard re-runs), and the namespace and router identity
@@ -396,7 +422,7 @@ fn run_one_generation(options: &ServeOptions) -> Result<(ServeOutcome, bool)> {
     // Read the daemon-global config, creating it with defaults if missing,
     // applied to the daemon's own session and every spawned node.
     let peppy_config = daemon_config::peppy_config::load_or_create(&options.peppy_dirs)
-        .map_err(|e| Error::ExecutionFailed(format!("Failed to load peppy_config.json5: {e}")))?;
+        .map_err(|error| settings_load_failed(&error))?;
 
     let mut builder = ServeCommandBuilder::new(
         &options.root_dir,

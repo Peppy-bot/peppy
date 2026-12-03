@@ -206,11 +206,7 @@ impl ServeCommandBuilder {
         // and a mutual-TLS link to the project's cloud router, all fixed
         // for the life of the generation. A malformed enrollment fails
         // startup loudly rather than silently booting standalone.
-        let enrollment = auth::enrollment::load(&self.peppy_dirs).map_err(|error| {
-            Error::ExecutionFailed(format!(
-                "could not read this machine's platform enrollment: {error}"
-            ))
-        })?;
+        let enrollment = enrollment_of(&self.peppy_dirs)?;
         self.identity = FederationIdentity::of(enrollment.as_ref());
         self.machine_certificate = machine_certificate_of(
             self.peppy_config.machine_certificate.as_ref(),
@@ -441,11 +437,22 @@ impl ServeCommandBuilder {
 /// the full locator (including an operator-configured host and port) the single
 /// source used by [`ServeCommandBuilder::build`]. A backend with no locator
 /// (the mock) records the default loopback host and the messenger's port.
+/// The platform enrollment of the machine of `dirs`, as each start of the
+/// daemon reads it: `None` when the machine is not enrolled. An enrollment
+/// that does not read fails the start.
+pub(crate) fn enrollment_of(dirs: &PeppyDirs) -> Result<Option<Enrollment>> {
+    auth::enrollment::load(dirs).map_err(|error| {
+        Error::ExecutionFailed(format!(
+            "could not read this machine's platform enrollment: {error}"
+        ))
+    })
+}
+
 /// The certificate of this machine: the one that the operator gives, else the
 /// platform certificate of `enrollment`, else none. A certificate that does
 /// not read fails the start of the daemon, as a broken enrollment does, and
 /// its message names the remedy of an unreadable enrollment of `dirs`.
-fn machine_certificate_of(
+pub(crate) fn machine_certificate_of(
     operator: Option<&MachineCertificatePaths>,
     enrollment: Option<&Enrollment>,
     dirs: &PeppyDirs,
