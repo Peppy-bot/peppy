@@ -21,3 +21,8 @@ def first_lines(lines: list[str], count: int) -> list[str]:
     if count <= 0:
         return []
     return lines[:count]
+
+
+def no_lines() -> list[str]:
+    """Return no line."""
+    return []
