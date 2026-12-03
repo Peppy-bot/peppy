@@ -142,7 +142,7 @@ npm run typecheck
 npm test
 ```
 
-`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. It then runs the tests of `scripts/` with the test runner of Node.
+`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. No test and no hook has a limit of wall time (`testTimeout` and `hookTimeout` of `vitest.config.ts` are 0): the speed of a shared CI runner changes from run to run, and the limit of the CI job stops a test that hangs. It then runs the tests of `scripts/` with the test runner of Node.
 
 The job `review-service` of the workflow `Tests` runs the same commands on each change.
 
