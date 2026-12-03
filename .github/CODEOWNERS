@@ -1,12 +1,15 @@
 # A change to CI (the workflows, their actions, the runner settings and this
-# file), to the agent files, to the rules of AGENTS.md, or to the rules of
-# OpenCodeReview (.opencodereview/) needs the review of an owner. These files
-# run CI and the review of each later pull request, and give the rules of the
-# agents and of the review, so only a person approves a change of them. The
-# App `peppy-open-code-review` approves a pull request of a set when no
-# finding of the set is open, but its approval does not count for a file with
-# an owner.
+# file), to the agent files (.claude/, AGENTS.md, CLAUDE.md and
+# CLAUDE.local.md, at any depth), or to the rules of OpenCodeReview
+# (.opencodereview/) needs the review of an owner. These files run CI and the
+# review of each later pull request, and give the rules of the agents, the
+# agents of the release among them, and of the review, so only a person
+# approves a change of them. The App `peppy-open-code-review` approves a pull
+# request of a set when no finding of the set is open, but its approval does
+# not count for a file with an owner.
 /.github/ @Peppy-bot/peppy-super-admin
-/.claude/ @Peppy-bot/peppy-super-admin
-/AGENTS.md @Peppy-bot/peppy-super-admin
+.claude/ @Peppy-bot/peppy-super-admin
+AGENTS.md @Peppy-bot/peppy-super-admin
+CLAUDE.md @Peppy-bot/peppy-super-admin
+CLAUDE.local.md @Peppy-bot/peppy-super-admin
 /.opencodereview/ @Peppy-bot/peppy-super-admin
