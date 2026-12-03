@@ -1,10 +1,10 @@
 // The summary comment that the App keeps on each pull request. It holds the
 // link to the full review on the page of the set, under the subject line,
-// the count of the open findings of the pull request and of the set, a badge
-// for each open finding of the pull request (MAX_BADGES at most) and a state
-// marker for the merge-set bot. A badge shows the category and the severity
-// of its finding alone. The comment never holds the text of a finding, a file
-// path, a code excerpt, a suggestion or the identifier of a finding.
+// the count of the open findings of the pull request and of the set, and a
+// badge for each open finding of the pull request (MAX_BADGES at most). A
+// badge shows the category and the severity of its finding alone. The
+// comment never holds the text of a finding, a file path, a code excerpt, a
+// suggestion or the identifier of a finding.
 
 import { CATEGORIES, SEVERITIES, SEVERITY_COLORS, TEAM_SLUGS, pullOfSetUrl, setUrl } from "./constants";
 import type { SetKey } from "./keys";
@@ -17,11 +17,6 @@ export const SUMMARY_MARKER = "<!-- ocr-summary -->";
 // and Markdown. Such a pull request has nothing to review, and the App
 // approves it as a pull request with no finding.
 export const UNREVIEWED_NOTE = "The review read no changed file of this pull request.";
-
-// The state of the status that the newest round gave the pull request, or
-// `failed` when the newest report of the set is a review that did not
-// complete.
-export type SummaryStatus = "success" | "failure" | "failed";
 
 // The most badges that the comment shows. GitHub refuses a comment of more
 // than 65 536 characters, and 100 badges are less than 25 000 characters.
@@ -38,7 +33,9 @@ export interface SummaryInput {
   // The head that the newest round read for this pull request, or the live
   // head while no round read the pull request.
   head: string;
-  status: SummaryStatus;
+  // True when the newest report of the set is a review that did not
+  // complete.
+  failed: boolean;
   // False when the review read no changed file of this pull request.
   reviewed: boolean;
   openOfPull: readonly KindCount[];
@@ -105,30 +102,16 @@ function badgeParagraphs(input: SummaryInput): string[] {
   ];
 }
 
-export function stateMarker(input: SummaryInput): string {
-  const state = {
-    key: input.key,
-    round: input.round,
-    head: input.head,
-    open_pr: countOf(input.openOfPull),
-    open_set: input.openOfSet,
-    status: input.status,
-    url: setUrl(input.key),
-  };
-  return `<!-- ocr-state:v1 ${JSON.stringify(state)} -->`;
-}
-
 export function renderSummaryComment(input: SummaryInput): string {
   const openOfPull = countOf(input.openOfPull);
   const paragraphs = [
     `${SUMMARY_MARKER}\n### OpenCodeReview`,
     subjectLine(input),
     reviewLinkLine(input.key),
-    input.status === "failed" ? "The newest review did not complete. Open the full review to see the cause." : null,
+    input.failed ? "The newest review did not complete. Open the full review to see the cause." : null,
     ...(input.round === 0 ? [] : badgeParagraphs(input)),
     input.round === 0 ? null : `Open findings in the other pull requests of the set: ${input.openOfSet - openOfPull}.`,
     input.reviewed ? null : UNREVIEWED_NOTE,
-    stateMarker(input),
   ];
   return paragraphs.filter((paragraph) => paragraph !== null).join("\n\n");
 }

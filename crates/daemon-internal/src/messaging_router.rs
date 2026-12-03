@@ -11,7 +11,7 @@ use tracing::{error, info, warn};
 ///
 /// The probe cadence ([`WATCHDOG_PROBE_INTERVAL`] / [`WATCHDOG_PROBE_TIMEOUT`] /
 /// [`WATCHDOG_MAX_FAILURES`]) is tuned so the watchdog detects a wedge, respawns
-/// a managed zenohd, and lets node sessions reconnect promptly. An adopted
+/// a managed honezd, and lets node sessions reconnect promptly. An adopted
 /// router is reported loudly but remains under operator control. While a session
 /// is down the core node's health monitor counts each node's missed probes and
 /// flags a node unhealthy only once they reach its threshold, so a short router
@@ -118,7 +118,7 @@ impl ServeAsyncCommand for MessagingRouter {
             let _ = ready_tx.send(());
 
             // Router watchdog: probe the router's liveness and respawn managed
-            // zenohd if it wedges. An adopted router is observed but never
+            // honezd if it wedges. An adopted router is observed but never
             // restarted. Backends without a router (the mock) return `None` and
             // just wait for the shared token. Either way, the token ends the wait.
             let health_checker = { messenger.lock().await.router_health_checker() };
@@ -154,8 +154,8 @@ impl ServeAsyncCommand for MessagingRouter {
                 let mut messenger = messenger.lock().await;
                 info!("Shutting down the messaging router...");
                 // Close the client session before killing the router so the
-                // session's undeclare-face messages can reach zenohd. Doing
-                // it the other way around leaves zenoh spamming
+                // session's undeclare-face messages can reach honezd. Doing
+                // it the other way around leaves honez spamming
                 // "Undefined face context" when the session's lingering
                 // Arc clones (publishers, etc.) finally drop and trigger
                 // close over a dead transport.
@@ -199,7 +199,7 @@ async fn await_core_node_teardown(
     tokio::time::timeout(teardown_budget, wait).await.is_ok()
 }
 
-/// Periodically probes the Zenoh router. A managed zenohd is respawned if it
+/// Periodically probes the Honez router. A managed honezd is respawned if it
 /// stops responding; an adopted router is reported loudly and left to its
 /// operator. Loops for the daemon's lifetime.
 async fn run_router_watchdog(messenger: &Arc<Mutex<Messenger>>, checker: &RouterHealthChecker) {
@@ -214,7 +214,7 @@ async fn run_router_watchdog(messenger: &Arc<Mutex<Messenger>>, checker: &Router
 
         consecutive_failures += 1;
         warn!(
-            "Zenoh router liveness probe failed ({}/{})",
+            "Honez router liveness probe failed ({}/{})",
             consecutive_failures, WATCHDOG_MAX_FAILURES
         );
         if consecutive_failures < WATCHDOG_MAX_FAILURES {
@@ -248,14 +248,14 @@ async fn run_router_watchdog(messenger: &Arc<Mutex<Messenger>>, checker: &Router
                         warn_messaging_restarted();
                     } else {
                         error!(
-                            "Watchdog: Zenoh router still not responding after restart. Will keep \
+                            "Watchdog: Honez router still not responding after restart. Will keep \
                              monitoring; a full `peppy service` restart may be required."
                         );
                     }
                 }
                 Err(e) => {
                     error!(
-                        "Watchdog: failed to restart the Zenoh router: {e}. Will keep monitoring; a \
+                        "Watchdog: failed to restart the Honez router: {e}. Will keep monitoring; a \
                          full `peppy service` restart may be required."
                     );
                 }
@@ -278,7 +278,7 @@ fn warn_external_router_unresponsive(failures: u32) {
          ====================================================================\n\
          ⚠️  EXTERNAL MESSAGING ROUTER UNRESPONSIVE\n\
          ====================================================================\n\
-         The adopted Zenoh router failed {failures} consecutive liveness\n\
+         The adopted Honez router failed {failures} consecutive liveness\n\
          probes (no response for ~{unresponsive_secs}s). Peppy does NOT manage\n\
          this router and will NOT restart it. Restart it yourself.\n\
          \n\
@@ -296,9 +296,9 @@ fn warn_messaging_restarting(failures: u32) {
     error!(
         "\n\
          ====================================================================\n\
-         ⚠️  MESSAGING SYSTEM RESTART: the Zenoh router is unresponsive\n\
+         ⚠️  MESSAGING SYSTEM RESTART: the Honez router is unresponsive\n\
          ====================================================================\n\
-         The Zenoh router (zenohd) failed {failures} consecutive liveness\n\
+         The Honez router (honezd) failed {failures} consecutive liveness\n\
          probes (no response for ~{unresponsive_secs}s). The peppy daemon is\n\
          RESTARTING the messaging router now to recover the bus.\n\
          \n\
@@ -316,7 +316,7 @@ fn warn_messaging_restarted() {
          ====================================================================\n\
          ✅  MESSAGING ROUTER RESTARTED: accepting connections again\n\
          ====================================================================\n\
-         The Zenoh router was respawned and is responsive again. The daemon and\n\
+         The Honez router was respawned and is responsive again. The daemon and\n\
          node sessions reconnect automatically; relaunch your stack only if\n\
          `peppy stack list` shows a node did not rejoin.\n\
          ===================================================================="

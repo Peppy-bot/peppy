@@ -116,7 +116,7 @@ const DAEMON_HEARTBEAT_INTERVAL: Duration =
 /// milliseconds; the bound only caps the wait when a configured peer is down
 /// or unresolvable, where the check proceeds standalone (fail-open) and the
 /// runtime collision watch covers a peer that federates in later. Generous
-/// enough to ride out zenohd's first connect-retry backoff (~1s) a few times
+/// enough to ride out honezd's first connect-retry backoff (~1s) a few times
 /// over.
 const ROUTER_LINKS_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 

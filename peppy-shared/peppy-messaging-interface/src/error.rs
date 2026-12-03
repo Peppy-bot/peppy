@@ -23,8 +23,8 @@ pub enum Error {
     MessagingSessionError(String),
     PublisherCreationError(String),
     UnsupportedEngine,
-    ZenohdError(String),
-    ZenohDConfigurationNotFound,
+    HonezdError(String),
+    HonezDConfigurationNotFound,
     #[from]
     InvalidSegment(SegmentError),
     #[from]

@@ -1,13 +1,13 @@
 //! Real-binary end-to-end coverage of the log export.
 //!
 //! Each case spawns the actual `peppy service serve` binary on a managed
-//! zenohd, with `otlp_endpoint` in the config file of its own home, and runs
+//! honezd, with `otlp_endpoint` in the config file of its own home, and runs
 //! `peppy node` and `peppy stack` commands as second processes. The endpoint is an OTLP
 //! receiver in the test process, a port nothing listens on, or a listener that
 //! never answers. Assertions on what was exported run after the daemon has
 //! exited, which is when it has sent everything it is going to send.
 //!
-//! Linux only: the managed zenohd is what lets a second process reach the
+//! Linux only: the managed honezd is what lets a second process reach the
 //! daemon.
 
 #![cfg(target_os = "linux")]
@@ -18,7 +18,7 @@
 )]
 mod common;
 
-use common::ZenohDaemon;
+use common::HonezDaemon;
 use daemon_config::consts::PeppyDirs;
 use log_export::test_support::{OtlpReceiver, ReceivedRecord, loopback_endpoint};
 use loopback_test_support::ClosedPort;
@@ -50,14 +50,14 @@ const REQUEST_ARRIVAL: Duration = Duration::from_secs(30);
 /// How long the daemon gets to exit: its teardown and the flush of the export.
 const DAEMON_EXIT: Duration = Duration::from_secs(30);
 
-/// A daemon on its own home and zenoh port, whose config file holds the
+/// A daemon on its own home and honez port, whose config file holds the
 /// export settings of a case.
-struct Daemon(ZenohDaemon);
+struct Daemon(HonezDaemon);
 
 impl std::ops::Deref for Daemon {
-    type Target = ZenohDaemon;
+    type Target = HonezDaemon;
 
-    fn deref(&self) -> &ZenohDaemon {
+    fn deref(&self) -> &HonezDaemon {
         &self.0
     }
 }
@@ -66,7 +66,7 @@ impl Daemon {
     /// Boots a daemon whose config file holds `otlp_settings` besides its
     /// core node name, and whose headers file holds [`API_KEY`].
     fn boot(otlp_settings: &str, envs: &[(&str, &str)]) -> Self {
-        Self(ZenohDaemon::boot(
+        Self(HonezDaemon::boot(
             CORE_NODE_NAME,
             otlp_settings,
             envs,

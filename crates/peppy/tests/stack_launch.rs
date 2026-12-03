@@ -722,9 +722,9 @@ async fn stack_launch_binds_the_consumer_slot_from_launcher_links() {
     // Instances must stay in the stack until the assertions below have read
     // them; a fixed `sleep` would make that a race against machine load.
     let instances = InstanceLifetime::new();
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
     assert!(
         !core_node_name.is_empty(),
@@ -881,9 +881,9 @@ async fn stack_launch_binds_multi_cardinality_slot_to_ordered_producer_set() {
     // Instances must stay in the stack until the assertions below have read
     // them; a fixed `sleep` would make that a race against machine load.
     let instances = InstanceLifetime::new();
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -1260,9 +1260,9 @@ async fn stack_launch_resolves_implements_binding_with_real_contract_doc() {
     // Instances must stay in the stack until the assertions below have read
     // them; a fixed `sleep` would make that a race against machine load.
     let instances = InstanceLifetime::new();
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -1661,9 +1661,9 @@ async fn stack_launch_binds_contract_slots_in_both_directions() {
     // Instances must stay in the stack until the assertions below have read
     // them; a fixed `sleep` would make that a race against machine load.
     let instances = InstanceLifetime::new();
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -1877,9 +1877,9 @@ async fn stack_launch_binds_one_zero_or_one_instance_and_vacates_another() {
     // Instances must stay in the stack until the assertions below have read
     // their dumps; a fixed `sleep` would make that a race against machine load.
     let instances = InstanceLifetime::new();
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -2165,9 +2165,9 @@ async fn stack_launch_rejects_unbound_slot() {
 /// `ready/health/shutdown/peer_update` from the test process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stack_launch_establishes_launcher_pairings() {
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -2303,9 +2303,9 @@ async fn stack_launch_establishes_launcher_pairings() {
 /// is a permission rather than a fate the node carries into every deployment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stack_launch_pairs_one_instance_and_vacates_another_of_the_same_node() {
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -2462,9 +2462,9 @@ async fn stack_launch_pairs_one_instance_and_vacates_another_of_the_same_node() 
 /// analogue of `stack_launch_establishes_launcher_pairings`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stack_launch_delivers_observer_member_sets() {
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");
@@ -2799,9 +2799,9 @@ async fn stack_launch_rejects_a_path_shaped_deployment_source() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stack_launch_serves_a_commander_panels_observer_slots() {
     let instances = InstanceLifetime::new();
-    let serve = ServeCommandEmulation::with_zenoh()
+    let serve = ServeCommandEmulation::with_honez()
         .await
-        .expect("failed to create zenoh serve emulation");
+        .expect("failed to create honez serve emulation");
     let core_node_name = serve.core_node_name().to_string();
 
     let nodes_dir = tempfile::tempdir().expect("failed to create temp nodes directory");

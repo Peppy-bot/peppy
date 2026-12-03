@@ -23,7 +23,7 @@ from peppylib import (
     ServiceMessenger,
     TopicMessenger,
     TopicRetention,
-    ZenohdInstance,
+    HonezdInstance,
 )
 
 # Dump a per-thread traceback if a fatal signal kills the test process, so a
@@ -100,7 +100,7 @@ async def _poll_test_node(
     )
 
 
-async def _connect_control_messenger(router: ZenohdInstance) -> MessengerHandle:
+async def _connect_control_messenger(router: HonezdInstance) -> MessengerHandle:
     """Open the test's control session on `router`. The runner opens its
     session under the `local` workspace namespace; this control messenger must
     too, or its probes never route to it."""
@@ -120,7 +120,7 @@ def _parameters_as_dict() -> dict:
 
 def _write_daemon_mode_config(
     temp_dir: str,
-    router: ZenohdInstance,
+    router: HonezdInstance,
     monkeypatch: pytest.MonkeyPatch,
     shutdown_grace_secs: int | None = None,
     setup_timeout_secs: int | None = None,
@@ -154,7 +154,7 @@ def _write_daemon_mode_config(
 
 
 def _standalone_config(
-    router: ZenohdInstance, parameters: object | None = None
+    router: HonezdInstance, parameters: object | None = None
 ) -> StandaloneConfig:
     """The standalone seeding of the test node: its parameters, the router,
     and the test instance id. `parameters` defaults to the dict form of the
@@ -197,7 +197,7 @@ DAEMON_SCOPES = {
 async def test_daemon_runner_succeed(monkeypatch):
     """Node starts in daemon mode, parameters are deserialized, the daemon scopes of
     its runtime config reach it, services work, shutdown exits."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(
                 temp_dir, router, monkeypatch, daemon_scopes=DAEMON_SCOPES
@@ -296,7 +296,7 @@ async def test_standalone_runner_succeed(monkeypatch, make_parameters, make_setu
     dict, and NodeBuilder.run auto-detects and supports async setup callbacks.
     """
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router, make_parameters())
@@ -330,7 +330,7 @@ async def test_standalone_runner_succeed(monkeypatch, make_parameters, make_setu
 async def test_async_setup_with_background_task(monkeypatch):
     """Async setup with asyncio.create_task() background task survives after setup returns."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router)
@@ -387,7 +387,7 @@ async def test_returned_task_failure_fails_the_node(monkeypatch, death_delay_s):
     setup completed (live-callback path).
     """
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router)
@@ -425,7 +425,7 @@ async def test_returned_task_failure_fails_the_node(monkeypatch, death_delay_s):
 async def test_setup_exception_propagates_to_run(monkeypatch):
     """Exceptions from setup propagate out of NodeBuilder.run."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router)
@@ -454,7 +454,7 @@ async def test_setup_exception_propagates_to_run(monkeypatch):
 @pytest.mark.asyncio
 async def test_node_ready_but_not_healthy(monkeypatch):
     """Ready service available before setup completes; health service only after."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(temp_dir, router, monkeypatch)
 
@@ -550,7 +550,7 @@ async def test_node_ready_but_not_healthy(monkeypatch):
 async def test_daemon_node_reads_the_setup_budget_of_its_runtime_config(monkeypatch):
     """A node under a daemon reads the setup budget the daemon wrote into its
     runtime config, in whole seconds."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(
                 temp_dir, router, monkeypatch, setup_timeout_secs=180
@@ -587,7 +587,7 @@ async def test_daemon_node_reads_the_setup_budget_of_its_runtime_config(monkeypa
 @pytest.mark.asyncio
 async def test_daemon_cancellation_token_cancelled_on_shutdown(monkeypatch):
     """Shutdown causes the cancellation token to be cancelled."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(temp_dir, router, monkeypatch)
 
@@ -644,7 +644,7 @@ async def test_daemon_shutdown_during_setup_exits_after_setup_completes(monkeypa
     Python callback that is still on the stack, so the node keeps running until
     the setup callback returns, then exits from the already-received shutdown.
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(temp_dir, router, monkeypatch)
 
@@ -707,7 +707,7 @@ async def test_daemon_shutdown_interrupts_blocked_async_setup(monkeypatch):
     without blocking, so it observes the request, cancels the setup at its
     await and waits until the setup has unwound, then runs the hooks
     registered before the stop, and exits without setup ever completing."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(temp_dir, router, monkeypatch)
 
@@ -774,7 +774,7 @@ async def test_cancellation_token_cancelled_awaitable(monkeypatch):
     cancelling tasks underneath the assertions.
     """
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router)
@@ -803,7 +803,7 @@ async def test_cancellation_token_cancelled_awaitable(monkeypatch):
 async def test_node_runner_exposes_messenger_and_metadata(monkeypatch):
     """NodeRunner exposes messenger(), bound_core_node(), bound_instance_id(), node_name()."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router).with_node_name(
@@ -871,7 +871,7 @@ async def test_shutdown_joins_event_loop_thread(monkeypatch):
     `test_process_exit_with_pending_service_await` below.
     """
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router).with_node_name(
@@ -968,7 +968,7 @@ async def test_failed_async_setup_does_not_leak_event_loop_thread(monkeypatch):
     """
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router).with_node_name(
@@ -1093,7 +1093,7 @@ async def test_process_exit_with_pending_service_await(tmp_path):
     env = dict(os.environ)
     env.pop(RUNTIME_CONFIG_VAR_NAME, None)  # force standalone mode
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         for iteration in range(PENDING_AWAIT_EXIT_REPEAT):
             proc = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -1128,7 +1128,7 @@ async def test_daemon_shutdown_hooks_run_lifo_with_messaging(monkeypatch):
     coerced onto the loop, the asyncio loop still serving coroutines, and the
     messenger still connected (the ds_lock_probe pattern: a datastore lock
     release must be able to use messaging)."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(temp_dir, router, monkeypatch)
 
@@ -1216,7 +1216,7 @@ async def test_async_node_shuts_down_promptly_not_at_grace_boundary(monkeypatch)
     drain future; `quiesce` fires the stop trigger); the asyncio mechanic is
     pinned in isolation by `test_shutdown_drain_deadlock.py`.
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             _write_daemon_mode_config(
                 temp_dir,
@@ -1292,7 +1292,7 @@ async def test_sync_setup_shutdown_hooks_run(monkeypatch):
     including hooks returning non-coroutine awaitables (coerced before
     asyncio.run, which accepts only coroutines)."""
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             peppy_config_path = _write_node_config(temp_dir)
             standalone_config = _standalone_config(router)

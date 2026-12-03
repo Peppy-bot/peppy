@@ -34,7 +34,7 @@ That single command adds, builds, and starts every node in the selection, in dep
 
 ## 🚀 Key Features
 
-- **Real-time Communication**: Low-latency message passing between nodes thanks to [Zenoh](https://github.com/eclipse-zenoh/zenoh)
+- **Real-time Communication**: Low-latency message passing between nodes thanks to [honez](https://github.com/Peppy-bot/honez), the Peppy fork of [Zenoh](https://github.com/eclipse-zenoh/zenoh)
 - **Three interface kinds**: [topics](https://docs.peppy.bot/advanced_guides/topics/) for pub/sub streams, [services](https://docs.peppy.bot/advanced_guides/services/) for request/response, and [actions](https://docs.peppy.bot/advanced_guides/actions/) for long-running goals with feedback and cancellation
 - **Quality of Service**: Configurable reliability and performance settings
 - **Language Agnostic**: Support for Python and Rust (more languages will be supported in the future with `C` being the next on the list)
@@ -68,7 +68,7 @@ Non-goals:
 - [Creating your first node](https://docs.peppy.bot/guides/first_node/): write and run a node from scratch, in Rust or Python
 - [Communication](https://docs.peppy.bot/guides/communication/) and [choosing a pattern](https://docs.peppy.bot/advanced_guides/communication_patterns/): wiring nodes together
 - [Concepts](https://docs.peppy.bot/reference/concepts/): nodes, instances, contracts, and the stack, defined
-- [Daemon configuration](https://docs.peppy.bot/advanced_guides/daemon_config/): the `peppy_config.json5` reference, including running your own Zenoh router instead of the one Peppy manages
+- [Daemon configuration](https://docs.peppy.bot/advanced_guides/daemon_config/): the `peppy_config.json5` reference, including running your own Honez router instead of the one Peppy manages
 - [Changelog](https://docs.peppy.bot/reference/changelog/): release notes
 
 LLM-friendly versions of the documentation are available at [`/llms.txt`](https://docs.peppy.bot/llms.txt) and [`/llms-full.txt`](https://docs.peppy.bot/llms-full.txt).

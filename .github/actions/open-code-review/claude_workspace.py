@@ -7,15 +7,20 @@ Claude only reads, and nothing of a pull request can change what it runs:
   mode, which confines them to its directories and ignores the settings files.
   It has no shell, no network tool and no token: its environment holds the
   Claude login alone (claude_environment).
-- Its working directory holds only files of the base branches (Layout), so the
-  CLI loads no agent file of a pull request. The heads and the diffs are in
-  directories that the CLI reads as data, and it loads no CLAUDE.md from them.
-  A checkout writes each symbolic link of a commit as a plain file that holds
+- Its working directory holds only files of the base branches (Layout). The
+  heads and the diffs are in directories that the CLI reads as data. A
+  checkout writes each symbolic link of a commit as a plain file that holds
   its target (Workspace.check_out), so a head cannot point the CLI at a file
   out of its directories.
+- The CLI also runs in its safe mode, which loads no customization: no
+  CLAUDE.md of any of its directories, no skill, no plugin and no hook. So no
+  agent file of a repository, of a base branch or of a head, adds to the
+  prompt, and the rules of the review are in the prompt alone.
 
 The model, the effort and the version of the CLI are pinned, so that a change
-of a default or a new release does not change the reviewer. Standard library
+of a default or a new release does not change the reviewer. The CLI runs at
+its default effort when it does not know the value of `--effort`, and says so
+on its standard error alone: such a run fails the review. Standard library
 only: the run uses the python3 and the git of its runner.
 """
 
@@ -120,9 +125,9 @@ def skill_text(text: str) -> str:
 
 def claude_command(schema: Mapping, layout: Layout) -> list[str]:
     """The CLI run: a pinned model and effort, the read tools alone in the
-    restricted mode, no MCP server, no skill, no saved session, the heads
-    and the diffs as more directories to read, and an answer that the schema
-    forces."""
+    restricted mode, no agent file in the safe mode, no MCP server, no skill,
+    no saved session, the heads and the diffs as more directories to read,
+    and an answer that the schema forces."""
     return [
         "claude",
         "-p",
@@ -135,6 +140,7 @@ def claude_command(schema: Mapping, layout: Layout) -> list[str]:
         "--json-schema",
         json.dumps(schema),
         "--restricted",
+        "--safe-mode",
         "--tools",
         CLAUDE_TOOLS,
         "--allowed-tools",
@@ -160,10 +166,19 @@ def claude_environment(environment: Mapping[str, str]) -> dict[str, str]:
 
 
 USAGE_LIMIT = re.compile(r"usage limit|limit reached|rate limit", re.IGNORECASE)
+# The warning of the CLI when it does not know the value of `--effort`. The
+# CLI then runs at the default effort of the model and exits as usual.
+IGNORED_EFFORT = re.compile(r"Unknown --effort value")
 
 
 def parse_envelope(returncode: int, stdout: str, stderr: str) -> object:
-    """The structured answer in the JSON envelope that the CLI prints."""
+    """The structured answer in the JSON envelope that the CLI prints, of a
+    run at the pinned effort."""
+    if IGNORED_EFFORT.search(stderr):
+        raise ReviewFailure(
+            f"The Claude CLI did not take the effort `{CLAUDE_EFFORT}` and ran at its "
+            "default effort: the log of the run gives its warning."
+        )
     try:
         envelope = json.loads(stdout)
     except json.JSONDecodeError:

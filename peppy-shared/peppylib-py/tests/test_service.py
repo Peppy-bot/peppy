@@ -16,7 +16,7 @@ from peppylib import (
     ProducerRef,
     SenderTarget,
     ServiceMessenger,
-    ZenohdInstance,
+    HonezdInstance,
 )
 
 CORE_NODE = "test_core"
@@ -35,7 +35,7 @@ DEFAULT_LINK_ID_SENTINEL = "_"
 async def test_service_messenger_communication():
     """A service listener receives a request and sends back a response."""
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -82,7 +82,7 @@ async def test_service_request_context_exposes_caller_identity_and_body():
     keyexpr's caller slots encode no producer link_id.
     """
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -144,7 +144,7 @@ async def test_service_request_context_exposes_caller_identity_and_body():
 @pytest.mark.asyncio
 async def test_service_poll_rejects_invalid_timeout():
     """poll validates timeout input and raises ValueError for invalid values."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
         with pytest.raises(ValueError, match="response_timeout_secs"):
@@ -166,7 +166,7 @@ async def test_handle_requests_answers_each_request_from_one_endpoint_until_canc
     reply among them, with the sync or async handler, and keeps listening
     after each until its task is cancelled."""
 
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
         service = await ServiceMessenger.listen(
@@ -211,7 +211,7 @@ async def test_handle_requests_answers_each_request_from_one_endpoint_until_canc
 async def _poll_once_against(handler, timeout: float = 2.0):
     """Answers one request with `handler` and polls the service once. Returns
     the poll's exception, or raises when the poll succeeds."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         server_handle = await MessengerHandle.from_host_port(router.host, router.port)
         client_handle = await MessengerHandle.from_host_port(router.host, router.port)
 
@@ -299,7 +299,7 @@ async def test_any_other_handler_failure_gives_an_attempt_failed_error_reply(
 @pytest.mark.asyncio
 async def test_service_iface_scoped_native_and_conformed_do_not_collide():
     """Same service name exposed natively AND under an implemented contract must wire to distinct paths."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         native_handle = await MessengerHandle.from_host_port(router.host, router.port)
         iface_handle = await MessengerHandle.from_host_port(router.host, router.port)
         caller_handle = await MessengerHandle.from_host_port(router.host, router.port)

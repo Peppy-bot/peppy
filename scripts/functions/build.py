@@ -20,7 +20,7 @@ BUILD_COMMANDS = ("git", "cargo", "rustc")
 # Where the build script of a package leaves what the release packs, as glob
 # patterns relative to {target_dir}/{target_triple}/release/build. Cargo gives
 # each unit of a package a directory of its own under the name of the package.
-ZENOHD_BUILD_OUTPUT = "pmi/*/out/zenohd"
+HONEZD_BUILD_OUTPUT = "pmi/*/out/honezd"
 APPTAINER_BUILD_OUTPUT = "containers/*/out/apptainer-install"
 LIMA_BUILD_OUTPUT = "containers/*/out/lima-install"
 
@@ -156,27 +156,27 @@ def find_peppy_binary(
     raise ReleaseError(f"peppy binary not found (expected '{primary}')")
 
 
-def find_zenohd_binary(
+def find_honezd_binary(
     target_triple: str,
     repo_root: Path,
     *,
     target_dir: Path | None = None,
 ) -> Path:
-    """Locate the built zenohd binary in the build output.
+    """Locate the built honezd binary in the build output.
 
-    Searches {target_dir}/{target_triple}/release/build/{ZENOHD_BUILD_OUTPUT}.
+    Searches {target_dir}/{target_triple}/release/build/{HONEZD_BUILD_OUTPUT}.
     Raises ReleaseError if not found.
     """
     target_dir = target_dir or _get_target_dir(repo_root)
     build_dir = target_dir / target_triple / "release" / "build"
 
-    matches = sorted(build_dir.glob(ZENOHD_BUILD_OUTPUT))
+    matches = sorted(build_dir.glob(HONEZD_BUILD_OUTPUT))
     if matches:
         return matches[0]
 
     raise ReleaseError(
-        f"zenohd binary not found in build output "
-        f"(expected it under '{build_dir}/{ZENOHD_BUILD_OUTPUT}')"
+        f"honezd binary not found in build output "
+        f"(expected it under '{build_dir}/{HONEZD_BUILD_OUTPUT}')"
     )
 
 
@@ -277,7 +277,7 @@ def package_release(
     target_triple: str,
     repo_root: Path,
     peppy_bin: Path,
-    zenohd_bin: Path,
+    honezd_bin: Path,
     apptainer_dir: Path,
     lima_dir: Path | None = None,
     other_apptainer: tuple[str, Path] | None = None,
@@ -286,7 +286,7 @@ def package_release(
 
     Creates a temporary directory with the package layout:
       ./bin/peppy
-      ./bin/zenohd
+      ./bin/honezd
       ./bin/apptainer/          (the Linux architecture of the target)
       ./bin/apptainer-<arch>/   (the other Linux architecture, when built)
       ./bin/lima/               (when built)
@@ -313,8 +313,8 @@ def package_release(
         shutil.copy2(peppy_bin, bin_dir / "peppy")
         (bin_dir / "peppy").chmod(0o755)
 
-        shutil.copy2(zenohd_bin, bin_dir / "zenohd")
-        (bin_dir / "zenohd").chmod(0o755)
+        shutil.copy2(honezd_bin, bin_dir / "honezd")
+        (bin_dir / "honezd").chmod(0o755)
 
         shutil.copytree(apptainer_dir, bin_dir / "apptainer")
         if other_apptainer is not None:
@@ -393,7 +393,7 @@ def build_and_package(
             )
 
         peppy_bin = find_peppy_binary(target_triple, repo_root, target_dir=target_dir)
-        zenohd_bin = find_zenohd_binary(target_triple, repo_root, target_dir=target_dir)
+        honezd_bin = find_honezd_binary(target_triple, repo_root, target_dir=target_dir)
 
         apptainer_dir = find_build_dir(
             target_triple,
@@ -435,7 +435,7 @@ def build_and_package(
             target_triple,
             repo_root,
             peppy_bin,
-            zenohd_bin,
+            honezd_bin,
             apptainer_dir,
             lima_dir,
             (other_arch, other_apptainer_dir) if other_apptainer_dir else None,

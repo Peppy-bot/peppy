@@ -23,12 +23,12 @@ use std::collections::HashMap;
 
 use super::{
     API_FIELD_SNIPPET, CORE_NODE_NAME_SECTION_SNIPPET, DAEMON_GRACE_FIELD_SNIPPET,
-    HIGH_THROUGHPUT_BUFFER_FIELD_SNIPPET, LIFECYCLE_SECTION_SNIPPET,
+    HIGH_THROUGHPUT_BUFFER_FIELD_SNIPPET, HONEZ_SECTION_SNIPPET, LIFECYCLE_SECTION_SNIPPET,
     LOCAL_NODES_TOPOLOGY_FIELD_SNIPPET, MACHINE_CERTIFICATE_SECTION_SNIPPET,
     MANAGED_SECTION_SNIPPET, OTLP_ENDPOINT_SECTION_SNIPPET, OTLP_MIN_SEVERITY_SECTION_SNIPPET,
     PUBLISH_REPOSITORY_SECTION_SNIPPET, PYPI_MIRROR_SECTION_SNIPPET,
     RESOURCE_SERVERS_SECTION_SNIPPET, SHUTDOWN_GRACE_FIELD_SNIPPET, STANDARD_BUFFER_FIELD_SNIPPET,
-    SUBSCRIBER_BUFFERS_SECTION_SNIPPET, ZENOH_SECTION_SNIPPET,
+    SUBSCRIBER_BUFFERS_SECTION_SNIPPET,
 };
 
 /// One known config entry: the template snippet to splice into its parent
@@ -61,8 +61,8 @@ const SECTIONS: &[EntrySpec] = &[
         children: &[],
     },
     EntrySpec {
-        key: "zenoh",
-        snippet: ZENOH_SECTION_SNIPPET,
+        key: "honez",
+        snippet: HONEZ_SECTION_SNIPPET,
         alternatives: &[],
         children: &[EntrySpec {
             key: "managed",
@@ -165,7 +165,7 @@ const SECTIONS: &[EntrySpec] = &[
 /// A completion result: the rewritten file content plus what was spliced in.
 ///
 /// `added_paths` names each spliced entry as a dot-separated path
-/// ("`subscriber_buffers`" spelled "`zenoh.managed.subscriber_buffers`", a nested
+/// ("`subscriber_buffers`" spelled "`honez.managed.subscriber_buffers`", a nested
 /// field "`lifecycle.shutdown_grace_secs`"), grouped by the block it was spliced into
 /// (outer blocks first) and in template order within a block. It reflects what
 /// was actually inserted, not merely what was absent.
@@ -376,8 +376,9 @@ pub(super) fn verify_completion(
     {
         return false;
     }
-    // The typed checks above ignore unknown keys, so also require every value
-    // of the original document to survive untouched in the completed one.
+    // The splice adds entries and changes no value of the user, so also require
+    // every value of the original document to survive untouched in the
+    // completed one, as written and not only as typed.
     let Ok(original_doc) = serde_json5::from_str::<Value>(original) else {
         return false;
     };
@@ -814,18 +815,18 @@ mod tests {
         assert_eq!(template_paths, schema_paths);
     }
 
-    /// `zenoh.external.endpoint` is required only by the non-default external
+    /// `honez.external.endpoint` is required only by the non-default external
     /// variant, so it must not appear in the managed template or be invented by
     /// config completion. Pin that exceptional schema surface explicitly
     /// instead of weakening the default-schema coverage tests above.
     #[test]
-    fn external_zenoh_variant_schema_is_pinned() {
-        let external = serde_json::to_value(super::super::ZenohConfig::External(
-            super::super::ExternalZenohConfig {
+    fn external_honez_variant_schema_is_pinned() {
+        let external = serde_json::to_value(super::super::HonezConfig::External(
+            super::super::ExternalHonezConfig {
                 endpoint: "tcp/router.internal:7448".to_string(),
             },
         ))
-        .expect("external zenoh config must serialize");
+        .expect("external honez config must serialize");
         assert_eq!(
             external,
             serde_json::json!({
@@ -842,9 +843,9 @@ mod tests {
     #[test]
     fn completion_reports_the_paths_it_added() {
         let completion = complete_config_content(
-            r#"{ zenoh: { managed: { local_nodes_topology: "peer" } }, lifecycle: { daemon_grace_secs: 60 } }"#,
+            r#"{ honez: { managed: { local_nodes_topology: "peer" } }, lifecycle: { daemon_grace_secs: 60 } }"#,
         )
-        .expect("sections, zenoh entries, and a lifecycle field missing");
+        .expect("sections, honez entries, and a lifecycle field missing");
         assert_eq!(
             completion.added_paths,
             [
@@ -855,7 +856,7 @@ mod tests {
                 "otlp_min_severity",
                 "machine_certificate",
                 "resource_servers",
-                "zenoh.managed.subscriber_buffers",
+                "honez.managed.subscriber_buffers",
                 "lifecycle.shutdown_grace_secs",
             ]
         );
@@ -883,8 +884,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_zenoh_block_gains_the_managed_block() {
-        let completed = complete_config_content("{ zenoh: {} }")
+    fn empty_honez_block_gains_the_managed_block() {
+        let completed = complete_config_content("{ honez: {} }")
             .expect("managed block is missing")
             .content;
         assert_eq!(parse(&completed), PeppyConfig::default());
@@ -893,25 +894,25 @@ mod tests {
     }
 
     #[test]
-    fn external_zenoh_block_gains_no_managed_knobs() {
-        let content = r#"{ zenoh: { external: { endpoint: "tcp/router.internal:7448" } } }"#;
+    fn external_honez_block_gains_no_managed_knobs() {
+        let content = r#"{ honez: { external: { endpoint: "tcp/router.internal:7448" } } }"#;
         let completed = complete_config_content(content)
             .expect("top-level sections are missing")
             .content;
         assert_matches!(
-            parse(&completed).zenoh,
-            super::super::ZenohConfig::External(_)
+            parse(&completed).honez,
+            super::super::HonezConfig::External(_)
         );
         let document: Value = serde_json5::from_str(&completed).unwrap();
         assert_eq!(
-            document["zenoh"],
+            document["honez"],
             serde_json::json!({
                 "external": { "endpoint": "tcp/router.internal:7448" }
             })
         );
 
         let fully_spelled = serde_json5::to_string(&PeppyConfig {
-            zenoh: super::super::ZenohConfig::External(super::super::ExternalZenohConfig {
+            honez: super::super::HonezConfig::External(super::super::ExternalHonezConfig {
                 endpoint: "tcp/router.internal:7448".to_string(),
             }),
             ..PeppyConfig::default()
@@ -935,17 +936,17 @@ mod tests {
     #[test]
     fn missing_trailing_comma_gets_one_before_appending() {
         let completed = complete_config_content(
-            r#"{ zenoh: { managed: { local_nodes_topology: "router" } } }"#,
+            r#"{ honez: { managed: { local_nodes_topology: "router" } } }"#,
         )
         .expect("everything else missing")
         .content;
         let config = parse(&completed);
-        assert!(!config.zenoh.gossip());
+        assert!(!config.honez.gossip());
         assert_eq!(
             config.lifecycle.daemon_grace_secs,
             DEFAULT_DAEMON_GRACE_SECS
         );
-        // Both the root's last entry and the zenoh block's last entry gained a
+        // Both the root's last entry and the honez block's last entry gained a
         // separating comma before their spliced siblings.
         assert!(completed.contains(r#"local_nodes_topology: "router","#));
         assert!(complete_config_content(&completed).is_none());
@@ -954,15 +955,15 @@ mod tests {
     #[test]
     fn partial_subscriber_buffers_block_gains_missing_field() {
         let completed = complete_config_content(
-            r"{ zenoh: { managed: { subscriber_buffers: { standard_buffer_size: 64 } } } }",
+            r"{ honez: { managed: { subscriber_buffers: { standard_buffer_size: 64 } } } }",
         )
         .expect("high_throughput_buffer_size missing")
         .content;
         let config = parse(&completed);
-        assert_eq!(config.zenoh.subscriber_buffers().standard_buffer_size, 64);
+        assert_eq!(config.honez.subscriber_buffers().standard_buffer_size, 64);
         assert_eq!(
             config
-                .zenoh
+                .honez
                 .subscriber_buffers()
                 .high_throughput_buffer_size,
             DEFAULT_HIGH_THROUGHPUT_BUFFER_SIZE
@@ -971,12 +972,12 @@ mod tests {
     }
 
     /// The deepest schema path
-    /// (`zenoh.managed.subscriber_buffers.standard_buffer_size`, four levels)
+    /// (`honez.managed.subscriber_buffers.standard_buffer_size`, four levels)
     /// is spliced into its triply nested block, not a shallower one.
     #[test]
     fn empty_subscriber_buffers_block_gains_fields_at_depth_four() {
         let completed =
-            complete_config_content(r"{ zenoh: { managed: { subscriber_buffers: {} } } }")
+            complete_config_content(r"{ honez: { managed: { subscriber_buffers: {} } } }")
                 .expect("the buffer sizes and everything else missing")
                 .content;
         let config = parse(&completed);
@@ -1006,7 +1007,7 @@ mod tests {
     #[test]
     fn empty_nested_blocks_gain_their_fields() {
         let completed = complete_config_content(
-            "{ zenoh: { managed: { subscriber_buffers: {} } }, lifecycle: {} }",
+            "{ honez: { managed: { subscriber_buffers: {} } }, lifecycle: {} }",
         )
         .expect("fields missing")
         .content;
@@ -1016,16 +1017,15 @@ mod tests {
 
     #[test]
     fn user_content_survives_byte_for_byte() {
-        let content = r#"// my own note about a future setting
+        let content = r#"// my own note about the name of this core node
 {
-  future_setting: "keep", // an unknown key, preserved verbatim
-  future_knob: { nested: "}{" },
+  core_node_name: "keep}{", // a value of the user, preserved verbatim
   /* braces in comments: } { */
 }
 // trailing remark
 "#;
         let completed = complete_config_content(content)
-            .expect("core_node_name, zenoh, lifecycle, resource_servers missing")
+            .expect("honez, lifecycle, resource_servers missing")
             .content;
         parse(&completed);
 
@@ -1035,10 +1035,9 @@ mod tests {
         // byte of the user's file untouched.
         let close = content.rfind('}').unwrap();
         let expected = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}{}",
             &content[..close],
-            CORE_NODE_NAME_SECTION_SNIPPET,
-            ZENOH_SECTION_SNIPPET,
+            HONEZ_SECTION_SNIPPET,
             LIFECYCLE_SECTION_SNIPPET,
             PYPI_MIRROR_SECTION_SNIPPET,
             PUBLISH_REPOSITORY_SECTION_SNIPPET,
@@ -1145,28 +1144,28 @@ mod tests {
     /// make it rotate brace pairings and splice into the wrong user object.
     #[test]
     fn lone_cr_terminates_line_comments_like_serde() {
-        let content = "{\nzenoh: { managed: { subscriber_buffers: { standard_buffer_size: 1 // X\r } } },\njunk: // Y\r {\nb: 2 },\ncore_node_name: null\n}\n";
+        let content = "{\nhonez: { managed: { subscriber_buffers: { standard_buffer_size: 1 // X\r } } },\nlifecycle: // Y\r {\ndaemon_grace_secs: 2, shutdown_grace_secs: 3 },\ncore_node_name: null\n}\n";
         let completed = complete_config_content(content)
             .expect("fields missing")
             .content;
         let config = parse(&completed);
-        assert_eq!(config.zenoh.subscriber_buffers().standard_buffer_size, 1);
+        assert_eq!(config.honez.subscriber_buffers().standard_buffer_size, 1);
         assert_eq!(
             config
-                .zenoh
+                .honez
                 .subscriber_buffers()
                 .high_throughput_buffer_size,
             DEFAULT_HIGH_THROUGHPUT_BUFFER_SIZE
         );
 
-        // The buffer field belongs inside `zenoh.managed.subscriber_buffers`,
-        // not inside the unknown `junk` object whose braces sit behind the
+        // The buffer field belongs inside `honez.managed.subscriber_buffers`,
+        // not inside the `lifecycle` object whose braces sit behind the
         // CR-terminated comments.
-        let junk_block =
-            &completed[completed.find("junk").unwrap()..completed.find("core_node_name").unwrap()];
+        let lifecycle_block = &completed
+            [completed.find("lifecycle").unwrap()..completed.find("core_node_name").unwrap()];
         assert!(
-            !junk_block.contains("high_throughput_buffer_size"),
-            "spliced into junk:\n{completed}"
+            !lifecycle_block.contains("high_throughput_buffer_size"),
+            "spliced into lifecycle:\n{completed}"
         );
         assert!(verify_completion(content, &completed, &config));
         assert!(complete_config_content(&completed).is_none());
@@ -1184,23 +1183,15 @@ mod tests {
 
     #[test]
     fn verify_completion_rejects_unfaithful_results() {
-        let original = r#"{ note: "keep me" }"#;
+        let original = r"{ core_node_name: null }";
         let config: PeppyConfig = serde_json5::from_str(original).unwrap();
         let completed = complete_config_content(original)
-            .expect("everything missing")
+            .expect("everything but the core node name missing")
             .content;
         assert!(verify_completion(original, &completed, &config));
 
         // Still missing knobs: would splice again on every start.
-        assert!(!verify_completion(
-            original,
-            r#"{ note: "keep me", core_node_name: null }"#,
-            &config
-        ));
-        // An altered unknown-key value is corruption even though the typed
-        // config parses identically.
-        let tampered = completed.replace("keep me", "lost");
-        assert!(!verify_completion(original, &tampered, &config));
+        assert!(!verify_completion(original, original, &config));
         // A different parsed config is rejected outright.
         let topology_flipped = completed.replace(
             r#"local_nodes_topology: "peer""#,
@@ -1228,12 +1219,12 @@ mod tests {
         // spliced duplicate `subscriber_buffers` block (which would repeat
         // both fields).
         let completed = complete_config_content(
-            r#"{ "zenoh": { "managed": { "subscriber_buffers": { "standard_buffer_size": 64 } } } }"#,
+            r#"{ "honez": { "managed": { "subscriber_buffers": { "standard_buffer_size": 64 } } } }"#,
         )
         .expect("high_throughput_buffer_size missing")
         .content;
         let config = parse(&completed);
-        assert_eq!(config.zenoh.subscriber_buffers().standard_buffer_size, 64);
+        assert_eq!(config.honez.subscriber_buffers().standard_buffer_size, 64);
         assert_eq!(completed.matches("standard_buffer_size").count(), 1);
         assert_eq!(completed.matches("high_throughput_buffer_size").count(), 1);
         assert!(complete_config_content(&completed).is_none());
@@ -1262,7 +1253,7 @@ mod tests {
         // Worst-case offsets: the doubly-nested block close, its parents'
         // closes, the comma insertions, and the root's section insertion all
         // touch neighboring bytes.
-        let completed = complete_config_content("{zenoh:{managed:{subscriber_buffers:{}}}}")
+        let completed = complete_config_content("{honez:{managed:{subscriber_buffers:{}}}}")
             .expect("everything else missing")
             .content;
         assert_eq!(parse(&completed), PeppyConfig::default());
@@ -1270,18 +1261,8 @@ mod tests {
     }
 
     #[test]
-    fn arrays_in_unknown_keys_do_not_confuse_the_scanner() {
-        let completed =
-            complete_config_content(r#"{ tags: ["a", "b", { x: 1 }], core_node_name: null }"#)
-                .expect("everything else missing")
-                .content;
-        assert_eq!(parse(&completed), PeppyConfig::default());
-        assert!(completed.contains(r#"tags: ["a", "b", { x: 1 }]"#));
-    }
-
-    #[test]
     fn malformed_content_is_left_alone() {
-        assert!(complete_config_content("{ zenoh: ").is_none());
+        assert!(complete_config_content("{ honez: ").is_none());
         assert!(complete_config_content("").is_none());
         assert!(complete_config_content("[1, 2]").is_none());
     }

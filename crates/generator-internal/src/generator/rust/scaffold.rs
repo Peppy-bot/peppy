@@ -998,12 +998,12 @@ mod tests {
         }
     }
 
-    /// The repository of zenoh for the shared crates: the fork of Peppy.
-    const ZENOH_FORK: &str = "https://github.com/Peppy-bot/zenoh";
+    /// The repository of honez for the shared crates: the fork of Peppy.
+    const HONEZ_FORK: &str = "https://github.com/Peppy-bot/honez";
 
-    /// Whether `tag` names a release of the zenoh fork: `<version>-<n>`, with a
+    /// Whether `tag` names a release of the honez fork: `<version>-<n>`, with a
     /// `<major>.<minor>.<patch>` version and a release number from 1.
-    fn is_zenoh_fork_release(tag: &str) -> bool {
+    fn is_honez_fork_release(tag: &str) -> bool {
         let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         let Some((version, number)) = tag.rsplit_once('-') else {
             return false;
@@ -1016,9 +1016,9 @@ mod tests {
     }
 
     #[test]
-    fn a_zenoh_fork_release_is_a_version_and_a_number_from_1() {
+    fn a_honez_fork_release_is_a_version_and_a_number_from_1() {
         for release in ["1.10.2-1", "1.10.2-10", "2.0.0-3"] {
-            assert!(is_zenoh_fork_release(release), "{release}");
+            assert!(is_honez_fork_release(release), "{release}");
         }
         for other in [
             "1.10.2",
@@ -1029,20 +1029,20 @@ mod tests {
             "main",
             "1.10.2-",
         ] {
-            assert!(!is_zenoh_fork_release(other), "{other}");
+            assert!(!is_honez_fork_release(other), "{other}");
         }
     }
 
-    /// The release of the zenoh fork that `dependency` names: its `tag`, when
+    /// The release of the honez fork that `dependency` names: its `tag`, when
     /// it takes the fork by a release tag alone. `None` for anything else:
     /// another repository, a `branch` or a `rev`, a tag that is not a release,
     /// a version of the registry.
     fn release_of(dependency: &toml::Value) -> Option<String> {
         let dependency = dependency.as_table()?;
-        let from_the_fork = dependency.get("git").and_then(toml::Value::as_str) == Some(ZENOH_FORK);
+        let from_the_fork = dependency.get("git").and_then(toml::Value::as_str) == Some(HONEZ_FORK);
         let moves = dependency.contains_key("branch") || dependency.contains_key("rev");
         let tag = dependency.get("tag").and_then(toml::Value::as_str)?;
-        (from_the_fork && !moves && is_zenoh_fork_release(tag)).then(|| tag.to_string())
+        (from_the_fork && !moves && is_honez_fork_release(tag)).then(|| tag.to_string())
     }
 
     #[test]
@@ -1050,16 +1050,16 @@ mod tests {
         let dependency = |toml: &str| toml::Value::Table(toml.parse().expect("a dependency table"));
         assert_eq!(
             release_of(&dependency(&format!(
-                "git = \"{ZENOH_FORK}\"\ntag = \"1.10.2-1\"\noptional = true"
+                "git = \"{HONEZ_FORK}\"\ntag = \"1.10.2-1\"\noptional = true"
             ))),
             Some("1.10.2-1".to_string())
         );
         for other in [
-            format!("git = \"{ZENOH_FORK}\"\nbranch = \"main\""),
-            format!("git = \"{ZENOH_FORK}\"\nrev = \"2e802a3c\""),
-            format!("git = \"{ZENOH_FORK}\"\ntag = \"1.10.2-1\"\nbranch = \"main\""),
-            format!("git = \"{ZENOH_FORK}\"\ntag = \"1.10.2\""),
-            format!("git = \"{ZENOH_FORK}\""),
+            format!("git = \"{HONEZ_FORK}\"\nbranch = \"main\""),
+            format!("git = \"{HONEZ_FORK}\"\nrev = \"2e802a3c\""),
+            format!("git = \"{HONEZ_FORK}\"\ntag = \"1.10.2-1\"\nbranch = \"main\""),
+            format!("git = \"{HONEZ_FORK}\"\ntag = \"1.10.2\""),
+            format!("git = \"{HONEZ_FORK}\""),
             "git = \"https://github.com/eclipse-zenoh/zenoh\"\ntag = \"1.10.2-1\"".to_string(),
             "version = \"=1.10.2\"".to_string(),
         ] {
@@ -1068,9 +1068,9 @@ mod tests {
         assert_eq!(release_of(&toml::Value::String("1.10.2".to_string())), None);
     }
 
-    /// Each zenoh dependency of `manifest` (`dependencies`, `build-dependencies`
+    /// Each honez dependency of `manifest` (`dependencies`, `build-dependencies`
     /// and their target-specific tables), as its trail and its value.
-    fn zenoh_dependencies(manifest: &toml::Table) -> Vec<(String, toml::Value)> {
+    fn honez_dependencies(manifest: &toml::Table) -> Vec<(String, toml::Value)> {
         let mut tables: Vec<(String, &toml::Table)> = Vec::new();
         for kind in ["dependencies", "build-dependencies"] {
             if let Some(table) = manifest.get(kind).and_then(toml::Value::as_table) {
@@ -1097,25 +1097,25 @@ mod tests {
                         .get("package")
                         .and_then(toml::Value::as_str)
                         .unwrap_or(name);
-                    (package == "zenoh" || package.starts_with("zenoh-"))
+                    (package == "honez" || package.starts_with("honez-"))
                         .then(|| (format!("{trail}.{name}"), dependency.clone()))
                 })
             })
             .collect()
     }
 
-    /// A node resolves the zenoh of its vendored crates at its first build,
+    /// A node resolves the honez of its vendored crates at its first build,
     /// and again at the build after a `node sync` that gives it new ones. A
-    /// release tag of the zenoh fork never moves, so the node gets the zenoh
-    /// that this peppy is built and tested with, and its daemon and zenohd
+    /// release tag of the honez fork never moves, so the node gets the honez
+    /// that this peppy is built and tested with, and its daemon and honezd
     /// run. A branch gives the commit that the branch holds at that build, and
     /// a version of the registry gives upstream zenoh, not the fork.
     #[test]
-    fn every_vendored_zenoh_dependency_names_one_release_of_the_fork() {
+    fn every_vendored_honez_dependency_names_one_release_of_the_fork() {
         let mut releases = BTreeMap::new();
         let mut violations = Vec::new();
         for (crate_dir, manifest) in vendored_manifests() {
-            for (trail, dependency) in zenoh_dependencies(&manifest) {
+            for (trail, dependency) in honez_dependencies(&manifest) {
                 let at = format!("{}: {trail}", crate_dir.display());
                 let Some(release) = release_of(&dependency) else {
                     violations.push(format!("  {at} = {dependency}"));
@@ -1126,21 +1126,21 @@ mod tests {
         }
         assert!(
             violations.is_empty(),
-            "each zenoh dependency of a vendored crate names a release tag of \
-             {ZENOH_FORK} (`tag = \"<version>-<n>\"`), with no `branch` and no `rev`:\n{}",
+            "each honez dependency of a vendored crate names a release tag of \
+             {HONEZ_FORK} (`tag = \"<version>-<n>\"`), with no `branch` and no `rev`:\n{}",
             violations.join("\n")
         );
         assert!(
             releases
                 .keys()
                 .any(|at| at.starts_with("peppy-messaging-interface:")),
-            "pmi has a zenoh dependency, so this check reads the vendored manifests: {releases:?}"
+            "pmi has a honez dependency, so this check reads the vendored manifests: {releases:?}"
         );
         let distinct: std::collections::BTreeSet<&String> = releases.values().collect();
         assert_eq!(
             distinct.len(),
             1,
-            "the vendored crates name one release of the fork, so that one zenoh \
+            "the vendored crates name one release of the fork, so that one honez \
              build serves a node: {releases:?}"
         );
     }

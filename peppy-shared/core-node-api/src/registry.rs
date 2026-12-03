@@ -1,7 +1,7 @@
 //! Machine-readable registry of every core-node wire method.
 //!
 //! This is the single declaration point for the callable surface a federated
-//! client sees over the zenoh wire: request/reply **services**, streaming
+//! client sees over the honez wire: request/reply **services**, streaming
 //! **actions**, and published **topics** (`clock` is both a service and a
 //! topic, so entries are keyed by `(name, kind)`). Every method is declared
 //! exactly once, in the `methods!` invocation below, which emits:
@@ -68,7 +68,7 @@ methods! {
             schema: "info.capnp",
         }
         /// Liveness service the core node exposes for an external prober (the
-        /// platform backend polls it over the federated zenoh link). Distinct
+        /// platform backend polls it over the federated honez link). Distinct
         /// from the per-node echo `node_health` in peppylib, which the
         /// daemon's watchdog uses to check spawned nodes.
         Health {

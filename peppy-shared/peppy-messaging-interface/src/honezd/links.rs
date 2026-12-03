@@ -1,7 +1,7 @@
 //! Bounded wait for a managed router's configured `connect` links to
 //! establish and route.
 //!
-//! A managed zenohd accepts local sessions as soon as its listener binds, but
+//! A managed honezd accepts local sessions as soon as its listener binds, but
 //! dials its configured `connect` endpoints (operator-pinned federation links,
 //! a just-applied cloud upstream) asynchronously. Anything that queries the
 //! mesh right after startup (the daemon's boot-time core-node presence check
@@ -9,9 +9,9 @@
 //!
 //! An established link does not route yet. A router routes queries and
 //! messages to another router, and sends it the declarations of its clients,
-//! only along its routing trees. zenoh computes the trees in a background task
+//! only along its routing trees. honez computes the trees in a background task
 //! that waits 100 ms after a computation before the next one
-//! (`TREES_COMPUTATION_DELAY_MS` in zenoh), so the trees that route across a
+//! (`TREES_COMPUTATION_DELAY_MS` in honez), so the trees that route across a
 //! new link come up to 100 ms after the link comes up, or later on a loaded
 //! host. Until then, a query across the link gets a final reply and no reply.
 //!
@@ -20,13 +20,13 @@
 //! (`@/<zid>/router`) until every configured endpoint has an established
 //! transport link, and until the local router has a route to each router
 //! behind such a link (`@/<zid>/router/route/successor/src/<zid>/dst/<router>`).
-//! zenoh sets that route, and sends the declarations of the local clients
+//! honez sets that route, and sends the declarations of the local clients
 //! along the new trees, in one computation under the lock of its routing
 //! tables. So once the route is in the admin space, the local router routes
 //! across the link and has sent its declarations to the remote router.
 //!
-//! The route query needs the zenohd of the release of the fork Peppy-bot/zenoh
-//! that the `zenoh` dependency of pmi names. An upstream zenohd 1.10.2 panics
+//! The route query needs the honezd of the release of the fork Peppy-bot/honez
+//! that the `honez` dependency of pmi names. An upstream zenohd 1.10.2 panics
 //! on that query while its trees do not cover the new router. The panic ends
 //! the task that receives on the link of the probe session, so each later
 //! query of the probe gets no reply and waits for its full bound.
@@ -45,11 +45,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{ZenohEndpoint, unbracket_host};
+use super::{HonezEndpoint, unbracket_host};
 
 /// How often the probe re-reads the admin space while links are still
 /// pending. Establishment is normally a few tens of milliseconds after
-/// zenohd spawns, so a short cadence keeps the added startup latency small.
+/// honezd spawns, so a short cadence keeps the added startup latency small.
 const LINKS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Bound on a single admin-space query. The local router answers its own
@@ -78,8 +78,8 @@ struct ConfiguredEndpoint {
 }
 
 impl ConfiguredEndpoint {
-    /// Parses a zenoh endpoint string (`<proto>/<host>:<port>[?config][#meta]`).
-    /// Returns `None` for a form [`ZenohEndpoint`] cannot represent:
+    /// Parses a honez endpoint string (`<proto>/<host>:<port>[?config][#meta]`).
+    /// Returns `None` for a form [`HonezEndpoint`] cannot represent:
     /// [`RouterLinksProbe::new`] warns about such an endpoint and skips it
     /// rather than failing the whole probe, and [`Self::matches_dst`] treats
     /// such a destination as no match.
@@ -87,7 +87,7 @@ impl ConfiguredEndpoint {
         // An `EndPoint` may carry a `?<config>` and/or `#<metadata>` suffix;
         // the locator part before them is what a link destination reports.
         let locator = endpoint.split(['?', '#']).next().unwrap_or(endpoint).trim();
-        let parsed = ZenohEndpoint::from_str(locator).ok()?;
+        let parsed = HonezEndpoint::from_str(locator).ok()?;
         Some(Self {
             raw: locator.to_string(),
             protocol: parsed.protocol().to_string(),
@@ -130,7 +130,7 @@ struct AdminSession {
     /// links report the dialed endpoint there, which is what configured
     /// `connect` endpoints match. An inbound link reports the ephemeral port
     /// of the remote node. When two routers dial each other, each one keeps
-    /// both links in its one session with the other (zenoh limits the inbound
+    /// both links in its one session with the other (honez limits the inbound
     /// links of a session only), so the outgoing link of a configured endpoint
     /// is there too.
     dsts: Vec<String>,
@@ -181,13 +181,13 @@ fn linked_routers<'a>(
 
 /// Lock-free probe that waits for the managed router's configured `connect`
 /// links to establish and route. Built by
-/// [`crate::Messenger::router_links_probe`] (via the Zenoh adapter) from the
+/// [`crate::Messenger::router_links_probe`] (via the Honez adapter) from the
 /// same fail-fast probe config as [`super::RouterHealthChecker`], plus the
 /// active router config's `connect.endpoints`; `None` there means there is
 /// nothing to wait for.
 #[derive(Debug)]
 pub struct RouterLinksProbe {
-    probe_config: zenoh::config::Config,
+    probe_config: honez::config::Config,
     endpoints: Vec<ConfiguredEndpoint>,
 }
 
@@ -195,7 +195,7 @@ impl RouterLinksProbe {
     /// Builds a probe for `endpoints`, or `None` when none of them parses (an
     /// unparseable endpoint is the operator's to dial, not ours to wait for:
     /// it is warned about and skipped).
-    pub(crate) fn new(probe_config: zenoh::config::Config, endpoints: &[String]) -> Option<Self> {
+    pub(crate) fn new(probe_config: honez::config::Config, endpoints: &[String]) -> Option<Self> {
         let endpoints: Vec<ConfiguredEndpoint> = endpoints
             .iter()
             .filter_map(|endpoint| {
@@ -253,7 +253,7 @@ impl RouterLinksProbe {
         // One probe session for the whole wait; per-attempt admin queries.
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Ok(Ok(session)) =
-            tokio::time::timeout(remaining, zenoh::open(self.probe_config.clone())).await
+            tokio::time::timeout(remaining, honez::open(self.probe_config.clone())).await
         else {
             return false;
         };
@@ -267,7 +267,7 @@ impl RouterLinksProbe {
 
     /// One attempt: whether every configured endpoint has an established
     /// link and the local router has a route to each router behind them.
-    async fn links_route(&self, session: &zenoh::Session) -> bool {
+    async fn links_route(&self, session: &honez::Session) -> bool {
         let Some(local_zid) = session.info().routers_zid().await.next() else {
             return false;
         };
@@ -319,10 +319,10 @@ where
 
 /// One admin-space read: queries `keyexpr` of the router this probe session
 /// is connected to and returns the first reply. `None` when no reply came:
-/// the admin space has no such entry (a route that zenoh has not computed
+/// the admin space has no such entry (a route that honez has not computed
 /// yet), or the router did not answer within the attempt bound.
-async fn query_admin(session: &zenoh::Session, keyexpr: &str) -> Option<serde_json::Value> {
-    // Callback handler per this crate's convention (see `adapters::zenoh` module
+async fn query_admin(session: &honez::Session, keyexpr: &str) -> Option<serde_json::Value> {
+    // Callback handler per this crate's convention (see `adapters::honez` module
     // docs): the sender is dropped when the query finalizes, ending the drain.
     let (tx, rx) = flume::bounded::<serde_json::Value>(1);
     session
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn probe_construction_skips_unparseable_and_collapses_to_none() {
-        let config = zenoh::config::Config::default();
+        let config = honez::config::Config::default();
         let probe = RouterLinksProbe::new(
             config.clone(),
             &["tcp/172.17.0.2:7447".to_string(), "garbage".to_string()],

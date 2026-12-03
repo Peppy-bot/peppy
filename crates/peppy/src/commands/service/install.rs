@@ -8,6 +8,8 @@ use service_manager::{
     ServiceManagerKind, ServiceStartCtx, ServiceStopCtx, ServiceUninstallCtx, TypedServiceManager,
 };
 
+use daemon_config::consts::PeppyDirs;
+
 use super::Command;
 use crate::context::AppContext;
 use crate::error::{Error, Result};
@@ -122,6 +124,7 @@ pub fn install_peppy_daemon(service_dir_override: Option<PathBuf>) -> Result<Pat
         return write_service_definition(kind, &dir, &ctx);
     }
 
+    ensure_daemon_can_start(&PeppyDirs::default())?;
     let (manager, kind) = create_service_manager()?;
     let manager_level = preferred_service_level(kind);
 
@@ -134,6 +137,20 @@ pub fn install_peppy_daemon(service_dir_override: Option<PathBuf>) -> Result<Pat
         .map_err(execution_failed)?;
 
     default_service_path(kind, manager_level, &label)
+}
+
+/// Fails when the daemon that the service starts cannot start with the files
+/// of `peppy_dirs`: its settings, the platform enrollment and the certificate
+/// of this machine ([`daemon::read_start_files`]). The service manager writes
+/// the start error of the daemon only to its log, so the install shows it to
+/// the user first.
+fn ensure_daemon_can_start(peppy_dirs: &PeppyDirs) -> Result<()> {
+    daemon::read_start_files(peppy_dirs).map_err(|e| {
+        Error::ExecutionFailed(format!(
+            "The daemon cannot start, so the service is not installed. \
+             Correct the cause and run `peppy service install` again: {e}"
+        ))
+    })
 }
 
 fn make_install_context(
@@ -528,6 +545,81 @@ mod tests {
         env.iter()
             .find(|(key, _)| key == config::consts::PEPPY_HOME_ENV)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Settings that the daemon refuses stop the install with the error of
+    /// the daemon, which names the key and the file, and the file stays as
+    /// it is.
+    #[test]
+    fn settings_that_the_daemon_refuses_stop_the_install_with_their_error() {
+        let home = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(home.path());
+        fs::create_dir_all(peppy_dirs.conf_dir()).unwrap();
+        let settings = peppy_dirs.conf_dir().join("peppy_config.json5");
+        let content = "{ unknown_section: { managed: {} } }";
+        fs::write(&settings, content).unwrap();
+
+        let error = ensure_daemon_can_start(&peppy_dirs)
+            .expect_err("the daemon cannot start with an unknown top-level key")
+            .to_string();
+
+        assert!(error.contains("the service is not installed"), "{error}");
+        assert!(error.contains("unknown field `unknown_section`"), "{error}");
+        assert!(error.contains(&settings.display().to_string()), "{error}");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), content);
+    }
+
+    /// The first install of a machine writes the default settings, as the
+    /// first start of the daemon does, and continues.
+    #[test]
+    fn missing_settings_are_written_with_the_defaults_and_the_install_continues() {
+        let home = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(home.path());
+
+        ensure_daemon_can_start(&peppy_dirs).expect("the defaults load");
+
+        assert!(peppy_dirs.conf_dir().join("peppy_config.json5").is_file());
+    }
+
+    /// An enrollment that the daemon cannot read stops the install with the
+    /// error of the daemon and its remedy, and the enrollment stays as it is.
+    #[test]
+    fn an_enrollment_that_the_daemon_cannot_read_stops_the_install_with_its_remedy() {
+        let home = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(home.path());
+        fs::create_dir_all(peppy_dirs.peer_dir()).unwrap();
+        let enrollment = peppy_dirs.peer_dir().join("enrollment.json5");
+        let content = "{ version: 2 }";
+        fs::write(&enrollment, content).unwrap();
+
+        let error = ensure_daemon_can_start(&peppy_dirs)
+            .expect_err("the daemon cannot start with an enrollment that it cannot read")
+            .to_string();
+
+        assert!(error.contains("the service is not installed"), "{error}");
+        assert!(
+            error.contains("could not read this machine's platform enrollment"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&auth::enrollment::unreadable_remedy(&peppy_dirs)),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&enrollment).unwrap(), content);
+    }
+
+    /// An enrolled machine whose enrollment and certificate read installs
+    /// its service.
+    #[test]
+    fn an_enrolled_machine_whose_files_read_continues_the_install() {
+        let home = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(home.path());
+        auth::test_support::write_enrollment(
+            &peppy_dirs,
+            auth::test_support::enrollment_document(),
+        );
+
+        ensure_daemon_can_start(&peppy_dirs).expect("the daemon starts with these files");
     }
 
     #[test]

@@ -82,7 +82,7 @@ peppy update
 1. Downloads the release archive and checks its gzip checksum.
 2. Runs the new `peppy --version`, and stops before it changes anything if the new binary does not run on this machine or is not the release that it installs.
 3. Stops and uninstalls the background service if one is installed at the level of the update (user-level, or system-wide when you run it with sudo).
-4. Replaces `peppy`, `zenohd`, and the bundled Apptainer and Lima in the installation directory. If a replacement fails, it puts the previous files back and starts the service again.
+4. Replaces `peppy`, `honezd`, and the bundled Apptainer and Lima in the installation directory. If a replacement fails, it puts the previous files back and starts the service again.
 5. On Linux, runs `peppy container setup`.
 6. Syncs the default repositories (`peppy repo init`).
 7. If it stopped the background service: installs and starts the service with the new binary, then refreshes the repository indexes (`peppy repo update`).
@@ -135,6 +135,8 @@ peppy service install     # install the background service
 peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
+
+Before it installs the service, `peppy service install` reads the files that the daemon reads when it starts: the daemon settings (`~/.peppy/conf/peppy_config.json5`), the platform enrollment and the certificate of this machine. When the daemon cannot start with them, the command stops with the error of the daemon and installs nothing. For example, a top-level key that the settings do not have gives an error that names the key and the file, and an enrollment that cannot be read gives an error that tells how to enroll this machine again.
 
 To drive the service through the platform's own service manager instead:
 

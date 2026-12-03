@@ -193,8 +193,8 @@ pub struct RouterPeer {
 }
 
 /// The answer to an enrollment and to each renewal: the signed material and
-/// the identity the daemon's router must run under. `zenoh_id`, `namespace`
-/// and `address` are parsed here, at the boundary, so a value zenoh would
+/// the identity the daemon's router must run under. `honez_id`, `namespace`
+/// and `address` are parsed here, at the boundary, so a value honez would
 /// refuse fails the call before anything is written.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterPeerEnrolled {
@@ -207,10 +207,10 @@ pub struct RouterPeerEnrolled {
     pub chain: String,
     /// The project CA the cloud router's certificate chains to, PEM.
     pub trust_anchor: String,
-    pub zenoh_id: RouterId,
+    pub honez_id: RouterId,
     pub namespace: Namespace,
     /// The peer config the platform rendered for this machine.
-    pub zenoh_config: String,
+    pub honez_config: String,
 }
 
 /// The platform's view of one peer's connection.
@@ -669,8 +669,8 @@ mod tests {
         serde_json::from_str::<RouterPeerEnrolled>(&format!(
             r#"{{"peer":{peer},"address":{{"host":"h","port":7447,{NEW}}},
                 "certificate":"c","chain":"","trust_anchor":"t",
-                "zenoh_id":"7f3a9c1e","namespace":"550e8400-e29b-41d4-a716-446655440000",
-                "zenoh_config":"{{}}",{NEW}}}"#
+                "honez_id":"7f3a9c1e","namespace":"550e8400-e29b-41d4-a716-446655440000",
+                "honez_config":"{{}}",{NEW}}}"#
         ))
         .expect("RouterPeerEnrolled");
         serde_json::from_str::<ProblemDocument>(&format!(
@@ -746,17 +746,17 @@ mod tests {
                 "certificate_expires_at":"2027-01-01T00:00:00Z",
                 "created_at":"2026-10-03T00:00:00Z"}},
                 "address":{{"host":"{host}","port":7447}},
-                "certificate":"c","chain":"","trust_anchor":"t","zenoh_id":"{zid}",
-                "namespace":"550e8400-e29b-41d4-a716-446655440000","zenoh_config":"{{}}",
+                "certificate":"c","chain":"","trust_anchor":"t","honez_id":"{zid}",
+                "namespace":"550e8400-e29b-41d4-a716-446655440000","honez_config":"{{}}",
                 "some_future_field":1}}"#
         )
     }
 
     #[test]
-    fn an_enrollment_response_rejects_an_id_zenoh_would_refuse() {
+    fn an_enrollment_response_rejects_an_id_honez_would_refuse() {
         let ok: RouterPeerEnrolled =
             serde_json::from_str(&enrolled_json("7f3a9c1e", "rtr.example")).expect("parses");
-        assert_eq!(ok.zenoh_id.as_str(), "7f3a9c1e");
+        assert_eq!(ok.honez_id.as_str(), "7f3a9c1e");
         serde_json::from_str::<RouterPeerEnrolled>(&enrolled_json("0abc", "rtr.example"))
             .unwrap_err();
     }

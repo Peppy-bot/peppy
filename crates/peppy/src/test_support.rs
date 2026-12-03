@@ -6,7 +6,7 @@ use core_node::{
 use daemon::state::DaemonState;
 use daemon_config::consts::PeppyDirs;
 use peppylib::MessengerHandle;
-use pmi::{Messenger, MessengerBackend, MockAdapter, MockInstance, ZenohAdapter, ZenohdInstance};
+use pmi::{HonezAdapter, HonezdInstance, Messenger, MessengerBackend, MockAdapter, MockInstance};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -234,7 +234,7 @@ pub fn wait_for_log(logs: impl Fn() -> String, needle: &str, timeout: Duration) 
 #[derive(Debug)]
 enum MessengerInstance {
     Mock(MockInstance),
-    Zenoh(ZenohdInstance),
+    Honez(HonezdInstance),
 }
 
 /// The core node name of an emulated daemon that a test does not name.
@@ -397,18 +397,18 @@ impl ServeCommandEmulation {
         .await
     }
 
-    pub async fn with_zenoh() -> Result<Self, pmi::PeppyMessagingInterfaceError> {
+    pub async fn with_honez() -> Result<Self, pmi::PeppyMessagingInterfaceError> {
         // Host the router session under the `local` namespace so the core node's
         // service queryables are declared under the same namespace the spawned
         // `peppy` CLI opens its control session under. The CLI resolves `local`
         // from the daemon state we write below and connects with
-        // `SessionScope::Namespace(local)`; zenoh sessions interoperate only when
+        // `SessionScope::Namespace(local)`; honez sessions interoperate only when
         // their namespaces are equal, so a namespace-free router would leave
         // `node_init` (and every other core-node service) unreachable from the
         // CLI. The router listens on the host `setup` records in the daemon
         // state for the CLI to dial. The other arguments mirror
         // `start_router_ephemeral`'s defaults.
-        let mut instance = ZenohAdapter::start_router_ephemeral_in_mode(
+        let mut instance = HonezAdapter::start_router_ephemeral_in_mode(
             config::consts::DEFAULT_MESSAGING_HOST,
             None,
             true,
@@ -424,7 +424,7 @@ impl ServeCommandEmulation {
         Self::setup(
             Arc::new(TokioMutex::new(messenger)),
             port,
-            Some(MessengerInstance::Zenoh(instance)),
+            Some(MessengerInstance::Honez(instance)),
             DEFAULT_CORE_NODE_NAME,
             temp_dir.path().to_path_buf(),
             Some(temp_dir),

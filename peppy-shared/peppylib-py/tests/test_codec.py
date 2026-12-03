@@ -28,7 +28,7 @@ from peppylib import (
     ServiceMessenger,
     TopicMessenger,
     TopicRetention,
-    ZenohdInstance,
+    HonezdInstance,
 )
 from peppylib.codec import (
     ActionClient,
@@ -246,7 +246,7 @@ async def test_the_service_client_calls_a_service_of_the_contract(arm):
     response_codec = MessageCodec(
         "res", arm.message_format("service", "home", "response")
     )
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         provider = await MessengerHandle.from_host_port(router.host, router.port)
         client = await MessengerHandle.from_host_port(router.host, router.port)
         service = await ServiceMessenger.listen(
@@ -312,7 +312,7 @@ async def test_the_action_client_follows_a_goal_to_its_result_and_cancels_one(ar
     result_codec = MessageCodec(
         "result", arm.message_format("action", "move", "result")
     )
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         provider = await MessengerHandle.from_host_port(router.host, router.port)
         client = await MessengerHandle.from_host_port(router.host, router.port)
         action = await ConcurrentAction.expose(
@@ -367,7 +367,7 @@ async def test_the_action_client_follows_a_goal_to_its_result_and_cancels_one(ar
 async def test_the_topic_consumer_reads_the_retained_message_of_a_topic(arm):
     codec = MessageCodec("state", arm.message_format("topic", "state", "message"))
     test_id = uuid.uuid4().hex[:8]
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         provider = await MessengerHandle.from_host_port(router.host, router.port)
         client = await MessengerHandle.from_host_port(router.host, router.port)
         publisher = await TopicMessenger.declare_publisher(

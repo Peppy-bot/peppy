@@ -1,4 +1,4 @@
-//! Zenoh-shaped wire format. All keyexpr strings emitted on the bus are built
+//! Honez-shaped wire format. All keyexpr strings emitted on the bus are built
 //! here, and incoming keyexprs are parsed here. No other module in the crate
 //! constructs keyexprs directly, which keeps the protocol pinned to one place.
 //!
@@ -48,11 +48,11 @@ fn target_segments(target: Option<&SenderTarget>) -> (&str, &str, &str) {
     }
 }
 
-/// Namespace for the zenoh wire format functions. Calls look like
-/// `ZenohWireFormat::topic_publish(&sender)`.
-pub(crate) struct ZenohWireFormat;
+/// Namespace for the honez wire format functions. Calls look like
+/// `HonezWireFormat::topic_publish(&sender)`.
+pub(crate) struct HonezWireFormat;
 
-impl ZenohWireFormat {
+impl HonezWireFormat {
     // ─── Topics ───────────────────────────────────────────────────────────
 
     /// Parses the publisher half of a topic keyexpr into the caller's
@@ -66,7 +66,7 @@ impl ZenohWireFormat {
     /// (peppylib's pairing slot streams match on it).
     pub(crate) fn parse_topic_keyexpr(
         keyexpr: &str,
-    ) -> Result<ParsedTopicKey, ZenohWireParseError> {
+    ) -> Result<ParsedTopicKey, HonezWireParseError> {
         // The segments are read in one pass over the key, with no list of
         // them: this runs for each sample and each reply that arrives.
         let mut segments = keyexpr.split('/');
@@ -193,7 +193,7 @@ impl ZenohWireFormat {
     // ─── Services ─────────────────────────────────────────────────────────
     //
     // Services and action sub-services (goal / cancel / result) ride on
-    // Zenoh queryables. The producer declares exactly one queryable per
+    // Honez queryables. The producer declares exactly one queryable per
     // `listen_service` call with `*` at the link_id slot. Producers always
     // advertise under the reserved default `_` link_id; callers always
     // wildcard the link_id slot, so the adapter [`ParsedInboundQuery::claim`]
@@ -222,7 +222,7 @@ impl ZenohWireFormat {
     /// `{to_core|*}/{bound_core_caller}/{to_inst|*}/{caller_inst}/{service_root}`.
     ///
     /// The `link_id` slot inside `service_root` is always `*`: producers
-    /// advertise under the reserved `_` segment and Zenoh's matcher unifies
+    /// advertise under the reserved `_` segment and Honez's matcher unifies
     /// the two. The `to_core` / `to_inst` slots use `*` when the caller
     /// broadcasts.
     pub(crate) fn service_get_selector(s: &ServiceWireSender) -> String {
@@ -242,7 +242,7 @@ impl ZenohWireFormat {
 
     /// Concrete topic-shape reply keyexpr passed to `query.reply()`. Builds
     /// `{caller_core}/{bound_core_producer}/{caller_inst}/{as_inst_producer}/{service_root_with_link_id_literal}`,
-    /// so the caller's [`ZenohWireFormat::parse_topic_keyexpr`] surfaces the
+    /// so the caller's [`HonezWireFormat::parse_topic_keyexpr`] surfaces the
     /// responder's `(core_node, instance_id)` to the user.
     pub(crate) fn service_reply_keyexpr(
         r: &ServiceWireReceiver,
@@ -268,17 +268,17 @@ impl ZenohWireFormat {
         receiver: &ServiceWireReceiver,
         query_keyexpr: &str,
         attachment_bytes: &[u8],
-    ) -> Result<ParsedInboundQuery, ZenohWireParseError> {
+    ) -> Result<ParsedInboundQuery, HonezWireParseError> {
         let mut parts = query_keyexpr.split('/').filter(|s| !s.is_empty());
 
         // Segment 0 is the consumer's `to_core` slot. Re-check it here even
-        // though Zenoh should have already matched it against the queryable:
+        // though Honez should have already matched it against the queryable:
         // during fresh peer startup we have observed pinned selectors briefly
         // delivered to sibling queryables. Dropping mismatched concrete target
         // slots here prevents a wrong producer instance from accepting a goal.
         let to_core = parts
             .next()
-            .ok_or(ZenohWireParseError::MissingSegment("target_core_node"))?;
+            .ok_or(HonezWireParseError::MissingSegment("target_core_node"))?;
         reject_target_mismatch(
             "target_core_node",
             to_core,
@@ -286,11 +286,11 @@ impl ZenohWireFormat {
         )?;
         let caller_core = parts
             .next()
-            .ok_or(ZenohWireParseError::MissingSegment("caller_core_node"))?
+            .ok_or(HonezWireParseError::MissingSegment("caller_core_node"))?
             .to_string();
         let to_inst = parts
             .next()
-            .ok_or(ZenohWireParseError::MissingSegment("to_instance"))?;
+            .ok_or(HonezWireParseError::MissingSegment("to_instance"))?;
         reject_target_mismatch(
             "target_instance_id",
             to_inst,
@@ -298,7 +298,7 @@ impl ZenohWireFormat {
         )?;
         let caller_inst = parts
             .next()
-            .ok_or(ZenohWireParseError::MissingSegment("caller_instance"))?
+            .ok_or(HonezWireParseError::MissingSegment("caller_instance"))?
             .to_string();
 
         // Re-validate the service_root prefix segments so a stray
@@ -307,9 +307,9 @@ impl ZenohWireFormat {
         for expected in receiver.service_root_prefix_segments() {
             let got = parts
                 .next()
-                .ok_or(ZenohWireParseError::MissingSegment("service_root"))?;
+                .ok_or(HonezWireParseError::MissingSegment("service_root"))?;
             if got != expected {
-                return Err(ZenohWireParseError::ServiceRootMismatch {
+                return Err(HonezWireParseError::ServiceRootMismatch {
                     expected: expected.clone(),
                     got: got.to_string(),
                 });
@@ -318,7 +318,7 @@ impl ZenohWireFormat {
 
         let link_id = parts
             .next()
-            .ok_or(ZenohWireParseError::MissingSegment("link_id"))?
+            .ok_or(HonezWireParseError::MissingSegment("link_id"))?
             .to_string();
 
         let attachment = ServiceQueryAttachment::decode(attachment_bytes)?;
@@ -378,7 +378,7 @@ impl ZenohWireFormat {
 
     /// Client-side per-goal feedback subscribe. Wildcards on server-side fields
     /// when the target is not pinned. The `link_id` slot is always `*` to match
-    /// the producer's `_` advertisement via Zenoh's matcher.
+    /// the producer's `_` advertisement via Honez's matcher.
     pub(crate) fn action_feedback_subscribe(s: &ActionWireSender, goal_id: &str) -> String {
         let action_root = action_root(&s.to_target, SINGLE_CHUNK_WILDCARD, &s.to_action_name);
         let target_core = pinned_or_wildcard(s.target_core_node.as_ref());
@@ -393,7 +393,7 @@ impl ZenohWireFormat {
     /// action:
     /// `action_liveliness/{bound_core}/{as_inst}/{discriminator}/{name}/{tag}/{action}`.
     ///
-    /// Liveliness tokens live in Zenoh's liveliness space (a distinct
+    /// Liveliness tokens live in Honez's liveliness space (a distinct
     /// interest type: regular subscribers never observe them), but the
     /// keyexpr still gets its own `action_liveliness` root segment so it
     /// can never be confused with topic/service shapes, and so the mock
@@ -465,7 +465,7 @@ impl ZenohWireFormat {
     /// observed grammar cannot drift.
     ///
     /// The `scope` must be the one the selector was built with: a namespaced
-    /// session's replies arrive with the prefix already stripped by zenoh,
+    /// session's replies arrive with the prefix already stripped by honez,
     /// while a namespace-free observer's arrive with it intact, so the parser
     /// strips exactly what the matching builder wrote. A reply that does not
     /// carry the expected prefix is rejected rather than reinterpreted, since
@@ -474,8 +474,8 @@ impl ZenohWireFormat {
     pub(crate) fn parse_core_node_presence(
         scope: PresenceScope<'_>,
         keyexpr: &str,
-    ) -> Result<CoreNodePresence, ZenohWireParseError> {
-        let invalid = || ZenohWireParseError::InvalidCoreNodePresenceKey(keyexpr.to_string());
+    ) -> Result<CoreNodePresence, HonezWireParseError> {
+        let invalid = || HonezWireParseError::InvalidCoreNodePresenceKey(keyexpr.to_string());
         // A namespace may itself be several chunks, so strip it as one literal
         // prefix rather than by counting segments.
         let rest = match scope {
@@ -504,7 +504,7 @@ impl ZenohWireFormat {
 }
 
 /// The keyexpr prefix a scope contributes: nothing for the querying session's
-/// own namespace (zenoh writes it), `"<namespace>/"` for a named workspace.
+/// own namespace (honez writes it), `"<namespace>/"` for a named workspace.
 fn namespace_prefix(scope: PresenceScope<'_>) -> String {
     match scope {
         PresenceScope::Session => String::new(),
@@ -521,12 +521,12 @@ fn namespace_prefix(scope: PresenceScope<'_>) -> String {
 fn extract_caller_segment(
     segment: Option<&str>,
     field: &'static str,
-) -> Result<String, ZenohWireParseError> {
+) -> Result<String, HonezWireParseError> {
     let value = segment
         .filter(|s| !s.is_empty())
-        .ok_or(ZenohWireParseError::MissingSegment(field))?;
+        .ok_or(HonezWireParseError::MissingSegment(field))?;
     if value == SINGLE_CHUNK_WILDCARD {
-        return Err(ZenohWireParseError::WildcardInCallerSegment(field));
+        return Err(HonezWireParseError::WildcardInCallerSegment(field));
     }
     Ok(value.to_string())
 }
@@ -570,11 +570,11 @@ fn reject_target_mismatch(
     field: &'static str,
     got: &str,
     expected: &str,
-) -> Result<(), ZenohWireParseError> {
+) -> Result<(), HonezWireParseError> {
     if got == SINGLE_CHUNK_WILDCARD || got == expected {
         return Ok(());
     }
-    Err(ZenohWireParseError::TargetSlotMismatch {
+    Err(HonezWireParseError::TargetSlotMismatch {
         field,
         expected: expected.to_string(),
         got: got.to_string(),
@@ -760,7 +760,7 @@ impl ServiceQueryKind {
 /// - the bytes after it, when the call is signed: its [`CallProof`].
 ///
 /// Decode is strict: a missing attachment, wrong magic, unknown kind byte or
-/// a proof that does not decode is reported as a [`ZenohWireParseError`] so
+/// a proof that does not decode is reported as a [`HonezWireParseError`] so
 /// mid-rollout schema skew surfaces loudly instead of as silent
 /// misclassification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -789,24 +789,24 @@ impl ServiceQueryAttachment {
         bytes::Bytes::from(bytes)
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ZenohWireParseError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, HonezWireParseError> {
         if bytes.is_empty() {
-            return Err(ZenohWireParseError::MissingServiceQueryAttachment);
+            return Err(HonezWireParseError::MissingServiceQueryAttachment);
         }
         if bytes[0] != Self::MAGIC_V3 {
-            return Err(ZenohWireParseError::ServiceQueryAttachmentMagicMismatch {
+            return Err(HonezWireParseError::ServiceQueryAttachmentMagicMismatch {
                 expected: Self::MAGIC_V3,
                 got: bytes[0],
             });
         }
         let kind_byte = *bytes
             .get(1)
-            .ok_or(ZenohWireParseError::TruncatedServiceQueryAttachment)?;
+            .ok_or(HonezWireParseError::TruncatedServiceQueryAttachment)?;
         let kind = ServiceQueryKind::from_byte(kind_byte)
-            .ok_or(ZenohWireParseError::UnknownServiceQueryKind(kind_byte))?;
+            .ok_or(HonezWireParseError::UnknownServiceQueryKind(kind_byte))?;
         let proof = match &bytes[2..] {
             [] => None,
-            proof => Some(CallProof::decode(proof).map_err(ZenohWireParseError::CallProof)?),
+            proof => Some(CallProof::decode(proof).map_err(HonezWireParseError::CallProof)?),
         };
         Ok(Self { kind, proof })
     }
@@ -880,21 +880,21 @@ impl ServiceReplyAttachment {
         })
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ZenohWireParseError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, HonezWireParseError> {
         if bytes.is_empty() {
-            return Err(ZenohWireParseError::MissingServiceReplyAttachment);
+            return Err(HonezWireParseError::MissingServiceReplyAttachment);
         }
         if bytes[0] != Self::MAGIC_V1 {
-            return Err(ZenohWireParseError::ServiceReplyAttachmentMagicMismatch {
+            return Err(HonezWireParseError::ServiceReplyAttachmentMagicMismatch {
                 expected: Self::MAGIC_V1,
                 got: bytes[0],
             });
         }
         let kind_byte = *bytes
             .get(1)
-            .ok_or(ZenohWireParseError::TruncatedServiceReplyAttachment)?;
+            .ok_or(HonezWireParseError::TruncatedServiceReplyAttachment)?;
         let kind = ServiceReplyKind::from_byte(kind_byte)
-            .ok_or(ZenohWireParseError::UnknownServiceReplyKind(kind_byte))?;
+            .ok_or(HonezWireParseError::UnknownServiceReplyKind(kind_byte))?;
         Ok(Self { kind })
     }
 }
@@ -928,7 +928,7 @@ impl ParsedInboundQuery {
     /// returns the literal the producer should claim (always
     /// [`DEFAULT_LINK_ID`]). Wildcard `*` and the literal `_` both succeed;
     /// anything else returns `None` so the adapter drops the query without
-    /// replying. Zenoh's keyexpr matcher should already filter the selector
+    /// replying. Honez's keyexpr matcher should already filter the selector
     /// against the producer's queryable, but this stays as a second guard
     /// against stale routing views and mid-rollout schema skew.
     pub(crate) fn claim(&self) -> Option<&'static str> {
@@ -943,7 +943,7 @@ impl ParsedInboundQuery {
 /// wire shape. Mid-rollout schema skew surfaces as a structured error
 /// (one of these) rather than silently falling back to a default.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ZenohWireParseError {
+pub(crate) enum HonezWireParseError {
     MissingSegment(&'static str),
     WildcardInCallerSegment(&'static str),
     InvalidCoreNodePresenceKey(String),
@@ -980,7 +980,7 @@ pub(crate) enum ZenohWireParseError {
     UnknownServiceReplyKind(u8),
 }
 
-impl fmt::Display for ZenohWireParseError {
+impl fmt::Display for HonezWireParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSegment(segment) => write!(f, "missing `{segment}` segment in request"),
@@ -1035,10 +1035,10 @@ impl fmt::Display for ZenohWireParseError {
     }
 }
 
-impl std::error::Error for ZenohWireParseError {}
+impl std::error::Error for HonezWireParseError {}
 
-impl From<ZenohWireParseError> for crate::error::Error {
-    fn from(err: ZenohWireParseError) -> Self {
+impl From<HonezWireParseError> for crate::error::Error {
+    fn from(err: HonezWireParseError) -> Self {
         Self::BackendError(err.to_string())
     }
 }

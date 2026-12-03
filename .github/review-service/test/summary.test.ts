@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { CATEGORIES, SEVERITIES } from "../src/constants";
 import type { SetKey } from "../src/keys";
-import { MAX_BADGES, badgeImage, codeSpan, renderSummaryComment, stateMarker, type SummaryInput } from "../src/summary";
+import { MAX_BADGES, badgeImage, codeSpan, renderSummaryComment, type SummaryInput } from "../src/summary";
 import { SET_KEY, WRITER, createHarness, failedReport, pullRound, readContext, resetStore, setRound, sha, type Harness } from "./harness";
 
 const CONTRACT_KEY = "set-feat-gripper-force-0123456789ab" as SetKey;
@@ -17,7 +17,7 @@ function input(change: Partial<SummaryInput> = {}): SummaryInput {
     branch: "feat/gripper-force",
     round: 4,
     head: HEAD,
-    status: "success",
+    failed: false,
     reviewed: true,
     openOfPull: [
       { severity: "low", category: "documentation", count: 1 },
@@ -47,40 +47,30 @@ describe("the summary comment", () => {
           `[![documentation · low](https://img.shields.io/badge/documentation-low-green)](${PULL_URL})`,
         "",
         "Open findings in the other pull requests of the set: 1.",
-        "",
-        `<!-- ocr-state:v1 {"key":"set-feat-gripper-force-0123456789ab","round":4,"head":"${HEAD}","open_pr":3,"open_set":4,"status":"success","url":"https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/"} -->`,
       ].join("\n"),
     );
-  });
-
-  it("has the marker as its last line, with the keys in the order of the contract", () => {
-    const lastLine = renderSummaryComment(input()).split("\n").at(-1) ?? "";
-    const json = /^<!-- ocr-state:v1 (\{.*\}) -->$/.exec(lastLine)?.[1] ?? "";
-
-    expect(lastLine).toBe(stateMarker(input()));
-    expect(Object.keys(JSON.parse(json) as object)).toEqual(["key", "round", "head", "open_pr", "open_set", "status", "url"]);
   });
 
   it("starts with another first line for a pull request alone", () => {
     const comment = renderSummaryComment(input({ kind: "pull", branch: null, key: "pull-infraops-3" as SetKey }));
 
     expect(comment.split("\n")[3]).toBe("Pull request alone, round 4, head `abc1234`.");
-    expect(comment).toContain('"key":"pull-infraops-3"');
+    expect(comment).toContain("**Full review:** [https://review.peppy.bot/sets/pull-infraops-3/]");
   });
 
   it("tells that the review did not complete, and keeps the badges of the newest round", () => {
-    const comment = renderSummaryComment(input({ status: "failed" }));
+    const comment = renderSummaryComment(input({ failed: true }));
 
     expect(comment).toContain("The newest review did not complete. Open the full review to see the cause.");
     expect(comment).toContain(`[![bug · high](https://img.shields.io/badge/bug-high-red)](${PULL_URL})`);
-    expect(comment).toContain('"status":"failed"');
+    expect(renderSummaryComment(input())).not.toContain("did not complete");
     expect(comment.split("\n")[5]).toBe(
       "**Full review:** [https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/](https://review.peppy.bot/sets/set-feat-gripper-force-0123456789ab/). Only members of the teams `peppy-devs` and `peppy-super-admin` can open it.",
     );
   });
 
   it("has no count and no badge when the set has no round", () => {
-    const comment = renderSummaryComment(input({ status: "failed", round: 0, openOfPull: [], openOfSet: 0 }));
+    const comment = renderSummaryComment(input({ failed: true, round: 0, openOfPull: [], openOfSet: 0 }));
 
     expect(comment.split("\n")[3]).toBe("Set `feat/gripper-force`, no round, head `abc1234`.");
     expect(comment.split("\n")[5]).toMatch(/^\*\*Full review:\*\* \[https:\/\/review\.peppy\.bot\/sets\/set-feat-gripper-force-0123456789ab\/\]/);
@@ -88,8 +78,6 @@ describe("the summary comment", () => {
     expect(comment).not.toContain("Open findings of this pull request");
     expect(comment).not.toContain("img.shields.io");
     expect(comment).not.toContain("other pull requests");
-    expect(comment).toContain('"round":0');
-    expect(comment).toContain('"status":"failed"');
   });
 
   it("gives each kind of finding the badge of OpenCodeReview, in the color of its severity", () => {
@@ -136,7 +124,6 @@ describe("the summary comment", () => {
       "bug · low",
     ]);
     expect(comment).toContain("Open findings of this pull request: 5.");
-    expect(comment).toContain('"open_pr":5,"open_set":4');
   });
 
   it("shows the count and no badge when the pull request has no open finding", () => {
@@ -163,7 +150,7 @@ describe("the summary comment", () => {
     expect(badges.slice(0, 6)).toEqual([...Array<string>(5).fill("bug · critical"), "style · low"]);
     expect(comment).toContain(`Open findings of this pull request: ${MAX_BADGES + 30}.`);
     expect(comment).toContain("The review shows the other 30 open findings of this pull request.");
-    expect(comment).toContain(`"open_pr":${MAX_BADGES + 30}`);
+    expect(comment).toContain(`Open findings in the other pull requests of the set: ${200 - MAX_BADGES - 30}.`);
   });
 
   it("stays below the size limit of a GitHub comment with the longest names", () => {
@@ -182,9 +169,7 @@ describe("the summary comment", () => {
   });
 
   it("tells that the review read no changed file of the pull request", () => {
-    expect(renderSummaryComment(input({ reviewed: false }))).toContain(
-      "\n\nThe review read no changed file of this pull request.\n\n",
-    );
+    expect(renderSummaryComment(input({ reviewed: false }))).toMatch(/\n\nThe review read no changed file of this pull request\.$/);
     expect(renderSummaryComment(input())).not.toContain("read no changed file");
     expect(renderSummaryComment(input({ reviewed: false }))).not.toContain("approve");
   });
@@ -194,14 +179,6 @@ describe("the summary comment", () => {
     expect(codeSpan("a`b")).toBe("``a`b``");
     expect(codeSpan("`edge`")).toBe("`` `edge` ``");
     expect(codeSpan("a``b`c")).toBe("```a``b`c```");
-  });
-
-  it("holds no end of a comment in the marker for any branch name", () => {
-    const comment = renderSummaryComment(input({ branch: "x-->`<!--y" }));
-    const lastLine = comment.split("\n").at(-1) ?? "";
-
-    expect(lastLine.match(/-->/g)).toHaveLength(1);
-    expect(lastLine.endsWith(" -->")).toBe(true);
   });
 });
 
@@ -279,9 +256,10 @@ describe("what the service sends to GitHub", () => {
     const [ofPeppy] = harness.github.commentsOf("peppy", 12);
     const [ofPrivate] = harness.github.commentsOf("private-nodes-hub", 7);
     expect(harness.github.comments.size).toBe(2);
-    expect(ofPeppy?.body).toContain(`"head":"${sha("a")}","open_pr":0,"open_set":1,"status":"success"`);
+    expect(ofPeppy?.body).toContain("Set `feat/gripper-force`, round 1, head `aaaaaaa`.");
     expect(ofPeppy?.body).toContain("Open findings in the other pull requests of the set: 1.");
-    expect(ofPrivate?.body).toContain(`"head":"${sha("b")}","open_pr":1,"open_set":1,"status":"success"`);
+    expect(ofPrivate?.body).toContain("Open findings of this pull request: 1.");
+    expect(ofPrivate?.body).toContain("Open findings in the other pull requests of the set: 0.");
     expect(ofPrivate?.body).toContain(
       `[![bug · high](https://img.shields.io/badge/bug-high-red)](https://review.peppy.bot/sets/${SET_KEY}/#pull-private-nodes-hub-7)`,
     );
@@ -340,7 +318,8 @@ describe("what the service sends to GitHub", () => {
 
     const [comment] = harness.github.commentsOf("peppy", 12);
     expect(comment?.body).toContain("Set `feat/gripper-force`, no round, head `eeeeeee`.");
-    expect(comment?.body).toContain(`{"key":"${SET_KEY}","round":0,"head":"${sha("e")}","open_pr":0,"open_set":0,"status":"failed"`);
+    expect(comment?.body).toContain("The newest review did not complete.");
+    expect(comment?.body).not.toContain("Open findings");
   });
 
   it("writes the comment of a failed report with the head and the counts of the newest round", async () => {
@@ -350,7 +329,10 @@ describe("what the service sends to GitHub", () => {
     await harness.postFailed(failedReport({ run: 101, pulls: [{ repository: "private-nodes-hub", number: 7 }] }));
 
     const [comment] = harness.github.commentsOf("private-nodes-hub", 7);
-    expect(comment?.body).toContain(`"round":1,"head":"${sha("b")}","open_pr":1,"open_set":1,"status":"failed"`);
+    expect(comment?.body).toContain("Set `feat/gripper-force`, round 1, head `bbbbbbb`.");
+    expect(comment?.body).toContain("The newest review did not complete.");
+    expect(comment?.body).toContain("Open findings of this pull request: 1.");
+    expect(comment?.body).toContain("Open findings in the other pull requests of the set: 0.");
     expect(harness.github.commentsOf("private-nodes-hub", 7)).toHaveLength(1);
   });
 
@@ -365,7 +347,7 @@ describe("what the service sends to GitHub", () => {
     const comments = harness.github.commentsOf("peppy", 12);
     expect(comments.map((comment) => comment.id)).toEqual([first?.id]);
     expect(comments[0]?.body).toContain("Pull request alone, round 2, head `aaaaaaa`.");
-    expect(comments[0]?.body).toContain('"key":"pull-peppy-12","round":2');
+    expect(comments[0]?.body).toContain("**Full review:** [https://review.peppy.bot/sets/pull-peppy-12/]");
     expect(harness.github.requestsTo("POST", /\/issues\/12\/comments$/)).toHaveLength(1);
   });
 

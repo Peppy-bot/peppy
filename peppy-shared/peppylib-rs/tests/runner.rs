@@ -13,7 +13,7 @@ use peppylib::messaging::{
 use peppylib::runtime::CancellationToken;
 use peppylib::runtime::{NodeBuilder, StandaloneConfig};
 use peppylib::types::Payload;
-use pmi::ZenohAdapter;
+use pmi::HonezAdapter;
 use std::assert_matches;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -183,7 +183,7 @@ async fn wait_until_reachable<T: std::fmt::Debug>(
 struct DaemonStack {
     _env_guard: EnvAndDirGuard,
     _temp_dir: tempfile::TempDir,
-    router: pmi::ZenohdInstance,
+    router: pmi::HonezdInstance,
 }
 
 impl DaemonStack {
@@ -216,9 +216,9 @@ async fn start_daemon_stack_with_lifecycle(
     peppy_config: &str,
     configure: impl FnOnce(&mut config::runtime::LifecycleRuntimeConfig),
 ) -> DaemonStack {
-    let router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let router = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
 
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir for test runner");
     let peppy_config_path = temp_dir.path().join(NODE_CONFIG_FILE);
@@ -388,9 +388,9 @@ fn binding(scheme: &str, address: &str, path: &str) -> peppylib::runtime::Endpoi
 async fn standalone_runner_announces_declared_endpoints_during_setup_only() {
     let _env_guard = EnvAndDirGuard::new_standalone();
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir for test runner");
@@ -479,9 +479,9 @@ async fn standalone_runner_announces_declared_endpoints_during_setup_only() {
 async fn standalone_runner_fails_when_a_declared_endpoint_is_not_announced() {
     let _env_guard = EnvAndDirGuard::new_standalone();
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir for test runner");
@@ -682,9 +682,9 @@ async fn standalone_runner_succeed() {
     // This ensures we run in standalone mode.
     let _env_guard = EnvAndDirGuard::new_standalone();
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir for test runner");
@@ -1002,9 +1002,9 @@ async fn daemon_shutdown_during_setup_cancels_token_and_exits() {
 async fn node_runner_exposes_messenger_and_metadata() {
     let _env_guard = EnvAndDirGuard::new_standalone();
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir for test runner");
@@ -1287,9 +1287,9 @@ async fn daemon_sigint_runs_hooks_and_exits() {
 async fn standalone_cancel_awaits_hooks_before_exit() {
     let _env_guard = EnvAndDirGuard::new_standalone();
 
-    let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir for test runner");
@@ -1474,9 +1474,9 @@ fn init_takes_a_non_utf8_runtime_config_as_daemon_mode() {
 /// declares no slot for, naming the slot kind and the `link_id` they were given.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slot_helpers_name_an_undeclared_slot() {
-    let router = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+    let router = HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("failed to start zenoh router for test");
+        .expect("failed to start honez router for test");
     let temp_dir = tempfile::tempdir().expect("temp dir should be created");
     let peppy_config = write_value_param_config(temp_dir.path(), "i64");
     let standalone_config = StandaloneConfig::new()

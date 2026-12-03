@@ -248,6 +248,42 @@ mod tests {
         }
     }
 
+    /// `peppy service serve` runs a honezd router when no engine is given, and
+    /// refuses an unknown engine instead of starting without a router.
+    #[test]
+    fn service_serve_parses_its_messaging_engine() {
+        for (arguments, expected) in [
+            (
+                &["peppy", "service", "serve"][..],
+                daemon::MessagingEngine::Honez,
+            ),
+            (
+                &["peppy", "service", "serve", "--messaging-engine", "mock"][..],
+                daemon::MessagingEngine::Mock,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(arguments).expect("the service serve should parse");
+            assert_matches!(
+                cli.command,
+                Commands::Service {
+                    command: service::ServiceCommands::Serve { messaging_engine, .. }
+                } if messaging_engine == expected,
+                "{arguments:?}"
+            );
+        }
+
+        let error =
+            Cli::try_parse_from(["peppy", "service", "serve", "--messaging-engine", "zenoh"])
+                .expect_err("`zenoh` names no messaging engine");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        assert!(
+            error
+                .to_string()
+                .contains("unknown messaging engine `zenoh`: use `honez` or `mock`"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn core_node_flag_parses_before_the_subcommand() {
         let cli = Cli::try_parse_from(["peppy", "--core-node", "robot-7", "info"])

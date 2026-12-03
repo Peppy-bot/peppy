@@ -120,7 +120,7 @@ impl AppContext {
                     .into_signer();
                 let messenger = match &self.given_messenger {
                     Some(given) => MessengerHandle::from_shared(Arc::clone(given)),
-                    // Open the control session as a pure Zenoh client under
+                    // Open the control session as a pure Honez client under
                     // the typed namespace recorded by the daemon generation:
                     // no listener, no gossip discovery, every request relayed
                     // through the daemon's router.

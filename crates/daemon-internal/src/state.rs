@@ -39,7 +39,7 @@ pub struct DaemonState {
     /// persisted state fails at read.
     pub namespace: config::namespace::Namespace,
     /// The transport identity the managed router runs under: the enrollment's
-    /// zenoh id when enrolled, a per-boot id otherwise. `None` for an
+    /// honez id when enrolled, a per-boot id otherwise. `None` for an
     /// operator-run external router (whose identity is the operator's) and for
     /// the mock engine. `peppy platform enroll` reads it, with `namespace`, to
     /// tell the rebuilt generation from the one it poked.
@@ -80,7 +80,7 @@ impl DaemonState {
     }
 
     /// Whether this generation binds the federation control socket: it runs a
-    /// managed zenoh router, the one kind that records a `router_id`. An
+    /// managed honez router, the one kind that records a `router_id`. An
     /// operator-run external router and the mock engine have no socket, so
     /// there is nothing to poke and no restart to warn about. `peppy platform
     /// enroll`/`unenroll` read this so they follow the RUNNING daemon's mode,
@@ -288,7 +288,7 @@ mod tests {
         DaemonState::read_from(&path).unwrap_err();
     }
 
-    /// A router id zenoh would refuse (a leading zero) fails the read the same
+    /// A router id honez would refuse (a leading zero) fails the read the same
     /// way an invalid namespace does, rather than reaching a CLI comparison.
     #[test]
     fn an_invalid_router_id_fails_the_read() {

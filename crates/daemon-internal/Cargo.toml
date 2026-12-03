@@ -17,7 +17,7 @@ daemon-config = { workspace = true }
 log-export = { workspace = true }
 json5-pretty = { workspace = true }
 jiff = { workspace = true }
-pmi = { workspace = true, features = ["zenoh", "build_zenoh"] }
+pmi = { workspace = true, features = ["honez", "build_honez"] }
 # Safe wrappers over the libc syscalls the daemon needs (the between-generations
 # waitpid(WNOHANG) reaping and the kill(pid, 0) DaemonState liveness probe), so
 # the crate carries no `unsafe` for them.

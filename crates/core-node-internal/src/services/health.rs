@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 /// Liveness service polled by an external prober (the platform backend, over the
-/// federated zenoh link). A well-formed reply is the liveness signal; the
+/// federated honez link). A well-formed reply is the liveness signal; the
 /// returned uptime is informational. Registered under the same identity as every
 /// other core-node service so callers address it as `(core_node_name, core)`.
 pub(super) async fn listen_for_health(

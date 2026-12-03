@@ -65,7 +65,7 @@ pub(crate) fn write_standalone_peppy_config(dir: &TempDir) -> PathBuf {
 }
 
 /// Polls `is_reachable` for `service_name` until it responds, bounded by a
-/// 5s deadline, via the shared `peppylib::testing` wait: fast when zenoh
+/// 5s deadline, via the shared `peppylib::testing` wait: fast when honez
 /// discovery completes quickly, and fails loudly if it never does.
 pub(crate) async fn wait_until_reachable(client: &MessengerHandle, service_name: &str) {
     peppylib::testing::wait_service_reachable(
@@ -81,7 +81,7 @@ pub(crate) async fn wait_until_reachable(client: &MessengerHandle, service_name:
     .unwrap_or_else(|_| panic!("{service_name} stub did not become reachable within 5s"));
 }
 
-/// Starts an ephemeral zenoh router (via `peppylib::testing`, which also
+/// Starts an ephemeral honez router (via `peppylib::testing`, which also
 /// serializes meshes within this binary and raises the fd limit), builds a
 /// `NodeRunner` pointed at it, and returns the router, the temp dir holding
 /// `peppy.json5`, the runner, and a server-side `MessengerHandle` the caller
@@ -99,11 +99,11 @@ pub(crate) async fn start_router_and_runner()
 pub(crate) async fn start_router_and_runner_with_clock(
     clock: ClockBinding,
 ) -> (EphemeralRouter, TempDir, NodeRunner, MessengerHandle) {
-    let router = EphemeralRouter::start().await.expect("start zenoh router");
+    let router = EphemeralRouter::start().await.expect("start honez router");
     // The node runner opens its session under a workspace namespace
     // (`connect(..).reconnecting().scope(SessionScope::Discovery(..))`); the standalone config
     // carries no workspace id, so it resolves to the `local` namespace. The
-    // stub server must open under that same namespace (zenoh sessions only
+    // stub server must open under that same namespace (honez sessions only
     // interoperate when their namespaces match), or the runner's service
     // queries and topic subscriptions never reach the stub.
     let server = router.connect().await.expect("server handle");

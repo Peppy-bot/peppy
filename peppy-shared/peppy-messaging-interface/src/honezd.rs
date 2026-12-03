@@ -3,15 +3,15 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
-/// Network protocol for the Zenoh transport endpoint. Needed by the client
-/// session config (so it lives under the base `zenoh` feature, not `router`).
+/// Network protocol for the Honez transport endpoint. Needed by the client
+/// session config (so it lives under the base `honez` feature, not `router`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 // Udp/Quic/Ws are constructed only by the router config parser in the
-// `router`-gated `facade` module, so a `zenoh`-without-`router` build sees them
+// `router`-gated `facade` module, so a `honez`-without-`router` build sees them
 // as never-constructed. Scope the allow to that combo so the default (router)
 // build still warns if a variant genuinely goes dead.
 #[cfg_attr(not(feature = "router"), allow(dead_code))]
-pub enum ZenohNetProtocol {
+pub enum HonezNetProtocol {
     #[default]
     Tcp,
     Udp,
@@ -24,7 +24,7 @@ pub enum ZenohNetProtocol {
     Tls,
 }
 
-impl fmt::Display for ZenohNetProtocol {
+impl fmt::Display for HonezNetProtocol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tcp => write!(f, "tcp"),
@@ -36,23 +36,23 @@ impl fmt::Display for ZenohNetProtocol {
     }
 }
 
-/// A parsed Zenoh transport endpoint in `<protocol>/<host>:<port>` form.
+/// A parsed Honez transport endpoint in `<protocol>/<host>:<port>` form.
 ///
 /// The host is retained exactly as written (including brackets around an IPv6
 /// literal), so formatting the value reconstructs a locator that can be passed
-/// directly to Zenoh. Parsing is deliberately transport-level only; callers
+/// directly to Honez. Parsing is deliberately transport-level only; callers
 /// that intend to *dial* an endpoint should additionally use
 /// [`validate_external_tcp`](Self::validate_external_tcp), which rejects listen
 /// wildcards and non-TCP transports.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZenohEndpoint {
-    protocol: ZenohNetProtocol,
+pub struct HonezEndpoint {
+    protocol: HonezNetProtocol,
     host: String,
     port: u16,
 }
 
-impl ZenohEndpoint {
-    pub(crate) fn new(protocol: ZenohNetProtocol, host: String, port: u16) -> Self {
+impl HonezEndpoint {
+    pub(crate) fn new(protocol: HonezNetProtocol, host: String, port: u16) -> Self {
         Self {
             protocol,
             host,
@@ -60,7 +60,7 @@ impl ZenohEndpoint {
         }
     }
 
-    pub fn protocol(&self) -> ZenohNetProtocol {
+    pub fn protocol(&self) -> HonezNetProtocol {
         self.protocol
     }
 
@@ -76,14 +76,14 @@ impl ZenohEndpoint {
     /// External router adoption uses a TCP socket probe, so only a
     /// concrete, dialable `tcp/` endpoint is accepted.
     pub fn validate_external_tcp(&self) -> Result<()> {
-        if self.protocol != ZenohNetProtocol::Tcp {
+        if self.protocol != HonezNetProtocol::Tcp {
             return Err(Error::ConfigurationError(format!(
-                "external zenoh router endpoint must use `tcp/`, got `{self}`"
+                "external honez router endpoint must use `tcp/`, got `{self}`"
             )));
         }
         if self.port == 0 {
             return Err(Error::ConfigurationError(
-                "external zenoh router endpoint must use a non-zero port".to_string(),
+                "external honez router endpoint must use a non-zero port".to_string(),
             ));
         }
 
@@ -92,14 +92,14 @@ impl ZenohEndpoint {
             .is_ok_and(|address| address.is_unspecified());
         if unspecified_ip || self.host == "*" {
             return Err(Error::ConfigurationError(format!(
-                "external zenoh router endpoint `{self}` uses a listen wildcard; configure a dialable host such as `127.0.0.1` instead"
+                "external honez router endpoint `{self}` uses a listen wildcard; configure a dialable host such as `127.0.0.1` instead"
             )));
         }
         Ok(())
     }
 }
 
-/// `host` without the brackets a zenoh locator puts around an IPv6 literal
+/// `host` without the brackets a honez locator puts around an IPv6 literal
 /// (`[::1]` becomes `::1`). Any other host is returned as written.
 pub(crate) fn unbracket_host(host: &str) -> &str {
     host.strip_prefix('[')
@@ -107,36 +107,36 @@ pub(crate) fn unbracket_host(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-impl fmt::Display for ZenohEndpoint {
+impl fmt::Display for HonezEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}:{}", self.protocol, self.host, self.port)
     }
 }
 
-impl FromStr for ZenohEndpoint {
+impl FromStr for HonezEndpoint {
     type Err = Error;
 
     fn from_str(endpoint: &str) -> Result<Self> {
         if endpoint.trim() != endpoint || endpoint.is_empty() {
             return Err(Error::ConfigurationError(format!(
-                "invalid Zenoh endpoint `{endpoint}`: expected `<protocol>/<host>:<port>` without surrounding whitespace"
+                "invalid Honez endpoint `{endpoint}`: expected `<protocol>/<host>:<port>` without surrounding whitespace"
             )));
         }
 
         let (protocol, host_port) = endpoint.split_once('/').ok_or_else(|| {
             Error::ConfigurationError(format!(
-                "invalid Zenoh endpoint `{endpoint}`: expected `<protocol>/<host>:<port>`"
+                "invalid Honez endpoint `{endpoint}`: expected `<protocol>/<host>:<port>`"
             ))
         })?;
         let protocol = match protocol {
-            "tcp" => ZenohNetProtocol::Tcp,
-            "udp" => ZenohNetProtocol::Udp,
-            "quic" => ZenohNetProtocol::Quic,
-            "ws" => ZenohNetProtocol::Ws,
-            "tls" => ZenohNetProtocol::Tls,
+            "tcp" => HonezNetProtocol::Tcp,
+            "udp" => HonezNetProtocol::Udp,
+            "quic" => HonezNetProtocol::Quic,
+            "ws" => HonezNetProtocol::Ws,
+            "tls" => HonezNetProtocol::Tls,
             other => {
                 return Err(Error::ConfigurationError(format!(
-                    "unknown Zenoh endpoint protocol `{other}` in `{endpoint}`"
+                    "unknown Honez endpoint protocol `{other}` in `{endpoint}`"
                 )));
             }
         };
@@ -144,24 +144,24 @@ impl FromStr for ZenohEndpoint {
         let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
             let (host, port) = bracketed.split_once("]:").ok_or_else(|| {
                 Error::ConfigurationError(format!(
-                    "invalid Zenoh endpoint `{endpoint}`: bracketed hosts must be followed by `:<port>`"
+                    "invalid Honez endpoint `{endpoint}`: bracketed hosts must be followed by `:<port>`"
                 ))
             })?;
             host.parse::<std::net::Ipv6Addr>().map_err(|_| {
                 Error::ConfigurationError(format!(
-                    "invalid Zenoh endpoint `{endpoint}`: brackets are only valid around an IPv6 address"
+                    "invalid Honez endpoint `{endpoint}`: brackets are only valid around an IPv6 address"
                 ))
             })?;
             (format!("[{host}]"), port)
         } else {
             let (host, port) = host_port.rsplit_once(':').ok_or_else(|| {
                 Error::ConfigurationError(format!(
-                    "invalid Zenoh endpoint `{endpoint}`: expected `<host>:<port>`"
+                    "invalid Honez endpoint `{endpoint}`: expected `<host>:<port>`"
                 ))
             })?;
             if host.contains(':') {
                 return Err(Error::ConfigurationError(format!(
-                    "invalid Zenoh endpoint `{endpoint}`: IPv6 hosts must be enclosed in brackets"
+                    "invalid Honez endpoint `{endpoint}`: IPv6 hosts must be enclosed in brackets"
                 )));
             }
             (host.to_string(), port)
@@ -173,12 +173,12 @@ impl FromStr for ZenohEndpoint {
             || host.chars().any(char::is_whitespace)
         {
             return Err(Error::ConfigurationError(format!(
-                "invalid Zenoh endpoint `{endpoint}`: host must not be empty"
+                "invalid Honez endpoint `{endpoint}`: host must not be empty"
             )));
         }
         let port = port.parse::<u16>().map_err(|_| {
             Error::ConfigurationError(format!(
-                "invalid Zenoh endpoint `{endpoint}`: port must be an integer from 0 through 65535"
+                "invalid Honez endpoint `{endpoint}`: port must be an integer from 0 through 65535"
             ))
         })?;
 
@@ -192,14 +192,14 @@ mod endpoint_tests {
 
     #[test]
     fn hostname_and_port_roundtrip_without_becoming_a_binary_path() {
-        let endpoint: ZenohEndpoint = "tcp/zenoh-router.internal:17448"
+        let endpoint: HonezEndpoint = "tcp/honez-router.internal:17448"
             .parse()
             .expect("parse TCP endpoint");
 
-        assert_eq!(endpoint.protocol(), ZenohNetProtocol::Tcp);
-        assert_eq!(endpoint.host(), "zenoh-router.internal");
+        assert_eq!(endpoint.protocol(), HonezNetProtocol::Tcp);
+        assert_eq!(endpoint.host(), "honez-router.internal");
         assert_eq!(endpoint.port(), 17448);
-        assert_eq!(endpoint.to_string(), "tcp/zenoh-router.internal:17448");
+        assert_eq!(endpoint.to_string(), "tcp/honez-router.internal:17448");
         endpoint
             .validate_external_tcp()
             .expect("hostname is a dialable external endpoint");
@@ -207,7 +207,7 @@ mod endpoint_tests {
 
     #[test]
     fn bracketed_ipv6_roundtrips() {
-        let endpoint: ZenohEndpoint = "tcp/[::1]:7448".parse().expect("parse IPv6 endpoint");
+        let endpoint: HonezEndpoint = "tcp/[::1]:7448".parse().expect("parse IPv6 endpoint");
 
         assert_eq!(endpoint.host(), "[::1]");
         assert_eq!(endpoint.port(), 7448);
@@ -225,7 +225,7 @@ mod endpoint_tests {
             "tls/router.internal:7448",
             "tcp/router.internal:0",
         ] {
-            let endpoint: ZenohEndpoint = endpoint.parse().expect("parse transport endpoint");
+            let endpoint: HonezEndpoint = endpoint.parse().expect("parse transport endpoint");
             assert!(
                 endpoint.validate_external_tcp().is_err(),
                 "{endpoint} must not be accepted as an external TCP dial endpoint"
@@ -234,12 +234,12 @@ mod endpoint_tests {
     }
 }
 
-// The external zenohd daemon process supervision (facade, liveness probe,
+// The external honezd daemon process supervision (facade, liveness probe,
 // router config generation) only compiles when router management is enabled.
 #[cfg(feature = "router")]
 mod facade;
 #[cfg(feature = "router")]
-pub use facade::{ROUTER_START_BOUND, ZENOHD_PATH_VAR, ZenohdFacade};
+pub use facade::{HONEZD_PATH_VAR, HonezdFacade, ROUTER_START_BOUND};
 #[cfg(feature = "router")]
 mod spawner;
 

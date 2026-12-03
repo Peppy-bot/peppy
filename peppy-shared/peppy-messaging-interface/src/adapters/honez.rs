@@ -1,13 +1,13 @@
-//! Zenoh-backed implementation of [`crate::MessengerBackend`].
+//! Honez-backed implementation of [`crate::MessengerBackend`].
 //!
 //! ## Why callback handlers, not FIFO
 //!
-//! Every receive-side zenoh API call in this module (`declare_subscriber`,
+//! Every receive-side honez API call in this module (`declare_subscriber`,
 //! `declare_queryable`, `session.get`) uses `.callback(...)` rather than the
-//! default FIFO reception handler. Zenoh's FIFO handler holds an internal
+//! default FIFO reception handler. Honez's FIFO handler holds an internal
 //! `flume::bounded` channel and logs
-//! `zenoh::api::handlers::fifo: error=sending on a closed channel` at ERROR
-//! whenever zenoh tries to deliver a sample/query/reply after the
+//! `honez::api::handlers::fifo: error=sending on a closed channel` at ERROR
+//! whenever honez tries to deliver a sample/query/reply after the
 //! receiver-side has been dropped, a routine event in this codebase (e.g. a
 //! `QueryTarget::All` `call_service` keeps the query open until its
 //! `NO_TIMEOUT_SENTINEL`, and sibling producers' late replies hit a
@@ -22,43 +22,43 @@
 //! because the caller only needs the first valid reply).
 //!
 //! The `tests/fifo_noise.rs` integration test pins this invariant: it
-//! asserts zero `zenoh::api::handlers::fifo` ERROR events during a wildcard
+//! asserts zero `honez::api::handlers::fifo` ERROR events during a wildcard
 //! service call with a late-replying sibling producer.
 
 use crate::declared::DeclaredTopics;
 use crate::error::{Error, Result};
+use crate::honez_config::{
+    DropWait, HonezConfigSpec, SessionMode, TlsConfig, connectable_host, peer_listen_endpoint,
+    render_config,
+};
 #[cfg(feature = "router")]
 use crate::router_id::RouterId;
 use crate::subscription_buffer::{Buffering, queue_capacity, subscription_channel};
 use crate::topic_stats::{Measured, PublishStream, TopicMeters};
 use crate::types::{
-    ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, Guard, IncomingRequest,
-    LivelinessEvent, LivelinessProbe, LivelinessToken, LivelinessWatch, Payload, PresenceScope,
-    PublisherQoS, ReplyStream, ResponseToken, ServiceQueryable, ServiceReply,
-    SubscriberBufferSizes, SubscriberQoS, TopicBuffer, TopicMessage, ZenohResponseToken,
-    service_query_lifetime,
+    ClientPresence, CoreNodePresence, CoreNodePresenceList, FeedbackBuffer, Guard,
+    HonezResponseToken, IncomingRequest, LivelinessEvent, LivelinessProbe, LivelinessToken,
+    LivelinessWatch, Payload, PresenceScope, PublisherQoS, ReplyStream, ResponseToken,
+    ServiceQueryable, ServiceReply, SubscriberBufferSizes, SubscriberQoS, TopicBuffer,
+    TopicMessage, service_query_lifetime,
 };
-use crate::wire::zenoh_format::{
-    ReadAttachment, ServiceReplyAttachment, TopicAttachment, ZenohWireFormat,
+use crate::wire::honez_format::{
+    HonezWireFormat, ReadAttachment, ServiceReplyAttachment, TopicAttachment,
 };
 use crate::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
-use crate::zenoh_config::{
-    DropWait, SessionMode, TlsConfig, ZenohConfigSpec, connectable_host, peer_listen_endpoint,
-    render_config,
-};
 use config::namespace::Namespace;
 use config::node::{RetentionDepth, TopicRetention};
-// `render_probe_config` and the `zenohd` module (facade/health/config-path) are
-// only used by the router-management paths; a `zenoh`-without-`router` build (the
+// `render_probe_config` and the `honezd` module (facade/health/config-path) are
+// only used by the router-management paths; a `honez`-without-`router` build (the
 // backend, which only renders configs and opens client sessions) does not see them.
 #[cfg(feature = "router")]
-use crate::zenoh_config::render_probe_config;
+use crate::honez_config::render_probe_config;
 #[cfg(feature = "router")]
-use crate::zenohd;
-use crate::zenohd::{ZenohEndpoint, ZenohNetProtocol, unbracket_host};
+use crate::honezd;
+use crate::honezd::{HonezEndpoint, HonezNetProtocol, unbracket_host};
 #[cfg(feature = "router")]
 use crate::{Messenger, MessengerAdapter};
 use crate::{MessengerBackend, Subscription};
@@ -72,15 +72,15 @@ use tracing::info;
 #[cfg(feature = "router")]
 const ADOPTION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Zenoh-specific QoS settings derived from a `PublisherQoS` level.
+/// Honez-specific QoS settings derived from a `PublisherQoS` level.
 #[derive(Debug)]
-struct ZenohQoS {
+struct HonezQoS {
     priority: Priority,
     congestion_control: CongestionControl,
     express: bool,
 }
 
-impl From<PublisherQoS> for ZenohQoS {
+impl From<PublisherQoS> for HonezQoS {
     fn from(qos: PublisherQoS) -> Self {
         match qos {
             PublisherQoS::BestEffort => Self {
@@ -116,12 +116,12 @@ fn reserve_ephemeral_port() -> std::io::Result<(u16, TcpListener)> {
     Ok((port, listener))
 }
 
-/// Result of starting a zenohd router process.
+/// Result of starting a honezd router process.
 ///
 /// The router is automatically stopped when this instance is dropped.
 #[derive(Debug)]
 #[cfg(feature = "router")]
-pub struct ZenohdInstance {
+pub struct HonezdInstance {
     messenger: Option<Messenger>,
     pub host: String,
     pub port: u16,
@@ -130,7 +130,7 @@ pub struct ZenohdInstance {
 }
 
 #[cfg(feature = "router")]
-impl ZenohdInstance {
+impl HonezdInstance {
     /// Returns a mutable reference to the messenger.
     pub fn messenger(&mut self) -> &mut Messenger {
         self.messenger
@@ -145,7 +145,7 @@ impl ZenohdInstance {
 }
 
 #[cfg(feature = "router")]
-impl Drop for ZenohdInstance {
+impl Drop for HonezdInstance {
     fn drop(&mut self) {
         let Some(mut messenger) = self.messenger.take() else {
             return;
@@ -159,25 +159,25 @@ impl Drop for ZenohdInstance {
     }
 }
 
-use zenoh::Wait;
-use zenoh::bytes::ZBytes;
-use zenoh::handlers::FifoChannelHandler;
-use zenoh::matching::{MatchingListener, MatchingStatus};
-use zenoh::qos::{CongestionControl, Priority};
-use zenoh::sample::{Sample, SampleFields, SampleKind};
-use zenoh_ext::{
+use honez::Wait;
+use honez::bytes::ZBytes;
+use honez::handlers::FifoChannelHandler;
+use honez::matching::{MatchingListener, MatchingStatus};
+use honez::qos::{CongestionControl, Priority};
+use honez::sample::{Sample, SampleFields, SampleKind};
+use honez_ext::{
     AdvancedPublisher, AdvancedPublisherBuilderExt, AdvancedSubscriberBuilderExt, CacheConfig,
     HistoryConfig, RepliesConfig,
 };
 
 /// The settings of a node, daemon or client session.
-/// [`zenoh_config`](Self::zenoh_config) renders the config that
+/// [`honez_config`](Self::honez_config) renders the config that
 /// [`start_session`](MessengerBackend::start_session) opens the session with.
 #[derive(Debug)]
-pub(crate) struct ZenohClientConfig {
+pub(crate) struct HonezClientConfig {
     host: String,
     port: u16,
-    protocol: ZenohNetProtocol,
+    protocol: HonezNetProtocol,
     /// Resolved gossip seed endpoints (defaults to the router endpoint).
     seed_peers: Vec<String>,
     /// Whether gossip-based direct peer linking is enabled for this session.
@@ -187,22 +187,22 @@ pub(crate) struct ZenohClientConfig {
     /// Client TLS material for a `tls/` endpoint (`None` for plaintext).
     tls: Option<TlsConfig>,
     /// Workspace namespace of the session: the next session that opens takes
-    /// it. Applied via [`ZenohAdapter::with_namespace`]; `None` leaves the
+    /// it. Applied via [`HonezAdapter::with_namespace`]; `None` leaves the
     /// session namespace-free (probes, tests).
     namespace: Option<Namespace>,
     /// How long each link of the session holds a message that may drop: the
     /// next session that opens takes it. Applied via
-    /// [`ZenohAdapter::with_drop_wait`].
+    /// [`HonezAdapter::with_drop_wait`].
     drop_wait: DropWait,
 }
 
-impl ZenohClientConfig {
+impl HonezClientConfig {
     /// The settings of a session seeded by `host:port` (or `seed_peers` when
     /// non-empty), with no namespace and the wait of a deployed session.
     /// `buffer_sizes` are applied at the flume/mpsc layer (subscribe / listen
     /// / call).
     fn new(
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         host: &str,
         port: u16,
         seed_peers: Vec<String>,
@@ -232,10 +232,10 @@ impl ZenohClientConfig {
     /// Renders the config the session opens with. A `reconnect` session
     /// retries its connection, and declares its subscriptions and queryables
     /// again, when the router restarts under it.
-    fn zenoh_config(&self, reconnect: bool) -> zenoh::config::Config {
+    fn honez_config(&self, reconnect: bool) -> honez::config::Config {
         let (mode, listen_endpoints) = if self.gossip {
             // A `peer` binds a wildcard listener and forms direct peer-to-peer
-            // links via gossip; the endpoint must be non-loopback for zenoh
+            // links via gossip; the endpoint must be non-loopback for honez
             // 1.10 to advertise it (see [`peer_listen_endpoint`]).
             (SessionMode::Peer, vec![peer_listen_endpoint(self.protocol)])
         } else {
@@ -243,7 +243,7 @@ impl ZenohClientConfig {
             // listener or peer discovery).
             (SessionMode::Client, Vec::new())
         };
-        render_config(&ZenohConfigSpec {
+        render_config(&HonezConfigSpec {
             mode,
             connect_endpoints: self.seed_peers.clone(),
             listen_endpoints,
@@ -260,11 +260,11 @@ impl ZenohClientConfig {
 }
 
 /// A session that is open, with the namespace and the wait of a message that
-/// may drop that it opened with. A later [`ZenohAdapter::with_namespace`] or
-/// [`ZenohAdapter::with_drop_wait`] changes the next session only.
+/// may drop that it opened with. A later [`HonezAdapter::with_namespace`] or
+/// [`HonezAdapter::with_drop_wait`] changes the next session only.
 #[derive(Debug)]
 struct OpenSession {
-    session: Arc<zenoh::Session>,
+    session: Arc<honez::Session>,
     namespace: Option<Namespace>,
     drop_wait: DropWait,
 }
@@ -278,10 +278,10 @@ impl OpenSession {
 }
 
 #[derive(Debug)]
-pub struct ZenohAdapter {
+pub struct HonezAdapter {
     #[cfg(feature = "router")]
-    zenohd: Option<zenohd::ZenohdFacade>,
-    client_config: ZenohClientConfig,
+    honezd: Option<honezd::HonezdFacade>,
+    client_config: HonezClientConfig,
     session: Option<OpenSession>,
     /// The publish keys the open session declared, and each retaining one's
     /// publisher. Emptied whenever the session starts or stops.
@@ -295,18 +295,18 @@ pub struct ZenohAdapter {
     reconnect_session: bool,
 }
 
-impl ZenohAdapter {
-    /// Creates a `ZenohAdapter` that owns and manages a zenohd router. `gossip`
+impl HonezAdapter {
+    /// Creates a `HonezAdapter` that owns and manages a honezd router. `gossip`
     /// selects the daemon session's own routing model (peer vs router-relay) and
     /// `buffer_sizes` its subscriber channel capacities. The adapter renders the
-    /// router config, spawns zenohd, and reports an error if its port is busy.
+    /// router config, spawns honezd, and reports an error if its port is busy.
     ///
     /// `connect_endpoints` *federates* the spawned router to upstream routers it
     /// dials (`<proto>/<host>:<port>` each): the daemon's plaintext local router
-    /// dialing a project's `tls/` cloud router so the two zenohd routers join
+    /// dialing a project's `tls/` cloud router so the two honezd routers join
     /// one network. Empty is a standalone router. The connect-side trust and
     /// client identity for a `tls/` upstream ride in `tls` (a
-    /// [`TlsConfig::mtls_client`]); they are written into the zenohd config only
+    /// [`TlsConfig::mtls_client`]); they are written into the honezd config only
     /// and are inert for the daemon's own plaintext loopback session.
     ///
     /// `router_id` is the transport identity pinned into the rendered config, so
@@ -322,7 +322,7 @@ impl ZenohAdapter {
         reason = "the caller hands over the identity that it loaded for this router"
     )]
     pub fn with_router(
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         host: &str,
         port: u16,
         gossip: bool,
@@ -352,7 +352,7 @@ impl ZenohAdapter {
         reason = "each argument is one setting of the router or of the session"
     )]
     fn with_managed_router(
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         host: &str,
         port: u16,
         gossip: bool,
@@ -362,7 +362,7 @@ impl ZenohAdapter {
         router_id: &RouterId,
         drop_wait: DropWait,
     ) -> Result<Self> {
-        let zenohd_config = zenohd::router_config_file(
+        let honezd_config = honezd::router_config_file(
             protocol,
             host,
             port,
@@ -371,12 +371,12 @@ impl ZenohAdapter {
             router_id,
             drop_wait,
         )?;
-        let facade = zenohd::ZenohdFacade::managed(zenohd_config)?;
+        let facade = honezd::HonezdFacade::managed(honezd_config)?;
         let client_config =
-            Self::derive_client_config_from_zenohd(&facade, gossip, buffer_sizes, tls);
+            Self::derive_client_config_from_honezd(&facade, gossip, buffer_sizes, tls);
 
         Ok(Self {
-            zenohd: Some(facade),
+            honezd: Some(facade),
             client_config,
             session: None,
             declared: Mutex::default(),
@@ -386,14 +386,14 @@ impl ZenohAdapter {
         .with_drop_wait(drop_wait))
     }
 
-    /// Creates a `ZenohAdapter` that adopts an already-running, operator-managed
-    /// Zenoh router at `endpoint`.
+    /// Creates a `HonezAdapter` that adopts an already-running, operator-managed
+    /// Honez router at `endpoint`.
     ///
     /// The endpoint is a dial locator in `tcp/<host>:<port>` form. Listen
     /// wildcards such as `tcp/0.0.0.0:7447` are rejected because clients cannot
     /// dial them. Peppy renders no router config, discovers no binary, and never
     /// starts, stops, or restarts this router. [`start_router`](MessengerBackend::start_router)
-    /// verifies that the socket belongs to a responsive Zenoh router before
+    /// verifies that the socket belongs to a responsive Honez router before
     /// marking it adopted.
     #[cfg(feature = "router")]
     pub fn with_external_router(
@@ -401,14 +401,14 @@ impl ZenohAdapter {
         gossip: bool,
         buffer_sizes: SubscriberBufferSizes,
     ) -> Result<Self> {
-        let endpoint: ZenohEndpoint = endpoint.parse()?;
+        let endpoint: HonezEndpoint = endpoint.parse()?;
         endpoint.validate_external_tcp()?;
-        let facade = zenohd::ZenohdFacade::external(endpoint);
+        let facade = honezd::HonezdFacade::external(endpoint);
         let client_config =
-            Self::derive_client_config_from_zenohd(&facade, gossip, buffer_sizes, None);
+            Self::derive_client_config_from_honezd(&facade, gossip, buffer_sizes, None);
 
         Ok(Self {
-            zenohd: Some(facade),
+            honezd: Some(facade),
             client_config,
             session: None,
             declared: Mutex::default(),
@@ -417,11 +417,11 @@ impl ZenohAdapter {
         })
     }
 
-    /// Creates a `ZenohAdapter` that joins the mesh seeded by an existing zenohd
+    /// Creates a `HonezAdapter` that joins the mesh seeded by an existing honezd
     /// router, using the default discovery (gossip on, seed = `host:port`) and
     /// default subscriber buffers. The session runs in `peer` mode so data forms
     /// direct links instead of relaying through the router.
-    pub fn connect_to(protocol: ZenohNetProtocol, host: &str, port: u16) -> Result<Self> {
+    pub fn connect_to(protocol: HonezNetProtocol, host: &str, port: u16) -> Result<Self> {
         Self::connect_to_with_discovery(
             protocol,
             host,
@@ -445,11 +445,11 @@ impl ZenohAdapter {
     /// This is the low-level TLS-client primitive: it is what the `tls/` transport
     /// tests dial a router with, and is available for a direct client→router
     /// session. The peppy daemon does **not** use it to reach the shared platform
-    /// router: that is router-to-router federation (the local zenohd dials the
+    /// router: that is router-to-router federation (the local honezd dials the
     /// remote over a `tls/` `connect` endpoint; see [`Self::with_router`]).
     pub fn connect_to_tls(host: &str, port: u16, tls: TlsConfig) -> Result<Self> {
         Self::connect_to_with_discovery(
-            ZenohNetProtocol::Tls,
+            HonezNetProtocol::Tls,
             host,
             port,
             Vec::new(),
@@ -464,7 +464,7 @@ impl ZenohAdapter {
     /// its `DiscoveryConfig` here. An empty `seed_peers` falls back to the single
     /// `host:port` seed.
     pub fn connect_to_with_discovery(
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         host: &str,
         port: u16,
         seed_peers: Vec<String>,
@@ -476,11 +476,11 @@ impl ZenohAdapter {
         // [`Self::with_namespace`] (e.g. peppylib's `MessengerHandle::connect`
         // builder, which defaults the namespace to `local`).
         let client_config =
-            ZenohClientConfig::new(protocol, host, port, seed_peers, gossip, buffer_sizes, tls);
+            HonezClientConfig::new(protocol, host, port, seed_peers, gossip, buffer_sizes, tls);
 
         Ok(Self {
             #[cfg(feature = "router")]
-            zenohd: None,
+            honezd: None,
             client_config,
             session: None,
             declared: Mutex::default(),
@@ -493,7 +493,7 @@ impl ZenohAdapter {
     /// [`start_session`](MessengerBackend::start_session) it uses a config that
     /// retries the connection (and re-declares its subscriptions/queryables) if
     /// the router is restarted under it. Used by the daemon so the router
-    /// watchdog can respawn zenohd without leaving the daemon's own session
+    /// watchdog can respawn honezd without leaving the daemon's own session
     /// dead. CLI and short-lived adapters leave this off (fail-fast default).
     ///
     /// # `start_session` blocks for a client-mode session
@@ -509,10 +509,10 @@ impl ZenohAdapter {
     /// * A **client** session ([`connect_to_tls`](Self::connect_to_tls), and
     ///   any `gossip = false` constructor) does **not** return from
     ///   `start_session` until the router accepts it. There is no timeout to
-    ///   fall back on: this config sets `connect.timeout_ms: -1`, which zenoh
+    ///   fall back on: this config sets `connect.timeout_ms: -1`, which honez
     ///   reads as `Duration::MAX`.
     ///
-    /// The asymmetry is zenoh's, not ours, and it is not what the config keys
+    /// The asymmetry is honez's, not ours, and it is not what the config keys
     /// suggest: `connect.exit_on_failure: false` is what buys the peer session
     /// its background dial (`connect_peers_multiply_links`), and the
     /// client-mode path (`connect_peers_single_link`) never reads that key at
@@ -534,7 +534,7 @@ impl ZenohAdapter {
     /// Whether this adapter's session currently holds a transport link to a
     /// router.
     ///
-    /// A reconnecting session is deliberately tolerant: `zenoh::open` succeeds
+    /// A reconnecting session is deliberately tolerant: `honez::open` succeeds
     /// against an unreachable endpoint and retries in the background, so a
     /// query issued while the link is down returns *no replies* rather than an
     /// error. That makes "the transport is down" and "nothing is live"
@@ -552,7 +552,7 @@ impl ZenohAdapter {
         session.info().routers_zid().await.next().is_some()
     }
 
-    /// The id of the open session in the zenoh network: the
+    /// The id of the open session in the honez network: the
     /// [`LinkedNode::id`] that a session linked to this one reports for it.
     pub fn session_id(&self) -> Result<NodeId> {
         Ok(NodeId(self.open_session()?.zid()))
@@ -561,7 +561,7 @@ impl ZenohAdapter {
     /// Watches the transport links of the open session to other nodes: a
     /// [`LinkEvent::Opened`] when a link to a node opens, and a
     /// [`LinkEvent::Closed`] when it closes. Each link that is open when the
-    /// watch starts also comes as `Opened`. zenoh sends those after the live
+    /// watch starts also comes as `Opened`. honez sends those after the live
     /// events start, so a live event can come before or among them: a link can
     /// come as `Opened` two times, and a link that closes while the watch
     /// starts can come as `Closed` before its `Opened`. The event form of
@@ -569,7 +569,7 @@ impl ZenohAdapter {
     /// a given node opens or closes.
     ///
     /// The channel is unbounded for the same reason as a liveliness watch: a
-    /// link changes rarely, and the callback runs on a zenoh worker thread
+    /// link changes rarely, and the callback runs on a honez worker thread
     /// that must never block.
     pub async fn watch_links(&self) -> Result<LinkWatch> {
         let session = self.open_session()?;
@@ -596,7 +596,7 @@ impl ZenohAdapter {
         })
     }
 
-    /// Starts a zenohd router with an ephemeral port, retrying on bind failures.
+    /// Starts a honezd router with an ephemeral port, retrying on bind failures.
     /// The hosted session is a namespace-free peer with default subscriber
     /// buffers; use
     /// [`start_router_ephemeral_in_mode`](Self::start_router_ephemeral_in_mode)
@@ -608,7 +608,7 @@ impl ZenohAdapter {
         host: &str,
         port: Option<u16>,
         drop_wait: DropWait,
-    ) -> Result<ZenohdInstance> {
+    ) -> Result<HonezdInstance> {
         Self::start_router_ephemeral_in_mode(
             host,
             port,
@@ -639,7 +639,7 @@ impl ZenohAdapter {
     /// up to 32 times if the port becomes unavailable. When `port` is `Some`,
     /// attempts exactly once with that port.
     ///
-    /// Returns a [`ZenohdInstance`] that automatically stops the router when dropped.
+    /// Returns a [`HonezdInstance`] that automatically stops the router when dropped.
     #[cfg(feature = "router")]
     pub async fn start_router_ephemeral_in_mode(
         host: &str,
@@ -648,7 +648,7 @@ impl ZenohAdapter {
         buffer_sizes: SubscriberBufferSizes,
         namespace: Option<Namespace>,
         drop_wait: DropWait,
-    ) -> Result<ZenohdInstance> {
+    ) -> Result<HonezdInstance> {
         let max_attempts = if port.is_some() { 1 } else { 32 };
 
         for attempt in 0..max_attempts {
@@ -661,7 +661,7 @@ impl ZenohAdapter {
             };
 
             let adapter = Self::with_managed_router(
-                ZenohNetProtocol::Tcp,
+                HonezNetProtocol::Tcp,
                 host,
                 port,
                 gossip,
@@ -678,16 +678,16 @@ impl ZenohAdapter {
             .with_namespace(namespace.clone());
             // A lightweight client probe (no listener, no peer discovery) is the
             // cheapest reliable "router accepts sessions yet?" check.
-            let probe_config = render_probe_config(ZenohNetProtocol::Tcp, host, port, None);
+            let probe_config = render_probe_config(HonezNetProtocol::Tcp, host, port, None);
             let log_path = adapter
-                .zenohd
+                .honezd
                 .as_ref()
-                .and_then(zenohd::ZenohdFacade::managed_log_path)
+                .and_then(honezd::HonezdFacade::managed_log_path)
                 .expect("ephemeral routers own their log file")
                 .to_path_buf();
-            let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
+            let mut messenger = Messenger::new(MessengerAdapter::Honez(adapter));
 
-            // Drop the port reservation before starting the router so zenohd can bind to it
+            // Drop the port reservation before starting the router so honezd can bind to it
             drop(reservation);
 
             match messenger.start_router().await {
@@ -696,14 +696,14 @@ impl ZenohAdapter {
                 Err(err) => return Err(err),
             }
 
-            // Readiness signal: zenohd's TCP listener can accept before the
-            // protocol handshake is settled, so a real zenoh::open is the only
+            // Readiness signal: honezd's TCP listener can accept before the
+            // protocol handshake is settled, so a real honez::open is the only
             // reliable signal that subsequent sessions will succeed. The probe
             // session is dropped immediately; the caller opens their own.
-            match zenoh::open(probe_config).await {
+            match honez::open(probe_config).await {
                 Ok(probe) => {
                     drop(probe);
-                    return Ok(ZenohdInstance {
+                    return Ok(HonezdInstance {
                         messenger: Some(messenger),
                         host: host.to_string(),
                         port,
@@ -717,14 +717,14 @@ impl ZenohAdapter {
                 }
                 Err(e) => {
                     return Err(Error::BackendError(format!(
-                        "Zenoh readiness probe failed: {e}"
+                        "Honez readiness probe failed: {e}"
                     )));
                 }
             }
         }
 
         Err(Error::BackendError(format!(
-            "Failed to start zenoh router after {max_attempts} attempts"
+            "Failed to start honez router after {max_attempts} attempts"
         )))
     }
 
@@ -735,19 +735,19 @@ impl ZenohAdapter {
     /// Returns the complete locator used by this adapter's client session.
     /// Unlike [`client_endpoint`](Self::client_endpoint), this retains the
     /// transport protocol and can be persisted directly in daemon state.
-    pub fn client_locator(&self) -> ZenohEndpoint {
-        ZenohEndpoint::new(
+    pub fn client_locator(&self) -> HonezEndpoint {
+        HonezEndpoint::new(
             self.client_config.protocol,
             self.client_config.host.clone(),
             self.client_config.port,
         )
     }
 
-    /// Builds a lock-free [`zenohd::RouterHealthChecker`] bound to this adapter's router
+    /// Builds a lock-free [`honezd::RouterHealthChecker`] bound to this adapter's router
     /// endpoint, for the router watchdog to probe liveness without holding the
     /// central messenger lock.
     #[cfg(feature = "router")]
-    pub fn router_health_checker(&self) -> zenohd::RouterHealthChecker {
+    pub fn router_health_checker(&self) -> honezd::RouterHealthChecker {
         let probe_config = render_probe_config(
             self.client_config.protocol,
             &self.client_config.host,
@@ -756,21 +756,21 @@ impl ZenohAdapter {
             // holds; `None` for a plaintext router renders an unchanged config.
             self.client_config.tls.clone(),
         );
-        zenohd::RouterHealthChecker::new(probe_config)
+        honezd::RouterHealthChecker::new(probe_config)
     }
 
-    /// Builds a lock-free [`zenohd::RouterLinksProbe`] over this adapter's
+    /// Builds a lock-free [`honezd::RouterLinksProbe`] over this adapter's
     /// *managed* router: the bounded wait for the router's configured `connect`
     /// links (operator-pinned federation, an applied cloud upstream) to
     /// establish, run by the daemon before its boot-time presence check so the
-    /// check sees the wired mesh instead of racing zenohd's dials. `None` when
+    /// check sees the wired mesh instead of racing honezd's dials. `None` when
     /// there is nothing to wait for: no router, an external/adopted router
     /// (its config, and so its links, belong to the operator), or a managed
     /// config with no connect endpoints (the standalone default).
     #[cfg(feature = "router")]
-    pub fn router_links_probe(&self) -> Option<zenohd::RouterLinksProbe> {
-        let zenohd = self.zenohd.as_ref()?;
-        if zenohd.is_external() {
+    pub fn router_links_probe(&self) -> Option<honezd::RouterLinksProbe> {
+        let honezd = self.honezd.as_ref()?;
+        if honezd.is_external() {
             return None;
         }
         let probe_config = render_probe_config(
@@ -779,14 +779,14 @@ impl ZenohAdapter {
             self.client_config.port,
             self.client_config.tls.clone(),
         );
-        zenohd::RouterLinksProbe::new(probe_config, &zenohd.configured_connect_endpoints())
+        honezd::RouterLinksProbe::new(probe_config, &honezd.configured_connect_endpoints())
     }
 
     #[cfg(feature = "router")]
     pub fn router_is_adopted(&self) -> bool {
-        self.zenohd
+        self.honezd
             .as_ref()
-            .is_some_and(zenohd::ZenohdFacade::is_adopted)
+            .is_some_and(honezd::HonezdFacade::is_adopted)
     }
 
     /// Whether the owned router runs under an operator-pinned `ZENOH_CONFIG`
@@ -796,18 +796,18 @@ impl ZenohAdapter {
     /// owns no router.
     #[cfg(feature = "router")]
     pub fn router_config_is_pinned(&self) -> bool {
-        self.zenohd
+        self.honezd
             .as_ref()
-            .is_some_and(zenohd::ZenohdFacade::is_pinned)
+            .is_some_and(honezd::HonezdFacade::is_pinned)
     }
 
     #[cfg(feature = "router")]
-    fn derive_client_config_from_zenohd(
-        zenohd: &zenohd::ZenohdFacade,
+    fn derive_client_config_from_honezd(
+        honezd: &honezd::HonezdFacade,
         gossip: bool,
         buffer_sizes: SubscriberBufferSizes,
         tls: Option<TlsConfig>,
-    ) -> ZenohClientConfig {
+    ) -> HonezClientConfig {
         // Build the adapter session from the router endpoint carried by the
         // facade. `with_router` supplies a Peppy-managed router, while
         // `with_external_router` may supply a remote, operator-owned router.
@@ -816,10 +816,10 @@ impl ZenohAdapter {
         // namespace-free session; callers apply workspace routing afterward
         // via [`Self::with_namespace`]. The readiness probe in
         // `start_router_ephemeral` builds its own client probe config.
-        ZenohClientConfig::new(
-            zenohd.zenoh_endpoint.protocol(),
-            zenohd.zenoh_endpoint.host(),
-            zenohd.zenoh_endpoint.port(),
+        HonezClientConfig::new(
+            honezd.honez_endpoint.protocol(),
+            honezd.honez_endpoint.host(),
+            honezd.honez_endpoint.port(),
             Vec::new(),
             gossip,
             buffer_sizes,
@@ -856,17 +856,17 @@ impl ZenohAdapter {
     }
 }
 
-impl MessengerBackend for ZenohAdapter {
+impl MessengerBackend for HonezAdapter {
     async fn start_session(&mut self) -> Result<()> {
         // The daemon's long-lived session uses a reconnecting config so it
         // re-establishes itself (and re-declares its subscriptions/queryables)
         // if the router is restarted under it, e.g. by the router watchdog.
         // Short-lived / CLI sessions keep the fail-fast default.
-        let config = self.client_config.zenoh_config(self.reconnect_session);
+        let config = self.client_config.honez_config(self.reconnect_session);
 
-        let session = zenoh::open(config)
+        let session = honez::open(config)
             .await
-            .map_err(|e| Error::BackendError(format!("Failed to create Zenoh session: {e}")))?;
+            .map_err(|e| Error::BackendError(format!("Failed to create Honez session: {e}")))?;
 
         let mode = if self.client_config.gossip {
             "peer"
@@ -874,7 +874,7 @@ impl MessengerBackend for ZenohAdapter {
             "client"
         };
         info!(
-            "Zenoh {} session connected to {}://{}:{}",
+            "Honez {} session connected to {}://{}:{}",
             mode, &self.client_config.protocol, &self.client_config.host, &self.client_config.port
         );
         self.forget_topics_and_meters();
@@ -891,13 +891,13 @@ impl MessengerBackend for ZenohAdapter {
         // is still open.
         self.forget_topics_and_meters();
         if let Some(OpenSession { session, .. }) = self.session.take() {
-            // Close while zenohd is still alive so the undeclare-face
+            // Close while honezd is still alive so the undeclare-face
             // messages reach the router. Drop's later close becomes a
             // no-op (primitives already taken), which is what keeps the
-            // session's other Arc clones (e.g. ZenohPublisher) from
+            // session's other Arc clones (e.g. HonezPublisher) from
             // spamming "Undefined face context" when they finally drop.
             if let Err(err) = session.close().await {
-                tracing::warn!("Zenoh session close returned an error: {err}");
+                tracing::warn!("Honez session close returned an error: {err}");
             }
         }
         Ok(())
@@ -911,7 +911,7 @@ impl MessengerBackend for ZenohAdapter {
         buffer: TopicBuffer,
     ) -> Result<Subscription> {
         self.subscribe_keyexpr(
-            ZenohWireFormat::topic_subscribe(recv),
+            HonezWireFormat::topic_subscribe(recv),
             qos,
             Buffering::Topic(buffer),
             Measured::Topic {
@@ -929,7 +929,7 @@ impl MessengerBackend for ZenohAdapter {
         qos: PublisherQoS,
         is_primary: bool,
     ) -> Result<()> {
-        let keyexpr = ZenohWireFormat::topic_publish(sender);
+        let keyexpr = HonezWireFormat::topic_publish(sender);
         self.declared_topics().refuse_live_only(&keyexpr, qos)?;
         let stream = self.meters.kept_stream(&keyexpr);
         let route = PublishRoute::live(self.open_session()?, keyexpr, qos);
@@ -954,11 +954,11 @@ impl MessengerBackend for ZenohAdapter {
         // `process_inbound_query` does the dispatch by parsing the selector.
         // Two queryables for one process would let a caller's wildcard
         // `*` selector double-deliver via `QueryTarget::All`.
-        let declare_keyexpr = ZenohWireFormat::service_queryable_declare(recv);
+        let declare_keyexpr = HonezWireFormat::service_queryable_declare(recv);
         let recv_clone = recv.clone();
         let namespace = open.namespace().to_owned();
-        // Probe replies are spawned onto the listener's runtime: the zenoh
-        // callback runs on a zenoh worker thread that must not block, and
+        // Probe replies are spawned onto the listener's runtime: the honez
+        // callback runs on a honez worker thread that must not block, and
         // `listen_service` always executes inside the consumer's tokio
         // runtime, so the handle is available to capture here.
         let rt = tokio::runtime::Handle::current();
@@ -983,12 +983,12 @@ impl MessengerBackend for ZenohAdapter {
         timeout: Option<std::time::Duration>,
     ) -> Result<ReplyStream> {
         let open = self.opened()?;
-        let selector = ZenohWireFormat::service_get_selector(sender);
+        let selector = HonezWireFormat::service_get_selector(sender);
         // Mandatory query attachment: carries the request kind (UserRequest
         // vs Probe), and the proof of a signed call. The producer refuses
         // queries with no attachment, so a caller without one sees
         // ServiceUnreachable instead of a request misclassified as a default.
-        let attachment = ZenohWireFormat::service_get_selector_attachment(
+        let attachment = HonezWireFormat::service_get_selector_attachment(
             sender,
             open.namespace(),
             &selector,
@@ -996,7 +996,7 @@ impl MessengerBackend for ZenohAdapter {
             &payload,
         );
 
-        // The zenoh-side `.timeout(...)` is the query's wire lifetime, not
+        // The honez-side `.timeout(...)` is the query's wire lifetime, not
         // the caller's deadline; see `service_query_lifetime`.
         let timeout = service_query_lifetime(timeout);
 
@@ -1007,7 +1007,7 @@ impl MessengerBackend for ZenohAdapter {
         );
 
         // `try_send` (not `send`) because the callback runs synchronously on
-        // a zenoh worker thread that we must not block. Two drop conditions
+        // a honez worker thread that we must not block. Two drop conditions
         // are tolerated here:
         //   1. receiver dropped: caller has the first valid reply and has
         //      released the `ReplyStream`; sibling producers' late replies
@@ -1015,7 +1015,7 @@ impl MessengerBackend for ZenohAdapter {
         //   2. channel full (capacity = the Standard subscriber buffer size):
         //      would only happen if the consumer's `poll_service` loop
         //      stalls for thousands of replies; in practice the consumer
-        //      drains the channel as fast as zenoh fills it, so this branch
+        //      drains the channel as fast as honez fills it, so this branch
         //      is effectively unreachable. If it ever fires, the lost reply
         //      is acceptable: `QueryTarget::All` is best-effort fan-in, not
         //      a guaranteed-delivery API.
@@ -1024,18 +1024,18 @@ impl MessengerBackend for ZenohAdapter {
             .get(&selector)
             .payload(payload.into_zbytes())
             .attachment(attachment)
-            .target(zenoh::query::QueryTarget::All)
-            .consolidation(zenoh::query::ConsolidationMode::None)
-            .accept_replies(zenoh::query::ReplyKeyExpr::Any)
+            .target(honez::query::QueryTarget::All)
+            .consolidation(honez::query::ConsolidationMode::None)
+            .accept_replies(honez::query::ReplyKeyExpr::Any)
             .timeout(timeout)
             .callback(move |reply| {
                 let sample = match reply.result() {
                     Ok(sample) => sample,
                     // Producers reply with samples only (a handler error rides
-                    // in a sample's attachment), so an error reply is zenoh's
+                    // in a sample's attachment), so an error reply is honez's
                     // own `Timeout`: the query's wire lifetime ended. The
                     // caller stopped waiting `LATE_REPLY_GRACE` earlier and
-                    // has reported the outcome, and zenoh's routing layer
+                    // has reported the outcome, and honez's routing layer
                     // warns about the expired query itself, so this is a
                     // diagnostic, not an event.
                     Err(err) => {
@@ -1089,11 +1089,11 @@ impl MessengerBackend for ZenohAdapter {
         // Action feedback shares the wildcard-link_id keyexpr shape with
         // topic subscribe but doesn't multi-publish per goal: feedback is
         // emitted under the single link_id chosen at goal time (see the
-        // `action_feedback_publish` comment in `wire::zenoh_format`). So
+        // `action_feedback_publish` comment in `wire::honez_format`). So
         // there are no secondaries to drop, and a goal's feedback is not a
         // topic the session measures.
         self.subscribe_keyexpr(
-            ZenohWireFormat::action_feedback_subscribe(sender, goal_id),
+            HonezWireFormat::action_feedback_subscribe(sender, goal_id),
             // A feedback buffer takes its own bound, so the QoS tier, which
             // only sizes a topic's queue, plays no part.
             SubscriberQoS::Standard,
@@ -1108,12 +1108,12 @@ impl MessengerBackend for ZenohAdapter {
         &self,
         recv: &ActionWireReceiver,
     ) -> Result<LivelinessToken> {
-        self.declare_liveliness_token(ZenohWireFormat::action_liveliness_token(recv))
+        self.declare_liveliness_token(HonezWireFormat::action_liveliness_token(recv))
             .await
     }
 
     async fn watch_action_producer(&self, sender: &ActionWireSender) -> Result<LivelinessWatch> {
-        self.watch_liveliness(ZenohWireFormat::action_liveliness_watch(sender), |_| {
+        self.watch_liveliness(HonezWireFormat::action_liveliness_watch(sender), |_| {
             Some(())
         })
         .await
@@ -1124,17 +1124,17 @@ impl MessengerBackend for ZenohAdapter {
         sender: &ActionWireSender,
         timeout: std::time::Duration,
     ) -> Result<LivelinessProbe> {
-        self.probe_liveliness(ZenohWireFormat::action_liveliness_watch(sender), timeout)
+        self.probe_liveliness(HonezWireFormat::action_liveliness_watch(sender), timeout)
             .await
     }
 
     async fn declare_client_presence(&self, client: &ClientPresence) -> Result<LivelinessToken> {
-        self.declare_liveliness_token(ZenohWireFormat::client_presence_token(client))
+        self.declare_liveliness_token(HonezWireFormat::client_presence_token(client))
             .await
     }
 
     async fn watch_client_presence(&self, client: &ClientPresence) -> Result<LivelinessWatch> {
-        self.watch_liveliness(ZenohWireFormat::client_presence_token(client), |_| Some(()))
+        self.watch_liveliness(HonezWireFormat::client_presence_token(client), |_| Some(()))
             .await
     }
 
@@ -1143,7 +1143,7 @@ impl MessengerBackend for ZenohAdapter {
         client: &ClientPresence,
         timeout: std::time::Duration,
     ) -> Result<LivelinessProbe> {
-        self.probe_liveliness(ZenohWireFormat::client_presence_token(client), timeout)
+        self.probe_liveliness(HonezWireFormat::client_presence_token(client), timeout)
             .await
     }
 
@@ -1152,7 +1152,7 @@ impl MessengerBackend for ZenohAdapter {
         core_node: &Segment,
         instance_id: &Segment,
     ) -> Result<LivelinessToken> {
-        self.declare_liveliness_token(ZenohWireFormat::core_node_presence_token(
+        self.declare_liveliness_token(HonezWireFormat::core_node_presence_token(
             core_node,
             instance_id,
         ))
@@ -1164,11 +1164,11 @@ impl MessengerBackend for ZenohAdapter {
         core_node: Option<&Segment>,
     ) -> Result<LivelinessWatch<CoreNodePresence>> {
         self.watch_liveliness(
-            ZenohWireFormat::core_node_presence_filter(PresenceScope::Session, core_node),
+            HonezWireFormat::core_node_presence_filter(PresenceScope::Session, core_node),
             |sample| {
                 let keyexpr = sample.key_expr().as_str();
                 if let Ok(presence) =
-                    ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, keyexpr)
+                    HonezWireFormat::parse_core_node_presence(PresenceScope::Session, keyexpr)
                 {
                     Some(presence)
                 } else {
@@ -1187,11 +1187,11 @@ impl MessengerBackend for ZenohAdapter {
         timeout: std::time::Duration,
     ) -> Result<CoreNodePresenceList> {
         let session = self.open_session()?;
-        let keyexpr = ZenohWireFormat::core_node_presence_filter(scope, core_node);
+        let keyexpr = HonezWireFormat::core_node_presence_filter(scope, core_node);
         // Owned so the `'static` reply callback can strip exactly the prefix
         // the selector above wrote.
         let namespace = scope.to_namespace();
-        // Use a callback rather than Zenoh's default FIFO handler (see the
+        // Use a callback rather than Honez's default FIFO handler (see the
         // module-level rationale). The callback-owned sender is dropped when
         // the query finalizes (at the latest after `timeout`), ending the
         // returned enumeration's `collect` after every reply was delivered.
@@ -1208,7 +1208,7 @@ impl MessengerBackend for ZenohAdapter {
                     .into_result()
                     .map_err(|err| Error::BackendError(err.to_string()))
                     .and_then(|sample| {
-                        ZenohWireFormat::parse_core_node_presence(scope, sample.key_expr().as_str())
+                        HonezWireFormat::parse_core_node_presence(scope, sample.key_expr().as_str())
                             .map_err(Into::into)
                     });
                 let _ = tx.send(presence);
@@ -1222,19 +1222,19 @@ impl MessengerBackend for ZenohAdapter {
         #[cfg(feature = "router")]
         {
             let health_checker = self.router_health_checker();
-            let zenohd = self
-                .zenohd
+            let honezd = self
+                .honezd
                 .as_mut()
-                .ok_or(Error::ZenohDConfigurationNotFound)?;
-            if zenohd.is_external() {
-                let ep = &zenohd.zenoh_endpoint;
-                if !zenohd
+                .ok_or(Error::HonezDConfigurationNotFound)?;
+            if honezd.is_external() {
+                let ep = &honezd.honez_endpoint;
+                if !honezd
                     .router_endpoint_reachable(ADOPTION_PROBE_TIMEOUT)
                     .await
                 {
                     return Err(Error::BackendError(format!(
-                        "external Zenoh router endpoint `{ep}` is not accepting TCP connections; \
-                         start the router at that endpoint or configure peppy to manage zenohd"
+                        "external Honez router endpoint `{ep}` is not accepting TCP connections; \
+                         start the router at that endpoint or configure peppy to manage honezd"
                     )));
                 }
                 if !health_checker
@@ -1242,43 +1242,43 @@ impl MessengerBackend for ZenohAdapter {
                     .await
                 {
                     return Err(Error::BackendError(format!(
-                        "external Zenoh router endpoint `{ep}` accepts TCP connections, but is not \
-                         a responsive Zenoh router; verify the configured endpoint"
+                        "external Honez router endpoint `{ep}` accepts TCP connections, but is not \
+                         a responsive Honez router; verify the configured endpoint"
                     )));
                 }
-                zenohd.adopt_external_router();
+                honezd.adopt_external_router();
                 return Ok(());
             }
-            zenohd.start_router().await?;
+            honezd.start_router().await?;
             Ok(())
         }
         // Client-only build: router management was not compiled in.
         #[cfg(not(feature = "router"))]
         {
-            Err(Error::ZenohDConfigurationNotFound)
+            Err(Error::HonezDConfigurationNotFound)
         }
     }
 
     async fn stop_router(&mut self) -> Result<()> {
         #[cfg(feature = "router")]
         {
-            let zenohd = self
-                .zenohd
+            let honezd = self
+                .honezd
                 .as_mut()
-                .ok_or(Error::ZenohDConfigurationNotFound)?;
-            zenohd.stop_router_async().await
+                .ok_or(Error::HonezDConfigurationNotFound)?;
+            honezd.stop_router_async().await
         }
         // Client-only build: router management was not compiled in.
         #[cfg(not(feature = "router"))]
         {
-            Err(Error::ZenohDConfigurationNotFound)
+            Err(Error::HonezDConfigurationNotFound)
         }
     }
 
     fn get_host(&self) -> SocketAddr {
         let host = &self.client_config.host;
         let port = self.client_config.port;
-        // Zenoh locators bracket IPv6 literals (`tcp/[::1]:7448`), while
+        // Honez locators bracket IPv6 literals (`tcp/[::1]:7448`), while
         // `IpAddr::from_str` expects the bare address, so the brackets come
         // off before parsing. `client_locator()` is the complete endpoint,
         // protocol included.
@@ -1289,7 +1289,7 @@ impl MessengerBackend for ZenohAdapter {
     }
 }
 
-impl ZenohAdapter {
+impl HonezAdapter {
     /// Pre-bind a per-topic publisher for `sender`. Its `publish` is
     /// independent of the `Arc<Mutex<Messenger>>` global lock.
     pub fn declare_topic_publisher(
@@ -1297,8 +1297,8 @@ impl ZenohAdapter {
         sender: &TopicWireSender,
         qos: PublisherQoS,
         retention: TopicRetention,
-    ) -> Result<ZenohPublisher> {
-        self.declare_publisher_keyexpr(ZenohWireFormat::topic_publish(sender), qos, retention)
+    ) -> Result<HonezPublisher> {
+        self.declare_publisher_keyexpr(HonezWireFormat::topic_publish(sender), qos, retention)
     }
 
     /// Pre-bind a per-goal action-feedback publisher.
@@ -1308,12 +1308,12 @@ impl ZenohAdapter {
         link_id: &str,
         goal_id: &str,
         qos: PublisherQoS,
-    ) -> Result<ZenohPublisher> {
+    ) -> Result<HonezPublisher> {
         let session = self.open_session()?;
-        Ok(ZenohPublisher {
+        Ok(HonezPublisher {
             route: PublishRoute::live(
                 session,
-                ZenohWireFormat::action_feedback_publish(recv, link_id, goal_id),
+                HonezWireFormat::action_feedback_publish(recv, link_id, goal_id),
                 qos,
             ),
             // A goal's feedback is not a topic: no snapshot lists its stream.
@@ -1326,7 +1326,7 @@ impl ZenohAdapter {
         topic: String,
         qos: PublisherQoS,
         retention: TopicRetention,
-    ) -> Result<ZenohPublisher> {
+    ) -> Result<HonezPublisher> {
         let session = self.open_session()?;
         let declared = self
             .declared_topics()
@@ -1338,7 +1338,7 @@ impl ZenohAdapter {
             Some(publisher) => PublishRoute::Retaining(publisher),
             None => PublishRoute::live(session, topic, qos),
         };
-        Ok(ZenohPublisher { route, stream })
+        Ok(HonezPublisher { route, stream })
     }
 
     /// What the session measures of its topics. The handle reads the
@@ -1355,7 +1355,7 @@ impl ZenohAdapter {
             .ok_or_else(Error::session_not_initialized)
     }
 
-    fn open_session(&self) -> Result<&Arc<zenoh::Session>> {
+    fn open_session(&self) -> Result<&Arc<honez::Session>> {
         self.opened().map(|open| &open.session)
     }
 
@@ -1380,7 +1380,7 @@ impl ZenohAdapter {
     ///
     /// Peer-mode gossip discovery is not instantaneous, so a freshly-connected
     /// publisher may not yet know about an existing subscriber and would drop
-    /// its first send. Awaiting Zenoh's matching status (event-driven via the
+    /// its first send. Awaiting Honez's matching status (event-driven via the
     /// matching listener) makes that first reliable send deterministic. A
     /// short-lived publisher is declared purely to observe matching; the publish
     /// path itself is unchanged.
@@ -1415,7 +1415,7 @@ impl ZenohAdapter {
         timeout: std::time::Duration,
     ) -> Result<LivelinessProbe> {
         let session = self.open_session()?;
-        // The callback closure owns `tx`; zenoh drops it when the query
+        // The callback closure owns `tx`; honez drops it when the query
         // finalizes (at the latest after `timeout`), so the probe's
         // `resolve` observes `Disconnected` exactly when the query
         // completed with no matching token. Only issuance is awaited here.
@@ -1452,7 +1452,7 @@ impl ZenohAdapter {
     /// watches parse the token key), returning `None` to drop the sample.
     ///
     /// The channel is unbounded: liveliness transitions are rare (producer
-    /// restarts, router flaps) and the callback runs on a zenoh worker
+    /// restarts, router flaps) and the callback runs on a honez worker
     /// thread that must never block. See the module-level "Why callback
     /// handlers, not FIFO" doc. `history(true)` replays a token that was
     /// declared before this watch existed as an initial PUT, so "already
@@ -1514,7 +1514,7 @@ impl ZenohAdapter {
         timeout: std::time::Duration,
     ) -> Result<bool> {
         self.wait_for_matching_queryable(
-            &ZenohWireFormat::service_queryable_declare(receiver),
+            &HonezWireFormat::service_queryable_declare(receiver),
             timeout,
         )
         .await
@@ -1525,7 +1525,7 @@ impl ZenohAdapter {
     ///
     /// The queryable sibling of
     /// [`wait_for_matching_subscriber`](Self::wait_for_matching_subscriber).
-    /// Zenoh's matching status of a querier reports the event, and it counts
+    /// Honez's matching status of a querier reports the event, and it counts
     /// only a queryable whose key expression includes the querier's. A
     /// short-lived querier is declared purely to observe matching; a call
     /// does not use it.
@@ -1537,7 +1537,7 @@ impl ZenohAdapter {
         let querier = self
             .open_session()?
             .declare_querier(keyexpr.to_string())
-            .target(zenoh::query::QueryTarget::All)
+            .target(honez::query::QueryTarget::All)
             .await
             .map_err(|e| Error::MessagingSessionError(e.to_string()))?;
         wait_until_matching(&querier, timeout).await
@@ -1546,7 +1546,7 @@ impl ZenohAdapter {
     /// `subscriber_match_wait` for a topic,
     /// building the publish key expression from `sender`.
     pub fn topic_subscriber_wait(&self, sender: &TopicWireSender) -> Result<SubscriberMatchWait> {
-        self.subscriber_match_wait(ZenohWireFormat::topic_publish(sender))
+        self.subscriber_match_wait(HonezWireFormat::topic_publish(sender))
     }
 
     async fn subscribe_keyexpr(
@@ -1566,7 +1566,7 @@ impl ZenohAdapter {
 
         let session = self.open_session()?;
 
-        // The callback runs on zenoh's reception thread. A full backpressure
+        // The callback runs on honez's reception thread. A full backpressure
         // buffer blocks that thread until the reader takes a message, so the
         // stall reaches the publisher; a keep-latest topic buffer and a goal's
         // feedback stream never block it. See `subscription_buffer` and the
@@ -1637,12 +1637,12 @@ struct RetainingPublisher {
 /// messages and serves them to subscribers that join later, under the topic's
 /// own QoS.
 fn declare_retaining_publisher(
-    session: &zenoh::Session,
+    session: &honez::Session,
     topic: &str,
     depth: RetentionDepth,
     qos: PublisherQoS,
 ) -> Result<Arc<RetainingPublisher>> {
-    let qos = ZenohQoS::from(qos);
+    let qos = HonezQoS::from(qos);
     let replies = RepliesConfig::default()
         .congestion_control(qos.congestion_control)
         .priority(qos.priority)
@@ -1666,29 +1666,29 @@ fn declare_retaining_publisher(
 /// Per-query inbound handler. Parses the selector, verifies the caller's
 /// `link_id` slot resolves to the producer's default `_` segment via
 /// `ParsedInboundQuery::claim`, builds an [`IncomingRequest`] with a
-/// [`ResponseToken::Zenoh`] (carrying the concrete reply keyexpr) and pushes
+/// [`ResponseToken::Honez`] (carrying the concrete reply keyexpr) and pushes
 /// it onto `tx`.
 ///
 /// The parser also re-validates concrete target core / instance slots against
-/// this receiver. That is defensive: Zenoh's matcher should already have
+/// this receiver. That is defensive: Honez's matcher should already have
 /// filtered them out, but a stale peer-routing view must not let a pinned
 /// action goal run on a sibling instance. Queries whose `link_id` slot is neither
 /// `*` nor `_` are dropped silently for the same reason.
 ///
-/// This runs inside zenoh's reception callback, so the function is sync:
-/// `flume::Sender::send` blocks the zenoh worker thread when the buffer is
+/// This runs inside honez's reception callback, so the function is sync:
+/// `flume::Sender::send` blocks the honez worker thread when the buffer is
 /// full so peppylib applies backpressure rather than losing requests, and
 /// returns `Err` (silently ignored) only when the consumer has dropped the
 /// `ServiceQueryable`.
 fn process_inbound_query(
-    query: zenoh::query::Query,
+    query: honez::query::Query,
     recv: &ServiceWireReceiver,
     namespace: &str,
     tx: &flume::Sender<IncomingRequest>,
     rt: &tokio::runtime::Handle,
 ) {
     let attachment_bytes = query.attachment().map_or_default(|z| z.to_bytes());
-    let parsed = match ZenohWireFormat::parse_inbound_query(
+    let parsed = match HonezWireFormat::parse_inbound_query(
         recv,
         query.key_expr().as_str(),
         attachment_bytes.as_ref(),
@@ -1713,13 +1713,13 @@ fn process_inbound_query(
         return;
     };
 
-    let reply_keyexpr = ZenohWireFormat::service_reply_keyexpr(
+    let reply_keyexpr = HonezWireFormat::service_reply_keyexpr(
         recv,
         chosen_link_id,
         &parsed.caller_core,
         &parsed.caller_inst,
     );
-    // zenoh removes the namespace of the session from the key expression of
+    // honez removes the namespace of the session from the key expression of
     // an inbound query, so this is the selector that its caller built.
     let key_expr = query.key_expr().as_str().to_owned();
 
@@ -1728,7 +1728,7 @@ fn process_inbound_query(
         None => Payload::from_bytes(bytes::Bytes::new()),
     };
 
-    let token = ResponseToken::Zenoh(ZenohResponseToken::new(query, reply_keyexpr));
+    let token = ResponseToken::Honez(HonezResponseToken::new(query, reply_keyexpr));
 
     // Probes (liveness, discovery, benchmark sized-probes) are answered
     // right here in the dispatch path and never reach the endpoint channel:
@@ -1737,7 +1737,7 @@ fn process_inbound_query(
     // is executing a handler or goal. The reply MUST be Response-kind
     // (never Ack): the consumer's discover-then-pin loop pins identity
     // off the first non-Ack reply. The reply is spawned (not awaited):
-    // this callback runs on a zenoh worker thread that must not block.
+    // this callback runs on a honez worker thread that must not block.
     if parsed.kind == ServiceQueryKind::Probe {
         let response = crate::probe::probe_response_body(payload.as_bytes().as_ref());
         rt.spawn(async move {
@@ -1763,11 +1763,11 @@ fn process_inbound_query(
     let _ = tx.send(request);
 }
 
-/// Zenoh-side per-topic publisher returned by
-/// [`ZenohAdapter::declare_topic_publisher`]. Its `publish` takes no adapter
+/// Honez-side per-topic publisher returned by
+/// [`HonezAdapter::declare_topic_publisher`]. Its `publish` takes no adapter
 /// lock.
 #[derive(Debug)]
-pub struct ZenohPublisher {
+pub struct HonezPublisher {
     route: PublishRoute,
     /// Numbers and counts the messages of the publish key, in the order they
     /// go out.
@@ -1776,12 +1776,12 @@ pub struct ZenohPublisher {
 
 #[derive(Debug)]
 enum PublishRoute {
-    /// A live-only topic: each publish is one `session.put()`, and no Zenoh
+    /// A live-only topic: each publish is one `session.put()`, and no Honez
     /// publisher is declared.
     Live {
-        session: Arc<zenoh::Session>,
+        session: Arc<honez::Session>,
         topic: String,
-        qos: ZenohQoS,
+        qos: HonezQoS,
     },
     /// A retaining topic: the session's one publisher for the key, which
     /// keeps its newest messages for subscribers that join later.
@@ -1790,11 +1790,11 @@ enum PublishRoute {
 
 impl PublishRoute {
     /// The route of a live-only key: each publish is one `session.put()`.
-    fn live(session: &Arc<zenoh::Session>, topic: String, qos: PublisherQoS) -> Self {
+    fn live(session: &Arc<honez::Session>, topic: String, qos: PublisherQoS) -> Self {
         Self::Live {
             session: Arc::clone(session),
             topic,
-            qos: ZenohQoS::from(qos),
+            qos: HonezQoS::from(qos),
         }
     }
 
@@ -1829,7 +1829,7 @@ impl PublishRoute {
     }
 }
 
-/// The role of a node in the zenoh network.
+/// The role of a node in the honez network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeRole {
     Router,
@@ -1837,21 +1837,21 @@ pub enum NodeRole {
     Client,
 }
 
-impl From<zenoh::config::WhatAmI> for NodeRole {
-    fn from(whatami: zenoh::config::WhatAmI) -> Self {
+impl From<honez::config::WhatAmI> for NodeRole {
+    fn from(whatami: honez::config::WhatAmI) -> Self {
         match whatami {
-            zenoh::config::WhatAmI::Router => Self::Router,
-            zenoh::config::WhatAmI::Peer => Self::Peer,
-            zenoh::config::WhatAmI::Client => Self::Client,
+            honez::config::WhatAmI::Router => Self::Router,
+            honez::config::WhatAmI::Peer => Self::Peer,
+            honez::config::WhatAmI::Client => Self::Client,
         }
     }
 }
 
-/// The id of a node in the zenoh network (its zid). Only zenoh gives one:
-/// [`ZenohAdapter::session_id`] for the open session, and [`LinkedNode::id`]
+/// The id of a node in the honez network (its zid). Only honez gives one:
+/// [`HonezAdapter::session_id`] for the open session, and [`LinkedNode::id`]
 /// for a node that a session holds a link to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NodeId(zenoh::session::ZenohId);
+pub struct NodeId(honez::session::ZenohId);
 
 impl std::fmt::Display for NodeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1862,7 +1862,7 @@ impl std::fmt::Display for NodeId {
 /// A node that a session holds a transport link to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedNode {
-    /// The id of the node's session, as [`ZenohAdapter::session_id`] gives it.
+    /// The id of the node's session, as [`HonezAdapter::session_id`] gives it.
     pub id: NodeId,
     pub role: NodeRole,
 }
@@ -1875,7 +1875,7 @@ pub enum LinkEvent {
 }
 
 /// The watch of the transport links of a session, issued by
-/// [`ZenohAdapter::watch_links`]. Dropping it ends the watch.
+/// [`HonezAdapter::watch_links`]. Dropping it ends the watch.
 #[derive(Debug)]
 pub struct LinkWatch {
     pub rx: flume::Receiver<LinkEvent>,
@@ -1883,14 +1883,14 @@ pub struct LinkWatch {
 }
 
 /// In-flight wait for a matching subscriber, issued by
-/// [`ZenohAdapter::topic_subscriber_wait`]. Owns its session handle, so
+/// [`HonezAdapter::topic_subscriber_wait`]. Owns its session handle, so
 /// [`resolve`](Self::resolve) runs detached from the adapter and callers can
 /// release any shared adapter lock before waiting out the timeout, the same
 /// issue-then-resolve split as
 /// [`LivelinessProbe`].
 #[derive(Debug)]
 pub struct SubscriberMatchWait {
-    session: Arc<zenoh::Session>,
+    session: Arc<honez::Session>,
     keyexpr: String,
 }
 
@@ -1907,7 +1907,7 @@ impl SubscriberMatchWait {
     }
 }
 
-/// A zenoh entity with a matching status: a publisher matches subscribers, a
+/// A honez entity with a matching status: a publisher matches subscribers, a
 /// querier matches queryables.
 trait MatchingStatusSource {
     /// Whether the entity matches now.
@@ -1919,8 +1919,8 @@ trait MatchingStatusSource {
     ) -> Result<MatchingListener<FifoChannelHandler<MatchingStatus>>>;
 }
 
-/// Implements [`MatchingStatusSource`] for each zenoh entity that it names.
-/// zenoh gives a publisher and a querier the same `matching_status` and
+/// Implements [`MatchingStatusSource`] for each honez entity that it names.
+/// honez gives a publisher and a querier the same `matching_status` and
 /// `matching_listener` methods, and no trait over them.
 macro_rules! matching_status_source {
     ($($entity:ty),+ $(,)?) => {$(
@@ -1943,7 +1943,7 @@ macro_rules! matching_status_source {
     )+};
 }
 
-matching_status_source!(zenoh::pubsub::Publisher<'_>, zenoh::query::Querier<'_>);
+matching_status_source!(honez::pubsub::Publisher<'_>, honez::query::Querier<'_>);
 
 /// Waits until `source` matches, or `timeout` elapses; returns whether a
 /// match was seen.
@@ -1975,7 +1975,7 @@ async fn wait_until_matching(
     Ok(matched)
 }
 
-impl ZenohPublisher {
+impl HonezPublisher {
     pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
         // A pre-bound publisher has one keyexpr, so each publish is the only
         // one of its emit and is marked primary.
@@ -1990,18 +1990,18 @@ impl ZenohPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zenoh_config::{HARNESS_DROP_WAIT, wait_before_drop_in, zenoh_wait_before_drop};
+    use crate::honez_config::{HARNESS_DROP_WAIT, honez_wait_before_drop, wait_before_drop_in};
 
     /// The value the rendered `config` holds under `key`, as JSON text.
-    fn rendered(config: &zenoh::config::Config, key: &str) -> String {
+    fn rendered(config: &honez::config::Config, key: &str) -> String {
         config.get_json(key).expect("a key of the rendered config")
     }
 
     /// The settings of a session seeded by `127.0.0.1:7448` alone, with the
     /// default buffers and no TLS.
-    fn loopback_client_config(gossip: bool) -> ZenohClientConfig {
-        ZenohClientConfig::new(
-            ZenohNetProtocol::Tcp,
+    fn loopback_client_config(gossip: bool) -> HonezClientConfig {
+        HonezClientConfig::new(
+            HonezNetProtocol::Tcp,
             "127.0.0.1",
             7448,
             Vec::new(),
@@ -2015,8 +2015,8 @@ mod tests {
     fn client_config_rewrites_wildcard_host_and_defaults_the_seed() {
         // `0.0.0.0` must be rewritten to a connectable loopback host, and an
         // empty seed list falls back to the single `host:port` endpoint.
-        let config = ZenohClientConfig::new(
-            ZenohNetProtocol::Tcp,
+        let config = HonezClientConfig::new(
+            HonezNetProtocol::Tcp,
             "0.0.0.0",
             7448,
             Vec::new(),
@@ -2031,8 +2031,8 @@ mod tests {
 
     #[test]
     fn client_config_honors_an_explicit_seed_list_and_buffer_sizes() {
-        let cfg = ZenohClientConfig::new(
-            ZenohNetProtocol::Tcp,
+        let cfg = HonezClientConfig::new(
+            HonezNetProtocol::Tcp,
             "127.0.0.1",
             7448,
             vec!["tcp/10.0.0.2:7448".to_string()],
@@ -2051,7 +2051,7 @@ mod tests {
 
     #[test]
     fn client_config_renders_a_listening_gossip_peer_or_a_plain_client() {
-        let render = |gossip| loopback_client_config(gossip).zenoh_config(false);
+        let render = |gossip| loopback_client_config(gossip).honez_config(false);
 
         // A gossip peer dials the seed and listens on a wildcard port of its
         // own, so other peers can link to it directly.
@@ -2068,7 +2068,7 @@ mod tests {
         assert_eq!(rendered(&peer, "scouting/gossip/enabled"), "true");
         assert_eq!(rendered(&peer, "id"), "null");
 
-        // A plain client dials the seed and keeps Zenoh's default listen
+        // A plain client dials the seed and keeps Honez's default listen
         // endpoints, which a client does not bind.
         let client = render(false);
         assert_eq!(rendered(&client, "mode"), r#""client""#);
@@ -2078,7 +2078,7 @@ mod tests {
         );
         assert_eq!(
             rendered(&client, "listen/endpoints"),
-            rendered(&zenoh::config::Config::default(), "listen/endpoints")
+            rendered(&honez::config::Config::default(), "listen/endpoints")
         );
         assert_eq!(rendered(&client, "scouting/gossip/enabled"), "false");
         assert_eq!(rendered(&client, "id"), "null");
@@ -2086,18 +2086,18 @@ mod tests {
 
     /// A session opens with the wait and the namespace it was given, the
     /// first time and each time it connects again, in whichever order the two
-    /// were set. A session that was given no wait keeps zenoh's own.
+    /// were set. A session that was given no wait keeps honez's own.
     #[test]
     fn an_adapter_renders_its_drop_wait_and_namespace_each_time_its_session_opens() {
         let namespace =
             Namespace::parse("550e8400-e29b-41d4-a716-446655440000").expect("a valid namespace");
         let adapter = || {
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", 7448)
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, "127.0.0.1", 7448)
                 .expect("build a client adapter")
         };
         let harness_wait = HARNESS_DROP_WAIT.as_micros().to_string();
-        let zenoh_wait = zenoh_wait_before_drop();
-        assert_ne!(harness_wait, zenoh_wait);
+        let honez_wait = honez_wait_before_drop();
+        assert_ne!(harness_wait, honez_wait);
 
         let wait_first = adapter()
             .with_drop_wait(DropWait::Harness)
@@ -2107,7 +2107,7 @@ mod tests {
             .with_drop_wait(DropWait::Harness);
         for adapter in [wait_first, namespace_first] {
             for reconnect in [false, true] {
-                let config = adapter.client_config.zenoh_config(reconnect);
+                let config = adapter.client_config.honez_config(reconnect);
                 assert_eq!(wait_before_drop_in(&config), harness_wait);
                 assert_eq!(
                     rendered(&config, "namespace"),
@@ -2118,20 +2118,20 @@ mod tests {
 
         let deployed = adapter();
         for reconnect in [false, true] {
-            let config = deployed.client_config.zenoh_config(reconnect);
-            assert_eq!(wait_before_drop_in(&config), zenoh_wait);
+            let config = deployed.client_config.honez_config(reconnect);
+            assert_eq!(wait_before_drop_in(&config), honez_wait);
         }
     }
 
     /// A router that peppy starts gets the wait it was given in the config
-    /// file that zenohd reads, and the session of its adapter gets the same
+    /// file that honezd reads, and the session of its adapter gets the same
     /// wait. Building the adapter writes the file and starts no process.
     #[cfg(feature = "router")]
     #[test]
     fn a_managed_router_and_its_session_take_the_drop_wait_they_were_given() {
         let config_of_router_and_session = |drop_wait| {
-            let adapter = ZenohAdapter::with_managed_router(
-                ZenohNetProtocol::Tcp,
+            let adapter = HonezAdapter::with_managed_router(
+                HonezNetProtocol::Tcp,
                 "127.0.0.1",
                 7448,
                 true,
@@ -2147,13 +2147,13 @@ mod tests {
                 "the test renders the router config: run it with no ZENOH_CONFIG"
             );
             let router_config_path = adapter
-                .zenohd
+                .honezd
                 .as_ref()
-                .and_then(zenohd::ZenohdFacade::managed_config_path)
+                .and_then(honezd::HonezdFacade::managed_config_path)
                 .expect("a managed router has a config file");
-            let router_config = zenoh::config::Config::from_file(router_config_path)
-                .expect("zenoh reads the config file of the router");
-            (router_config, adapter.client_config.zenoh_config(false))
+            let router_config = honez::config::Config::from_file(router_config_path)
+                .expect("honez reads the config file of the router");
+            (router_config, adapter.client_config.honez_config(false))
         };
 
         let (router, session) = config_of_router_and_session(DropWait::Harness);
@@ -2162,16 +2162,16 @@ mod tests {
         assert_eq!(wait_before_drop_in(&session), harness_wait, "the session");
 
         let (router, session) = config_of_router_and_session(DropWait::Deployed);
-        let zenoh_wait = zenoh_wait_before_drop();
-        assert_eq!(wait_before_drop_in(&router), zenoh_wait, "the router");
-        assert_eq!(wait_before_drop_in(&session), zenoh_wait, "the session");
+        let honez_wait = honez_wait_before_drop();
+        assert_eq!(wait_before_drop_in(&router), honez_wait, "the router");
+        assert_eq!(wait_before_drop_in(&session), honez_wait, "the session");
     }
 
     /// An adapter reports no wait while no session is open: the wait belongs
     /// to a session, and the adapter opened none.
     #[test]
     fn an_adapter_with_no_open_session_reports_no_drop_wait() {
-        let adapter = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", 7448)
+        let adapter = HonezAdapter::connect_to(HonezNetProtocol::Tcp, "127.0.0.1", 7448)
             .expect("build a client adapter")
             .with_drop_wait(DropWait::Harness);
         assert_eq!(adapter.drop_wait(), None);
@@ -2185,7 +2185,7 @@ mod tests {
         use crate::error::test_support::assert_session_not_initialized;
         use crate::wire::{SenderTarget, ServiceKind};
 
-        let mut adapter = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", 7447)
+        let mut adapter = HonezAdapter::connect_to(HonezNetProtocol::Tcp, "127.0.0.1", 7447)
             .expect("build a client adapter");
         let node = SenderTarget::node("arm", "v1").expect("node target");
         let topic_sender = TopicWireSender::new("core", "instance", node.clone(), None, "joints")
@@ -2312,7 +2312,7 @@ mod tests {
     #[cfg(feature = "router")]
     #[test]
     fn external_ipv6_locator_yields_its_socket_address() {
-        let adapter = ZenohAdapter::with_external_router(
+        let adapter = HonezAdapter::with_external_router(
             "tcp/[::1]:17448",
             false,
             SubscriberBufferSizes::default(),

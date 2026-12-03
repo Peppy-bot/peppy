@@ -12,7 +12,7 @@
 //! it mean nothing to a different account, so a command uses the stored
 //! selection only when [`PlatformSelection::belongs_to`] holds for its session.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use daemon_config::consts::PeppyDirs;
 use serde::{Deserialize, Serialize};
@@ -110,7 +110,10 @@ pub fn project_label(project_name: &str, project_id: &str, workspace_name: &str)
 impl Versioned for PlatformSelection {
     const VERSION: u32 = SELECTION_VERSION;
     const WHAT: &'static str = "selection";
-    const REMEDY: &'static str = "peppy platform project use";
+
+    fn remedy(_path: &Path) -> String {
+        "run `peppy platform project use` again".to_owned()
+    }
 
     fn version(&self) -> u32 {
         self.version

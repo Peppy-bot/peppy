@@ -1,4 +1,4 @@
-//! Snapshot tests for the zenoh wire format functions. These pin the exact
+//! Snapshot tests for the honez wire format functions. These pin the exact
 //! keyexpr strings produced for every (role × variant) combination, so a
 //! change that shifts the bytes fails a test. Roundtrip tests against a
 //! real router live in `peppy-messaging-interface/tests/wire.rs`.
@@ -51,7 +51,7 @@ fn topic_publish_node_target() {
         to_peer: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_publish(&sender),
+        HonezWireFormat::topic_publish(&sender),
         "*/core_node_a/*/publisher_inst/topic/node/uvc_camera/v1/_/video_stream"
     );
 }
@@ -67,7 +67,7 @@ fn topic_publish_with_contract_normalizes_tag() {
         to_peer: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_publish(&sender),
+        HonezWireFormat::topic_publish(&sender),
         "*/core_a/*/inst_1/topic/contract/manipulator/v1_beta_2/_/joint_states"
     );
 }
@@ -83,7 +83,7 @@ fn topic_publish_with_concrete_link_id() {
         to_peer: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_publish(&sender),
+        HonezWireFormat::topic_publish(&sender),
         "*/core_a/*/inst_1/topic/contract/depth_camera/v1/wrist_left_camera/video_stream"
     );
 }
@@ -104,7 +104,7 @@ fn topic_publish_pairing_names_both_ends() {
     )
     .unwrap();
     assert_eq!(
-        ZenohWireFormat::topic_publish(&sender),
+        HonezWireFormat::topic_publish(&sender),
         "core_b/core_a/ctrl_1/arm_1/topic/pairing/arm_link/v1/controller/joint_states/arm"
     );
 }
@@ -123,7 +123,7 @@ fn topic_subscribe_paired_pins_both_ends() {
     )
     .unwrap();
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_b/core_a/ctrl_1/arm_1/topic/pairing/arm_link/v1/controller/joint_states/arm"
     );
 }
@@ -141,7 +141,7 @@ fn topic_subscribe_observing_is_open_on_the_recipient() {
     )
     .unwrap();
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "*/core_a/*/arm_1/topic/pairing/arm_link/v1/controller/joint_states/*"
     );
 }
@@ -161,7 +161,7 @@ fn topic_subscribe_observing_a_pair_pins_the_peer() {
     )
     .unwrap();
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_b/core_a/ctrl_1/arm_1/topic/pairing/arm_link/v1/controller/joint_states/arm"
     );
 }
@@ -172,7 +172,7 @@ fn a_pairing_emission_is_not_heard_by_an_instance_the_slot_does_not_pair_with() 
     // pairs with `ctrl_1`. While ctrl_2 still pins arm_1 as its peer, as a
     // restarted instance does until its daemon reverts a re-pair that the
     // daemon of arm_1 refused, it hears none of the emissions to ctrl_1.
-    let to_ctrl_1 = ZenohWireFormat::topic_publish(
+    let to_ctrl_1 = HonezWireFormat::topic_publish(
         &TopicWireSender::to_peer(
             "core_a",
             "arm_1",
@@ -188,7 +188,7 @@ fn a_pairing_emission_is_not_heard_by_an_instance_the_slot_does_not_pair_with() 
         "core_b/core_a/ctrl_1/arm_1/topic/pairing/arm_link/v1/controller/joint_states/arm"
     );
     let paired = |instance: &str| {
-        ZenohWireFormat::topic_subscribe(
+        HonezWireFormat::topic_subscribe(
             &TopicWireReceiver::paired(
                 "core_b",
                 instance,
@@ -216,7 +216,7 @@ fn a_pairing_emission_reaches_its_peer_and_its_observers_only() {
     // subscription, any observer of the slot and an observer pinned to
     // ctrl_1's pair, and never ctrl_2's subscription or an observer pinned to
     // ctrl_2's pair.
-    let to_ctrl_1 = ZenohWireFormat::topic_publish(
+    let to_ctrl_1 = HonezWireFormat::topic_publish(
         &TopicWireSender::to_peer(
             "core_a",
             "arm_1",
@@ -228,7 +228,7 @@ fn a_pairing_emission_reaches_its_peer_and_its_observers_only() {
         .unwrap(),
     );
     let paired = |instance: &str| {
-        ZenohWireFormat::topic_subscribe(
+        HonezWireFormat::topic_subscribe(
             &TopicWireReceiver::paired(
                 "core_b",
                 instance,
@@ -240,7 +240,7 @@ fn a_pairing_emission_reaches_its_peer_and_its_observers_only() {
             .unwrap(),
         )
     };
-    let observing = ZenohWireFormat::topic_subscribe(
+    let observing = HonezWireFormat::topic_subscribe(
         &TopicWireReceiver::observing(
             "core_c",
             "rec_1",
@@ -251,7 +251,7 @@ fn a_pairing_emission_reaches_its_peer_and_its_observers_only() {
         .unwrap(),
     );
     let observing_pair_of = |instance: &str| {
-        ZenohWireFormat::topic_subscribe(
+        HonezWireFormat::topic_subscribe(
             &TopicWireReceiver::observing_pair(
                 "core_c",
                 "rec_1",
@@ -365,7 +365,7 @@ fn topic_pairing_and_contract_keyexprs_never_match() {
     // discriminators produce disjoint keyexprs, so a fully-wildcarded
     // contract subscription (wildcarded elsewhere, `contract` literal at
     // the discriminator slot) can never receive pairing traffic.
-    let pairing_publish = ZenohWireFormat::topic_publish(
+    let pairing_publish = HonezWireFormat::topic_publish(
         &TopicWireSender::to_peer(
             "core_a",
             "arm_1",
@@ -376,7 +376,7 @@ fn topic_pairing_and_contract_keyexprs_never_match() {
         )
         .unwrap(),
     );
-    let wildcard_subscribe = ZenohWireFormat::topic_subscribe(&TopicWireReceiver {
+    let wildcard_subscribe = HonezWireFormat::topic_subscribe(&TopicWireReceiver {
         as_core_node: seg("core_a"),
         as_instance_id: seg("obs_1"),
         from_core_node: None,
@@ -409,7 +409,7 @@ fn topic_subscribe_targeted_node() {
         pairing_recipient: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_subscriber/core_publisher/sub_inst/pub_inst/topic/node/uvc_camera/v1/*/video_stream"
     );
 }
@@ -427,7 +427,7 @@ fn topic_subscribe_with_concrete_link_id() {
         pairing_recipient: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_subscriber/*/sub_inst/*/topic/contract/depth_camera/v1/wrist_left_camera/video_stream"
     );
 }
@@ -445,7 +445,7 @@ fn topic_subscribe_untargeted_publisher_core_uses_wildcard() {
         pairing_recipient: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_subscriber/*/sub_inst/*/topic/node/uvc_camera/v1/*/video_stream"
     );
 }
@@ -463,7 +463,7 @@ fn topic_subscribe_contract_target() {
         pairing_recipient: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_subscriber/core_publisher/sub_inst/*/topic/contract/manipulator/v1/*/joint_states"
     );
 }
@@ -481,7 +481,7 @@ fn topic_subscribe_fully_untargeted_wildcards_all_slots() {
         pairing_recipient: None,
     };
     assert_eq!(
-        ZenohWireFormat::topic_subscribe(&receiver),
+        HonezWireFormat::topic_subscribe(&receiver),
         "core_subscriber/*/sub_inst/*/topic/*/*/*/*/video_stream"
     );
 }
@@ -491,7 +491,7 @@ fn topic_subscribe_fully_untargeted_wildcards_all_slots() {
 #[test]
 fn parse_topic_keyexpr_extracts_caller_addressing() {
     let key = "core_subscriber/publisher_core/sub_inst/publisher_inst/topic/node/sensor_node/v1/_/temperature";
-    let parsed = ZenohWireFormat::parse_topic_keyexpr(key).expect("should parse");
+    let parsed = HonezWireFormat::parse_topic_keyexpr(key).expect("should parse");
     assert_eq!(parsed.core_node, "publisher_core");
     assert_eq!(parsed.instance_id, "publisher_inst");
 }
@@ -506,15 +506,15 @@ fn parse_topic_keyexpr_roundtrips_through_topic_publish() {
         as_topic_name: seg("humidity"),
         to_peer: None,
     };
-    let key = ZenohWireFormat::topic_publish(&sender);
-    let parsed = ZenohWireFormat::parse_topic_keyexpr(&key).expect("should parse");
+    let key = HonezWireFormat::topic_publish(&sender);
+    let parsed = HonezWireFormat::parse_topic_keyexpr(&key).expect("should parse");
     assert_eq!(parsed.core_node, sender.as_core_node.as_str());
     assert_eq!(parsed.instance_id, sender.as_instance_id.as_str());
 }
 
 #[test]
 fn parse_topic_keyexpr_rejects_a_missing_empty_or_wildcard_caller_slot() {
-    use ZenohWireParseError::{MissingSegment, WildcardInCallerSegment};
+    use HonezWireParseError::{MissingSegment, WildcardInCallerSegment};
     for (keyexpr, expected) in [
         ("only_one_segment", MissingSegment("caller_core_node")),
         ("a//c/d/rest", MissingSegment("caller_core_node")),
@@ -526,7 +526,7 @@ fn parse_topic_keyexpr_rejects_a_missing_empty_or_wildcard_caller_slot() {
             WildcardInCallerSegment("caller_instance_id"),
         ),
     ] {
-        let err = ZenohWireFormat::parse_topic_keyexpr(keyexpr).unwrap_err();
+        let err = HonezWireFormat::parse_topic_keyexpr(keyexpr).unwrap_err();
         assert_eq!(err, expected, "{keyexpr}");
     }
 }
@@ -550,7 +550,7 @@ fn service_queryable_declare_node_identity_plain_service() {
     // queryable absorbs both `*` (callers always wildcard the link_id slot)
     // and `_` (the default literal) at that wire slot.
     let recv = sample_service_receiver(ServiceKind::Service);
-    let key = ZenohWireFormat::service_queryable_declare(&recv);
+    let key = HonezWireFormat::service_queryable_declare(&recv);
     assert_eq!(
         key,
         "server_core/*/server_inst/*/service/node/robot_arm/v1/*/ping"
@@ -568,7 +568,7 @@ fn service_queryable_declare_action_goal_appends_suffix() {
     )
     .expect("valid receiver");
     assert_eq!(
-        ZenohWireFormat::service_queryable_declare(&recv),
+        HonezWireFormat::service_queryable_declare(&recv),
         "server_core/*/server_inst/*/action/node/robot_arm/v1/*/pick_place/goal"
     );
 }
@@ -584,7 +584,7 @@ fn service_queryable_declare_contract_identity_normalizes_tag() {
     )
     .expect("valid receiver");
     assert_eq!(
-        ZenohWireFormat::service_queryable_declare(&recv),
+        HonezWireFormat::service_queryable_declare(&recv),
         "server_core/*/server_inst/*/service/contract/manipulator/v2_beta/*/ping"
     );
 }
@@ -608,19 +608,19 @@ fn sample_service_sender(kind: ServiceKind) -> ServiceWireSender {
 fn service_get_selector_specific_target() {
     let sender = sample_service_sender(ServiceKind::Service);
     assert_eq!(
-        ZenohWireFormat::service_get_selector(&sender),
+        HonezWireFormat::service_get_selector(&sender),
         "target_core/caller_core/target_inst/caller_inst/service/node/robot_arm/v1/*/ping"
     );
 }
 
 #[test]
 fn service_get_selector_broadcast_instance() {
-    // `target_instance_id: None` becomes the Zenoh single-chunk wildcard,
+    // `target_instance_id: None` becomes the Honez single-chunk wildcard,
     // which `session.get` accepts.
     let mut sender = sample_service_sender(ServiceKind::Service);
     sender.target_instance_id = None;
     assert_eq!(
-        ZenohWireFormat::service_get_selector(&sender),
+        HonezWireFormat::service_get_selector(&sender),
         "target_core/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping"
     );
 }
@@ -630,7 +630,7 @@ fn service_get_selector_broadcast_core() {
     let mut sender = sample_service_sender(ServiceKind::Service);
     sender.target_core_node = None;
     assert_eq!(
-        ZenohWireFormat::service_get_selector(&sender),
+        HonezWireFormat::service_get_selector(&sender),
         "*/caller_core/target_inst/caller_inst/service/node/robot_arm/v1/*/ping"
     );
 }
@@ -641,7 +641,7 @@ fn service_get_selector_full_broadcast() {
     sender.target_core_node = None;
     sender.target_instance_id = None;
     assert_eq!(
-        ZenohWireFormat::service_get_selector(&sender),
+        HonezWireFormat::service_get_selector(&sender),
         "*/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping"
     );
 }
@@ -655,7 +655,7 @@ fn service_get_selector_scoped_to_core_node() {
         .scoped_to_core_node("other_core")
         .expect("valid core node segment");
     assert_eq!(
-        ZenohWireFormat::service_get_selector(&sender),
+        HonezWireFormat::service_get_selector(&sender),
         "other_core/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping"
     );
 }
@@ -663,10 +663,10 @@ fn service_get_selector_scoped_to_core_node() {
 #[test]
 fn service_get_selector_always_wildcards_link_id_slot() {
     // The link_id wire slot is always `*`: producers advertise under `_`
-    // and Zenoh's matcher unifies the two. There is no caller-side knob to
+    // and Honez's matcher unifies the two. There is no caller-side knob to
     // pin a concrete literal.
     let sender = sample_service_sender(ServiceKind::Service);
-    let key = ZenohWireFormat::service_get_selector(&sender);
+    let key = HonezWireFormat::service_get_selector(&sender);
     assert!(
         key.contains("/robot_arm/v1/*/ping"),
         "selector must wildcard the link_id slot: {key}"
@@ -682,7 +682,7 @@ fn service_get_selector_action_goal() {
     let mut sender = sample_service_sender(ServiceKind::ActionGoal);
     sender.to_service_name = seg("pick_place");
     assert_eq!(
-        ZenohWireFormat::service_get_selector(&sender),
+        HonezWireFormat::service_get_selector(&sender),
         "target_core/caller_core/target_inst/caller_inst/action/node/robot_arm/v1/*/pick_place/goal"
     );
 }
@@ -696,7 +696,7 @@ fn service_reply_keyexpr_topic_shape_addresses_caller() {
     // responder's identity via `TopicMessage::core_node()` / `instance_id()`.
     let receiver = sample_service_receiver(ServiceKind::Service);
     assert_eq!(
-        ZenohWireFormat::service_reply_keyexpr(&receiver, "_", "caller_core", "caller_inst"),
+        HonezWireFormat::service_reply_keyexpr(&receiver, "_", "caller_core", "caller_inst"),
         "caller_core/server_core/caller_inst/server_inst/service/node/robot_arm/v1/_/ping"
     );
 }
@@ -712,7 +712,7 @@ fn service_reply_keyexpr_action_result_appends_suffix() {
     )
     .expect("valid receiver");
     assert_eq!(
-        ZenohWireFormat::service_reply_keyexpr(&receiver, "_", "caller_core", "caller_inst"),
+        HonezWireFormat::service_reply_keyexpr(&receiver, "_", "caller_core", "caller_inst"),
         "caller_core/server_core/caller_inst/server_inst/action/contract/manipulator/v1/_/pick_place/result"
     );
 }
@@ -724,7 +724,7 @@ fn parse_inbound_query_extracts_caller_identity_and_literal_link_id() {
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "server_core/caller_core/server_inst/caller_inst/service/node/robot_arm/v1/_/ping";
     let parsed =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .expect("should parse");
     assert_eq!(parsed.caller_core, "caller_core");
     assert_eq!(parsed.caller_inst, "caller_inst");
@@ -738,14 +738,14 @@ fn parse_inbound_query_extracts_caller_identity_and_literal_link_id() {
 #[test]
 fn parse_inbound_query_accepts_wildcard_in_target_slots_and_link_id() {
     // A consumer's selector may wildcard the to_core/to_inst slots and the
-    // link_id slot with Zenoh `*`. The producer-side parser surfaces the
+    // link_id slot with Honez `*`. The producer-side parser surfaces the
     // `*` at the link_id slot so the adapter's dispatcher can claim a bound
     // link_id; wildcard target slots remain acceptable to every producer
-    // that Zenoh matched.
+    // that Honez matched.
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "*/caller_core/*/caller_inst/service/node/robot_arm/v1/*/ping";
     let parsed =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .expect("should parse");
     assert_eq!(parsed.caller_core, "caller_core");
     assert_eq!(parsed.caller_inst, "caller_inst");
@@ -760,11 +760,11 @@ fn parse_inbound_query_rejects_concrete_target_core_mismatch() {
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "other_core/caller_core/server_inst/caller_inst/service/node/robot_arm/v1/_/ping";
     let err =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .unwrap_err();
     assert_matches!(
         err,
-        ZenohWireParseError::TargetSlotMismatch {
+        HonezWireParseError::TargetSlotMismatch {
             field: "target_core_node",
             ..
         }
@@ -776,11 +776,11 @@ fn parse_inbound_query_rejects_concrete_target_instance_mismatch() {
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "server_core/caller_core/other_inst/caller_inst/service/node/robot_arm/v1/_/ping";
     let err =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .unwrap_err();
     assert_matches!(
         err,
-        ZenohWireParseError::TargetSlotMismatch {
+        HonezWireParseError::TargetSlotMismatch {
             field: "target_instance_id",
             ..
         }
@@ -798,7 +798,7 @@ fn parse_inbound_query_surfaces_probe_kind_from_attachment() {
         proof: None,
     }
     .encode();
-    let parsed = ZenohWireFormat::parse_inbound_query(&receiver, query, &probe_attachment)
+    let parsed = HonezWireFormat::parse_inbound_query(&receiver, query, &probe_attachment)
         .expect("should parse");
     assert_eq!(parsed.kind, ServiceQueryKind::Probe);
 }
@@ -810,8 +810,8 @@ fn parse_inbound_query_rejects_missing_attachment_with_structured_error() {
     // gives the consumer ServiceUnreachable.
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "server_core/caller_core/server_inst/caller_inst/service/node/robot_arm/v1/_/ping";
-    let err = ZenohWireFormat::parse_inbound_query(&receiver, query, &[]).unwrap_err();
-    assert_matches!(err, ZenohWireParseError::MissingServiceQueryAttachment);
+    let err = HonezWireFormat::parse_inbound_query(&receiver, query, &[]).unwrap_err();
+    assert_matches!(err, HonezWireParseError::MissingServiceQueryAttachment);
 }
 
 #[test]
@@ -821,10 +821,10 @@ fn parse_inbound_query_rejects_v1_magic_with_structured_error() {
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "server_core/caller_core/server_inst/caller_inst/service/node/robot_arm/v1/_/ping";
     let v1_bytes: &[u8] = &[0x01, 0x00];
-    let err = ZenohWireFormat::parse_inbound_query(&receiver, query, v1_bytes).unwrap_err();
+    let err = HonezWireFormat::parse_inbound_query(&receiver, query, v1_bytes).unwrap_err();
     assert_matches!(
         err,
-        ZenohWireParseError::ServiceQueryAttachmentMagicMismatch { .. }
+        HonezWireParseError::ServiceQueryAttachmentMagicMismatch { .. }
     );
 }
 
@@ -834,9 +834,9 @@ fn parse_inbound_query_rejects_service_root_mismatch() {
     let query =
         "server_core/caller_core/server_inst/caller_inst/service/node/different_node/v1/_/ping";
     let err =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .unwrap_err();
-    assert_matches!(err, ZenohWireParseError::ServiceRootMismatch { .. });
+    assert_matches!(err, HonezWireParseError::ServiceRootMismatch { .. });
 }
 
 #[test]
@@ -847,9 +847,9 @@ fn parse_inbound_query_rejects_discriminator_mismatch() {
     let query =
         "server_core/caller_core/server_inst/caller_inst/service/contract/robot_arm/v1/_/ping";
     let err =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .unwrap_err();
-    assert_matches!(err, ZenohWireParseError::ServiceRootMismatch { .. });
+    assert_matches!(err, HonezWireParseError::ServiceRootMismatch { .. });
 }
 
 #[test]
@@ -857,9 +857,9 @@ fn parse_inbound_query_rejects_too_short() {
     let receiver = sample_service_receiver(ServiceKind::Service);
     let query = "server_core/caller_core/server_inst";
     let err =
-        ZenohWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
+        HonezWireFormat::parse_inbound_query(&receiver, query, &user_request_attachment_bytes())
             .unwrap_err();
-    assert_matches!(err, ZenohWireParseError::MissingSegment(_));
+    assert_matches!(err, HonezWireParseError::MissingSegment(_));
 }
 
 // ─── Actions: feedback ────────────────────────────────────────────────────
@@ -888,7 +888,7 @@ fn sample_action_sender() -> ActionWireSender {
 fn action_feedback_publish_node_identity() {
     let recv = sample_action_receiver();
     assert_eq!(
-        ZenohWireFormat::action_feedback_publish(&recv, "_", "goal_xyz"),
+        HonezWireFormat::action_feedback_publish(&recv, "_", "goal_xyz"),
         "*/server_core/*/server_inst/action/node/robot_arm/v1/_/pick_place/feedback/server_inst/goal_xyz"
     );
 }
@@ -898,7 +898,7 @@ fn action_feedback_publish_normalizes_contract_tag() {
     let mut recv = sample_action_receiver();
     recv.as_identity = contract_target("manipulator", "v1-rc1");
     assert_eq!(
-        ZenohWireFormat::action_feedback_publish(&recv, "_", "goal_xyz"),
+        HonezWireFormat::action_feedback_publish(&recv, "_", "goal_xyz"),
         "*/server_core/*/server_inst/action/contract/manipulator/v1_rc1/_/pick_place/feedback/server_inst/goal_xyz"
     );
 }
@@ -907,7 +907,7 @@ fn action_feedback_publish_normalizes_contract_tag() {
 fn action_feedback_subscribe_targeted() {
     let sender = sample_action_sender();
     assert_eq!(
-        ZenohWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
+        HonezWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
         "client_core/server_core/client_inst/server_inst/action/node/robot_arm/v1/*/pick_place/feedback/server_inst/goal_xyz"
     );
 }
@@ -918,7 +918,7 @@ fn action_feedback_subscribe_untargeted() {
     sender.target_core_node = None;
     sender.target_instance_id = None;
     assert_eq!(
-        ZenohWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
+        HonezWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
         "client_core/*/client_inst/*/action/node/robot_arm/v1/*/pick_place/feedback/*/goal_xyz"
     );
 }
@@ -929,7 +929,7 @@ fn action_feedback_subscribe_partial_target_uses_wildcard_only_for_missing() {
     sender.target_core_node = Some(seg("server_core"));
     sender.target_instance_id = None;
     assert_eq!(
-        ZenohWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
+        HonezWireFormat::action_feedback_subscribe(&sender, "goal_xyz"),
         "client_core/server_core/client_inst/*/action/node/robot_arm/v1/*/pick_place/feedback/*/goal_xyz"
     );
 }
@@ -940,7 +940,7 @@ fn action_feedback_subscribe_partial_target_uses_wildcard_only_for_missing() {
 fn action_liveliness_token_uses_concrete_producer_identity() {
     let receiver = sample_action_receiver();
     assert_eq!(
-        ZenohWireFormat::action_liveliness_token(&receiver),
+        HonezWireFormat::action_liveliness_token(&receiver),
         "action_liveliness/server_core/server_inst/node/robot_arm/v1/pick_place"
     );
 }
@@ -949,7 +949,7 @@ fn action_liveliness_token_uses_concrete_producer_identity() {
 fn action_liveliness_watch_uses_pinned_target_identity() {
     let sender = sample_action_sender();
     assert_eq!(
-        ZenohWireFormat::action_liveliness_watch(&sender),
+        HonezWireFormat::action_liveliness_watch(&sender),
         "action_liveliness/server_core/server_inst/node/robot_arm/v1/pick_place"
     );
 }
@@ -960,7 +960,7 @@ fn action_liveliness_watch_wildcards_unpinned_producer_slots() {
     sender.target_core_node = None;
     sender.target_instance_id = None;
     assert_eq!(
-        ZenohWireFormat::action_liveliness_watch(&sender),
+        HonezWireFormat::action_liveliness_watch(&sender),
         "action_liveliness/*/*/node/robot_arm/v1/pick_place"
     );
 }
@@ -973,7 +973,7 @@ fn client_presence_token_pins_the_wire_grammar() {
         generation: seg("3f9a2c1d"),
     };
     assert_eq!(
-        ZenohWireFormat::client_presence_token(&client),
+        HonezWireFormat::client_presence_token(&client),
         "client_presence/robot_a/brain/3f9a2c1d"
     );
 }
@@ -983,15 +983,15 @@ fn core_node_presence_token_and_filters_pin_the_wire_grammar() {
     let core_node = seg("daemon_a");
     let instance_id = seg("generation_42");
     assert_eq!(
-        ZenohWireFormat::core_node_presence_token(&core_node, &instance_id),
+        HonezWireFormat::core_node_presence_token(&core_node, &instance_id),
         "core_node_presence/daemon_a/generation_42"
     );
     assert_eq!(
-        ZenohWireFormat::core_node_presence_filter(PresenceScope::Session, Some(&core_node)),
+        HonezWireFormat::core_node_presence_filter(PresenceScope::Session, Some(&core_node)),
         "core_node_presence/daemon_a/*"
     );
     assert_eq!(
-        ZenohWireFormat::core_node_presence_filter(PresenceScope::Session, None),
+        HonezWireFormat::core_node_presence_filter(PresenceScope::Session, None),
         "core_node_presence/*/*"
     );
 }
@@ -1004,14 +1004,14 @@ fn namespace_scoped_presence_filter_prefixes_the_workspace() {
     let workspace = namespace("4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4");
     let core_node = seg("daemon_a");
     assert_eq!(
-        ZenohWireFormat::core_node_presence_filter(
+        HonezWireFormat::core_node_presence_filter(
             PresenceScope::Namespace(&workspace),
             Some(&core_node)
         ),
         "4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4/core_node_presence/daemon_a/*"
     );
     assert_eq!(
-        ZenohWireFormat::core_node_presence_filter(PresenceScope::Namespace(&workspace), None),
+        HonezWireFormat::core_node_presence_filter(PresenceScope::Namespace(&workspace), None),
         "4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4/core_node_presence/*/*"
     );
 }
@@ -1020,8 +1020,8 @@ fn namespace_scoped_presence_filter_prefixes_the_workspace() {
 fn core_node_presence_parser_roundtrips_token_builder() {
     let core_node = seg("daemon_a");
     let instance_id = seg("generation_42");
-    let keyexpr = ZenohWireFormat::core_node_presence_token(&core_node, &instance_id);
-    let parsed = ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, &keyexpr)
+    let keyexpr = HonezWireFormat::core_node_presence_token(&core_node, &instance_id);
+    let parsed = HonezWireFormat::parse_core_node_presence(PresenceScope::Session, &keyexpr)
         .expect("presence token should parse");
     assert_eq!(parsed.core_node, core_node.as_str());
     assert_eq!(parsed.instance_id, instance_id.as_str());
@@ -1036,15 +1036,15 @@ fn namespace_scoped_parser_yields_the_same_identity_as_the_session_scope() {
     let workspace = namespace("4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4");
     let core_node = seg("daemon_a");
     let instance_id = seg("generation_42");
-    let bare = ZenohWireFormat::core_node_presence_token(&core_node, &instance_id);
+    let bare = HonezWireFormat::core_node_presence_token(&core_node, &instance_id);
     let on_the_wire = format!("4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4/{bare}");
 
-    let observed = ZenohWireFormat::parse_core_node_presence(
+    let observed = HonezWireFormat::parse_core_node_presence(
         PresenceScope::Namespace(&workspace),
         &on_the_wire,
     )
     .expect("a prefixed token should parse under its own namespace");
-    let from_session = ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, &bare)
+    let from_session = HonezWireFormat::parse_core_node_presence(PresenceScope::Session, &bare)
         .expect("the bare token should parse under the session scope");
     assert_eq!(observed, from_session);
 }
@@ -1061,7 +1061,7 @@ fn namespace_scoped_parser_matches_on_chunk_boundaries_not_string_prefixes() {
 
     let own = format!("ws-a/{bare}");
     assert!(
-        ZenohWireFormat::parse_core_node_presence(PresenceScope::Namespace(&workspace), &own)
+        HonezWireFormat::parse_core_node_presence(PresenceScope::Namespace(&workspace), &own)
             .is_ok(),
         "a workspace must parse its own tokens"
     );
@@ -1069,16 +1069,16 @@ fn namespace_scoped_parser_matches_on_chunk_boundaries_not_string_prefixes() {
     // `ws-ab/...` starts with the string `ws-a`, and must still be rejected.
     let neighbours = format!("ws-ab/{bare}");
     assert_matches!(
-        ZenohWireFormat::parse_core_node_presence(
+        HonezWireFormat::parse_core_node_presence(
             PresenceScope::Namespace(&workspace),
             &neighbours
         ),
-        Err(ZenohWireParseError::InvalidCoreNodePresenceKey(_)),
+        Err(HonezWireParseError::InvalidCoreNodePresenceKey(_)),
         "namespace ws-a must not accept a token from ws-ab"
     );
     assert_matches!(
-        ZenohWireFormat::parse_core_node_presence(PresenceScope::Namespace(&neighbour), &own),
-        Err(ZenohWireParseError::InvalidCoreNodePresenceKey(_)),
+        HonezWireFormat::parse_core_node_presence(PresenceScope::Namespace(&neighbour), &own),
+        Err(HonezWireParseError::InvalidCoreNodePresenceKey(_)),
         "namespace ws-ab must not accept a token from ws-a"
     );
 }
@@ -1094,8 +1094,8 @@ fn core_node_presence_parser_rejects_non_concrete_or_wrong_shape_keys() {
         "core_node_presence/daemon@a/generation_42",
     ] {
         assert_matches!(
-            ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, malformed),
-            Err(ZenohWireParseError::InvalidCoreNodePresenceKey(_)),
+            HonezWireFormat::parse_core_node_presence(PresenceScope::Session, malformed),
+            Err(HonezWireParseError::InvalidCoreNodePresenceKey(_)),
             "malformed key should be rejected: {malformed}"
         );
     }
@@ -1120,11 +1120,11 @@ fn namespace_scoped_parser_rejects_unprefixed_and_malformed_keys() {
         "ws-a/",
     ] {
         assert_matches!(
-            ZenohWireFormat::parse_core_node_presence(
+            HonezWireFormat::parse_core_node_presence(
                 PresenceScope::Namespace(&workspace),
                 malformed
             ),
-            Err(ZenohWireParseError::InvalidCoreNodePresenceKey(_)),
+            Err(HonezWireParseError::InvalidCoreNodePresenceKey(_)),
             "malformed key should be rejected: {malformed}"
         );
     }
@@ -1154,8 +1154,8 @@ fn topic_publish_distinguishes_node_and_contract_with_same_name_tag() {
     let mut as_contract = common;
     as_contract.as_target = contract_target("widget", "v1");
 
-    let node_key = ZenohWireFormat::topic_publish(&as_node);
-    let contract_key = ZenohWireFormat::topic_publish(&as_contract);
+    let node_key = HonezWireFormat::topic_publish(&as_node);
+    let contract_key = HonezWireFormat::topic_publish(&as_contract);
 
     assert_ne!(node_key, contract_key);
     assert!(
@@ -1185,8 +1185,8 @@ fn service_get_selector_distinguishes_node_and_contract_with_same_name_tag() {
     let mut as_contract = base;
     as_contract.to_target = contract_target("widget", "v1");
 
-    let node_key = ZenohWireFormat::service_get_selector(&as_node);
-    let contract_key = ZenohWireFormat::service_get_selector(&as_contract);
+    let node_key = HonezWireFormat::service_get_selector(&as_node);
+    let contract_key = HonezWireFormat::service_get_selector(&as_contract);
 
     assert_ne!(node_key, contract_key);
     assert!(node_key.contains("/service/node/widget/v1/*/ping"));
@@ -1206,8 +1206,8 @@ fn action_feedback_distinguishes_node_and_contract_with_same_name_tag() {
     let mut as_contract = base;
     as_contract.as_identity = contract_target("widget", "v1");
 
-    let node_key = ZenohWireFormat::action_feedback_publish(&as_node, "_", "goal_xyz");
-    let contract_key = ZenohWireFormat::action_feedback_publish(&as_contract, "_", "goal_xyz");
+    let node_key = HonezWireFormat::action_feedback_publish(&as_node, "_", "goal_xyz");
+    let contract_key = HonezWireFormat::action_feedback_publish(&as_contract, "_", "goal_xyz");
 
     assert_ne!(node_key, contract_key);
     assert!(node_key.contains("/action/node/widget/v1/_/pick_place/"));
@@ -1248,9 +1248,9 @@ fn topic_subscribe_node_only_segment_does_not_match_contract_publisher() {
         to_peer: None,
     };
 
-    let sub_key = ZenohWireFormat::topic_subscribe(&receiver);
-    let node_pub_key = ZenohWireFormat::topic_publish(&publisher_as_node);
-    let contract_pub_key = ZenohWireFormat::topic_publish(&publisher_as_contract);
+    let sub_key = HonezWireFormat::topic_subscribe(&receiver);
+    let node_pub_key = HonezWireFormat::topic_publish(&publisher_as_node);
+    let contract_pub_key = HonezWireFormat::topic_publish(&publisher_as_contract);
 
     // The subscriber keyexpr has `topic/node/widget/v1/*/frames` in its tail.
     // The node-shaped publisher key matches segment-by-segment (after the
@@ -1287,7 +1287,7 @@ fn topic_subscribe_contract_only_segment_does_not_match_node_publisher() {
         to_topic: seg("frames"),
         pairing_recipient: None,
     };
-    let sub_key = ZenohWireFormat::topic_subscribe(&receiver);
+    let sub_key = HonezWireFormat::topic_subscribe(&receiver);
     assert!(sub_key.contains("/topic/contract/widget/v1/*/frames"));
     assert!(!sub_key.contains("/topic/node/"));
 }
@@ -1308,7 +1308,7 @@ fn topic_subscribe_untargeted_wildcards_discriminator_too() {
         to_topic: seg("frames"),
         pairing_recipient: None,
     };
-    let key = ZenohWireFormat::topic_subscribe(&receiver);
+    let key = HonezWireFormat::topic_subscribe(&receiver);
     assert!(
         key.contains("/topic/*/*/*/*/frames"),
         "untargeted subscribe should wildcard the discriminator, name, tag, and link_id: {key}"
@@ -1330,13 +1330,13 @@ fn parse_inbound_query_node_receiver_rejects_contract_shaped_query() {
     .expect("valid receiver");
     let contract_shaped_query =
         "server_core/caller_core/server_inst/caller_inst/service/contract/widget/v1/_/ping";
-    let err = ZenohWireFormat::parse_inbound_query(
+    let err = HonezWireFormat::parse_inbound_query(
         &node_receiver,
         contract_shaped_query,
         &user_request_attachment_bytes(),
     )
     .unwrap_err();
-    assert_matches!(err, ZenohWireParseError::ServiceRootMismatch { .. });
+    assert_matches!(err, HonezWireParseError::ServiceRootMismatch { .. });
 
     let contract_receiver = ServiceWireReceiver::new(
         "server_core",
@@ -1348,13 +1348,13 @@ fn parse_inbound_query_node_receiver_rejects_contract_shaped_query() {
     .expect("valid receiver");
     let node_shaped_query =
         "server_core/caller_core/server_inst/caller_inst/service/node/widget/v1/_/ping";
-    let err = ZenohWireFormat::parse_inbound_query(
+    let err = HonezWireFormat::parse_inbound_query(
         &contract_receiver,
         node_shaped_query,
         &user_request_attachment_bytes(),
     )
     .unwrap_err();
-    assert_matches!(err, ZenohWireParseError::ServiceRootMismatch { .. });
+    assert_matches!(err, HonezWireParseError::ServiceRootMismatch { .. });
 }
 
 // ─── Topic attachment ────────────────────────────────────────────────────
@@ -1484,8 +1484,8 @@ fn signed_sender(receiver: CallReceiver) -> (ServiceWireSender, ClientPublicKey)
 #[test]
 fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expression_it_reads() {
     let (sender, key) = signed_sender(CallReceiver::OtherMachine);
-    let selector = ZenohWireFormat::service_get_selector(&sender);
-    let attachment = ZenohWireFormat::service_get_selector_attachment(
+    let selector = HonezWireFormat::service_get_selector(&sender);
+    let attachment = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
@@ -1494,7 +1494,7 @@ fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expr
     );
 
     let receiver = sample_sender_producer();
-    let parsed = ZenohWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
+    let parsed = HonezWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
         .expect("a signed query parses");
     let proof = parsed.proof.expect("the query carries its proof");
     let call = |namespace, payload| SignedCall {
@@ -1521,8 +1521,8 @@ fn a_signed_call_carries_a_proof_that_the_receiver_verifies_against_the_key_expr
 #[test]
 fn an_unsigned_call_carries_no_proof() {
     let sender = sample_service_sender(ServiceKind::Service);
-    let selector = ZenohWireFormat::service_get_selector(&sender);
-    let attachment = ZenohWireFormat::service_get_selector_attachment(
+    let selector = HonezWireFormat::service_get_selector(&sender);
+    let attachment = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
@@ -1534,7 +1534,7 @@ fn an_unsigned_call_carries_no_proof() {
         user_request_attachment_bytes().as_ref()
     );
     let receiver = sample_sender_producer();
-    let parsed = ZenohWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
+    let parsed = HonezWireFormat::parse_inbound_query(&receiver, &selector, &attachment)
         .expect("an unsigned query parses");
     assert_eq!(parsed.proof, None);
 }
@@ -1542,8 +1542,8 @@ fn an_unsigned_call_carries_no_proof() {
 #[test]
 fn service_query_attachment_decode_rejects_a_proof_that_does_not_decode() {
     let (sender, _) = signed_sender(CallReceiver::ThisMachine);
-    let selector = ZenohWireFormat::service_get_selector(&sender);
-    let attachment = ZenohWireFormat::service_get_selector_attachment(
+    let selector = HonezWireFormat::service_get_selector(&sender);
+    let attachment = HonezWireFormat::service_get_selector_attachment(
         &sender,
         "ws-a",
         &selector,
@@ -1553,7 +1553,7 @@ fn service_query_attachment_decode_rejects_a_proof_that_does_not_decode() {
     let cut = &attachment[..attachment.len() - 1];
     assert_matches!(
         ServiceQueryAttachment::decode(cut),
-        Err(ZenohWireParseError::CallProof(_))
+        Err(HonezWireParseError::CallProof(_))
     );
 }
 
@@ -1561,7 +1561,7 @@ fn service_query_attachment_decode_rejects_a_proof_that_does_not_decode() {
 fn service_query_attachment_decode_rejects_empty_bytes() {
     assert_matches!(
         ServiceQueryAttachment::decode(&[]),
-        Err(ZenohWireParseError::MissingServiceQueryAttachment)
+        Err(HonezWireParseError::MissingServiceQueryAttachment)
     );
 }
 
@@ -1571,7 +1571,7 @@ fn service_query_attachment_decode_rejects_older_magic() {
     // schema skew surfaces loudly.
     assert_matches!(
         ServiceQueryAttachment::decode(&[0x02, 0x00, 0x00]),
-        Err(ZenohWireParseError::ServiceQueryAttachmentMagicMismatch { .. })
+        Err(HonezWireParseError::ServiceQueryAttachmentMagicMismatch { .. })
     );
 }
 
@@ -1580,7 +1580,7 @@ fn service_query_attachment_decode_rejects_unknown_kind_byte() {
     let bytes = [ServiceQueryAttachment::MAGIC_V3, 0xff];
     assert_matches!(
         ServiceQueryAttachment::decode(&bytes),
-        Err(ZenohWireParseError::UnknownServiceQueryKind(0xff))
+        Err(HonezWireParseError::UnknownServiceQueryKind(0xff))
     );
 }
 
@@ -1590,7 +1590,7 @@ fn service_query_attachment_decode_rejects_truncated_payload() {
     let bytes = vec![ServiceQueryAttachment::MAGIC_V3];
     assert_matches!(
         ServiceQueryAttachment::decode(&bytes),
-        Err(ZenohWireParseError::TruncatedServiceQueryAttachment)
+        Err(HonezWireParseError::TruncatedServiceQueryAttachment)
     );
 }
 
@@ -1614,7 +1614,7 @@ fn service_reply_attachment_roundtrips_every_kind() {
 fn service_reply_attachment_decode_rejects_empty_bytes() {
     assert_matches!(
         ServiceReplyAttachment::decode(&[]),
-        Err(ZenohWireParseError::MissingServiceReplyAttachment)
+        Err(HonezWireParseError::MissingServiceReplyAttachment)
     );
 }
 
@@ -1622,7 +1622,7 @@ fn service_reply_attachment_decode_rejects_empty_bytes() {
 fn service_reply_attachment_decode_rejects_unknown_magic() {
     assert_matches!(
         ServiceReplyAttachment::decode(&[0xff, 0x00]),
-        Err(ZenohWireParseError::ServiceReplyAttachmentMagicMismatch { .. })
+        Err(HonezWireParseError::ServiceReplyAttachmentMagicMismatch { .. })
     );
 }
 
@@ -1631,7 +1631,7 @@ fn service_reply_attachment_decode_rejects_unknown_kind_byte() {
     let bytes = [ServiceReplyAttachment::MAGIC_V1, 0xff];
     assert_matches!(
         ServiceReplyAttachment::decode(&bytes),
-        Err(ZenohWireParseError::UnknownServiceReplyKind(0xff))
+        Err(HonezWireParseError::UnknownServiceReplyKind(0xff))
     );
 }
 
@@ -1683,7 +1683,7 @@ fn parse_topic_keyexpr_surfaces_concrete_link_id_at_segment_eight() {
     // Index 8 is the link_id slot, which a consumer reads to tell a
     // producer's slots apart.
     let key = "*/publisher_core/*/publisher_inst/topic/node/sensor_node/v1/wrist_left/temperature";
-    let parsed = ZenohWireFormat::parse_topic_keyexpr(key).expect("should parse");
+    let parsed = HonezWireFormat::parse_topic_keyexpr(key).expect("should parse");
     assert_eq!(parsed.link_id, "wrist_left");
 }
 
@@ -1692,7 +1692,7 @@ fn parse_topic_keyexpr_surfaces_default_link_id_literal() {
     // An emission that names no link_id publishes under the reserved `_`
     // slot. It surfaces as `_`, like any other literal.
     let key = "*/publisher_core/*/publisher_inst/topic/node/sensor_node/v1/_/temperature";
-    let parsed = ZenohWireFormat::parse_topic_keyexpr(key).expect("should parse");
+    let parsed = HonezWireFormat::parse_topic_keyexpr(key).expect("should parse");
     assert_eq!(parsed.link_id, "_");
 }
 
@@ -1704,7 +1704,7 @@ fn parse_topic_keyexpr_surfaces_an_empty_link_id_for_a_short_key_or_an_empty_slo
         "*/publisher_core/*/publisher_inst/topic",
         "*/publisher_core/*/publisher_inst/topic/node/sensor_node/v1//temperature",
     ] {
-        let parsed = ZenohWireFormat::parse_topic_keyexpr(key).expect("should parse");
+        let parsed = HonezWireFormat::parse_topic_keyexpr(key).expect("should parse");
         assert_eq!(parsed.link_id, "", "{key}");
     }
 }

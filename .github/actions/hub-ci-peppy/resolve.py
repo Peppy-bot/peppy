@@ -1301,7 +1301,7 @@ def fetch_dev_build(set_name: str | None, token: str, work_dir: Path) -> Fetched
 
 def unpack_peppy(archive: Path, destination: Path) -> Path:
     """Unpack the whole archive, which the daemon needs around its binary (the
-    bundled zenohd and apptainer), and return the `peppy` binary."""
+    bundled honezd and apptainer), and return the `peppy` binary."""
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(parents=True)
     result = subprocess.run(

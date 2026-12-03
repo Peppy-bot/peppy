@@ -463,8 +463,8 @@ for bin in {HOMES_ROOT}/*/bin/peppy; do
     PEPPY_HOME="$home" "$bin" service uninstall >/dev/null 2>&1 || true
 done
 pkill -x peppy 2>/dev/null || true
-pkill -x zenohd 2>/dev/null || true
-while pgrep -x peppy >/dev/null 2>&1 || pgrep -x zenohd >/dev/null 2>&1; do
+pkill -x honezd 2>/dev/null || true
+while pgrep -x peppy >/dev/null 2>&1 || pgrep -x honezd >/dev/null 2>&1; do
     sleep 1
 done
 rm -rf {HOMES_ROOT}
@@ -569,20 +569,20 @@ def binaries_load_script() -> str:
         f"find {bin_dir} -type f \\( -perm -u+x -o -name '*.so*' \\) "
         "-exec ldd {} + 2>&1; "
         f"{bin_dir}/peppy --version && "
-        f"{bin_dir}/zenohd --version && "
+        f"{bin_dir}/honezd --version && "
         f"{bin_dir}/apptainer/bin/apptainer --version"
     )
 
 
 def assert_binaries_load(result: subprocess.CompletedProcess[str]) -> None:
     """Assert the binaries_load_script run found every library and glibc
-    version, and that peppy, zenohd and apptainer started."""
+    version, and that peppy, honezd and apptainer started."""
     assert "not found" not in result.stdout, (
         f"a binary needs a library or glibc version that the system does not "
         f"have{diagnostic(result)}"
     )
     assert result.returncode == 0, (
-        f"peppy, zenohd and apptainer should start{diagnostic(result)}"
+        f"peppy, honezd and apptainer should start{diagnostic(result)}"
     )
     assert "apptainer version" in result.stdout, (
         f"apptainer should report its version{diagnostic(result)}"

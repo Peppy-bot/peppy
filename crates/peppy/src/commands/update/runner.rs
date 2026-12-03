@@ -5,7 +5,7 @@
 //! binary that runs and of the new one, and the set-up commands of the new
 //! one. The service commands set environment variables for `systemctl
 //! --user` (`ensure_systemd_user_env`), which is sound only in a process with
-//! one thread, and the update process has more threads (zenoh, the progress
+//! one thread, and the update process has more threads (honez, the progress
 //! bars, the download).
 
 use std::fmt;

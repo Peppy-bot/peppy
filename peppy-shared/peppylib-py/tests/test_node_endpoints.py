@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from common import TEST_FREQUENCY_HZ, TEST_INSTANCE_ID
 
-from peppylib import ZenohdInstance
+from peppylib import HonezdInstance
 from peppylib.config import NODE_CONFIG_FILE, RUNTIME_CONFIG_VAR_NAME
 from peppylib.runtime import NodeRunner, StandaloneConfig
 
@@ -55,7 +55,7 @@ async def test_declared_labels_are_announced_once_and_sealed_in_label_order(
     monkeypatch,
 ):
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             node_runner = await _standalone_runner(router, temp_dir)
 
@@ -81,7 +81,7 @@ async def test_declared_labels_are_announced_once_and_sealed_in_label_order(
 @pytest.mark.asyncio
 async def test_a_malformed_binding_is_refused_naming_the_label(monkeypatch):
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             node_runner = await _standalone_runner(router, temp_dir)
 
@@ -104,7 +104,7 @@ async def test_a_malformed_binding_is_refused_naming_the_label(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_declared_label_left_unannounced_fails_the_seal(monkeypatch):
     monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         with tempfile.TemporaryDirectory() as temp_dir:
             node_runner = await _standalone_runner(router, temp_dir)
 

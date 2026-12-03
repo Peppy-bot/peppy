@@ -1090,7 +1090,7 @@ mod tests {
 
         let declared = match &shared.lock().await.adapter {
             MessengerAdapter::Mock(adapter) => adapter.queryable_declarations(),
-            MessengerAdapter::Zenoh(_) => unreachable!("the session is a mock"),
+            MessengerAdapter::Honez(_) => unreachable!("the session is a mock"),
         };
         let services: Vec<&str> = declared
             .iter()

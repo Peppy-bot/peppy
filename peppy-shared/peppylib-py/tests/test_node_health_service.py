@@ -12,7 +12,7 @@ from peppylib import (
     ProducerRef,
     SenderTarget,
     ServiceMessenger,
-    ZenohdInstance,
+    HonezdInstance,
 )
 from peppylib.config import NODE_HEALTH_SERVICE
 from peppylib.services import NodeHealthService
@@ -24,7 +24,7 @@ CALLER_INSTANCE_ID = "caller_instance"
 @pytest.mark.asyncio
 async def test_node_health_request_response_roundtrip():
     """Health service responds to a poll request with the correct instance_id."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         messenger = await MessengerHandle.from_host_port(router.host, router.port)
 
         # Start the health service directly

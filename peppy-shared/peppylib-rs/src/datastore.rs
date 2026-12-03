@@ -20,10 +20,10 @@ use crate::core_node::poll_bound_core_node;
 use crate::error::Result;
 use crate::runtime::NodeRunner;
 
-/// A Zenoh-style content-type tag describing how a datastore value's bytes
+/// A Honez-style content-type tag describing how a datastore value's bytes
 /// should be interpreted (e.g. `text/plain`, `application/json`).
 ///
-/// Like Zenoh's own `Encoding`, this is an **open** set: the associated
+/// Like Honez's own `Encoding`, this is an **open** set: the associated
 /// constants below cover the common cases, but any string is a valid tag:
 /// build one with `Encoding::from("application/cbor")`. The datastore treats
 /// the tag as an opaque label and never interprets it; it exists so a value's
@@ -87,9 +87,9 @@ impl PartialEq<&str> for Encoding {
     }
 }
 
-/// A value retrieved from the datastore: the raw bytes, the Zenoh-style
+/// A value retrieved from the datastore: the raw bytes, the Honez-style
 /// [`Encoding`] tag they were stored with, and the `instance_id` of the node
-/// that last wrote the key. Mirrors Zenoh's `(payload, encoding)` value model.
+/// that last wrote the key. Mirrors Honez's `(payload, encoding)` value model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredValue {
     pub value: Vec<u8>,

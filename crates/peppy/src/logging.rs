@@ -72,14 +72,14 @@ fn default_env_filter(default_directive: &str) -> EnvFilter {
 /// What each style lets through, `RUST_LOG` overriding it.
 fn env_filter(style: LogStyle) -> EnvFilter {
     match style {
-        // Demote Zenoh's routine session-lifecycle chatter (`Using ZID`,
+        // Demote Honez's routine session-lifecycle chatter (`Using ZID`,
         // `close session zid=…`) to WARN. The router watchdog probes liveness by
-        // opening and closing a throwaway Zenoh session every couple of seconds,
+        // opening and closing a throwaway Honez session every couple of seconds,
         // and at INFO those two lines per probe bury the daemon's own logs. The
         // daemon's useful messaging logs come from the `pmi`/`peppy` targets, not
-        // `zenoh`, and genuine Zenoh warnings/errors still surface. Override with
-        // `RUST_LOG=info` to see the full Zenoh output when debugging the router.
-        LogStyle::Verbose => default_env_filter("info,zenoh=warn"),
+        // `honez`, and genuine Honez warnings/errors still surface. Override with
+        // `RUST_LOG=info` to see the full Honez output when debugging the router.
+        LogStyle::Verbose => default_env_filter("info,honez=warn"),
         // `daemon_config` is included because the auth commands also load (and
         // complete) peppy_config.json5: without it, the one-time "added
         // settings" line after an upgrade, and even this crate's warnings,

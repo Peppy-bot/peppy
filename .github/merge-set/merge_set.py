@@ -93,48 +93,39 @@ every finished hub run that is out of date, at once: a re-run whose peppy dev
 build is not uploaded yet waits for it in that first job.
 
 The OpenCodeReview review (.github/actions/open-code-review/) reviews the pull
-requests of a set in one run. Its findings are on the site of the review
-(REVIEW_SITE), and its GitHub App, the reviewer, keeps one summary comment on
-each pull request and approves each pull request of the set when no finding
-of the set is open.
-The last section of a dashboard, "OpenCodeReview", shows the state of that
-review: the newest round, the count of the open findings of the set, the link
-to the review, whether the newest review completed, and the pull requests
-that the reviewer approved. A pull request that is alone is a set of one: the
-bot writes its dashboard, with that section, when its review started. The
-round, the count and the link come from the state marker that ends each
-summary comment. The bot shows them and decides nothing with them, because a
-user with write access to a repository can edit each comment of it: the
-approvals and the `open-code-review` status that decide a merge come from the
-reviews, the review decision and the commit statuses of GitHub. When the head
-of a pull request moves away from the commit that the reviewer approved, the
-bot dismisses that approval before it writes the `merge-set` status of the
-new head, unless the head differs from that commit by a clean merge of its
-base alone. It does so for a pull request that is in no set too (one from a
-fork, or from a branch that no set is named after), which the reviewer reviews
-alone and can approve. The bot never dismisses the review of a person.
+requests of a set in one run. Its GitHub App, the reviewer, keeps one summary
+comment on each pull request, with the open findings and the link to the
+review, and approves each pull request of the set when no finding of the set is
+open. The last section of the dashboard of a set, "OpenCodeReview", shows the
+pull requests that the reviewer approved, as the reviews and the review
+decision of GitHub give them. The dashboard of a pull request that is alone has
+no such section: GitHub shows the approvals of a pull request that its own
+merge button merges. When the head of a pull request moves away from the commit
+that the reviewer approved, the bot dismisses that approval before it writes
+the `merge-set` status of the new head, unless the head differs from that
+commit by a clean merge of its base alone. It does so for a pull request that
+is in no set too (one from a fork, or from a branch that no set is named
+after), which the reviewer reviews alone and can approve. The bot never
+dismisses the review of a person.
 
 GitHub sends every event of each repository of a set to the webhook of the
 merge-set App (webhook.py, in AWS Lambda), which hands it to the relay
-(`relay`). For an event that can change the set, the relay starts the Merge
-set workflow of peppy (merge-set.yml) for the branch of the event. The start
-and the end of each CI run, a re-run included, are such events, so the
-dashboard follows the state of the CI. So is the end of each run of the PR
-title check (pr-title), so the dashboard follows that check when a title
-changes. So are the reviews, those of the reviewer included, so it follows the
-approvals. So is the end of each run of the workflow `OpenCodeReview set` of
-peppy-superproject for a pull request of a set, so it follows the
-`open-code-review` status that the OpenCodeReview review of the set sets. So
-is a summary comment of the reviewer that gets another state marker, when the
-reviewer writes it or when someone edits it. When the event is a box that a
-user ticked, the relay also answers at once on that pull request, with a link
-to the run it started. The Merge set workflow runs `sync`, one run at a time
-for each set. `sync` holds no state of its own: it reads the whole set from
-GitHub on every run (the branches, the pull requests, their checks, CI runs
-and reviews, the set records of the hub runs, the summary comments of the
-reviewer, the dashboards and the user who last edited each one), so a run that
-GitHub drops from its queue loses nothing: the next run of the set finds the
-same ticked box.
+(`relay`). For an event that can change the set, the relay starts the Merge set
+workflow of peppy (merge-set.yml) for the branch of the event. The start and
+the end of each CI run, a re-run included, are such events, so the dashboard
+follows the state of the CI. So is the end of each run of the PR title check
+(pr-title), so the dashboard follows that check when a title changes. So are
+the reviews, those of the reviewer included, so it follows the approvals. So is
+the end of each run of the workflow `OpenCodeReview set` of peppy-superproject
+for a pull request of a set, so it follows the `open-code-review` status that
+the OpenCodeReview review of the set sets. When the event is a box that a user
+ticked, the relay also answers at once on that pull request, with a link to the
+run it started. The Merge set workflow runs `sync`, one run at a time for each
+set. `sync` holds no state of its own: it reads the whole set from GitHub on
+every run (the branches, the pull requests, their checks, CI runs and reviews,
+the set records of the hub runs, the dashboards and the user who last edited
+each one), so a run that GitHub drops from its queue loses nothing: the next
+run of the set finds the same ticked box.
 
 The decisions are pure functions of their inputs, tested in test_merge_set.py.
 The I/O around them is kept thin, in GitHubGateway and GitMerges. Standard
@@ -273,19 +264,6 @@ REVIEW_REPOSITORY = "peppy-superproject"
 # The reviewer: the bot user of the GitHub App of the review, which approves
 # each pull request of a set when no finding of the set is open.
 REVIEWER_LOGIN = "peppy-open-code-review[bot]"
-# The start of the state marker of the review: the last line of the summary
-# comment that the reviewer keeps on each pull request that it reviews. The
-# version of the marker and the values of the state come after it.
-REVIEW_STATE_MARKER_START = "<!-- ocr-state:"
-
-
-def review_state_marker(body: str) -> str | None:
-    """The state marker of a comment: its last line, when that line starts as
-    a state marker. None for each other comment."""
-    lines = body.rstrip().splitlines()
-    if not lines or not lines[-1].startswith(REVIEW_STATE_MARKER_START):
-        return None
-    return lines[-1]
 
 
 # The gate --------------------------------------------------------------------
@@ -417,7 +395,7 @@ def relay_subject(
             case "pull_request_review":
                 return review_subject(payload)
             case "issue_comment":
-                return comment_subject(payload, bot_login)
+                return dashboard_edit_subject(payload, bot_login)
             case "workflow_run":
                 return workflow_run_subject(payload)
             case "delete":
@@ -487,46 +465,20 @@ def review_subject(payload: Mapping) -> RelaySubject | None:
     return subject_of_pull_request(payload["pull_request"])
 
 
-def comment_subject(payload: Mapping, bot_login: str) -> RelaySubject | None:
-    """A comment of a pull request that can change its set or what the
-    dashboards of the set show: a user's edit of a dashboard, or a summary
-    comment of the reviewer that gets another state marker. It names its pull
-    request alone."""
-    if payload["issue"].get("pull_request") is None:
-        return None
-    if not (is_dashboard_edit(payload, bot_login) or is_review_state_change(payload)):
+def dashboard_edit_subject(payload: Mapping, bot_login: str) -> RelaySubject | None:
+    """A user's edit of a dashboard, where the user ticks its boxes: the one
+    comment event that can change a set. The edits of the bot itself start
+    nothing. It names its pull request alone."""
+    comment = payload["comment"]
+    if (
+        payload["action"] != "edited"
+        or payload["issue"].get("pull_request") is None
+        or comment["user"]["login"] != bot_login
+        or payload["sender"]["type"] == "Bot"
+        or not comment["body"].startswith(DASHBOARD_MARKER)
+    ):
         return None
     return RelaySubject(payload["issue"]["number"], None, None)
-
-
-def is_dashboard_edit(payload: Mapping, bot_login: str) -> bool:
-    """Whether a comment event is a user's edit of a dashboard, where the user
-    ticks its boxes. The edits of the bot itself start nothing."""
-    comment = payload["comment"]
-    return (
-        payload["action"] == "edited"
-        and comment["user"]["login"] == bot_login
-        and payload["sender"]["type"] != "Bot"
-        and comment["body"].startswith(DASHBOARD_MARKER)
-    )
-
-
-def is_review_state_change(payload: Mapping) -> bool:
-    """Whether a comment event gives a comment of the reviewer another state
-    marker: a new comment that has one, or an edit that changes the marker,
-    puts one in or takes it out. Anyone can write a marker; only the reviewer
-    writes as the reviewer."""
-    comment = payload["comment"]
-    if (comment.get("user") or {}).get("login") != REVIEWER_LOGIN:
-        return False
-    marker = review_state_marker(comment["body"])
-    match payload["action"]:
-        case "created":
-            return marker is not None
-        case "edited":
-            return review_state_marker(body_before_edit(payload)) != marker
-        case _:
-            return False
 
 
 def body_before_edit(payload: Mapping) -> str:
@@ -1791,10 +1743,10 @@ def ci_cell(member: Member, reports: Mapping[str, PullRequestReport]) -> str:
 
 
 def render_set_dashboard(
-    state: SetState, reports: Mapping[str, PullRequestReport], review: SetReview
+    state: SetState, reports: Mapping[str, PullRequestReport], approvals: SetApprovals
 ) -> str:
     """The dashboard of a set. Reports are keyed by pull request label. Its
-    last section shows the OpenCodeReview review of the set."""
+    last section shows the approvals of the reviewer."""
     blockers = set_blockers(state, reports)
     stale_run_count = len(stale_runs(reports))
     lines = [
@@ -1838,7 +1790,7 @@ def render_set_dashboard(
         lines.append(
             box_line(Action.RERUN, f"Re-run the out-of-date CI of this set ({runs})")
         )
-    lines.extend(["", *review_section(review, alone=False)])
+    lines.extend(["", *review_section(approvals)])
     return "\n".join(lines) + "\n"
 
 
@@ -1969,11 +1921,10 @@ def merged_links(state: SetState) -> str:
     return ", ".join(pull_request.link for pull_request in state.merged_pull_requests())
 
 
-def render_alone_dashboard(state: SetState, review: SetReview) -> str:
+def render_alone_dashboard(state: SetState) -> str:
     """The dashboard of a set that is alone. The bot writes it on the merged
     pull requests of the set too, so with merged members it names the pull
-    request that is alone and the ones that merged. Its last section shows
-    the OpenCodeReview review of the pull request."""
+    request that is alone and the ones that merged."""
     lines = [DASHBOARD_MARKER, f"### Set `{state.name}`", ""]
     if not state.merged:
         lines.append(
@@ -1993,7 +1944,6 @@ def render_alone_dashboard(state: SetState, review: SetReview) -> str:
                 f"Merged from the set: {merged_links(state)}.",
             ]
         )
-    lines.extend(["", *review_section(review, alone=True)])
     return "\n".join(lines) + "\n"
 
 
@@ -2072,147 +2022,14 @@ def dismissal_message(pull_request: PullRequest) -> str:
     )
 
 
-# The state of the review -----------------------------------------------------
-
-# The site of the review, which shows the findings of each set to the members
-# of the developer teams.
-REVIEW_SITE = "https://review.peppy.bot"
-# The key of a set on the site of the review: of the branch of a set, or of a
-# pull request that the review reads alone.
-REVIEW_KEY = re.compile(
-    r"set-(?:[a-z0-9]+(?:-[a-z0-9]+)*-)?[0-9a-f]{12}"
-    r"|pull-[a-z0-9]+(?:-[a-z0-9]+)*-[1-9][0-9]*"
-)
-# A state marker of version 1, and the fields of its JSON object.
-REVIEW_STATE_V1 = re.compile(
-    rf"{re.escape(REVIEW_STATE_MARKER_START)}v1 (?P<document>\{{.*\}}) -->"
-)
-REVIEW_STATE_FIELDS = frozenset(
-    {"key", "round", "head", "open_pr", "open_set", "status", "url"}
-)
-
-
-def review_page(key: str) -> str:
-    """The page of a set on the site of the review."""
-    return f"{REVIEW_SITE}/sets/{key}/"
-
-
-class ReportStatus(Enum):
-    """The `status` of a state marker: what the newest report of the review
-    of a set says of a pull request."""
-
-    # The newest round gave the pull request the status `success`: its review
-    # is complete.
-    SUCCESS = "success"
-    # The newest round gave the pull request the status `failure`: its review
-    # is not complete.
-    FAILURE = "failure"
-    # The newest review of the set made no round: it failed.
-    FAILED = "failed"
-
-    @property
-    def is_of_a_round(self) -> bool:
-        """Whether the newest report is a round, which gave the pull request
-        its status."""
-        return self in (ReportStatus.SUCCESS, ReportStatus.FAILURE)
-
-
-def parse_report_status(value: object) -> ReportStatus | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return ReportStatus(value)
-    except ValueError:
-        return None
-
-
-def is_count(value: object) -> bool:
-    """Whether a JSON value is a whole number that is not negative."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+# The section of the review ---------------------------------------------------
 
 
 @dataclass(frozen=True)
-class ReviewState:
-    """The state of the review of a pull request, as the state marker of the
-    summary comment of the reviewer gives it. The dashboard shows it, and no
-    decision of the bot reads it: a user with write access to the repository
-    can edit the comment."""
-
-    # The key of the set of the pull request on the site of the review.
-    key: str
-    # The newest round of the review of that set; 0 while it has none.
-    round: int
-    # The open findings of the pull request, and of all the pull requests of
-    # that round.
-    open_in_pull_request: int
-    open_in_set: int
-    status: ReportStatus
-    # When the comment was last written.
-    written_at: datetime
-
-
-def parse_review_state(marker: str, written_at: datetime) -> ReviewState | None:
-    """What a state marker says, in a comment last written at `written_at`.
-    None for a marker of another form: another version, a document that is no
-    JSON object with exactly the fields of the version, a field of another
-    type or form, a link that is not the page of the key on the site of the
-    review, or the status of a round in a marker that has no round."""
-    match = REVIEW_STATE_V1.fullmatch(marker)
-    if match is None:
-        return None
-    try:
-        document = json.loads(match["document"])
-    except (json.JSONDecodeError, RecursionError):
-        return None
-    if not isinstance(document, Mapping) or document.keys() != REVIEW_STATE_FIELDS:
-        return None
-    key, head = document["key"], document["head"]
-    status = parse_report_status(document["status"])
-    counts = [document[name] for name in ("round", "open_pr", "open_set")]
-    if (
-        not isinstance(key, str)
-        or not REVIEW_KEY.fullmatch(key)
-        or not isinstance(head, str)
-        or not resolve.COMMIT_PATTERN.fullmatch(head)
-        or not all(is_count(count) for count in counts)
-        or status is None
-        or document["url"] != review_page(key)
-        or (document["round"] == 0 and status.is_of_a_round)
-    ):
-        return None
-    return ReviewState(
-        key=key,
-        round=document["round"],
-        open_in_pull_request=document["open_pr"],
-        open_in_set=document["open_set"],
-        status=status,
-        written_at=written_at,
-    )
-
-
-def review_state_of(comments: Sequence[Mapping]) -> ReviewState | None:
-    """The state of the review of a pull request, from the comments of the
-    pull request as `GET /repos/{repo}/issues/{n}/comments` lists them, oldest
-    first: what the state marker of the newest comment of the reviewer that
-    has one says. None when the reviewer wrote no such comment, or when that
-    marker has another form. Anyone can write a marker; only the reviewer
-    writes as the reviewer."""
-    for comment in reversed(comments):
-        if (comment.get("user") or {}).get("login") != REVIEWER_LOGIN:
-            continue
-        marker = review_state_marker(comment.get("body") or "")
-        if marker is not None:
-            return parse_review_state(marker, parse_github_time(comment["updated_at"]))
-    return None
-
-
-@dataclass(frozen=True)
-class PullRequestReview:
-    """The OpenCodeReview review of one open pull request of the set."""
+class PullRequestApproval:
+    """The approval of the reviewer on one open pull request of the set."""
 
     pull_request: PullRequest
-    # What the summary comment of the reviewer on it says; None without one.
-    state: ReviewState | None
     # The commit of the approval of the reviewer that stands, as the reviews
     # of GitHub give it; None without one.
     approved_at: str | None
@@ -2223,204 +2040,55 @@ class PullRequestReview:
 
 
 @dataclass(frozen=True)
-class SetReview:
-    """The OpenCodeReview review of a set, as the section of its dashboard
-    shows it."""
+class SetApprovals:
+    """The approvals of the reviewer on the open pull requests of a set, as
+    the section of its dashboard shows them."""
 
     # Ordered as the open pull requests of the set.
-    pull_requests: tuple[PullRequestReview, ...]
-
-    @property
-    def has_started(self) -> bool:
-        """Whether the reviewer wrote a state or an approval on a pull request
-        of the set."""
-        return any(
-            review.state is not None or review.approved_at is not None
-            for review in self.pull_requests
-        )
-
-    @property
-    def newest_state(self) -> ReviewState | None:
-        """The newest state among the pull requests of the set: of the newest
-        round, and among the states of that round, the one that was written
-        last. The pull requests of a set show different rounds while the
-        reviewer writes its comments, and a pull request that the newest
-        round did not read keeps the state of an older one. None when no pull
-        request has a state."""
-        states = [
-            review.state for review in self.pull_requests if review.state is not None
-        ]
-        if not states:
-            return None
-        return max(states, key=lambda state: (state.round, state.written_at))
-
-    def in_the_round_of(self, state: ReviewState) -> list[PullRequestReview]:
-        """The pull requests whose state is of the round of `state`, in the
-        same review."""
-        return [
-            review
-            for review in self.pull_requests
-            if review.state is not None
-            and (review.state.key, review.state.round) == (state.key, state.round)
-        ]
+    pull_requests: tuple[PullRequestApproval, ...]
 
 
 # The reviewer, as the dashboard names it.
 REVIEWER_TEXT = f"`{REVIEWER_LOGIN}`"
-def counted(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def section_subject(alone: bool) -> str:
-    """What the section of the review calls the set."""
-    return "this pull request" if alone else "this set"
+def review_section(approvals: SetApprovals) -> list[str]:
+    """The section "OpenCodeReview" of the dashboard of a set: the pull
+    requests that the reviewer approved."""
+    return ["### OpenCodeReview", "", *approval_lines(approvals)]
 
 
-def review_section(review: SetReview, alone: bool) -> list[str]:
-    """The section "OpenCodeReview" of a dashboard: the state of the review
-    of the set, then the approvals of the reviewer."""
-    return [
-        "### OpenCodeReview",
-        "",
-        *review_state_lines(review, alone),
-        "",
-        *approval_lines(review, alone),
-    ]
-
-
-def review_state_lines(review: SetReview, alone: bool) -> list[str]:
-    """The newest round of the review with the open findings of the set and
-    the link to the review, and what the newest report says. While findings
-    are open after a review that completed, a second paragraph tells how the
-    set gets the approval of the reviewer."""
-    newest = review.newest_state
-    if newest is None:
-        return [
-            (
-                f"**No review yet.** {REVIEWER_TEXT} wrote no state of a review on "
-                f"{section_subject(alone)}."
-            )
-        ]
-    current = review.in_the_round_of(newest)
-    round_line = round_text(newest, current, alone)
-    if not newest.status.is_of_a_round:
-        return [f"{round_line} {incomplete_review_text(alone)}"]
-    state_line = f"{round_line} {complete_review_text(current, alone)}"
-    if newest.open_in_set == 0:
-        return [state_line]
-    return [state_line, "", open_findings_advice(alone)]
-
-
-def round_text(
-    newest: ReviewState, current: Sequence[PullRequestReview], alone: bool
-) -> str:
-    """The newest round, linked to the review, with the open findings of the
-    set."""
-    subject = section_subject(alone)
-    page = review_page(newest.key)
-    if newest.round == 0:
-        return f"[The review of {subject}]({page}) completed no round."
-    return (
-        f"Round {newest.round} of [the review of {subject}]({page}): "
-        f"{open_findings_text(newest, current, alone)}."
-    )
-
-
-def open_findings_text(
-    newest: ReviewState, current: Sequence[PullRequestReview], alone: bool
-) -> str:
-    """The count of the open findings of the set. A set of more than one pull
-    request names the pull requests that have them."""
-    if newest.open_in_set == 0:
-        return "**no open finding**"
-    findings = f"**{counted(newest.open_in_set, 'open finding')}**"
-    where = ", ".join(
-        f"{reviewed.pull_request.link}: {reviewed.state.open_in_pull_request}"
-        for reviewed in current
-        if reviewed.state.open_in_pull_request
-    )
-    if alone or not where:
-        return findings
-    return f"{findings} ({where})"
-
-
-def incomplete_review_text(alone: bool) -> str:
-    """What the dashboard says of a newest review that made no round."""
-    pushed_to = "this pull request" if alone else "a pull request of this set"
-    return (
-        "**The newest review did not complete.** "
-        f"The page of the review gives the cause. A push to {pushed_to}, or a "
-        "comment on it that starts with `/open-code-review`, starts a new review."
-    )
-
-
-def complete_review_text(current: Sequence[PullRequestReview], alone: bool) -> str:
-    """What the dashboard says of a newest review that made a round: whether
-    the review of each pull request of the round is complete."""
-    incomplete = ", ".join(
-        reviewed.pull_request.link
-        for reviewed in current
-        if reviewed.state.status is ReportStatus.FAILURE
-    )
-    if incomplete:
-        return (
-            f"**The review of {incomplete} is not complete.** The page of the "
-            "review gives the cause."
-        )
-    if alone:
-        return "The review of this pull request is complete."
-    return "The review of each pull request of the round is complete."
-
-
-def open_findings_advice(alone: bool) -> str:
-    """How a set with open findings gets the approval of the reviewer."""
-    approves = (
-        "this pull request when it has no open finding"
-        if alone
-        else "each pull request of this set when no finding of the set is open"
-    )
-    return (
-        'Correct each finding with a commit, or mark it "Will not fix" on the '
-        f"page of the review. {REVIEWER_TEXT} approves {approves}."
-    )
-
-
-def approval_lines(review: SetReview, alone: bool) -> list[str]:
+def approval_lines(approvals: SetApprovals) -> list[str]:
     """The pull requests that the reviewer approved, each with the commit of
     its approval, then the ones that it did not approve. A pull request that
     GitHub does not count as approved with the approval of the reviewer gets a
     line that names the code owner."""
     approved = [
-        reviewed
-        for reviewed in review.pull_requests
-        if reviewed.approved_at is not None
+        approval
+        for approval in approvals.pull_requests
+        if approval.approved_at is not None
     ]
     if not approved:
-        what = (
-            "did not approve this pull request"
-            if alone
-            else "approved no pull request of this set"
-        )
-        return [f"{REVIEWER_TEXT} {what}."]
-    approvals = ", ".join(
-        f"{reviewed.pull_request.link} at `{short(reviewed.approved_at)}`"
-        for reviewed in approved
+        return [f"{REVIEWER_TEXT} approved no pull request of this set."]
+    commits = ", ".join(
+        f"{approval.pull_request.link} at `{short(approval.approved_at)}`"
+        for approval in approved
     )
-    text = f"Approved by {REVIEWER_TEXT}: {approvals}."
+    text = f"Approved by {REVIEWER_TEXT}: {commits}."
     unapproved = ", ".join(
-        reviewed.pull_request.link
-        for reviewed in review.pull_requests
-        if reviewed.approved_at is None
+        approval.pull_request.link
+        for approval in approvals.pull_requests
+        if approval.approved_at is None
     )
     if unapproved:
         text = f"{text} Not approved: {unapproved}."
     return [
         text,
         *(
-            f"- {reviewed.pull_request.label} changes a file with a code owner, "
+            f"- {approval.pull_request.label} changes a file with a code owner, "
             "so it also needs the approval of that owner."
-            for reviewed in approved
-            if reviewed.decision is ReviewDecision.REVIEW_REQUIRED
+            for approval in approved
+            if approval.decision is ReviewDecision.REVIEW_REQUIRED
         ),
     ]
 
@@ -3282,12 +2950,6 @@ class GitHubGateway:
         path = pull_request_path(pull_request.repository, pull_request.number)
         return parse_reviews(self.api.pages(f"{path}/reviews"))
 
-    def review_state(self, pull_request: PullRequest) -> ReviewState | None:
-        """The state of the review of the pull request, as the summary comment
-        of the reviewer on it gives it."""
-        path = issue_comments_path(pull_request.repository, pull_request.number)
-        return review_state_of(self.api.pages(path))
-
     def dismiss_review(
         self, pull_request: PullRequest, review: Review, message: str
     ) -> None:
@@ -3892,14 +3554,13 @@ def dismiss_stale_approvals(
             )
 
 
-def read_pull_request_review(
+def read_pull_request_approval(
     gateway: GitHubGateway, pull_request: PullRequest
-) -> PullRequestReview:
+) -> PullRequestApproval:
     approvals = reviewer_approvals(gateway.reviews(pull_request))
     approved_at = approvals[-1].commit if approvals else None
-    return PullRequestReview(
+    return PullRequestApproval(
         pull_request=pull_request,
-        state=gateway.review_state(pull_request),
         approved_at=approved_at,
         decision=(
             gateway.review_decision(pull_request) if approved_at is not None else None
@@ -3907,14 +3568,14 @@ def read_pull_request_review(
     )
 
 
-def read_set_review(gateway: GitHubGateway, state: SetState) -> SetReview:
-    """The OpenCodeReview review of the open pull requests of the set. The
-    approvals of the reviewer that stand are read after the dismissal of the
-    stale ones, so each one is of the head or of a commit that the head
-    differs from by a clean merge of its base alone."""
-    return SetReview(
+def read_set_approvals(gateway: GitHubGateway, state: SetState) -> SetApprovals:
+    """The approvals of the reviewer on the open pull requests of the set.
+    The approvals that stand are read after the dismissal of the stale ones,
+    so each one is of the head or of a commit that the head differs from by
+    a clean merge of its base alone."""
+    return SetApprovals(
         tuple(
-            read_pull_request_review(gateway, pull_request)
+            read_pull_request_approval(gateway, pull_request)
             for pull_request in state.open_pull_requests()
         )
     )
@@ -3926,18 +3587,18 @@ def publish(
     """Write the dashboard and the gate of each open pull request of the set,
     and the same dashboard on each merged pull request of the set that has
     one, so every dashboard of the set says the same. A pull request that is
-    alone gets a dashboard when its review started, and keeps the one it has
-    otherwise."""
-    review = read_set_review(gateway, state)
+    alone gets no dashboard, and keeps the one it has from its set."""
     if state.is_alone:
-        body = render_alone_dashboard(state, review)
+        body = render_alone_dashboard(state)
         for pull_request in state.open_pull_requests():
             set_gate(gateway, pull_request, alone_gate(state.name))
             dashboard = dashboards.get(pull_request.label)
-            if dashboard is not None or review.has_started:
+            if dashboard is not None:
                 write_dashboard(gateway, pull_request, dashboard, body)
     else:
-        body = render_set_dashboard(state, read_reports(gateway, state), review)
+        body = render_set_dashboard(
+            state, read_reports(gateway, state), read_set_approvals(gateway, state)
+        )
         for pull_request in state.open_pull_requests():
             url = write_dashboard(
                 gateway, pull_request, dashboards.get(pull_request.label), body
@@ -4118,7 +3779,7 @@ def relay(
     inputs = dispatch_inputs(repository, subject)
     run_url = start_sync(api_for(SYNC_START_SCOPE), inputs)
     started = f"Started {SYNC_WORKFLOW} of peppy for {json.dumps(inputs)}: {run_url}"
-    if event_name != "issue_comment" or not is_dashboard_edit(payload, bot_login):
+    if event_name != "issue_comment":
         return started
     ticked = ticked_boxes_of_edit(payload)
     if not ticked.actions:

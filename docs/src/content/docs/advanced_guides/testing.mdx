@@ -14,7 +14,7 @@ import helloReceiverPythonTest from '../guides/snippets/python/hello_receiver/te
 
 A node is rarely testable on its own: it consumes topics, polls services, and fires actions against dependency nodes that a unit test has no business standing up. `peppy node sync` therefore generates a **test surface** alongside the production bindings: typed **mocks** that play each dependency slot over the real wire, and a **harness** that boots your node in-process against them.
 
-The tests this enables are not simulations of the messaging layer. The mocks publish real Cap'n Proto payloads through a real (ephemeral, per-test) Zenoh router, the node runs its real `setup` against its real generated bindings, and services and actions run on the same engines a production producer uses. What you save is everything else: no daemon, no stack, no dependency binaries, and no sleeps, because every step of the boot is gated on a deterministic readiness barrier rather than a timer.
+The tests this enables are not simulations of the messaging layer. The mocks publish real Cap'n Proto payloads through a real (ephemeral, per-test) Honez router, the node runs its real `setup` against its real generated bindings, and services and actions run on the same engines a production producer uses. What you save is everything else: no daemon, no stack, no dependency binaries, and no sleeps, because every step of the boot is gated on a deterministic readiness barrier rather than a timer.
 
 ## What sync generates
 
@@ -118,7 +118,7 @@ async fn test_something() -> peppygen::Result<()> {
 
 By the time `start` returns, all of the following happened, in order:
 
-1. **An ephemeral Zenoh router started** on a free port, private to this harness. Every test gets its own router and shares no messaging state with any other test. Routers within one test binary are serialized by a process-wide guard (running several peer meshes at once makes gossip discovery flaky), so parallel tests queue on `start` instead of contending.
+1. **An ephemeral Honez router started** on a free port, private to this harness. Every test gets its own router and shares no messaging state with any other test. Routers within one test binary are serialized by a process-wide guard (running several peer meshes at once makes gossip discovery flaky), so parallel tests queue on `start` instead of contending.
 2. **One mock started per link** (dependency, pairing, and observer slots alike; a `zero_or_more` slot starts none by default, see [Configuration](#configuration)), each on its own messaging session, with every publisher, service queryable, and action engine declared up front. In Rust the started mocks come back as the second element of the `start` tuple (`mocks.deps.<link_id>`, `mocks.pairings.<link_id>`, `mocks.observed.<link_id>`); in Python they hang off the harness as `h.mocks.deps.<link_id>` and so on.
 3. **The harness subscribed to every topic the node emits**, before the node booted, so even the very first message your setup publishes is captured.
 4. **A standalone configuration was seeded** so the node boots exactly as if a launcher had wired it: the router's address, a unique instance id, your parameters, and, per slot, a bound producer, peer pin, or observed source pointing at the matching mock's wire identity.

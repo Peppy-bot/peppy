@@ -117,7 +117,7 @@ impl ActionClientCase {
 /// Thin expect-adapting wrapper over [`crate::testing::EphemeralRouter`],
 /// which owns every router/test-environment semantic these tests rely on: the
 /// fd-limit raise, the per-process mesh-serialization guard (held for this
-/// context's lifetime), the zenoh-open readiness probe, and connect retries.
+/// context's lifetime), the honez-open readiness probe, and connect retries.
 /// Each setup failure panics with a message that names the failed step.
 struct TestRouterContext {
     router: crate::testing::EphemeralRouter,
@@ -128,7 +128,7 @@ impl TestRouterContext {
         Self {
             router: crate::testing::EphemeralRouter::start()
                 .await
-                .expect("failed to start zenoh router for tests"),
+                .expect("failed to start honez router for tests"),
         }
     }
 
@@ -906,7 +906,7 @@ async fn topic_publish_reliable_5000hz_messages() {
     });
 
     // Identity check runs once on the first received message: the wire-format
-    // contract is pinned in `pmi::wire::zenoh_format::tests`, so this loop only needs
+    // contract is pinned in `pmi::wire::honez_format::tests`, so this loop only needs
     // to verify peppylib-level addressing and ordering.
     let mut received_ids: Vec<u32> = Vec::with_capacity(message_count);
     let mut identity_checked = false;
@@ -3908,7 +3908,7 @@ async fn action_send_goal_same_core_pinned_producer_busy_waits_caller_budget() {
 /// issue ZERO discovery probes, while a `None`-target call issues at least
 /// one.
 ///
-/// Mechanism: a raw zenoh client session declares a `**` queryable that
+/// Mechanism: a raw honez client session declares a `**` queryable that
 /// never replies. Every peppy service query is sent with
 /// `QueryTarget::All` + `ConsolidationMode::None`, so each query is
 /// delivered to every matching queryable (replying or not), and the
@@ -3916,7 +3916,7 @@ async fn action_send_goal_same_core_pinned_producer_busy_waits_caller_budget() {
 /// Dropping the query without replying finalizes it for the watcher, so
 /// the watched calls are not delayed. The mandatory query attachment is
 /// `[0x03 magic, kind]` with kind `0x00` = `UserRequest`, `0x01` = Probe
-/// (see `pmi::wire::zenoh_format::ServiceQueryAttachment`), which is what
+/// (see `pmi::wire::honez_format::ServiceQueryAttachment`), which is what
 /// lets the watcher discriminate probes wire-level.
 ///
 /// The watcher seeing the pinned calls' `UserRequests` (asserted `>= 1`
@@ -4027,10 +4027,10 @@ async fn pinned_calls_issue_zero_probes() {
     act_ready_rx.await.expect("pinned action ready");
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Raw zenoh watcher session: a plain client against the test router,
+    // Raw honez watcher session: a plain client against the test router,
     // mirroring pmi's discovery model (multicast scouting off) so it can
-    // never scout a stray zenoh process outside this test.
-    let mut config = zenoh::Config::default();
+    // never scout a stray honez process outside this test.
+    let mut config = honez::Config::default();
     config
         .insert_json5("mode", "\"client\"")
         .expect("set watcher mode");
@@ -4043,7 +4043,7 @@ async fn pinned_calls_issue_zero_probes() {
     config
         .insert_json5("scouting/multicast/enabled", "false")
         .expect("disable watcher multicast scouting");
-    let watcher_session = zenoh::open(config).await.expect("watcher session");
+    let watcher_session = honez::open(config).await.expect("watcher session");
 
     let watcher_queryable = {
         let svc_probes = Arc::clone(&svc_probes);
@@ -4070,7 +4070,7 @@ async fn pinned_calls_issue_zero_probes() {
                     return;
                 };
                 // `[0x03 magic, kind]`: 0x00 = UserRequest, 0x01 = Probe
-                // (peppy-messaging-interface/src/wire/zenoh_format.rs).
+                // (peppy-messaging-interface/src/wire/honez_format.rs).
                 match query.attachment().map(|a| a.to_bytes()).as_deref() {
                     Some([0x03, 0x00]) => {
                         user_requests.fetch_add(1, Ordering::SeqCst);

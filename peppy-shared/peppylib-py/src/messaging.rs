@@ -19,7 +19,7 @@ use config::failure_kind::{FailureKindName, PeppyFailureKind};
 use config::namespace::Namespace;
 use peppylib::PeppyError;
 use peppylib::messaging::{Failure, MessengerHandle, PeerInfo, ProducerRef, SessionScope};
-use pmi::{DropWait, MessengerBackend, ZenohAdapter, ZenohdInstance};
+use pmi::{DropWait, HonezAdapter, HonezdInstance, MessengerBackend};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -211,7 +211,7 @@ where
 
 /// How long a link holds a message of a QoS profile that drops (`sensor_data`
 /// and `standard`) before it drops the message, as `pmi::DropWait`:
-/// `Deployed` is zenoh's own wait, 1 ms, and `Harness` waits up to 1 s
+/// `Deployed` is honez's own wait, 1 ms, and `Harness` waits up to 1 s
 /// (`pmi::HARNESS_DROP_WAIT`) for the link to have room, which is what each
 /// session and the router of a test harness run with. A publish to a link
 /// that never gets room waits that whole second, and the link then drops
@@ -248,21 +248,21 @@ impl TryFrom<DropWait> for PyDropWait {
     }
 }
 
-/// Python wrapper for `ZenohdInstance` - an ephemeral zenohd router for testing.
+/// Python wrapper for `HonezdInstance` - an ephemeral honezd router for testing.
 ///
 /// Use as an async context manager (`async with`) or call `stop()` explicitly
 /// to ensure the router is cleanly shut down.
 #[derive(Debug)]
-#[pyclass(name = "ZenohdInstance")]
-pub struct PyZenohdInstance {
-    inner: Arc<Mutex<Option<ZenohdInstance>>>,
+#[pyclass(name = "HonezdInstance")]
+pub struct PyHonezdInstance {
+    inner: Arc<Mutex<Option<HonezdInstance>>>,
     host: String,
     port: u16,
 }
 
 #[pymethods]
-impl PyZenohdInstance {
-    /// Start an ephemeral zenohd router on the specified host.
+impl PyHonezdInstance {
+    /// Start an ephemeral honezd router on the specified host.
     ///
     /// If port is None, an available port will be automatically selected.
     /// If port is Some, that specific port will be used.
@@ -272,7 +272,7 @@ impl PyZenohdInstance {
     /// holds a message it relays for up to 1 s until the link has room, and
     /// drops the message after that.
     ///
-    /// Returns a `ZenohdInstance` that automatically stops the router when dropped.
+    /// Returns a `HonezdInstance` that automatically stops the router when dropped.
     #[staticmethod]
     #[pyo3(signature = (host, port=None, drop_wait=PyDropWait::Deployed))]
     fn start_ephemeral(
@@ -282,7 +282,7 @@ impl PyZenohdInstance {
         drop_wait: PyDropWait,
     ) -> PyResult<Bound<'_, PyAny>> {
         crate::py_future::future_into_py(py, async move {
-            let instance = ZenohAdapter::start_router_ephemeral(&host, port, drop_wait.into())
+            let instance = HonezAdapter::start_router_ephemeral(&host, port, drop_wait.into())
                 .await
                 .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
 
@@ -446,7 +446,7 @@ pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
         parent_module.py().get_type::<FeedbackOverflowError>(),
     )?;
     messaging_module.add_class::<PyDropWait>()?;
-    messaging_module.add_class::<PyZenohdInstance>()?;
+    messaging_module.add_class::<PyHonezdInstance>()?;
     messaging_module.add_class::<PyMessengerHandle>()?;
     messaging_module.add_class::<PyTopicMessage>()?;
     messaging_module.add_class::<PySubscription>()?;
