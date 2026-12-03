@@ -7,6 +7,10 @@ and capture the schema-validated structured output from the JSON envelope.
 This module is the single source of truth for that invocation so the model pin
 and response parsing live in one place.
 
+The run starts no MCP server (``--strict-mcp-config``): a ``claude -p`` run
+starts each server of a ``.mcp.json`` in its working directory with no
+approval, and the scripts run it in the checkout of the release.
+
 Requires ``claude`` on PATH, already authenticated in the invoking environment.
 """
 
@@ -98,6 +102,7 @@ def run_claude(
         permission_mode,
         "--json-schema",
         json.dumps(json_schema),
+        "--strict-mcp-config",
     ]
     if tools is not None:
         cmd += ["--tools", tools]
