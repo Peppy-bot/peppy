@@ -938,6 +938,13 @@ pub fn load_or_create(peppy_dirs: &PeppyDirs) -> Result<PeppyConfig> {
     load_or_create_with_override(peppy_dirs, std::env::var_os(PEPPY_CONFIG_ENV))
 }
 
+/// Loads the `peppy_config.json5` of `peppy_dirs` as [`load_or_create`] does
+/// when [`PEPPY_CONFIG_ENV`] is not set. The daemon that a service manager
+/// starts reads this file, because the service gives it no such override.
+pub fn load_or_create_file(peppy_dirs: &PeppyDirs) -> Result<PeppyConfig> {
+    load_or_create_with_override(peppy_dirs, None)
+}
+
 /// Where the daemon reads its settings: the [`PEPPY_CONFIG_ENV`] override
 /// when it is set, else the `peppy_config.json5` of `peppy_dirs`. What a
 /// message about a missing setting names, so the user edits the right file.
@@ -985,7 +992,7 @@ fn load_or_create_with_override(
 
     let content = fs::read_to_string(&path)?;
     let config: PeppyConfig = serde_json5::from_str(&content)
-        .map_err(|e| cannot_parse_config(format!("{PEPPY_CONFIG_FILE}: {e}")))?;
+        .map_err(|e| cannot_parse_config(format!("{}: {e}", path.display())))?;
     // serde parses any numeric field, so a hand-edited 0 buffer size survives
     // the parse above; reject it before it reaches a bounded channel downstream.
     config.validate()?;
@@ -1215,15 +1222,20 @@ mod tests {
     }
 
     /// A top-level key that the document does not have fails the load and
-    /// names the key, and the file stays as it is: a section under another
-    /// name is never dropped while the daemon runs on its defaults.
+    /// names the key and the file, and the file stays as it is: a section
+    /// under another name is never dropped while the daemon runs on its
+    /// defaults.
     #[test]
     fn an_unknown_top_level_key_fails_loud_and_leaves_the_file() {
         let content = r#"{ messaging: { external: { endpoint: "tcp/192.0.2.1:7447" } } }"#;
         let (_tmp, peppy_dirs, path) = dirs_with_config(content);
 
-        let error = error_message(load_or_create(&peppy_dirs).unwrap_err());
+        let error = error_message(load_or_create_file(&peppy_dirs).unwrap_err());
         assert!(error.contains("unknown field `messaging`"), "{error}");
+        assert!(
+            error.contains(&path.display().to_string()),
+            "the message names the file to edit: {error}"
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
 

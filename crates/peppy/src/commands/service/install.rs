@@ -8,6 +8,8 @@ use service_manager::{
     ServiceManagerKind, ServiceStartCtx, ServiceStopCtx, ServiceUninstallCtx, TypedServiceManager,
 };
 
+use daemon_config::consts::PeppyDirs;
+
 use super::Command;
 use crate::context::AppContext;
 use crate::error::{Error, Result};
@@ -122,6 +124,7 @@ pub fn install_peppy_daemon(service_dir_override: Option<PathBuf>) -> Result<Pat
         return write_service_definition(kind, &dir, &ctx);
     }
 
+    ensure_daemon_settings_load(&PeppyDirs::default())?;
     let (manager, kind) = create_service_manager()?;
     let manager_level = preferred_service_level(kind);
 
@@ -134,6 +137,23 @@ pub fn install_peppy_daemon(service_dir_override: Option<PathBuf>) -> Result<Pat
         .map_err(execution_failed)?;
 
     default_service_path(kind, manager_level, &label)
+}
+
+/// Fails when the daemon that the service starts cannot load the settings of
+/// `peppy_dirs`. The service manager writes the start error of the daemon only
+/// to its log, so the install shows it to the user first. The daemon reads the
+/// `peppy_config.json5` of its peppy home: the service gives it no
+/// `PEPPY_CONFIG`. Like the daemon, the check writes the file when it is
+/// missing and adds the settings that it does not have.
+fn ensure_daemon_settings_load(peppy_dirs: &PeppyDirs) -> Result<()> {
+    daemon_config::peppy_config::load_or_create_file(peppy_dirs)
+        .map(|_| ())
+        .map_err(|e| {
+            Error::ExecutionFailed(format!(
+                "The daemon cannot start with its settings, so the service is not installed. \
+                 Correct them and run `peppy service install` again: {e}"
+            ))
+        })
 }
 
 fn make_install_context(
@@ -528,6 +548,40 @@ mod tests {
         env.iter()
             .find(|(key, _)| key == config::consts::PEPPY_HOME_ENV)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Settings that the daemon refuses stop the install with the error of
+    /// the daemon, which names the key and the file, and the file stays as
+    /// it is.
+    #[test]
+    fn settings_that_the_daemon_refuses_stop_the_install_with_their_error() {
+        let home = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(home.path());
+        fs::create_dir_all(peppy_dirs.conf_dir()).unwrap();
+        let settings = peppy_dirs.conf_dir().join("peppy_config.json5");
+        let content = "{ unknown_section: { managed: {} } }";
+        fs::write(&settings, content).unwrap();
+
+        let error = ensure_daemon_settings_load(&peppy_dirs)
+            .expect_err("the daemon cannot start with an unknown top-level key")
+            .to_string();
+
+        assert!(error.contains("the service is not installed"), "{error}");
+        assert!(error.contains("unknown field `unknown_section`"), "{error}");
+        assert!(error.contains(&settings.display().to_string()), "{error}");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), content);
+    }
+
+    /// The first install of a machine writes the default settings, as the
+    /// first start of the daemon does, and continues.
+    #[test]
+    fn missing_settings_are_written_with_the_defaults_and_the_install_continues() {
+        let home = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(home.path());
+
+        ensure_daemon_settings_load(&peppy_dirs).expect("the defaults load");
+
+        assert!(peppy_dirs.conf_dir().join("peppy_config.json5").is_file());
     }
 
     #[test]

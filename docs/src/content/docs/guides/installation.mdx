@@ -136,6 +136,8 @@ peppy service stop        # stop it
 peppy service uninstall   # remove it
 ```
 
+`peppy service install` loads the daemon settings (`~/.peppy/conf/peppy_config.json5`) before it installs the service. When the daemon cannot start with them, for example because of a top-level key that the settings do not have, the command stops with the error, which names the key and the file, and installs nothing.
+
 To drive the service through the platform's own service manager instead:
 
 <Tabs>
