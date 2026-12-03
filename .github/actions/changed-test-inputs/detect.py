@@ -143,8 +143,8 @@ JOBS = {
     "peppy-shared": ["peppy_shared_packages", "peppy_shared_peppylib_py"],
 }
 
-# CI plumbing every suite runs through: the workflow, the runner definitions
-# its jobs name, and the one action every job of it starts with. An action is
+# CI plumbing every suite runs through: the workflow and the one action every
+# job of it starts with. An action is
 # an input of the jobs that use it and of no other, which is why the rest of
 # `.github/actions` is not here: the cargo plumbing is listed below for the
 # suites that build with it, the detection itself is tested by the changes job
@@ -155,7 +155,6 @@ JOBS = {
 # (its resolve.py is an input of the release scripts, listed with them).
 CI_INPUTS = [
     ".github/workflows/tests.yml",
-    ".github/runs-on.yml",
     ".github/actions/rust-build-env/**",
 ]
 
