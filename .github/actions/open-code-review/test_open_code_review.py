@@ -54,6 +54,7 @@ from open_code_review import (
     StatusState,
     Suggestion,
     Verdict,
+    Visibility,
 )
 
 import claude_workspace
@@ -5853,7 +5854,8 @@ UNLIMITED_REPORT_STEPS = {"Download the result of the review"}
 UNLIMITED_REPORT_STEPS_MINUTES = 2
 # The time of the one call of a token step.
 TOKEN_STEP_MINUTES = 1
-# An ubuntu-slim job stops after 15 minutes.
+# An ubuntu-slim job stops after 15 minutes: the jobs `author` and `start` of
+# a public repository run on ubuntu-slim.
 SLIM_RUNNER_MINUTES = 15
 # The steps that do not run when the review job reads a set with no pull
 # request to review.
@@ -6153,7 +6155,6 @@ class PlanActionContract(unittest.TestCase):
             open_code_review.PLAN_JOB_MINUTES,
             worst_minutes(limits) + TOKEN_STEP_MINUTES,
         )
-        self.assertLessEqual(open_code_review.PLAN_JOB_MINUTES, SLIM_RUNNER_MINUTES)
 
 
 # A path that a step of an action of OpenCodeReview gives from the directory
@@ -6380,14 +6381,20 @@ class ReportActionContract(unittest.TestCase):
             open_code_review.REPORT_JOB_MINUTES,
             worst_minutes(limits) + UNLIMITED_REPORT_STEPS_MINUTES,
         )
-        self.assertLessEqual(open_code_review.REPORT_JOB_MINUTES, SLIM_RUNNER_MINUTES)
 
 
 class CheckActionContract(unittest.TestCase):
     def test_the_action_runs_the_check_with_a_limit(self):
         text = CHECK_ACTION.read_text()
         self.assertEqual(
-            claude_workspace.step_problems(text, (open_code_review.CHECK_COMMAND,), ()),
+            claude_workspace.step_problems(
+                text,
+                (
+                    open_code_review.CHECK_COMMAND,
+                    open_code_review.CHECK_VISIBILITY_LINE,
+                ),
+                ("VISIBILITY",),
+            ),
             [],
         )
         self.assertEqual(step_limits(text), {"Check the workflow OpenCodeReview": 2})
@@ -6397,9 +6404,10 @@ class CheckActionContract(unittest.TestCase):
             WORKFLOWS.parents[1] / open_code_review.WORKFLOW_PATH, WORKFLOW
         )
 
-    def run_check(self, workflow_text):
+    def run_check(self, workflow_text, visibility="public"):
         """The command of the action in a checkout that holds `workflow_text`
-        as its workflow OpenCodeReview."""
+        as its workflow OpenCodeReview, for an event of a repository of this
+        visibility."""
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             workflow = workspace / open_code_review.WORKFLOW_PATH
@@ -6413,6 +6421,7 @@ class CheckActionContract(unittest.TestCase):
                     **os.environ,
                     "GITHUB_ACTION_PATH": str(CHECK_ACTION.parent),
                     "GITHUB_WORKSPACE": str(workspace),
+                    "VISIBILITY": visibility,
                 },
                 check=False,
             )
@@ -6430,9 +6439,34 @@ class CheckActionContract(unittest.TestCase):
             "lacks the line `deployment: false`", checked.stdout + checked.stderr
         )
 
+    def test_the_command_checks_the_runners_of_a_private_repository(self):
+        checked = self.run_check(private_workflow(), "private")
+        self.assertEqual((checked.returncode, checked.stdout), (0, ""))
+        checked = self.run_check(copied_workflow(), "private")
+        self.assertEqual(checked.returncode, 1)
+        self.assertIn(
+            f"the job `author` lacks the line `{PRIVATE_RUNNER}`", checked.stdout
+        )
+
+    def test_the_command_fails_an_event_with_no_visibility(self):
+        checked = self.run_check(WORKFLOW.read_text(), "")
+        self.assertEqual(checked.returncode, 2)
+        self.assertIn(
+            "`` is not the visibility of a repository: public or private",
+            checked.stderr,
+        )
+
 
 # The jobs that hold the key of the App.
 APP_JOBS = ("start",)
+# The form of the workflow of peppy, a public repository.
+PUBLIC_FORM = open_code_review.workflow_form(Visibility.PUBLIC)
+PRIVATE_FORM = open_code_review.workflow_form(Visibility.PRIVATE)
+PUBLIC_RUNNER = "runs-on: ubuntu-slim"
+PRIVATE_RUNNER = (
+    "runs-on: runs-on=${{ github.run_id }}/runner=ci-small"
+    "${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}"
+)
 
 
 def copied_workflow():
@@ -6445,6 +6479,16 @@ def copied_workflow():
             f"uses: Peppy-bot/peppy/.github/actions/{action}@dev\n",
         )
     return text
+
+
+def private_workflow():
+    """The workflow of peppy as a private repository holds it: with the
+    actions of peppy at `dev`, and its jobs on the smallest runner class of
+    RunsOn."""
+    text = copied_workflow()
+    if text.count(f"    {PUBLIC_RUNNER}\n") != 2:
+        raise AssertionError("the workflow of peppy has not two jobs on ubuntu-slim")
+    return text.replace(f"    {PUBLIC_RUNNER}\n", f"    {PRIVATE_RUNNER}\n")
 
 
 def replaced_in_job(text: str, job: str, old: str, new: str) -> str:
@@ -6460,7 +6504,7 @@ class WorkflowContract(unittest.TestCase):
     workflow of peppy as its sample."""
 
     def problems(self, text):
-        return open_code_review.workflow_problems(text)
+        return open_code_review.workflow_problems(text, PUBLIC_FORM)
 
     def test_the_workflow_gives_what_the_action_needs(self):
         self.assertEqual(self.problems(WORKFLOW.read_text()), [])
@@ -6497,7 +6541,7 @@ class WorkflowContract(unittest.TestCase):
                 self.assertNotEqual(text, WORKFLOW.read_text())
                 self.assertIn(
                     "its events and its permissions are not these alone:\n"
-                    + open_code_review.WORKFLOW_FORM.events,
+                    + PUBLIC_FORM.events,
                     self.problems(text),
                 )
 
@@ -6521,7 +6565,7 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(
             open_code_review.WORKFLOW_JOB_NAME.findall(jobs), ["author", "start"]
         )
-        self.assertEqual(list(open_code_review.WORKFLOW_FORM.jobs), ["author", "start"])
+        self.assertEqual(list(PUBLIC_FORM.jobs), ["author", "start"])
 
     def test_a_job_that_applies_suggestions_is_reported(self):
         """The review service applies the suggestions that a person selects on
@@ -6669,7 +6713,10 @@ class WorkflowContract(unittest.TestCase):
     def test_the_check_workflow_command_checks_the_file(self):
         with patch("sys.stdout", io.StringIO()):
             self.assertEqual(
-                open_code_review.main(["check-workflow", str(WORKFLOW)]), 0
+                open_code_review.main(
+                    ["check-workflow", "--visibility", "public", str(WORKFLOW)]
+                ),
+                0,
             )
 
     def test_the_merge_set_bot_reads_no_run_of_this_workflow(self):
@@ -6799,6 +6846,127 @@ class WorkflowContract(unittest.TestCase):
                 )
 
 
+class WorkflowRunnerContract(unittest.TestCase):
+    """The runner of the jobs of the workflow `OpenCodeReview`, which the
+    visibility of its repository selects: a GitHub-hosted runner costs
+    nothing in a public repository, and uses the minutes that the plan of the
+    organization includes in a private one."""
+
+    def test_the_two_forms_differ_in_the_runner_of_each_job_alone(self):
+        self.assertEqual(PUBLIC_FORM.lines, PRIVATE_FORM.lines)
+        self.assertEqual(PUBLIC_FORM.events, PRIVATE_FORM.events)
+        self.assertEqual(PUBLIC_FORM.exclusions, PRIVATE_FORM.exclusions)
+        for job, (action, required) in PUBLIC_FORM.jobs.items():
+            with self.subTest(job=job):
+                private_action, private_required = PRIVATE_FORM.jobs[job]
+                self.assertEqual(private_action, action)
+                self.assertEqual(
+                    [
+                        (public, private)
+                        for public, private in zip(
+                            required, private_required, strict=True
+                        )
+                        if public != private
+                    ],
+                    [(PUBLIC_RUNNER, PRIVATE_RUNNER)],
+                )
+
+    def test_a_private_repository_runs_its_jobs_on_the_smallest_runner_class(self):
+        text = private_workflow()
+        self.assertEqual(open_code_review.workflow_problems(text, PRIVATE_FORM), [])
+        for job in ("author", "start"):
+            with self.subTest(job=job):
+                self.assertIn(f"    {PRIVATE_RUNNER}\n", job_text(text, job))
+
+    def test_a_private_repository_on_ubuntu_slim_is_reported(self):
+        self.assertEqual(
+            open_code_review.workflow_problems(copied_workflow(), PRIVATE_FORM),
+            [
+                f"the job `{job}` lacks the line `{PRIVATE_RUNNER}`"
+                for job in ("author", "start")
+            ],
+        )
+
+    def test_a_private_repository_with_one_job_on_ubuntu_slim_is_reported(self):
+        text = replaced_in_job(
+            private_workflow(), "start", PRIVATE_RUNNER, PUBLIC_RUNNER
+        )
+        self.assertEqual(
+            open_code_review.workflow_problems(text, PRIVATE_FORM),
+            [f"the job `start` lacks the line `{PRIVATE_RUNNER}`"],
+        )
+
+    def test_a_private_repository_on_spot_in_each_attempt_is_reported(self):
+        """RunsOn runs a job that AWS interrupts again only after attempt 1 or
+        2 of its run, so attempt 3 asks for an on-demand instance."""
+        on_spot = "runs-on: runs-on=${{ github.run_id }}/runner=ci-small"
+        text = replaced_in_job(private_workflow(), "author", PRIVATE_RUNNER, on_spot)
+        self.assertEqual(
+            open_code_review.workflow_problems(text, PRIVATE_FORM),
+            [f"the job `author` lacks the line `{PRIVATE_RUNNER}`"],
+        )
+
+    def test_a_public_repository_on_runs_on_is_reported(self):
+        self.assertEqual(
+            open_code_review.workflow_problems(private_workflow(), PUBLIC_FORM),
+            [
+                f"the job `{job}` lacks the line `{PUBLIC_RUNNER}`"
+                for job in ("author", "start")
+            ],
+        )
+
+    def test_the_check_command_takes_the_form_of_the_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow = Path(directory) / "open-code-review.yml"
+            for text, visibility, code in (
+                (copied_workflow(), "public", 0),
+                (copied_workflow(), "private", 1),
+                (private_workflow(), "private", 0),
+                (private_workflow(), "public", 1),
+            ):
+                with self.subTest(visibility=visibility, code=code):
+                    workflow.write_text(text)
+                    with patch("sys.stdout", io.StringIO()):
+                        self.assertEqual(
+                            open_code_review.main(
+                                [
+                                    "check-workflow",
+                                    "--visibility",
+                                    visibility,
+                                    str(workflow),
+                                ]
+                            ),
+                            code,
+                        )
+
+    def test_the_check_command_refuses_a_visibility_that_is_not_one(self):
+        """An event with no repository gives an empty visibility."""
+        for visibility in ("", "internal", "Private"):
+            with self.subTest(visibility=visibility):
+                with (
+                    patch("sys.stderr", io.StringIO()) as errors,
+                    self.assertRaises(SystemExit) as stopped,
+                ):
+                    open_code_review.main(
+                        ["check-workflow", "--visibility", visibility, str(WORKFLOW)]
+                    )
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(
+                    f"`{visibility}` is not the visibility of a repository: "
+                    "public or private",
+                    errors.getvalue(),
+                )
+
+    def test_the_check_command_needs_the_visibility(self):
+        with (
+            patch("sys.stderr", io.StringIO()) as errors,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            open_code_review.main(["check-workflow", str(WORKFLOW)])
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("--visibility", errors.getvalue())
+
+
 # The workflow `OpenCodeReview set` of peppy-superproject, as that repository
 # holds it: the CI of peppy-superproject checks the file itself with
 # check-set-workflow, and the tests check the form against this copy.
@@ -6850,7 +7018,7 @@ jobs:
   # reads alone.
   plan:
     if: github.actor == 'peppy-open-code-review[bot]'
-    runs-on: ubuntu-slim
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}
     # Above the limits of the steps of the action and the call of its token
     # step.
     timeout-minutes: 8
@@ -6926,7 +7094,7 @@ jobs:
     concurrency:
       group: open-code-review-report-${{ needs.plan.outputs.key }}
       cancel-in-progress: false
-    runs-on: ubuntu-slim
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}
     # Above the limit of the step of the action and the download of the
     # artifact.
     timeout-minutes: 10
@@ -6965,7 +7133,10 @@ class SetWorkflowContract(unittest.TestCase):
                 )
                 # The form of the workflow of a repository is another one.
                 self.assertEqual(
-                    open_code_review.main(["check-workflow", str(workflow)]), 1
+                    open_code_review.main(
+                        ["check-workflow", "--visibility", "private", str(workflow)]
+                    ),
+                    1,
                 )
 
     def test_the_workflow_has_the_three_jobs_of_a_review(self):
@@ -7268,14 +7439,25 @@ class SetWorkflowContract(unittest.TestCase):
                     sorted(given), sorted(block_keys(action.read_text(), "inputs"))
                 )
 
-    def test_the_review_job_runs_on_demand_from_its_third_attempt(self):
+    def test_each_job_runs_on_demand_from_its_third_attempt(self):
         review = job_text(SET_WORKFLOW, "review")
         self.assertIn(
             "${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}", review
         )
         for job in ("plan", "report"):
             with self.subTest(job=job):
-                self.assertIn("    runs-on: ubuntu-slim\n", job_text(SET_WORKFLOW, job))
+                self.assertIn(f"    {PRIVATE_RUNNER}\n", job_text(SET_WORKFLOW, job))
+
+    def test_a_plan_or_report_job_on_ubuntu_slim_is_reported(self):
+        """peppy-superproject is private: a GitHub-hosted runner uses the
+        minutes that the plan of the organization includes."""
+        for job in ("plan", "report"):
+            with self.subTest(job=job):
+                text = replaced_in_job(SET_WORKFLOW, job, PRIVATE_RUNNER, PUBLIC_RUNNER)
+                self.assertEqual(
+                    self.problems(text),
+                    [f"the job `{job}` lacks the line `{PRIVATE_RUNNER}`"],
+                )
 
     def test_the_limits_of_the_jobs_are_those_of_the_check(self):
         for job, minutes in (
