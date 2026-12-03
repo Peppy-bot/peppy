@@ -114,6 +114,11 @@ def test_run_claude_pins_model_effort_and_pipes_prompt_via_stdin(
     assert "the-prompt" not in cmd
 
 
+def test_run_claude_starts_no_mcp_server(tmp_path: Path) -> None:
+    cmd = _captured_cmd(tmp_path)
+    assert "--strict-mcp-config" in cmd
+
+
 def test_run_claude_passes_schema_as_json(tmp_path: Path) -> None:
     cmd = _captured_cmd(tmp_path)
     # The schema rides argv as serialized JSON the CLI can validate against.

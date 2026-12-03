@@ -139,6 +139,10 @@ class Claude(unittest.TestCase):
                 self.assertIn(flag, command)
         self.assertNotIn("Bash", " ".join(command))
 
+    def test_the_cli_loads_no_agent_file(self):
+        command = claude_workspace.claude_command({"type": "object"}, self.layout)
+        self.assertIn("--safe-mode", command)
+
     def test_the_cli_gets_the_claude_login_and_no_other_token(self):
         environment = {
             "CLAUDE_CODE_OAUTH_TOKEN": "login",
