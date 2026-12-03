@@ -1,0 +1,38 @@
+<entry>
+  <title>v0.40.0</title>
+  <id>https://docs.peppy.bot/releases/v0-40-0/</id>
+  <updated>2026-12-03T00:00:00Z</updated>
+
+  <summary>Monitor every topic's rate, losses and latency, declare topic rates, and rename the `zenoh` config section to `honez`.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.40.0&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Monitor every topic's rate, losses and latency, declare topic rates, and rename the `zenoh` config section to `honez`.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 3, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Breaking changes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Rename the &lt;code&gt;zenoh&lt;/code&gt; section of &lt;code&gt;peppy_config.json5&lt;/code&gt; to &lt;code&gt;honez&lt;/code&gt; (and &lt;code&gt;zenoh.managed&lt;/code&gt;, &lt;code&gt;zenoh.external&lt;/code&gt;, &lt;code&gt;zenoh.external.endpoint&lt;/code&gt; to their &lt;code&gt;honez&lt;/code&gt; forms); the old name no longer loads.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy_config.json5&lt;/code&gt; now rejects any top-level key peppy does not define instead of ignoring it, so remove stray keys before upgrading.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy service serve --messaging-engine&lt;/code&gt; no longer accepts &lt;code&gt;zenoh&lt;/code&gt;; pass &lt;code&gt;honez&lt;/code&gt;, which is now the default.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy platform status&lt;/code&gt; renames &lt;code&gt;zenoh id&lt;/code&gt; to &lt;code&gt;honez id&lt;/code&gt;, and its &lt;code&gt;--json&lt;/code&gt; field &lt;code&gt;zenoh_id&lt;/code&gt; to &lt;code&gt;honez_id&lt;/code&gt;; update anything that reads it.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Topic monitoring&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;peppy stack topics&lt;/code&gt; (with &lt;code&gt;--json&lt;/code&gt;) shows each topic's declared, published and received rate, its lost and dropped messages, and its delivery latency, joined across every live core node of a federation.&lt;/li&gt;
+&lt;li&gt;Declare the rate a topic must hold with &lt;code&gt;rate_hz&lt;/code&gt; on an emitted topic, a contract, a pairing, or a launcher's &lt;code&gt;framework.topic_rates&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;An instance that publishes a topic below 75% of its declared rate shows as &lt;code&gt;degraded&lt;/code&gt; in &lt;code&gt;peppy stack list&lt;/code&gt;, &lt;code&gt;peppy node info&lt;/code&gt; and &lt;code&gt;stack list --json&lt;/code&gt;, and the daemon logs each drop and recovery.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy stack benchmark&lt;/code&gt; now prints one table of synthetic probes; the live topic delivery and clock measurements it used to show moved to &lt;code&gt;peppy stack topics&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Other changes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;peppy service install&lt;/code&gt; now verifies the daemon can start from its settings, enrollment and machine certificate, refusing to install a service that would fail and reporting the daemon's own error.&lt;/li&gt;
+&lt;li&gt;MCP subscriptions that fall behind receive a bounded catch-up of the current resource state (or an error to resubscribe), and a subscription now covers every event after its &lt;code&gt;subscriptions/listen&lt;/code&gt; request.&lt;/li&gt;
+&lt;li&gt;The test harness delivers every &lt;code&gt;sensor_data&lt;/code&gt; and &lt;code&gt;standard&lt;/code&gt; message deterministically, holding each up to one second so a busy host no longer drops messages your tests rely on.&lt;/li&gt;
+&lt;li&gt;The official container base images choose one apt source per &lt;code&gt;apt-get update&lt;/code&gt; and retry a failed download, so container-node builds stay reproducible and ride out transient archive faults.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
