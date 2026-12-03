@@ -222,7 +222,7 @@ fn ensure_peppylib_dep(user_node: &Path) {
 }
 
 /// Shared incremental target dir for node builds (so the vendored
-/// peppylib/zenoh stack is compiled once and reused across scenarios).
+/// peppylib/honez stack is compiled once and reused across scenarios).
 ///
 /// Rooted at [`config_test_support::test_data_root`] (the disk-backed test root),
 /// NOT `PeppyDirs::default()`; in dev the latter is the data root of the dev
@@ -234,7 +234,7 @@ fn shared_target_dir() -> PathBuf {
 
 /// Build a node crate in **release**. This is deliberate: production peppy nodes
 /// run release (`build_cmd: ["cargo","build","--release"]`), and a debug build
-/// of the vendored peppylib + zenoh stack is ~10x slower, which would make the
+/// of the vendored peppylib + honez stack is ~10x slower, which would make the
 /// measured latency meaningless (and unfairly slower than the Python responder,
 /// whose peppylib extension is always built in release). Builds into the shared
 /// target dir under a lock, then copies the binary into the node's own dir so it
@@ -406,7 +406,7 @@ fn write_runtime_config(
 /// kept alive so `run` can drive many `bench_control` invocations. One scenario
 /// per responder language; both transports run against it.
 pub(crate) struct Scenario {
-    _router: pmi::ZenohdInstance,
+    _router: pmi::HonezdInstance,
     control: MessengerHandle,
     driver_child: std::process::Child,
     responder_child: std::process::Child,
@@ -417,7 +417,7 @@ pub(crate) struct Scenario {
 
 pub(crate) async fn start_scenario(lang: Lang) -> Scenario {
     let router =
-        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        pmi::HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
             .expect("start ephemeral router");
     let host = router.host.clone();

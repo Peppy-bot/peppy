@@ -39,7 +39,7 @@ use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
 use core_node_api::encoding::ClockTick;
 use core_node_api::{ServiceId, TopicId, names};
-use pmi::{DropWait, MessengerBackend, ZenohAdapter, ZenohdInstance};
+use pmi::{DropWait, HonezAdapter, HonezdInstance, MessengerBackend};
 use tracing::warn;
 
 // The identity segment generated test surfaces pin the node-under-test with;
@@ -55,13 +55,13 @@ use config::runtime::{ClockDomainId, ClockIncarnation};
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Retry budget for opening a session against a router that just reported
-/// ready: zenohd can accept its readiness probe and still refuse the very next
+/// ready: honezd can accept its readiness probe and still refuse the very next
 /// connect for a few milliseconds under load.
 const CONNECT_RETRIES: u32 = 5;
 const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 /// Raises the process soft `nofile` limit once per test binary. Test suites
-/// spawn ephemeral zenoh routers and per-mock sessions, and running them in
+/// spawn ephemeral honez routers and per-mock sessions, and running them in
 /// parallel can exhaust file descriptors under the macOS default soft limit of
 /// 256, surfacing as flaky `Too many open files` (EMFILE) errors. Bumping the
 /// soft limit toward the hard limit removes that ceiling without reducing test
@@ -100,17 +100,17 @@ pub fn ensure_test_fd_limit() {
     });
 }
 
-/// Serializes the zenoh router/peer meshes within one test binary. Running
+/// Serializes the honez router/peer meshes within one test binary. Running
 /// several independent peer meshes at once starves peer-mode gossip discovery
 /// (every peer opens listeners and forms links), which makes cold-start
 /// delivery flaky; one mesh at a time keeps discovery fast and deterministic.
-static ZENOH_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static HONEZ_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Acquire the per-process mesh-serialization guard directly, for tests that
 /// build their own mesh without an [`EphemeralRouter`]. Held for the guard's
 /// lifetime; [`EphemeralRouter::start`] acquires it internally.
 pub async fn acquire_mesh_serial() -> tokio::sync::MutexGuard<'static, ()> {
-    ZENOH_SERIAL.lock().await
+    HONEZ_SERIAL.lock().await
 }
 
 /// A process-unique test instance id (`test-<pid>-<counter>`): the default
@@ -126,8 +126,8 @@ pub fn unique_test_instance_id() -> String {
     )
 }
 
-/// An external zenohd process on an ephemeral port, wrapped for tests: started
-/// with a real zenoh-open readiness probe (no sleeps), reaped on drop.
+/// An external honezd process on an ephemeral port, wrapped for tests: started
+/// with a real honez-open readiness probe (no sleeps), reaped on drop.
 ///
 /// The router and each session that [`connect`](Self::connect) opens give a
 /// message of a QoS profile that drops (`sensor_data` and `standard`) up to
@@ -144,7 +144,7 @@ pub fn unique_test_instance_id() -> String {
 /// (or both) and accept the discovery-contention flake risk.
 #[derive(Debug)]
 pub struct EphemeralRouter {
-    instance: ZenohdInstance,
+    instance: HonezdInstance,
     _serial: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
@@ -204,9 +204,9 @@ impl EphemeralRouter {
 /// Starts the router of a test mesh on `host`: a gossip-seeding router with
 /// the default subscriber buffers and no namespace, which gives each message
 /// it relays up to 1 s to find room on its link ([`DropWait::Harness`]).
-async fn start_harness_router(host: &str, port: Option<u16>) -> Result<ZenohdInstance> {
+async fn start_harness_router(host: &str, port: Option<u16>) -> Result<HonezdInstance> {
     ensure_test_fd_limit();
-    let instance = ZenohAdapter::start_router_ephemeral(host, port, DropWait::Harness).await?;
+    let instance = HonezAdapter::start_router_ephemeral(host, port, DropWait::Harness).await?;
     Ok(instance)
 }
 

@@ -20,7 +20,7 @@ from functions.build import (
     cargo_build,
     find_build_dir,
     find_peppy_binary,
-    find_zenohd_binary,
+    find_honezd_binary,
     other_linux_arch,
     package_release,
 )
@@ -70,9 +70,9 @@ def test_find_peppy_binary_not_found(tmp_path: Path) -> None:
         find_peppy_binary(triple, tmp_path)
 
 
-def test_find_zenohd_binary_found(tmp_path: Path) -> None:
+def test_find_honezd_binary_found(tmp_path: Path) -> None:
     triple = "aarch64-apple-darwin"
-    zenohd_path = (
+    honezd_path = (
         tmp_path
         / "target"
         / triple
@@ -81,26 +81,26 @@ def test_find_zenohd_binary_found(tmp_path: Path) -> None:
         / "pmi"
         / "abc123"
         / "out"
-        / "zenohd"
+        / "honezd"
     )
-    zenohd_path.parent.mkdir(parents=True)
-    zenohd_path.write_bytes(b"fake zenohd")
+    honezd_path.parent.mkdir(parents=True)
+    honezd_path.write_bytes(b"fake honezd")
 
     with patch.dict(os.environ, {"CARGO_TARGET_DIR": str(tmp_path / "target")}):
-        result = find_zenohd_binary(triple, tmp_path)
-    assert result == zenohd_path
+        result = find_honezd_binary(triple, tmp_path)
+    assert result == honezd_path
 
 
-def test_find_zenohd_binary_not_found_raises(tmp_path: Path) -> None:
+def test_find_honezd_binary_not_found_raises(tmp_path: Path) -> None:
     triple = "aarch64-apple-darwin"
     build_dir = tmp_path / "target" / triple / "release" / "build"
     build_dir.mkdir(parents=True)
 
     with (
         patch.dict(os.environ, {"CARGO_TARGET_DIR": str(tmp_path / "target")}),
-        pytest.raises(ReleaseError, match="zenohd binary not found"),
+        pytest.raises(ReleaseError, match="honezd binary not found"),
     ):
-        find_zenohd_binary(triple, tmp_path)
+        find_honezd_binary(triple, tmp_path)
 
 
 def test_find_build_dir_found(tmp_path: Path) -> None:
@@ -147,7 +147,7 @@ class PackageInputs:
     """The binaries and install trees that package_release packs."""
 
     peppy_bin: Path
-    zenohd_bin: Path
+    honezd_bin: Path
     apptainer_dir: Path
     lima_dir: Path
 
@@ -158,8 +158,8 @@ def package_inputs(tmp_path: Path) -> PackageInputs:
     leaves them."""
     peppy_bin = tmp_path / "peppy"
     peppy_bin.write_bytes(b"peppy binary")
-    zenohd_bin = tmp_path / "zenohd"
-    zenohd_bin.write_bytes(b"zenohd binary")
+    honezd_bin = tmp_path / "honezd"
+    honezd_bin.write_bytes(b"honezd binary")
 
     apptainer_dir = tmp_path / "apptainer-install"
     (apptainer_dir / "bin").mkdir(parents=True)
@@ -169,7 +169,7 @@ def package_inputs(tmp_path: Path) -> PackageInputs:
     (lima_dir / "bin").mkdir(parents=True)
     (lima_dir / "bin" / "limactl").write_bytes(b"limactl")
 
-    return PackageInputs(peppy_bin, zenohd_bin, apptainer_dir, lima_dir)
+    return PackageInputs(peppy_bin, honezd_bin, apptainer_dir, lima_dir)
 
 
 def test_package_release_creates_valid_tarball(
@@ -185,7 +185,7 @@ def test_package_release_creates_valid_tarball(
             triple,
             repo_root,
             package_inputs.peppy_bin,
-            package_inputs.zenohd_bin,
+            package_inputs.honezd_bin,
             package_inputs.apptainer_dir,
             package_inputs.lima_dir,
         )
@@ -197,7 +197,7 @@ def test_package_release_creates_valid_tarball(
     with tarfile.open(artifact.asset_path, "r:gz") as tar:
         member_names = {m.name for m in tar.getmembers()}
         assert any("bin/peppy" in n for n in member_names)
-        assert any("bin/zenohd" in n for n in member_names)
+        assert any("bin/honezd" in n for n in member_names)
         assert any("bin/apptainer" in n for n in member_names)
         assert any("bin/lima" in n for n in member_names)
 
@@ -215,7 +215,7 @@ def test_package_release_creates_tarball_without_lima(
             triple,
             repo_root,
             package_inputs.peppy_bin,
-            package_inputs.zenohd_bin,
+            package_inputs.honezd_bin,
             package_inputs.apptainer_dir,
         )
 
@@ -242,7 +242,7 @@ def test_package_release_ships_the_apptainer_of_the_other_architecture(
             triple,
             repo_root,
             package_inputs.peppy_bin,
-            package_inputs.zenohd_bin,
+            package_inputs.honezd_bin,
             package_inputs.apptainer_dir,
             package_inputs.lima_dir,
             ("aarch64", other_dir),
@@ -278,7 +278,7 @@ def test_package_release_tarball_matches_install_sh(
             triple,
             repo_root,
             package_inputs.peppy_bin,
-            package_inputs.zenohd_bin,
+            package_inputs.honezd_bin,
             package_inputs.apptainer_dir,
             package_inputs.lima_dir,
         )
@@ -289,7 +289,7 @@ def test_package_release_tarball_matches_install_sh(
         tar.extractall(extract_dir, filter="data")
 
     assert (extract_dir / "bin" / "peppy").is_file()
-    assert (extract_dir / "bin" / "zenohd").is_file()
+    assert (extract_dir / "bin" / "honezd").is_file()
     assert (extract_dir / "bin" / "apptainer" / "bin" / "apptainer").is_file()
     assert (extract_dir / "bin" / "lima" / "bin" / "limactl").is_file()
 
@@ -305,7 +305,7 @@ def test_package_release_respects_peppy_dist_dir(
             triple,
             tmp_path,
             package_inputs.peppy_bin,
-            package_inputs.zenohd_bin,
+            package_inputs.honezd_bin,
             package_inputs.apptainer_dir,
             package_inputs.lima_dir,
         )
@@ -332,7 +332,7 @@ def test_package_release_tarball_has_zeroed_ownership(
             triple,
             repo_root,
             package_inputs.peppy_bin,
-            package_inputs.zenohd_bin,
+            package_inputs.honezd_bin,
             package_inputs.apptainer_dir,
         )
 
@@ -407,19 +407,19 @@ def test_build_and_package_rejects_unsupported_triple(tmp_path: Path) -> None:
 
 @patch("functions.build.package_release")
 @patch("functions.build.find_build_dir")
-@patch("functions.build.find_zenohd_binary")
+@patch("functions.build.find_honezd_binary")
 @patch("functions.build.find_peppy_binary")
 @patch("functions.build.cargo_build")
 def test_build_and_package_native_calls_cargo_build(
     mock_cargo: MagicMock,
     mock_peppy: MagicMock,
-    mock_zenohd: MagicMock,
+    mock_honezd: MagicMock,
     mock_build_dir: MagicMock,
     mock_package: MagicMock,
     tmp_path: Path,
 ) -> None:
     mock_peppy.return_value = tmp_path / "peppy"
-    mock_zenohd.return_value = tmp_path / "zenohd"
+    mock_honezd.return_value = tmp_path / "honezd"
     mock_build_dir.return_value = tmp_path / "apptainer"
     mock_package.return_value = MagicMock()
 
@@ -432,13 +432,13 @@ def test_build_and_package_native_calls_cargo_build(
 
 @patch("functions.build.package_release")
 @patch("functions.build.find_build_dir")
-@patch("functions.build.find_zenohd_binary")
+@patch("functions.build.find_honezd_binary")
 @patch("functions.build.find_peppy_binary")
 @patch("functions.lima.cargo_build_in_lima")
 def test_build_and_package_with_lima_calls_lima_build(
     mock_lima_build: MagicMock,
     mock_peppy: MagicMock,
-    mock_zenohd: MagicMock,
+    mock_honezd: MagicMock,
     mock_build_dir: MagicMock,
     mock_package: MagicMock,
     tmp_path: Path,
@@ -446,7 +446,7 @@ def test_build_and_package_with_lima_calls_lima_build(
     limactl = tmp_path / "limactl"
     limactl.write_bytes(b"fake")
     mock_peppy.return_value = tmp_path / "peppy"
-    mock_zenohd.return_value = tmp_path / "zenohd"
+    mock_honezd.return_value = tmp_path / "honezd"
     mock_build_dir.return_value = tmp_path / "apptainer"
     mock_package.return_value = MagicMock()
 

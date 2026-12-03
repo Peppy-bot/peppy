@@ -86,9 +86,9 @@ async fn run_emitter_and_receiver(
     scenario: TopicScenario,
 ) {
     let instance =
-        pmi::ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        pmi::HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("failed to start zenoh router for test");
+            .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
     // --- Receiver project

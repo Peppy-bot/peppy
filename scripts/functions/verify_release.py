@@ -13,7 +13,7 @@ from .cli import RELEASE_TRIPLES, ReleaseError
 
 REQUIRED_ALL = [
     "bin/peppy",
-    "bin/zenohd",
+    "bin/honezd",
     "bin/apptainer/bin/apptainer",
 ]
 

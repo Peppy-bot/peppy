@@ -1107,7 +1107,7 @@ dependencies = [
         );
     }
 
-    /// The shared crates name zenoh by a release tag of its fork.
+    /// The shared crates name honez by a release tag of its fork.
     #[test]
     fn the_locked_commit_of_a_package_named_by_a_tag_drops_the_tag() {
         let lockfile = format!(

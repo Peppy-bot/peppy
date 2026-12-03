@@ -48,7 +48,7 @@ rmcp = { version = "3.5.1", default-features = false }
 # `crates/`. `config` and `peppylib` are renamed via `package` (their crate
 # names are `peppy-config-model` and `peppylib-rs`), and `pmi` is the package
 # name of the `peppy-messaging-interface` directory.
-# Per-crate features (e.g. `zenoh`, `fingerprint_test_helpers`, `git_fixtures`)
+# Per-crate features (e.g. `honez`, `fingerprint_test_helpers`, `git_fixtures`)
 # are added at each use site with `{ workspace = true, features = [...] }`.
 config = { path = "peppy-shared/peppy-config-model", package = "peppy-config-model" }
 peppylib = { path = "peppy-shared/peppylib-rs", package = "peppylib-rs" }

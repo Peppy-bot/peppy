@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 auth = { workspace = true }
 daemon = { workspace = true }
-pmi = { workspace = true, features = ["zenoh"] }
+pmi = { workspace = true, features = ["honez"] }
 config = { workspace = true }
 daemon-config = { workspace = true }
 containers = { workspace = true }
@@ -105,9 +105,9 @@ test-support = [
     "auth/test-support",
     "daemon-config/test-support",
 ]
-# Docker black-box coverage for two daemons sharing one real zenohd. Opting in
+# Docker black-box coverage for two daemons sharing one real honezd. Opting in
 # also builds pmi's bundled router support used by the test host.
-multi_daemon_e2e = ["pmi/build_zenoh", "dep:testcontainers", "core-node/debug-embed"]
+multi_daemon_e2e = ["pmi/build_honez", "dep:testcontainers", "core-node/debug-embed"]
 
 [dev-dependencies]
 # In-process HTTP mock server for the auth integration tests (cli/config, OIDC

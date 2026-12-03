@@ -34,7 +34,7 @@ runs:
     #
     #   - `cargo`: the registry and the git checkouts under ~/.cargo.
     #   - ~/.peppy/tmp: the build scripts' tool cache
-    #     (build_helpers::cache_dir), where apptainer, zenohd and the peppylib
+    #     (build_helpers::cache_dir), where apptainer, honezd and the peppylib
     #     .so are built once per version and content.
     #   - ~/.cache/rattler: pixi's package cache, for the peppylib build and
     #     the pixi environments the suites install.

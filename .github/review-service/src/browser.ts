@@ -1,9 +1,9 @@
 // The routes of the site for a browser. Each route but the two routes of the
 // sign-in needs a session, and a browser with no session goes to the sign-in.
 // Each route that changes something also needs the `Origin` of the site and
-// write access of the user to the repository that it changes. A "Will not
-// fix" mark also needs a user who did not open the pull request of the
-// finding.
+// write access of the user to the repository that it changes, the user who
+// opened the pull request of a finding too for a "Will not fix" mark: the
+// page of the set keeps the user and the reason of each mark.
 
 import {
   clearedSessionCookie,
@@ -184,50 +184,12 @@ async function userCanWrite(context: Context, repository: RepositoryName, sessio
   return client.userCanWrite(repository, session.login);
 }
 
-// Whether the user can do the action on the finding. A mark closes a finding
-// for the approval of the App, so the author of the pull request of the
-// finding cannot make it: the author of a change does not clear a finding of
-// it alone. A reopen makes the review stricter, so the author can make it.
-async function findingAccess(
-  context: Context,
-  finding: Finding,
-  session: Session,
-  action: FindingAction,
-): Promise<"allowed" | "no_write" | "author"> {
-  if (action === "reopen") {
-    return (await userCanWrite(context, finding.repository, session)) ? "allowed" : "no_write";
-  }
-  const client = await repositoryClient(context, finding.repository, { metadata: "read", pull_requests: "read" });
-  if (!(await client.userCanWrite(finding.repository, session.login))) {
-    return "no_write";
-  }
-  const pull = await client.getPull(finding.repository, finding.pr_number);
-  return isSameLogin(pull.author, session.login) ? "author" : "allowed";
-}
-
-// GitHub compares logins with no regard to case.
-function isSameLogin(author: string | null, login: string): boolean {
-  return author !== null && author.toLowerCase() === login.toLowerCase();
-}
-
 function noWriteAccess(session: Session, repository: RepositoryName, key: SetKey): Response {
   return messageResponse(
     session,
     403,
     "No write access",
     html`<p>You need write access to the repository ${repository} for this action.</p>${backToSet(key)}`,
-  );
-}
-
-function authorOfPull(session: Session, finding: Finding, key: SetKey): Response {
-  const pull = `${finding.repository}#${finding.pr_number}`;
-  return messageResponse(
-    session,
-    403,
-    "Your pull request",
-    html`<p>You opened the pull request ${pull}, so you cannot mark its findings "Will not fix".
-Another user with write access to the repository ${finding.repository} can mark this finding,
-or a member of the team peppy-super-admin can approve the pull request.</p>${backToSet(key)}`,
   );
 }
 
@@ -255,12 +217,11 @@ async function changeFinding(
   if (finding === null) {
     return notFound(session);
   }
-  const access = await findingAccess(context, finding, session, action);
-  if (access === "no_write") {
+  // Each user with write access to the repository of the finding marks it
+  // "Will not fix" or opens it again, the user who opened its pull request
+  // too: the page of the set keeps the user and the reason of each mark.
+  if (!(await userCanWrite(context, finding.repository, session))) {
     return noWriteAccess(session, finding.repository, key);
-  }
-  if (access === "author") {
-    return authorOfPull(session, finding, key);
   }
   const change = { key, findingId, actor: session.login, reason, now: context.dependencies.now().toISOString() };
   const isChanged =

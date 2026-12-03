@@ -21,7 +21,7 @@ Each caller signs daemon requests with an Ed25519 key pair:
 
 Signing happens automatically inside `peppylib` (Rust and Python), generated code, the codec API, built-in MCP servers, and the `peppy` CLI. Topics, node-to-node calls, and daemon-to-node calls are **not** signed.
 
-Each signature rides in the Zenoh query attachment and covers: session namespace, key expression (sender + receiver), call kind, payload, timestamp, and a one-time nonce.
+Each signature rides in the Honez query attachment and covers: session namespace, key expression (sender + receiver), call kind, payload, timestamp, and a one-time nonce.
 
 ## What the daemon refuses
 

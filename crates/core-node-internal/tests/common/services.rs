@@ -158,7 +158,7 @@ pub(crate) async fn datastore_remove(started: &StartedCoreNode, key: &str) -> bo
 }
 
 /// Stores an arbitrary binary value, reads it back, and asserts the value and
-/// encoding survive the round trip. The real-zenoh datastore tests use it to
+/// encoding survive the round trip. The real-honez datastore tests use it to
 /// exercise real cross-process serialization of the Cap'n Proto `Data` field.
 pub(crate) async fn assert_datastore_binary_round_trip(started: &StartedCoreNode) {
     let key = "binary_key_1";
@@ -183,7 +183,7 @@ pub(crate) async fn assert_datastore_binary_round_trip(started: &StartedCoreNode
 /// Drives the NTP-style 4-timestamp exchange against the started core node and
 /// asserts the wire contract: server echoes `t0` unchanged, and the causal
 /// chain `t0 ≤ t1 ≤ t2 ≤ t3` holds. Shared between the mock-messenger and
-/// real-zenoh round-trip tests.
+/// real-honez round-trip tests.
 pub(crate) async fn assert_clock_round_trip(started: &StartedCoreNode) {
     let t0 = wall_now_ns().expect("system clock should be available");
     let clock_response = poll_core_node(started, &ClockRequest::new(t0)).await;
@@ -209,7 +209,7 @@ pub(crate) async fn assert_clock_round_trip(started: &StartedCoreNode) {
 
 /// Subscribes to the `clock` topic, collects three consecutive `ClockTick`s,
 /// and asserts they are strictly monotonic. Shared between the mock-messenger
-/// and real-zenoh publish tests.
+/// and real-honez publish tests.
 pub(crate) async fn assert_clock_topic_emits_monotonic_ticks(
     started: &StartedCoreNode,
     tick_timeout: Duration,

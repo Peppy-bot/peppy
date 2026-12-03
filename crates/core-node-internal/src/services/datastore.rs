@@ -19,9 +19,9 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-/// A stored value: the raw bytes, the Zenoh-style encoding tag the caller
+/// A stored value: the raw bytes, the Honez-style encoding tag the caller
 /// supplied, and the `instance_id` of the node that last wrote it. Mirrors
-/// Zenoh's `(payload, encoding)` value model so any value type round-trips
+/// Honez's `(payload, encoding)` value model so any value type round-trips
 /// faithfully.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StoredValue {

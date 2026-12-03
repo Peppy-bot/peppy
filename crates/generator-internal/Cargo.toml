@@ -55,7 +55,7 @@ config = { workspace = true, features = ["fingerprint_test_helpers"] }
 # Only the pure-std helpers (`assert_contains_all`, `test_tmp_root`) are used, so
 # no `git_fixtures` feature: keeps libgit2 out of the generator test build.
 config-test-support = { workspace = true }
-pmi = { workspace = true, features = ["zenoh", "build_zenoh"] }
+pmi = { workspace = true, features = ["honez", "build_honez"] }
 serde_json5 = "0.2.1"
 tempfile = "3.10"
 # Reads the manifests that the generator writes, in the tests that check them.

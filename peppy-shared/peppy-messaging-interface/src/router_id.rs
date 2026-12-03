@@ -1,6 +1,6 @@
-//! The stable transport identity a peppy-rendered zenohd router runs under.
+//! The stable transport identity a peppy-rendered honezd router runs under.
 //!
-//! Zenoh mints a fresh random `zid` on every start unless the config pins one,
+//! Honez mints a fresh random `zid` on every start unless the config pins one,
 //! so an unpinned router is anonymous across restarts: nothing that observes a
 //! transport session can say *which* router opened it, and nothing that reads a
 //! router's logs can correlate two runs of the same process. Pinning the `id`
@@ -9,8 +9,8 @@
 //!
 //! [`RouterId`] is the parsed form. Its constructor is the only way to build
 //! one, so an unchecked string cannot reach a rendered config, and the rules it
-//! enforces are exactly zenoh's own: a router config carrying a `RouterId` is
-//! accepted by zenoh, and the value zenoh prints back (in its admin space, in
+//! enforces are exactly honez's own: a router config carrying a `RouterId` is
+//! accepted by honez, and the value honez prints back (in its admin space, in
 //! another router's session list, in its logs) is byte-identical to the one
 //! that went in. That round trip is the whole point, since the observer side
 //! compares strings.
@@ -23,26 +23,26 @@ use crate::error::{Error, Result};
 
 /// Maximum characters in a router id.
 ///
-/// Zenoh parses the config's `id` as a 128-bit value (`u128::from_str_radix`
+/// Honez parses the config's `id` as a 128-bit value (`u128::from_str_radix`
 /// with radix 16 inside `uhlc::ID`), so 32 hexadecimal digits is the ceiling
 /// and a longer string overflows rather than truncating.
 const MAX_CHARS: usize = 32;
 
-/// A zenoh router identity (`zid`), in the exact lexical form zenoh accepts in
+/// A honez router identity (`zid`), in the exact lexical form honez accepts in
 /// a config's `id` field *and* prints back everywhere it reports one.
 ///
-/// The accepted form is an allow-list, and it is zenoh 1.10's own (`uhlc::ID`'s
-/// `FromStr`, reached through `zenoh_protocol::core::ZenohIdProto`): 1 to
+/// The accepted form is an allow-list, and it is honez 1.10's own (`uhlc::ID`'s
+/// `FromStr`, reached through `honez_protocol::core::ZenohIdProto`): 1 to
 /// `MAX_CHARS` lowercase hexadecimal digits with no leading `0`. Each rule
-/// exists because zenoh either rejects the value or renders it differently:
+/// exists because honez either rejects the value or renders it differently:
 ///
-/// * **Lowercase only.** Zenoh rejects uppercase hexadecimal outright, with a
+/// * **Lowercase only.** Honez rejects uppercase hexadecimal outright, with a
 ///   message telling the caller to use lowercase.
-/// * **No leading `0`.** Zenoh rejects it, because its own `Display` is
+/// * **No leading `0`.** Honez rejects it, because its own `Display` is
 ///   `{:x}` over the parsed integer and so never produces one. Accepting
 ///   `0abc` here would mean the value read back off the wire (`abc`) did not
 ///   match the value configured, breaking the string comparison this type
-///   exists to make sound. It also excludes `0` itself, which zenoh reserves.
+///   exists to make sound. It also excludes `0` itself, which honez reserves.
 /// * **At most 32 digits.** See `MAX_CHARS`.
 ///
 /// So `RouterId::parse(s).map(|id| id.to_string()) == Ok(s)` for every accepted
@@ -68,18 +68,18 @@ impl From<RouterId> for String {
 }
 
 impl RouterId {
-    /// Parses a router id, rejecting anything zenoh would reject or render
+    /// Parses a router id, rejecting anything honez would reject or render
     /// back differently (see the type docs).
     pub fn parse(raw: &str) -> Result<Self> {
         let invalid = |reason: &str| {
-            Error::ConfigurationError(format!("invalid zenoh router id {raw:?}: {reason}"))
+            Error::ConfigurationError(format!("invalid honez router id {raw:?}: {reason}"))
         };
         if raw.is_empty() {
             return Err(invalid("must not be empty"));
         }
         if raw.len() > MAX_CHARS {
             return Err(invalid(&format!(
-                "must be at most {MAX_CHARS} hexadecimal digits (zenoh parses it as a 128-bit value)"
+                "must be at most {MAX_CHARS} hexadecimal digits (honez parses it as a 128-bit value)"
             )));
         }
         if !raw
@@ -87,12 +87,12 @@ impl RouterId {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
         {
             return Err(invalid(
-                "must contain only lowercase hexadecimal digits (zenoh rejects uppercase)",
+                "must contain only lowercase hexadecimal digits (honez rejects uppercase)",
             ));
         }
         if raw.starts_with('0') {
             return Err(invalid(
-                "must not start with '0' (zenoh rejects leading zeros and never prints one)",
+                "must not start with '0' (honez rejects leading zeros and never prints one)",
             ));
         }
         Ok(Self(raw.to_string()))
@@ -100,9 +100,9 @@ impl RouterId {
 
     /// Mints a fresh random router id.
     ///
-    /// 128 bits from the OS entropy source, which is the same width zenoh's own
+    /// 128 bits from the OS entropy source, which is the same width honez's own
     /// unpinned default uses, so pinning costs no collision resistance. The
-    /// `max(1)` excludes zero, the one value that would not round-trip (zenoh
+    /// `max(1)` excludes zero, the one value that would not round-trip (honez
     /// rejects `0`); it moves a single 1-in-2^128 outcome onto `1` rather than
     /// leaving a value this type promises never to produce.
     pub fn generate() -> Self {
@@ -130,7 +130,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parsing_accepts_the_forms_zenoh_renders() {
+    fn parsing_accepts_the_forms_honez_renders() {
         for accepted in ["1", "abc123", "7f3a9c1e", &"f".repeat(MAX_CHARS)] {
             let id = RouterId::parse(accepted)
                 .unwrap_or_else(|e| panic!("{accepted:?} should parse: {e}"));
@@ -143,13 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn parsing_rejects_what_zenoh_rejects_or_renders_differently() {
+    fn parsing_rejects_what_honez_rejects_or_renders_differently() {
         for rejected in [
             "",
-            // Uppercase: zenoh rejects it outright.
+            // Uppercase: honez rejects it outright.
             "ABC123",
             "7F3a",
-            // Leading zero: zenoh rejects it, and its own Display never emits one,
+            // Leading zero: honez rejects it, and its own Display never emits one,
             // so accepting it would break the round trip this type guarantees.
             "0abc",
             "0",
@@ -180,7 +180,7 @@ mod tests {
     }
 
     /// A persisted id is parsed as it is read: the serialized form is the plain
-    /// string, and a string zenoh would refuse never becomes a `RouterId`.
+    /// string, and a string honez would refuse never becomes a `RouterId`.
     #[test]
     fn serde_round_trips_and_rejects_on_read() {
         let id = RouterId::parse("7f3a9c1e").expect("valid");

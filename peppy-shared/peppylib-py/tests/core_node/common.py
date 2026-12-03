@@ -64,7 +64,7 @@ async def wait_until_reachable(messenger, service_name: str) -> None:
 
 
 async def start_router_and_runner(tmp_path: Path):
-    """Start an ephemeral zenoh router, build a `NodeRunner` pointed at it, and
+    """Start an ephemeral honez router, build a `NodeRunner` pointed at it, and
     return the router, the runner, and a server-side `MessengerHandle` the
     caller uses to spawn its stub listener.
 
@@ -77,7 +77,7 @@ async def start_router_and_runner(tmp_path: Path):
     router = await peppy_testing.EphemeralRouter.start()
     # The node runner opens its session under a workspace namespace; the standalone
     # config carries no workspace id, so it resolves to the `local`
-    # namespace. The stub server must open under that same namespace (zenoh
+    # namespace. The stub server must open under that same namespace (honez
     # sessions only interoperate when their namespaces match), or the runner's
     # service queries and topic subscriptions never reach the stub. Passing no
     # workspace id resolves to `local`, matching the runner.

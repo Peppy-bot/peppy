@@ -248,8 +248,8 @@ impl DaemonDefaults {
         keys: Arc<DaemonKeys>,
     ) -> Self {
         Self {
-            gossip: config.zenoh.gossip(),
-            subscriber_buffers: config.zenoh.subscriber_buffers(),
+            gossip: config.honez.gossip(),
+            subscriber_buffers: config.honez.subscriber_buffers(),
             daemon_grace_secs: config.lifecycle.daemon_grace_secs,
             shutdown_grace_secs: config.lifecycle.shutdown_grace_secs,
             namespace,
@@ -3349,8 +3349,8 @@ mod tests {
     #[test]
     fn from_peppy_config_external_uses_router_path_and_builtin_subscriber_buffers() {
         let config = PeppyConfig {
-            zenoh: daemon_config::peppy_config::ZenohConfig::External(
-                daemon_config::peppy_config::ExternalZenohConfig {
+            honez: daemon_config::peppy_config::HonezConfig::External(
+                daemon_config::peppy_config::ExternalHonezConfig {
                     endpoint: "tcp/router.example:7447".to_string(),
                 },
             ),

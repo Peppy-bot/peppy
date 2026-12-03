@@ -126,25 +126,25 @@ const CORE_NODE_NAME_SECTION_SNIPPET: &str = const_format::concatcp!(
 "#
 );
 
-/// The `zenoh.managed.local_nodes_topology` entry with its explanatory comment,
+/// The `honez.managed.local_nodes_topology` entry with its explanatory comment,
 /// indented for the `managed` block.
 const LOCAL_NODES_TOPOLOGY_FIELD_SNIPPET: &str = r#"      // How the nodes on this machine exchange data with each other.
-      //   "peer"   - Zenoh peer sessions with gossip: local nodes form direct
+      //   "peer"   - Honez peer sessions with gossip: local nodes form direct
       //              peer-to-peer links and data stops relaying through the
-      //              router. Peer sessions listen on all interfaces (zenoh 1.10
+      //              router. Peer sessions listen on all interfaces (honez 1.10
       //              gossips only non-loopback locators, so a loopback listener
       //              would never be advertised and no direct link could form),
       //              which makes the listener reachable from the network.
-      //   "router" - gossip off: all traffic relays through the central zenohd
+      //   "router" - gossip off: all traffic relays through the central honezd
       //              router, and node sessions open no listener at all.
-      // Traffic to and from other machines relays through the local zenohd router
+      // Traffic to and from other machines relays through the local honezd router
       // and its federation regardless of this setting.
       // Container nodes in a separate network namespace (Lima on macOS) always use
       // the router path regardless of this setting.
       local_nodes_topology: "peer",
 "#;
 
-/// The `zenoh.managed.subscriber_buffers.standard_buffer_size` entry, indented
+/// The `honez.managed.subscriber_buffers.standard_buffer_size` entry, indented
 /// for the `subscriber_buffers` block.
 const STANDARD_BUFFER_FIELD_SNIPPET: &str = const_format::concatcp!(
     "        standard_buffer_size: ",
@@ -152,7 +152,7 @@ const STANDARD_BUFFER_FIELD_SNIPPET: &str = const_format::concatcp!(
     ",\n"
 );
 
-/// The `zenoh.managed.subscriber_buffers.high_throughput_buffer_size` entry,
+/// The `honez.managed.subscriber_buffers.high_throughput_buffer_size` entry,
 /// indented for the `subscriber_buffers` block.
 const HIGH_THROUGHPUT_BUFFER_FIELD_SNIPPET: &str = const_format::concatcp!(
     "        high_throughput_buffer_size: ",
@@ -160,7 +160,7 @@ const HIGH_THROUGHPUT_BUFFER_FIELD_SNIPPET: &str = const_format::concatcp!(
     ",\n"
 );
 
-/// The whole `zenoh.managed.subscriber_buffers` block with its explanatory
+/// The whole `honez.managed.subscriber_buffers` block with its explanatory
 /// comment.
 const SUBSCRIBER_BUFFERS_SECTION_SNIPPET: &str = const_format::concatcp!(
     r"      // Subscriber channel buffer sizes (number of in-flight messages) per QoS
@@ -274,7 +274,7 @@ const RESOURCE_SERVERS_SECTION_SNIPPET: &str = const_format::concatcp!(
     "  },\n"
 );
 
-/// The whole `zenoh.managed` block. Every child setting is meaningful only
+/// The whole `honez.managed` block. Every child setting is meaningful only
 /// while peppy owns the router process.
 const MANAGED_SECTION_SNIPPET: &str = const_format::concatcp!(
     r"    // Settings peppy can only honor because it owns the router process. Replace
@@ -287,19 +287,19 @@ const MANAGED_SECTION_SNIPPET: &str = const_format::concatcp!(
     "    },\n"
 );
 
-/// The whole `zenoh` block, composed from its child snippets exactly like the
-/// template composes the top-level sections, so a splice into a partial `zenoh`
+/// The whole `honez` block, composed from its child snippets exactly like the
+/// template composes the top-level sections, so a splice into a partial `honez`
 /// block matches what a fresh template spells out.
-const ZENOH_SECTION_SNIPPET: &str = const_format::concatcp!(
-    r#"  // The zenoh messaging transport. Configure exactly one of two blocks:
+const HONEZ_SECTION_SNIPPET: &str = const_format::concatcp!(
+    r#"  // The honez messaging transport. Configure exactly one of two blocks:
   //   managed:  peppy starts, monitors, restarts, and stops its bundled
-  //             zenohd router, and every knob inside `managed` applies.
+  //             honezd router, and every knob inside `managed` applies.
   //   external: you run the router and peppy only dials it; peppy never
   //             starts, reconfigures, restarts, stops, or federates it,
   //             local nodes always relay through it, and the managed knobs
   //             do not exist. Spelled, in place of `managed`, as:
   //               external: { endpoint: "tcp/<host>:<port>" },
-  zenoh: {
+  honez: {
 "#,
     MANAGED_SECTION_SNIPPET,
     "  },\n"
@@ -311,7 +311,7 @@ const DEFAULT_PEPPY_CONFIG_TEMPLATE: &str = const_format::concatcp!(
     "{\n",
     CORE_NODE_NAME_SECTION_SNIPPET,
     "\n",
-    ZENOH_SECTION_SNIPPET,
+    HONEZ_SECTION_SNIPPET,
     "\n",
     LIFECYCLE_SECTION_SNIPPET,
     "\n",
@@ -333,10 +333,10 @@ const DEFAULT_PEPPY_CONFIG_TEMPLATE: &str = const_format::concatcp!(
 ///
 /// `Peer` keeps gossip on so co-located nodes form direct peer-to-peer links;
 /// `Router` turns gossip off so every node routes through the central
-/// `zenohd` and opens no listener. Peer sessions bind the wildcard address:
-/// zenoh 1.10 gossips only non-loopback locators, so a loopback listener
+/// `honezd` and opens no listener. Peer sessions bind the wildcard address:
+/// honez 1.10 gossips only non-loopback locators, so a loopback listener
 /// would never be advertised and no direct link could form. The wildcard
-/// bind makes the peer listener reachable from the network (the zenoh
+/// bind makes the peer listener reachable from the network (the honez
 /// transport is unauthenticated, like the router's own listener).
 /// Cross-machine traffic still relays through the routers and their
 /// federation; the workspace namespace isolates what any link may carry. The
@@ -404,7 +404,7 @@ impl Default for ResourceServers {
     }
 }
 
-/// Characters reserved by the Zenoh locator grammar (config, metadata, and
+/// Characters reserved by the Honez locator grammar (config, metadata, and
 /// fragment delimiters), rejected wherever Peppy embeds text into a locator.
 const RESERVED_LOCATOR_DELIMITERS: [char; 3] = ['#', ';', '='];
 
@@ -562,7 +562,7 @@ fn parse_dial_port(port: &str) -> Option<u16> {
 /// `#[serde(default)]` fills fields omitted from a partial `managed` block.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ManagedZenohConfig {
+pub struct ManagedHonezConfig {
     pub local_nodes_topology: LocalNodesTopology,
     #[serde(deserialize_with = "deserialize_subscriber_buffers")]
     pub subscriber_buffers: SubscriberBufferConfig,
@@ -571,7 +571,7 @@ pub struct ManagedZenohConfig {
 /// The operator-run router peppy dials without managing its process,
 /// configuration, topology, or federation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ExternalZenohConfig {
+pub struct ExternalHonezConfig {
     pub endpoint: String,
 }
 
@@ -589,24 +589,24 @@ pub struct MachineCertificatePaths {
     pub private_key: PathBuf,
 }
 
-/// The `zenoh` section holds exactly one transport mode. Managed-only knobs
+/// The `honez` section holds exactly one transport mode. Managed-only knobs
 /// exist only because peppy owns the bundled router. External mode always
 /// relays local nodes through the operator's router and leaves its federation
 /// to the operator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ZenohConfig {
-    Managed(ManagedZenohConfig),
-    External(ExternalZenohConfig),
+pub enum HonezConfig {
+    Managed(ManagedHonezConfig),
+    External(ExternalHonezConfig),
 }
 
-impl Default for ZenohConfig {
+impl Default for HonezConfig {
     fn default() -> Self {
-        Self::Managed(ManagedZenohConfig::default())
+        Self::Managed(ManagedHonezConfig::default())
     }
 }
 
-impl<'de> Deserialize<'de> for ZenohConfig {
+impl<'de> Deserialize<'de> for HonezConfig {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -636,18 +636,18 @@ impl<'de> Deserialize<'de> for ZenohConfig {
         let wire = Wire::deserialize(deserializer)?;
         if let Some(field) = wire.fields.keys().next() {
             return Err(serde::de::Error::custom(format!(
-                "unknown field `zenoh.{field}`; zenoh holds exactly one of `managed` or `external`"
+                "unknown field `honez.{field}`; honez holds exactly one of `managed` or `external`"
             )));
         }
 
         match (wire.managed, wire.external) {
             (Some(_), Some(_)) => Err(serde::de::Error::custom(
-                "zenoh.managed and zenoh.external are mutually exclusive; configure exactly one",
+                "honez.managed and honez.external are mutually exclusive; configure exactly one",
             )),
             (Some(managed), None) => serde_json::from_value(managed)
                 .map(Self::Managed)
-                .map_err(|error| serde::de::Error::custom(format!("zenoh.managed: {error}"))),
-            (None, Some(external)) => parse_external_zenoh(external)
+                .map_err(|error| serde::de::Error::custom(format!("honez.managed: {error}"))),
+            (None, Some(external)) => parse_external_honez(external)
                 .map(Self::External)
                 .map_err(serde::de::Error::custom),
             (None, None) => Ok(Self::default()),
@@ -655,22 +655,22 @@ impl<'de> Deserialize<'de> for ZenohConfig {
     }
 }
 
-fn parse_external_zenoh(
+fn parse_external_honez(
     value: serde_json::Value,
-) -> std::result::Result<ExternalZenohConfig, String> {
+) -> std::result::Result<ExternalHonezConfig, String> {
     let serde_json::Value::Object(mut fields) = value else {
         return Err(
-            "zenoh.external must be a block like { endpoint: \"tcp/<host>:<port>\" }".to_string(),
+            "honez.external must be a block like { endpoint: \"tcp/<host>:<port>\" }".to_string(),
         );
     };
     let endpoint = fields.remove("endpoint");
     if let Some(field) = fields.keys().next() {
-        return Err(format!("unknown field `zenoh.external.{field}`"));
+        return Err(format!("unknown field `honez.external.{field}`"));
     }
     match endpoint {
-        Some(serde_json::Value::String(endpoint)) => Ok(ExternalZenohConfig { endpoint }),
-        Some(_) => Err("zenoh.external.endpoint must be a string".to_string()),
-        None => Err("zenoh.external.endpoint is required".to_string()),
+        Some(serde_json::Value::String(endpoint)) => Ok(ExternalHonezConfig { endpoint }),
+        Some(_) => Err("honez.external.endpoint must be a string".to_string()),
+        None => Err("honez.external.endpoint is required".to_string()),
     }
 }
 
@@ -724,7 +724,7 @@ fn parse_machine_certificate(
     Ok(paths)
 }
 
-impl ZenohConfig {
+impl HonezConfig {
     /// Whether local node sessions may discover each other directly.
     pub fn gossip(&self) -> bool {
         match self {
@@ -743,7 +743,7 @@ impl ZenohConfig {
         }
     }
 
-    /// The full Zenoh locator peppy should dial in external mode.
+    /// The full Honez locator peppy should dial in external mode.
     pub fn external_endpoint(&self) -> Option<&str> {
         match self {
             Self::Managed(_) => None,
@@ -767,7 +767,7 @@ impl ZenohConfig {
                 for (field, value) in buffer_sizes {
                     if value == 0 {
                         return Err(cannot_parse_config(format!(
-                            "invalid zenoh.managed.subscriber_buffers.{field}: must be > 0"
+                            "invalid honez.managed.subscriber_buffers.{field}: must be > 0"
                         )));
                     }
                 }
@@ -775,7 +775,7 @@ impl ZenohConfig {
             }
             Self::External(config) => {
                 parse_endpoint(&config.endpoint, "tcp").map_err(|error| {
-                    cannot_parse_config(format!("invalid zenoh.external.endpoint: {error}"))
+                    cannot_parse_config(format!("invalid honez.external.endpoint: {error}"))
                 })?;
                 Ok(())
             }
@@ -816,17 +816,20 @@ where
 }
 
 /// The whole `peppy_config.json5` document. Every field is serde-defaulted so a
-/// partial or older file still parses; extra unknown keys are tolerated (this is
-/// a user-edited file, forward-compat beats strictness here).
+/// partial file still parses. A key that this document does not have fails the
+/// load and the message names it, as in the section `honez`: a section under a
+/// name that peppy does not read would otherwise be dropped with no word, and
+/// the daemon would run on the defaults of that section.
 ///
 /// Every DEFAULTED field must also serialize under `Default` (no
 /// `skip_serializing_if`): the schema-coverage pin in `completion` enumerates
 /// those settings by serializing this struct's default value, and a field it
 /// cannot see would escape the guarantee that older files gain every new
 /// default on upgrade. Required fields that exist only in a non-default tagged
-/// variant (currently `zenoh.external.endpoint`) are pinned separately and
+/// variant (currently `honez.external.endpoint`) are pinned separately and
 /// deliberately are not invented by completion.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PeppyConfig {
     /// Fixed core-node name for this daemon; `None` (the template's explicit
     /// `null`) derives the machine-specific default. Checked by `validate`
@@ -835,7 +838,7 @@ pub struct PeppyConfig {
     #[serde(default)]
     pub core_node_name: Option<String>,
     #[serde(default)]
-    pub zenoh: ZenohConfig,
+    pub honez: HonezConfig,
     #[serde(default)]
     pub lifecycle: LifecycleConfig,
     /// The PyPI mirror Python node builds download the PyPI files of their
@@ -899,7 +902,7 @@ impl PeppyConfig {
             )));
         }
 
-        self.zenoh.validate()?;
+        self.honez.validate()?;
 
         // The grace period must comfortably exceed the heartbeat interval and a
         // router restart, or a brief daemon blip would trip every node's
@@ -933,6 +936,13 @@ impl PeppyConfig {
 /// `ensure_default_repos`, which only warns on a bad repos file.
 pub fn load_or_create(peppy_dirs: &PeppyDirs) -> Result<PeppyConfig> {
     load_or_create_with_override(peppy_dirs, std::env::var_os(PEPPY_CONFIG_ENV))
+}
+
+/// Loads the `peppy_config.json5` of `peppy_dirs` as [`load_or_create`] does
+/// when [`PEPPY_CONFIG_ENV`] is not set. The daemon that a service manager
+/// starts reads this file, because the service gives it no such override.
+pub fn load_or_create_file(peppy_dirs: &PeppyDirs) -> Result<PeppyConfig> {
+    load_or_create_with_override(peppy_dirs, None)
 }
 
 /// Where the daemon reads its settings: the [`PEPPY_CONFIG_ENV`] override
@@ -982,7 +992,7 @@ fn load_or_create_with_override(
 
     let content = fs::read_to_string(&path)?;
     let config: PeppyConfig = serde_json5::from_str(&content)
-        .map_err(|e| cannot_parse_config(format!("{PEPPY_CONFIG_FILE}: {e}")))?;
+        .map_err(|e| cannot_parse_config(format!("{}: {e}", path.display())))?;
     // serde parses any numeric field, so a hand-edited 0 buffer size survives
     // the parse above; reject it before it reaches a bounded channel downstream.
     config.validate()?;
@@ -1063,8 +1073,8 @@ fn prefix_override_error(error: Error, origin: &str) -> Error {
 
 /// Enforces the read-only override contract using the same variant-aware
 /// completion table as on-disk completion. Managed overrides must spell every
-/// `zenoh.managed` leaf; external overrides need only their required external
-/// block and the settings outside `zenoh`.
+/// `honez.managed` leaf; external overrides need only their required external
+/// block and the settings outside `honez`.
 fn ensure_override_spells_out_every_setting(content: &str, origin: &str) -> Result<()> {
     let Some(completion) = completion::complete_config_content(content) else {
         return Ok(());
@@ -1186,10 +1196,10 @@ mod tests {
         }
     }
 
-    fn managed(config: &PeppyConfig) -> &ManagedZenohConfig {
-        match &config.zenoh {
-            ZenohConfig::Managed(managed) => managed,
-            ZenohConfig::External(_) => panic!("expected managed zenoh config"),
+    fn managed(config: &PeppyConfig) -> &ManagedHonezConfig {
+        match &config.honez {
+            HonezConfig::Managed(managed) => managed,
+            HonezConfig::External(_) => panic!("expected managed honez config"),
         }
     }
 
@@ -1197,7 +1207,7 @@ mod tests {
     /// field, and the file stays as it is.
     #[test]
     fn an_unknown_managed_setting_fails_loud_and_leaves_the_file() {
-        let content = r#"{ zenoh: { managed: {
+        let content = r#"{ honez: { managed: {
             federation: { connect_timeout_secs: 5 },
             local_nodes_topology: "router",
         } } }"#;
@@ -1205,8 +1215,26 @@ mod tests {
 
         let error = error_message(load_or_create(&peppy_dirs).unwrap_err());
         assert!(
-            error.contains("zenoh.managed: unknown field `federation`"),
+            error.contains("honez.managed: unknown field `federation`"),
             "{error}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    }
+
+    /// A top-level key that the document does not have fails the load and
+    /// names the key and the file, and the file stays as it is: a section
+    /// under another name is never dropped while the daemon runs on its
+    /// defaults.
+    #[test]
+    fn an_unknown_top_level_key_fails_loud_and_leaves_the_file() {
+        let content = r#"{ messaging: { external: { endpoint: "tcp/192.0.2.1:7447" } } }"#;
+        let (_tmp, peppy_dirs, path) = dirs_with_config(content);
+
+        let error = error_message(load_or_create_file(&peppy_dirs).unwrap_err());
+        assert!(error.contains("unknown field `messaging`"), "{error}");
+        assert!(
+            error.contains(&path.display().to_string()),
+            "the message names the file to edit: {error}"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
     }
@@ -1248,14 +1276,14 @@ mod tests {
 
         let message = error_message(load_override_config(&content).unwrap_err());
 
-        assert!(message.contains("zenoh.managed.subscriber_buffers.standard_buffer_size"));
+        assert!(message.contains("honez.managed.subscriber_buffers.standard_buffer_size"));
         assert!(message.contains("never completed with defaults"));
     }
 
     #[test]
     fn override_external_document_is_complete_without_managed_knobs() {
         let expected = PeppyConfig {
-            zenoh: ZenohConfig::External(ExternalZenohConfig {
+            honez: HonezConfig::External(ExternalHonezConfig {
                 endpoint: "tcp/router.internal:7448".to_string(),
             }),
             ..PeppyConfig::default()
@@ -1266,14 +1294,14 @@ mod tests {
     }
 
     #[test]
-    fn override_with_empty_zenoh_lists_the_managed_block() {
+    fn override_with_empty_honez_lists_the_managed_block() {
         let mut document = serde_json::to_value(PeppyConfig::default()).unwrap();
-        document["zenoh"] = serde_json::json!({});
+        document["honez"] = serde_json::json!({});
         let content = serde_json5::to_string(&document).unwrap();
 
         let message = error_message(load_override_config(&content).unwrap_err());
 
-        assert!(message.contains("zenoh.managed"));
+        assert!(message.contains("honez.managed"));
         assert!(message.contains("never completed with defaults"));
     }
 
@@ -1364,11 +1392,11 @@ mod tests {
 
     #[test]
     fn override_outdated_lists_missing_paths() {
-        let message = error_message(load_override_config(r"{ future_setting: true }").unwrap_err());
+        let message = error_message(load_override_config(r"{}").unwrap_err());
 
         assert!(message.contains("PEPPY_CONFIG (inline document)"));
         assert!(message.contains("core_node_name"));
-        assert!(message.contains("zenoh"));
+        assert!(message.contains("honez"));
         assert!(message.contains("lifecycle"));
         assert!(message.contains("pypi_mirror"));
         assert!(message.contains("otlp_endpoint"));
@@ -1381,7 +1409,7 @@ mod tests {
     #[test]
     fn outdated_check_runs_after_validation() {
         let content =
-            r"{ zenoh: { managed: { subscriber_buffers: { standard_buffer_size: 0 } } } }";
+            r"{ honez: { managed: { subscriber_buffers: { standard_buffer_size: 0 } } } }";
 
         let message = error_message(load_override_config(content).unwrap_err());
 
@@ -1479,14 +1507,14 @@ mod tests {
         let managed = managed(&cfg);
         assert_eq!(cfg.core_node_name, None);
         assert_eq!(managed.local_nodes_topology, LocalNodesTopology::Peer);
-        assert!(cfg.zenoh.gossip());
+        assert!(cfg.honez.gossip());
         assert!(!LocalNodesTopology::Router.gossip());
         assert_eq!(
-            cfg.zenoh.subscriber_buffers().standard_buffer_size,
+            cfg.honez.subscriber_buffers().standard_buffer_size,
             DEFAULT_STANDARD_BUFFER_SIZE
         );
         assert_eq!(
-            cfg.zenoh.subscriber_buffers().high_throughput_buffer_size,
+            cfg.honez.subscriber_buffers().high_throughput_buffer_size,
             DEFAULT_HIGH_THROUGHPUT_BUFFER_SIZE
         );
         assert_eq!(cfg.lifecycle.daemon_grace_secs, DEFAULT_DAEMON_GRACE_SECS);
@@ -1496,34 +1524,34 @@ mod tests {
         );
         assert_eq!(cfg.resource_servers.api, DEFAULT_API_URL);
         assert_eq!(
-            cfg.zenoh,
-            ZenohConfig::Managed(ManagedZenohConfig::default())
+            cfg.honez,
+            HonezConfig::Managed(ManagedHonezConfig::default())
         );
-        assert_eq!(cfg.zenoh.external_endpoint(), None);
+        assert_eq!(cfg.honez.external_endpoint(), None);
     }
 
     #[test]
     fn external_accessors_disable_managed_only_behavior() {
-        let zenoh = ZenohConfig::External(ExternalZenohConfig {
+        let honez = HonezConfig::External(ExternalHonezConfig {
             endpoint: "tcp/router.internal:7448".to_string(),
         });
 
-        assert!(!zenoh.gossip());
+        assert!(!honez.gossip());
         assert_eq!(
-            zenoh.subscriber_buffers(),
+            honez.subscriber_buffers(),
             SubscriberBufferConfig::default()
         );
-        assert_eq!(zenoh.external_endpoint(), Some("tcp/router.internal:7448"));
+        assert_eq!(honez.external_endpoint(), Some("tcp/router.internal:7448"));
     }
 
     #[test]
-    fn zenoh_defaults_to_managed_when_absent_or_empty() {
-        for content in ["{}", "{ zenoh: {} }"] {
+    fn honez_defaults_to_managed_when_absent_or_empty() {
+        for content in ["{}", "{ honez: {} }"] {
             let (_tmp, peppy_dirs, path) = dirs_with_config(content);
             let cfg = load_or_create(&peppy_dirs).unwrap();
             assert_eq!(
-                cfg.zenoh,
-                ZenohConfig::Managed(ManagedZenohConfig::default())
+                cfg.honez,
+                HonezConfig::Managed(ManagedHonezConfig::default())
             );
             let completed = fs::read_to_string(&path).unwrap();
             assert!(completed.contains("managed: {"));
@@ -1534,26 +1562,26 @@ mod tests {
         // An external block carries the exact dial endpoint downstream.
         let endpoint = "tcp/router.internal:7448";
         let (_tmp, peppy_dirs, _) = dirs_with_config(&format!(
-            r#"{{ zenoh: {{ external: {{ endpoint: "{endpoint}" }} }} }}"#
+            r#"{{ honez: {{ external: {{ endpoint: "{endpoint}" }} }} }}"#
         ));
         let cfg = load_or_create(&peppy_dirs).unwrap();
         assert_eq!(
-            cfg.zenoh,
-            ZenohConfig::External(ExternalZenohConfig {
+            cfg.honez,
+            HonezConfig::External(ExternalHonezConfig {
                 endpoint: endpoint.to_string(),
             })
         );
-        assert_eq!(cfg.zenoh.external_endpoint(), Some(endpoint));
+        assert_eq!(cfg.honez.external_endpoint(), Some(endpoint));
     }
 
     #[test]
     fn the_machine_certificate_of_the_operator_parses_in_every_router_mode() {
-        for zenoh in [
+        for honez in [
             "",
-            r#"zenoh: { external: { endpoint: "tcp/router.internal:7448" } },"#,
+            r#"honez: { external: { endpoint: "tcp/router.internal:7448" } },"#,
         ] {
             let (_tmp, peppy_dirs, _) = dirs_with_config(&format!(
-                r#"{{ {zenoh}
+                r#"{{ {honez}
                     machine_certificate: {{
                         trust_anchor: "/etc/peppy/ca.crt",
                         certificate: "/etc/peppy/machine.crt",
@@ -1569,7 +1597,7 @@ mod tests {
                     certificate: "/etc/peppy/machine.crt".into(),
                     private_key: "/etc/peppy/machine.key".into(),
                 }),
-                "{zenoh}"
+                "{honez}"
             );
         }
         let (_tmp, peppy_dirs, _) = dirs_with_config("{ machine_certificate: null }");
@@ -1604,7 +1632,7 @@ mod tests {
     }
 
     #[test]
-    fn external_zenoh_accepts_tcp_dial_locators() {
+    fn external_honez_accepts_tcp_dial_locators() {
         for endpoint in [
             "tcp/127.0.0.1:7448",
             "tcp/localhost:1",
@@ -1612,15 +1640,15 @@ mod tests {
             "tcp/[::1]:65535",
             "tcp/[2001:db8::1]:7448",
         ] {
-            let content = format!(r#"{{ zenoh: {{ external: {{ endpoint: "{endpoint}" }} }} }}"#);
+            let content = format!(r#"{{ honez: {{ external: {{ endpoint: "{endpoint}" }} }} }}"#);
             let (_tmp, peppy_dirs, _) = dirs_with_config(&content);
             let config = load_or_create(&peppy_dirs).unwrap();
-            assert_eq!(config.zenoh.external_endpoint(), Some(endpoint));
+            assert_eq!(config.honez.external_endpoint(), Some(endpoint));
         }
     }
 
     #[test]
-    fn invalid_external_zenoh_endpoints_fail_loud_and_leave_files_untouched() {
+    fn invalid_external_honez_endpoints_fail_loud_and_leave_files_untouched() {
         for (endpoint, expected_message) in [
             ("", "must not be empty"),
             (
@@ -1674,12 +1702,12 @@ mod tests {
                 "metadata and endpoint configuration are not supported",
             ),
         ] {
-            let content = format!(r#"{{ zenoh: {{ external: {{ endpoint: "{endpoint}" }} }} }}"#);
+            let content = format!(r#"{{ honez: {{ external: {{ endpoint: "{endpoint}" }} }} }}"#);
             let (_tmp, peppy_dirs, path) = dirs_with_config(&content);
 
             let message = error_message(load_or_create(&peppy_dirs).unwrap_err());
             assert!(
-                message.contains("zenoh.external.endpoint") && message.contains(expected_message),
+                message.contains("honez.external.endpoint") && message.contains(expected_message),
                 "expected an external endpoint error for {endpoint:?}, got: {message}"
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), content);
@@ -1715,23 +1743,23 @@ mod tests {
     }
 
     #[test]
-    fn exactly_one_zenoh_variant_is_enforced() {
+    fn exactly_one_honez_variant_is_enforced() {
         for (content, expected) in [
             (
-                r#"{ zenoh: { managed: {}, external: { endpoint: "tcp/127.0.0.1:7448" } } }"#,
-                "zenoh.managed and zenoh.external are mutually exclusive; configure exactly one",
+                r#"{ honez: { managed: {}, external: { endpoint: "tcp/127.0.0.1:7448" } } }"#,
+                "honez.managed and honez.external are mutually exclusive; configure exactly one",
             ),
             (
-                r"{ zenoh: { external: {} } }",
-                "zenoh.external.endpoint is required",
+                r"{ honez: { external: {} } }",
+                "honez.external.endpoint is required",
             ),
             (
-                r#"{ zenoh: { external: "tcp/127.0.0.1:7448" } }"#,
-                "zenoh.external must be a block like { endpoint: \"tcp/<host>:<port>\" }",
+                r#"{ honez: { external: "tcp/127.0.0.1:7448" } }"#,
+                "honez.external must be a block like { endpoint: \"tcp/<host>:<port>\" }",
             ),
             (
-                r"{ zenoh: { external: { endpoint: 7448 } } }",
-                "zenoh.external.endpoint must be a string",
+                r"{ honez: { external: { endpoint: 7448 } } }",
+                "honez.external.endpoint must be a string",
             ),
         ] {
             let (_tmp, peppy_dirs, path) = dirs_with_config(content);
@@ -1747,9 +1775,9 @@ mod tests {
     #[test]
     fn external_unknown_fields_fail_loud() {
         for content in [
-            r"{ zenoh: { external: { future_router_option: { enabled: true } } } }",
+            r"{ honez: { external: { future_router_option: { enabled: true } } } }",
             r#"{
-  zenoh: {
+  honez: {
     external: {
       endpoint: "tcp/router.internal:7448",
       future_router_option: { enabled: true },
@@ -1760,7 +1788,7 @@ mod tests {
             let (_tmp, peppy_dirs, path) = dirs_with_config(content);
             let message = error_message(load_or_create(&peppy_dirs).unwrap_err());
             assert!(
-                message.contains("unknown field `zenoh.external.future_router_option`"),
+                message.contains("unknown field `honez.external.future_router_option`"),
                 "expected an unknown external field error for {content}, got: {message}"
             );
             assert_eq!(fs::read_to_string(path).unwrap(), content);
@@ -1768,19 +1796,19 @@ mod tests {
     }
 
     #[test]
-    fn zenoh_unknown_fields_fail_loud_and_leave_files_untouched() {
+    fn honez_unknown_fields_fail_loud_and_leave_files_untouched() {
         for (content, expected_message) in [
             (
-                r"{ zenoh: { future_transport_option: true } }",
-                "unknown field `zenoh.future_transport_option`; zenoh holds exactly one of `managed` or `external`",
+                r"{ honez: { future_transport_option: true } }",
+                "unknown field `honez.future_transport_option`; honez holds exactly one of `managed` or `external`",
             ),
             (
-                r"{ zenoh: { managed: { subscriber_buffers: { standard_buffer_sze: 64 } } } }",
-                "zenoh.managed: unknown field `standard_buffer_sze`",
+                r"{ honez: { managed: { subscriber_buffers: { standard_buffer_sze: 64 } } } }",
+                "honez.managed: unknown field `standard_buffer_sze`",
             ),
             (
-                r"{ zenoh: { managed: { federation_timeout_secs: 5 } } }",
-                "zenoh.managed: unknown field `federation_timeout_secs`",
+                r"{ honez: { managed: { federation_timeout_secs: 5 } } }",
+                "honez.managed: unknown field `federation_timeout_secs`",
             ),
         ] {
             let (_tmp, peppy_dirs, path) = dirs_with_config(content);
@@ -1800,7 +1828,7 @@ mod tests {
         // (null = derive the default), and a second load parses to the same
         // config without rewriting the file again.
         let (_tmp, peppy_dirs, path) =
-            dirs_with_config(r#"{ zenoh: { managed: { local_nodes_topology: "router" } } }"#);
+            dirs_with_config(r#"{ honez: { managed: { local_nodes_topology: "router" } } }"#);
         let cfg = load_or_create(&peppy_dirs).unwrap();
         assert_eq!(cfg.core_node_name, None);
         let completed = fs::read_to_string(&path).unwrap();
@@ -2218,7 +2246,7 @@ mod tests {
         // Omitted blocks still fall back to their defaults.
         assert_eq!(managed(&cfg).local_nodes_topology, LocalNodesTopology::Peer);
         assert_eq!(
-            cfg.zenoh.subscriber_buffers(),
+            cfg.honez.subscriber_buffers(),
             SubscriberBufferConfig::default()
         );
     }
@@ -2230,11 +2258,11 @@ mod tests {
     fn out_of_range_values_fail_loud_and_leave_the_file() {
         for (content, field) in [
             (
-                r"{ zenoh: { managed: { subscriber_buffers: { standard_buffer_size: 0 } } } }",
+                r"{ honez: { managed: { subscriber_buffers: { standard_buffer_size: 0 } } } }",
                 "standard_buffer_size",
             ),
             (
-                r"{ zenoh: { managed: { subscriber_buffers: { high_throughput_buffer_size: 0 } } } }",
+                r"{ honez: { managed: { subscriber_buffers: { high_throughput_buffer_size: 0 } } } }",
                 "high_throughput_buffer_size",
             ),
             (
@@ -2288,7 +2316,7 @@ mod tests {
     #[test]
     fn completes_missing_fields_while_preserving_user_values() {
         let (_tmp, peppy_dirs, path) = dirs_with_config(
-            r#"{ zenoh: { managed: { local_nodes_topology: "router" } }, lifecycle: { daemon_grace_secs: 45 } }"#,
+            r#"{ honez: { managed: { local_nodes_topology: "router" } }, lifecycle: { daemon_grace_secs: 45 } }"#,
         );
 
         let cfg = load_or_create(&peppy_dirs).unwrap();
@@ -2302,7 +2330,7 @@ mod tests {
             DEFAULT_SHUTDOWN_GRACE_SECS
         );
         assert_eq!(
-            cfg.zenoh.subscriber_buffers(),
+            cfg.honez.subscriber_buffers(),
             SubscriberBufferConfig::default()
         );
 
@@ -2332,7 +2360,7 @@ mod tests {
     #[test]
     fn old_release_file_gains_every_current_schema_leaf() {
         let (_tmp, peppy_dirs, path) = dirs_with_config(
-            r#"{ zenoh: { managed: { local_nodes_topology: "router" } }, lifecycle: { daemon_grace_secs: 45 } }"#,
+            r#"{ honez: { managed: { local_nodes_topology: "router" } }, lifecycle: { daemon_grace_secs: 45 } }"#,
         );
 
         load_or_create(&peppy_dirs).unwrap();
@@ -2355,7 +2383,7 @@ mod tests {
 
         // The old release's values survived the completion.
         assert_eq!(
-            doc["zenoh"]["managed"]["local_nodes_topology"],
+            doc["honez"]["managed"]["local_nodes_topology"],
             serde_json::json!("router")
         );
         assert_eq!(doc["lifecycle"]["daemon_grace_secs"], serde_json::json!(45));
@@ -2368,21 +2396,21 @@ mod tests {
     #[test]
     fn parses_partial_file_filling_defaults() {
         let (_tmp, peppy_dirs, _) =
-            dirs_with_config(r#"{ zenoh: { managed: { local_nodes_topology: "router" } } }"#);
+            dirs_with_config(r#"{ honez: { managed: { local_nodes_topology: "router" } } }"#);
 
         let cfg = load_or_create(&peppy_dirs).unwrap();
         assert_eq!(
             managed(&cfg).local_nodes_topology,
             LocalNodesTopology::Router
         );
-        assert!(!cfg.zenoh.gossip());
+        assert!(!cfg.honez.gossip());
         // A missing subscriber-buffers block falls back to the built-in defaults.
         assert_eq!(
-            cfg.zenoh.subscriber_buffers().standard_buffer_size,
+            cfg.honez.subscriber_buffers().standard_buffer_size,
             DEFAULT_STANDARD_BUFFER_SIZE
         );
         assert_eq!(
-            cfg.zenoh.subscriber_buffers().high_throughput_buffer_size,
+            cfg.honez.subscriber_buffers().high_throughput_buffer_size,
             DEFAULT_HIGH_THROUGHPUT_BUFFER_SIZE
         );
     }
@@ -2399,7 +2427,7 @@ mod tests {
     fn round_trips_custom_config() {
         let custom = PeppyConfig {
             core_node_name: Some("lab-bench-1".to_string()),
-            zenoh: ZenohConfig::Managed(ManagedZenohConfig {
+            honez: HonezConfig::Managed(ManagedHonezConfig {
                 local_nodes_topology: LocalNodesTopology::Router,
                 subscriber_buffers: SubscriberBufferConfig {
                     standard_buffer_size: 64,
@@ -2446,7 +2474,7 @@ mod tests {
 
     #[test]
     fn malformed_file_fails_loud_and_is_left_untouched() {
-        let malformed = r#"{ zenoh: { managed: { local_nodes_topology: "router", subscriber_buffers: { standard_buffer_size: "not a number" } } } }"#;
+        let malformed = r#"{ honez: { managed: { local_nodes_topology: "router", subscriber_buffers: { standard_buffer_size: "not a number" } } } }"#;
         let (_tmp, peppy_dirs, path) = dirs_with_config(malformed);
 
         let err = load_or_create(&peppy_dirs).unwrap_err();
@@ -2462,13 +2490,13 @@ mod tests {
     #[test]
     fn accepts_minimal_nonzero_buffer_sizes() {
         let (_tmp, peppy_dirs, _) = dirs_with_config(
-            r"{ zenoh: { managed: { subscriber_buffers: { standard_buffer_size: 1, high_throughput_buffer_size: 1 } } } }",
+            r"{ honez: { managed: { subscriber_buffers: { standard_buffer_size: 1, high_throughput_buffer_size: 1 } } } }",
         );
 
         let cfg = load_or_create(&peppy_dirs).unwrap();
-        assert_eq!(cfg.zenoh.subscriber_buffers().standard_buffer_size, 1);
+        assert_eq!(cfg.honez.subscriber_buffers().standard_buffer_size, 1);
         assert_eq!(
-            cfg.zenoh.subscriber_buffers().high_throughput_buffer_size,
+            cfg.honez.subscriber_buffers().high_throughput_buffer_size,
             1
         );
     }
@@ -2479,7 +2507,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let (_tmp, peppy_dirs, path) =
-            dirs_with_config(r#"{ zenoh: { managed: { local_nodes_topology: "router" } } }"#);
+            dirs_with_config(r#"{ honez: { managed: { local_nodes_topology: "router" } } }"#);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
 
         load_or_create(&peppy_dirs).unwrap();
@@ -2506,7 +2534,7 @@ mod tests {
         let real = tmp.path().join("dotfiles_peppy.json5");
         fs::write(
             &real,
-            r#"{ zenoh: { managed: { local_nodes_topology: "router" } } }"#,
+            r#"{ honez: { managed: { local_nodes_topology: "router" } } }"#,
         )
         .unwrap();
         let link = conf_dir.join(PEPPY_CONFIG_FILE);

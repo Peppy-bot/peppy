@@ -1,28 +1,28 @@
 //! Public channel-address templates, pinned to the real wire builders.
 //!
-//! `platform-backend`'s AsyncAPI generator needs to render the zenoh
+//! `platform-backend`'s AsyncAPI generator needs to render the honez
 //! key-expression grammar with *placeholder* identity slots (the AsyncAPI
 //! channel parameters `{coreNode}`, `{clientCoreNode}`, `{daemonInstance}`,
-//! `{clientInstance}`, `{linkId}`, `{goalId}`). Nothing in `zenoh_format`
+//! `{clientInstance}`, `{linkId}`, `{goalId}`). Nothing in `honez_format`
 //! is public, so these thin helpers expose the grammar without letting the
 //! generator hand-roll key expressions.
 //!
 //! The complex part of each shape (the service-root / action-root) is
-//! delegated to the shared `zenoh_format::service_root` /
-//! `zenoh_format::action_root` builders, so this module never
+//! delegated to the shared `honez_format::service_root` /
+//! `honez_format::action_root` builders, so this module never
 //! duplicates that grammar. The surrounding identity-slot arrangement is
 //! formatted here and pinned, byte-for-byte, against the corresponding
-//! `ZenohWireFormat` builder by the tests below.
+//! `HonezWireFormat` builder by the tests below.
 //!
 //! All slots are inserted verbatim: any string that is a valid keyexpr
 //! segment (which the `{curly}` AsyncAPI parameters are: no `/`, `@`, and
 //! not a reserved `*`/`_` sentinel) renders unchanged.
 
-use super::zenoh_format::{SINGLE_CHUNK_WILDCARD, action_root, service_root};
+use super::honez_format::{SINGLE_CHUNK_WILDCARD, action_root, service_root};
 use super::{SenderTarget, ServiceKind};
 
 /// Fully-addressed service channel key expression, mirroring
-/// `super::zenoh_format::ZenohWireFormat::service_reply_keyexpr`:
+/// `super::honez_format::HonezWireFormat::service_reply_keyexpr`:
 /// `{to_core}/{from_core}/{to_instance}/{from_instance}/{service_root}`.
 ///
 /// * `to_core` / `to_instance`: the producer (daemon) identity the caller
@@ -53,7 +53,7 @@ pub fn service_channel_address(
 }
 
 /// Topic publish channel key expression for a non-pairing `target`, mirroring
-/// `super::zenoh_format::ZenohWireFormat::topic_publish`:
+/// `super::honez_format::HonezWireFormat::topic_publish`:
 /// `*/{as_core}/*/{as_instance}/topic/{discriminator}/{name}/{tag}/{link_id}/{topic_name}`.
 ///
 /// The two leading wildcards are the subscriber identity slots, which this
@@ -77,7 +77,7 @@ pub fn topic_channel_address(
 }
 
 /// Per-goal action feedback publish channel key expression, mirroring
-/// `super::zenoh_format::ZenohWireFormat::action_feedback_publish`:
+/// `super::honez_format::HonezWireFormat::action_feedback_publish`:
 /// `*/{bound_core}/*/{as_instance}/{action_root}/feedback/{as_instance}/{goal_id}`.
 ///
 /// `bound_core` / `as_instance` are the producer's (daemon's) identity;
@@ -99,8 +99,8 @@ pub fn action_feedback_channel_address(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::honez_format::HonezWireFormat;
     use crate::wire::test_support::node;
-    use crate::wire::zenoh_format::ZenohWireFormat;
     use crate::wire::{ActionWireReceiver, ServiceWireReceiver, TopicWireSender};
 
     /// The service helper must equal both a hand-written golden key expression
@@ -137,7 +137,7 @@ mod tests {
                     .unwrap();
             assert_eq!(
                 rendered,
-                ZenohWireFormat::service_reply_keyexpr(&receiver, "_", "dstcore", "dstinst"),
+                HonezWireFormat::service_reply_keyexpr(&receiver, "_", "dstcore", "dstinst"),
                 "reply-builder mismatch for {kind:?}",
             );
         }
@@ -155,7 +155,7 @@ mod tests {
 
         let sender =
             TopicWireSender::new("daemoncore", "daemoninst", target, Some("_"), "clock").unwrap();
-        assert_eq!(rendered, ZenohWireFormat::topic_publish(&sender));
+        assert_eq!(rendered, HonezWireFormat::topic_publish(&sender));
     }
 
     /// The feedback helper must equal the golden and the real
@@ -180,7 +180,7 @@ mod tests {
             ActionWireReceiver::new("daemoncore", "daemoninst", target, "stack_launch").unwrap();
         assert_eq!(
             rendered,
-            ZenohWireFormat::action_feedback_publish(&receiver, "_", "goal-123"),
+            HonezWireFormat::action_feedback_publish(&receiver, "_", "goal-123"),
         );
     }
 

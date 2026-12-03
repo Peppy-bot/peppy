@@ -185,7 +185,7 @@ fn time_call_proofs(warmup: u64, samples: u64) -> latency_report::stats::Summary
 fn print_environment() {
     let env = CpuEnvironment::detect();
     println!("\nenv: {}", env.summary_line());
-    // Nodes run as Zenoh peers: after gossip via the seed router they exchange
+    // Nodes run as Honez peers: after gossip via the seed router they exchange
     // data over direct peer-to-peer links rather than relaying through the
     // router. The publish path does not use shared memory.
     println!("transport: peer (gossip discovery, shm=off)");

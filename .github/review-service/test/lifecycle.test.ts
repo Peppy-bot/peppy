@@ -524,7 +524,8 @@ describe("the order of the reports of one set", () => {
     ]);
     expect(harness.github.standingApprovals("peppy", 12)).toHaveLength(1);
     expect(harness.github.standingApprovals("nodes-hub", 7)).toHaveLength(1);
-    expect(harness.github.commentsOf("peppy", 12)[0]?.body).toContain('"status":"success"');
+    expect(harness.github.commentsOf("peppy", 12)[0]?.body).toContain(", round 1, head `aaaaaaa`.");
+    expect(harness.github.commentsOf("peppy", 12)[0]?.body).not.toContain("did not complete");
   });
 
   it("answers a failed report of the run of an earlier round with that round, and does the updates of the newest round", async () => {

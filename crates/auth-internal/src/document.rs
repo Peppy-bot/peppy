@@ -2,7 +2,7 @@
 //! ([`crate::storage`]), the enrollment record ([`crate::enrollment`]) and the
 //! selection ([`crate::selection`]). Each one carries a schema version, and there
 //! is one reader per document, for one version: a file of another version is
-//! rejected, and the message names the command that writes the document anew.
+//! rejected, and the message names what the user does to write the document anew.
 
 use std::path::Path;
 
@@ -18,8 +18,9 @@ pub(crate) trait Versioned {
     /// The kind of document, as a message names it: `credentials`,
     /// `enrollment`, `selection`.
     const WHAT: &'static str;
-    /// The command that writes the document anew.
-    const REMEDY: &'static str;
+    /// What the user does when the document at `path` cannot be read, so that
+    /// a command writes it anew.
+    fn remedy(path: &Path) -> String;
 
     /// The version the file carries; `0` when it carries none.
     fn version(&self) -> u32;
@@ -36,19 +37,19 @@ pub(crate) fn load<T: DeserializeOwned + Versioned>(path: &Path) -> Result<Optio
     };
     let document: T = serde_json5::from_str(&content).map_err(|e| {
         Error::Auth(format!(
-            "failed to parse {}: {e}; run `{}` again",
+            "failed to parse {}: {e}; {}",
             path.display(),
-            T::REMEDY
+            T::remedy(path)
         ))
     })?;
     if document.version() != T::VERSION {
         return Err(Error::Auth(format!(
-            "{} file {} is an unsupported format (v{}, expected v{}); run `{}` again",
+            "{} file {} is an unsupported format (v{}, expected v{}); {}",
             T::WHAT,
             path.display(),
             document.version(),
             T::VERSION,
-            T::REMEDY
+            T::remedy(path)
         )));
     }
     Ok(Some(document))

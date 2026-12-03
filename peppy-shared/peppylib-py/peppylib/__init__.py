@@ -81,7 +81,7 @@ from ._peppylib.messaging import (  # type: ignore[import-not-found]
     TopicBuffer,
     TopicMessenger,
     TopicPublisher,
-    ZenohdInstance,
+    HonezdInstance,
 )
 from ._peppylib.messaging.actions import (  # type: ignore[import-not-found]
     ActionMessenger,
@@ -135,7 +135,7 @@ __all__ = [
     "TopicMessenger",
     "TopicPublisher",
     "TopicRetention",
-    "ZenohdInstance",
+    "HonezdInstance",
     "__version__",
     "clock",
     "datastore",

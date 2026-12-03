@@ -57,9 +57,9 @@ fn setup_env(peppy: &Path, node_dir: &Path) -> NodeSetup {
 
     let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
     let serve = rt
-        .block_on(ServeCommandEmulation::with_zenoh())
+        .block_on(ServeCommandEmulation::with_honez())
         .expect("failed to start serve emulation");
-    // Allow the Zenoh router and core-node service subscriptions to stabilize
+    // Allow the Honez router and core-node service subscriptions to stabilize
     // before spawning peppy subprocesses that open new sessions.
     std::thread::sleep(std::time::Duration::from_millis(200));
     let daemon_root = serve.temp_dir().to_path_buf();
@@ -342,7 +342,7 @@ fn run_cargo_node_tests(node_dir: &Path, snippet_name: &str) -> Output {
         .env("CARGO_TARGET_DIR", &target_dir)
         .current_dir(node_dir)
         .stdin(Stdio::null());
-    forward_resolved_zenohd(&mut command);
+    forward_resolved_honezd(&mut command);
     command
         .output()
         .expect("failed to invoke cargo test on snippet node")
@@ -375,20 +375,20 @@ fn run_pytest_node_tests(node_dir: &Path) -> Output {
         .args(["run", "--group", "dev", "pytest"])
         .current_dir(node_dir)
         .stdin(Stdio::null());
-    forward_resolved_zenohd(&mut command);
+    forward_resolved_honezd(&mut command);
     command
         .output()
         .expect("failed to invoke uv run pytest on snippet node")
 }
 
-/// Forwards the zenohd binary this test toolchain resolved to the node test
-/// suite via `PEPPY_ZENOHD_PATH`: the generated harness starts an ephemeral
+/// Forwards the honezd binary this test toolchain resolved to the node test
+/// suite via `PEPPY_HONEZD_PATH`: the generated harness starts an ephemeral
 /// router per test, and the snippet's vendored pmi is built without
-/// `build_zenoh`, so inside the test environment (no `peppy` on PATH) it has
+/// `build_honez`, so inside the test environment (no `peppy` on PATH) it has
 /// nothing else to resolve.
-fn forward_resolved_zenohd(command: &mut Command) {
-    if let Some(zenohd) = pmi::ZenohdFacade::resolved_zenohd_binary() {
-        command.env(pmi::ZENOHD_PATH_VAR, zenohd);
+fn forward_resolved_honezd(command: &mut Command) {
+    if let Some(honezd) = pmi::HonezdFacade::resolved_honezd_binary() {
+        command.env(pmi::HONEZD_PATH_VAR, honezd);
     }
 }
 

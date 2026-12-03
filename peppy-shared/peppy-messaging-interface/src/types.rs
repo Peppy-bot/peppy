@@ -3,23 +3,23 @@ use super::call_proof::{CallProof, SignedCall};
 use super::error::Result;
 use super::failure::Failure;
 use super::topic_stats::TopicMeters;
-use super::wire::zenoh_format::{ServiceReplyAttachment, ZenohWireFormat};
+use super::wire::honez_format::{HonezWireFormat, ServiceReplyAttachment};
 use super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceReplyKind,
     ServiceWireReceiver, ServiceWireSender, TopicWireReceiver, TopicWireSender,
 };
 use config::namespace::Namespace;
 use config::node::{QoSProfile, TopicRetention};
+#[cfg(feature = "honez")]
+use honez::bytes::ZBytes;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::net::SocketAddr;
-#[cfg(feature = "zenoh")]
-use zenoh::bytes::ZBytes;
 
-#[cfg(feature = "zenoh")]
-use super::adapters::zenoh::{ZenohAdapter, ZenohPublisher};
+#[cfg(feature = "honez")]
+use super::adapters::honez::{HonezAdapter, HonezPublisher};
 #[cfg(feature = "router")]
-use super::zenohd::{RouterHealthChecker, RouterLinksProbe};
+use super::honezd::{RouterHealthChecker, RouterLinksProbe};
 
 /// QoS settings for publishing messages
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,13 +247,13 @@ impl From<QoSProfile> for SubscriberQoS {
 }
 
 /// Sentinel used by adapters when [`MessengerBackend::call_service`] is
-/// invoked with `timeout: None`. Zenoh's `get` builder demands a finite
+/// invoked with `timeout: None`. Honez's `get` builder demands a finite
 /// `Duration`; one day is far longer than any in-process or interactive
 /// test wait, so it stands in for "wait indefinitely" without forcing
 /// each adapter to track its own value.
 ///
 /// The window must also cover the slowest legitimate user service handler:
-/// once the consumer receives `Ack`, the zenoh query must stay open long
+/// once the consumer receives `Ack`, the honez query must stay open long
 /// enough for the producer's `Response` reply. Shortening this would
 /// silently cap how long a service handler may run.
 pub(crate) const NO_TIMEOUT_SENTINEL: std::time::Duration = std::time::Duration::from_hours(24);
@@ -266,14 +266,14 @@ pub(crate) const NO_TIMEOUT_SENTINEL: std::time::Duration = std::time::Duration:
 /// waiting when it passes and reports the outcome. The wire lifetime is the
 /// transport's: every hop (the calling session, the router, the producer's
 /// session) keeps the query pending until it completes or the lifetime ends,
-/// and once it ends zenoh sends its own `Timeout` error reply, rejects any
+/// and once it ends honez sends its own `Timeout` error reply, rejects any
 /// later reply as unknown, and logs the rejection at every hop. Letting the
 /// lifetime outlive the deadline by this grace means a reply that lands after
 /// the caller gave up is delivered to the dropped reply stream and discarded
 /// quietly, so a producer that stalled for a few seconds (a swapped-out
 /// container VM, a saturated host) costs the caller one missed call and
 /// nothing else. Only a query that stays unanswered past the grace is a
-/// transport anomaly that zenoh reports. Ten seconds is zenoh's own default
+/// transport anomaly that honez reports. Ten seconds is honez's own default
 /// query lifetime.
 pub(crate) const LATE_REPLY_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -290,16 +290,16 @@ pub(crate) fn service_query_lifetime(timeout: Option<std::time::Duration>) -> st
 ///
 /// All methods take addressing structs from `crate::wire` rather than raw
 /// keyexpressions. Each adapter is responsible for formatting them into its
-/// own wire form internally. Only `wire::zenoh_format` is authorized to
+/// own wire form internally. Only `wire::honez_format` is authorized to
 /// produce raw keyexpressions.
 pub trait MessengerBackend {
     /// Initialize the pubsub session.
     fn start_session(&mut self) -> impl Future<Output = Result<()>> + Send;
 
     /// Gracefully shuts down the pubsub session. For transports with a separate
-    /// router process (e.g. Zenoh) this MUST be called while the router is
+    /// router process (e.g. Honez) this MUST be called while the router is
     /// still reachable: the close handshake undeclares every face on the
-    /// router side, and skipping it leaves zenoh logging `Undefined face
+    /// router side, and skipping it leaves honez logging `Undefined face
     /// context` when the session Drop later tries to close over a dead
     /// transport.
     fn stop_session(&mut self) -> impl Future<Output = Result<()>> + Send;
@@ -318,7 +318,7 @@ pub trait MessengerBackend {
     ) -> impl Future<Output = Result<Subscription>> + Send;
 
     /// Publish a one-shot topic message. `is_primary` rides on the topic
-    /// attachment (see `TopicAttachment` in `wire::zenoh_format`): a
+    /// attachment (see `TopicAttachment` in `wire::honez_format`): a
     /// subscriber that wildcards the `link_id` slot drops a publish marked
     /// secondary. The session numbers the messages it publishes on one key as
     /// one stream until it stops. Refused on a topic the session retains.
@@ -345,7 +345,7 @@ pub trait MessengerBackend {
     /// response, possibly fanned out across multiple matching producers).
     /// `kind` rides on the query attachment so the producer can
     /// discriminate user requests from discovery probes without inspecting
-    /// payload bytes. Query/reply correlation is internal to Zenoh, so no
+    /// payload bytes. Query/reply correlation is internal to Honez, so no
     /// `request_id` is threaded through the wire format. `timeout` is how long
     /// the caller waits for a reply; the query itself stays open on the wire
     /// for `service_query_lifetime` of it, which outlives the caller's
@@ -481,7 +481,7 @@ pub trait MessengerBackend {
 }
 
 /// Opaque drop-guard returned by adapters. The handle's `Drop` releases the
-/// backing messenger entity (zenoh's `Subscriber<()>` / `Queryable<()>`,
+/// backing messenger entity (honez's `Subscriber<()>` / `Queryable<()>`,
 /// which undeclare on drop; or [`AbortOnDrop`] for the mock adapter, which
 /// drives the messaging surface with a spawned forwarder task).
 ///
@@ -509,12 +509,12 @@ impl Drop for AbortOnDrop {
 }
 
 /// Caller-side handle for a topic or goal-feedback subscription. The
-/// adapter-owned `_guard` keeps the underlying messenger entity (zenoh
+/// adapter-owned `_guard` keeps the underlying messenger entity (honez
 /// `Subscriber<()>`, mock registration token, etc.) alive for the lifetime of
 /// this struct and releases it cleanly on drop.
 ///
 /// The channel is a `flume` channel rather than `tokio::sync::mpsc` because
-/// zenoh's reception callback runs synchronously inside zenoh's tokio
+/// honez's reception callback runs synchronously inside honez's tokio
 /// runtime, where `tokio::sync::mpsc::Sender::blocking_send` panics. A
 /// topic's channel is bounded. With [`TopicBuffer::Backpressure`] a full one
 /// blocks the reception thread, which carries the backpressure to the
@@ -585,7 +585,7 @@ pub struct ClientPresence {
 ///
 /// The two variants are genuinely different observations, not one observation
 /// with a flag, which is why this is a type rather than an `Option`. A
-/// namespaced session never sees its own prefix (zenoh prepends it on egress
+/// namespaced session never sees its own prefix (honez prepends it on egress
 /// and strips it on ingress), so [`Self::Session`] is the only scope such a
 /// session can express. A namespace-free observer sees keys exactly as they
 /// travel the wire, prefix included, and so must name the workspace it wants
@@ -712,12 +712,12 @@ impl CoreNodePresenceList {
 
 /// Server-side handle yielded by [`MessengerBackend::listen_service`] for a
 /// service or action sub-service. The adapter-owned `_guard` keeps the
-/// producer's one queryable (a Zenoh `Queryable<()>`, or the mock's
+/// producer's one queryable (a Honez `Queryable<()>`, or the mock's
 /// forwarder task) alive. Its keyexpr has `*` at the `link_id` slot, so it
 /// receives the queries for every bound `link_id`. Dropping the handle
 /// undeclares it.
 ///
-/// Like [`Subscription`], the channel uses `flume` so the zenoh reception
+/// Like [`Subscription`], the channel uses `flume` so the honez reception
 /// callback can `send` synchronously with backpressure rather than dropping
 /// inbound requests when the consumer falls behind.
 #[derive(Debug)]
@@ -833,12 +833,12 @@ impl IncomingRequest {
 /// The reply protocol is two-step: `respond_ack` is non-consuming and runs
 /// first, then exactly one terminal `respond_response` or
 /// `respond_failure` consumes the token. Consuming the token drops
-/// the underlying Zenoh `Query` (or mock reply channel), closing the
+/// the underlying Honez `Query` (or mock reply channel), closing the
 /// consumer's reply stream after the final reply is observed.
 #[derive(Debug)]
 pub enum ResponseToken {
-    #[cfg(feature = "zenoh")]
-    Zenoh(ZenohResponseToken),
+    #[cfg(feature = "honez")]
+    Honez(HonezResponseToken),
     Mock(MockResponseToken),
 }
 
@@ -878,27 +878,27 @@ impl ResponseToken {
     /// request.
     async fn respond_with_kind(&self, payload: Payload, kind: ServiceReplyKind) -> Result<()> {
         match self {
-            #[cfg(feature = "zenoh")]
-            Self::Zenoh(token) => token.respond_with_kind(payload, kind).await,
+            #[cfg(feature = "honez")]
+            Self::Honez(token) => token.respond_with_kind(payload, kind).await,
             Self::Mock(token) => token.respond_with_kind(payload, kind).await,
         }
     }
 }
 
-/// Zenoh-backed variant of [`ResponseToken`]. Carries the inbound `Query`
+/// Honez-backed variant of [`ResponseToken`]. Carries the inbound `Query`
 /// plus a precomputed concrete reply keyexpr (topic-shape, with caller and
 /// responder identities filled in) so `parse_topic_keyexpr` on the caller
 /// side surfaces the responder's `(core_node, instance_id)` to the user.
 #[derive(Debug)]
-#[cfg(feature = "zenoh")]
-pub struct ZenohResponseToken {
-    query: zenoh::query::Query,
+#[cfg(feature = "honez")]
+pub struct HonezResponseToken {
+    query: honez::query::Query,
     reply_keyexpr: String,
 }
 
-#[cfg(feature = "zenoh")]
-impl ZenohResponseToken {
-    pub(crate) fn new(query: zenoh::query::Query, reply_keyexpr: String) -> Self {
+#[cfg(feature = "honez")]
+impl HonezResponseToken {
+    pub(crate) fn new(query: honez::query::Query, reply_keyexpr: String) -> Self {
         Self {
             query,
             reply_keyexpr,
@@ -954,8 +954,8 @@ pub struct Payload {
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum PayloadInner {
     Bytes(bytes::Bytes),
-    #[cfg(feature = "zenoh")]
-    Zenoh(ZBytes),
+    #[cfg(feature = "honez")]
+    Honez(ZBytes),
 }
 
 /// This payload struct avoids copy/cloning until it's needed
@@ -973,8 +973,8 @@ impl Payload {
     pub fn len(&self) -> usize {
         match &self.inner {
             PayloadInner::Bytes(b) => b.len(),
-            #[cfg(feature = "zenoh")]
-            PayloadInner::Zenoh(z) => z.len(),
+            #[cfg(feature = "honez")]
+            PayloadInner::Honez(z) => z.len(),
         }
     }
 
@@ -982,18 +982,18 @@ impl Payload {
     pub fn as_bytes(&self) -> Cow<'_, [u8]> {
         match &self.inner {
             PayloadInner::Bytes(b) => Cow::Borrowed(b.as_ref()),
-            #[cfg(feature = "zenoh")]
-            PayloadInner::Zenoh(z) => z.to_bytes(),
+            #[cfg(feature = "honez")]
+            PayloadInner::Honez(z) => z.to_bytes(),
         }
     }
 
     /// Returns the payload as a contiguous buffer if possible.
-    /// This may allocate when the underlying storage is non-contiguous (e.g. Zenoh multi-slice).
+    /// This may allocate when the underlying storage is non-contiguous (e.g. Honez multi-slice).
     pub fn to_bytes(&self) -> bytes::Bytes {
         match &self.inner {
             PayloadInner::Bytes(b) => b.clone(),
-            #[cfg(feature = "zenoh")]
-            PayloadInner::Zenoh(z) => contiguous_zenoh_bytes(z),
+            #[cfg(feature = "honez")]
+            PayloadInner::Honez(z) => contiguous_honez_bytes(z),
         }
     }
 
@@ -1002,31 +1002,31 @@ impl Payload {
     pub fn into_bytes(self) -> bytes::Bytes {
         match self.inner {
             PayloadInner::Bytes(b) => b,
-            #[cfg(feature = "zenoh")]
-            PayloadInner::Zenoh(z) => contiguous_zenoh_bytes(&z),
+            #[cfg(feature = "honez")]
+            PayloadInner::Honez(z) => contiguous_honez_bytes(&z),
         }
     }
 
-    #[cfg(feature = "zenoh")]
+    #[cfg(feature = "honez")]
     pub fn from_zbytes(zbytes: ZBytes) -> Self {
         Self {
-            inner: PayloadInner::Zenoh(zbytes),
+            inner: PayloadInner::Honez(zbytes),
         }
     }
 
-    #[cfg(feature = "zenoh")]
+    #[cfg(feature = "honez")]
     pub fn into_zbytes(self) -> ZBytes {
         match self.inner {
             PayloadInner::Bytes(b) => ZBytes::from(b),
-            PayloadInner::Zenoh(z) => z,
+            PayloadInner::Honez(z) => z,
         }
     }
 }
 
-/// Copies a zenoh payload into one owned buffer: a single slice is copied out
-/// of the buffer zenoh holds, and several slices are gathered in order.
-#[cfg(feature = "zenoh")]
-fn contiguous_zenoh_bytes(zbytes: &ZBytes) -> bytes::Bytes {
+/// Copies a honez payload into one owned buffer: a single slice is copied out
+/// of the buffer honez holds, and several slices are gathered in order.
+#[cfg(feature = "honez")]
+fn contiguous_honez_bytes(zbytes: &ZBytes) -> bytes::Bytes {
     match zbytes.to_bytes() {
         Cow::Borrowed(slice) => bytes::Bytes::copy_from_slice(slice),
         Cow::Owned(vec) => bytes::Bytes::from(vec),
@@ -1043,8 +1043,8 @@ impl PartialEq<bytes::Bytes> for Payload {
     fn eq(&self, other: &bytes::Bytes) -> bool {
         match &self.inner {
             PayloadInner::Bytes(b) => b == other,
-            #[cfg(feature = "zenoh")]
-            PayloadInner::Zenoh(z) => z.to_bytes().as_ref() == other.as_ref(),
+            #[cfg(feature = "honez")]
+            PayloadInner::Honez(z) => z.to_bytes().as_ref() == other.as_ref(),
         }
     }
 }
@@ -1067,7 +1067,7 @@ pub struct TopicMessage {
 
 impl TopicMessage {
     pub fn new(key_expr: &str, payload: impl Into<Payload>) -> Result<Self> {
-        let parsed = ZenohWireFormat::parse_topic_keyexpr(key_expr)?;
+        let parsed = HonezWireFormat::parse_topic_keyexpr(key_expr)?;
         Ok(Self {
             key_expr: key_expr.to_string(),
             instance_id: parsed.instance_id,
@@ -1080,7 +1080,7 @@ impl TopicMessage {
     /// Build a `TopicMessage` from already-parsed sender identity. Used for
     /// messages whose source isn't a topic keyexpr, such as the service
     /// request path, where the caller's `core_node` and `instance_id` come
-    /// out of the Zenoh queryable selector and round-tripping them through
+    /// out of the Honez queryable selector and round-tripping them through
     /// a synthetic keyexpr only to re-parse would be wasted work. The
     /// internal `key_expr` and `link_id` fields are left empty since no
     /// consumer reads them for this path.
@@ -1094,7 +1094,7 @@ impl TopicMessage {
         }
     }
 
-    #[cfg(feature = "zenoh")]
+    #[cfg(feature = "honez")]
     pub fn from_zbytes(key_expr: &str, zbytes: ZBytes) -> Result<Self> {
         Self::new(key_expr, Payload::from_zbytes(zbytes))
     }
@@ -1127,7 +1127,7 @@ impl TopicMessage {
 
     /// Raw keyexpr the message arrived on. Empty for a message built with
     /// [`Self::from_parts`]. The wire format belongs to
-    /// `wire::zenoh_format::ZenohWireFormat`, so consumers read the parsed
+    /// `wire::honez_format::HonezWireFormat`, so consumers read the parsed
     /// identity getters rather than this string.
     pub fn key_expr(&self) -> &str {
         &self.key_expr
@@ -1141,8 +1141,8 @@ impl TopicMessage {
     reason = "the adapter dispatches without a heap allocation, so no variant is boxed"
 )]
 pub enum MessengerAdapter {
-    #[cfg(feature = "zenoh")]
-    Zenoh(ZenohAdapter),
+    #[cfg(feature = "honez")]
+    Honez(HonezAdapter),
     Mock(MockAdapter),
 }
 
@@ -1161,22 +1161,22 @@ impl Messenger {
         self.get_host().port()
     }
 
-    /// Returns the complete Zenoh locator used by this messenger, including its
+    /// Returns the complete Honez locator used by this messenger, including its
     /// transport protocol. Mock messengers have no network locator.
-    #[cfg(feature = "zenoh")]
-    pub fn messaging_locator(&self) -> Option<crate::ZenohEndpoint> {
+    #[cfg(feature = "honez")]
+    pub fn messaging_locator(&self) -> Option<crate::HonezEndpoint> {
         match &self.adapter {
-            MessengerAdapter::Zenoh(adapter) => Some(adapter.client_locator()),
+            MessengerAdapter::Honez(adapter) => Some(adapter.client_locator()),
             MessengerAdapter::Mock(_) => None,
         }
     }
 
     /// Returns a lock-free [`RouterHealthChecker`] for the router watchdog, or
-    /// `None` for backends without a Zenoh router (e.g. the mock).
+    /// `None` for backends without a Honez router (e.g. the mock).
     #[cfg(feature = "router")]
     pub fn router_health_checker(&self) -> Option<RouterHealthChecker> {
         match &self.adapter {
-            MessengerAdapter::Zenoh(adapter) => Some(adapter.router_health_checker()),
+            MessengerAdapter::Honez(adapter) => Some(adapter.router_health_checker()),
             MessengerAdapter::Mock(_) => None,
         }
     }
@@ -1185,32 +1185,32 @@ impl Messenger {
     /// configured `connect` links, or `None` when there is nothing to wait for
     /// (mock backend, no/external router, or no connect endpoints configured).
     /// The daemon runs it (bounded, fail-open) before its boot-time presence
-    /// check so the check sees the wired mesh instead of racing zenohd's dials.
+    /// check so the check sees the wired mesh instead of racing honezd's dials.
     #[cfg(feature = "router")]
     pub fn router_links_probe(&self) -> Option<RouterLinksProbe> {
         match &self.adapter {
-            MessengerAdapter::Zenoh(adapter) => adapter.router_links_probe(),
+            MessengerAdapter::Honez(adapter) => adapter.router_links_probe(),
             MessengerAdapter::Mock(_) => None,
         }
     }
 
-    /// Returns whether the Zenoh router was adopted from an operator-managed
+    /// Returns whether the Honez router was adopted from an operator-managed
     /// process. Mock backends never adopt a router.
     #[cfg(feature = "router")]
     pub fn router_is_adopted(&self) -> bool {
         match &self.adapter {
-            MessengerAdapter::Zenoh(adapter) => adapter.router_is_adopted(),
+            MessengerAdapter::Honez(adapter) => adapter.router_is_adopted(),
             MessengerAdapter::Mock(_) => false,
         }
     }
 
     /// Whether the owned router runs under an operator-pinned `ZENOH_CONFIG`
     /// file. Mock backends and external routers are never pinned. See
-    /// [`crate::ZenohAdapter::router_config_is_pinned`].
+    /// [`crate::HonezAdapter::router_config_is_pinned`].
     #[cfg(feature = "router")]
     pub fn router_config_is_pinned(&self) -> bool {
         match &self.adapter {
-            MessengerAdapter::Zenoh(adapter) => adapter.router_config_is_pinned(),
+            MessengerAdapter::Honez(adapter) => adapter.router_config_is_pinned(),
             MessengerAdapter::Mock(_) => false,
         }
     }
@@ -1220,8 +1220,8 @@ impl Messenger {
     /// the messenger.
     pub fn topic_meters(&self) -> TopicMeters {
         match &self.adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => adapter.topic_meters(),
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => adapter.topic_meters(),
             MessengerAdapter::Mock(adapter) => adapter.topic_meters(),
         }
     }
@@ -1242,8 +1242,8 @@ impl Messenger {
         retention: TopicRetention,
     ) -> Result<MessengerPublisher> {
         match &self.adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => Ok(MessengerPublisher::Zenoh(
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => Ok(MessengerPublisher::Honez(
                 adapter.declare_topic_publisher(sender, qos, retention)?,
             )),
             MessengerAdapter::Mock(adapter) => Ok(MessengerPublisher::Mock(
@@ -1266,8 +1266,8 @@ impl Messenger {
         qos: PublisherQoS,
     ) -> Result<MessengerPublisher> {
         match &self.adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => Ok(MessengerPublisher::Zenoh(
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => Ok(MessengerPublisher::Honez(
                 adapter.declare_action_feedback_publisher(recv, link_id, goal_id, qos)?,
             )),
             MessengerAdapter::Mock(adapter) => Ok(MessengerPublisher::Mock(
@@ -1282,16 +1282,16 @@ impl Messenger {
 /// [`Messenger::declare_action_feedback_publisher`] for action feedback).
 #[derive(Debug)]
 pub enum MessengerPublisher {
-    #[cfg(feature = "zenoh")]
-    Zenoh(ZenohPublisher),
+    #[cfg(feature = "honez")]
+    Honez(HonezPublisher),
     Mock(MockPublisher),
 }
 
 impl MessengerPublisher {
     pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
         match self {
-            #[cfg(feature = "zenoh")]
-            Self::Zenoh(p) => p.publish(payload).await,
+            #[cfg(feature = "honez")]
+            Self::Honez(p) => p.publish(payload).await,
             Self::Mock(p) => p.publish(payload).await,
         }
     }
@@ -1300,8 +1300,8 @@ impl MessengerPublisher {
 macro_rules! dispatch {
     ($adapter:expr, $method:ident $(, $arg:expr)*) => {
         match $adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => adapter.$method($($arg),*).await,
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => adapter.$method($($arg),*).await,
             MessengerAdapter::Mock(adapter) => adapter.$method($($arg),*).await,
         }
     };
@@ -1310,8 +1310,8 @@ macro_rules! dispatch {
 macro_rules! dispatch_sync {
     ($adapter:expr, $method:ident $(, $arg:expr)*) => {
         match $adapter {
-            #[cfg(feature = "zenoh")]
-            MessengerAdapter::Zenoh(adapter) => adapter.$method($($arg),*),
+            #[cfg(feature = "honez")]
+            MessengerAdapter::Honez(adapter) => adapter.$method($($arg),*),
             MessengerAdapter::Mock(adapter) => adapter.$method($($arg),*),
         }
     };
@@ -1468,15 +1468,15 @@ impl MessengerBackend for Messenger {
 #[cfg(test)]
 mod tests {
     use super::{
-        CoreNodePresence, CoreNodePresenceList, Payload, PresenceScope, ServiceReply,
-        SubscriberBufferSizes, SubscriberQoS, TopicMessage, ZenohWireFormat,
+        CoreNodePresence, CoreNodePresenceList, HonezWireFormat, Payload, PresenceScope,
+        ServiceReply, SubscriberBufferSizes, SubscriberQoS, TopicMessage,
     };
     use crate::error::Error;
     use crate::wire::ServiceReplyKind;
+    #[cfg(feature = "honez")]
+    use honez::bytes::ZBytes;
     use std::assert_matches;
     use std::borrow::Cow;
-    #[cfg(feature = "zenoh")]
-    use zenoh::bytes::ZBytes;
 
     /// A buffer large enough that a copy would land at a different address:
     /// small allocations can be recycled onto the same block, which would make
@@ -1504,18 +1504,18 @@ mod tests {
         assert_eq!(buffer_address(&payload), wire_address);
         // On this arm the owned accessor clones the `Bytes` handle, so it is a
         // refcount bump too. That is why the mock adapter hides the cost the
-        // zenoh arm pays, which
-        // `reading_a_zenoh_payload_borrows_the_wire_buffer_but_owning_it_copies`
+        // honez arm pays, which
+        // `reading_a_honez_payload_borrows_the_wire_buffer_but_owning_it_copies`
         // pins.
         assert_eq!(payload.to_bytes().as_ptr(), wire_address);
     }
 
-    /// The deployed arm. `as_bytes` borrows the zenoh buffer while `to_bytes`
+    /// The deployed arm. `as_bytes` borrows the honez buffer while `to_bytes`
     /// cannot, so it allocates and memcpys the whole payload. This asymmetry is
     /// why receive paths read through `as_bytes`.
-    #[cfg(feature = "zenoh")]
+    #[cfg(feature = "honez")]
     #[test]
-    fn reading_a_zenoh_payload_borrows_the_wire_buffer_but_owning_it_copies() {
+    fn reading_a_honez_payload_borrows_the_wire_buffer_but_owning_it_copies() {
         let payload = Payload::from_zbytes(ZBytes::from(vec![9u8; WIRE_BUFFER_LEN]));
         let wire_address = buffer_address(&payload);
 
@@ -1525,11 +1525,11 @@ mod tests {
         assert_eq!(payload.to_bytes().as_ref(), payload.as_bytes().as_ref());
     }
 
-    /// `into_bytes` cannot take over the buffer zenoh holds either, so owning
-    /// a zenoh payload copies it, like `to_bytes`.
-    #[cfg(feature = "zenoh")]
+    /// `into_bytes` cannot take over the buffer honez holds either, so owning
+    /// a honez payload copies it, like `to_bytes`.
+    #[cfg(feature = "honez")]
     #[test]
-    fn owning_a_zenoh_payload_copies_the_wire_buffer() {
+    fn owning_a_honez_payload_copies_the_wire_buffer() {
         let payload = Payload::from_zbytes(ZBytes::from(vec![9u8; WIRE_BUFFER_LEN]));
         let wire_address = buffer_address(&payload);
 
@@ -1538,12 +1538,12 @@ mod tests {
         assert_eq!(owned.as_ref(), payload.as_bytes().as_ref());
     }
 
-    /// A payload that arrives in several zenoh slices has no contiguous buffer
+    /// A payload that arrives in several honez slices has no contiguous buffer
     /// to borrow: reading it gathers the slices in order, and both owned
     /// accessors return the gathered bytes.
-    #[cfg(feature = "zenoh")]
+    #[cfg(feature = "honez")]
     #[test]
-    fn a_multi_slice_zenoh_payload_reads_and_owns_its_slices_in_order() {
+    fn a_multi_slice_honez_payload_reads_and_owns_its_slices_in_order() {
         let mut writer = ZBytes::writer();
         writer.append(ZBytes::from(vec![1u8, 2]));
         writer.append(ZBytes::from(vec![3u8]));
@@ -1663,7 +1663,7 @@ mod tests {
         tx.send(Ok(CoreNodePresence::new("daemon_a", "generation_1")))
             .expect("first presence should send");
         tx.send(
-            ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, "malformed")
+            HonezWireFormat::parse_core_node_presence(PresenceScope::Session, "malformed")
                 .map_err(Error::from),
         )
         .expect("malformed presence should send");

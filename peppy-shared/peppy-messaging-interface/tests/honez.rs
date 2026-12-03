@@ -1,19 +1,19 @@
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
 
-mod zenoh_tests {
+mod honez_tests {
     use crate::common::{
-        RECV_TIMEOUT, ZENOH_SERIAL, hold_dead_loopback_port, next_message, open_client, open_peer,
+        HONEZ_SERIAL, RECV_TIMEOUT, hold_dead_loopback_port, next_message, open_client, open_peer,
         receiver, sender, started, wait_for_queryable, wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        DeliverySamples, DropWait, LinkEvent, LinkWatch, LinkedNode, LivelinessEvent,
-        LivelinessWatch, MessengerBackend, NodeRole, Payload, PresenceScope, PublisherQoS,
-        RouterId, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, ZenohAdapter,
-        ZenohNetProtocol,
+        DeliverySamples, DropWait, HonezAdapter, HonezNetProtocol, LinkEvent, LinkWatch,
+        LinkedNode, LivelinessEvent, LivelinessWatch, MessengerBackend, NodeRole, Payload,
+        PresenceScope, PublisherQoS, RouterId, SubscriberBufferSizes, SubscriberQoS, Subscription,
+        TopicBuffer,
     };
     use std::assert_matches;
     use std::net::{Ipv4Addr, SocketAddr};
@@ -25,7 +25,7 @@ mod zenoh_tests {
 
     /// Publishes `payload` on `topic` from `publisher`.
     async fn publish(
-        publisher: &mut ZenohAdapter,
+        publisher: &mut HonezAdapter,
         topic: &str,
         payload: &'static [u8],
         qos: PublisherQoS,
@@ -83,24 +83,24 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn reconnecting_subscriber_recovers_after_router_restart() {
         const TOPIC: &str = "reconnect_topic";
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
 
-        // `instance` owns the zenohd process so we can respawn it on the same
+        // `instance` owns the honezd process so we can respawn it on the same
         // port mid-test. We never open a session on it; we only use it to drive
         // the router lifecycle (stop_router / start_router).
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
         // The subscriber session uses the config of the daemon's session
-        // (`with_session_reconnect`). zenoh connects each session to its
+        // (`with_session_reconnect`). honez connects each session to its
         // router again after the link closes, and the session declares its
         // subscriptions again: this is the behaviour under test.
         let subscriber = started(
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port)
                 .expect("subscriber adapter")
                 .with_session_reconnect(),
         )
@@ -130,7 +130,7 @@ mod zenoh_tests {
             assert_eq!(got.payload(), &Bytes::from_static(b"before-restart"));
         }
 
-        // Respawn zenohd on the same port, exactly what the watchdog does when
+        // Respawn honezd on the same port, exactly what the watchdog does when
         // it finds the router wedged.
         instance
             .messenger()
@@ -174,12 +174,12 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn peers_keep_delivering_after_router_stops() {
         const TOPIC: &str = "direct_link_topic";
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
 
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
@@ -263,16 +263,16 @@ mod zenoh_tests {
     /// the direct peer path; `gossip=false` the router relay.
     async fn assert_topic_is_measured(gossip: bool) {
         const TOPIC: &str = "measured_topic";
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
 
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd process");
+            .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
-        let mut subscriber = ZenohAdapter::connect_to_with_discovery(
-            ZenohNetProtocol::Tcp,
+        let mut subscriber = HonezAdapter::connect_to_with_discovery(
+            HonezNetProtocol::Tcp,
             &host,
             port,
             Vec::new(),
@@ -295,8 +295,8 @@ mod zenoh_tests {
             .await
             .expect("subscribe");
 
-        let mut publisher = ZenohAdapter::connect_to_with_discovery(
-            ZenohNetProtocol::Tcp,
+        let mut publisher = HonezAdapter::connect_to_with_discovery(
+            HonezNetProtocol::Tcp,
             &host,
             port,
             Vec::new(),
@@ -357,7 +357,7 @@ mod zenoh_tests {
         Box::pin(assert_topic_is_measured(true)).await;
     }
 
-    /// Router mode (gossip off → client sessions relayed through zenohd)
+    /// Router mode (gossip off → client sessions relayed through honezd)
     /// carries it too. Companion to the peer-mode guard, pinning parity. It is
     /// also the positive companion of
     /// `peers_keep_delivering_after_router_stops`: with gossip off, delivery
@@ -374,11 +374,11 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn peer_session_uses_custom_buffer_sizes() {
         const TOPIC: &str = "custom_buffer_topic";
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
 
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd process");
+            .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
@@ -386,8 +386,8 @@ mod zenoh_tests {
             standard: 2,
             high_throughput: 2,
         };
-        let mut subscriber = ZenohAdapter::connect_to_with_discovery(
-            ZenohNetProtocol::Tcp,
+        let mut subscriber = HonezAdapter::connect_to_with_discovery(
+            HonezNetProtocol::Tcp,
             &host,
             port,
             Vec::new(),
@@ -410,7 +410,7 @@ mod zenoh_tests {
             .await
             .expect("subscribe");
 
-        let mut publisher = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port)
+        let mut publisher = HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port)
             .expect("publisher adapter");
         publisher
             .start_session()
@@ -438,11 +438,11 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_publish_before_start_session_fails() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
 
         // No start_session: publish should fail.
         let payload = Payload::from_bytes(Bytes::from_static(b"This should fail"));
@@ -463,11 +463,11 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_basic_publish_subscribe() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
 
         instance
             .messenger()
@@ -506,11 +506,11 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_multiple_topics() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
 
         instance
             .messenger()
@@ -572,11 +572,11 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_multiple_messages_same_topic() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
 
         instance
             .messenger()
@@ -622,11 +622,11 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_late_subscription() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
-                .expect("Failed to start zenohd process");
+                .expect("Failed to start honezd process");
 
         instance
             .messenger()
@@ -673,7 +673,7 @@ mod zenoh_tests {
         assert_eq!(received.payload(), &new_body);
     }
 
-    /// Action-producer liveliness over real zenoh: a token declared by the
+    /// Action-producer liveliness over real honez: a token declared by the
     /// producer session replays as an initial `Alive` to a late watch
     /// (history), a one-shot probe sees it, and closing the producer session
     /// (the in-process stand-in for hard producer death, since tokens are
@@ -689,21 +689,21 @@ mod zenoh_tests {
     async fn action_liveliness_token_observed_across_sessions() {
         use pmi::{ActionWireReceiver, ActionWireSender, SenderTarget};
 
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd process");
+            .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
         let mut producer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("producer adapter");
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port).expect("producer adapter");
         producer
             .start_session()
             .await
             .expect("producer start_session");
         let mut consumer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("consumer adapter");
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port).expect("consumer adapter");
         consumer
             .start_session()
             .await
@@ -774,7 +774,7 @@ mod zenoh_tests {
         assert!(!probe.resolve().await, "token should be observed gone");
     }
 
-    /// Core-node presence over real zenoh: a token declared on one session is
+    /// Core-node presence over real honez: a token declared on one session is
     /// replayed to a late watcher and returned by a collecting list query on a
     /// second session. Closing the declaring session emits the identity-bearing
     /// `Gone` event and removes it from subsequent lists. A client session sees
@@ -784,21 +784,21 @@ mod zenoh_tests {
     async fn core_node_presence_lifecycle_observed_across_sessions() {
         use pmi::{CoreNodePresence, Segment};
 
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd process");
+            .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
         let mut producer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("producer adapter");
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port).expect("producer adapter");
         producer
             .start_session()
             .await
             .expect("producer start_session");
         let mut observer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("observer adapter");
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port).expect("observer adapter");
         observer
             .start_session()
             .await
@@ -865,7 +865,7 @@ mod zenoh_tests {
         );
     }
 
-    /// Probe hardening over real zenoh: `ServiceQueryKind::Probe` queries
+    /// Probe hardening over real honez: `ServiceQueryKind::Probe` queries
     /// are answered by the adapter's query dispatch (one Response-kind
     /// reply; sized probes get the requested byte count) and never reach
     /// the producer's endpoint channel, so a producer whose task is busy
@@ -878,21 +878,21 @@ mod zenoh_tests {
             ServiceWireSender,
         };
 
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd process");
+            .expect("Failed to start honezd process");
         let host = instance.host.clone();
         let port = instance.port;
 
         let mut producer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("producer adapter");
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port).expect("producer adapter");
         producer
             .start_session()
             .await
             .expect("producer start_session");
         let mut consumer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &host, port).expect("consumer adapter");
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &host, port).expect("consumer adapter");
         consumer
             .start_session()
             .await
@@ -967,16 +967,16 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_with_router_creates_adapter_with_router() {
-        let _lock = ZENOH_SERIAL.lock().await;
-        use pmi::{Messenger, MessengerAdapter, ZenohNetProtocol};
+        let _lock = HONEZ_SERIAL.lock().await;
+        use pmi::{HonezNetProtocol, Messenger, MessengerAdapter};
 
         // Reserve a port first to ensure we have an available one
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
 
-        let adapter = ZenohAdapter::with_router(
-            ZenohNetProtocol::Tcp,
+        let adapter = HonezAdapter::with_router(
+            HonezNetProtocol::Tcp,
             "127.0.0.1",
             port,
             true,
@@ -990,7 +990,7 @@ mod zenoh_tests {
         assert_eq!(host, "127.0.0.1");
         assert_eq!(adapter_port, port);
 
-        let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
+        let mut messenger = Messenger::new(MessengerAdapter::Honez(adapter));
         messenger
             .start_router()
             .await
@@ -1003,10 +1003,10 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_connect_to_existing_router() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
 
         let mut router_instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
                 .await
                 .expect("Failed to start router");
 
@@ -1014,7 +1014,7 @@ mod zenoh_tests {
         let router_port = router_instance.port;
 
         let client_adapter =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &router_host, router_port).unwrap();
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &router_host, router_port).unwrap();
         let (host, port) = client_adapter.client_endpoint();
         assert_eq!(host, router_host);
         assert_eq!(port, router_port);
@@ -1057,13 +1057,13 @@ mod zenoh_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_start_router_ephemeral_with_specific_port() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
 
         let mut instance =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
                 .await
                 .expect("Failed to start router with specific port");
 
@@ -1131,7 +1131,7 @@ mod zenoh_tests {
         port: u16,
         topic: &str,
         subscription: &Subscription,
-        sentinel_publisher: &mut ZenohAdapter,
+        sentinel_publisher: &mut HonezAdapter,
         other_namespace: &str,
     ) {
         let witness = open_client(host, port, Some(other_namespace)).await;
@@ -1190,8 +1190,8 @@ mod zenoh_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn same_namespace_delivers_and_different_is_isolated() {
         const TOPIC: &str = "workspace_ns_topic";
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1269,7 +1269,7 @@ mod zenoh_tests {
     /// Makes the signed call `sender` from `client`, and gives the request
     /// that `queryable` receives.
     async fn signed_call_through(
-        client: &ZenohAdapter,
+        client: &HonezAdapter,
         sender: &pmi::ServiceWireSender,
         queryable: &pmi::ServiceQueryable,
     ) -> pmi::IncomingRequest {
@@ -1293,13 +1293,13 @@ mod zenoh_tests {
     }
 
     /// The receiver of a signed call verifies its proof against the key
-    /// expression and the namespace that its own session reads: zenoh takes
+    /// expression and the namespace that its own session reads: honez takes
     /// the namespace off the key expression of an inbound query, so the
     /// receiver reads the selector that the caller signed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_namespaced_receiver_verifies_the_proof_of_a_signed_call() {
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1327,8 +1327,8 @@ mod zenoh_tests {
     /// session calls its own service, so the call needs no discovery.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_open_session_signs_and_receives_calls_with_the_namespace_it_opened_with() {
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let (receiver, sender, key) = signed_stack_reset_call();
@@ -1385,8 +1385,8 @@ mod zenoh_tests {
     async fn core_node_presence_is_isolated_by_namespace() {
         use pmi::{CoreNodePresence, Segment};
 
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1436,8 +1436,8 @@ mod zenoh_tests {
     /// sessions, with the workspace prefix intact on the wire, and a
     /// namespace-scoped query returns exactly that workspace's tokens.
     ///
-    /// This is the transport-level counterpart to the `zenoh_format` unit
-    /// tests. Those pin the strings; only a live router proves that zenoh
+    /// This is the transport-level counterpart to the `honez_format` unit
+    /// tests. Those pin the strings; only a live router proves that honez
     /// applies session namespaces to liveliness declarations at all, that the
     /// prefix survives to a namespace-free observer, and that the scoped query
     /// matches on chunk boundaries rather than string prefixes. A workspace
@@ -1452,8 +1452,8 @@ mod zenoh_tests {
     async fn a_namespace_free_observer_enumerates_one_workspace_at_a_time() {
         use pmi::{CoreNodePresence, Segment};
 
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1530,13 +1530,13 @@ mod zenoh_tests {
     /// reports every core node offline while it is simply disconnected.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn is_linked_tracks_the_session_rather_than_the_query_result() {
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
 
         let mut observer =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &instance.host, instance.port)
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &instance.host, instance.port)
                 .expect("observer adapter");
         assert!(
             !observer.is_linked().await,
@@ -1561,7 +1561,7 @@ mod zenoh_tests {
 
     /// Serves the loopback `port`, which the caller holds with
     /// [`hold_dead_loopback_port`], until the returned task is aborted. It
-    /// accepts each connection and drops it at once, so each zenoh handshake
+    /// accepts each connection and drops it at once, so each honez handshake
     /// on the port fails, and sends one event for each connection on the
     /// returned channel. Linux lets it listen on the held port for the same
     /// reason that it lets a router listen there.
@@ -1592,14 +1592,14 @@ mod zenoh_tests {
     }
 
     /// Pins the asymmetry documented on
-    /// [`ZenohAdapter::with_session_reconnect`]: against an endpoint nothing is
+    /// [`HonezAdapter::with_session_reconnect`]: against an endpoint nothing is
     /// serving, the reconnecting config makes `start_session` return
     /// immediately for a **peer** session and not return at all for a
     /// **client** one, until a router shows up at that endpoint.
     ///
     /// This is not a preference being recorded, it is a trap being fenced. Both
     /// sessions ask for the same thing (`connect.timeout_ms: -1`,
-    /// `exit_on_failure: false`), and zenoh honours `exit_on_failure` only on
+    /// `exit_on_failure: false`), and honez honours `exit_on_failure` only on
     /// the peer path (`connect_peers_multiply_links` spawns a background
     /// connector) while the client path (`connect_peers_single_link`) retries
     /// in the foreground under a `Duration::MAX` budget. So a caller that opens
@@ -1608,7 +1608,7 @@ mod zenoh_tests {
     /// opposite of what "reconnecting" reads like it buys.
     ///
     /// The client half runs on a detached `std::thread` rather than a spawned
-    /// task, because the block is not a pending future: `zenoh::open` resolves
+    /// task, because the block is not a pending future: `honez::open` resolves
     /// through `Wait`, whose `IntoFuture` is `ready(self.wait())` over a
     /// `block_in_place`, so it occupies its thread synchronously. Nothing can
     /// cancel it, `tokio::time::timeout` included, and a task left in that
@@ -1624,10 +1624,10 @@ mod zenoh_tests {
         // config's 1s..4s retry period, and a router that listens accepts it
         // within one retry period plus the session handshake.
         const ATTEMPT_WITHIN: Duration = Duration::from_secs(20);
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
 
         let (_peer_port_holder, peer_port) = hold_dead_loopback_port();
-        let mut peer = ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, "127.0.0.1", peer_port)
+        let mut peer = HonezAdapter::connect_to(HonezNetProtocol::Tcp, "127.0.0.1", peer_port)
             .expect("peer adapter")
             .with_session_reconnect();
         peer.start_session()
@@ -1643,8 +1643,8 @@ mod zenoh_tests {
         // router below, listen on this port while the socket still holds it.
         let (_client_port_holder, port) = hold_dead_loopback_port();
         let (counting_listener, mut attempts) = count_connection_attempts(port);
-        let client = ZenohAdapter::connect_to_with_discovery(
-            ZenohNetProtocol::Tcp,
+        let client = HonezAdapter::connect_to_with_discovery(
+            HonezNetProtocol::Tcp,
             "127.0.0.1",
             port,
             Vec::new(),
@@ -1685,7 +1685,7 @@ mod zenoh_tests {
             opened_rx.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty),
             "a reconnecting client session must NOT return from start_session \
-             while its endpoint is dead; if this now returns, zenoh honours \
+             while its endpoint is dead; if this now returns, honez honours \
              exit_on_failure on the client path too and the callers that drive \
              this open off their startup path can stop"
         );
@@ -1700,7 +1700,7 @@ mod zenoh_tests {
                 .is_cancelled()
         );
         let _router =
-            ZenohAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
+            HonezAdapter::start_router_ephemeral("127.0.0.1", Some(port), DropWait::Deployed)
                 .await
                 .expect("start a router on the reserved port");
 
@@ -1720,8 +1720,8 @@ mod zenoh_tests {
     async fn local_and_workspace_namespaces_are_isolated() {
         const TOPIC: &str = "local_vs_workspace_topic";
         let local = pmi::Namespace::local();
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
         let host = instance.host.clone();
@@ -1768,13 +1768,13 @@ mod zenoh_tests {
     /// wait of the next session, which opens with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_open_session_keeps_the_drop_wait_it_opened_with() {
-        let _lock = ZENOH_SERIAL.lock().await;
-        let instance = ZenohAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
+        let _lock = HONEZ_SERIAL.lock().await;
+        let instance = HonezAdapter::start_router_ephemeral("127.0.0.1", None, DropWait::Deployed)
             .await
             .expect("router");
 
         let mut adapter =
-            ZenohAdapter::connect_to(ZenohNetProtocol::Tcp, &instance.host, instance.port)
+            HonezAdapter::connect_to(HonezNetProtocol::Tcp, &instance.host, instance.port)
                 .expect("adapter");
         assert_eq!(adapter.drop_wait(), None, "no session is open");
         adapter.start_session().await.expect("open the session");

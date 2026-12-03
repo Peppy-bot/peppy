@@ -1,33 +1,33 @@
-//! End-to-end TLS transport tests: a real `zenohd` router listening on `tls/`
+//! End-to-end TLS transport tests: a real `honezd` router listening on `tls/`
 //! and a `connect_to_tls` client completing a TLS handshake and a pub/sub
 //! round-trip. This is the *authoritative* check that the `transport.link.tls`
-//! block pmi renders is actually accepted by zenoh: a wrong key would be
+//! block pmi renders is actually accepted by honez: a wrong key would be
 //! silently dropped at config parse, so only a live handshake proves it.
 //!
-//! Gated behind `build_zenoh` like the other integration tests (it needs the
-//! compiled `zenohd` binary). Fixture certs live in `tests/fixtures/` and were
-//! lifted verbatim from zenoh 1.10's own `tests/authentication.rs` (a `minica`
+//! Gated behind `build_honez` like the other integration tests (it needs the
+//! compiled `honezd` binary). Fixture certs live in `tests/fixtures/` and were
+//! lifted verbatim from honez 1.10's own `tests/authentication.rs` (a `minica`
 //! CA, a `localhost` server leaf, and a client leaf signed by the same CA for
 //! the mutual-TLS cases); see that file for provenance.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
 
-mod zenoh_tls_tests {
+mod honez_tls_tests {
     use crate::common::{
-        RECV_TIMEOUT, ZENOH_SERIAL, hold_dead_loopback_port, next_message, next_request,
+        HONEZ_SERIAL, RECV_TIMEOUT, hold_dead_loopback_port, next_message, next_request,
         open_client, open_peer, receiver, sender, started, test_node_target, wait_for_queryable,
         wait_for_subscriber,
     };
     use bytes::Bytes;
     use config::node::TopicRetention;
     use pmi::{
-        ConnectIdentity, Messenger, MessengerAdapter, MessengerBackend, MessengerPublisher,
-        Payload, ProducerRef, PublisherQoS, RouterId, SESSION_RECONNECT_PERIOD_MAX_MS, ServiceKind,
-        ServiceQueryKind, ServiceWireReceiver, ServiceWireSender, SubscriberBufferSizes,
-        SubscriberQoS, Subscription, TlsConfig, TopicBuffer, ZenohAdapter, ZenohNetProtocol,
-        probe_tls_reachable, render_router_config,
+        ConnectIdentity, HonezAdapter, HonezNetProtocol, Messenger, MessengerAdapter,
+        MessengerBackend, MessengerPublisher, Payload, ProducerRef, PublisherQoS, RouterId,
+        SESSION_RECONNECT_PERIOD_MAX_MS, ServiceKind, ServiceQueryKind, ServiceWireReceiver,
+        ServiceWireSender, SubscriberBufferSizes, SubscriberQoS, Subscription, TlsConfig,
+        TopicBuffer, probe_tls_reachable, render_router_config,
     };
     use std::io::Write;
     use std::path::PathBuf;
@@ -39,7 +39,7 @@ mod zenoh_tls_tests {
     const CLIENT_CERT_PEM: &[u8] = include_bytes!("fixtures/client_side.pem");
     const CLIENT_KEY_PEM: &[u8] = include_bytes!("fixtures/client_side.key");
 
-    /// Cert files materialized into a tempdir for a single test. zenoh's TLS
+    /// Cert files materialized into a tempdir for a single test. honez's TLS
     /// config takes filesystem paths, so the embedded fixtures are written out.
     struct Certs {
         // Held only for its `Drop` (cleans up the tempdir at end of test).
@@ -75,7 +75,7 @@ mod zenoh_tls_tests {
     }
 
     /// The server leaf's SAN is `localhost`, but we dial `127.0.0.1` (no DNS
-    /// resolution ambiguity), so name verification is off, exactly how zenoh's
+    /// resolution ambiguity), so name verification is off, exactly how honez's
     /// own TLS test uses these fixtures. The CA-trust check stays on, which is
     /// what the negative test below exercises.
     fn trusting_client_tls(certs: &Certs) -> TlsConfig {
@@ -101,8 +101,8 @@ mod zenoh_tls_tests {
         }
     }
 
-    /// Starts a `zenohd` router listening on `tls/127.0.0.1:<port>` with the
-    /// server leaf/key. Returns the owning `Messenger` (drop it to stop zenohd)
+    /// Starts a `honezd` router listening on `tls/127.0.0.1:<port>` with the
+    /// server leaf/key. Returns the owning `Messenger` (drop it to stop honezd)
     /// and the port. `gossip = false`: the router seeds nothing extra here.
     async fn start_tls_router(certs: &Certs) -> (Messenger, u16) {
         start_router_with_tls(TlsConfig::server(certs.cert.clone(), certs.key.clone())).await
@@ -120,23 +120,23 @@ mod zenoh_tls_tests {
     }
 
     async fn start_router_with_tls(tls: TlsConfig) -> (Messenger, u16) {
-        start_router(ZenohNetProtocol::Tls, Vec::new(), tls).await
+        start_router(HonezNetProtocol::Tls, Vec::new(), tls).await
     }
 
-    /// Starts a `zenohd` router listening on `<protocol>/127.0.0.1:<port>` that
+    /// Starts a `honezd` router listening on `<protocol>/127.0.0.1:<port>` that
     /// dials `connect_endpoints` and carries `tls`. Returns the owning
-    /// `Messenger` (drop it to stop zenohd) and the port.
+    /// `Messenger` (drop it to stop honezd) and the port.
     async fn start_router(
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         connect_endpoints: Vec<String>,
         tls: TlsConfig,
     ) -> (Messenger, u16) {
         start_router_as(protocol, connect_endpoints, tls, RouterId::generate()).await
     }
 
-    /// [`start_router`] under the zenoh id `router_id`.
+    /// [`start_router`] under the honez id `router_id`.
     async fn start_router_as(
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         connect_endpoints: Vec<String>,
         tls: TlsConfig,
         router_id: RouterId,
@@ -146,20 +146,20 @@ mod zenoh_tls_tests {
         (router, port)
     }
 
-    /// Starts a `zenohd` router under the zenoh id `router_id` that listens on
+    /// Starts a `honezd` router under the honez id `router_id` that listens on
     /// `<protocol>/127.0.0.1:<port>`, dials `connect_endpoints` and carries
-    /// `tls`. Returns the owning `Messenger` (drop it to stop zenohd) once the
+    /// `tls`. Returns the owning `Messenger` (drop it to stop honezd) once the
     /// router listens. The caller holds `port` with
     /// [`hold_dead_loopback_port`] until then, so that no other socket takes
     /// the port before the router listens on it.
     async fn start_router_on(
         port: u16,
-        protocol: ZenohNetProtocol,
+        protocol: HonezNetProtocol,
         connect_endpoints: Vec<String>,
         tls: TlsConfig,
         router_id: RouterId,
     ) -> Messenger {
-        let adapter = ZenohAdapter::with_router(
+        let adapter = HonezAdapter::with_router(
             protocol,
             "127.0.0.1",
             port,
@@ -170,26 +170,26 @@ mod zenoh_tls_tests {
             router_id,
         )
         .expect("build router adapter");
-        let mut messenger = Messenger::new(MessengerAdapter::Zenoh(adapter));
-        messenger.start_router().await.expect("start zenohd router");
+        let mut messenger = Messenger::new(MessengerAdapter::Honez(adapter));
+        messenger.start_router().await.expect("start honezd router");
         messenger
     }
 
     /// Opens a `tls/` client session. A router that `start_router` returned
     /// accepts it: the router listens, and the open waits for the handshake.
-    async fn open_tls_client(port: u16, tls: &TlsConfig) -> ZenohAdapter {
-        started(ZenohAdapter::connect_to_tls("127.0.0.1", port, tls.clone()).expect("adapter"))
+    async fn open_tls_client(port: u16, tls: &TlsConfig) -> HonezAdapter {
+        started(HonezAdapter::connect_to_tls("127.0.0.1", port, tls.clone()).expect("adapter"))
             .await
     }
 
-    /// Starts a `zenohd` router that serves local clients over plaintext `tcp/`
+    /// Starts a `honezd` router that serves local clients over plaintext `tcp/`
     /// AND *federates* to a remote `tls/` router at `remote_port`, dialing it
     /// with `upstream_tls`. This is the peppy daemon's shape when the machine is
     /// enrolled in a platform project: local nodes speak plaintext loopback, and
     /// only the inter-router hop is encrypted.
     async fn start_federated_router(remote_port: u16, upstream_tls: TlsConfig) -> (Messenger, u16) {
         start_router(
-            ZenohNetProtocol::Tcp,
+            HonezNetProtocol::Tcp,
             vec![format!("tls/127.0.0.1:{remote_port}")],
             upstream_tls,
         )
@@ -202,7 +202,7 @@ mod zenoh_tls_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tls_router_and_client_round_trip() {
         const TOPIC: &str = "tls_round_trip";
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let (router, port) = start_tls_router(&certs).await;
         let client_tls = trusting_client_tls(&certs);
@@ -235,18 +235,18 @@ mod zenoh_tls_tests {
             Bytes::from_static(b"tls-hello")
         );
 
-        drop(router); // stop zenohd
+        drop(router); // stop honezd
     }
 
     /// Negative path: a client that does NOT trust the router's CA (no
-    /// `root_ca_certificate`, so zenoh falls back to system WebPKI roots, which
+    /// `root_ca_certificate`, so honez falls back to system WebPKI roots, which
     /// do not include the private `minica` CA) cannot open a session: a client
     /// session opens only through a link to its router, and the TLS handshake
     /// of that link fails. Proves cert validation is actually enforced (not
     /// bypassed).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_tls_client_that_does_not_trust_the_router_ca_does_not_open() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let (router, port) = start_tls_router(&certs).await;
 
@@ -261,7 +261,7 @@ mod zenoh_tls_tests {
             ..TlsConfig::default()
         };
         let mut subscriber =
-            ZenohAdapter::connect_to_tls("127.0.0.1", port, untrusted).expect("build adapter");
+            HonezAdapter::connect_to_tls("127.0.0.1", port, untrusted).expect("build adapter");
         subscriber
             .start_session()
             .await
@@ -299,7 +299,7 @@ mod zenoh_tls_tests {
     async fn federate(remote_tls: TlsConfig, upstream_tls: TlsConfig) -> Federation {
         let remote_id = RouterId::generate();
         let (remote, remote_port) = start_router_as(
-            ZenohNetProtocol::Tls,
+            HonezNetProtocol::Tls,
             Vec::new(),
             remote_tls,
             remote_id.clone(),
@@ -376,13 +376,13 @@ mod zenoh_tls_tests {
     /// The federated topology end-to-end: a *local* router (plaintext for its
     /// own nodes) federated over `tls/` to a *remote* router. A subscriber on
     /// the LOCAL router receives a message a publisher sends into the REMOTE
-    /// router, proving the two zenohd routers join one network (messages cross
+    /// router, proving the two honezd routers join one network (messages cross
     /// transparently) and that only the inter-router hop is TLS-encrypted. A
     /// plain client-to-router connection could not bridge the local router's
     /// nodes to the remote network.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn federated_routers_relay_across_the_tls_link() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
 
         let federation = federate(
@@ -412,7 +412,7 @@ mod zenoh_tls_tests {
     /// message is not in transit when it does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn federated_routers_relay_a_retained_message_to_a_late_subscriber() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let federation = federate(
             TlsConfig::server(certs.cert.clone(), certs.key.clone()),
@@ -428,7 +428,7 @@ mod zenoh_tls_tests {
 
         let publisher_session =
             open_tls_client(federation.remote_port, &trusting_client_tls(&certs)).await;
-        let publisher = MessengerPublisher::Zenoh(
+        let publisher = MessengerPublisher::Honez(
             publisher_session
                 .declare_topic_publisher(&sender(topic), PublisherQoS::Standard, retains_latest)
                 .expect("declare the retaining publisher"),
@@ -488,7 +488,7 @@ mod zenoh_tls_tests {
     /// alone can get a final reply and no reply.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_federation_routes_a_call_once_its_link_probe_returns_and_the_producer_is_known() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let target = test_node_target("robot_arm");
         let producer_receiver = ServiceWireReceiver::new(
@@ -559,7 +559,7 @@ mod zenoh_tls_tests {
     /// remote router is on, so the refusal is the only cause of no answer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_link_probe_returns_when_the_remote_router_refuses_admin_space_queries() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         assert!(
             the_link_probe_returns_with_a_remote_router(&[
                 ("adminspace/enabled", "true"),
@@ -590,7 +590,7 @@ mod zenoh_tls_tests {
     /// space off.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_link_probe_returns_when_the_remote_router_has_its_admin_space_off() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         assert!(
             the_link_probe_returns_with_a_remote_router(&[("adminspace/enabled", "false")]).await,
             "the probe must not need the admin space of the remote router"
@@ -603,13 +603,13 @@ mod zenoh_tls_tests {
     /// its connector dials again later. The second router dials the first one
     /// as it starts. So the link that the second router dialed usually makes
     /// the session of the two routers, and the first router has only that
-    /// inbound link to the second one until its connector dials again. zenoh
+    /// inbound link to the second one until its connector dials again. honez
     /// adds the link of that dial to the same session, and the probe of each
     /// router matches its configured endpoint against the link that it
     /// dialed, in either order of the dials.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_link_probes_of_two_routers_that_pin_each_other_return() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let listening_and_trusting_tls = TlsConfig {
             root_ca_certificate: Some(certs.ca.clone()),
@@ -621,7 +621,7 @@ mod zenoh_tls_tests {
         let (_second_port_holder, second_port) = hold_dead_loopback_port();
         let first = start_router_on(
             first_port,
-            ZenohNetProtocol::Tls,
+            HonezNetProtocol::Tls,
             vec![format!("tls/127.0.0.1:{second_port}")],
             listening_and_trusting_tls.clone(),
             RouterId::generate(),
@@ -629,7 +629,7 @@ mod zenoh_tls_tests {
         .await;
         let second = start_router_on(
             second_port,
-            ZenohNetProtocol::Tls,
+            HonezNetProtocol::Tls,
             vec![format!("tls/127.0.0.1:{first_port}")],
             listening_and_trusting_tls,
             RouterId::generate(),
@@ -658,18 +658,18 @@ mod zenoh_tls_tests {
         );
     }
 
-    /// Federates a local `zenohd` to a remote TLS router that runs in this
+    /// Federates a local `honezd` to a remote TLS router that runs in this
     /// process, from the config that pmi renders with `settings` (key and
     /// JSON5 value) on top, and returns whether the probe of the local
-    /// router's links returns within [`LINK_TIMEOUT`]. A `zenohd` of pmi
+    /// router's links returns within [`LINK_TIMEOUT`]. A `honezd` of pmi
     /// always has its admin space on and no access control, so the remote
     /// router is not one.
     async fn the_link_probe_returns_with_a_remote_router(settings: &[(&str, &str)]) -> bool {
         let certs = write_certs();
         // Held until the end: the remote router below listens on the port.
         let (_remote_port_holder, remote_port) = hold_dead_loopback_port();
-        let mut config = zenoh::Config::from_json5(&render_router_config(
-            ZenohNetProtocol::Tls,
+        let mut config = honez::Config::from_json5(&render_router_config(
+            HonezNetProtocol::Tls,
             "127.0.0.1",
             remote_port,
             false,
@@ -681,7 +681,7 @@ mod zenoh_tls_tests {
         for (key, value) in settings {
             config.insert_json5(key, value).expect("a router setting");
         }
-        let _remote = zenoh::open(config).await.expect("open the remote router");
+        let _remote = honez::open(config).await.expect("open the remote router");
         let (local, _) = start_federated_router(remote_port, trusting_client_tls(&certs)).await;
         local
             .router_links_probe()
@@ -695,10 +695,10 @@ mod zenoh_tls_tests {
     /// identity a `TlsConfig::mtls_client` names. A message published into the
     /// remote router reaches a subscriber on the local one, proving the rendered
     /// `connect_certificate`/`connect_private_key`/`enable_mtls` keys are the
-    /// ones zenoh reads and that the mutual handshake carries traffic.
+    /// ones honez reads and that the mutual handshake carries traffic.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn mtls_federated_routers_relay_across_the_link() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
 
         let federation = federate(mtls_server_tls(&certs), identified_client_tls(&certs)).await;
@@ -725,7 +725,7 @@ mod zenoh_tls_tests {
     /// router serves.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_router_requiring_client_certificates_rejects_an_identity_free_link() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let (_remote, remote_port) = start_mtls_router(&certs).await;
         // The remote router serves identified clients, so the refusal below is
@@ -775,7 +775,7 @@ mod zenoh_tls_tests {
     /// handshake exactly as the router would.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn probe_tls_reachable_presents_the_client_identity() {
-        let _lock = ZENOH_SERIAL.lock().await;
+        let _lock = HONEZ_SERIAL.lock().await;
         let certs = write_certs();
         let (remote, remote_port) = start_mtls_router(&certs).await;
 

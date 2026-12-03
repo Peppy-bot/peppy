@@ -1,7 +1,7 @@
 use crate::consts::ALLOWED_CONFIG_CHARS;
 
 /// Maximum `core_node_name` length in characters. The name is embedded in
-/// every zenoh key expression that addresses a daemon
+/// every honez key expression that addresses a daemon
 /// (`service/node/{name}/core/...`), so the DNS-label cap keeps those keys
 /// bounded.
 pub const MAX_CORE_NODE_NAME_LEN: usize = 63;

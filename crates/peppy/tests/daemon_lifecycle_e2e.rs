@@ -3,9 +3,9 @@
 //! Spawns the actual `peppy service serve` binary as a separate OS process. The
 //! signal cases verify it shuts down cleanly on both SIGINT (ctrl+C) and
 //! SIGTERM (systemd stop); they run on the mock engine, which needs no router,
-//! and take a fraction of a second. The zenohd cases (Linux) boot the daemon on
-//! zenoh: one verifies that its router listens on the loopback interface
-//! alone; the other SIGKILLs it, and verifies the kernel ends its zenohd and
+//! and take a fraction of a second. The honezd cases (Linux) boot the daemon on
+//! honez: one verifies that its router listens on the loopback interface
+//! alone; the other SIGKILLs it, and verifies the kernel ends its honezd and
 //! the next daemon on the same port boots.
 //!
 //! These run in the default suite.
@@ -54,11 +54,11 @@ fn serve_shuts_down_on_sigterm() {
     run_shutdown_signal_case(rustix::process::Signal::TERM);
 }
 
-/// On Linux the kernel ends a daemon's zenohd when the daemon dies, so a
+/// On Linux the kernel ends a daemon's honezd when the daemon dies, so a
 /// daemon that boots next on the same port is not refused with "port already
 /// in use".
 #[cfg(target_os = "linux")]
-mod zenohd_dies_with_the_daemon {
+mod honezd_dies_with_the_daemon {
     use crate::common::{
         Boot, MessagingEngine, PORT_ATTEMPTS, SERVE_INITIALIZED, free_port, poll_for, spawn_daemon,
         wait_for_boot,
@@ -70,7 +70,7 @@ mod zenohd_dies_with_the_daemon {
     /// How long a process change (a spawn, a death, a port release) gets to
     /// show in `/proc` and on the port.
     const PROCESS_CHANGE: Duration = Duration::from_secs(5);
-    const ROUTER_STARTED: &str = "Zenoh router started";
+    const ROUTER_STARTED: &str = "Honez router started";
 
     /// A process identified beyond pid reuse.
     #[derive(Clone, Copy)]
@@ -103,9 +103,9 @@ mod zenohd_dies_with_the_daemon {
         })
     }
 
-    /// The zenohd that daemon `daemon_pid` runs on `port`.
-    fn zenohd_of(daemon_pid: u32, port: u16) -> Option<Process> {
-        let config_file = format!("zenohd_config_{port}.json5");
+    /// The honezd that daemon `daemon_pid` runs on `port`.
+    fn honezd_of(daemon_pid: u32, port: u16) -> Option<Process> {
+        let config_file = format!("honezd_config_{port}.json5");
         std::fs::read_dir("/proc")
             .ok()?
             .flatten()
@@ -150,7 +150,7 @@ mod zenohd_dies_with_the_daemon {
 
     fn attempt(home: &Path) -> Boot {
         let port = free_port();
-        let (mut daemon, logs) = spawn_daemon(home, MessagingEngine::Zenoh { port });
+        let (mut daemon, logs) = spawn_daemon(home, MessagingEngine::Honez { port });
         if matches!(
             wait_for_boot(&mut daemon, &logs, ROUTER_STARTED),
             Boot::PortCollision
@@ -158,21 +158,21 @@ mod zenohd_dies_with_the_daemon {
             return Boot::PortCollision;
         }
         let daemon_pid = daemon.0.id();
-        let zenohd = poll_for(PROCESS_CHANGE, "the daemon's zenohd under /proc", || {
-            zenohd_of(daemon_pid, port)
+        let honezd = poll_for(PROCESS_CHANGE, "the daemon's honezd under /proc", || {
+            honezd_of(daemon_pid, port)
         });
 
         // SIGKILL and reap the daemon: no Drop runs in it.
         drop(daemon);
 
-        poll_for(PROCESS_CHANGE, "zenohd's end", || {
-            is_gone(zenohd).then_some(())
+        poll_for(PROCESS_CHANGE, "honezd's end", || {
+            is_gone(honezd).then_some(())
         });
         if !port_frees_within(port, PROCESS_CHANGE) {
             return Boot::PortCollision;
         }
 
-        let (mut second, second_logs) = spawn_daemon(home, MessagingEngine::Zenoh { port });
+        let (mut second, second_logs) = spawn_daemon(home, MessagingEngine::Honez { port });
         wait_for_boot(&mut second, &second_logs, SERVE_INITIALIZED)
     }
 
@@ -207,14 +207,14 @@ mod zenohd_dies_with_the_daemon {
 
     /// The transport of the managed router has no authentication, so no host
     /// of the network can connect to it: it listens on the loopback
-    /// interface alone. "Zenoh router started" comes once the router accepts
+    /// interface alone. "Honez router started" comes once the router accepts
     /// connections.
     #[test]
     fn the_managed_router_listens_on_the_loopback_interface_only() {
         for _ in 0..PORT_ATTEMPTS {
             let home = tempfile::tempdir().expect("temp home");
             let port = free_port();
-            let (mut daemon, logs) = spawn_daemon(home.path(), MessagingEngine::Zenoh { port });
+            let (mut daemon, logs) = spawn_daemon(home.path(), MessagingEngine::Honez { port });
             if matches!(
                 wait_for_boot(&mut daemon, &logs, ROUTER_STARTED),
                 Boot::PortCollision
@@ -232,7 +232,7 @@ mod zenohd_dies_with_the_daemon {
     }
 
     #[test]
-    fn a_sigkilled_daemon_takes_its_zenohd_with_it() {
+    fn a_sigkilled_daemon_takes_its_honezd_with_it() {
         for _ in 0..PORT_ATTEMPTS {
             let home = tempfile::tempdir().expect("temp home");
             if matches!(attempt(home.path()), Boot::Ready) {

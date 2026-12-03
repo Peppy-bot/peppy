@@ -31,5 +31,11 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     setupFiles: ["./test/apply-migrations.ts"],
+    // No test and no hook passes or fails by wall time: the tests wait for
+    // no time, and the speed of a shared CI runner changes by more than 2x
+    // from run to run. The limit of the CI job (`timeout-minutes`) stops a
+    // test that hangs.
+    testTimeout: 0,
+    hookTimeout: 0,
   },
 });

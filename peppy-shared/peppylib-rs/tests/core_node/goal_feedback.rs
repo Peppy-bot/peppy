@@ -24,7 +24,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// every line, in order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daemon_goal_keeps_every_feedback_line_for_its_caller() {
-    let router = EphemeralRouter::start().await.expect("start zenoh router");
+    let router = EphemeralRouter::start().await.expect("start honez router");
     let server = router.connect().await.expect("server handle");
     let client = router.connect().await.expect("client handle");
     let action = FloodedAction {

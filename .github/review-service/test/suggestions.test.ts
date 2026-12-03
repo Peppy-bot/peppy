@@ -451,7 +451,7 @@ describe("the apply of suggestions on a pull request", () => {
     const none = await apply([]);
     const badId = await apply(["../../etc"]);
     const otherPull = await harness.submit(WRITER, `/sets/${SET_KEY}/pulls/peppy/99/apply-suggestions`, [["finding", "f_aaaaaaaaaaaaaaaaaaaa"]]);
-    const unknownRepository = await harness.submit(WRITER, `/sets/${SET_KEY}/pulls/zenoh/12/apply-suggestions`, [["finding", "f_aaaaaaaaaaaaaaaaaaaa"]]);
+    const unknownRepository = await harness.submit(WRITER, `/sets/${SET_KEY}/pulls/honez/12/apply-suggestions`, [["finding", "f_aaaaaaaaaaaaaaaaaaaa"]]);
 
     expect([none.status, badId.status, otherPull.status, unknownRepository.status]).toEqual([400, 400, 404, 404]);
     expect(await none.text()).toContain("Select one suggestion at least.");

@@ -20,7 +20,7 @@ from peppylib import (
     TopicBuffer,
     TopicMessenger,
     TopicRetention,
-    ZenohdInstance,
+    HonezdInstance,
 )
 
 NODE_TAG = "v1"
@@ -165,7 +165,7 @@ def test_peer_member_carries_the_copy_beside_the_identity():
 async def test_messenger_communication():
     """Check that a topic exposer and subscriber can communicate."""
     # Start an ephemeral router for this test
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
         core_node = f"test_core_{test_id}"
         instance_id = f"test_instance_{test_id}"
@@ -252,7 +252,7 @@ def test_topic_retention_states_a_policy():
 async def test_a_late_subscriber_reads_the_retained_message():
     """A retaining topic publishes with no subscriber, and a subscription
     opened afterwards reads the message."""
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
         core_node = f"test_core_{test_id}"
         instance_id = f"test_instance_{test_id}"
@@ -305,7 +305,7 @@ async def test_a_keep_latest_subscription_keeps_the_newest_messages_and_never_ho
     The Python twin of the Rust test
     `subscribe_peer_pinned_keeps_the_newest_messages_and_never_holds_up_its_session`.
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
         core_node = f"test_core_{test_id}"
         instance_id = f"test_instance_{test_id}"
@@ -376,7 +376,7 @@ async def test_message_exposes_the_producers_bound_link_id():
     is the accessor that lets a Python node make the same check, so the two
     language bindings surface identical message identity.
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
         core_node = f"test_core_{test_id}"
         instance_id = f"test_instance_{test_id}"
@@ -430,7 +430,7 @@ async def test_subscribe_rejects_producer_list():
     subscribe seam takes a single `ProducerRef`, so a list (even a
     single-element one) must fail loudly instead of silently degrading.
     """
-    async with await ZenohdInstance.start_ephemeral("127.0.0.1") as router:
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         test_id = uuid.uuid4().hex[:8]
         handle = await MessengerHandle.from_host_port(router.host, router.port)
         core_node = f"test_core_{test_id}"

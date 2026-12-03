@@ -1,24 +1,24 @@
 //! End-to-end roundtrip tests for the typed `MessengerBackend` API against a
-//! real zenoh router. Validates that every (sender × receiver) combination of
+//! real honez router. Validates that every (sender × receiver) combination of
 //! the wire protocol actually exchanges messages over the bus.
 //!
-//! Gated on `build_zenoh` because each test spawns a zenohd process. Serialized
-//! via [`common::ZENOH_SERIAL`] to avoid parallel-startup handshake flakiness.
+//! Gated on `build_honez` because each test spawns a honezd process. Serialized
+//! via [`common::HONEZ_SERIAL`] to avoid parallel-startup handshake flakiness.
 //! Each test runs the sender and the receiver on the router's session, which
 //! reaches its own subscribers and queryables with no discovery.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, next_message, next_request, test_node_target};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, next_message, next_request, test_node_target};
 
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    ActionWireReceiver, ActionWireSender, FeedbackBound, FeedbackBuffer, MessengerBackend, Payload,
-    ProducerRef, PublisherQoS, ReplyStream, SenderTarget, ServiceKind, ServiceQueryKind,
-    ServiceWireReceiver, ServiceWireSender, SubscriberQoS, TopicBuffer, TopicMessage,
-    TopicWireReceiver, TopicWireSender, ZenohAdapter,
+    ActionWireReceiver, ActionWireSender, FeedbackBound, FeedbackBuffer, HonezAdapter,
+    MessengerBackend, Payload, ProducerRef, PublisherQoS, ReplyStream, SenderTarget, ServiceKind,
+    ServiceQueryKind, ServiceWireReceiver, ServiceWireSender, SubscriberQoS, TopicBuffer,
+    TopicMessage, TopicWireReceiver, TopicWireSender,
 };
 
 /// Waits for the next reply on a service `ReplyStream` and returns its
@@ -44,9 +44,9 @@ async fn run_topic_roundtrip(
     label: &str,
 ) -> TopicMessage {
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("Failed to start zenohd process");
+            .expect("Failed to start honezd process");
     instance.messenger().start_session().await.unwrap();
 
     let sub = instance
@@ -76,7 +76,7 @@ async fn run_topic_roundtrip(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_native_roundtrip() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let sender = TopicWireSender::new(
         "core_pub",
         "publisher_inst",
@@ -111,7 +111,7 @@ async fn topic_native_roundtrip() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_contract_roundtrip() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let target = SenderTarget::contract("manipulator", "v1-rc2").expect("valid target");
     let sender = TopicWireSender::new("core_pub", "pub_inst", target.clone(), None, "joint_states")
         .expect("valid wire fields");
@@ -139,7 +139,7 @@ async fn topic_contract_roundtrip() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn topic_wildcard_subscriber() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let sender = TopicWireSender::new(
         "any_publisher_core",
         "any_publisher_inst",
@@ -198,7 +198,7 @@ fn service_sender(target: Option<&ProducerRef>) -> ServiceWireSender {
 
 async fn run_service_roundtrip(sender: ServiceWireSender) {
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
             .unwrap();
     instance.messenger().start_session().await.unwrap();
@@ -235,7 +235,7 @@ async fn run_service_roundtrip(sender: ServiceWireSender) {
         .await
         .unwrap();
 
-    // Client: read the user payload. (Zenoh delivers every reply with
+    // Client: read the user payload. (Honez delivers every reply with
     // `ConsolidationMode::None`; this test sends one reply and the adapter
     // adds no ACK.)
     let response = recv_reply(&mut reply_stream, "service reply_stream").await;
@@ -247,7 +247,7 @@ async fn run_service_roundtrip(sender: ServiceWireSender) {
 // Half-pinned selectors are unrepresentable at the constructor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_specific_request_response() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     run_service_roundtrip(service_sender(Some(&ProducerRef::new(
         "server_core",
         "server_inst",
@@ -257,7 +257,7 @@ async fn service_specific_request_response() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_full_broadcast() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     run_service_roundtrip(service_sender(None)).await;
 }
 
@@ -295,9 +295,9 @@ fn feedback_buffer() -> FeedbackBuffer {
 /// reader drains has no capacity of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_feedback_subscription_is_not_sized_by_a_qos_tier() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
             .unwrap();
     instance.messenger().start_session().await.unwrap();
@@ -313,9 +313,9 @@ async fn a_feedback_subscription_is_not_sized_by_a_qos_tier() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_goal_feedback_result() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
             .unwrap();
     instance.messenger().start_session().await.unwrap();
@@ -419,9 +419,9 @@ async fn action_goal_feedback_result() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn action_cancel_roundtrip() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
             .unwrap();
     instance.messenger().start_session().await.unwrap();

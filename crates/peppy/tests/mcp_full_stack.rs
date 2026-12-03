@@ -1,7 +1,7 @@
 //! Full-stack end-to-end for the built-in MCP server: launch to serve.
 //!
 //! A real launcher lists exposures; a real in-process daemon with a live
-//! zenoh router resolves them, registers one `peppy mcp serve` process for
+//! honez router resolves them, registers one `peppy mcp serve` process for
 //! the list, and starts it beside the provider nodes it consumes. A real
 //! MCP `2026-07-28` client then walks every endpoint over Streamable HTTP.
 //!
@@ -892,9 +892,9 @@ impl Stack {
     /// built so a launch can start them; without, the launch is expected
     /// to refuse before any node starts.
     async fn boot(compile: bool) -> Self {
-        let serve = ServeCommandEmulation::with_zenoh()
+        let serve = ServeCommandEmulation::with_honez()
             .await
-            .expect("zenoh serve emulation starts");
+            .expect("honez serve emulation starts");
         let nodes_dir = tempfile::tempdir().expect("temp nodes dir");
         let ctx = super::common::serve_app_context(&serve, nodes_dir.path());
         let peppy_dirs = PeppyDirs::new(serve.temp_dir());

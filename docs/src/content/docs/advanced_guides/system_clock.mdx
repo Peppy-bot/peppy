@@ -112,7 +112,7 @@ Call `on_next_tick` in a loop to receive each tick; it returns `None` when the s
 
 `subscribe` also takes a `TopicBuffer` policy controlling unread ticks on the node's session:
 
-- **`KeepLatest`** (recommended for clock readers): buffers up to the [high-throughput buffer size](/advanced_guides/daemon_config/#zenohmanagedsubscriber_buffers-subscriber-buffer-sizes) (default `1024` ticks) and drops the oldest unread tick when full, so a slow reader skips stale ticks without blocking anything.
+- **`KeepLatest`** (recommended for clock readers): buffers up to the [high-throughput buffer size](/advanced_guides/daemon_config/#honezmanagedsubscriber_buffers-subscriber-buffer-sizes) (default `1024` ticks) and drops the oldest unread tick when full, so a slow reader skips stale ticks without blocking anything.
 - **`Backpressure`**: blocks instead of dropping. If ticks arrive over a connection (wall clock or a remote/consumed domain), a full buffer stalls all traffic arriving on that connection until the reader catches up. If the node publishes the domain itself, its own publish call blocks until its local subscription drains.
 
 The core node publishes wall ticks at **10 Hz** (every 100 ms) by default: high enough to correlate logs across nodes, low enough not to flood the bus. The rate is set on the core node side via `CoreNodeArguments.clock_publish_interval`. A simulated domain ticks whenever its publisher publishes.

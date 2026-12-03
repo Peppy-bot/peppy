@@ -1,14 +1,14 @@
-//! Invariant: the three zenoh adapter integration points (`call_service`,
+//! Invariant: the three honez adapter integration points (`call_service`,
 //! `subscribe_keyexpr`, `listen_service`) must use the callback handler, not
-//! zenoh's default `flume::bounded` FIFO handler. The FIFO handler logs
+//! honez's default `flume::bounded` FIFO handler. The FIFO handler logs
 //! `error=sending on a closed channel` at ERROR (`target =
-//! zenoh::api::handlers::fifo`) when zenoh delivers a reply/sample/query
+//! honez::api::handlers::fifo`) when honez delivers a reply/sample/query
 //! after the receiver is dropped, which happens routinely once a consumer
 //! takes the first reply of a wildcard service call and drops its
 //! `ReplyStream` while the query window stays open.
 //!
-//! This test runs that scenario end-to-end against a real zenohd process and
-//! asserts zero `zenoh::api::handlers::fifo` ERROR events. Failure means an
+//! This test runs that scenario end-to-end against a real honezd process and
+//! asserts zero `honez::api::handlers::fifo` ERROR events. Failure means an
 //! integration point was reverted to the FIFO handler.
 //!
 //! The consumer and both producers run on the router's session. The session
@@ -16,15 +16,15 @@
 //! queryable to the consumer inside the reply, so the late reply reaches the
 //! dropped stream before the late producer's `respond_response` returns.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
-use common::{RECV_TIMEOUT, ZENOH_SERIAL, test_node_target};
+use common::{HONEZ_SERIAL, RECV_TIMEOUT, test_node_target};
 
 use bytes::Bytes;
 use pmi::{
-    MessengerBackend, Payload, ServiceKind, ServiceQueryKind, ServiceWireReceiver,
-    ServiceWireSender, ZenohAdapter,
+    HonezAdapter, MessengerBackend, Payload, ServiceKind, ServiceQueryKind, ServiceWireReceiver,
+    ServiceWireSender,
 };
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,14 +32,14 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 
-/// Process-wide counter of `zenoh::api::handlers::fifo` ERROR events. The
+/// Process-wide counter of `honez::api::handlers::fifo` ERROR events. The
 /// global subscriber installed by [`install_subscriber_once`] increments this
-/// from arbitrary zenoh worker threads; tests reset and read it under the
-/// `ZENOH_SERIAL` mutex so each test owns a clean window.
+/// from arbitrary honez worker threads; tests reset and read it under the
+/// `HONEZ_SERIAL` mutex so each test owns a clean window.
 static FIFO_ERROR_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts ERROR-level events whose `target` starts with
-/// `zenoh::api::handlers::fifo`. Cheap (one atomic add per matching event)
+/// `honez::api::handlers::fifo`. Cheap (one atomic add per matching event)
 /// and side-effect-free for every other event.
 struct CountingLayer;
 
@@ -47,7 +47,7 @@ impl<S: Subscriber> Layer<S> for CountingLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let metadata = event.metadata();
         if *metadata.level() == tracing::Level::ERROR
-            && metadata.target().starts_with("zenoh::api::handlers::fifo")
+            && metadata.target().starts_with("honez::api::handlers::fifo")
         {
             FIFO_ERROR_COUNT.fetch_add(1, Ordering::Relaxed);
         }
@@ -97,14 +97,14 @@ fn wildcard_service_sender() -> ServiceWireSender {
 /// a dropped consumer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wildcard_service_call_emits_no_fifo_errors() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     install_subscriber_once();
     FIFO_ERROR_COUNT.store(0, Ordering::Relaxed);
 
     let mut instance =
-        ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+        HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
             .await
-            .expect("start zenohd");
+            .expect("start honezd");
     instance.messenger().start_session().await.unwrap();
 
     let receiver_a = service_receiver("server_a_core", "server_a_inst");
@@ -195,11 +195,11 @@ async fn wildcard_service_call_emits_no_fifo_errors() {
     let count = FIFO_ERROR_COUNT.load(Ordering::Relaxed);
     assert_eq!(
         count, 0,
-        "expected zero `zenoh::api::handlers::fifo` ERROR events during a \
+        "expected zero `honez::api::handlers::fifo` ERROR events during a \
          wildcard service call with a late-replying sibling producer, but \
-         observed {count}. This usually means one of the adapter's zenoh \
+         observed {count}. This usually means one of the adapter's honez \
          integration points (`call_service`, `subscribe_keyexpr`, \
-         `listen_service` in `peppy-messaging-interface/src/adapters/zenoh.rs`) \
+         `listen_service` in `peppy-messaging-interface/src/adapters/honez.rs`) \
          was reverted from the callback handler back to the default FIFO \
          handler — re-introducing log spam on every wildcard discovery."
     );

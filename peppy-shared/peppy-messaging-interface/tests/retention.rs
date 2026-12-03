@@ -4,8 +4,8 @@
 //! The delivery cases run in both local topologies a node session uses:
 //! relayed through the router, and as gossip peers with a direct link. The
 //! declaration rules and the router restart run through the router. Gated on
-//! `build_zenoh` because each test spawns a zenohd process; serialized via
-//! [`common::ZENOH_SERIAL`].
+//! `build_honez` because each test spawns a honezd process; serialized via
+//! [`common::HONEZ_SERIAL`].
 //!
 //! No case sleeps, and every read is bounded by a timeout that only a failure
 //! reaches. Two barriers order the steps:
@@ -17,11 +17,11 @@
 //!   the router and reach it live. [`routed`] waits that out, so a case that
 //!   asserts the exact first read joins after it.
 
-#![cfg(feature = "build_zenoh")]
+#![cfg(feature = "build_honez")]
 
 mod common;
 use common::{
-    RECV_TIMEOUT, ZENOH_SERIAL, next_message_within, receiver, sender, started, test_node_target,
+    HONEZ_SERIAL, RECV_TIMEOUT, next_message_within, receiver, sender, started, test_node_target,
     wait_for_subscriber,
 };
 use std::assert_matches;
@@ -29,9 +29,9 @@ use std::assert_matches;
 use bytes::Bytes;
 use config::node::TopicRetention;
 use pmi::{
-    DeliverySamples, MessengerBackend, MessengerPublisher, Payload, PeppyMessagingInterfaceError,
-    PublisherQoS, SourceStats, SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer,
-    TopicWireSender, ZenohAdapter, ZenohNetProtocol, ZenohdInstance,
+    DeliverySamples, HonezAdapter, HonezNetProtocol, HonezdInstance, MessengerBackend,
+    MessengerPublisher, Payload, PeppyMessagingInterfaceError, PublisherQoS, SourceStats,
+    SubscriberBufferSizes, SubscriberQoS, Subscription, TopicBuffer, TopicWireSender,
 };
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -48,31 +48,31 @@ enum Topology {
 
 const TOPOLOGIES: [Topology; 2] = [Topology::Router, Topology::Peer];
 
-async fn start_router() -> ZenohdInstance {
-    ZenohAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
+async fn start_router() -> HonezdInstance {
+    HonezAdapter::start_router_ephemeral("127.0.0.1", None, pmi::DropWait::Deployed)
         .await
-        .expect("zenohd should start")
+        .expect("honezd should start")
 }
 
-async fn open_session(router: &ZenohdInstance, topology: Topology) -> ZenohAdapter {
+async fn open_session(router: &HonezdInstance, topology: Topology) -> HonezAdapter {
     open_session_with_buffers(router, topology, SubscriberBufferSizes::default()).await
 }
 
 async fn open_session_with_buffers(
-    router: &ZenohdInstance,
+    router: &HonezdInstance,
     topology: Topology,
     buffer_sizes: SubscriberBufferSizes,
-) -> ZenohAdapter {
+) -> HonezAdapter {
     started(adapter_for(router, topology, buffer_sizes)).await
 }
 
 fn adapter_for(
-    router: &ZenohdInstance,
+    router: &HonezdInstance,
     topology: Topology,
     buffer_sizes: SubscriberBufferSizes,
-) -> ZenohAdapter {
-    ZenohAdapter::connect_to_with_discovery(
-        ZenohNetProtocol::Tcp,
+) -> HonezAdapter {
+    HonezAdapter::connect_to_with_discovery(
+        HonezNetProtocol::Tcp,
         &router.host,
         router.port,
         Vec::new(),
@@ -105,7 +105,7 @@ fn topic_in(topology: Topology, case: &str) -> String {
     format!("{case}_{topology:?}").to_lowercase()
 }
 
-async fn subscribe(adapter: &ZenohAdapter, topic: &str, retention: TopicRetention) -> Subscription {
+async fn subscribe(adapter: &HonezAdapter, topic: &str, retention: TopicRetention) -> Subscription {
     adapter
         .subscribe_topic(
             &receiver(topic),
@@ -118,14 +118,14 @@ async fn subscribe(adapter: &ZenohAdapter, topic: &str, retention: TopicRetentio
 }
 
 fn declare(
-    session: &ZenohAdapter,
+    session: &HonezAdapter,
     sender: &TopicWireSender,
     qos: PublisherQoS,
     retention: TopicRetention,
 ) -> Result<MessengerPublisher, PeppyMessagingInterfaceError> {
     session
         .declare_topic_publisher(sender, qos, retention)
-        .map(MessengerPublisher::Zenoh)
+        .map(MessengerPublisher::Honez)
 }
 
 async fn publish(publisher: &MessengerPublisher, values: impl IntoIterator<Item = u64>) {
@@ -161,7 +161,7 @@ async fn next_values(subscription: &Subscription, count: usize, label: &str) -> 
 /// of `latest_values`: every publication up to them left its publisher before
 /// the replies that subscription read, so a subscription declared afterwards
 /// receives none of them live.
-async fn routed(router: &ZenohdInstance, topology: Topology, topic: &str, latest_values: &[u64]) {
+async fn routed(router: &HonezdInstance, topology: Topology, topic: &str, latest_values: &[u64]) {
     let session = open_session(router, topology).await;
     let subscription = subscribe(&session, topic, latest(1)).await;
     let mut awaited: Vec<u64> = latest_values.to_vec();
@@ -190,7 +190,7 @@ struct LateJoin {
 /// Runs `join` in every topology: the publisher publishes before the
 /// subscriber joins, then the subscriber reads the retained values and the
 /// live ones.
-async fn assert_late_join_reads(router: &ZenohdInstance, join: &LateJoin) {
+async fn assert_late_join_reads(router: &HonezdInstance, join: &LateJoin) {
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, join.case);
         let publisher_session = open_session(router, topology).await;
@@ -224,7 +224,7 @@ async fn assert_late_join_reads(router: &ZenohdInstance, join: &LateJoin) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_late_subscriber_reads_the_retained_value_then_live_values() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     assert_late_join_reads(
         &router,
@@ -242,7 +242,7 @@ async fn a_late_subscriber_reads_the_retained_value_then_live_values() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_retention_depth_replays_that_many_oldest_first() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     assert_late_join_reads(
         &router,
@@ -262,7 +262,7 @@ async fn a_retention_depth_replays_that_many_oldest_first() {
 /// topic keeps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_topic_keeps_no_more_than_its_depth() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     assert_late_join_reads(
         &router,
@@ -282,7 +282,7 @@ async fn a_topic_keeps_no_more_than_its_depth() {
 /// once, so the first publication is delivered at every depth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_subscriber_before_any_publication_reads_the_first_one() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         for depth in [1, 3] {
@@ -313,7 +313,7 @@ async fn a_subscriber_before_any_publication_reads_the_first_one() {
 /// 9: nothing of the earlier session's retained value is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_publisher_retains_nothing_of_its_earlier_session() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "restart");
@@ -357,7 +357,7 @@ async fn a_restarted_publisher_retains_nothing_of_its_earlier_session() {
 /// and holds nothing: the next publication is the first value it reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_live_only_subscriber_reads_only_live_values() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "live_only_subscriber");
@@ -393,7 +393,7 @@ async fn a_live_only_subscriber_reads_only_live_values() {
 /// A retaining subscriber on a live-only publisher reads its live values.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_retaining_subscriber_reads_a_live_only_publisher() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "live_only_publisher");
@@ -433,7 +433,7 @@ async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_
     const JOINS: usize = 40;
     const READS_PER_JOIN: usize = 8;
     const AHEAD: u64 = 32;
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         for depth in [1, 3] {
@@ -503,7 +503,7 @@ async fn joins_during_a_publish_loop_read_an_increasing_stream_up_to_the_newest_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_qos_profile_retains() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let publisher_session = open_session(&router, topology).await;
@@ -531,7 +531,7 @@ async fn every_qos_profile_retains() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_retained_value_outlives_the_publisher_handle() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "dropped_handle");
@@ -558,7 +558,7 @@ async fn the_retained_value_outlives_the_publisher_handle() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_subscription_over_two_publishers_reads_one_value_from_each() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "two_publishers");
@@ -590,7 +590,7 @@ async fn a_subscription_over_two_publishers_reads_one_value_from_each() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_depth_above_the_queue_tier_replays_in_full() {
     const DEPTH: usize = 16;
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "deep_replay");
@@ -625,7 +625,7 @@ async fn a_depth_above_the_queue_tier_replays_in_full() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sessions_own_deep_replay_fits_its_subscription_queue() {
     const DEPTH: usize = 16;
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "own_deep_replay");
@@ -668,7 +668,7 @@ async fn a_sessions_own_deep_replay_fits_its_subscription_queue() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_declaration_states_the_same_retention_and_qos() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     let mut session = open_session(&router, Topology::Router).await;
     let topic = sender("conflict");
@@ -722,7 +722,7 @@ async fn a_second_declaration_states_the_same_retention_and_qos() {
 /// depth, and the first value a new subscriber reads is the new session's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stopping_the_session_forgets_its_retaining_topics() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "session_stop");
@@ -770,7 +770,7 @@ async fn stopping_the_session_forgets_its_retaining_topics() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn starting_the_session_again_forgets_its_retaining_topics() {
     const TOPIC: &str = "session_restart";
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     let mut publisher_session = open_session(&router, Topology::Router).await;
     let earlier_publisher = declare(
@@ -810,9 +810,9 @@ async fn a_subscriber_that_reconnects_reads_the_current_value_then_live_values()
     /// Covers the sessions' reconnect backoff; only a failure waits this long.
     const RECONNECT_TIMEOUT: Duration = Duration::from_mins(1);
     const TOPIC: &str = "reconnect";
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let mut router = start_router().await;
-    let open_reconnecting_session = async |router: &ZenohdInstance| {
+    let open_reconnecting_session = async |router: &HonezdInstance| {
         started(
             adapter_for(router, Topology::Router, SubscriberBufferSizes::default())
                 .with_session_reconnect(),
@@ -860,7 +860,7 @@ async fn a_subscriber_that_reconnects_reads_the_current_value_then_live_values()
 }
 
 /// The one source of the one subscription `session` measures.
-fn measured_source(session: &ZenohAdapter, topology: Topology) -> SourceStats {
+fn measured_source(session: &HonezAdapter, topology: Topology) -> SourceStats {
     let mut subscriptions = session
         .topic_meters()
         .snapshot(DeliverySamples::Included)
@@ -877,7 +877,7 @@ fn measured_source(session: &ZenohAdapter, topology: Topology) -> SourceStats {
 /// subscription only while their handles live.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_declared_publisher_and_its_subscriber_measure_each_message() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "measured_live");
@@ -942,7 +942,7 @@ async fn a_declared_publisher_and_its_subscriber_measure_each_message() {
 /// live message after them is timed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replay_is_counted_with_no_loss_and_no_delivery_time() {
-    let _lock = ZENOH_SERIAL.lock().await;
+    let _lock = HONEZ_SERIAL.lock().await;
     let router = start_router().await;
     for topology in TOPOLOGIES {
         let topic = topic_in(topology, "measured_replay");

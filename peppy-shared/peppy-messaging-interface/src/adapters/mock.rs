@@ -11,7 +11,7 @@ use super::super::types::{
     ReplyStream, ResponseToken, ServiceQueryable, ServiceReply, SubscriberBufferSizes,
     SubscriberQoS, Subscription, TopicBuffer, TopicMessage, service_query_lifetime,
 };
-use super::super::wire::zenoh_format::{TopicAttachment, ZenohWireFormat};
+use super::super::wire::honez_format::{HonezWireFormat, TopicAttachment};
 use super::super::wire::{
     ActionWireReceiver, ActionWireSender, Segment, ServiceQueryKind, ServiceWireReceiver,
     ServiceWireSender, TopicWireReceiver, TopicWireSender,
@@ -56,7 +56,7 @@ pub struct MockSubscription {
     sink: SubscriptionSink,
     intake: Intake,
     /// Cleared when the subscription's handle drops, the mock's undeclare: a
-    /// clone of its receiver stops receiving at once, as it does when a Zenoh
+    /// clone of its receiver stops receiving at once, as it does when a Honez
     /// subscriber is undeclared.
     declared: Arc<AtomicBool>,
 }
@@ -143,7 +143,7 @@ type MockDeclaredTopics = Arc<Mutex<DeclaredTopics<RetainedMessages>>>;
 
 /// One in-flight query routed from a `call_service` caller to a queryable
 /// whose declared keyexpr intersects the caller's selector. `attachment`
-/// mirrors the Zenoh query attachment, which carries the request kind, so
+/// mirrors the Honez query attachment, which carries the request kind, so
 /// the in-process matcher follows the same protocol as the live transport.
 /// The namespace that the proof of a signed call covers on the mock, which
 /// has no session namespace.
@@ -163,9 +163,9 @@ pub(crate) struct MockQuery {
 /// onto each.
 type QueryableMap = Arc<Mutex<HashMap<String, Vec<mpsc::Sender<MockQuery>>>>>;
 
-/// In-process stand-in for Zenoh's liveliness space. `tokens` counts the
+/// In-process stand-in for Honez's liveliness space. `tokens` counts the
 /// live tokens per declared keyexpr (a count, not a set, so two declares
-/// on the same keyexpr need two drops to go Gone, mirroring Zenoh, where
+/// on the same keyexpr need two drops to go Gone, mirroring Honez, where
 /// each token is independent). `watchers` holds the fan-out callbacks of
 /// active [`LivelinessWatch`]es keyed by their watch pattern; a
 /// declare/drop notifies every watcher whose pattern intersects the
@@ -189,7 +189,7 @@ impl fmt::Debug for MockLivelinessState {
 /// Registration-time callback that types and forwards one liveliness
 /// transition to its watch channel. Each watch domain owns its event
 /// mapping (action watches forward the `()` event as-is, presence watches
-/// parse the token keyexpr), mirroring how the zenoh adapter's subscriber
+/// parse the token keyexpr), mirroring how the honez adapter's subscriber
 /// callbacks own theirs, so the shared notifier stays domain-blind.
 type MockLivelinessWatcher = Box<dyn Fn(&str, LivelinessEvent) + Send>;
 
@@ -244,13 +244,13 @@ impl MockAdapter {
         Arc::clone(&self.subscriptions)
     }
 
-    /// Mock counterpart of Zenoh's publisher matching status: does any LIVE
+    /// Mock counterpart of Honez's publisher matching status: does any LIVE
     /// subscription intersect `sender`'s publish keyexpr? A subscription
     /// whose reader is gone stays in the map until its handle drops; it is
     /// excluded here so a wait cannot match a subscription that no longer
     /// receives.
     pub fn topic_has_matching_subscriber(map: &SubscriptionMap, sender: &TopicWireSender) -> bool {
-        let publish_keyexpr = ZenohWireFormat::topic_publish(sender);
+        let publish_keyexpr = HonezWireFormat::topic_publish(sender);
         let subscriptions = map.lock().unwrap();
         subscriptions.iter().any(|(declared, entries)| {
             Self::key_exprs_intersect(declared, &publish_keyexpr)
@@ -280,7 +280,7 @@ impl MessengerBackend for MockAdapter {
         self.queryables.lock().unwrap().clear();
         self.queryable_declarations.lock().unwrap().clear();
 
-        // Mirror Zenoh: closing the session removes every liveliness token
+        // Mirror Honez: closing the session removes every liveliness token
         // it declared, and watchers observe the removals as Gone events. A
         // fresh state isolates the next session from guards created by this
         // one.
@@ -309,7 +309,7 @@ impl MessengerBackend for MockAdapter {
         buffer: TopicBuffer,
     ) -> Result<Subscription> {
         self.subscribe_keyexpr(
-            &ZenohWireFormat::topic_subscribe(recv),
+            &HonezWireFormat::topic_subscribe(recv),
             qos,
             Buffering::Topic(buffer),
             Measured::Topic {
@@ -326,7 +326,7 @@ impl MessengerBackend for MockAdapter {
         qos: PublisherQoS,
         is_primary: bool,
     ) -> Result<()> {
-        let topic = ZenohWireFormat::topic_publish(sender);
+        let topic = HonezWireFormat::topic_publish(sender);
         self.declared
             .lock()
             .unwrap()
@@ -345,10 +345,10 @@ impl MessengerBackend for MockAdapter {
             SubscriberBufferSizes::default().size_for(SubscriberQoS::Standard),
         );
 
-        // One queryable per listen call (see `ZenohAdapter::listen_service`
+        // One queryable per listen call (see `HonezAdapter::listen_service`
         // for the rationale; the same shape applies here so peppylib tests
         // exercise the same dispatch logic against the mock).
-        let declare_keyexpr = ZenohWireFormat::service_queryable_declare(recv);
+        let declare_keyexpr = HonezWireFormat::service_queryable_declare(recv);
         let query_rx = self.declare_queryable_keyexpr(declare_keyexpr);
         let recv_clone = recv.clone();
         let join_handle = tokio::spawn(async move {
@@ -374,8 +374,8 @@ impl MessengerBackend for MockAdapter {
             });
         }
 
-        let selector = ZenohWireFormat::service_get_selector(sender);
-        let attachment = ZenohWireFormat::service_get_selector_attachment(
+        let selector = HonezWireFormat::service_get_selector(sender);
+        let attachment = HonezWireFormat::service_get_selector_attachment(
             sender,
             MOCK_NAMESPACE,
             &selector,
@@ -444,9 +444,9 @@ impl MessengerBackend for MockAdapter {
         // comment on `action_feedback_publish`), so there are no secondaries
         // to drop even though the subscribe keyexpr wildcards the link_id
         // slot, and a goal's feedback is not a topic the session measures.
-        // See the matching note in `ZenohAdapter::subscribe_action_feedback`.
+        // See the matching note in `HonezAdapter::subscribe_action_feedback`.
         self.subscribe_keyexpr(
-            &ZenohWireFormat::action_feedback_subscribe(sender, goal_id),
+            &HonezWireFormat::action_feedback_subscribe(sender, goal_id),
             // A feedback buffer takes its own bound, so the QoS tier, which
             // only sizes a topic's queue, plays no part.
             SubscriberQoS::Standard,
@@ -460,11 +460,11 @@ impl MessengerBackend for MockAdapter {
         &self,
         recv: &ActionWireReceiver,
     ) -> Result<LivelinessToken> {
-        self.declare_liveliness(ZenohWireFormat::action_liveliness_token(recv))
+        self.declare_liveliness(HonezWireFormat::action_liveliness_token(recv))
     }
 
     async fn watch_action_producer(&self, sender: &ActionWireSender) -> Result<LivelinessWatch> {
-        self.watch_liveliness(ZenohWireFormat::action_liveliness_watch(sender))
+        self.watch_liveliness(HonezWireFormat::action_liveliness_watch(sender))
     }
 
     async fn probe_action_producer(
@@ -472,15 +472,15 @@ impl MessengerBackend for MockAdapter {
         sender: &ActionWireSender,
         _timeout: std::time::Duration,
     ) -> Result<LivelinessProbe> {
-        self.probe_liveliness(&ZenohWireFormat::action_liveliness_watch(sender))
+        self.probe_liveliness(&HonezWireFormat::action_liveliness_watch(sender))
     }
 
     async fn declare_client_presence(&self, client: &ClientPresence) -> Result<LivelinessToken> {
-        self.declare_liveliness(ZenohWireFormat::client_presence_token(client))
+        self.declare_liveliness(HonezWireFormat::client_presence_token(client))
     }
 
     async fn watch_client_presence(&self, client: &ClientPresence) -> Result<LivelinessWatch> {
-        self.watch_liveliness(ZenohWireFormat::client_presence_token(client))
+        self.watch_liveliness(HonezWireFormat::client_presence_token(client))
     }
 
     async fn probe_client_presence(
@@ -488,7 +488,7 @@ impl MessengerBackend for MockAdapter {
         client: &ClientPresence,
         _timeout: std::time::Duration,
     ) -> Result<LivelinessProbe> {
-        self.probe_liveliness(&ZenohWireFormat::client_presence_token(client))
+        self.probe_liveliness(&HonezWireFormat::client_presence_token(client))
     }
 
     async fn declare_core_node_presence(
@@ -496,7 +496,7 @@ impl MessengerBackend for MockAdapter {
         core_node: &Segment,
         instance_id: &Segment,
     ) -> Result<LivelinessToken> {
-        self.declare_liveliness(ZenohWireFormat::core_node_presence_token(
+        self.declare_liveliness(HonezWireFormat::core_node_presence_token(
             core_node,
             instance_id,
         ))
@@ -507,7 +507,7 @@ impl MessengerBackend for MockAdapter {
         core_node: Option<&Segment>,
     ) -> Result<LivelinessWatch<CoreNodePresence>> {
         self.require_session()?;
-        let pattern = ZenohWireFormat::core_node_presence_filter(PresenceScope::Session, core_node);
+        let pattern = HonezWireFormat::core_node_presence_filter(PresenceScope::Session, core_node);
         let (tx, rx) = flume::unbounded::<LivelinessEvent<CoreNodePresence>>();
         {
             let mut liveliness = self.liveliness.lock().unwrap();
@@ -515,7 +515,7 @@ impl MessengerBackend for MockAdapter {
             // per name: duplicate instance ids are the collision signal.
             for keyexpr in Self::live_keys_matching(&liveliness, &pattern) {
                 if let Ok(presence) =
-                    ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, keyexpr)
+                    HonezWireFormat::parse_core_node_presence(PresenceScope::Session, keyexpr)
                 {
                     let _ = tx.send(LivelinessEvent::Alive(presence));
                 }
@@ -526,7 +526,7 @@ impl MessengerBackend for MockAdapter {
                 .or_default()
                 .push(Box::new(move |keyexpr, event| {
                     let Ok(presence) =
-                        ZenohWireFormat::parse_core_node_presence(PresenceScope::Session, keyexpr)
+                        HonezWireFormat::parse_core_node_presence(PresenceScope::Session, keyexpr)
                     else {
                         return;
                     };
@@ -542,12 +542,12 @@ impl MessengerBackend for MockAdapter {
     /// The mock has no session namespace, so it declares presence tokens with
     /// the bare grammar and a [`PresenceScope::Namespace`] query matches
     /// nothing here. That is deliberate rather than an omission: emulating
-    /// zenoh's egress prefixing for presence alone (and not for pub/sub,
+    /// honez's egress prefixing for presence alone (and not for pub/sub,
     /// services, or action liveliness) would make the mock look like it proves
     /// workspace isolation when it proves only that two strings differ. The
-    /// selector and parser are pinned directly in `zenoh_format`'s unit tests,
+    /// selector and parser are pinned directly in `honez_format`'s unit tests,
     /// and isolation over a real transport is proven against a live router in
-    /// `tests/zenoh.rs`.
+    /// `tests/honez.rs`.
     async fn list_core_node_presence(
         &self,
         scope: PresenceScope<'_>,
@@ -555,7 +555,7 @@ impl MessengerBackend for MockAdapter {
         _timeout: std::time::Duration,
     ) -> Result<CoreNodePresenceList> {
         self.require_session()?;
-        let pattern = ZenohWireFormat::core_node_presence_filter(scope, core_node);
+        let pattern = HonezWireFormat::core_node_presence_filter(scope, core_node);
         // The mock answers instantly: pre-fill the reply channel and drop
         // the sender so `collect` returns without waiting.
         let (tx, rx) = flume::unbounded::<Result<CoreNodePresence>>();
@@ -563,7 +563,7 @@ impl MessengerBackend for MockAdapter {
             let liveliness = self.liveliness.lock().unwrap();
             for keyexpr in Self::live_keys_matching(&liveliness, &pattern) {
                 let _ = tx.send(
-                    ZenohWireFormat::parse_core_node_presence(scope, keyexpr).map_err(Into::into),
+                    HonezWireFormat::parse_core_node_presence(scope, keyexpr).map_err(Into::into),
                 );
             }
         }
@@ -586,7 +586,7 @@ impl MessengerBackend for MockAdapter {
 
 /// Drop-guard backing the mock's [`LivelinessToken`]. Removing the
 /// last token on a keyexpr notifies intersecting watchers with a Gone
-/// event, mirroring Zenoh's token undeclaration.
+/// event, mirroring Honez's token undeclaration.
 struct MockLivelinessGuard {
     keyexpr: String,
     state: LivelinessState,
@@ -646,7 +646,7 @@ impl MockAdapter {
 
     /// Shared body of the liveliness watches that carry no value: a token
     /// that already exists is replayed as an initial Alive, matching the
-    /// Zenoh watch's `history(true)`, then each transition of a token that
+    /// Honez watch's `history(true)`, then each transition of a token that
     /// intersects `pattern` is streamed.
     fn watch_liveliness(&self, pattern: String) -> Result<LivelinessWatch> {
         self.require_session()?;
@@ -726,7 +726,7 @@ impl MockAdapter {
     /// mock has none, so this does nothing), and returns the messenger in a
     /// [`MockInstance`].
     ///
-    /// This mirrors the interface of `ZenohAdapter::start_router_ephemeral`.
+    /// This mirrors the interface of `HonezAdapter::start_router_ephemeral`.
     pub async fn start_router() -> Result<MockInstance> {
         let adapter = Self::default();
         let mut messenger = Messenger::new(MessengerAdapter::Mock(adapter));
@@ -741,7 +741,7 @@ impl MockAdapter {
 
     /// Returns `true` when two key expressions intersect, that is, when there
     /// exists at least one concrete key matched by both. Wildcards on either
-    /// side are honored, mirroring Zenoh's bidirectional `keyexpr` matching:
+    /// side are honored, mirroring Honez's bidirectional `keyexpr` matching:
     ///
     /// - `*` matches exactly one non-empty chunk.
     /// - `**` matches zero or more non-empty chunks.
@@ -789,7 +789,7 @@ impl MockAdapter {
         qos: PublisherQoS,
         retention: TopicRetention,
     ) -> Result<MockPublisher> {
-        self.declare_publisher_keyexpr(ZenohWireFormat::topic_publish(sender), qos, retention)
+        self.declare_publisher_keyexpr(HonezWireFormat::topic_publish(sender), qos, retention)
     }
 
     /// Pre-bind a per-goal action-feedback publisher.
@@ -801,7 +801,7 @@ impl MockAdapter {
         _qos: PublisherQoS,
     ) -> Result<MockPublisher> {
         Ok(self.publisher(
-            ZenohWireFormat::action_feedback_publish(recv, link_id, goal_id),
+            HonezWireFormat::action_feedback_publish(recv, link_id, goal_id),
             None,
             // A goal's feedback is not a topic: no snapshot lists its stream.
             self.meters.unlisted_stream(),
@@ -1001,7 +1001,7 @@ impl MockAdapter {
     }
 }
 
-/// Per-queryable forwarder for the mock adapter. Mirrors the zenoh
+/// Per-queryable forwarder for the mock adapter. Mirrors the honez
 /// adapter's `process_inbound_query`: drains inbound `MockQuery`s, parses
 /// the caller identity and `link_id` slot, claims the producer's default `_`
 /// segment via `ParsedInboundQuery::claim`, builds an [`IncomingRequest`]
@@ -1016,7 +1016,7 @@ async fn handle_mock_queryable(
     tx: flume::Sender<IncomingRequest>,
 ) {
     while let Some(mock_query) = query_rx.recv().await {
-        let parsed = match ZenohWireFormat::parse_inbound_query(
+        let parsed = match HonezWireFormat::parse_inbound_query(
             &recv,
             &mock_query.selector_keyexpr,
             mock_query.attachment.as_ref(),
@@ -1041,7 +1041,7 @@ async fn handle_mock_queryable(
             continue;
         };
 
-        let reply_keyexpr = ZenohWireFormat::service_reply_keyexpr(
+        let reply_keyexpr = HonezWireFormat::service_reply_keyexpr(
             &recv,
             chosen_link_id,
             &parsed.caller_core,
@@ -1050,7 +1050,7 @@ async fn handle_mock_queryable(
 
         let token = ResponseToken::Mock(MockResponseToken::new(mock_query.reply_tx, reply_keyexpr));
 
-        // Mirrors the zenoh adapter: probes (liveness, discovery, benchmark
+        // Mirrors the honez adapter: probes (liveness, discovery, benchmark
         // sized-probes) are answered in the dispatch path (Response-kind,
         // never Ack) and never reach the endpoint channel, so a producer
         // busy in user code still answers them.
@@ -1100,7 +1100,7 @@ pub struct MockPublisher {
 impl MockPublisher {
     pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
         // Pre-bound publishers are single-link, so each publish is its own
-        // emit's only sample, always primary, mirroring the Zenoh side.
+        // emit's only sample, always primary, mirroring the Honez side.
         self.stream
             .publish(true, async |attachment| {
                 MockAdapter::route_publish(
@@ -1212,7 +1212,7 @@ mod tests {
             ServiceKind::Service,
         )
         .expect("valid receiver");
-        let queryable = ZenohWireFormat::service_queryable_declare(&receiver);
+        let queryable = HonezWireFormat::service_queryable_declare(&receiver);
         let sender_to = |producer: Option<&ProducerRef>| {
             ServiceWireSender::new(
                 "caller_core",
@@ -1235,7 +1235,7 @@ mod tests {
             ("probe", &probe),
             ("core-scoped", &core_scoped),
         ] {
-            let selector = ZenohWireFormat::service_get_selector(sender);
+            let selector = HonezWireFormat::service_get_selector(sender);
             assert!(
                 MockAdapter::key_exprs_intersect(&queryable, &selector),
                 "{shape}: {selector}"
@@ -1243,7 +1243,7 @@ mod tests {
         }
 
         let other_core = sender_to(Some(&ProducerRef::new("other_core", "server_inst")));
-        let selector = ZenohWireFormat::service_get_selector(&other_core);
+        let selector = HonezWireFormat::service_get_selector(&other_core);
         assert!(
             !MockAdapter::key_exprs_intersect(&queryable, &selector),
             "{selector}"
@@ -1276,10 +1276,10 @@ mod tests {
     #[tokio::test]
     async fn mock_queryable_roundtrip_wildcard_selector() {
         // Direct exercise of the mock's queryable plumbing: a producer declares
-        // a queryable on a concrete keyexpr; a `get` selector with a Zenoh
+        // a queryable on a concrete keyexpr; a `get` selector with a Honez
         // wildcard at one slot must still match and deliver the query, and the
         // responder must be able to push a reply that the caller observes,
-        // without going through a real zenohd.
+        // without going through a real honezd.
         use crate::wire::{
             SenderTarget, ServiceKind, ServiceQueryKind, ServiceReplyKind, ServiceWireReceiver,
             ServiceWireSender,
@@ -1518,7 +1518,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_liveliness_token_lifecycle_drives_watch_and_probe() {
-        // The mock must mirror Zenoh's liveliness semantics: a watch created
+        // The mock must mirror Honez's liveliness semantics: a watch created
         // after the token exists replays an initial Alive (history), dropping
         // the token emits Gone, and the one-shot probe answers presence.
         use crate::wire::{ActionWireReceiver, ActionWireSender, SenderTarget};
@@ -1723,7 +1723,7 @@ mod tests {
     }
 
     /// The liveliness and presence operations refuse to run before
-    /// `start_session`, with the error the zenoh adapter reports too.
+    /// `start_session`, with the error the honez adapter reports too.
     #[tokio::test]
     async fn mock_liveliness_and_presence_operations_need_a_started_session() {
         use crate::error::test_support::assert_session_not_initialized;
@@ -1880,7 +1880,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_topic_wildcard_subscriber_drops_secondary_publish() {
-        // Mirrors the peppylib integration test against zenohd, but in
+        // Mirrors the peppylib integration test against honezd, but in
         // process. Two `publish_topic` calls with the same payload on
         // different link_ids (the first marked primary, the second
         // secondary) must deliver to a wildcard subscriber exactly once
@@ -2124,7 +2124,7 @@ mod tests {
         assert_eq!(received.payload().to_bytes().as_ref(), b"progress-50");
     }
 
-    /// Retaining topics on the mock, mirroring `tests/retention.rs` on Zenoh.
+    /// Retaining topics on the mock, mirroring `tests/retention.rs` on Honez.
     mod retention {
         use super::*;
         use crate::wire::SenderTarget;
@@ -2420,7 +2420,7 @@ mod tests {
         }
 
         fn publish_key(instance: &str) -> String {
-            ZenohWireFormat::topic_publish(&sender_from(instance))
+            HonezWireFormat::topic_publish(&sender_from(instance))
         }
 
         /// The first wall time of the stepping clock, well after the epoch.
@@ -2473,7 +2473,7 @@ mod tests {
             let subscribed = &measured.subscriptions[0];
             assert_eq!(
                 subscribed.keyexpr,
-                ZenohWireFormat::topic_subscribe(&receiver())
+                HonezWireFormat::topic_subscribe(&receiver())
             );
             assert_eq!(subscribed.queue_dropped, 0);
             assert_eq!(subscribed.sources.len(), 1);
@@ -2639,7 +2639,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 received,
-                vec![(ZenohWireFormat::topic_publish(&sender_on("left")), 1)]
+                vec![(HonezWireFormat::topic_publish(&sender_on("left")), 1)]
             );
         }
 

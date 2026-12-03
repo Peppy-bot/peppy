@@ -20,7 +20,7 @@ const GIT_HASH: &str = env!("PEPPY_GIT_HASH");
 
 #[derive(Debug)]
 pub struct ServeCommand {
-    pub messaging_engine: String,
+    pub messaging_engine: daemon::MessagingEngine,
     pub core_node_name: Option<String>,
     pub shutdown_token: Option<CancellationToken>,
     /// The peppy data root the daemon runs under (config, state, singleton

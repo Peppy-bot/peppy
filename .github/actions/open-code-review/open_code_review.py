@@ -148,10 +148,11 @@ the skill or the prompt of its review:
   peppy-superproject is a repository whose pull requests get their own
   review.
 - The Claude CLI runs with the tools Read, Grep and Glob alone, in its
-  restricted mode (claude_workspace.claude_command), in a directory that
-  holds the base branches. The heads, with each symbolic link as a plain file,
-  and the diffs are directories that it reads as data. Its environment holds
-  the Claude login alone: the tokens of the review job stay with the script.
+  restricted mode and in its safe mode, which loads no agent file
+  (claude_workspace.claude_command), in a directory that holds the base
+  branches. The heads, with each symbolic link as a plain file, and the
+  diffs are directories that it reads as data. Its environment holds the
+  Claude login alone: the tokens of the review job stay with the script.
 - The titles and the bodies of the pull requests, and the findings of the
   earlier rounds, reach the prompt as JSON documents that the prompt marks as
   data.
