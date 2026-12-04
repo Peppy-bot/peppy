@@ -92,12 +92,6 @@ export const STATE_REFRESH_LIMIT = 200;
 export const SESSION_LIFETIME_SECONDS = 24 * 60 * 60;
 export const LOGIN_LIFETIME_SECONDS = 10 * 60;
 
-// A read-only API token of a user is valid for this number of days. A user
-// has this number of tokens that are not revoked and not expired at most.
-export const API_TOKEN_LIFETIME_DAYS = 90;
-export const MAX_API_TOKENS_PER_USER = 10;
-export const TOKENS_PATH = "/tokens";
-
 export const MAX_REPORT_BYTES = 4 * 1024 * 1024;
 export const MAX_FORM_BYTES = 64 * 1024;
 

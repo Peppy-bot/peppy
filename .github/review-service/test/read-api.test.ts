@@ -1,12 +1,11 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MAX_API_TOKENS_PER_USER } from "../src/constants";
 import { CONTENT_SECURITY_POLICY } from "../src/http";
 import { keyOfPull } from "../src/keys";
 import { setMarkdown } from "../src/markdown";
 import { readSetView } from "../src/store";
+import type { FakeUser } from "./fake-github";
 import {
-  READER,
   SET_KEY,
   WRITER,
   createHarness,
@@ -19,30 +18,22 @@ import {
   type Harness,
 } from "./harness";
 
-const TOKEN_PATTERN = /ocr_[A-Za-z0-9_-]{43}/;
-const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
+// A token of the login of `gh` of the writer.
+const WRITER_TOKEN = "gho_token_of_the_writer";
+const PEPPY_DEVS = { slug: "peppy-devs", organization: "Peppy-bot" };
 
 let harness: Harness;
+let writer: FakeUser;
 
 beforeEach(async () => {
   await resetStore();
   harness = createHarness();
   harness.github.addPull({ repository: "peppy", number: 12, head: sha("a") });
   harness.github.addPull({ repository: "nodes-hub", number: 7, head: sha("b") });
-  harness.github.addTeamMember("peppy-devs", WRITER.id);
-  harness.github.addTeamMember("peppy-super-admin", 9999);
+  writer = { ...WRITER, teams: [PEPPY_DEVS] };
+  harness.github.addUserToken(WRITER_TOKEN, writer);
   harness.github.setPermission("peppy", WRITER.login, "write");
 });
-
-async function createToken(user: { login: string; id: number }, name = "laptop"): Promise<string> {
-  const response = await harness.submit(user, "/tokens", [["name", name]]);
-  expect(response.status).toBe(201);
-  const token = TOKEN_PATTERN.exec(await response.text())?.[0];
-  if (token === undefined) {
-    throw new Error("The page of the new token shows no token.");
-  }
-  return token;
-}
 
 function read(path: string, token: string | null, accept?: string): Promise<Response> {
   return harness.fetch(path, {
@@ -51,11 +42,6 @@ function read(path: string, token: string | null, accept?: string): Promise<Resp
       ...(accept === undefined ? {} : { Accept: accept }),
     },
   });
-}
-
-async function tokenRows(): Promise<Record<string, unknown>[]> {
-  const { results } = await env.DB.prepare("SELECT * FROM api_tokens ORDER BY id").all<Record<string, unknown>>();
-  return results;
 }
 
 async function postSetRound(): Promise<void> {
@@ -79,246 +65,114 @@ async function postSetRound(): Promise<void> {
   expect(response.status).toBe(201);
 }
 
-describe("the page of the API tokens", () => {
-  it("is linked from each page, and lists no token for a new user", async () => {
-    const dashboard = await (await harness.browse(WRITER, "/")).text();
-    const page = await harness.browse(WRITER, "/tokens");
-    const text = await page.text();
-
-    expect(dashboard).toContain('<a href="/tokens">API tokens</a>');
-    expect(page.status).toBe(200);
-    expect(text).toContain("You have no API token.");
-    expect(text).toContain('<form class="section-toolbar" method="post" action="/tokens">');
-    expect(text).toContain('<input type="text" id="token-name" name="name" required maxlength="100">');
-  });
-
-  it("sends a browser with no session to the sign-in, and back to the page of the tokens", async () => {
-    const page = await harness.fetch("/tokens");
-    const action = await harness.fetch("/tokens", {
-      method: "POST",
-      headers: { Origin: "https://review.peppy.bot", "Content-Type": "application/x-www-form-urlencoded" },
-      body: "name=laptop",
-    });
-
-    expect([page.status, page.headers.get("Location")]).toEqual([302, "/auth/login?return_to=%2Ftokens"]);
-    expect([action.status, action.headers.get("Location")]).toEqual([303, "/auth/login?return_to=%2Ftokens"]);
-    expect(await tokenRows()).toEqual([]);
-  });
-
-  it("shows a new token one time, and the store keeps its hash alone", async () => {
-    const response = await harness.submit(WRITER, "/tokens", [["name", "  laptop  "]]);
-    const text = await response.text();
-    const token = TOKEN_PATTERN.exec(text)?.[0] ?? "";
-
-    expect(response.status).toBe(201);
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(text).toContain(`<code class="token-value" id="new-token">${token}</code>`);
-    expect(text).toContain('data-copy-selector="#new-token"');
-    expect(text).toContain("The token laptop is valid until 2026-08-30 12:00 UTC.");
-    const rows = await tokenRows();
-    expect(rows).toEqual([
-      {
-        id: expect.any(Number),
-        user_id: WRITER.id,
-        login: WRITER.login,
-        name: "laptop",
-        token_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
-        created_at: "2026-06-01T12:00:00.000Z",
-        expires_at: "2026-08-30T12:00:00.000Z",
-        last_used_at: null,
-        revoked_at: null,
-      },
-    ]);
-    expect(JSON.stringify(rows)).not.toContain(token.slice(4));
-    const list = await (await harness.browse(WRITER, "/tokens")).text();
-    expect(list).toContain("<td>laptop</td>");
-    expect(list).not.toContain(token);
-  });
-
-  it("gives each new token other random bytes", async () => {
-    const first = await createToken(WRITER, "first");
-    const second = await createToken(WRITER, "second");
-
-    expect(first).not.toBe(second);
-  });
-
-  it("refuses a token with no name, a name that is too long, or a name with a control character", async () => {
-    const answers = await Promise.all([
-      harness.submit(WRITER, "/tokens", [["name", "   "]]),
-      harness.submit(WRITER, "/tokens", [["name", "a".repeat(101)]]),
-      harness.submit(WRITER, "/tokens", [["name", "two\nlines"]]),
-    ]);
-
-    expect(answers.map((answer) => answer.status)).toEqual([400, 400, 400]);
-    expect(await answers[0]?.text()).toContain("A token needs a name.");
-    expect(await answers[1]?.text()).toContain("The name must have 100 characters at most.");
-    expect(await answers[2]?.text()).toContain("The name must be one line of text, with no control character.");
-    expect(await tokenRows()).toEqual([]);
-  });
-
-  it("refuses an action that does not come from a page of the site", async () => {
-    const response = await harness.browse(WRITER, "/tokens", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "name=laptop",
-    });
-
-    expect(response.status).toBe(403);
-    expect(await tokenRows()).toEqual([]);
-  });
-
-  it(`refuses a token past ${MAX_API_TOKENS_PER_USER} active tokens of a user, and counts no revoked and no expired token`, async () => {
-    for (let index = 0; index < MAX_API_TOKENS_PER_USER; index += 1) {
-      await createToken(WRITER, `token ${index}`);
-    }
-    await createToken(READER, "another user");
-
-    const refused = await harness.submit(WRITER, "/tokens", [["name", "one more"]]);
-    expect(refused.status).toBe(409);
-    expect(await refused.text()).toContain(`You have ${MAX_API_TOKENS_PER_USER} tokens that are not revoked and not expired.`);
-
-    const [first] = await tokenRows();
-    expect((await harness.submit(WRITER, `/tokens/${first?.id}/revoke`, [])).status).toBe(303);
-    await createToken(WRITER, "after a revoke");
-
-    harness.clock.now = new Date(harness.clock.now.getTime() + NINETY_DAYS);
-    await createToken(WRITER, "after the expiry");
-    expect((await tokenRows()).length).toBe(MAX_API_TOKENS_PER_USER + 3);
-  });
-
-  it("revokes a token of the user, shows it as revoked, and refuses it on the API at once", async () => {
-    const token = await createToken(WRITER);
-    const [row] = await tokenRows();
-    harness.clock.now = new Date("2026-06-02T08:30:00.000Z");
-
-    const response = await harness.submit(WRITER, `/tokens/${row?.id}/revoke`, []);
-    const list = await (await harness.browse(WRITER, "/tokens")).text();
-
-    expect([response.status, response.headers.get("Location")]).toEqual([303, "/tokens"]);
-    expect((await tokenRows())[0]?.revoked_at).toBe("2026-06-02T08:30:00.000Z");
-    expect(list).toContain('<span class="comment-badge state-revoked">revoked</span> 2026-06-02 08:30 UTC');
-    expect(list).not.toContain(">Revoke</button>");
-    expect((await read(`/api/v1/sets/${SET_KEY}`, token)).status).toBe(401);
-  });
-
-  it("does not revoke a token of another user, or a revoked token", async () => {
-    await createToken(WRITER);
-    const [row] = await tokenRows();
-
-    const byAnother = await harness.submit(READER, `/tokens/${row?.id}/revoke`, []);
-    expect(byAnother.status).toBe(404);
-    expect((await tokenRows())[0]?.revoked_at).toBeNull();
-
-    expect((await harness.submit(WRITER, `/tokens/${row?.id}/revoke`, [])).status).toBe(303);
-    expect((await harness.submit(WRITER, `/tokens/${row?.id}/revoke`, [])).status).toBe(404);
-  });
-
-  it("shows an expired token as expired, with no revoke button", async () => {
-    await createToken(WRITER);
-    harness.clock.now = new Date(harness.clock.now.getTime() + NINETY_DAYS);
-
-    const list = await (await harness.browse(WRITER, "/tokens")).text();
-
-    expect(list).toContain('<span class="comment-badge state-expired">expired</span>');
-    expect(list).not.toContain(">Revoke</button>");
-  });
-});
-
 describe("the authentication of the read-only API", () => {
   beforeEach(postSetRound);
 
-  it("refuses a request with no token, with a token of another form, or with a token that the service did not make", async () => {
+  it("refuses a request with no token, or with a text that is not a GitHub token of a user, and sends no such text to GitHub", async () => {
     const answers = await Promise.all([
       read(`/api/v1/sets/${SET_KEY}`, null),
       read(`/api/v1/sets/${SET_KEY}`, "not-a-token"),
-      read(`/api/v1/sets/${SET_KEY}`, `ocr_${"A".repeat(43)}`),
+      read(`/api/v1/sets/${SET_KEY}`, "ghs_installation_1"),
+      read(`/api/v1/sets/${SET_KEY}`, `gho_${"a".repeat(252)}`),
+      read(`/api/v1/sets/${SET_KEY}`, "gho_token with a space"),
       harness.api("GET", `/api/v1/sets/${SET_KEY}`, harness.env.REVIEW_SERVICE_READ_TOKEN ?? ""),
     ]);
 
-    expect(answers.map((answer) => answer.status)).toEqual([401, 401, 401, 401]);
-    expect(answers.map((answer) => answer.headers.get("WWW-Authenticate"))).toEqual(["Bearer", "Bearer", "Bearer", "Bearer"]);
-    expect(harness.github.requestsTo("GET", /\/teams\//)).toEqual([]);
-  });
-
-  it("refuses a token from the time of its expiry", async () => {
-    const token = await createToken(WRITER);
-    const createdAt = harness.clock.now.getTime();
-
-    harness.clock.now = new Date(createdAt + NINETY_DAYS - 1);
-    expect((await read(`/api/v1/sets/${SET_KEY}`, token)).status).toBe(200);
-    harness.clock.now = new Date(createdAt + NINETY_DAYS);
-    expect((await read(`/api/v1/sets/${SET_KEY}`, token)).status).toBe(401);
-  });
-
-  it("reads the teams on each request, with a token of the App for the permission members: read alone", async () => {
-    const token = await createToken(WRITER);
-
-    expect((await read(`/api/v1/sets/${SET_KEY}`, token)).status).toBe(200);
-    expect(harness.github.installationTokens.at(-1)).toEqual({
-      token: expect.any(String),
-      repositories: null,
-      permissions: { members: "read" },
+    expect(answers.map((answer) => answer.status)).toEqual([401, 401, 401, 401, 401, 401]);
+    expect(answers.map((answer) => answer.headers.get("WWW-Authenticate"))).toEqual(Array(6).fill("Bearer"));
+    expect(await answers[0]?.json()).toEqual({
+      error: "the request needs the header Authorization: Bearer <a GitHub token of a user>",
     });
-    expect(harness.github.requestsTo("GET", /^\/orgs\/Peppy-bot\/teams\/peppy-devs\/members\?per_page=100$/)).toHaveLength(1);
+    expect(harness.github.requestsTo("GET", /^\/user/)).toEqual([]);
   });
 
-  it("refuses the token of a user who leaves the teams at once, and accepts a member of peppy-super-admin alone", async () => {
-    const token = await createToken(WRITER);
-    harness.github.removeTeamMember("peppy-devs", WRITER.id);
+  it("accepts a token of the longest length that GitHub makes", async () => {
+    const token = `gho_${"a".repeat(251)}`;
+    harness.github.addUserToken(token, writer);
 
-    const refused = await read(`/api/v1/sets/${SET_KEY}`, token);
+    expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
+  });
+
+  it("refuses a token that GitHub does not accept", async () => {
+    const response = await read(`/api/v1/sets/${SET_KEY}`, "gho_token_that_github_does_not_know");
+
+    expect([response.status, response.headers.get("WWW-Authenticate")]).toEqual([401, "Bearer"]);
+    expect(await response.json()).toEqual({ error: "GitHub does not accept the token as the token of a user" });
+    expect(harness.github.requestsTo("GET", /^\/user\/teams/)).toEqual([]);
+  });
+
+  it("reads the user and the teams with the token of the request on each request, and makes no token of the App", async () => {
+    const appTokens = harness.github.installationTokens.length;
+
+    expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
+    expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
+
+    const calls = [...harness.github.requestsTo("GET", /^\/user$/), ...harness.github.requestsTo("GET", /^\/user\/teams\?/)];
+    expect(calls).toHaveLength(4);
+    expect(calls.map((call) => call.authorization)).toEqual(Array(4).fill(`Bearer ${WRITER_TOKEN}`));
+    expect(harness.github.installationTokens).toHaveLength(appTokens);
+  });
+
+  it("refuses the user who leaves the teams at once, and accepts a member of peppy-super-admin alone", async () => {
+    writer.teams = [];
+
+    const refused = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
     expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({ error: "the owner of the token is not a member of the teams that can read the reviews" });
+    expect(await refused.json()).toEqual({ error: "the user of the token is not a member of peppy-devs or peppy-super-admin" });
 
-    harness.github.addTeamMember("peppy-super-admin", WRITER.id);
-    expect((await read(`/api/v1/sets/${SET_KEY}`, token)).status).toBe(200);
+    writer.teams = [{ slug: "peppy-super-admin", organization: "Peppy-bot" }];
+    expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
   });
 
-  it("compares the identifier of the user, not the login", async () => {
-    const token = await createToken(WRITER);
-    harness.github.removeTeamMember("peppy-devs", WRITER.id);
-    harness.github.addTeamMember("peppy-devs", WRITER.id + 1);
+  it("counts no other team of the organization, and no team of the same name in another organization", async () => {
+    writer.teams = [
+      { slug: "peppy-devs", organization: "Other-org" },
+      { slug: "peppy-users", organization: "Peppy-bot" },
+    ];
 
-    expect((await read(`/api/v1/sets/${SET_KEY}`, token)).status).toBe(403);
+    expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(403);
   });
 
-  it("answers 502 when GitHub does not give the members of a team", async () => {
-    const token = await createToken(WRITER);
-    harness.github.failNext("GET", /\/teams\/peppy-devs\/members/, 500, 3);
+  it("refuses a token that cannot read the teams of its user", async () => {
+    harness.github.failNext("GET", /^\/user\/teams\?/, 403);
 
-    const response = await read(`/api/v1/sets/${SET_KEY}`, token);
+    const response = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
 
-    expect(response.status).toBe(502);
-    expect((await tokenRows())[0]?.last_used_at).toBeNull();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "the token cannot read the teams of its user: a classic token needs the scope read:org",
+    });
   });
 
-  it("records the time of the last use of a token that it accepts, and of no other", async () => {
-    const token = await createToken(WRITER);
-    harness.clock.now = new Date("2026-06-03T10:00:00.000Z");
-    await read(`/api/v1/sets/${SET_KEY}`, token);
-    harness.github.removeTeamMember("peppy-devs", WRITER.id);
-    harness.clock.now = new Date("2026-06-04T10:00:00.000Z");
-    await read(`/api/v1/sets/${SET_KEY}`, token);
+  it("refuses a token that GitHub stops to accept between the read of the user and the read of the teams", async () => {
+    harness.github.failNext("GET", /^\/user\/teams\?/, 401);
 
-    expect((await tokenRows())[0]?.last_used_at).toBe("2026-06-03T10:00:00.000Z");
-    const list = await (await harness.browse(WRITER, "/tokens")).text();
-    expect(list).toContain("<td>2026-06-03 10:00 UTC</td>");
+    const response = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+
+    expect([response.status, response.headers.get("WWW-Authenticate")]).toEqual([401, "Bearer"]);
+  });
+
+  it("answers 502 when GitHub does not give the user or the teams", async () => {
+    harness.github.failNext("GET", /^\/user$/, 500, 3);
+    const noUser = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+    harness.github.failNext("GET", /^\/user\/teams\?/, 500, 3);
+    const noTeams = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+
+    expect([noUser.status, await noUser.json()]).toEqual([502, { error: "GitHub did not give the user of the token" }]);
+    expect([noTeams.status, await noTeams.json()]).toEqual([502, { error: "GitHub did not give the teams of the user of the token" }]);
   });
 
   it("takes GET requests alone, and answers 404 for a path that it does not have", async () => {
-    const token = await createToken(WRITER);
-
-    const post = await harness.fetch(`/api/v1/sets/${SET_KEY}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-    const unknown = await read("/api/v1/findings", token);
+    const post = await harness.fetch(`/api/v1/sets/${SET_KEY}`, { method: "POST", headers: { Authorization: `Bearer ${WRITER_TOKEN}` } });
+    const unknown = await read("/api/v1/findings", WRITER_TOKEN);
 
     expect([post.status, post.headers.get("Allow")]).toEqual([405, "GET"]);
     expect(unknown.status).toBe(404);
+    expect(harness.github.requestsTo("GET", /^\/user/)).toEqual([]);
   });
 
   it("gives each answer the security headers, and no cache", async () => {
-    const token = await createToken(WRITER);
-
-    for (const response of [await read(`/api/v1/sets/${SET_KEY}`, token), await read(`/api/v1/sets/${SET_KEY}`, null)]) {
+    for (const response of [await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN), await read(`/api/v1/sets/${SET_KEY}`, null)]) {
       expect(response.headers.get("Content-Security-Policy")).toBe(CONTENT_SECURITY_POLICY);
       expect(response.headers.get("Cache-Control")).toBe("no-store");
     }
@@ -326,15 +180,10 @@ describe("the authentication of the read-only API", () => {
 });
 
 describe("the sets of the read-only API", () => {
-  let token: string;
-
-  beforeEach(async () => {
-    await postSetRound();
-    token = await createToken(WRITER);
-  });
+  beforeEach(postSetRound);
 
   it("gives a set with its pull requests, the warnings of its newest round, and each finding", async () => {
-    const response = await read(`/api/v1/sets/${SET_KEY}`, token);
+    const response = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
     const [hubFinding, peppyFinding] = (await readContext(harness)).findings;
 
     expect(response.status).toBe(200);
@@ -429,9 +278,9 @@ describe("the sets of the read-only API", () => {
     const mark = await harness.submit(WRITER, `/sets/${SET_KEY}/findings/${hubFinding?.id}/mark`, [["reason", "Intended."]]);
     expect(mark.status).toBe(303);
 
-    const all = (await (await read(`/api/v1/sets/${SET_KEY}`, token)).json()) as { open_findings: number; findings: { state: string; marked_by: string | null; mark_reason: string | null }[] };
-    const open = (await (await read(`/api/v1/sets/${SET_KEY}?findings=open`, token)).json()) as { open_findings: number; findings: { state: string }[] };
-    const refused = await read(`/api/v1/sets/${SET_KEY}?findings=closed`, token);
+    const all = (await (await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).json()) as { open_findings: number; findings: { state: string; marked_by: string | null; mark_reason: string | null }[] };
+    const open = (await (await read(`/api/v1/sets/${SET_KEY}?findings=open`, WRITER_TOKEN)).json()) as { open_findings: number; findings: { state: string }[] };
+    const refused = await read(`/api/v1/sets/${SET_KEY}?findings=closed`, WRITER_TOKEN);
 
     expect(all.open_findings).toBe(1);
     expect(all.findings.map((finding) => [finding.state, finding.marked_by, finding.mark_reason])).toEqual([
@@ -450,8 +299,8 @@ describe("the sets of the read-only API", () => {
       throw new Error("The store holds no set.");
     }
 
-    const all = await read(`/api/v1/sets/${SET_KEY}`, token, "text/markdown");
-    const open = await read(`/api/v1/sets/${SET_KEY}?findings=open`, token, "text/plain;q=0.5, text/markdown");
+    const all = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN, "text/markdown");
+    const open = await read(`/api/v1/sets/${SET_KEY}?findings=open`, WRITER_TOKEN, "text/plain;q=0.5, text/markdown");
 
     expect(all.headers.get("Content-Type")).toBe("text/markdown; charset=utf-8");
     expect(await all.text()).toBe(setMarkdown(view, "all"));
@@ -459,8 +308,8 @@ describe("the sets of the read-only API", () => {
   });
 
   it("refuses a key that is not canonical, and answers 404 for a set that it does not hold", async () => {
-    const notCanonical = await read("/api/v1/sets/Set-X", token);
-    const absent = await read("/api/v1/sets/set-000000000000", token);
+    const notCanonical = await read("/api/v1/sets/Set-X", WRITER_TOKEN);
+    const absent = await read("/api/v1/sets/set-000000000000", WRITER_TOKEN);
 
     expect(notCanonical.status).toBe(400);
     expect(absent.status).toBe(404);
@@ -469,14 +318,8 @@ describe("the sets of the read-only API", () => {
 });
 
 describe("the set of a pull request in the read-only API", () => {
-  let token: string;
-
-  beforeEach(async () => {
-    token = await createToken(WRITER);
-  });
-
   async function keyOf(repository: string, number: number): Promise<unknown> {
-    const response = await read(`/api/v1/pulls/${repository}/${number}`, token);
+    const response = await read(`/api/v1/pulls/${repository}/${number}`, WRITER_TOKEN);
     return response.status === 200 ? ((await response.json()) as { key: string }).key : response.status;
   }
 
@@ -490,8 +333,8 @@ describe("the set of a pull request in the read-only API", () => {
   it("answers 404 for a pull request with no review and for a repository that the service does not review", async () => {
     await postSetRound();
 
-    const absent = await read("/api/v1/pulls/peppy/13", token);
-    const unknown = await read("/api/v1/pulls/linux/1", token);
+    const absent = await read("/api/v1/pulls/peppy/13", WRITER_TOKEN);
+    const unknown = await read("/api/v1/pulls/linux/1", WRITER_TOKEN);
 
     expect([absent.status, await absent.json()]).toEqual([404, { error: "the service holds no review of this pull request" }]);
     expect([unknown.status, await unknown.json()]).toEqual([404, { error: "the service reviews no repository of this name" }]);
@@ -516,7 +359,7 @@ describe("the set of a pull request in the read-only API", () => {
   it("gives a set whose newest report is a failed report that names the pull request", async () => {
     await harness.postFailed(failedReport({ pulls: [{ repository: "peppy", number: 12 }] }));
 
-    const response = await read("/api/v1/pulls/peppy/12", token);
+    const response = await read("/api/v1/pulls/peppy/12", WRITER_TOKEN);
     const body = (await response.json()) as { key: string; round: number; status: string; last_error: string; pulls: unknown[] };
 
     expect([body.key, body.round, body.status, body.last_error]).toEqual([SET_KEY, 0, "failed", "The Claude login is at its usage limit."]);

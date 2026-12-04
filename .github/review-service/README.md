@@ -20,7 +20,6 @@ The badge of a finding is the badge of OpenCodeReview: a shields.io image with t
 - A user with write access to the repository of a finding marks the finding "Will not fix" with a reason, reopens a marked finding, or applies selected suggestions. The service does the change at once, with no GitHub Actions run.
 - Each user with write access to the repository of a finding marks it "Will not fix" or reopens it, the user who opened its pull request too: the review is a reviewer whose findings the author can decline. A mark closes the finding for the approval of the App, and the page of the set keeps the user and the reason of each mark.
 - A user copies the Markdown of the findings, to give them to an agent: the button "Copy" of a finding copies that finding, the buttons of the section of a pull request copy each finding or the open findings of that pull request, the button "Copy all open findings" of the set page copies each open finding of the set, and the button of each list of the round page copies that list.
-- A user makes and revokes the read-only API tokens of the read-only API on the page `/tokens`.
 
 ## Markdown of a finding
 
@@ -32,13 +31,15 @@ The Markdown of a list of findings is the Markdown of each finding, with one emp
 
 The read-only API gives the findings to a script or an agent, for example `scripts/ocr.py` of `peppy-superproject`. It changes nothing: a "Will not fix" mark of the last open finding of a set makes the App approve, so a mark stays an action of a person on the set page.
 
-A request has the header `Authorization: Bearer <token>`, with a token of the page `/tokens`. A signed-in user makes a token there with a name, and the page shows the token one time: the service keeps its SHA-256 hash, never the token. A token is `ocr_` and 43 characters, is valid for 90 days, and its user revokes it on the page. A user has 10 tokens that are not revoked and not expired at most.
+A request has the header `Authorization: Bearer <token>`, with a GitHub token that acts for its user: a token that starts with `gho_` (the login of `gh`, which `scripts/ocr.py` sends with `gh auth token`), `ghp_`, `github_pat_` or `ghu_`. So a member of the teams has no step to do before the first request. On each request, the service reads the user (`GET /user`) and the teams of the user (`GET /user/teams`) from GitHub with that token, as the sign-in of the site does, and accepts a member of `peppy-devs` or `peppy-super-admin`. An owner who removes a person from the teams stops the access of that person at once.
 
-On each request, the service reads from GitHub, as the App, the members of the teams `peppy-devs` and `peppy-super-admin`, and compares the identifier of the user of the token: an owner who removes a person from the teams stops the tokens of that person at once, and a login that a person gives up does not give the access to another account. The service answers:
+The service sends the token to `https://api.github.com` alone, and sends no text of another form to GitHub, so the token of a CI endpoint never leaves the service. It never stores the token and never writes it to a log. Workers Logs keep the `console.log` lines of the Worker and no invocation log (`observability.logs.invocation_logs` is `false` in `wrangler.json`), because an invocation log can keep the headers of a request. The token can do more than read the findings: a classic token of `gh` has the scopes `repo`, `workflow`, `read:org` and `gist`, for each repository of its user.
 
-- HTTP 401 for a request with no token, with a token that is not valid, or with a token that is revoked or expired,
-- HTTP 403 when the user of the token is in none of the teams,
-- HTTP 502 when GitHub does not give the members of a team.
+The service answers:
+
+- HTTP 401 for a request with no token, with a text that is not a GitHub token of a user, or with a token that GitHub does not accept,
+- HTTP 403 when the user of the token is in none of the teams, or when the token cannot read the teams of its user (a classic token needs the scope `read:org`),
+- HTTP 502 when GitHub does not give the user or the teams.
 
 | Route | What it gives |
 | --- | --- |
@@ -92,13 +93,10 @@ Browser routes:
 | `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. |
 | `POST /sets/<key>/findings/<id>/reopen` | Reopens a marked finding. Form field: `reason`, which can be empty. |
 | `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. |
-| `GET /tokens` | The read-only API tokens of the user. |
-| `POST /tokens` | Makes a token and shows it one time. Form field: `name`. |
-| `POST /tokens/<id>/revoke` | Revokes a token of the user. |
 | `GET /static/review.css`, `GET /static/review.js` | The stylesheet and the script of the pages. |
 | `GET /healthz` | Answers `ok`. It needs no sign-in. |
 
-Each browser route but `/auth/login`, `/auth/callback` and `/healthz` needs a session. A browser with no session goes to the sign-in. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request. A session does not open the read-only API, and a token of the read-only API does not open a page.
+Each browser route but `/auth/login`, `/auth/callback` and `/healthz` needs a session. A browser with no session goes to the sign-in. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request. A session does not open the read-only API, and a GitHub token does not open a page.
 
 Each answer has the header `Content-Security-Policy: default-src 'self'; base-uri 'none'; frame-ancestors 'none'`. The pages have no inline script and no inline style.
 
@@ -145,13 +143,12 @@ The migrations are in `migrations/`. A delete of a row of `sets` deletes each ro
 | `rounds` | One row for each round: its run, its model, the heads that it read and its warnings. A run gives one round of a set at most. |
 | `findings` | The findings, each with its state: `open`, `will_not_fix`, `addressed` or `out_of_set`. |
 | `finding_events` | The history of each finding: addressed, marked, reopened, out of the set, in the set again, suggestion applied. |
-| `api_tokens` | The read-only API tokens: the hash of each token, its user, its name, and the times of its creation, its expiry, its last use and its revoke. |
 
 D1 refuses a row above 2 000 000 bytes. The service refuses a report with a finding above 1 000 000 bytes in its stored form, and a report whose warnings are above 1 000 000 bytes.
 
 ## Daily work
 
-The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time, and each API token that expired at the scheduled time, revoked or not. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first.
+The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first.
 
 ## Secrets
 
@@ -166,7 +163,7 @@ The Worker reads these secrets. A person sets each one with `npx wrangler secret
 
 While a secret is not set, the service answers HTTP 503 on each route but `/healthz`.
 
-The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, `pull_requests: read` for the daily work, and the organization permission `members: read`, with no repository, for the teams of the user of an API token. The App needs that organization permission: `infraops/docs/runbooks/set-up-the-review-service.md` tells how an owner of the organization gives it.
+The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
 
 ## Source
 
@@ -181,7 +178,7 @@ The service makes one installation token of the App for each action, for the rep
 | `src/github.ts` | The calls to GitHub and the tokens of the App. |
 | `src/approval.ts`, `src/summary.ts`, `src/sync.ts` | The decisions on the approval, the summary comment, and the GitHub updates. |
 | `src/auth.ts`, `src/crypto.ts` | The sign-in, the session, the check of the teams of a user, and the cryptography. |
-| `src/tokens.ts`, `src/read-api.ts` | The read-only API tokens, and the read-only API. |
+| `src/read-api.ts` | The read-only API. |
 | `src/markdown.ts` | The Markdown of a finding, of a list of findings and of a set. |
 | `src/suggestions.ts` | The apply of suggestions. |
 | `src/browser.ts`, `src/pages/` | The browser routes and the pages. |

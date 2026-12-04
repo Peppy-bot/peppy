@@ -190,9 +190,8 @@ describe("the copy buttons of a list of findings", () => {
 describe("the pages with copy buttons", () => {
   it("have no inline script, no inline style and no event attribute", async () => {
     await postRoundAndMark();
-    const created = await (await harness.submit(WRITER, "/tokens", [["name", "laptop"]])).text();
 
-    for (const document of [await page(`/sets/${SET_KEY}/`), await page(`/sets/${SET_KEY}/rounds/1/`), await page("/tokens"), created]) {
+    for (const document of [await page(`/sets/${SET_KEY}/`), await page(`/sets/${SET_KEY}/rounds/1/`)]) {
       expect(document).not.toMatch(/<style/i);
       expect(document).not.toMatch(/\sstyle="/i);
       expect(document).not.toMatch(/<[^>]+\son[a-z]+="/i);

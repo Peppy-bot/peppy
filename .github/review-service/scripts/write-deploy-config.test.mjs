@@ -63,6 +63,12 @@ test("the configuration of the repository leaves the domain and the cron to Terr
   );
 });
 
+// The read-only API gets the GitHub token of its user in the header
+// Authorization, and an invocation log can keep the headers of a request.
+test("the configuration keeps the logs of the Worker and no invocation log", () => {
+  assert.deepEqual(baseConfig.observability, { enabled: true, logs: { invocation_logs: false } });
+});
+
 test("the configuration names each secret that the Worker reads", () => {
   const envSource = readFileSync(path.join(serviceDirectory, "src", "env.ts"), "utf8");
   const namesOfWorker = [...envSource.matchAll(/^  ([A-Z][A-Z0-9_]+)\?: string;$/gm)].map((match) => match[1]);
