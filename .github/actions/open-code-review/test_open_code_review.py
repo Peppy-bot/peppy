@@ -678,7 +678,7 @@ class DispatchCommand(unittest.TestCase):
             def request(self, method, path, query=None, body=None):
                 self.calls.append((method, path))
                 if path.endswith("/reactions"):
-                    raise ApiError(f"{method} {path}", 404, "Not Found")
+                    raise ApiError(f"{method} {path}", 502, "Bad Gateway")
                 self.bodies.append((path, body))
                 return {}
 
@@ -694,6 +694,14 @@ class DispatchCommand(unittest.TestCase):
             REACTION_TOKEN="ghs_reaction",
         )
         self.assertEqual(code, 0)
+        self.assertEqual(
+            self.api.calls,
+            [
+                ("POST", self.PATH),
+                ("POST", "/repos/Peppy-bot/platform/issues/comments/99/reactions"),
+            ],
+        )
+        self.assertEqual(self.waits, [])
         self.assertIn(
             "::warning::Could not add the `eyes` reaction to comment 99:", output
         )

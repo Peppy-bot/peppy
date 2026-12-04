@@ -647,7 +647,9 @@ def add_comment_reaction(
         )
         return
     try:
-        retrying_api(token).request(
+        # One attempt: the reaction is best effort, and retries would share
+        # the 2-minute timeout of the step with the dispatch before it.
+        GitHubApi(token).request(
             "POST",
             f"/repos/{event.repository.full_name}/issues/comments/"
             f"{event.comment_id}/reactions",
