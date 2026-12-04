@@ -2,11 +2,10 @@
 // makes the "Select all" box of a form select each suggestion of that form,
 // and it does the copy buttons (`copyButton` in src/pages/format.ts).
 //
-// A copy button names a CSS selector. The click copies the text of each
-// element that the selector names, in the order of the page, with
-// COPY_SEPARATOR between two of them: the text content of a `template`, or
-// the text of another element. The button then shows "Copied" or
-// "Copy failed" for COPY_FEEDBACK_MILLISECONDS.
+// A copy button names a CSS selector of `template` elements. The click
+// copies the text content of each template that the selector names, in the
+// order of the page, with COPY_SEPARATOR between two of them. The button then
+// shows "Copied" or "Copy failed" for COPY_FEEDBACK_MILLISECONDS.
 //
 // This file imports nothing, so that the test of the script in Node
 // (test/page-script.test.mjs) imports it as it is.
@@ -34,8 +33,7 @@ function copiedText(selector) {
   var parts = [];
   var sources = document.querySelectorAll(selector);
   for (var index = 0; index < sources.length; index += 1) {
-    var source = sources[index];
-    parts.push(source.tagName === "TEMPLATE" ? source.content.textContent : source.textContent);
+    parts.push(sources[index].content.textContent);
   }
   return parts.join(${JSON.stringify(COPY_SEPARATOR)});
 }

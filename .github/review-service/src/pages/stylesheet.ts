@@ -317,8 +317,8 @@ p { margin-bottom: 0.75rem; }
 .shield-label { background-color: #555; }
 ${SEVERITY_RULES}
 .state-open, .state-failure, .state-failed { background: var(--badge-error-bg); color: var(--badge-error-fg); }
-.state-addressed, .state-success, .state-completed, .state-approved, .state-active { background: var(--badge-ok-bg); color: var(--badge-ok-fg); }
-.state-will_not_fix, .state-out_of_set, .state-revoked, .state-expired { background: var(--badge-warn-bg); color: var(--badge-warn-fg); }
+.state-addressed, .state-success, .state-completed, .state-approved { background: var(--badge-ok-bg); color: var(--badge-ok-fg); }
+.state-will_not_fix, .state-out_of_set { background: var(--badge-warn-bg); color: var(--badge-warn-fg); }
 .file-path { font-family: var(--mono); font-size: 0.8rem; color: var(--text-strong); overflow-wrap: anywhere; }
 .comment-lines {
     font-family: var(--mono);
@@ -395,7 +395,6 @@ input[type="text"]:focus, select:focus { outline: 2px solid var(--link); outline
 .mark-btn.is-primary { background: var(--accent-soft); color: var(--link); border-color: transparent; }
 .copy-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-bottom: 1rem; }
 .comment-meta .copy-btn { margin-left: auto; }
-.token-value { display: block; padding: 0.65rem 0.75rem; margin-bottom: 0.75rem; font-family: var(--mono); overflow-wrap: anywhere; }
 
 .pagination { display: flex; justify-content: flex-end; gap: 1rem; margin-top: 1.25rem; font-size: 0.85rem; }
 .empty { color: var(--text-muted); text-align: center; padding: 2.5rem 0; }

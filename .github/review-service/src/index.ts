@@ -75,10 +75,7 @@ export function createService(dependencies: Dependencies): ExportedHandler<Env> 
         return;
       }
       const result = await runDailyMaintenance(context, new Date(controller.scheduledTime));
-      console.log(
-        `daily work: deleted ${result.deletedSets} sets and ${result.deletedTokens} API tokens, ` +
-          `checked ${result.checkedPulls} pull requests`,
-      );
+      console.log(`daily work: deleted ${result.deletedSets} sets, checked ${result.checkedPulls} pull requests`);
     },
   };
 }

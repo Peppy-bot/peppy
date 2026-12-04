@@ -1,6 +1,5 @@
-// The daily work of the service: it deletes the sets that are too old and
-// the API tokens that expired, and it reads from GitHub the state of the pull
-// requests that it holds as open.
+// The daily work of the service: it deletes the sets that are too old, and
+// it reads from GitHub the state of the pull requests that it holds as open.
 
 import { RETENTION_DAYS, STATE_REFRESH_LIMIT } from "./constants";
 import type { Context } from "./env";
@@ -12,7 +11,6 @@ import {
   type PullStateCheck,
   type PullToRefresh,
 } from "./store";
-import { deleteExpiredApiTokens } from "./tokens";
 
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
 // The runtime opens 6 connections at one time at most.
@@ -20,7 +18,6 @@ const PARALLEL_READS = 6;
 
 export interface MaintenanceResult {
   deletedSets: number;
-  deletedTokens: number;
   checkedPulls: number;
 }
 
@@ -63,7 +60,6 @@ async function refreshPullStates(context: Context): Promise<number> {
 
 export async function runDailyMaintenance(context: Context, scheduledTime: Date): Promise<MaintenanceResult> {
   const deletedSets = await deleteExpiredSets(context.db, retentionCutoff(scheduledTime));
-  const deletedTokens = await deleteExpiredApiTokens(context.db, scheduledTime);
   const checkedPulls = await refreshPullStates(context);
-  return { deletedSets, deletedTokens, checkedPulls };
+  return { deletedSets, checkedPulls };
 }

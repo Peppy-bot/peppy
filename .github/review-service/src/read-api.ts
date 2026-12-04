@@ -1,23 +1,27 @@
 // The read-only API of the users, at /api/v1/. Each request has the header
-// `Authorization: Bearer <token>`, with an API token that the user made on
-// the page /tokens. The API changes nothing: a "Will not fix" mark can make
-// the App approve a pull request, so it stays an action of a person on the
-// set page.
+// `Authorization: Bearer <token>`, with a GitHub token that acts for the
+// user: `scripts/ocr.py` sends the token of `gh auth token`. On each request,
+// the service reads the user and the teams of the user from GitHub with that
+// token, as the sign-in of the site does, so a person whom an owner removes
+// from the teams loses the access at once. The service sends the token to
+// GitHub alone, and never stores it or writes it to a log. The API changes
+// nothing: a "Will not fix" mark can make the App approve a pull request, so
+// it stays an action of a person on the set page.
 //
-// The service refuses a token that is not valid, revoked or expired with
-// HTTP 401, and the token of a user who is no longer a member of an allowed
-// team with HTTP 403. It reads the teams from GitHub on each request, so a
-// person whom an owner removes from the teams loses the access at once.
+// The service refuses with HTTP 401 a request with no GitHub token of a user,
+// and a token that GitHub does not accept. It refuses with HTTP 403 the token
+// of a user who is not a member of an allowed team, and a token that cannot
+// read the teams of its user.
 //
 // An answer is JSON, or the Markdown of src/markdown.ts when the request has
 // `Accept: text/markdown`. The query `findings=open` selects the open
 // findings, and `findings=all`, which is the default, selects each finding.
 
-import { isMemberOfAllowedTeam } from "./auth";
-import { findingUrl, isRepositoryName, setUrl } from "./constants";
+import { allowedTeams } from "./auth";
+import { TEAM_SLUGS, findingUrl, isRepositoryName, setUrl } from "./constants";
 import type { Context } from "./env";
-import { GitHubError } from "./github";
-import { bearerTokenOf, errorResponse, jsonResponse, markdownResponse, unauthorized } from "./http";
+import { GitHubClient, GitHubError, type GitHubUser } from "./github";
+import { bearerTokenOf, errorResponse, jsonResponse, markdownResponse } from "./http";
 import { parseSetKey, type SetKey } from "./keys";
 import { setMarkdown } from "./markdown";
 import {
@@ -30,13 +34,28 @@ import {
   type PullRow,
   type SetView,
 } from "./store";
-import { parseApiToken, readActiveTokenOwner, recordApiTokenUse, type TokenOwner } from "./tokens";
 
 export const READ_API_PREFIX = "/api/v1/";
 
 const PULL_ROUTE = /^\/api\/v1\/pulls\/([^/]+)\/([1-9][0-9]{0,8})$/;
 const SET_ROUTE = /^\/api\/v1\/sets\/([^/]+)$/;
 const MARKDOWN_MEDIA_TYPE = "text/markdown";
+
+// The GitHub tokens that act for a user: a classic personal access token, a
+// fine-grained one, an OAuth token (the login of `gh`) and a user token of a
+// GitHub App. GitHub makes a token 255 characters long at most. The service
+// sends no other text to GitHub, so a secret of another kind never leaves it.
+const USER_TOKEN_PATTERN = /^(?:ghp_|github_pat_|gho_|ghu_)[A-Za-z0-9_]+$/;
+const MAX_TOKEN_CHARACTERS = 255;
+
+type UserToken = string & { readonly __brand: "UserToken" };
+
+function parseUserToken(text: string | null): UserToken | null {
+  if (text === null || text.length > MAX_TOKEN_CHARACTERS || !USER_TOKEN_PATTERN.test(text)) {
+    return null;
+  }
+  return text as UserToken;
+}
 
 type Route = { kind: "pull"; repository: string; number: number } | { kind: "set"; key: string };
 
@@ -65,34 +84,64 @@ function parseReadOptions(request: Request, url: URL): ReadOptions | string {
   return { format: accepted.includes(MARKDOWN_MEDIA_TYPE) ? "markdown" : "json", findings: selection };
 }
 
-function forbidden(): Response {
-  return errorResponse(403, "the owner of the token is not a member of the teams that can read the reviews");
+const TOKEN_NOT_ACCEPTED = "GitHub does not accept the token as the token of a user";
+
+function refusedToken(reason: string): Response {
+  const response = errorResponse(401, reason);
+  response.headers.set("WWW-Authenticate", "Bearer");
+  return response;
 }
 
-// The owner of the token of the request, or the response that refuses it. The
-// service records the use of the token when it accepts it.
-async function authenticate(context: Context, request: Request): Promise<TokenOwner | Response> {
-  const token = parseApiToken(bearerTokenOf(request));
-  if (token === null) {
-    return unauthorized();
-  }
-  const now = context.dependencies.now();
-  const owner = await readActiveTokenOwner(context.db, token, now);
-  if (owner === null) {
-    return unauthorized();
-  }
+// What GitHub gives, or the response of the API when GitHub refuses the token
+// (HTTP 401 or 403) or does not answer.
+async function readFromGitHub<T>(
+  read: () => Promise<T>,
+  refusal: (status: 401 | 403) => Response,
+  subject: string,
+): Promise<T | Response> {
   try {
-    if (!(await isMemberOfAllowedTeam(context, owner.user_id))) {
-      return forbidden();
-    }
+    return await read();
   } catch (error) {
-    if (error instanceof GitHubError) {
-      return errorResponse(502, "GitHub did not answer the check of the teams of the owner of the token");
+    if (!(error instanceof GitHubError)) {
+      throw error;
     }
-    throw error;
+    if (error.status === 401 || error.status === 403) {
+      return refusal(error.status);
+    }
+    return errorResponse(502, `GitHub did not give ${subject}`);
   }
-  await recordApiTokenUse(context.db, owner.token_id, now);
-  return owner;
+}
+
+// The user of the token of the request, or the response that refuses it.
+async function authenticate(context: Context, request: Request): Promise<GitHubUser | Response> {
+  const token = parseUserToken(bearerTokenOf(request));
+  if (token === null) {
+    return refusedToken("the request needs the header Authorization: Bearer <a GitHub token of a user>");
+  }
+  const github = new GitHubClient(context.dependencies.fetch, token);
+  const user = await readFromGitHub(
+    () => github.getAuthenticatedUser(),
+    () => refusedToken(TOKEN_NOT_ACCEPTED),
+    "the user of the token",
+  );
+  if (user instanceof Response) {
+    return user;
+  }
+  const teams = await readFromGitHub(
+    () => github.listTeamsOfAuthenticatedUser(),
+    (status) =>
+      status === 401
+        ? refusedToken(TOKEN_NOT_ACCEPTED)
+        : errorResponse(403, "the token cannot read the teams of its user: a classic token needs the scope read:org"),
+    "the teams of the user of the token",
+  );
+  if (teams instanceof Response) {
+    return teams;
+  }
+  if (allowedTeams(teams).length === 0) {
+    return errorResponse(403, `the user of the token is not a member of ${TEAM_SLUGS.join(" or ")}`);
+  }
+  return user;
 }
 
 function pullPayload(pull: PullRow): Record<string, unknown> {
@@ -174,9 +223,9 @@ export async function handleReadApi(context: Context, request: Request, url: URL
     refusal.headers.set("Allow", "GET");
     return refusal;
   }
-  const owner = await authenticate(context, request);
-  if (owner instanceof Response) {
-    return owner;
+  const user = await authenticate(context, request);
+  if (user instanceof Response) {
+    return user;
   }
   const options = parseReadOptions(request, url);
   if (typeof options === "string") {

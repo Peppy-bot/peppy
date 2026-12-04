@@ -13,18 +13,10 @@ import {
   startLogin,
   type Session,
 } from "./auth";
-import {
-  MAX_API_TOKENS_PER_USER,
-  MAX_FORM_BYTES,
-  ORIGIN,
-  TOKENS_PATH,
-  findingAnchor,
-  isRepositoryName,
-  type RepositoryName,
-} from "./constants";
+import { MAX_FORM_BYTES, ORIGIN, findingAnchor, isRepositoryName, type RepositoryName } from "./constants";
 import { FINDING_ID_PATTERN } from "./crypto";
 import type { Context } from "./env";
-import { parseApplyForm, parseMarkForm, parseReopenForm, parseTokenForm } from "./forms";
+import { parseApplyForm, parseMarkForm, parseReopenForm } from "./forms";
 import { GitHubError, installationClient, type GitHubClient, type TokenScope } from "./github";
 import { htmlResponse, mediaTypeOf, readBodyText, seeOther } from "./http";
 import { parseSetKey, type SetKey } from "./keys";
@@ -36,7 +28,6 @@ import { renderRoundPage } from "./pages/round";
 import { SCRIPT } from "./pages/script";
 import { renderSetPage } from "./pages/set";
 import { STYLESHEET } from "./pages/stylesheet";
-import { renderNewTokenPage, renderTokensPage } from "./pages/tokens";
 import { ParseError } from "./parse";
 import {
   DASHBOARD_STATES,
@@ -55,7 +46,6 @@ import {
 } from "./store";
 import { REFUSAL_TEXTS, applySuggestions, type ApplyOutcome, type Refusal } from "./suggestions";
 import { syncGitHub } from "./sync";
-import { apiTokenExpiry, listApiTokens, newApiToken, revokeApiToken, storeApiToken } from "./tokens";
 
 const SET_PAGE = /^\/sets\/([^/]+)\/$/;
 const ROUND_PAGE = /^\/sets\/([^/]+)\/rounds\/([1-9][0-9]{0,8})\/$/;
@@ -63,7 +53,6 @@ const PAGE_WITHOUT_SLASH = /^\/sets\/[^/]+(?:\/rounds\/[0-9]+)?$/;
 const FINDING_ACTION = /^\/sets\/([^/]+)\/findings\/([^/]+)\/(mark|reopen)$/;
 const APPLY_ACTION = /^\/sets\/([^/]+)\/pulls\/([^/]+)\/([1-9][0-9]{0,8})\/apply-suggestions$/;
 const SET_PATH_PREFIX = /^\/sets\/[^/]+\//;
-const TOKEN_REVOKE_ACTION = /^\/tokens\/([1-9][0-9]{0,14})\/revoke$/;
 const MAX_DASHBOARD_PAGE = 10_000;
 const STATIC_CACHE = "private, max-age=300";
 
@@ -79,19 +68,11 @@ function backToSet(key: SetKey): HtmlValue {
   return html`<p><a href="/sets/${key}/">Go back to the set</a></p>`;
 }
 
-// The page that shows the result of an action: the set of the action, or
-// the page of the tokens.
-function pageOfAction(url: URL): string {
-  if (url.pathname === TOKENS_PATH || TOKEN_REVOKE_ACTION.test(url.pathname)) {
-    return TOKENS_PATH;
-  }
-  return SET_PATH_PREFIX.exec(url.pathname)?.[0] ?? "/";
-}
-
 // A browser with no session goes to the sign-in, and comes back to the page
-// that it asked for, or to the page of the action that it sent.
+// that it asked for, or to the set of the action that it sent.
 function redirectToLogin(request: Request, url: URL): Response {
-  const returnTo = request.method === "GET" ? `${url.pathname}${url.search}` : pageOfAction(url);
+  const returnTo =
+    request.method === "GET" ? `${url.pathname}${url.search}` : (SET_PATH_PREFIX.exec(url.pathname)?.[0] ?? "/");
   return new Response(null, {
     status: request.method === "GET" ? 302 : 303,
     headers: { Location: loginUrl(returnTo) },
@@ -162,56 +143,6 @@ async function showRound(context: Context, key: SetKey, roundNumber: number, ses
     readEvents(context.db, key),
   ]);
   return htmlResponse(200, renderPage(renderRoundPage({ set, pulls, round, findings, events, login: session.login })));
-}
-
-async function showTokens(context: Context, session: Session): Promise<Response> {
-  const tokens = await listApiTokens(context.db, session.user_id);
-  const page = renderTokensPage({ login: session.login, tokens, now: context.dependencies.now() });
-  return htmlResponse(200, renderPage(page));
-}
-
-function backToTokens(): HtmlValue {
-  return html`<p><a href="${TOKENS_PATH}">Go back to the API tokens</a></p>`;
-}
-
-// Makes a token for the user and shows it one time. The store keeps its hash.
-async function createToken(context: Context, request: Request, session: Session): Promise<Response> {
-  const body = await readForm(request, session);
-  if (body.outcome === "refused") {
-    return body.response;
-  }
-  let name: string;
-  try {
-    name = parseTokenForm(body.form).name;
-  } catch (error) {
-    if (error instanceof ParseError) {
-      return messageResponse(session, 400, "Form refused", html`<p>${error.message}</p>${backToTokens()}`);
-    }
-    throw error;
-  }
-  const { now, randomBytes } = context.dependencies;
-  const createdAt = now();
-  const token = newApiToken(randomBytes);
-  const user = { id: session.user_id, login: session.login };
-  if (!(await storeApiToken(context.db, { user, name, token, now: createdAt }))) {
-    const text = `You have ${MAX_API_TOKENS_PER_USER} tokens that are not revoked and not expired. Revoke one, then create the new token.`;
-    return messageResponse(session, 409, "Too many tokens", html`<p>${text}</p>${backToTokens()}`);
-  }
-  const page = renderNewTokenPage({ login: session.login, name, token, expiresAt: apiTokenExpiry(createdAt) });
-  return htmlResponse(201, renderPage(page));
-}
-
-async function revokeToken(context: Context, session: Session, tokenId: number): Promise<Response> {
-  const isRevoked = await revokeApiToken(context.db, {
-    userId: session.user_id,
-    tokenId,
-    now: context.dependencies.now(),
-  });
-  if (!isRevoked) {
-    const text = "You have no token with this number that is not revoked.";
-    return messageResponse(session, 404, "No such token", html`<p>${text}</p>${backToTokens()}`);
-  }
-  return seeOther(TOKENS_PATH);
 }
 
 type FormBody = { outcome: "read"; form: URLSearchParams } | { outcome: "refused"; response: Response };
@@ -415,13 +346,6 @@ async function handleAction(context: Context, request: Request, url: URL, sessio
   if (url.pathname === "/auth/logout") {
     return logout();
   }
-  if (url.pathname === TOKENS_PATH) {
-    return createToken(context, request, session);
-  }
-  const revokedTokenId = TOKEN_REVOKE_ACTION.exec(url.pathname)?.[1];
-  if (revokedTokenId !== undefined) {
-    return revokeToken(context, session, Number(revokedTokenId));
-  }
   const findingAction = FINDING_ACTION.exec(url.pathname);
   const applyAction = APPLY_ACTION.exec(url.pathname);
   const key = parseSetKey(findingAction?.[1] ?? applyAction?.[1] ?? "");
@@ -454,9 +378,6 @@ async function handlePage(context: Context, url: URL, session: Session): Promise
   const { pathname } = url;
   if (pathname === "/") {
     return showDashboard(context, url, session);
-  }
-  if (pathname === TOKENS_PATH) {
-    return showTokens(context, session);
   }
   if (pathname === STYLESHEET_PATH) {
     return staticFile(STYLESHEET, "text/css; charset=utf-8");

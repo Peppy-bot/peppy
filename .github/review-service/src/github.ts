@@ -465,18 +465,6 @@ export class GitHubClient {
     const teams = await this.readList("read the teams of the user who signs in", `${GITHUB_API}/user/teams`, teamAnswer);
     return teams.map((team) => ({ slug: team.slug, organization: team.organization.login }));
   }
-
-  // The identifiers of the members of a team of the organization, the
-  // members of its child teams too. The token needs the organization
-  // permission `members: read`.
-  async listTeamMemberIds(teamSlug: string): Promise<number[]> {
-    const members = await this.readList(
-      `read the members of the team ${teamSlug}`,
-      `${GITHUB_API}/orgs/${ORGANIZATION}/teams/${encodeURIComponent(teamSlug)}/members`,
-      withId,
-    );
-    return members.map((member) => member.id);
-  }
 }
 
 export interface AppCredentials {
@@ -487,10 +475,7 @@ export interface AppCredentials {
 type PermissionLevel = "read" | "write";
 
 // What one action of the service needs: the repositories that it touches and
-// the permissions that it uses, and nothing more. An action that uses only
-// permissions of the organization names no repository: GitHub then gives the
-// token the metadata of the repositories of the installation, and no other
-// permission on them.
+// the permissions that it uses, and nothing more.
 export interface TokenScope {
   repositories: readonly string[];
   permissions: Readonly<Record<string, PermissionLevel>>;
@@ -524,10 +509,7 @@ export async function installationClient(
       method: "POST",
       token: appToken,
       accept: GITHUB_API_MEDIA_TYPE,
-      body:
-        scope.repositories.length === 0
-          ? { permissions: scope.permissions }
-          : { repositories: [...new Set(scope.repositories)], permissions: scope.permissions },
+      body: { repositories: [...new Set(scope.repositories)], permissions: scope.permissions },
     }),
     201,
     installationTokenAnswer,

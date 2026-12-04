@@ -6,7 +6,6 @@ import { ParseError } from "./parse";
 
 const MAX_REASON_CHARACTERS = 2000;
 const MAX_SELECTED_FINDINGS = 500;
-export const TOKEN_NAME_MAX_CHARACTERS = 100;
 
 function parseReasonText(form: URLSearchParams): string {
   const reason = (form.get("reason") ?? "").trim();
@@ -41,20 +40,4 @@ export function parseApplyForm(form: URLSearchParams): { findingIds: string[] } 
     throw new ParseError("The selection of suggestions is not valid.");
   }
   return { findingIds };
-}
-
-// The name of a new API token: one line of text, which the user needs to
-// tell the token from the others on the page of the tokens.
-export function parseTokenForm(form: URLSearchParams): { name: string } {
-  const name = (form.get("name") ?? "").trim();
-  if (name === "") {
-    throw new ParseError("A token needs a name.");
-  }
-  if (characterCount(name) > TOKEN_NAME_MAX_CHARACTERS) {
-    throw new ParseError(`The name must have ${TOKEN_NAME_MAX_CHARACTERS} characters at most.`);
-  }
-  if (/[\u0000-\u001f\u007f]/.test(name)) {
-    throw new ParseError("The name must be one line of text, with no control character.");
-  }
-  return { name };
 }

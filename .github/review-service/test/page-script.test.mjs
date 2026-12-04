@@ -123,17 +123,6 @@ test("a copy button copies the content of each template that its selector names,
   assert.equal(button.textContent, "Copy all open findings");
 });
 
-test("a copy button copies the text of an element that is not a template", async () => {
-  const token = new FakeElement("CODE");
-  token.textContent = "ocr_token";
-  const page = loadScript({ selections: { "#new-token": [token] } });
-
-  page.click(copyButton("Copy the token", "#new-token"));
-  await settle();
-
-  assert.deepEqual(page.copied, ["ocr_token"]);
-});
-
 test("a second click starts the time of the feedback again and keeps the label of the button", async () => {
   const page = loadScript({ selections: { "#a": [template("text")] } });
   const button = copyButton("Copy", "#a");
