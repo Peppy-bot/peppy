@@ -81,6 +81,12 @@ The routes of the read-only API are in "Read-only API". CI endpoints, with `Auth
 | `POST /api/rounds` | `REVIEW_SERVICE_WRITE_TOKEN` | Stores a round, then does the GitHub updates. |
 | `POST /api/rounds/failed` | `REVIEW_SERVICE_WRITE_TOKEN` | Records a review that did not complete, then does the GitHub updates. |
 
+The route of the events of the App, with the header `X-Hub-Signature-256` (see "Events of the App"):
+
+| Route | Secret | What it does |
+| --- | --- | --- |
+| `POST /api/github/webhook` | `GITHUB_APP_WEBHOOK_SECRET` | Records the state of a pull request that closes, merges or opens again. |
+
 Browser routes:
 
 | Route | What it does |
@@ -120,9 +126,19 @@ A fault of GitHub after the round is stored does not lose the round. The answer 
 
 A call to GitHub that gets an answer of HTTP 500 or more, or no answer, is sent again at once when its method is `GET`, `PUT`, `PATCH` or `DELETE`: 3 calls in total at most. A `POST` is never sent again, because a second comment or a second approval is worse than a fault that the report job or the page shows. A fault that stays after the last call goes to `github_errors` in the answer of a report, or to the page that answers the action of a user. When GitHub does not dismiss an approval of the App, the text of the fault tells that the pull request is still approved, and that a user can dismiss the approval in GitHub or start a new review with the comment `/open-code-review`.
 
+## Events of the App
+
+The App `peppy-open-code-review` sends its events of pull requests (the event "Pull request" in the settings of the App) to `https://review.peppy.bot/api/github/webhook` (`src/webhook.ts`). The service refuses with HTTP 401 a delivery whose header `X-Hub-Signature-256` is not the HMAC-SHA256 of its body with the webhook secret.
+
+When the action of the event is `closed` or `reopened`, and a set holds the pull request, the service reads the pull request from GitHub and records its state (`open`, `closed` or `merged`) in each set that holds it. The dashboard, the set page and the read-only API then show the new state, and the set page shows no apply form for a pull request that is not open. The service reads the live state and not the state in the event, because GitHub does not promise the order of its deliveries.
+
+The service answers HTTP 200 with what it did, which the settings of the App show next to each delivery: `recorded` with the state and the count of the sets, or `ignored` with the reason (another event, another action, a repository that is not reviewed, a pull request that no set holds). It answers HTTP 502 when GitHub does not give the pull request, and the stored state stays: an owner of the App can send the delivery again from the settings of the App. The daily work also reads the state of the pull requests that the service holds as open, for a delivery that does not arrive.
+
 ## Apply of suggestions
 
 The service applies the selected suggestions of one pull request in one commit, as the App, with a `Co-authored-by` trailer for the user. The commit has the live head of the branch as its parent, and the branch moves without force, so GitHub refuses the move when the branch got another commit in that time. The service then answers HTTP 409 and applies nothing.
+
+When GitHub does not answer HTTP 200 to the move of the branch, the service reads the head of the branch, and the head tells the outcome. A head at the new commit means that the move occurred: the answer of a call was lost, and GitHub answers HTTP 200 to a move to the commit that the branch has already. The service then records the apply and names the commit. A head at another commit than the parent of the new commit means that the branch got another commit (HTTP 409). When the head is still the parent, GitHub refused the move (a ruleset, a protection of the branch) or gave no answer, and the service tells the fault.
 
 The service refuses a suggestion, with its reason, when:
 
@@ -153,7 +169,7 @@ D1 refuses a row above 2 000 000 bytes. The service refuses a report with a find
 
 ## Daily work
 
-The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first.
+The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first: the events of the App record a close or a merge at once, and this read records the ones whose delivery did not arrive.
 
 ## Secrets
 
@@ -164,11 +180,12 @@ The Worker reads these secrets. A person sets each one with `npx wrangler secret
 | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | The OAuth App of `Peppy-bot` for the sign-in. Its callback URL is `https://review.peppy.bot/auth/callback`. |
 | `SESSION_SIGNING_KEY` | The key that signs the session cookie. Use 32 random bytes or more. A new key ends each session. |
 | `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App `peppy-open-code-review`. The key is the PEM that GitHub gives (PKCS#1). A PEM of PKCS#8 is also accepted. |
+| `GITHUB_APP_WEBHOOK_SECRET` | The webhook secret of the App `peppy-open-code-review` (settings of the App, "Webhook"), with which GitHub signs each delivery of its events. |
 | `REVIEW_SERVICE_READ_TOKEN`, `REVIEW_SERVICE_WRITE_TOKEN` | The bearer tokens of the CI endpoints. The environment `open-code-review` of `peppy-superproject` holds the same values. |
 
 While a secret is not set, the service answers HTTP 503 on each route but `/healthz`.
 
-The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
+The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the events of the App and the daily work.
 
 ## Source
 
@@ -186,6 +203,7 @@ The service makes one installation token of the App for each action, for the rep
 | `src/read-api.ts` | The read-only API. |
 | `src/markdown.ts` | The Markdown of a finding, of a list of findings and of a set. |
 | `src/suggestions.ts` | The apply of suggestions. |
+| `src/webhook.ts` | The events of the App. |
 | `src/browser.ts`, `src/pages/` | The browser routes and the pages. |
 | `src/progress.ts` | The answer of an action as server-sent events: its steps and its result. |
 | `src/scheduled.ts` | The daily work. |

@@ -4,6 +4,7 @@ import {
   FINDING_ID_PATTERN,
   PrivateKeyError,
   importAppPrivateKey,
+  isGitHubSignature,
   newFindingId,
   readSignedValue,
   secretsAreEqual,
@@ -115,6 +116,32 @@ describe("the comparison of secrets", () => {
     expect(await secretsAreEqual("token", "token2")).toBe(false);
     expect(await secretsAreEqual("", "token")).toBe(false);
     expect(await secretsAreEqual("tokeN", "token")).toBe(false);
+  });
+});
+
+describe("the signature of a delivery of GitHub", () => {
+  // The example of the GitHub documentation, "Validating webhook deliveries".
+  const SECRET = "It's a Secret to Everybody";
+  const BODY = utf8("Hello, World!");
+  const SIGNATURE = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
+
+  it("takes the HMAC-SHA256 of the body with the secret, in lower-case hexadecimal", async () => {
+    expect(await isGitHubSignature(BODY, SIGNATURE, SECRET)).toBe(true);
+  });
+
+  it("refuses another body, another secret, and a header of another form", async () => {
+    const refused = await Promise.all([
+      isGitHubSignature(utf8("Hello, World?"), SIGNATURE, SECRET),
+      isGitHubSignature(BODY, SIGNATURE, "another secret"),
+      isGitHubSignature(BODY, null, SECRET),
+      isGitHubSignature(BODY, SIGNATURE.slice("sha256=".length), SECRET),
+      isGitHubSignature(BODY, SIGNATURE.toUpperCase(), SECRET),
+      isGitHubSignature(BODY, SIGNATURE.slice(0, -1), SECRET),
+      isGitHubSignature(BODY, `${SIGNATURE.slice(0, -1)}g`, SECRET),
+      isGitHubSignature(BODY, "sha256=", SECRET),
+    ]);
+
+    expect(refused).toEqual(refused.map(() => false));
   });
 });
 

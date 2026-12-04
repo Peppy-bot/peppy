@@ -53,6 +53,14 @@ export function hexEncode(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// Returns null for text that is not lower-case hexadecimal of whole bytes.
+export function hexDecode(text: string): Uint8Array | null {
+  if (!/^(?:[0-9a-f]{2})*$/.test(text)) {
+    return null;
+  }
+  return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
 // The number of Unicode characters of a text. The limits of the contract
 // count characters, and the review job counts them the same way.
 export function characterCount(text: string): number {

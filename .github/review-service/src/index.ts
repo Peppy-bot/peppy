@@ -10,6 +10,7 @@ import { parseConfig, type Context, type Dependencies, type Env } from "./env";
 import { jsonResponse, logFault, withSecurityHeaders } from "./http";
 import { READ_API_PREFIX, handleReadApi } from "./read-api";
 import { runDailyMaintenance } from "./scheduled";
+import { WEBHOOK_PATH, handleWebhook } from "./webhook";
 
 const HEALTH_PATH = "/healthz";
 const API_PREFIX = "/api/";
@@ -27,10 +28,14 @@ function contextOf(env: Env, dependencies: Dependencies, execution: ExecutionCon
   return { db: env.DB, config, dependencies, waitUntil: (work) => execution.waitUntil(work) };
 }
 
-// The read-only API of the users, the CI endpoints, or the site.
+// The read-only API of the users, the events of the App, the CI endpoints,
+// or the site.
 function route(context: Context, request: Request, url: URL): Promise<Response> {
   if (url.pathname.startsWith(READ_API_PREFIX)) {
     return handleReadApi(context, request, url);
+  }
+  if (url.pathname === WEBHOOK_PATH) {
+    return handleWebhook(context, request);
   }
   if (url.pathname.startsWith(API_PREFIX)) {
     return handleApi(context, request, url);

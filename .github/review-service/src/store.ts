@@ -929,6 +929,31 @@ export async function recordPullStateChecks(
   );
 }
 
+// True when a set holds a row of the pull request.
+export async function holdsPull(db: D1Database, repository: RepositoryName, number: number): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS held FROM set_pull_requests WHERE repository = ?1 AND number = ?2 LIMIT 1")
+    .bind(repository, number)
+    .first<{ held: number }>();
+  return row !== null;
+}
+
+// Records the state that GitHub gave for the pull request, with the time of
+// the read, in each set that holds a row of it. Gives the number of these
+// sets.
+export async function recordPullState(
+  db: D1Database,
+  pull: { repository: RepositoryName; number: number },
+  state: GitHubPullState,
+  checkedAt: string,
+): Promise<number> {
+  const result = await db
+    .prepare("UPDATE set_pull_requests SET github_state = ?3, state_checked_at = ?4 WHERE repository = ?1 AND number = ?2")
+    .bind(pull.repository, pull.number, state, checkedAt)
+    .run();
+  return result.meta.changes;
+}
+
 export const DASHBOARD_STATES = ["active", "open-findings", "no-open-findings", "failed", "inactive", "all"] as const;
 export type DashboardState = (typeof DASHBOARD_STATES)[number];
 export const DASHBOARD_PAGE_SIZE = 50;
