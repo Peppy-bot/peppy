@@ -92,7 +92,7 @@ the peppy dev build of the set and installs nothing. Ticking "Re-run" re-runs
 every finished hub run that is out of date, at once: a re-run whose peppy dev
 build is not uploaded yet waits for it in that first job.
 
-The OpenCodeReview review (.github/actions/open-code-review/) reviews the pull
+The OpenCodeReview review (in peppy-superproject) reviews the pull
 requests of a set in one run. Its GitHub App, the reviewer, keeps one summary
 comment on each pull request, with the open findings and the link to the
 review, and approves each pull request of the set when no finding of the set is
@@ -256,8 +256,8 @@ def repository_list() -> str:
     return ",".join(repository.name for repository in REPOSITORIES)
 
 
-# The OpenCodeReview review, as the bot and the review job
-# (.github/actions/open-code-review/open_code_review.py) both name it.
+# The OpenCodeReview review, as the bot and the review job of
+# peppy-superproject both name it.
 
 # The private repository whose workflow `OpenCodeReview set` reviews each set.
 REVIEW_REPOSITORY = "peppy-superproject"
@@ -1064,8 +1064,7 @@ CI_WORKFLOW = "Tests"
 # title can pass or fail that check.
 TITLE_CHECK_WORKFLOW = "pr-title"
 # The name of the workflow of the OpenCodeReview review of a set
-# (open-code-review-set.yml of REVIEW_REPOSITORY, see
-# .github/actions/open-code-review/open_code_review.py), whose ends the relay
+# (open-code-review-set.yml of REVIEW_REPOSITORY), whose ends the relay
 # hands on: the review sets the `open-code-review` status of each head that it
 # read. The review runs on the event `repository_dispatch` that the workflow
 # `OpenCodeReview` of the repository of a pull request sends, and GitHub lists
