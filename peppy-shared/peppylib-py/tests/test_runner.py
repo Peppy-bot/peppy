@@ -766,6 +766,82 @@ async def test_daemon_shutdown_interrupts_blocked_async_setup(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_standalone_cancel_interrupts_blocked_async_setup_before_the_tasks_end(
+    monkeypatch,
+):
+    """A cancel of the token while the async setup of a standalone node is
+    still awaiting (a signal, or a cancel of the node's own code) cancels the
+    setup at its await, as in daemon mode. The runner waits until the setup
+    has unwound, then runs the hooks registered before the cancel while the
+    other tasks of the node still run, and cancels these tasks only after the
+    hooks."""
+    monkeypatch.delenv(RUNTIME_CONFIG_VAR_NAME, raising=False)
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            peppy_config_path = _write_node_config(temp_dir)
+            standalone_config = _standalone_config(router)
+
+            token_queue: queue.Queue = queue.Queue()
+            started_queue: queue.Queue = queue.Queue()
+            markers: list = []
+            # Holds the background task: the event loop keeps only a weak
+            # reference to it.
+            background_tasks: list = []
+
+            def run_node():
+                async def background_task():
+                    started_queue.put("started")
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        markers.append("background task cancelled")
+                        raise
+
+                async def setup_fn(_params, node_runner):
+                    def cleanup_hook():
+                        markers.append("cleanup")
+
+                    node_runner.on_shutdown(cleanup_hook)
+                    background_tasks.append(asyncio.create_task(background_task()))
+                    token_queue.put(node_runner.cancellation_token())
+                    # Never completes: only the cancel can end the node, by
+                    # cancelling this await. The sentinel below must stay
+                    # unreached; it trips the exact-list assertion if setup
+                    # ever resumes instead of being interrupted.
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        markers.append("setup cancelled")
+                        raise
+                    markers.append("resumed")
+
+                (
+                    NodeBuilder()
+                    .with_config_path(peppy_config_path)
+                    .standalone(standalone_config)
+                    .run(setup_fn)
+                )
+
+            runner_thread, error_queue = start_runner_thread(run_node)
+
+            await asyncio.to_thread(started_queue.get, timeout=5.0)
+            cancellation_token: CancellationToken = await asyncio.to_thread(
+                token_queue.get, timeout=5.0
+            )
+            cancellation_token.cancel()
+            runner_thread.join(timeout=10.0)
+
+    assert not runner_thread.is_alive(), (
+        "Runner should exit while the async setup coroutine is still blocked"
+    )
+    assert markers == ["setup cancelled", "cleanup", "background task cancelled"], (
+        "The setup unwinds first, the hook runs while the other task still runs, "
+        "and the other task is cancelled only after the hook"
+    )
+    assert error_queue.empty(), f"Runner error: {error_queue.get_nowait()}"
+
+
+@pytest.mark.asyncio
 async def test_cancellation_token_cancelled_awaitable(monkeypatch):
     """token.cancelled() is awaitable: pending until cancel(), resolved after.
 
