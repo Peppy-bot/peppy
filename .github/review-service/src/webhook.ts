@@ -5,8 +5,9 @@
 // records its state in each set that holds it, so that the pages and the
 // read-only API show the new state at once. The service reads the live state
 // and not the state of the event, because GitHub does not promise the order
-// of its deliveries. The daily work reads the state too, for a delivery that
-// does not arrive.
+// of its deliveries, and the store keeps the state of the newest read
+// (`recordPullState`). The daily work reads the state too, for a delivery
+// that does not arrive.
 //
 // The answer tells what the service did. The settings of the App show it next
 // to each delivery, and an owner of the App can send a delivery that failed
@@ -84,6 +85,7 @@ export async function handleWebhook(context: Context, request: Request): Promise
     return ignored("no set holds the pull request");
   }
   const { fetch, now } = context.dependencies;
+  const checkedAt = now().toISOString();
   let state: GitHubPullState;
   try {
     const client = await installationClient(fetch, context.config.app, now(), {
@@ -97,6 +99,6 @@ export async function handleWebhook(context: Context, request: Request): Promise
     }
     throw error;
   }
-  const sets = await recordPullState(context.db, { repository, number }, state, now().toISOString());
+  const sets = await recordPullState(context.db, { repository, number }, state, checkedAt);
   return jsonResponse(200, { result: "recorded", state, sets });
 }

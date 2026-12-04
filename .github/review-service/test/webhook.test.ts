@@ -4,6 +4,7 @@ import { MAX_WEBHOOK_BYTES } from "../src/constants";
 import { parseConfig } from "../src/env";
 import { GITHUB_CALL_ATTEMPTS } from "../src/github";
 import { keyOfPull } from "../src/keys";
+import { recordPullObservation, recordPullState, recordPullStateChecks } from "../src/store";
 import { WEBHOOK_PATH } from "../src/webhook";
 import {
   SET_KEY,
@@ -67,6 +68,15 @@ async function storedStates(): Promise<Record<string, string>> {
 
 function merge(repository: string, number: number): void {
   Object.assign(harness.github.pull(repository, number), { state: "closed", merged: true });
+}
+
+async function storedChecks(): Promise<Record<string, string>> {
+  const { results } = await env.DB.prepare(
+    "SELECT repository, number, state_checked_at FROM set_pull_requests WHERE set_key = ?1 ORDER BY repository, number",
+  )
+    .bind(SET_KEY)
+    .all<{ repository: string; number: number; state_checked_at: string }>();
+  return Object.fromEntries(results.map((row) => [`${row.repository}#${row.number}`, row.state_checked_at]));
 }
 
 describe("the events of the App", () => {
@@ -225,5 +235,119 @@ describe("the events of the App", () => {
   it("is not configured with an empty webhook secret, so that no delivery signed with the empty secret passes", () => {
     expect(parseConfig({ ...harness.env, GITHUB_APP_WEBHOOK_SECRET: "" })).toBeNull();
     expect(parseConfig({ ...harness.env, GITHUB_APP_WEBHOOK_SECRET: undefined })).toBeNull();
+  });
+});
+
+describe("the order of the writes of the state of a pull request", () => {
+  const PEPPY_ROW = { set_key: SET_KEY, repository: "peppy" as const, number: 12 };
+
+  async function peppyRow(): Promise<{ github_state: string; state_checked_at: string; head_branch: string | null }> {
+    const row = await env.DB.prepare(
+      "SELECT github_state, state_checked_at, head_branch FROM set_pull_requests WHERE set_key = ?1 AND repository = 'peppy'",
+    )
+      .bind(SET_KEY)
+      .first<{ github_state: string; state_checked_at: string; head_branch: string | null }>();
+    if (row === null) {
+      throw new Error("The set has no row of peppy#12.");
+    }
+    return row;
+  }
+
+  it("keeps a merge that an event records while the daily work reads, and does not write back the older read", async () => {
+    const others = [
+      { repository: "contracts-hub", number: 1, head: sha("c") },
+      { repository: "launchers-hub", number: 2, head: sha("d") },
+      { repository: "mcp-hub", number: 3, head: sha("e") },
+      { repository: "pairings-hub", number: 4, head: sha("f") },
+      { repository: "platform", number: 9, head: sha("9") },
+    ];
+    for (const pull of others) {
+      harness.github.addPull(pull);
+    }
+    await harness.postRound(
+      setRound({
+        run: 2,
+        pulls: [...others, { repository: "peppy", number: 12, head: sha("a") }, { repository: "nodes-hub", number: 7, head: sha("b") }],
+      }),
+    );
+    harness.github.requests.length = 0;
+    // The daily work reads 6 pull requests at one time, in the order of their
+    // repositories: platform#9 comes after the read of peppy#12 gave `open`.
+    harness.github.runBefore("GET", /\/platform\/pulls\/9$/, async () => {
+      harness.clock.now = new Date("2026-06-02T03:00:30.000Z");
+      merge("peppy", 12);
+      const delivery = await harness.deliver("pull_request", pullEvent("closed"));
+      expect(await delivery.json()).toEqual({ result: "recorded", state: "merged", sets: 1 });
+    });
+    harness.clock.now = new Date("2026-06-02T03:00:00.000Z");
+
+    await harness.runSchedule("2026-06-02T03:00:00.000Z");
+
+    expect(harness.github.requestsTo("GET", /\/peppy\/pulls\/12$/)).toHaveLength(2);
+    expect((await storedStates())[`${SET_KEY} peppy#12`]).toBe("merged");
+    expect(await storedChecks()).toEqual({
+      "contracts-hub#1": "2026-06-02T03:00:00.000Z",
+      "launchers-hub#2": "2026-06-02T03:00:00.000Z",
+      "mcp-hub#3": "2026-06-02T03:00:00.000Z",
+      "nodes-hub#7": "2026-06-02T03:00:00.000Z",
+      "pairings-hub#4": "2026-06-02T03:00:00.000Z",
+      "peppy#12": "2026-06-02T03:00:30.000Z",
+      "platform#9": "2026-06-02T03:00:00.000Z",
+    });
+  });
+
+  it("records, for an event and for a round, the time before the read of GitHub", async () => {
+    merge("peppy", 12);
+    harness.clock.now = new Date("2026-06-01T13:00:00.000Z");
+    harness.github.runBefore("GET", /\/peppy\/pulls\/12$/, async () => {
+      harness.clock.now = new Date("2026-06-01T13:00:05.000Z");
+    });
+
+    await harness.deliver("pull_request", pullEvent("closed"));
+
+    expect(await peppyRow()).toMatchObject({ github_state: "merged", state_checked_at: "2026-06-01T13:00:00.000Z" });
+
+    harness.clock.now = new Date("2026-06-01T14:00:00.000Z");
+    harness.github.runBefore("GET", /\/peppy\/pulls\/12$/, async () => {
+      harness.clock.now = new Date("2026-06-01T14:00:05.000Z");
+    });
+    await harness.postRound(
+      setRound({
+        run: 2,
+        pulls: [
+          { repository: "peppy", number: 12, head: sha("a") },
+          { repository: "nodes-hub", number: 7, head: sha("b") },
+        ],
+      }),
+    );
+
+    expect((await peppyRow()).state_checked_at).toBe("2026-06-01T14:00:00.000Z");
+  });
+
+  it("changes no state with a write of a read that started before the read of the stored state", async () => {
+    await recordPullState(env.DB, PEPPY_ROW, "merged", "2026-06-02T10:00:00.000Z");
+
+    await recordPullStateChecks(env.DB, [{ pull: PEPPY_ROW, state: "open" }], "2026-06-02T09:59:59.999Z");
+    expect(await peppyRow()).toMatchObject({ github_state: "merged", state_checked_at: "2026-06-02T10:00:00.000Z" });
+
+    expect(await recordPullState(env.DB, PEPPY_ROW, "open", "2026-06-02T09:59:59.999Z")).toBe(0);
+    expect((await peppyRow()).github_state).toBe("merged");
+
+    await recordPullObservation(env.DB, PEPPY_ROW, {
+      github_state: "open",
+      head_branch: "feat/other",
+      head_is_fork: false,
+      checked_at: "2026-06-02T09:59:59.999Z",
+    });
+    expect(await peppyRow()).toEqual({
+      github_state: "merged",
+      state_checked_at: "2026-06-02T10:00:00.000Z",
+      head_branch: "feat/other",
+    });
+
+    expect(await recordPullState(env.DB, PEPPY_ROW, "closed", "2026-06-02T10:00:00.000Z")).toBe(1);
+    expect((await peppyRow()).github_state).toBe("closed");
+    await recordPullStateChecks(env.DB, [{ pull: PEPPY_ROW, state: "open" }], "2026-06-02T10:00:01.000Z");
+    expect(await peppyRow()).toMatchObject({ github_state: "open", state_checked_at: "2026-06-02T10:00:01.000Z" });
   });
 });
