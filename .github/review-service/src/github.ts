@@ -445,31 +445,52 @@ export class GitHubClient {
     return parseAnswer(operation, answer, 201, withSha).sha;
   }
 
-  // Moves the branch forward to the commit, never with force. Gives false
-  // when GitHub refuses the move because the branch is not at the parent of
-  // the commit.
   // Moves a branch from the commit `from` to the commit `to`, with no force.
-  // False when the branch is on another commit than `from`: a push came
-  // first. GitHub also refuses a move for other causes (a ruleset, a
-  // protection of the branch, a deleted branch), and each of them is a
-  // GitHubError with the status of the refusal.
+  // True when the branch is at `to` after the call. False when the branch is
+  // on another commit than `from` and `to`: a push came first. GitHub also
+  // refuses a move for other causes (a ruleset, a protection of the branch,
+  // a deleted branch), and each of them is a GitHubError with the status of
+  // the refusal.
+  //
+  // When GitHub does not answer 200, the head of the branch tells the
+  // outcome, because a call whose answer is lost can move the branch. `send`
+  // sends such a call again, and GitHub answers 200 to a move to the commit
+  // that the branch has already. But each call can lose its answer, and a
+  // call can get a refusal. A push that comes on top of `to` before the read
+  // of the head hides the move, and the outcome is then false.
   async advanceBranch(repository: string, branch: string, move: { from: string; to: string }): Promise<boolean> {
     const operation = `move a branch of ${repository}`;
-    const answer = await this.call(
-      operation,
-      "PATCH",
-      this.repositoryUrl(repository, `git/refs/heads/${encodeBranch(branch)}`),
-      { sha: move.to, force: false },
-    );
-    if (answer.status === 409 || answer.status === 422) {
-      const head = await this.getBranchHead(repository, branch);
-      if (head !== null && head !== move.from) {
-        return false;
-      }
-      throw new GitHubError(operation, answer.status, answer.isRateLimit);
+    const fault = await this.moveFault(operation, repository, branch, move.to);
+    if (fault === null) {
+      return true;
     }
-    parseAnswer(operation, answer, 200, looseObject({ ref: anyText }));
-    return true;
+    const head = await this.getBranchHead(repository, branch);
+    if (head === move.to) {
+      return true;
+    }
+    if (head !== null && head !== move.from) {
+      return false;
+    }
+    throw fault;
+  }
+
+  // Sends the move of the branch. Gives null when GitHub answers 200, else
+  // the fault: the status of the answer, or no status when each call got no
+  // answer.
+  private async moveFault(operation: string, repository: string, branch: string, to: string): Promise<GitHubError | null> {
+    let answer: Answer;
+    try {
+      answer = await this.call(operation, "PATCH", this.repositoryUrl(repository, `git/refs/heads/${encodeBranch(branch)}`), {
+        sha: to,
+        force: false,
+      });
+    } catch (error) {
+      if (error instanceof GitHubError) {
+        return error;
+      }
+      throw error;
+    }
+    return answer.status === 200 ? null : new GitHubError(operation, answer.status, answer.isRateLimit);
   }
 
   // The commit of a branch; null when the repository has no such branch.

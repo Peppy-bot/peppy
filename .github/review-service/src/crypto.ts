@@ -1,7 +1,7 @@
 // The cryptography of the service: constant-time comparison, signed cookie
 // values, random identifiers, and the JSON Web Token of the GitHub App.
 
-import { base64Decode, base64UrlDecode, base64UrlEncode, utf8 } from "./codec";
+import { base64Decode, base64UrlDecode, base64UrlEncode, hexDecode, utf8 } from "./codec";
 
 export type RandomBytes = (length: number) => Uint8Array;
 
@@ -50,6 +50,22 @@ export async function readSignedValue(value: string, secret: string): Promise<un
   } catch {
     return null;
   }
+}
+
+const GITHUB_SIGNATURE_PREFIX = "sha256=";
+
+// True when the header `X-Hub-Signature-256` of a delivery of GitHub is the
+// HMAC-SHA256 of the body with the webhook secret. The comparison is in
+// constant time.
+export async function isGitHubSignature(body: Uint8Array, header: string | null, secret: string): Promise<boolean> {
+  if (header === null || !header.startsWith(GITHUB_SIGNATURE_PREFIX)) {
+    return false;
+  }
+  const signature = hexDecode(header.slice(GITHUB_SIGNATURE_PREFIX.length));
+  if (signature === null) {
+    return false;
+  }
+  return crypto.subtle.verify(HMAC, await hmacKey(secret, "verify"), signature, body);
 }
 
 export function randomToken(randomBytes: RandomBytes): string {

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { SetKey } from "../src/keys";
 import { readEvents, readFindings } from "../src/store";
 import { ORIGIN } from "../src/constants";
+import { GITHUB_CALL_ATTEMPTS } from "../src/github";
 import {
   APPLY_STEP_TEXTS,
   applyEdits,
@@ -525,6 +526,65 @@ describe("the apply of suggestions on a pull request", () => {
     expect(headOfBranch()).toBe(reviewedHead);
     expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
   });
+
+  describe("when the answer of the move of the branch is lost", () => {
+    const MOVE = /\/git\/refs\/heads\//;
+
+    // Applies the one suggestion, and expects the answer and the record of an
+    // apply whose commit is the head of the branch.
+    async function expectApplied(): Promise<void> {
+      const ids = await report([{ title: "A", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } }]);
+
+      const response = await apply([ids.A ?? ""]);
+
+      const head = headOfBranch();
+      expect(head).not.toBe(reviewedHead);
+      expect(repository.commits.get(head)?.parent).toBe(reviewedHead);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(`The commit ${commitLinkOf(head)} on the branch of ${PULL_LINK} applies 1 suggestion:`);
+      expect(await readEvents(env.DB, SET_KEY)).toMatchObject([
+        { finding_id: ids.A, event_type: "suggestion_applied", commit_sha: head },
+      ]);
+    }
+
+    it("records the apply when GitHub answers 200 to the move that is sent again", async () => {
+      harness.github.loseAnswerOfNext("PATCH", MOVE);
+
+      await expectApplied();
+
+      expect(harness.github.requestsTo("PATCH", MOVE)).toHaveLength(2);
+    });
+
+    it("records the apply when GitHub refuses the move that is sent again", async () => {
+      harness.github.loseAnswerOfNext("PATCH", MOVE);
+      harness.github.failNext("PATCH", MOVE, 422, 1, '{"message":"Update is not a fast forward"}');
+
+      await expectApplied();
+
+      expect(harness.github.requestsTo("PATCH", MOVE)).toHaveLength(2);
+    });
+
+    it("records the apply when GitHub moves the branch and each call loses its answer", async () => {
+      harness.github.loseAnswerOfNext("PATCH", MOVE, GITHUB_CALL_ATTEMPTS);
+
+      await expectApplied();
+
+      expect(harness.github.requestsTo("PATCH", MOVE)).toHaveLength(GITHUB_CALL_ATTEMPTS);
+    });
+
+    it("answers 502 and records nothing when each call gets no answer and the branch did not move", async () => {
+      const ids = await report([{ title: "A", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } }]);
+      harness.github.dropNext("PATCH", MOVE, GITHUB_CALL_ATTEMPTS);
+
+      const response = await apply([ids.A ?? ""]);
+
+      expect(response.status).toBe(502);
+      expect(await response.text()).toContain("GitHub gave no usable answer to: move a branch of peppy.");
+      expect(headOfBranch()).toBe(reviewedHead);
+      expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
+    });
+  });
+
   describe("for the script of the set page", () => {
     const suggestionA = { title: "A", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } };
 

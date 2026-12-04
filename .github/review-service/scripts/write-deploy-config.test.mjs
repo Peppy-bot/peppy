@@ -73,7 +73,7 @@ test("the configuration names each secret that the Worker reads", () => {
   const envSource = readFileSync(path.join(serviceDirectory, "src", "env.ts"), "utf8");
   const namesOfWorker = [...envSource.matchAll(/^  ([A-Z][A-Z0-9_]+)\?: string;$/gm)].map((match) => match[1]);
 
-  assert.equal(namesOfWorker.length, 7);
+  assert.equal(namesOfWorker.length, 8);
   assert.deepEqual([...baseConfig.secrets.required].sort(), [...namesOfWorker].sort());
 });
 

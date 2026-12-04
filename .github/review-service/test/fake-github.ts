@@ -102,6 +102,9 @@ interface PlannedFault {
   // The status of the answer, or null for a call that gets no answer.
   status: number | null;
   remaining: number;
+  // True when GitHub does the work of the call before the fault replaces its
+  // answer.
+  afterWork: boolean;
   // The body of the answer. GitHub answers a fault of its front end with HTML.
   body: string;
   headers: Record<string, string>;
@@ -254,19 +257,26 @@ export class FakeGitHub {
     );
     if (fault !== undefined) {
       fault.remaining -= 1;
+      if (fault.afterWork) {
+        await this.answer(parsed, request, record);
+      }
       if (fault.status === null) {
         throw new TypeError("Network connection lost.");
       }
       return new Response(fault.body, { status: fault.status, headers: fault.headers });
     }
-    if (parsed.origin === "https://github.com") {
-      return this.answerOAuth(parsed, record);
-    }
-    if (parsed.origin !== API) {
-      throw new Error(`The service called an unknown host: ${parsed.origin}`);
-    }
-    return this.answerApi(parsed, request, record);
+    return this.answer(parsed, request, record);
   };
+
+  private async answer(url: URL, request: HttpRequest, record: RecordedRequest): Promise<Response> {
+    if (url.origin === "https://github.com") {
+      return this.answerOAuth(url, record);
+    }
+    if (url.origin !== API) {
+      throw new Error(`The service called an unknown host: ${url.origin}`);
+    }
+    return this.answerApi(url, request, record);
+  }
 
   // Makes the next `times` calls that agree with the method and the pattern
   // fail with the status.
@@ -278,13 +288,20 @@ export class FakeGitHub {
     body = '{"message":"planned fault"}',
     headers: Record<string, string> = {},
   ): void {
-    this.faults.push({ method, pattern, status, remaining: times, body, headers });
+    this.faults.push({ method, pattern, status, remaining: times, body, headers, afterWork: false });
   }
 
   // Makes the next `times` calls that agree with the method and the pattern
   // get no answer, as when the connection to GitHub is lost.
   dropNext(method: string, pattern: RegExp, times = 1): void {
-    this.faults.push({ method, pattern, status: null, remaining: times, body: "", headers: {} });
+    this.faults.push({ method, pattern, status: null, remaining: times, body: "", headers: {}, afterWork: false });
+  }
+
+  // Makes the next `times` calls that agree with the method and the pattern
+  // lose their answer after GitHub did their work: the move of a branch
+  // occurs, and the service gets no answer.
+  loseAnswerOfNext(method: string, pattern: RegExp, times = 1): void {
+    this.faults.push({ method, pattern, status: null, remaining: times, body: "", headers: {}, afterWork: true });
   }
 
   // Runs the action when the next call that agrees with the method and the
@@ -575,7 +592,9 @@ export class FakeGitHub {
       if (current === undefined || commit === undefined) {
         return notFound();
       }
-      if (commit.parent !== current || body.force !== false) {
+      // GitHub answers 200 to a move to the commit that the branch has.
+      const isFastForward = body.sha === current || commit.parent === current;
+      if (!isFastForward || body.force !== false) {
         return json(422, { message: "Update is not a fast forward" });
       }
       repository.branches.set(branch, String(body.sha));

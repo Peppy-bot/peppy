@@ -96,6 +96,9 @@ export const LOGIN_LIFETIME_SECONDS = 10 * 60;
 
 export const MAX_REPORT_BYTES = 4 * 1024 * 1024;
 export const MAX_FORM_BYTES = 64 * 1024;
+// An event of a pull request holds its title and its body, which GitHub keeps
+// below 65 536 characters, and the objects of its repositories and users.
+export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 
 // D1 refuses a text value or a row above 2 000 000 bytes. A finding and the
 // warnings of a round stay below this bound, with room for the other columns.

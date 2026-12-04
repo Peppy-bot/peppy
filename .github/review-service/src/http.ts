@@ -75,13 +75,14 @@ export function mediaTypeOf(request: Request): string {
   return mediaType.trim().toLowerCase();
 }
 
+export type BodyBytes = { outcome: "read"; bytes: Uint8Array } | { outcome: "too_large" };
 export type BodyText = { outcome: "read"; text: string } | { outcome: "too_large" } | { outcome: "not_utf8" };
 
-// Reads the body of a request as UTF-8 text, and stops when the body is
-// larger than the limit. The `Content-Length` header is not trusted.
-export async function readBodyText(request: Request, maxBytes: number): Promise<BodyText> {
+// Reads the body of a request, and stops when the body is larger than the
+// limit. The `Content-Length` header is not trusted.
+export async function readBodyBytes(request: Request, maxBytes: number): Promise<BodyBytes> {
   if (request.body === null) {
-    return { outcome: "read", text: "" };
+    return { outcome: "read", bytes: new Uint8Array() };
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -104,6 +105,15 @@ export async function readBodyText(request: Request, maxBytes: number): Promise<
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const text = decodeUtf8(bytes);
+  return { outcome: "read", bytes };
+}
+
+// Reads the body of a request as UTF-8 text, as `readBodyBytes` reads it.
+export async function readBodyText(request: Request, maxBytes: number): Promise<BodyText> {
+  const body = await readBodyBytes(request, maxBytes);
+  if (body.outcome === "too_large") {
+    return body;
+  }
+  const text = decodeUtf8(body.bytes);
   return text === null ? { outcome: "not_utf8" } : { outcome: "read", text };
 }

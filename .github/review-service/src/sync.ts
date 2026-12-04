@@ -274,6 +274,7 @@ async function syncPull(
   pull: PullRow,
   trigger: SyncTrigger,
 ): Promise<string[]> {
+  const checkedAt = context.dependencies.now().toISOString();
   let live: LivePull;
   try {
     live = await client.getPull(pull.repository, pull.number);
@@ -286,7 +287,7 @@ async function syncPull(
         github_state: live.state,
         head_branch: live.head_branch,
         head_is_fork: live.head_is_fork,
-        checked_at: context.dependencies.now().toISOString(),
+        checked_at: checkedAt,
       }),
     () => writeStatus(client, state, pull, live, trigger),
     () => writeSummaryComment(context, client, state, pull, live),

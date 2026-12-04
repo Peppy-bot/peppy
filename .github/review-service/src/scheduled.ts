@@ -39,8 +39,12 @@ async function checkPullState(client: GitHubClient, pull: PullToRefresh): Promis
   }
 }
 
+// Reads the pull requests and records their states. The time of the checks is
+// the time before the first read: an event of the App that records a merge
+// while the reads run keeps its state (see `recordPullStateChecks`).
 async function refreshPullStates(context: Context): Promise<number> {
   const { fetch, now } = context.dependencies;
+  const checkedAt = now().toISOString();
   const pulls = await listPullsToRefresh(context.db, STATE_REFRESH_LIMIT);
   if (pulls.length === 0) {
     return 0;
@@ -54,7 +58,7 @@ async function refreshPullStates(context: Context): Promise<number> {
     const group = pulls.slice(start, start + PARALLEL_READS);
     checks.push(...(await Promise.all(group.map((pull) => checkPullState(client, pull)))));
   }
-  await recordPullStateChecks(context.db, checks, now().toISOString());
+  await recordPullStateChecks(context.db, checks, checkedAt);
   return checks.length;
 }
 

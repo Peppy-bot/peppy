@@ -5,16 +5,18 @@
 import { createExecutionContext, createScheduledController } from "cloudflare:test";
 import { env as testEnv } from "cloudflare:workers";
 import { sessionCookie } from "../src/auth";
-import { base64Encode } from "../src/codec";
+import { base64Encode, hexEncode, utf8 } from "../src/codec";
 import { ORIGIN } from "../src/constants";
 import { parseConfig, type Config, type Env } from "../src/env";
 import { createService } from "../src/index";
 import { keyOfBranch, keyOfPull, type SetKey } from "../src/keys";
+import { WEBHOOK_PATH } from "../src/webhook";
 import { FakeGitHub } from "./fake-github";
 
 export const START_TIME = "2026-06-01T12:00:00.000Z";
 export const READ_TOKEN = "read-token-of-the-tests";
 export const WRITE_TOKEN = "write-token-of-the-tests";
+export const WEBHOOK_SECRET = "webhook-secret-of-the-tests";
 export const BRANCH = "feat/gripper-force";
 export const RUN_URL = "https://github.com/Peppy-bot/peppy-superproject/actions/runs/";
 
@@ -40,6 +42,13 @@ export function sha(character: string): string {
   return character.repeat(40);
 }
 
+// The header `X-Hub-Signature-256` that GitHub sends with a delivery of the
+// body, signed with the secret.
+export async function githubSignature(body: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return `sha256=${hexEncode(new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8(body))))}`;
+}
+
 export interface TestRequest {
   method?: string;
   headers?: Record<string, string>;
@@ -59,6 +68,8 @@ export interface Harness {
   api(method: string, path: string, token: string | null, body?: unknown): Promise<Response>;
   postRound(body: unknown): Promise<Response>;
   postFailed(body: unknown): Promise<Response>;
+  // Sends an event of the App as GitHub does, signed with the webhook secret.
+  deliver(event: string, payload: unknown): Promise<Response>;
   runSchedule(scheduledTime: string): Promise<void>;
 }
 
@@ -82,6 +93,7 @@ export function createHarness(): Harness {
     SESSION_SIGNING_KEY: "session-signing-key-of-the-tests",
     GITHUB_APP_CLIENT_ID: "Iv23appclientid",
     GITHUB_APP_PRIVATE_KEY: pem("PRIVATE KEY", APP_PRIVATE_KEY_PKCS8),
+    GITHUB_APP_WEBHOOK_SECRET: WEBHOOK_SECRET,
     REVIEW_SERVICE_READ_TOKEN: READ_TOKEN,
     REVIEW_SERVICE_WRITE_TOKEN: WRITE_TOKEN,
   };
@@ -126,6 +138,18 @@ export function createHarness(): Harness {
     api,
     postRound: (body) => api("POST", "/api/rounds", WRITE_TOKEN, body),
     postFailed: (body) => api("POST", "/api/rounds/failed", WRITE_TOKEN, body),
+    deliver: async (event, payload) => {
+      const body = JSON.stringify(payload);
+      return fetch(WEBHOOK_PATH, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Event": event,
+          "X-Hub-Signature-256": await githubSignature(body, WEBHOOK_SECRET),
+        },
+        body,
+      });
+    },
     runSchedule: async (scheduledTime) => {
       if (service.scheduled === undefined) {
         throw new Error("The service has no scheduled handler.");

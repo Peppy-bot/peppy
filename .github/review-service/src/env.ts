@@ -13,6 +13,7 @@ export interface Env {
   SESSION_SIGNING_KEY?: string;
   GITHUB_APP_CLIENT_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_APP_WEBHOOK_SECRET?: string;
   REVIEW_SERVICE_READ_TOKEN?: string;
   REVIEW_SERVICE_WRITE_TOKEN?: string;
 }
@@ -23,6 +24,7 @@ export const SECRET_NAMES = [
   "SESSION_SIGNING_KEY",
   "GITHUB_APP_CLIENT_ID",
   "GITHUB_APP_PRIVATE_KEY",
+  "GITHUB_APP_WEBHOOK_SECRET",
   "REVIEW_SERVICE_READ_TOKEN",
   "REVIEW_SERVICE_WRITE_TOKEN",
 ] as const satisfies readonly (keyof Env)[];
@@ -31,6 +33,8 @@ export interface Config {
   oauth: { clientId: string; clientSecret: string };
   sessionSigningKey: string;
   app: AppCredentials;
+  // The secret with which GitHub signs each delivery of the events of the App.
+  webhookSecret: string;
   readToken: string;
   writeToken: string;
 }
@@ -48,6 +52,7 @@ export function parseConfig(env: Env): Config | null {
   const sessionSigningKey = readSecret(env, "SESSION_SIGNING_KEY");
   const appClientId = readSecret(env, "GITHUB_APP_CLIENT_ID");
   const appPrivateKey = readSecret(env, "GITHUB_APP_PRIVATE_KEY");
+  const webhookSecret = readSecret(env, "GITHUB_APP_WEBHOOK_SECRET");
   const readToken = readSecret(env, "REVIEW_SERVICE_READ_TOKEN");
   const writeToken = readSecret(env, "REVIEW_SERVICE_WRITE_TOKEN");
   if (
@@ -56,6 +61,7 @@ export function parseConfig(env: Env): Config | null {
     sessionSigningKey === null ||
     appClientId === null ||
     appPrivateKey === null ||
+    webhookSecret === null ||
     readToken === null ||
     writeToken === null
   ) {
@@ -65,6 +71,7 @@ export function parseConfig(env: Env): Config | null {
     oauth: { clientId: oauthClientId, clientSecret: oauthClientSecret },
     sessionSigningKey,
     app: { clientId: appClientId, privateKey: appPrivateKey },
+    webhookSecret,
     readToken,
     writeToken,
   };

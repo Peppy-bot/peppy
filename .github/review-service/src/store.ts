@@ -769,13 +769,27 @@ export async function recordSuggestionsApplied(
   ]);
 }
 
+// The sync of a round, an event of the App and the daily work each read the
+// state of a pull request from GitHub and write it, and they run at the same
+// time. Each one gives as `state_checked_at` the time before its read, and a
+// write changes the state only when this condition holds: no write of a read
+// that started later came first. So the stored state is the state of the
+// newest read, and not the state of the last write. The parameter is the SQL
+// parameter that holds the time of the write.
+function isNotOlderRead(parameter: string): string {
+  return `(state_checked_at IS NULL OR state_checked_at <= ${parameter})`;
+}
+
 export interface PullObservation {
   github_state: GitHubPullState;
   head_branch: string;
   head_is_fork: boolean;
+  // The time before the read of the pull request from GitHub.
   checked_at: string;
 }
 
+// Records the branch of the pull request, and its state as `isNotOlderRead`
+// allows.
 export async function recordPullObservation(
   db: D1Database,
   pull: { set_key: SetKey; repository: string; number: number },
@@ -783,7 +797,10 @@ export async function recordPullObservation(
 ): Promise<void> {
   await db
     .prepare(
-      `UPDATE set_pull_requests SET github_state = ?4, head_branch = ?5, head_is_fork = ?6, state_checked_at = ?7
+      `UPDATE set_pull_requests SET
+         github_state = CASE WHEN ${isNotOlderRead("?7")} THEN ?4 ELSE github_state END,
+         state_checked_at = CASE WHEN ${isNotOlderRead("?7")} THEN ?7 ELSE state_checked_at END,
+         head_branch = ?5, head_is_fork = ?6
        WHERE set_key = ?1 AND repository = ?2 AND number = ?3`,
     )
     .bind(
@@ -907,8 +924,8 @@ export interface PullStateCheck {
   state: GitHubPullState | null;
 }
 
-// Records the checks of the states of pull requests, with the time of the
-// checks, in one batch.
+// Records the checks of the states of pull requests in one batch, with the
+// time before the reads, as `isNotOlderRead` allows.
 export async function recordPullStateChecks(
   db: D1Database,
   checks: readonly PullStateCheck[],
@@ -922,11 +939,39 @@ export async function recordPullStateChecks(
       db
         .prepare(
           `UPDATE set_pull_requests SET github_state = COALESCE(?4, github_state), state_checked_at = ?5
-           WHERE set_key = ?1 AND repository = ?2 AND number = ?3`,
+           WHERE set_key = ?1 AND repository = ?2 AND number = ?3 AND ${isNotOlderRead("?5")}`,
         )
         .bind(check.pull.set_key, check.pull.repository, check.pull.number, check.state, checkedAt),
     ),
   );
+}
+
+// True when a set holds a row of the pull request.
+export async function holdsPull(db: D1Database, repository: RepositoryName, number: number): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS held FROM set_pull_requests WHERE repository = ?1 AND number = ?2 LIMIT 1")
+    .bind(repository, number)
+    .first<{ held: number }>();
+  return row !== null;
+}
+
+// Records the state that GitHub gave for the pull request, with the time
+// before the read, in each set that holds a row of it, as `isNotOlderRead`
+// allows. Gives the number of the sets whose row it changed.
+export async function recordPullState(
+  db: D1Database,
+  pull: { repository: RepositoryName; number: number },
+  state: GitHubPullState,
+  checkedAt: string,
+): Promise<number> {
+  const result = await db
+    .prepare(
+      `UPDATE set_pull_requests SET github_state = ?3, state_checked_at = ?4
+       WHERE repository = ?1 AND number = ?2 AND ${isNotOlderRead("?4")}`,
+    )
+    .bind(pull.repository, pull.number, state, checkedAt)
+    .run();
+  return result.meta.changes;
 }
 
 export const DASHBOARD_STATES = ["active", "open-findings", "no-open-findings", "failed", "inactive", "all"] as const;
