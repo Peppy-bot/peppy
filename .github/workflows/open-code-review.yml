@@ -10,16 +10,14 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # (.github/actions/open-code-review/), which sends the event
 # `repository_dispatch` `open-code-review` to peppy-superproject, whose
 # workflow `OpenCodeReview set` reviews the set of the pull request and sends
-# the round to the review service (https://review.peppy.bot,
-# .github/review-service/). The findings stay on that service, which only the
-# members of the teams `peppy-devs` and `peppy-super-admin` open. The service
-# writes to GitHub as the App `peppy-open-code-review`: one comment on each
-# pull request of the set with the link and the counts of its open findings,
-# the commit status `open-code-review` of each head, and its approval of each
-# pull request of a set that has no open finding. A pull request that is in
-# no set is a set of one. The App never requests changes. The actions serve
-# the other repositories of open_code_review.py REVIEWED_REPOSITORIES too,
-# from peppy `dev`.
+# the round to the private review service (https://review.peppy.bot). The
+# findings stay on that service. The service writes to GitHub as the App
+# `peppy-open-code-review`: one comment on each pull request of the set with
+# the link and the counts of its open findings, the commit status
+# `open-code-review` of each head, and its approval of each pull request of a
+# set that has no open finding. A pull request that is in no set is a set of
+# one. The App never requests changes. The actions serve the other reviewed
+# repositories of the organization too, from peppy `dev`.
 #
 # A review starts on each push of a pull request whose author has write access
 # to the repository (a push of another user or of a bot too), on a change of
