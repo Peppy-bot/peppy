@@ -21,9 +21,12 @@ env:
 jobs:
   latency:
     if: github.head_ref == 'dev'
-    # A build runner of its own for the whole measurement, so no other job
-    # shares its CPUs.
-    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=16/ram=32+64/family=c8a+c7a+m8a+m7a/volume=150gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    # A runner of its own for the whole measurement, so no other job shares
+    # its CPUs: ci-16core, the runner class of the cargo suites of tests.yml.
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-16core/volume=150gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+    # The job takes 3 minutes or less. The limit leaves room for a build of
+    # core-node and its tests from no cache, as the runner has no build cache.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
