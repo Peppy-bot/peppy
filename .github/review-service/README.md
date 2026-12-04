@@ -57,7 +57,7 @@ The service reads the set, its pull requests, its findings and its newest round 
 
 ## Approval of the App
 
-The App approves in each reviewed repository (`REPOSITORIES` in `src/constants.ts`): the pull requests of a set of peppy, public-peppy-libs, the hubs and platform, and a pull request alone of each repository, honez, infraops, landing-page and `peppy-superproject` too. The App never requests changes. The rulesets of the organization also require the review of a code owner, and the approval of the App does not count for a file with an owner (`CODEOWNERS` of each repository), so a person still approves a change of such a file.
+The App approves in each reviewed repository (`REPOSITORIES` in `src/constants.ts`): the pull requests of a set of peppy, public-peppy-libs, the hubs and platform, and a pull request alone of each repository, honez, infraops, landing-page and `peppy-superproject` too. The App never requests changes. The rulesets of the organization also require the review of a code owner, and the approval of the App does not count for a file with an owner (`CODEOWNERS` of each repository), so a person still approves a change of such a file. The review reads no submodule: a gitlink names a commit of another repository, which no checkout of the review holds. So the `CODEOWNERS` of `peppy-superproject`, the one reviewed repository with submodules, gives each submodule an owner, and a person approves each change of a gitlink.
 
 The App approves a pull request when each of these conditions is true:
 

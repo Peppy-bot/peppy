@@ -1,6 +1,10 @@
 // The decisions on the approval of the App. They are functions of their
 // inputs alone: the pull request as GitHub holds it, the reviews that GitHub
-// gave, and the state of the set in the store.
+// gave, and the state of the set in the store. The App approves a pull request
+// of which the review read no changed file too. The review reads no submodule
+// (a gitlink), so the CODEOWNERS of peppy-superproject, the one reviewed
+// repository with submodules, gives each submodule an owner: the approval of
+// the App does not count for a change of a gitlink.
 
 import { APP_BOT_LOGIN, integrationBranchOf, type RepositoryName } from "./constants";
 import type { LivePull, Review } from "./github";
