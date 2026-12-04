@@ -93,11 +93,11 @@ Browser routes:
 | `GET /sets/<key>/rounds/<n>/` | The round page. |
 | `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. |
 | `POST /sets/<key>/findings/<id>/reopen` | Reopens a marked finding. Form field: `reason`, which can be empty. |
-| `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. |
+| `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. With `Accept: text/event-stream`, the answer is the steps and the result as server-sent events (see "Apply of suggestions"). |
 | `GET /static/review.css`, `GET /static/review.js` | The stylesheet and the script of the pages. |
 | `GET /healthz` | Answers `ok`. It needs no sign-in. |
 
-Each browser route but `/auth/login`, `/auth/callback` and `/healthz` needs a session. A browser with no session goes to the sign-in. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request. A session does not open the read-only API, and a GitHub token does not open a page.
+Each browser route but `/auth/login`, `/auth/callback`, `/auth/logout` and `/healthz` needs a session. A `GET` with no session goes to the sign-in, and comes back to its page after the sign-in. A sign-out with no session clears the session cookie. Another action with no session, for example after the end of a session, gets HTTP 401 and a link to the sign-in, and the service does not do the action. The service does not send an action to the sign-in: GitHub can sign the user in again with no prompt and send the browser back to the set page, and the user would not know that the action did not occur. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request. A session does not open the read-only API, and a GitHub token does not open a page.
 
 Each answer has the header `Content-Security-Policy: default-src 'self'; base-uri 'none'; frame-ancestors 'none'`. The pages have no inline script and no inline style.
 
@@ -132,6 +132,10 @@ The service refuses a suggestion, with its reason, when:
 - the file is not the same at the head as at the commit of the finding, from its first line to the last line of the suggestion. The same text at the same line numbers is not sufficient: when lines above the suggestion are added or removed, another line with the same text can be at those numbers.
 
 The service applies the other selected suggestions. The suggestions of one file go from the bottom of the file to the top. A finding stays `open` after its suggestion is applied: the next round judges it.
+
+The answer of an apply names the commit, the pull request of the commit and each applied suggestion, and gives the reason of each refused suggestion. A form with no script gets this answer as a page.
+
+The script of the set page sends the selection with `fetch` and the header `Accept: text/event-stream` (`src/pages/script.ts`), and shows the answer in a panel under the button. The service sends an event for each step when it starts the step (`src/progress.ts`): the check of the write access of the user, the read of the pull request, the comparison of the lines, the commit, and the move of the branch. The last event is the result, with the HTML of the answer and the findings whose suggestions are applied. The answer starts before the apply, so its HTTP status is 200 and the result event tells the outcome. A refusal before the first step (a form with no selection, no session) is the result event alone, with the HTTP status of the refusal. The service does not wait for the browser, and the apply goes on to its end when the browser closes the connection (`waitUntil`), so that a branch that moves gets the record of its apply. When the connection stops before the result, the panel tells the user to load the page again to see the state of the suggestions.
 
 ## Tables
 
@@ -183,6 +187,7 @@ The service makes one installation token of the App for each action, for the rep
 | `src/markdown.ts` | The Markdown of a finding, of a list of findings and of a set. |
 | `src/suggestions.ts` | The apply of suggestions. |
 | `src/browser.ts`, `src/pages/` | The browser routes and the pages. |
+| `src/progress.ts` | The answer of an action as server-sent events: its steps and its result. |
 | `src/scheduled.ts` | The daily work. |
 
 The clock, the random source and the outbound `fetch` are parameters of the service (`createService` in `src/index.ts`).
@@ -195,7 +200,7 @@ npm run typecheck
 npm test
 ```
 
-`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. No test and no hook has a limit of wall time (`testTimeout` and `hookTimeout` of `vitest.config.ts` are 0): the speed of a shared CI runner changes from run to run, and the limit of the CI job stops a test that hangs. It then runs the tests of `scripts/`, and the test of the script of the pages (`test/page-script.test.mjs`), with the test runner of Node: that test runs the script in a context of `node:vm` with a fake of the DOM calls that it makes, because the runtime of Cloudflare Workers runs no text as code. `test/copy-buttons.test.ts` selects the elements that each copy button names with HTMLRewriter, which takes the same CSS selectors. `test/migrations.test.ts` applies the migrations one by one to a second D1 database that holds data.
+`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. No test and no hook has a limit of wall time (`testTimeout` and `hookTimeout` of `vitest.config.ts` are 0): the speed of a shared CI runner changes from run to run, and the limit of the CI job stops a test that hangs. It then runs the tests of `scripts/`, and the test of the script of the pages (`test/page-script.test.mjs`), with the test runner of Node: that test runs the script in a context of `node:vm` with a fake of the DOM calls that it makes and an answer of `fetch` that the test writes event by event, because the runtime of Cloudflare Workers runs no text as code. `test/copy-buttons.test.ts` selects the elements that each copy button names with HTMLRewriter, which takes the same CSS selectors. `test/migrations.test.ts` applies the migrations one by one to a second D1 database that holds data.
 
 The job `review-service` of the workflow `Tests` runs the same commands on each change.
 

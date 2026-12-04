@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { safeReturnPath } from "../src/auth";
+import { safeReturnPath, sessionCookie } from "../src/auth";
 import { base64UrlDecode, base64UrlEncode, utf8 } from "../src/codec";
 import { pkceChallenge } from "../src/crypto";
 import { SET_KEY, createHarness, resetStore, setRound, sha, type Harness } from "./harness";
@@ -264,12 +264,16 @@ describe("a browser with no session", () => {
     }
   });
 
-  it("goes to the sign-in from each action, and changes nothing", async () => {
+  // GitHub can sign the user in again with no prompt. A redirect to the
+  // sign-in would bring the browser back to the set page, and the user would
+  // not know that the action did not occur.
+  it("gets HTTP 401 from each action, with a link to sign in again, and no redirect, and changes nothing", async () => {
     const actions = [
       `/sets/${SET_KEY}/findings/f_aaaaaaaaaaaaaaaaaaaa/mark`,
       `/sets/${SET_KEY}/findings/f_aaaaaaaaaaaaaaaaaaaa/reopen`,
       `/sets/${SET_KEY}/pulls/peppy/12/apply-suggestions`,
     ];
+    const signIn = `/auth/login?return_to=${encodeURIComponent(`/sets/${SET_KEY}/`)}`;
 
     for (const action of actions) {
       const response = await harness.fetch(action, {
@@ -277,11 +281,51 @@ describe("a browser with no session", () => {
         headers: { Origin: "https://review.peppy.bot", "Content-Type": "application/x-www-form-urlencoded" },
         body: "reason=x",
       });
-      expect(response.status, action).toBe(303);
-      expect(response.headers.get("Location")).toBe(`/auth/login?return_to=${encodeURIComponent(`/sets/${SET_KEY}/`)}`);
+      expect(response.status, action).toBe(401);
+      expect(response.headers.get("Location")).toBeNull();
+      const page = await response.text();
+      expect(page).toContain("You are not signed in, or your session ended. The service did not do the action.");
+      expect(page).toContain(`<a href="${signIn}">Sign in with GitHub</a>, then do the action again.`);
     }
-    const logout = await harness.fetch("/auth/logout", { method: "POST", headers: { Origin: "https://review.peppy.bot" } });
-    expect(logout.status).toBe(303);
+    expect(harness.github.requests).toEqual([]);
+  });
+
+  it("signs out with no session, and clears a session cookie that is expired", async () => {
+    const expired = { login: "writer", user_id: 501, teams: ["peppy-devs"], exp: harness.clock.now.getTime() / 1000 - 1 };
+    const cookie = (await sessionCookie(expired, harness.config)).split(";")[0] ?? "";
+
+    const withExpired = await harness.fetch("/auth/logout", { method: "POST", headers: { Cookie: cookie } });
+    const withNone = await harness.fetch("/auth/logout", { method: "POST" });
+
+    for (const response of [withExpired, withNone]) {
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Set-Cookie")).toContain("__Host-ocr_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+      expect(await response.text()).toContain("You are signed out.");
+    }
+  });
+
+  it("gets the refusal as a result event when the script of the set page asks for the progress of an apply", async () => {
+    const response = await harness.fetch(`/sets/${SET_KEY}/pulls/peppy/12/apply-suggestions`, {
+      method: "POST",
+      headers: {
+        Origin: "https://review.peppy.bot",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "text/event-stream",
+      },
+      body: "finding=f_aaaaaaaaaaaaaaaaaaaa",
+    });
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+    const text = await response.text();
+    expect(text.startsWith("data: ")).toBe(true);
+    expect(text.endsWith("\n\n")).toBe(true);
+    expect(JSON.parse(text.slice("data: ".length))).toMatchObject({
+      type: "result",
+      ok: false,
+      title: "Sign in again",
+      applied: [],
+    });
     expect(harness.github.requests).toEqual([]);
   });
 

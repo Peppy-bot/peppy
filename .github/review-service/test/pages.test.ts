@@ -169,14 +169,16 @@ describe("the security headers", () => {
 });
 
 describe("the static files", () => {
-  it("are the stylesheet and the script of the Select all box", async () => {
+  it("are the stylesheet and the script of the Select all box and of the progress of an apply", async () => {
     const stylesheet = await harness.browse(WRITER, "/static/review.css");
     const script = await harness.browse(WRITER, "/static/review.js");
 
     expect(stylesheet.headers.get("Content-Type")).toBe("text/css; charset=utf-8");
     expect(await stylesheet.text()).toContain("SPDX-License-Identifier: Apache-2.0");
     expect(script.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
-    expect(await script.text()).toContain("data-select-all");
+    const scriptText = await script.text();
+    expect(scriptText).toContain("data-select-all");
+    expect(scriptText).toContain("data-progress");
   });
 
   it("give the badge of each severity the color of the badges in the summary comment on GitHub", async () => {
@@ -234,7 +236,12 @@ describe("the set page", () => {
     expect(document).toContain("Suggestion in place of the lines 2 to 3");
     expect(document).toContain("Apply selected suggestions");
     expect(document).toContain("<input type=\"checkbox\" data-select-all>");
-    expect(document).toContain(`action="/sets/${SET_KEY}/pulls/peppy/12/apply-suggestions" id="apply-peppy-12"`);
+    expect(document).toContain(
+      `action="/sets/${SET_KEY}/pulls/peppy/12/apply-suggestions" id="apply-peppy-12" data-progress="progress-apply-peppy-12"`,
+    );
+    expect(document).toContain(
+      '<div class="apply-progress" id="progress-apply-peppy-12" role="status" aria-live="polite" hidden></div>',
+    );
     expect(document.match(/form="apply-peppy-12"/g)).toHaveLength(1);
     expect(document).not.toContain("The default changed.");
   });

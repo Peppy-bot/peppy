@@ -242,6 +242,9 @@ p { margin-bottom: 0.75rem; }
 }
 .notice-error { background: var(--badge-error-bg); color: var(--badge-error-fg); border-color: transparent; }
 .notice-warning { background: var(--badge-warn-bg); color: var(--badge-warn-fg); border-color: transparent; }
+.notice-ok { background: var(--badge-ok-bg); color: var(--badge-ok-fg); border-color: transparent; }
+.apply-progress .notice > strong { display: block; margin-bottom: 0.35rem; }
+.apply-progress .notice a { color: inherit; text-decoration: underline; }
 .notice pre { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; margin-top: 0.5rem; }
 
 .comments-section {
@@ -255,6 +258,25 @@ p { margin-bottom: 0.75rem; }
 .comments-section h3 { margin: 0 0 1rem; font-size: 1rem; }
 .comments-section .findings-count { color: var(--text-muted); font-size: 0.8rem; font-weight: 400; }
 .section-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1rem; font-size: 0.85rem; }
+.apply-progress { margin-bottom: 1rem; font-size: 0.85rem; }
+.progress-steps { list-style: none; margin: 0.4rem 0 0.75rem; }
+.progress-steps li { display: flex; align-items: center; gap: 0.55rem; margin-bottom: 0.3rem; }
+.progress-steps li::before { flex: none; width: 0.8rem; text-align: center; font-weight: 700; }
+.progress-steps li.is-done::before { content: "\\2713"; color: var(--link); }
+.progress-steps li.is-stopped::before { content: "\\2715"; color: var(--danger); }
+.progress-steps li.is-running::before {
+    content: "";
+    height: 0.8rem;
+    box-sizing: border-box;
+    border: 2px solid var(--btn-border);
+    border-top-color: var(--link);
+    border-radius: 50%;
+    animation: progress-spin 0.8s linear infinite;
+}
+@keyframes progress-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    .progress-steps li.is-running::before { animation: none; }
+}
 
 .comment-file-group {
     background: var(--surface-alt);
@@ -393,6 +415,7 @@ input[type="text"]:focus, select:focus { outline: 2px solid var(--link); outline
 .mark-btn:hover { border-color: var(--link); color: var(--text-strong); }
 .mark-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .mark-btn.is-primary { background: var(--accent-soft); color: var(--link); border-color: transparent; }
+.mark-btn:disabled { opacity: 0.55; cursor: default; }
 .copy-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-bottom: 1rem; }
 .comment-meta .copy-btn { margin-left: auto; }
 

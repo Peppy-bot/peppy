@@ -217,10 +217,14 @@ function renderApplyToolbar(
     return null;
   }
   const action = `/sets/${data.set.key}/pulls/${pull.repository}/${pull.number}/apply-suggestions`;
-  return html`<form class="section-toolbar" method="post" action="${action}" id="${controls.applyFormId}">
+  // The script of the page shows the steps and the result of the apply in
+  // the panel (src/pages/script.ts).
+  const panelId = `progress-${controls.applyFormId}`;
+  return html`<form class="section-toolbar" method="post" action="${action}" id="${controls.applyFormId}" data-progress="${panelId}">
 <label><input type="checkbox" data-select-all> Select all</label>
 <button type="submit" class="mark-btn is-primary">Apply selected suggestions</button>
-</form>`;
+</form>
+<div class="apply-progress" id="${panelId}" role="status" aria-live="polite" hidden></div>`;
 }
 
 // The element that holds the sections of the pull requests.
