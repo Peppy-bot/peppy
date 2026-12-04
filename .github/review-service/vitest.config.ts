@@ -3,7 +3,9 @@
 // database of the test process. It gets no secret: each test gives the
 // service its own secrets (test/harness.ts). The migrations of the service
 // go to the tests in a binding, and test/apply-migrations.ts applies them to
-// the database before each test file.
+// the database before each test file. A second, empty D1 database
+// (MIGRATION_TEST_DB) lets test/migrations.test.ts apply the migrations one
+// by one to a store that holds data.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -22,7 +24,7 @@ export default defineConfig({
         miniflare: {
           compatibilityDate: wranglerConfig.compatibility_date,
           compatibilityFlags: wranglerConfig.compatibility_flags ?? [],
-          d1Databases: [database.binding],
+          d1Databases: [database.binding, "MIGRATION_TEST_DB"],
           bindings: { TEST_MIGRATIONS: migrations },
         },
       };

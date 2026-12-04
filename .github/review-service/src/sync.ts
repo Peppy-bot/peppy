@@ -125,6 +125,8 @@ async function writeStatus(
     return;
   }
   if (state.set.status === "failed") {
+    // The target is the run of the failed report: `scripts/ocr.py wait` of
+    // peppy-superproject finds by it that the review of this head failed.
     await client.setStatus(pull.repository, live.head_sha, {
       state: "failure",
       description: FAILED_REVIEW_DESCRIPTION,

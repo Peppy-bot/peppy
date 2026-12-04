@@ -19,6 +19,40 @@ The badge of a finding is the badge of OpenCodeReview: a shields.io image with t
 - The round page (`/sets/<key>/rounds/<n>/`) shows what one round read, the findings that it reported first and the findings that it judged addressed.
 - A user with write access to the repository of a finding marks the finding "Will not fix" with a reason, reopens a marked finding, or applies selected suggestions. The service does the change at once, with no GitHub Actions run.
 - Each user with write access to the repository of a finding marks it "Will not fix" or reopens it, the user who opened its pull request too: the review is a reviewer whose findings the author can decline. A mark closes the finding for the approval of the App, and the page of the set keeps the user and the reason of each mark.
+- A user copies the Markdown of the findings, to give them to an agent: the button "Copy" of a finding copies that finding, the buttons of the section of a pull request copy each finding or the open findings of that pull request, the button "Copy all open findings" of the set page copies each open finding of the set, and the button of each list of the round page copies that list.
+- A user makes and revokes the read-only API tokens of the read-only API on the page `/tokens`.
+
+## Markdown of a finding
+
+`src/markdown.ts` writes the Markdown of a finding: a heading with the pull request and the title, then the identifier and the link of the finding, its state, its severity, its category, its file and its lines (`L10-L20`, or `whole file`), the commit that the review read, the user and the reason of a "Will not fix" mark, the text of the finding, the code at the head that the review read, and the suggestion. The text of the review goes in as it is: each block of code has a fence that is longer than each run of backticks in the code, so the code cannot close its block.
+
+The Markdown of a list of findings is the Markdown of each finding, with one empty line between two of them. The card of each finding holds its Markdown in a `<template>`, and a copy button names, with a CSS selector, the templates that it copies: the script of the pages (`/static/review.js`) joins their content and writes it to the clipboard. The pages keep the Content Security Policy: they have no inline script and no inline style.
+
+## Read-only API
+
+The read-only API gives the findings to a script or an agent, for example `scripts/ocr.py` of `peppy-superproject`. It changes nothing: a "Will not fix" mark of the last open finding of a set makes the App approve, so a mark stays an action of a person on the set page.
+
+A request has the header `Authorization: Bearer <token>`, with a token of the page `/tokens`. A signed-in user makes a token there with a name, and the page shows the token one time: the service keeps its SHA-256 hash, never the token. A token is `ocr_` and 43 characters, is valid for 90 days, and its user revokes it on the page. A user has 10 tokens that are not revoked and not expired at most.
+
+On each request, the service reads from GitHub, as the App, the members of the teams `peppy-devs` and `peppy-super-admin`, and compares the identifier of the user of the token: an owner who removes a person from the teams stops the tokens of that person at once, and a login that a person gives up does not give the access to another account. The service answers:
+
+- HTTP 401 for a request with no token, with a token that is not valid, or with a token that is revoked or expired,
+- HTTP 403 when the user of the token is in none of the teams,
+- HTTP 502 when GitHub does not give the members of a team.
+
+| Route | What it gives |
+| --- | --- |
+| `GET /api/v1/pulls/<repository>/<number>` | The set of the pull request: of the sets whose newest round holds the pull request, or whose newest report is a failed report that names it, the set whose newest report arrived last. A pull request that joins a set stays in the set that it was in before, so the time of the newest report (`last_report_at`) decides, not the time of the last change. |
+| `GET /api/v1/sets/<key>` | The set of the key. |
+
+The query `findings=open` selects the open findings, and `findings=all`, the default, selects each finding. The answer is JSON, or the Markdown of the set (`src/markdown.ts`) when the request has `Accept: text/markdown`. The JSON has:
+
+- `key`, `kind`, `branch`, `url`, `round` (0 while the set has no round), `status` (`completed` or `failed`), `last_error`, `last_run_url`, and `open_findings`, the count of the open findings of the set,
+- `pulls`: `repository`, `number`, `in_set`, `head_sha`, `base_branch`, `reviewed`, `status_state`, `status_description`, `github_state` and `approved_sha` of each pull request,
+- `warnings`: the warnings of the newest round, each with its pull request,
+- `findings`: `id`, `url`, `state`, `repository`, `pr_number`, `path`, `start_line`, `end_line`, `original_commit`, `severity`, `category`, `title`, `body`, `suggestion`, `excerpt`, `first_round`, `last_round`, `marked_by` and `mark_reason` of each selected finding.
+
+The service reads the set, its pull requests, its findings and its newest round in one batch, so the parts of an answer agree.
 
 ## Approval of the App
 
@@ -37,7 +71,7 @@ When a finding of a set is open again (a new round finds one, or a user reopens 
 
 ## Routes
 
-CI endpoints, with `Authorization: Bearer <token>`:
+The routes of the read-only API are in "Read-only API". CI endpoints, with `Authorization: Bearer <token>`:
 
 | Route | Token | What it does |
 | --- | --- | --- |
@@ -58,10 +92,13 @@ Browser routes:
 | `POST /sets/<key>/findings/<id>/mark` | Marks a finding "Will not fix". Form field: `reason`. |
 | `POST /sets/<key>/findings/<id>/reopen` | Reopens a marked finding. Form field: `reason`, which can be empty. |
 | `POST /sets/<key>/pulls/<repository>/<number>/apply-suggestions` | Applies suggestions in one commit. Form field: `finding`, one for each selected finding. |
+| `GET /tokens` | The read-only API tokens of the user. |
+| `POST /tokens` | Makes a token and shows it one time. Form field: `name`. |
+| `POST /tokens/<id>/revoke` | Revokes a token of the user. |
 | `GET /static/review.css`, `GET /static/review.js` | The stylesheet and the script of the pages. |
 | `GET /healthz` | Answers `ok`. It needs no sign-in. |
 
-Each browser route but `/auth/login`, `/auth/callback` and `/healthz` needs a session. A browser with no session goes to the sign-in. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request.
+Each browser route but `/auth/login`, `/auth/callback` and `/healthz` needs a session. A browser with no session goes to the sign-in. Each `POST` route also needs the header `Origin: https://review.peppy.bot`, and the routes that change a finding or a branch need write access of the user to the repository, which the service reads from GitHub for each request. A session does not open the read-only API, and a token of the read-only API does not open a page.
 
 Each answer has the header `Content-Security-Policy: default-src 'self'; base-uri 'none'; frame-ancestors 'none'`. The pages have no inline script and no inline style.
 
@@ -103,17 +140,18 @@ The migrations are in `migrations/`. A delete of a row of `sets` deletes each ro
 
 | Table | What it holds |
 | --- | --- |
-| `sets` | One row for each set or pull request alone: its key, its branch, the number of its newest round, the result and the run of its newest report, and the run of its newest failed report. |
+| `sets` | One row for each set or pull request alone: its key, its branch, the number of its newest round, the result, the run and the time of its newest report, and the run of its newest failed report. |
 | `set_pull_requests` | The pull requests of a set: what the newest round gave each one (head, base branch, status, `in_set`), whether the newest failed report names it (`in_failed_report`), what GitHub gave when the service last read it, and what the App wrote on it (comment, approval). |
 | `rounds` | One row for each round: its run, its model, the heads that it read and its warnings. A run gives one round of a set at most. |
 | `findings` | The findings, each with its state: `open`, `will_not_fix`, `addressed` or `out_of_set`. |
 | `finding_events` | The history of each finding: addressed, marked, reopened, out of the set, in the set again, suggestion applied. |
+| `api_tokens` | The read-only API tokens: the hash of each token, its user, its name, and the times of its creation, its expiry, its last use and its revoke. |
 
 D1 refuses a row above 2 000 000 bytes. The service refuses a report with a finding above 1 000 000 bytes in its stored form, and a report whose warnings are above 1 000 000 bytes.
 
 ## Daily work
 
-The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first.
+The cron trigger of the Worker (`0 3 * * *`) starts the scheduled handler. The handler deletes each set whose last round is more than 180 days before the scheduled time, and each API token that expired at the scheduled time, revoked or not. It then reads from GitHub the state of the pull requests that the service holds as open, 200 in one run at most, the least recently checked first.
 
 ## Secrets
 
@@ -128,7 +166,7 @@ The Worker reads these secrets. A person sets each one with `npx wrangler secret
 
 While a secret is not set, the service answers HTTP 503 on each route but `/healthz`.
 
-The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, and `pull_requests: read` for the daily work.
+The service makes one installation token of the App for each action, for the repositories and the permissions of that action alone: `pull_requests: write` and `statuses: write` for the updates of a report, `pull_requests: write` for the updates of a mark or a reopen, `metadata: read` for the permission of a user, `contents: write` and `pull_requests: read` for the apply of suggestions, `pull_requests: read` for the daily work, and the organization permission `members: read`, with no repository, for the teams of the user of an API token. The App needs that organization permission: `infraops/docs/runbooks/set-up-the-review-service.md` tells how an owner of the organization gives it.
 
 ## Source
 
@@ -142,7 +180,9 @@ The service makes one installation token of the App for each action, for the rep
 | `src/api.ts` | The CI endpoints. |
 | `src/github.ts` | The calls to GitHub and the tokens of the App. |
 | `src/approval.ts`, `src/summary.ts`, `src/sync.ts` | The decisions on the approval, the summary comment, and the GitHub updates. |
-| `src/auth.ts`, `src/crypto.ts` | The sign-in, the session, and the cryptography. |
+| `src/auth.ts`, `src/crypto.ts` | The sign-in, the session, the check of the teams of a user, and the cryptography. |
+| `src/tokens.ts`, `src/read-api.ts` | The read-only API tokens, and the read-only API. |
+| `src/markdown.ts` | The Markdown of a finding, of a list of findings and of a set. |
 | `src/suggestions.ts` | The apply of suggestions. |
 | `src/browser.ts`, `src/pages/` | The browser routes and the pages. |
 | `src/scheduled.ts` | The daily work. |
@@ -157,7 +197,7 @@ npm run typecheck
 npm test
 ```
 
-`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. No test and no hook has a limit of wall time (`testTimeout` and `hookTimeout` of `vitest.config.ts` are 0): the speed of a shared CI runner changes from run to run, and the limit of the CI job stops a test that hangs. It then runs the tests of `scripts/` with the test runner of Node.
+`npm test` runs the tests of `test/` with Vitest in the runtime of Cloudflare Workers (`@cloudflare/vitest-plugin`), with the compatibility date of `wrangler.json` and a D1 database of the test process that has the migrations of `migrations/`. GitHub is a fake in the test process (`test/fake-github.ts`), the clock and the random source are fixed, and each test gives the service its own secrets (`test/harness.ts`), so no test reads the time, the network or the environment. No test and no hook has a limit of wall time (`testTimeout` and `hookTimeout` of `vitest.config.ts` are 0): the speed of a shared CI runner changes from run to run, and the limit of the CI job stops a test that hangs. It then runs the tests of `scripts/`, and the test of the script of the pages (`test/page-script.test.mjs`), with the test runner of Node: that test runs the script in a context of `node:vm` with a fake of the DOM calls that it makes, because the runtime of Cloudflare Workers runs no text as code. `test/copy-buttons.test.ts` selects the elements that each copy button names with HTMLRewriter, which takes the same CSS selectors. `test/migrations.test.ts` applies the migrations one by one to a second D1 database that holds data.
 
 The job `review-service` of the workflow `Tests` runs the same commands on each change.
 

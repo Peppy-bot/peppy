@@ -8,6 +8,7 @@ import { handleApi } from "./api";
 import { handleBrowser } from "./browser";
 import { parseConfig, type Context, type Dependencies, type Env } from "./env";
 import { jsonResponse, withSecurityHeaders } from "./http";
+import { READ_API_PREFIX, handleReadApi } from "./read-api";
 import { runDailyMaintenance } from "./scheduled";
 
 const HEALTH_PATH = "/healthz";
@@ -21,6 +22,17 @@ function plainText(status: number, text: string): Response {
 function contextOf(env: Env, dependencies: Dependencies): Context | null {
   const config = parseConfig(env);
   return config === null ? null : { db: env.DB, config, dependencies };
+}
+
+// The read-only API of the users, the CI endpoints, or the site.
+function route(context: Context, request: Request, url: URL): Promise<Response> {
+  if (url.pathname.startsWith(READ_API_PREFIX)) {
+    return handleReadApi(context, request, url);
+  }
+  if (url.pathname.startsWith(API_PREFIX)) {
+    return handleApi(context, request, url);
+  }
+  return handleBrowser(context, request, url);
 }
 
 // The log of a fault holds the type of the fault alone, because the text of
@@ -40,7 +52,7 @@ async function handleRequest(dependencies: Dependencies, request: Request, env: 
   }
   const isApi = url.pathname.startsWith(API_PREFIX);
   try {
-    return isApi ? await handleApi(context, request, url) : await handleBrowser(context, request, url);
+    return await route(context, request, url);
   } catch (error) {
     logFault(`${request.method} ${isApi ? "an API route" : "a page"}`, error);
     return isApi
@@ -63,7 +75,10 @@ export function createService(dependencies: Dependencies): ExportedHandler<Env> 
         return;
       }
       const result = await runDailyMaintenance(context, new Date(controller.scheduledTime));
-      console.log(`daily work: deleted ${result.deletedSets} sets, checked ${result.checkedPulls} pull requests`);
+      console.log(
+        `daily work: deleted ${result.deletedSets} sets and ${result.deletedTokens} API tokens, ` +
+          `checked ${result.checkedPulls} pull requests`,
+      );
     },
   };
 }

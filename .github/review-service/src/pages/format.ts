@@ -1,8 +1,15 @@
 // Small texts that more than one page shows.
 
-import { SEVERITIES, commitUrl, pullRequestUrl, type Category, type Severity } from "../constants";
-import type { SeverityCounts } from "../store";
+import { SEVERITIES, commitUrl, pullRequestUrl, type Category, type FindingState, type Severity } from "../constants";
+import type { PullRow, SetRow, SeverityCounts } from "../store";
 import { html, type Html, type HtmlValue } from "./html";
+
+export const FINDING_STATE_LABELS: Readonly<Record<FindingState, string>> = {
+  open: "open",
+  will_not_fix: "will not fix",
+  addressed: "addressed",
+  out_of_set: "out of the set",
+};
 
 export function shortSha(sha: string): string {
   return sha.slice(0, 7);
@@ -15,6 +22,40 @@ export function formatTime(time: string): string {
 
 export function pullLabel(repository: string, number: number): string {
   return `${repository}#${number}`;
+}
+
+// The labels of the two blocks of code of a finding, on its card and in its
+// Markdown.
+export const EXCERPT_LABEL = "Code at the head that the review read";
+
+export function suggestionLabel(finding: { start_line: number; end_line: number }): string {
+  return `Suggestion in place of the lines ${finding.start_line} to ${finding.end_line}`;
+}
+
+// A button that copies the text of each element that the CSS selector
+// names, in the order of the page (see src/pages/script.ts).
+export function copyButton(label: string, selector: string): Html {
+  return html`<button type="button" class="mark-btn copy-btn" data-copy-selector="${selector}">${label}</button>`;
+}
+
+// The name of a set for a person: its branch, or its pull request when the
+// pull request is alone.
+export function setTitle(set: SetRow, pulls: readonly PullRow[]): string {
+  if (set.branch !== null) {
+    return set.branch;
+  }
+  const [pull] = pulls;
+  return pull === undefined ? set.key : pullLabel(pull.repository, pull.number);
+}
+
+// The lines of a finding: `whole file`, `L12` or `L12-L20`.
+export function lineSpan(finding: { start_line: number; end_line: number }): string {
+  if (finding.start_line === 0) {
+    return "whole file";
+  }
+  return finding.start_line === finding.end_line
+    ? `L${finding.start_line}`
+    : `L${finding.start_line}-L${finding.end_line}`;
 }
 
 // The name of a pull request, as a link to the pull request on GitHub.

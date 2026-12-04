@@ -38,6 +38,9 @@ export interface SetRow {
   report_revision: number;
   created_at: string;
   updated_at: string;
+  // The time of the newest report: a round, or a review that did not
+  // complete. A change of a finding moves `updated_at` alone.
+  last_report_at: string;
   last_round_at: string | null;
 }
 
@@ -214,27 +217,69 @@ function totalOf(counts: SeverityCounts): number {
 }
 
 export async function readSet(db: D1Database, key: SetKey): Promise<SetRow | null> {
-  return db.prepare("SELECT * FROM sets WHERE key = ?1").bind(key).first<SetRow>();
+  return db.prepare(SELECT_SET).bind(key).first<SetRow>();
 }
 
+const SELECT_SET = "SELECT * FROM sets WHERE key = ?1";
+const SELECT_PULLS = "SELECT * FROM set_pull_requests WHERE set_key = ?1 ORDER BY repository, number";
+const SEVERITY_ORDER = "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END";
+const SELECT_FINDINGS = `SELECT * FROM findings WHERE set_key = ?1
+  ORDER BY repository, pr_number, ${SEVERITY_ORDER}, path, start_line, rowid`;
+
 export async function readPulls(db: D1Database, key: SetKey): Promise<PullRow[]> {
-  const { results } = await db
-    .prepare("SELECT * FROM set_pull_requests WHERE set_key = ?1 ORDER BY repository, number")
-    .bind(key)
-    .all<StoredPullRow>();
+  const { results } = await db.prepare(SELECT_PULLS).bind(key).all<StoredPullRow>();
   return results.map(decodePullRow);
 }
 
-const SEVERITY_ORDER = "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END";
-
 export async function readFindings(db: D1Database, key: SetKey): Promise<Finding[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT * FROM findings WHERE set_key = ?1 ORDER BY repository, pr_number, ${SEVERITY_ORDER}, path, start_line, rowid`,
-    )
-    .bind(key)
-    .all<StoredFinding>();
+  const { results } = await db.prepare(SELECT_FINDINGS).bind(key).all<StoredFinding>();
   return results.map(decodeFinding);
+}
+
+// The whole of one set, as one report left it.
+export interface SetView {
+  set: SetRow;
+  pulls: PullRow[];
+  findings: Finding[];
+  // The newest round, or null while the set has no round.
+  newestRound: Round | null;
+}
+
+// Reads the set, its pull requests, its findings and its newest round in one
+// batch, which D1 runs as one transaction: a report that arrives at the same
+// time is in each part or in none. Null when the store holds no such set.
+export async function readSetView(db: D1Database, key: SetKey): Promise<SetView | null> {
+  const [sets, pulls, findings, rounds] = await db.batch([
+    db.prepare(SELECT_SET).bind(key),
+    db.prepare(SELECT_PULLS).bind(key),
+    db.prepare(SELECT_FINDINGS).bind(key),
+    db
+      .prepare(
+        `SELECT r.* FROM rounds r JOIN sets s ON s.key = r.set_key AND s.latest_round_number = r.round_number
+         WHERE r.set_key = ?1`,
+      )
+      .bind(key),
+  ]);
+  const [set] = (sets?.results ?? []) as SetRow[];
+  if (set === undefined) {
+    return null;
+  }
+  const [newestRound] = (rounds?.results ?? []) as StoredRound[];
+  return {
+    set,
+    pulls: ((pulls?.results ?? []) as StoredPullRow[]).map(decodePullRow),
+    findings: ((findings?.results ?? []) as StoredFinding[]).map(decodeFinding),
+    newestRound: newestRound === undefined ? null : decodeRound(newestRound),
+  };
+}
+
+// The findings that a reader of a set asks for: the open findings, or each
+// finding whatever its state.
+export const FINDING_SELECTIONS = ["open", "all"] as const;
+export type FindingSelection = (typeof FINDING_SELECTIONS)[number];
+
+export function selectFindings(findings: readonly Finding[], selection: FindingSelection): Finding[] {
+  return selection === "all" ? [...findings] : findings.filter((finding) => finding.state === "open");
 }
 
 export async function readFinding(db: D1Database, key: SetKey, findingId: string): Promise<Finding | null> {
@@ -386,8 +431,8 @@ function writeSetOfReport(db: D1Database, snapshot: SetRow | null, write: Report
     return db
       .prepare(
         `INSERT INTO sets (key, kind, branch, latest_round_number, status, last_error, last_run_url, failed_run_id,
-           failed_run_attempt, report_revision, created_at, updated_at, last_round_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10, ?11)`,
+           failed_run_attempt, report_revision, created_at, updated_at, last_report_at, last_round_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10, ?10, ?11)`,
       )
       .bind(
         write.key,
@@ -409,7 +454,7 @@ function writeSetOfReport(db: D1Database, snapshot: SetRow | null, write: Report
          report_revision = CASE WHEN report_revision = ?2 THEN ?2 + 1 ELSE NULL END,
          latest_round_number = ?3, status = ?4, last_error = ?5, last_run_url = ?6,
          failed_run_id = COALESCE(?7, failed_run_id), failed_run_attempt = COALESCE(?8, failed_run_attempt),
-         updated_at = ?9, last_round_at = ?10
+         updated_at = ?9, last_report_at = ?9, last_round_at = ?10
        WHERE key = ?1`,
     )
     .bind(
@@ -769,6 +814,25 @@ export async function readSummaryCommentOfPull(
     .bind(repository, number)
     .first<{ comment_id: number | null }>();
   return row?.comment_id ?? null;
+}
+
+// The key of the set of a pull request, or null when no set holds it. A set
+// holds the pull request when its newest round holds it (`in_set`), or when
+// its newest report is a failed report that names it. Of these sets, the set
+// of the pull request is the one whose newest report arrived last: a pull
+// request that joins a set stays `in_set` in the set that it was in before.
+export async function readSetKeyOfPull(db: D1Database, repository: RepositoryName, number: number): Promise<SetKey | null> {
+  const row = await db
+    .prepare(
+      `SELECT s.key FROM set_pull_requests p JOIN sets s ON s.key = p.set_key
+       WHERE p.repository = ?1 AND p.number = ?2
+         AND (p.in_set = 1 OR (s.status = 'failed' AND p.in_failed_report = 1))
+       ORDER BY s.last_report_at DESC, s.key
+       LIMIT 1`,
+    )
+    .bind(repository, number)
+    .first<{ key: SetKey }>();
+  return row?.key ?? null;
 }
 
 export async function recordSummaryComment(

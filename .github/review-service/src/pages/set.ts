@@ -5,15 +5,17 @@ import { FINDING_STATES, SEVERITIES, isSetRepository, pullAnchor, type FindingSt
 import type { Finding, FindingEvent, PullRow, Round, RoundListEntry, RoundWarning, SetRow } from "../store";
 import { REFUSAL_TEXTS, appliedCommits, pullRefusalReason } from "../suggestions";
 import { UNREVIEWED_NOTE } from "../summary";
-import { renderFindingCard, suggestionRefusal, type FindingControls } from "./finding";
+import { cardsMarkdownSelector, renderFindingCard, suggestionRefusal, type FindingControls } from "./finding";
 import {
   badge,
   collapsible,
   commitLink,
+  copyButton,
   formatTime,
   metaItem,
   pullLabel,
   pullLink,
+  setTitle,
   severityBadges,
   shortSha,
   tableHead,
@@ -38,16 +40,6 @@ const STATE_HEADINGS: Readonly<Record<FindingState, string>> = {
   addressed: "Addressed",
   out_of_set: "Out of the set",
 };
-
-// The name of a set for a person: its branch, or its pull request when the
-// pull request is alone.
-export function setTitle(set: SetRow, pulls: readonly PullRow[]): string {
-  if (set.branch !== null) {
-    return set.branch;
-  }
-  const [pull] = pulls;
-  return pull === undefined ? set.key : pullLabel(pull.repository, pull.number);
-}
 
 function countBySeverity(findings: readonly Finding[]): Record<(typeof SEVERITIES)[number], number> {
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -234,6 +226,32 @@ function renderApplyToolbar(
 </form>`;
 }
 
+// The element that holds the sections of the pull requests.
+const FINDINGS_ID = "findings";
+
+// The buttons that copy the Markdown of the findings of a pull request: of
+// each one, and of the open ones.
+function renderPullCopyToolbar(sectionId: string, findingCount: number, openCount: number): HtmlValue {
+  if (findingCount === 0) {
+    return null;
+  }
+  const copyOpen = openCount === 0 ? null : copyButton("Copy open findings", cardsMarkdownSelector(sectionId, "open"));
+  return html`<div class="copy-toolbar">
+${copyButton("Copy all findings", cardsMarkdownSelector(sectionId, null))}
+${copyOpen}
+</div>`;
+}
+
+// The button that copies the Markdown of each open finding of the set.
+function renderSetCopyToolbar(findings: readonly Finding[]): HtmlValue {
+  if (!findings.some((finding) => finding.state === "open")) {
+    return null;
+  }
+  return html`<div class="copy-toolbar">
+${copyButton("Copy all open findings", cardsMarkdownSelector(FINDINGS_ID, "open"))}
+</div>`;
+}
+
 function renderPullSection(data: SetPageData, pull: PullRow): HtmlValue {
   const findings = findingsOfPull(data.findings, pull);
   if (findings.length === 0 && !pull.in_set) {
@@ -251,8 +269,10 @@ function renderPullSection(data: SetPageData, pull: PullRow): HtmlValue {
   };
   const openCount = findings.filter((finding) => finding.state === "open").length;
   const counts = html`<span class="findings-count">(${openCount} open of ${findings.length} findings)</span>`;
-  return html`<section class="comments-section" id="${pullAnchor(pull.repository, pull.number)}">
+  const sectionId = pullAnchor(pull.repository, pull.number);
+  return html`<section class="comments-section" id="${sectionId}">
 <h3>${pullLink(pull.repository, pull.number)}${leftSetNote(data.set, pull)} ${counts}</h3>
+${renderPullCopyToolbar(sectionId, findings.length, openCount)}
 ${pull.reviewed === false ? html`<div class="notice">${UNREVIEWED_NOTE}</div>` : null}
 ${renderApplyToolbar(data, pull, findings, controls)}
 ${findings.length === 0 ? html`<p class="empty">The review has no finding for this pull request.</p>` : null}
@@ -272,6 +292,9 @@ ${renderPulls(data)}
 ${renderCounts(data.findings)}
 ${data.newestRound === null ? null : renderWarnings(data.newestRound.warnings)}
 ${renderRounds(data)}
-${data.pulls.map((pull) => renderPullSection(data, pull))}`,
+${renderSetCopyToolbar(data.findings)}
+<div id="${FINDINGS_ID}">
+${data.pulls.map((pull) => renderPullSection(data, pull))}
+</div>`,
   };
 }

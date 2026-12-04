@@ -101,6 +101,39 @@ describe("the retention of the sets", () => {
   });
 });
 
+describe("the retention of the API tokens", () => {
+  async function tokenNames(): Promise<string[]> {
+    const { results } = await env.DB.prepare("SELECT name FROM api_tokens ORDER BY id").all<{ name: string }>();
+    return results.map((row) => row.name);
+  }
+
+  async function createToken(name: string, createdAt: string): Promise<void> {
+    harness.clock.now = new Date(createdAt);
+    const response = await harness.submit({ login: "writer", id: 1 }, "/tokens", [["name", name]]);
+    expect(response.status).toBe(201);
+  }
+
+  it("deletes each token that expired at the scheduled time, revoked or not, and keeps the others", async () => {
+    await createToken("expired", "2026-01-01T03:00:00.000Z");
+    await createToken("revoked and expired", "2026-01-01T03:00:00.000Z");
+    await createToken("revoked", "2026-03-01T03:00:00.000Z");
+    await createToken("active", "2026-03-01T03:00:01.000Z");
+    const { results } = await env.DB.prepare("SELECT id FROM api_tokens WHERE name LIKE 'revoked%'").all<{ id: number }>();
+    for (const { id } of results) {
+      expect((await harness.submit({ login: "writer", id: 1 }, `/tokens/${id}/revoke`, [])).status).toBe(303);
+    }
+    harness.clock.now = new Date("2031-01-01T00:00:00.000Z");
+
+    await harness.runSchedule("2026-05-30T02:59:59.999Z");
+
+    expect(await tokenNames()).toEqual(["revoked", "active"]);
+
+    await harness.runSchedule("2026-05-30T03:00:00.000Z");
+
+    expect(await tokenNames()).toEqual(["active"]);
+  });
+});
+
 describe("the refresh of the states of the pull requests", () => {
   async function storedStates(): Promise<Record<string, string>> {
     const { results } = await env.DB.prepare("SELECT repository, number, github_state FROM set_pull_requests ORDER BY number").all<{

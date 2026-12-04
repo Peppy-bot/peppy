@@ -137,7 +137,7 @@ export function createHarness(): Harness {
 }
 
 export async function resetStore(): Promise<void> {
-  await testEnv.DB.prepare("DELETE FROM sets").run();
+  await testEnv.DB.batch([testEnv.DB.prepare("DELETE FROM sets"), testEnv.DB.prepare("DELETE FROM api_tokens")]);
 }
 
 export const SET_KEY: SetKey = await keyOfBranch(BRANCH);

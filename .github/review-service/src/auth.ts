@@ -12,7 +12,7 @@ import {
 } from "./constants";
 import { pkceChallenge, randomToken, readSignedValue, secretsAreEqual, signValue } from "./crypto";
 import type { Config, Context } from "./env";
-import { GitHubClient, GitHubError, exchangeOAuthCode, type Team } from "./github";
+import { GitHubClient, GitHubError, exchangeOAuthCode, installationClient, type Team } from "./github";
 import { ParseError, anyText, integer, list, strictObject, type Parsed } from "./parse";
 
 // The `__Host-` prefix makes a browser accept the cookie only with `Secure`,
@@ -211,4 +211,23 @@ export async function finishLogin(context: Context, request: Request, url: URL):
 
 export function clearedSessionCookie(): string {
   return cookie(SESSION_COOKIE, "", 0);
+}
+
+// True when the user is a member of one of the allowed teams, as GitHub
+// answers at this time. The App reads the members of each team, with the
+// organization permission `members: read`, and the check compares the
+// identifier of the user: a login that a user gives up can go to another
+// account.
+export async function isMemberOfAllowedTeam(context: Context, userId: number): Promise<boolean> {
+  const { fetch, now } = context.dependencies;
+  const client = await installationClient(fetch, context.config.app, now(), {
+    repositories: [],
+    permissions: { members: "read" },
+  });
+  for (const team of TEAM_SLUGS) {
+    if ((await client.listTeamMemberIds(team)).includes(userId)) {
+      return true;
+    }
+  }
+  return false;
 }
