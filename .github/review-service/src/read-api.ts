@@ -1,17 +1,22 @@
 // The read-only API of the users, at /api/v1/. Each request has the header
 // `Authorization: Bearer <token>`, with a GitHub token that acts for the
 // user: `scripts/ocr.py` sends the token of `gh auth token`. On each request,
-// the service reads the user and the teams of the user from GitHub with that
-// token, as the sign-in of the site does, so a person whom an owner removes
-// from the teams loses the access at once. The service sends the token to
-// GitHub alone, and never stores it or writes it to a log. The API changes
-// nothing: a "Will not fix" mark can make the App approve a pull request, so
-// it stays an action of a person on the set page.
+// the service reads the teams of the user from GitHub with that token, as the
+// sign-in of the site does, so a person whom an owner removes from the teams
+// loses the access at once. The findings hold the code of the repositories of
+// their set, so the service then reads, with the same token, the newest commit
+// of each repository of the set: a token that can list the teams of its user
+// (the scope read:org alone) cannot read private code through the API. The
+// service sends the token to GitHub alone, and never stores it or writes it to
+// a log. The API changes nothing: a "Will not fix" mark can make the App
+// approve a pull request, so it stays an action of a person on the set page.
 //
 // The service refuses with HTTP 401 a request with no GitHub token of a user,
 // and a token that GitHub does not accept. It refuses with HTTP 403 the token
-// of a user who is not a member of an allowed team, and a token that cannot
-// read the teams of its user.
+// of a user who is not a member of an allowed team, a token that cannot read
+// the teams of its user, and a token that cannot read the code of a repository
+// of the set. It answers HTTP 503 when GitHub refuses a call because the token
+// used up its rate limit.
 //
 // An answer is JSON, or the Markdown of src/markdown.ts when the request has
 // `Accept: text/markdown`. The query `findings=open` selects the open
@@ -20,7 +25,7 @@
 import { allowedTeams } from "./auth";
 import { TEAM_SLUGS, findingUrl, isRepositoryName, setUrl } from "./constants";
 import type { Context } from "./env";
-import { GitHubClient, GitHubError, type GitHubUser } from "./github";
+import { GitHubClient, GitHubError } from "./github";
 import { bearerTokenOf, errorResponse, jsonResponse, markdownResponse } from "./http";
 import { parseSetKey, type SetKey } from "./keys";
 import { setMarkdown } from "./markdown";
@@ -92,8 +97,9 @@ function refusedToken(reason: string): Response {
   return response;
 }
 
-// What GitHub gives, or the response of the API when GitHub refuses the token
-// (HTTP 401 or 403) or does not answer.
+// What GitHub gives, or the response of the API when GitHub refuses the call:
+// HTTP 503 for the rate limit of the token, the refusal for HTTP 401 or 403,
+// and HTTP 502 when GitHub does not answer.
 async function readFromGitHub<T>(
   read: () => Promise<T>,
   refusal: (status: 401 | 403) => Response,
@@ -105,6 +111,9 @@ async function readFromGitHub<T>(
     if (!(error instanceof GitHubError)) {
       throw error;
     }
+    if (error.isRateLimit) {
+      return errorResponse(503, "GitHub refuses more requests of the token now (its rate limit): try again later");
+    }
     if (error.status === 401 || error.status === 403) {
       return refusal(error.status);
     }
@@ -112,21 +121,10 @@ async function readFromGitHub<T>(
   }
 }
 
-// The user of the token of the request, or the response that refuses it.
-async function authenticate(context: Context, request: Request): Promise<GitHubUser | Response> {
-  const token = parseUserToken(bearerTokenOf(request));
-  if (token === null) {
-    return refusedToken("the request needs the header Authorization: Bearer <a GitHub token of a user>");
-  }
-  const github = new GitHubClient(context.dependencies.fetch, token);
-  const user = await readFromGitHub(
-    () => github.getAuthenticatedUser(),
-    () => refusedToken(TOKEN_NOT_ACCEPTED),
-    "the user of the token",
-  );
-  if (user instanceof Response) {
-    return user;
-  }
+// The response that refuses the token, or null when its user is a member of an
+// allowed team. GitHub answers 401 to `GET /user/teams` with a token that it
+// does not accept.
+async function refusalOfTeams(github: GitHubClient): Promise<Response | null> {
   const teams = await readFromGitHub(
     () => github.listTeamsOfAuthenticatedUser(),
     (status) =>
@@ -141,7 +139,33 @@ async function authenticate(context: Context, request: Request): Promise<GitHubU
   if (allowedTeams(teams).length === 0) {
     return errorResponse(403, `the user of the token is not a member of ${TEAM_SLUGS.join(" or ")}`);
   }
-  return user;
+  return null;
+}
+
+// The response that refuses the token, or null when it can read the code of
+// each repository of the set. GitHub answers 200 for a public repository.
+async function refusalOfCodeAccess(github: GitHubClient, view: SetView): Promise<Response | null> {
+  const repositories = [
+    ...new Set([...view.pulls.map((pull) => pull.repository), ...view.findings.map((finding) => finding.repository)]),
+  ].sort();
+  const access = await Promise.all(
+    repositories.map((repository) =>
+      readFromGitHub(
+        () => github.canReadCode(repository),
+        () => refusedToken(TOKEN_NOT_ACCEPTED),
+        `the access of the token to ${repository}`,
+      ),
+    ),
+  );
+  const refusal = access.find((answer) => answer instanceof Response);
+  if (refusal instanceof Response) {
+    return refusal;
+  }
+  const unreadable = repositories.filter((_, index) => access[index] === false);
+  if (unreadable.length === 0) {
+    return null;
+  }
+  return errorResponse(403, `the token cannot read the code of ${unreadable.join(", ")}, which the findings of the set hold`);
 }
 
 function pullPayload(pull: PullRow): Record<string, unknown> {
@@ -223,9 +247,14 @@ export async function handleReadApi(context: Context, request: Request, url: URL
     refusal.headers.set("Allow", "GET");
     return refusal;
   }
-  const user = await authenticate(context, request);
-  if (user instanceof Response) {
-    return user;
+  const token = parseUserToken(bearerTokenOf(request));
+  if (token === null) {
+    return refusedToken("the request needs the header Authorization: Bearer <a GitHub token of a user>");
+  }
+  const github = new GitHubClient(context.dependencies.fetch, token);
+  const teamRefusal = await refusalOfTeams(github);
+  if (teamRefusal !== null) {
+    return teamRefusal;
   }
   const options = parseReadOptions(request, url);
   if (typeof options === "string") {
@@ -238,6 +267,10 @@ export async function handleReadApi(context: Context, request: Request, url: URL
   const view = await readSetView(context.db, key);
   if (view === null) {
     return errorResponse(404, "the service holds no such set");
+  }
+  const accessRefusal = await refusalOfCodeAccess(github, view);
+  if (accessRefusal !== null) {
+    return accessRefusal;
   }
   return options.format === "markdown"
     ? markdownResponse(200, setMarkdown(view, options.findings))

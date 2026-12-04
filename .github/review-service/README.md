@@ -31,15 +31,16 @@ The Markdown of a list of findings is the Markdown of each finding, with one emp
 
 The read-only API gives the findings to a script or an agent, for example `scripts/ocr.py` of `peppy-superproject`. It changes nothing: a "Will not fix" mark of the last open finding of a set makes the App approve, so a mark stays an action of a person on the set page.
 
-A request has the header `Authorization: Bearer <token>`, with a GitHub token that acts for its user: a token that starts with `gho_` (the login of `gh`, which `scripts/ocr.py` sends with `gh auth token`), `ghp_`, `github_pat_` or `ghu_`. So a member of the teams has no step to do before the first request. On each request, the service reads the user (`GET /user`) and the teams of the user (`GET /user/teams`) from GitHub with that token, as the sign-in of the site does, and accepts a member of `peppy-devs` or `peppy-super-admin`. An owner who removes a person from the teams stops the access of that person at once.
+A request has the header `Authorization: Bearer <token>`, with a GitHub token that acts for its user: a token that starts with `gho_` (the login of `gh`, which `scripts/ocr.py` sends with `gh auth token`), `ghp_`, `github_pat_` or `ghu_`. So a member of the teams has no step to do before the first request. On each request, the service reads the teams of the user (`GET /user/teams`) from GitHub with that token, as the sign-in of the site does, and accepts a member of `peppy-devs` or `peppy-super-admin`. An owner who removes a person from the teams stops the access of that person at once. The findings hold the code of the repositories of their set, so the service then reads, with the same token, the newest commit of each repository of the set (`GET /repos/Peppy-bot/<repository>/commits`). A token that can list the teams of its user but cannot read a private repository of the set (the scope `read:org` alone, or a fine-grained token with no contents permission on that repository) gets none of the findings.
 
 The service sends the token to `https://api.github.com` alone, and sends no text of another form to GitHub, so the token of a CI endpoint never leaves the service. It never stores the token and never writes it to a log. Workers Logs keep the `console.log` lines of the Worker and no invocation log (`observability.logs.invocation_logs` is `false` in `wrangler.json`), because an invocation log can keep the headers of a request. The token can do more than read the findings: a classic token of `gh` has the scopes `repo`, `workflow`, `read:org` and `gist`, for each repository of its user.
 
 The service answers:
 
 - HTTP 401 for a request with no token, with a text that is not a GitHub token of a user, or with a token that GitHub does not accept,
-- HTTP 403 when the user of the token is in none of the teams, or when the token cannot read the teams of its user (a classic token needs the scope `read:org`),
-- HTTP 502 when GitHub does not give the user or the teams.
+- HTTP 403 when the user of the token is in none of the teams, when the token cannot read the teams of its user (a classic token needs the scope `read:org`), or when the token cannot read the code of a repository of the set,
+- HTTP 503 when GitHub refuses a call because the token used up its rate limit (HTTP 429, or HTTP 403 with no request left or with a time to wait),
+- HTTP 502 when GitHub does not give the teams or the access to a repository.
 
 | Route | What it gives |
 | --- | --- |

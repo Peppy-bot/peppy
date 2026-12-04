@@ -67,6 +67,9 @@ export interface FakeUser {
   login: string;
   id: number;
   teams: { slug: string; organization: string }[];
+  // The repositories whose code a token of the user reads, or undefined for
+  // each repository.
+  readableRepositories?: string[];
 }
 
 interface TreeEntry {
@@ -101,6 +104,7 @@ interface PlannedFault {
   remaining: number;
   // The body of the answer. GitHub answers a fault of its front end with HTML.
   body: string;
+  headers: Record<string, string>;
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -253,7 +257,7 @@ export class FakeGitHub {
       if (fault.status === null) {
         throw new TypeError("Network connection lost.");
       }
-      return new Response(fault.body, { status: fault.status });
+      return new Response(fault.body, { status: fault.status, headers: fault.headers });
     }
     if (parsed.origin === "https://github.com") {
       return this.answerOAuth(parsed, record);
@@ -266,14 +270,21 @@ export class FakeGitHub {
 
   // Makes the next `times` calls that agree with the method and the pattern
   // fail with the status.
-  failNext(method: string, pattern: RegExp, status: number, times = 1, body = '{"message":"planned fault"}'): void {
-    this.faults.push({ method, pattern, status, remaining: times, body });
+  failNext(
+    method: string,
+    pattern: RegExp,
+    status: number,
+    times = 1,
+    body = '{"message":"planned fault"}',
+    headers: Record<string, string> = {},
+  ): void {
+    this.faults.push({ method, pattern, status, remaining: times, body, headers });
   }
 
   // Makes the next `times` calls that agree with the method and the pattern
   // get no answer, as when the connection to GitHub is lost.
   dropNext(method: string, pattern: RegExp, times = 1): void {
-    this.faults.push({ method, pattern, status: null, remaining: times, body: "" });
+    this.faults.push({ method, pattern, status: null, remaining: times, body: "", headers: {} });
   }
 
   // Runs the action when the next call that agrees with the method and the
@@ -422,6 +433,15 @@ export class FakeGitHub {
         return json(401, { message: "Bad credentials" });
       }
       return this.page(url, user.teams.map((team) => ({ slug: team.slug, organization: { login: team.organization } })));
+    }
+    const commitsMatch = new RegExp(`^/repos/${ORGANIZATION}/([^/]+)/commits$`).exec(path);
+    if (commitsMatch !== null && method === "GET" && !this.installationTokens.some((entry) => entry.token === userToken)) {
+      if (user === undefined) {
+        return json(401, { message: "Bad credentials" });
+      }
+      const repository = commitsMatch[1] ?? "";
+      const isReadable = user.readableRepositories?.includes(repository) ?? true;
+      return isReadable ? json(200, [{ sha: "0".repeat(40) }]) : notFound();
     }
     const repositoryMatch = new RegExp(`^/repos/${ORGANIZATION}/([^/]+)/(.+)$`).exec(path);
     if (repositoryMatch === null || !this.installationTokens.some((entry) => entry.token === userToken)) {

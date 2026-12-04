@@ -98,19 +98,54 @@ describe("the authentication of the read-only API", () => {
 
     expect([response.status, response.headers.get("WWW-Authenticate")]).toEqual([401, "Bearer"]);
     expect(await response.json()).toEqual({ error: "GitHub does not accept the token as the token of a user" });
-    expect(harness.github.requestsTo("GET", /^\/user\/teams/)).toEqual([]);
+    expect(harness.github.requestsTo("GET", /\/commits\?/)).toEqual([]);
   });
 
-  it("reads the user and the teams with the token of the request on each request, and makes no token of the App", async () => {
+  it("reads the teams and the code of each repository of the set with the token of the request on each request, and makes no token of the App", async () => {
     const appTokens = harness.github.installationTokens.length;
 
     expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
     expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
 
-    const calls = [...harness.github.requestsTo("GET", /^\/user$/), ...harness.github.requestsTo("GET", /^\/user\/teams\?/)];
-    expect(calls).toHaveLength(4);
-    expect(calls.map((call) => call.authorization)).toEqual(Array(4).fill(`Bearer ${WRITER_TOKEN}`));
+    const teams = harness.github.requestsTo("GET", /^\/user\/teams\?/);
+    const code = harness.github.requestsTo("GET", /^\/repos\/Peppy-bot\/[^/]+\/commits\?per_page=1$/);
+    expect(teams).toHaveLength(2);
+    expect(code.map((call) => call.target).sort()).toEqual([
+      "/repos/Peppy-bot/nodes-hub/commits?per_page=1",
+      "/repos/Peppy-bot/nodes-hub/commits?per_page=1",
+      "/repos/Peppy-bot/peppy/commits?per_page=1",
+      "/repos/Peppy-bot/peppy/commits?per_page=1",
+    ]);
+    expect([...teams, ...code].map((call) => call.authorization)).toEqual(Array(6).fill(`Bearer ${WRITER_TOKEN}`));
+    expect(harness.github.requestsTo("GET", /^\/user$/)).toEqual([]);
     expect(harness.github.installationTokens).toHaveLength(appTokens);
+  });
+
+  it("refuses a token that cannot read the code of a repository of the set, and gives none of its findings", async () => {
+    writer.readableRepositories = ["peppy"];
+
+    const set = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN, "text/markdown");
+    const pull = await read("/api/v1/pulls/peppy/12", WRITER_TOKEN);
+
+    for (const response of [set, pull]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: "the token cannot read the code of nodes-hub, which the findings of the set hold",
+      });
+    }
+    writer.readableRepositories = ["peppy", "nodes-hub"];
+    expect((await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN)).status).toBe(200);
+  });
+
+  it("refuses a token whose permissions do not include the contents of a repository of the set", async () => {
+    harness.github.failNext("GET", /^\/repos\/Peppy-bot\/peppy\/commits\?/, 403, 1, '{"message":"Resource not accessible by personal access token"}');
+
+    const response = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+
+    expect([response.status, await response.json()]).toEqual([
+      403,
+      { error: "the token cannot read the code of peppy, which the findings of the set hold" },
+    ]);
   });
 
   it("refuses the user who leaves the teams at once, and accepts a member of peppy-super-admin alone", async () => {
@@ -144,22 +179,40 @@ describe("the authentication of the read-only API", () => {
     });
   });
 
-  it("refuses a token that GitHub stops to accept between the read of the user and the read of the teams", async () => {
-    harness.github.failNext("GET", /^\/user\/teams\?/, 401);
+  it("refuses a token that GitHub stops to accept before the read of the code", async () => {
+    harness.github.failNext("GET", /\/commits\?/, 401);
 
     const response = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
 
     expect([response.status, response.headers.get("WWW-Authenticate")]).toEqual([401, "Bearer"]);
   });
 
-  it("answers 502 when GitHub does not give the user or the teams", async () => {
-    harness.github.failNext("GET", /^\/user$/, 500, 3);
-    const noUser = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+  it("answers 503 when GitHub refuses a call for the rate limit of the token, and does not blame the token", async () => {
+    const rateLimits: [RegExp, number, Record<string, string>][] = [
+      [/^\/user\/teams\?/, 403, { "x-ratelimit-remaining": "0" }],
+      [/^\/user\/teams\?/, 429, {}],
+      [/\/commits\?/, 403, { "retry-after": "60" }],
+    ];
+    for (const [pattern, status, headers] of rateLimits) {
+      harness.github.failNext("GET", pattern, status, 1, '{"message":"API rate limit exceeded"}', headers);
+
+      const response = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+
+      expect([response.status, await response.json()]).toEqual([
+        503,
+        { error: "GitHub refuses more requests of the token now (its rate limit): try again later" },
+      ]);
+    }
+  });
+
+  it("answers 502 when GitHub does not give the teams or the access to a repository", async () => {
     harness.github.failNext("GET", /^\/user\/teams\?/, 500, 3);
     const noTeams = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
+    harness.github.failNext("GET", /^\/repos\/Peppy-bot\/peppy\/commits\?/, 500, 3);
+    const noAccess = await read(`/api/v1/sets/${SET_KEY}`, WRITER_TOKEN);
 
-    expect([noUser.status, await noUser.json()]).toEqual([502, { error: "GitHub did not give the user of the token" }]);
     expect([noTeams.status, await noTeams.json()]).toEqual([502, { error: "GitHub did not give the teams of the user of the token" }]);
+    expect([noAccess.status, await noAccess.json()]).toEqual([502, { error: "GitHub did not give the access of the token to peppy" }]);
   });
 
   it("takes GET requests alone, and answers 404 for a path that it does not have", async () => {
