@@ -62,6 +62,9 @@ service-manager = "0.11"
 # Safe wrappers over the libc syscalls peppy needs (getuid/geteuid in
 # `service install`), so the crate carries no `unsafe` for them.
 rustix = { version = "1", features = ["process"] }
+# The disposition of SIGHUP that `service serve` inherits: the `sigaction`
+# query, which no safe API wraps (see `inherited_hangup`).
+libc = "0.2"
 dirs = "7"
 names-generator2 = "0.3.0"
 rand = "0.10"

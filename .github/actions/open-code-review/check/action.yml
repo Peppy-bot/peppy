@@ -4,20 +4,22 @@ description: >-
   (.github/workflows/open-code-review.yml in the checkout of the job) with
   open_code_review.py check-workflow: the workflow must hold the lines that
   the actions open-code-review/author and open-code-review/start need, at
-  the commit of peppy of this action. The
+  the commit of peppy of this action, and run its jobs on the smallest runner
+  of the visibility of the repository, which the event of the run gives. The
   lockfile of a repository pins the actions of peppy at the same commit of
   peppy `dev`, so the CI of a repository whose workflow runs the actions of
   peppy at `dev` runs this action after a checkout of its workflow, and
   test_open_code_review.py checks the workflow of peppy. The check reads the
   jobs, their permissions and the events of the workflow (open_code_review.py
-  workflow_problems). The CI of peppy-superproject checks its workflow
-  `OpenCodeReview set` with open_code_review.py check-set-workflow.
+  workflow_problems).
 
 runs:
   using: composite
   steps:
     - name: Check the workflow OpenCodeReview
       shell: bash
+      env:
+        VISIBILITY: ${{ github.event.repository.visibility }}
       run: |
         timeout --kill-after=1m 2m \
-          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" check-workflow "$GITHUB_WORKSPACE/.github/workflows/open-code-review.yml"
+          python3 "$GITHUB_ACTION_PATH/../open_code_review.py" check-workflow --visibility "$VISIBILITY" "$GITHUB_WORKSPACE/.github/workflows/open-code-review.yml"

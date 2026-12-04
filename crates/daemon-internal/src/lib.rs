@@ -38,3 +38,4 @@ pub use core_node::STACK_TOPICS_ANSWER_BOUND;
 pub use error::Error as DaemonError;
 pub use messaging_engine::{MessagingEngine, UnknownMessagingEngine};
 pub use serve::{ServeOptions, read_start_files, serve};
+pub use shutdown_signal::Hangup;

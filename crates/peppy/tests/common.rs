@@ -81,6 +81,40 @@ pub(crate) fn spawn_daemon_with_env(
     engine: MessagingEngine,
     envs: &[(&str, &str)],
 ) -> (DaemonGuard, Arc<Mutex<String>>) {
+    spawn_draining_output(daemon_command(home, engine, envs))
+}
+
+/// Spawns the daemon that `command` starts, with its stdout and stderr
+/// drained into a shared buffer.
+pub(crate) fn spawn_draining_output(mut command: Command) -> (DaemonGuard, Arc<Mutex<String>>) {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn peppy service serve");
+
+    // Drain both streams into a shared buffer so tests can wait for output and
+    // the child never blocks on a full pipe. The serve daemon logs to stdout.
+    let logs = Arc::new(Mutex::new(String::new()));
+    let streams: [Box<dyn std::io::Read + Send>; 2] = [
+        Box::new(child.stdout.take().expect("piped stdout")),
+        Box::new(child.stderr.take().expect("piped stderr")),
+    ];
+    for stream in streams {
+        let logs_writer = Arc::clone(&logs);
+        std::thread::spawn(move || drain_lines_into(stream, &logs_writer));
+    }
+
+    (DaemonGuard(child), logs)
+}
+
+/// The `peppy service serve` command of a daemon under test, on the data root
+/// `home`, with `envs` added to its environment. The caller sets its output.
+pub(crate) fn daemon_command(
+    home: &std::path::Path,
+    engine: MessagingEngine,
+    envs: &[(&str, &str)],
+) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_peppy"));
     command
         .envs(envs.iter().copied())
@@ -98,32 +132,35 @@ pub(crate) fn spawn_daemon_with_env(
         // router, or silence the log lines the tests wait for.
         .env_remove("ZENOH_CONFIG")
         .env_remove(config::consts::PEPPY_CONFIG_ENV)
-        .env_remove("RUST_LOG")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env_remove("RUST_LOG");
     if let MessagingEngine::Honez { port } = engine {
         command.env(
             daemon_config::consts::PEPPY_MESSAGING_PORT_VAR_NAME,
             port.to_string(),
         );
     }
-    let mut child = command
-        .spawn()
-        .expect("failed to spawn peppy service serve");
+    start_with_sighup_at_its_default_action(&mut command);
+    command
+}
 
-    // Drain both streams into a shared buffer so tests can wait for output and
-    // the child never blocks on a full pipe. The serve daemon logs to stdout.
-    let logs = Arc::new(Mutex::new(String::new()));
-    let streams: [Box<dyn std::io::Read + Send>; 2] = [
-        Box::new(child.stdout.take().expect("piped stdout")),
-        Box::new(child.stderr.take().expect("piped stderr")),
-    ];
-    for stream in streams {
-        let logs_writer = Arc::clone(&logs);
-        std::thread::spawn(move || drain_lines_into(stream, &logs_writer));
+/// Starts the process of `command` with SIGHUP at its default action, whatever
+/// the test process inherited (`nohup cargo test` ignores SIGHUP). A daemon
+/// keeps a SIGHUP that it starts with ignored, and the tests that send SIGHUP
+/// expect a stop.
+fn start_with_sighup_at_its_default_action(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+
+    // SAFETY: the closure runs in the child between fork and exec. It calls
+    // only `signal`, which is async-signal-safe, and touches no memory that
+    // another thread of the parent could hold.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGHUP, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
-
-    (DaemonGuard(child), logs)
 }
 
 /// Appends every line `stream` yields to `logs` until the stream ends. The

@@ -45,10 +45,10 @@ env:
 #
 # The timeout of each job is about two to three times the time of most of its
 # runs (the 90th percentile) and 5 minutes at least, and above its slowest
-# successful run with margin. A cargo suite builds from no cache after the weekly reset of its
-# sticky disk (see below), so its slowest run is a cold build. A job that
-# hangs thus fails before it holds its spot instance for long, and spot
-# instances are interrupted more often in long jobs.
+# successful run with margin. A cargo suite builds from no cache after the
+# weekly reset of its sticky disk (see below), so its slowest run is a cold
+# build. A job that hangs thus fails before it holds its spot instance for
+# long, and spot instances are interrupted more often in long jobs.
 #
 # Each cargo job keeps its build cache on a sticky disk of its own (the
 # cargo-cache action): the target directory as the suite's last run left it,
@@ -103,7 +103,6 @@ jobs:
       lint: ${{ steps.changes.outputs.lint }}
       scripts: ${{ steps.changes.outputs.scripts }}
       concepts_video: ${{ steps.changes.outputs.concepts_video }}
-      review_service: ${{ steps.changes.outputs.review_service }}
       install_script: ${{ steps.changes.outputs.install_script }}
       peppy_shared_packages: ${{ steps.changes.outputs.peppy_shared_packages }}
       peppy_shared_peppylib_py: ${{ steps.changes.outputs.peppy_shared_peppylib_py }}
@@ -181,15 +180,12 @@ jobs:
             --start-directory .github/merge-set \
             --pattern 'test_*.py' --verbose
 
-      # The OpenCodeReview review (the actions open-code-review, which the
-      # workflow open-code-review.yml of each reviewed repository and the
-      # workflow open-code-review-set.yml of peppy-superproject run) uses the
-      # set reader of the merge-set bot. Its cases hold the action and the
-      # workflow to the names its script reads, hold the repositories of the
-      # review service (.github/review-service) to those of the script, and
-      # run the git of the runner on local repositories, so they run on every
-      # change, as a change of the merge-set bot can break them.
-      - name: Test the OpenCodeReview review
+      # The OpenCodeReview trigger and workflow-check actions (author, start,
+      # check, which the workflow open-code-review.yml and the CI of each
+      # reviewed repository run) use the set definitions of the merge-set bot.
+      # Their cases hold the actions and peppy's workflow to the names the
+      # script reads, so they run on every change.
+      - name: Test the OpenCodeReview actions
         run: |
           python3 -m unittest discover \
             --start-directory .github/actions/open-code-review \
@@ -787,45 +783,6 @@ jobs:
         with:
           working-directory: peppy-shared
 
-  # The review service of OpenCodeReview (.github/review-service): the
-  # Cloudflare Worker that review-service.yml deploys from `dev`. This job
-  # checks its types and runs its tests. The tests run in the runtime of
-  # Cloudflare Workers on the runner, with a D1 database of their own and a
-  # fake of GitHub, so they need no secret and no network, and no step of
-  # them waits for a time. The job runs for a change of that directory, on
-  # the smallest RunsOn runner.
-  review-service:
-    name: Test the review service
-    needs: changes
-    if: needs.changes.outputs.review_service == 'true'
-    runs-on: runs-on=${{ github.run_id }}/runner=ci-small${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: .github/review-service
-
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          sparse-checkout: .github/review-service
-          persist-credentials: false
-
-      # The Node release that review-service.yml deploys with.
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version: "24"
-
-      - name: Install the pinned dependencies
-        run: npm ci
-
-      - name: Check the types
-        run: npm run typecheck
-
-      - name: Run the tests
-        run: npm test
-
   # The lockfile, .github/workflows/actions.lock, holds the commit of each
   # action that the workflows of this repository use, and GitHub Actions runs
   # that commit only. This job fails when the lockfile does not agree with
@@ -878,7 +835,6 @@ jobs:
       - peppy-shared
       - cross-check
       - lint
-      - review-service
       - lockfile
     # Runs whatever happened above: on the default condition a failed or
     # cancelled suite would leave this check unreported instead of red.

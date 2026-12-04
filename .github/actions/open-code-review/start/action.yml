@@ -16,10 +16,12 @@ description: >-
   `open-code-review` to peppy-superproject (open_code_review.py dispatch),
   with the repository and the number of the pull request, whether the set can
   keep its round, and whether a comment asked for the review: the pull
-  request of such a comment gets a review whatever its author. A pull request
-  of a set that leaves it (a close without a merge, a change to a draft, a
-  change of its base branch away from the integration branch) sends an event
-  for the rest of that set too.
+  request of such a comment gets a review whatever its author. For a comment,
+  it also makes a token of the App that writes the pull requests of the
+  current repository alone and adds an `eyes` reaction to the comment after
+  the dispatch succeeds. A pull request of a set that leaves it (a close
+  without a merge, a change to a draft, a change of its base branch away from
+  the integration branch) sends an event for the rest of that set too.
 
 inputs:
   client-id:
@@ -45,10 +47,27 @@ runs:
         repositories: peppy-superproject
         permission-contents: write
 
+    # A token that adds an eyes reaction to the `/open-code-review` comment on
+    # this repository alone, so the commenter sees that the review started.
+    - name: Make the token of the reaction
+      id: reaction-token
+      if: github.event_name == 'issue_comment'
+      # The reaction is best effort: a failure to make its token must not stop
+      # the dispatch below, which warns when REACTION_TOKEN is unset.
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3.3.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        permission-pull-requests: write
+
     - name: Start the review of the set
       shell: bash
       env:
         REVIEW_TOKEN: ${{ steps.token.outputs.token }}
+        REACTION_TOKEN: ${{ steps.reaction-token.outputs.token }}
       run: |
         timeout --kill-after=1m 2m \
           python3 "$GITHUB_ACTION_PATH/../open_code_review.py" dispatch

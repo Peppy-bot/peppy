@@ -18,6 +18,9 @@ log-export = { workspace = true }
 json5-pretty = { workspace = true }
 jiff = { workspace = true }
 pmi = { workspace = true, features = ["honez", "build_honez"] }
+# `lost_output`: the shutdown signals point the output that lost its reader
+# at /dev/null before the teardown logs.
+peppylib = { workspace = true }
 # Safe wrappers over the libc syscalls the daemon needs (the between-generations
 # waitpid(WNOHANG) reaping and the kill(pid, 0) DaemonState liveness probe), so
 # the crate carries no `unsafe` for them.

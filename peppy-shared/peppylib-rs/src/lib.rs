@@ -9,6 +9,7 @@ mod error;
 
 pub mod core_node;
 pub mod encoding;
+pub mod lost_output;
 pub mod messaging;
 pub mod runtime;
 pub mod services;

@@ -665,6 +665,10 @@ where
             }
 
             // Daemon mode: full service lifecycle
+            // The daemon reads the output of this node through pipes. On Linux,
+            // when the daemon goes, the output that lost its reader goes to
+            // /dev/null, so that no log line panics on its way to the shutdown.
+            crate::lost_output::watch_for_lost_output();
             // Create cancellation token for daemon mode so it can be triggered on shutdown
             let cancellation_token = CancellationToken::new();
             self.cancellation_token = Some(cancellation_token.clone());
@@ -760,10 +764,22 @@ where
 
         let _signal_bridge = spawn_signal_to_cancel_bridge(cancellation_token.clone());
 
-        // Run the user's setup function; an error falls through to the
-        // convergence below so hooks registered before the failure still run.
+        // Run the user's setup function until it returns or the token is
+        // cancelled, as in daemon mode. An error, and a cancel during setup,
+        // fall through to the convergence below, so the hooks registered up to
+        // that point still run.
         let run_result = async {
-            setup_fn(parameters, Arc::clone(&node_runner)).await?;
+            tokio::select! {
+                result = setup_fn(parameters, Arc::clone(&node_runner)) => {
+                    result?;
+                }
+                // Fired during setup by a process signal, or by a cancel of
+                // the node's own code.
+                () = cancellation_token.cancelled() => {
+                    info!("Shutdown signal during setup");
+                    return Ok(());
+                }
+            }
             // The same check daemon mode runs: every declared endpoint was
             // announced. There is no daemon to report the set to.
             node_runner.seal_endpoints()?;
@@ -799,14 +815,30 @@ async fn converge_on_shutdown(node_runner: &NodeRunner, cancellation_token: &Can
 /// shutdown is in flight force-exits immediately with the conventional
 /// `128 + signo` code, so stuck cleanup can always be overridden from the
 /// terminal.
+///
+/// The handlers of the signals exist when this function returns, and the
+/// runtime calls it before the setup function: a signal that comes during the
+/// setup cancels the token, so the runtime stops the setup at its next await
+/// and runs the hooks that the setup registered. A listener installs the
+/// handler of its signal when it is created, and keeps a signal that comes
+/// before the task waits for it. So this function creates the listeners
+/// before it spawns the task, which can start after the setup: a signal that
+/// comes before its handler exists gets the default action, which ends the
+/// process with no shutdown hook.
+///
+/// A signal can come after the reader of the node's output is gone (a
+/// `kill` of a node whose daemon stopped with no teardown), so the bridge
+/// points the output that lost its reader at /dev/null before it logs, and
+/// cancels before it logs.
 #[cfg(unix)]
 fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let listeners = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    );
     crate::runtime::spawn(async move {
-        use tokio::signal::unix::{SignalKind, signal};
-        let (mut sigint, mut sigterm) = match (
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::terminate()),
-        ) {
+        let (mut sigint, mut sigterm) = match listeners {
             (Ok(sigint), Ok(sigterm)) => (sigint, sigterm),
             (int_result, term_result) => {
                 tracing::error!(
@@ -822,31 +854,39 @@ fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
             _ = sigint.recv() => "SIGINT",
             _ = sigterm.recv() => "SIGTERM",
         };
-        info!("Received {name}, initiating graceful shutdown...");
+        crate::lost_output::discard_lost_output();
         token.cancel();
+        info!("Received {name}, initiating graceful shutdown...");
         // If no second signal arrives this select never resolves; the bridge
         // task is simply dropped when the runtime tears down on exit.
         let code = tokio::select! {
             _ = sigint.recv() => 130,
             _ = sigterm.recv() => 143,
         };
+        crate::lost_output::discard_lost_output();
         info!("Received a second signal; exiting immediately");
         std::process::exit(code);
     })
 }
 
-#[cfg(not(unix))]
+/// Bridges Ctrl+C into the runtime's cancellation token. The handler of
+/// Ctrl+C exists when this function returns, before the setup function runs:
+/// the listener installs it when it is created, before the spawn of the task,
+/// as in the unix bridge.
+#[cfg(windows)]
 fn spawn_signal_to_cancel_bridge(token: CancellationToken) -> TaskHandle<()> {
+    let listener = tokio::signal::windows::ctrl_c();
     crate::runtime::spawn(async move {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => {
-                info!("Received Ctrl+C, initiating graceful shutdown...");
-                token.cancel();
-            }
+        let mut ctrl_c = match listener {
+            Ok(ctrl_c) => ctrl_c,
             Err(e) => {
                 tracing::error!("Failed to listen for Ctrl+C signal: {}", e);
+                return;
             }
-        }
+        };
+        ctrl_c.recv().await;
+        token.cancel();
+        info!("Received Ctrl+C, initiating graceful shutdown...");
     })
 }
 

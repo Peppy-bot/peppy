@@ -1,9 +1,11 @@
 //! Real-binary end-to-end coverage of how the daemon process ends.
 //!
 //! Spawns the actual `peppy service serve` binary as a separate OS process. The
-//! signal cases verify it shuts down cleanly on both SIGINT (ctrl+C) and
-//! SIGTERM (systemd stop); they run on the mock engine, which needs no router,
-//! and take a fraction of a second. The honezd cases (Linux) boot the daemon on
+//! signal cases verify it shuts down cleanly on SIGINT (ctrl+C), SIGTERM
+//! (systemd stop) and SIGHUP (a terminal that closes), also once the reader of
+//! its output is gone, and that a daemon that `nohup` starts keeps SIGHUP
+//! ignored; they run on the mock engine, which needs no router, and take a
+//! fraction of a second. The honezd cases (Linux) boot the daemon on
 //! honez: one verifies that its router listens on the loopback interface
 //! alone; the other SIGKILLs it, and verifies the kernel ends its honezd and
 //! the next daemon on the same port boots.
@@ -15,8 +17,11 @@
 //! timing by `peppylib`'s `daemon_watchdog` tests.
 
 use crate::common::{
-    DAEMON_BOOT, MessagingEngine, SERVE_INITIALIZED, spawn_daemon, wait_for_daemon, wait_for_exit,
+    DAEMON_BOOT, DaemonGuard, MessagingEngine, SERVE_INITIALIZED, daemon_command, poll_for,
+    spawn_daemon, spawn_draining_output, wait_for_daemon, wait_for_exit,
 };
+use std::io::BufRead as _;
+use std::path::Path;
 use std::time::Duration;
 
 fn run_shutdown_signal_case(signal: rustix::process::Signal) {
@@ -52,6 +57,127 @@ fn serve_shuts_down_on_sigint() {
 #[test]
 fn serve_shuts_down_on_sigterm() {
     run_shutdown_signal_case(rustix::process::Signal::TERM);
+}
+
+#[test]
+fn serve_shuts_down_on_sighup() {
+    run_shutdown_signal_case(rustix::process::Signal::HUP);
+}
+
+/// A daemon that `nohup` starts keeps SIGHUP ignored, so that it outlives its
+/// terminal: once its serve loop is up, its mask of ignored signals in `/proc`
+/// still holds SIGHUP. SIGTERM still stops it cleanly.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_keeps_sighup_ignored_under_nohup() {
+    let home = tempfile::tempdir().expect("temp home");
+    let daemon = daemon_command(home.path(), MessagingEngine::Mock, &[]);
+    let mut nohup = std::process::Command::new("nohup");
+    nohup.arg(daemon.get_program()).args(daemon.get_args());
+    for (name, value) in daemon.get_envs() {
+        match value {
+            Some(value) => nohup.env(name, value),
+            None => nohup.env_remove(name),
+        };
+    }
+    let (mut guard, logs) = spawn_draining_output(nohup);
+    wait_for_daemon(
+        &mut guard,
+        &logs,
+        DAEMON_BOOT,
+        SERVE_INITIALIZED,
+        |snapshot| snapshot.contains(SERVE_INITIALIZED).then_some(()),
+    );
+
+    let status = std::fs::read_to_string(format!("/proc/{}/status", guard.0.id()))
+        .expect("the status of the daemon reads");
+    let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .map(|mask| u64::from_str_radix(mask.trim(), 16).expect("SigIgn is a hex mask"))
+        .expect("the status names the ignored signals");
+    let sighup = rustix::process::Signal::HUP.as_raw();
+    assert_ne!(
+        ignored & (1 << (sighup - 1)),
+        0,
+        "the daemon that nohup started keeps SIGHUP ignored. Logs:\n{}",
+        logs.lock().unwrap()
+    );
+
+    let pid = rustix::process::Pid::from_child(&guard.0);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+        .unwrap_or_else(|e| panic!("kill({pid:?}, SIGTERM) failed: {e}"));
+    let exit = wait_for_exit(&mut guard.0, Duration::from_secs(30));
+    assert!(
+        exit.success(),
+        "the daemon should exit cleanly after SIGTERM; got {exit:?}"
+    );
+}
+
+/// A terminal that closes takes the reader of the daemon's output with it,
+/// and sends SIGHUP. The daemon stops cleanly: no log line of its teardown
+/// panics on the output that has no reader.
+///
+/// A process that another test forks holds a copy of the reader until its
+/// `exec`, so the reader can live a moment after the drop. The test sends
+/// SIGHUP once `/proc` shows that the daemon points its stdout and stderr at
+/// `/dev/null`, which it does when the last copy of the reader is gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_shuts_down_on_sighup_once_its_output_has_no_reader() {
+    let home = tempfile::tempdir().expect("temp home");
+    let (reader, writer) = std::io::pipe().expect("a pipe for the output of the daemon");
+    let child = daemon_command(home.path(), MessagingEngine::Mock, &[])
+        .stdout(writer.try_clone().expect("a second end to write the pipe"))
+        .stderr(writer)
+        .spawn()
+        .expect("failed to spawn peppy service serve");
+    let mut guard = DaemonGuard(child);
+
+    // The reader reads on a thread of its own, so that the bound below fails
+    // a daemon that never comes up instead of hanging the test. It comes back
+    // once the serve loop is up.
+    let (up_tx, up_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = std::io::BufReader::new(reader);
+        let mut read = String::new();
+        loop {
+            let mut line = String::new();
+            if output.read_line(&mut line).unwrap_or(0) == 0 {
+                let _ = up_tx.send(Err(read));
+                return;
+            }
+            read.push_str(&line);
+            if line.contains(SERVE_INITIALIZED) {
+                let _ = up_tx.send(Ok(output));
+                return;
+            }
+        }
+    });
+    let output = up_rx
+        .recv_timeout(DAEMON_BOOT)
+        .expect("the serve loop comes up")
+        .unwrap_or_else(|read| panic!("the daemon ended before its serve loop came up:\n{read}"));
+    drop(output);
+    let streams = [1, 2].map(|fd| format!("/proc/{}/fd/{fd}", guard.0.id()));
+    poll_for(DAEMON_BOOT, "the output of the daemon at /dev/null", || {
+        streams
+            .iter()
+            .all(|stream| {
+                std::fs::read_link(stream).is_ok_and(|target| target == Path::new("/dev/null"))
+            })
+            .then_some(())
+    });
+
+    let pid = rustix::process::Pid::from_child(&guard.0);
+    rustix::process::kill_process(pid, rustix::process::Signal::HUP)
+        .unwrap_or_else(|e| panic!("kill({pid:?}, SIGHUP) failed: {e}"));
+
+    let status = wait_for_exit(&mut guard.0, Duration::from_secs(30));
+    assert!(
+        status.success(),
+        "the daemon should exit cleanly after SIGHUP with no reader of its output; got {status:?}"
+    );
 }
 
 /// On Linux the kernel ends a daemon's honezd when the daemon dies, so a

@@ -27,10 +27,6 @@ struct AsyncSetup {
     cancel_setup: Py<PyAny>,
     /// Teardown handles for the loop thread, fired after `builder.run()`.
     event_loop_shutdown: EventLoopShutdown,
-    /// Held by the setup phase; dropping it disarms the shutdown-monitor
-    /// thread, which must not fire the loop drain once the runner's
-    /// shutdown-hook phase owns it (see `start_async_setup`).
-    monitor_disarm: tokio::sync::oneshot::Sender<()>,
     /// Pure-Python callable that attaches a failure watcher to every task
     /// returned by setup (marshalled onto the loop thread). A returned task
     /// that dies with an exception records the error (so `run` re-raises
@@ -633,7 +629,8 @@ fn start_async_setup(
 /// Steps 6-9 of [`start_async_setup`], split out so any failure can be caught by
 /// the caller and turned into a stop+join of the already-running loop thread.
 /// Builds the loop teardown, registers the loop-drain shutdown hook, submits the
-/// setup coroutine, and spawns the setup-scoped shutdown monitor.
+/// setup coroutine, and builds the failure watcher of the tasks that setup
+/// returns.
 #[expect(
     clippy::too_many_arguments,
     reason = "the arguments are the distinct inputs of the async setup"
@@ -651,12 +648,12 @@ fn build_async_setup(
     // 6. Build the loop teardown: two pure-Python callables. The drain trigger
     //    cancels pending tasks and gathers them WITHOUT stopping the loop, and
     //    returns the drain's future (or None when the loop is already stopped);
-    //    it is fired by the drain hook below and by the setup-scoped shutdown
-    //    monitor. The stop trigger stops the loop (cancelling any stragglers
-    //    first) and is fired only by the main thread in `quiesce`, after
-    //    builder.run() returns. Keeping the stop out of the drain is what lets
-    //    the loop outlive the user shutdown hooks and the drain hook's awaited
-    //    future complete with the loop still running, never orphaned.
+    //    it is fired by the drain hook below. The stop trigger stops the loop
+    //    (cancelling any stragglers first) and is fired only by the main
+    //    thread in `quiesce`, after builder.run() returns. Keeping the stop
+    //    out of the drain is what lets the loop outlive the user shutdown
+    //    hooks and the drain hook's awaited future complete with the loop
+    //    still running, never orphaned.
     let teardown = helpers
         .getattr("make_loop_teardown")?
         .call1((event_loop, asyncio))?;
@@ -671,7 +668,7 @@ fn build_async_setup(
     //    gathered. Awaiting the drain inside the hook phase keeps the tokio
     //    runtime alive while cancelled tasks run their `finally` cleanup. The
     //    loop itself is stopped later by `quiesce`, not here.
-    let drain_trigger_for_hook = drain_trigger.clone().unbind();
+    let drain_trigger_for_hook = drain_trigger.unbind();
     node_runner.on_shutdown(async move {
         let drain_done = crate::py_future::try_attach_gated(|py| {
             let drain_future = match drain_trigger_for_hook.bind(py).call0() {
@@ -711,60 +708,19 @@ fn build_async_setup(
     let setup_complete_rx = notify_on_future_done(py, &future)?;
     let future_ref = future.unbind();
 
-    // 9. Schedule the shutdown monitor, scoped to the setup window. In
-    //    standalone mode the runner awaits the setup future directly, with no
-    //    select against cancellation, so a cancelled setup (uncaught task
-    //    error, process signal, programmatic cancel) would leave the runner
-    //    waiting on a coroutine that nothing else will cancel; this thread
-    //    fires the loop teardown to unstick it. Daemon mode observes
-    //    cancellation in the runner's select and drops the setup future,
-    //    which retires the monitor by dropping the `monitor_disarm` sender:
-    //    from then on the drain hook registered above owns the teardown, and
-    //    the monitor must not cancel tasks out from under user shutdown
-    //    hooks. The `biased` order makes the disarm win a race. The monitor
-    //    fires the DRAIN trigger only: cancelling the setup task is what
-    //    unsticks the runner, and the loop is stopped later by `quiesce`.
-    let drain_trigger_for_monitor = drain_trigger.clone().unbind();
-    let cancel_for_shutdown = node_runner.cancellation_token().clone();
-    let (disarm_tx, mut disarm_rx) = tokio::sync::oneshot::channel::<()>();
-    let rt_handle = tokio::runtime::Handle::current();
-    std::thread::Builder::new()
-        .name("peppy-asyncio-shutdown".to_string())
-        .spawn(move || {
-            let cancelled_during_setup = rt_handle.block_on(async {
-                tokio::select! {
-                    biased;
-                    _ = &mut disarm_rx => false,
-                    () = cancel_for_shutdown.cancelled() => true,
-                }
-            });
-            if !cancelled_during_setup {
-                return;
-            }
-            // Gated attach: if this thread is scheduled so late that the
-            // attach gate has closed, the main thread has already stopped the
-            // loop via `quiesce` (whose stop trigger also cancels), so skipping
-            // is safe.
-            let _ = crate::py_future::try_attach_gated(|py| -> PyResult<()> {
-                drain_trigger_for_monitor.bind(py).call0()?;
-                Ok(())
-            });
-        })
-        .map_err(|e| PyRuntimeError::new_err(format!("failed to start shutdown monitor: {e}")))?;
-
-    // 10. Build the failure attacher that Phase 3 of `PyNodeBuilder::run`
-    //     invokes with the setup return value. The returned tasks are held
-    //     for the node's lifetime (to keep them alive), so asyncio's GC-time
-    //     "Task exception was never retrieved" report (and with it the loop
-    //     exception handler that would cancel the node) can never fire for
-    //     them. Without this watcher, a returned task that dies leaves a
-    //     half-alive node that still answers health probes. On a
-    //     non-cancelled exception the watcher records the error (re-raised
-    //     out of `run`, so the process exits non-zero and the daemon records
-    //     a terminal `Failed` instance) and cancels the node. The attach and
-    //     watcher bodies are pure Python (see `create_event_loop_helpers`);
-    //     only this trivial recording leaf is a PyCFunction, mirroring
-    //     `notify_on_future_done`.
+    // 9. Build the failure attacher that Phase 3 of `PyNodeBuilder::run`
+    //    invokes with the setup return value. The returned tasks are held
+    //    for the node's lifetime (to keep them alive), so asyncio's GC-time
+    //    "Task exception was never retrieved" report (and with it the loop
+    //    exception handler that would cancel the node) can never fire for
+    //    them. Without this watcher, a returned task that dies leaves a
+    //    half-alive node that still answers health probes. On a
+    //    non-cancelled exception the watcher records the error (re-raised
+    //    out of `run`, so the process exits non-zero and the daemon records
+    //    a terminal `Failed` instance) and cancels the node. The attach and
+    //    watcher bodies are pure Python (see `create_event_loop_helpers`);
+    //    only this trivial recording leaf is a PyCFunction, mirroring
+    //    `notify_on_future_done`.
     let error_slot = Arc::clone(setup_error);
     let cancel_on_failure = node_runner.cancellation_token().clone();
     let report_failure = PyCFunction::new_closure(
@@ -792,7 +748,6 @@ fn build_async_setup(
             stop_trigger: stop_trigger.unbind(),
             thread: thread.clone().unbind(),
         },
-        monitor_disarm: disarm_tx,
         task_failure_attach,
     })
 }
@@ -809,10 +764,6 @@ async fn await_async_setup(
     setup_return: &Mutex<Option<Py<PyAny>>>,
     setup_error: &SharedPyError,
 ) -> peppylib::PeppyResult<()> {
-    // Held until this setup phase ends (any path); dropping it retires the
-    // shutdown monitor, handing the loop teardown to the drain hook.
-    let _monitor_disarm = async_setup.monitor_disarm;
-
     // Store the loop teardown handle so the main thread can quiesce and join
     // it after builder.run() returns.
     if let Ok(mut guard) = loop_shutdown_slot.lock() {
@@ -1904,8 +1855,8 @@ impl PyNodeBuilder {
             // Joining is what prevents the SIGSEGV; without it the daemon loop
             // thread can be killed while inside a native call (pycapnp
             // serialization, a pyo3 future) during interpreter finalization.
-            // The drain hook and/or the shutdown monitor may have already
-            // cancelled the tasks, but the stop trigger is idempotent. This is
+            // The drain hook may have already cancelled the tasks, but the
+            // stop trigger is idempotent. This is
             // the only place the loop is stopped, so it runs on every async-setup
             // exit path, including when a slow user hook exhausted the grace
             // window and the drain hook never completed.
