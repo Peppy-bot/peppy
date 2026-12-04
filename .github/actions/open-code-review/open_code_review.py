@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The OpenCodeReview review of the pull requests of the repositories of the
 superproject: each repository of a set (peppy, public-peppy-libs, the hubs and
-platform), infraops, landing-page and peppy-superproject
+platform), honez, infraops, landing-page and peppy-superproject
 (REVIEWED_REPOSITORIES).
 
 A set is the pull requests of several repositories that change one feature
@@ -9,9 +9,9 @@ together on one branch name (see .github/merge-set/merge_set.py). One review
 reads all the pull requests of a set together, so that it finds a fault that
 two of them make together, and gives no finding that another pull request of
 the set corrects. A pull request that is in no set is a set of one: a pull
-request of infraops, landing-page or peppy-superproject, a pull request from
-a fork, and a pull request into another branch than the integration branch of
-its repository (review_set_name).
+request of honez, infraops, landing-page or peppy-superproject, a pull request
+from a fork, and a pull request into another branch than the integration branch
+of its repository (review_set_name).
 
 The findings of a review go to the review service (review_service.py), a
 private site that only the members of the teams of the organization open, and
@@ -217,13 +217,14 @@ from review_service import (
 
 # The repositories of the superproject that no set spans. A pull request of
 # each merges alone, into `main`, its integration branch.
+HONEZ = Repository("honez", "main", None)
 INFRAOPS = Repository("infraops", "main", None)
 LANDING_PAGE = Repository("landing-page", "main", None)
 SUPERPROJECT = Repository(merge_set.REVIEW_REPOSITORY, "main", None)
 # The repositories whose pull requests the review reads, each of which holds
 # the workflow `OpenCodeReview`: each repository of a set, and each other
 # repository of the superproject.
-REVIEWED_REPOSITORIES = (*REPOSITORIES, INFRAOPS, LANDING_PAGE, SUPERPROJECT)
+REVIEWED_REPOSITORIES = (*REPOSITORIES, HONEZ, INFRAOPS, LANDING_PAGE, SUPERPROJECT)
 REVIEWED_REPOSITORIES_BY_FULL_NAME = {
     repository.full_name.casefold(): repository for repository in REVIEWED_REPOSITORIES
 }

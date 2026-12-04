@@ -19,8 +19,8 @@ interface RepositoryRule {
   readonly isSetRepository: boolean;
 }
 
-// The 12 reviewed repositories. A set holds pull requests of the 9 set
-// repositories. A pull request of the 3 others is always alone.
+// The 13 reviewed repositories. A set holds pull requests of the 9 set
+// repositories. A pull request of the 4 others is always alone.
 export const REPOSITORIES = {
   peppy: { integrationBranch: "dev", isSetRepository: true },
   "public-peppy-libs": { integrationBranch: "main", isSetRepository: true },
@@ -31,6 +31,7 @@ export const REPOSITORIES = {
   "pairings-hub": { integrationBranch: "main", isSetRepository: true },
   "private-nodes-hub": { integrationBranch: "main", isSetRepository: true },
   platform: { integrationBranch: "main", isSetRepository: true },
+  honez: { integrationBranch: "main", isSetRepository: false },
   infraops: { integrationBranch: "main", isSetRepository: false },
   "landing-page": { integrationBranch: "main", isSetRepository: false },
   "peppy-superproject": { integrationBranch: "main", isSetRepository: false },
