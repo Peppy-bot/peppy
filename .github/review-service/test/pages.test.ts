@@ -220,7 +220,6 @@ describe("the set page", () => {
     expect(document).toContain("<tr><td>Open</td><td>0</td><td>1</td><td>0</td><td>1</td><td>2</td></tr>");
     expect(document.match(/The review read no changed file of this pull request\./g)).toHaveLength(1);
     expect(document).toContain('<div class="notice">The review read no changed file of this pull request.</div>');
-    expect(document).not.toContain("a person approves it");
     expect(document).toContain("<h4>With a suggestion</h4>");
     expect(document).toContain('<span class="comment-lines">L2-L3</span>');
     expect(document).toContain('<span class="comment-lines">whole file</span>');
@@ -327,7 +326,7 @@ describe("the set page", () => {
     await harness.postRound(pullRound({ pulls: [{ repository: "infraops", number: 3, head: sha("c") }] }));
 
     expect(await page(`/sets/${SET_KEY}/`)).toContain('<span class="comment-badge state-approved">approved</span> by the App at <code>aaaaaaa</code>');
-    expect(await page("/sets/pull-infraops-3/")).toContain("The App does not approve in this repository: a person approves it.");
+    expect(await page("/sets/pull-infraops-3/")).toContain('<span class="comment-badge state-approved">approved</span> by the App at <code>ccccccc</code>');
   });
 
   it("shows a set whose first review did not complete", async () => {

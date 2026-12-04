@@ -15,7 +15,8 @@ export const TEAM_SLUGS: readonly string[] = ["peppy-devs", "peppy-super-admin"]
 interface RepositoryRule {
   // The branch that a pull request must go into to get the commit status.
   readonly integrationBranch: string;
-  // The App approves pull requests in a set repository only.
+  // A set of several pull requests holds pull requests of set repositories
+  // alone. A pull request of another repository is always alone.
   readonly isSetRepository: boolean;
 }
 

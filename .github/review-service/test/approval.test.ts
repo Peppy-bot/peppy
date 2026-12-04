@@ -61,13 +61,9 @@ describe("the decision on the approval of the App", () => {
     expect([...SET_REPOSITORIES, ...OTHER_REPOSITORIES].sort()).toEqual([...REPOSITORY_NAMES].sort());
   });
 
-  it.each(SET_REPOSITORIES)("approves a pull request of %s when no finding is open", (repository) => {
+  it.each(REPOSITORY_NAMES)("approves a pull request of %s when no finding is open", (repository) => {
+    expect(isApprovable(repository, livePull(repository), HEAD)).toBe(true);
     expect(decideApproval(input({ repository }))).toEqual({ action: "approve", commit_id: HEAD });
-  });
-
-  it.each(OTHER_REPOSITORIES)("never approves a pull request of %s", (repository) => {
-    expect(isApprovable(repository, livePull(repository), HEAD)).toBe(false);
-    expect(decideApproval(input({ repository }))).toEqual({ action: "none" });
   });
 
   it("does not approve a draft", () => {
@@ -162,7 +158,7 @@ describe("the approvals that the service writes on GitHub", () => {
     expect((await readPulls(env.DB, SET_KEY)).every((pull) => pull.approved_sha === HEAD)).toBe(true);
   });
 
-  it.each(OTHER_REPOSITORIES)("sets the status of a pull request of %s and does not approve it", async (repository) => {
+  it.each(OTHER_REPOSITORIES)("sets the status of a pull request of %s, which no set holds, and approves it when it has no finding", async (repository) => {
     harness.github.addPull({ repository, number: 3, head: HEAD });
 
     const response = await harness.postRound(pullRound({ pulls: [{ repository, number: 3, head: HEAD }] }));
@@ -170,8 +166,16 @@ describe("the approvals that the service writes on GitHub", () => {
     expect(response.status).toBe(201);
     expect(harness.github.statuses).toMatchObject([{ repository, sha: HEAD, state: "success", context: "open-code-review" }]);
     expect(harness.github.commentsOf(repository, 3)).toHaveLength(1);
-    expect(harness.github.reviews).toEqual([]);
-    expect(harness.github.requestsTo("GET", /\/reviews/)).toEqual([]);
+    expect(harness.github.standingApprovals(repository, 3).map((review) => review.commit_id)).toEqual([HEAD]);
+  });
+
+  it.each(OTHER_REPOSITORIES)("does not approve a pull request of %s while one of its findings is open", async (repository) => {
+    harness.github.addPull({ repository, number: 3, head: HEAD });
+
+    await harness.postRound(pullRound({ pulls: [{ repository, number: 3, head: HEAD }], findings: [{ repository, number: 3 }] }));
+
+    expect(harness.github.statuses).toMatchObject([{ repository, sha: HEAD, state: "success", context: "open-code-review" }]);
+    expect(harness.github.standingApprovals(repository, 3)).toEqual([]);
   });
 
   it("approves no pull request of the set while one finding is open, and dismisses the approvals that stand", async () => {

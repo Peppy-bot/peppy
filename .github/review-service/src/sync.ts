@@ -11,7 +11,7 @@ import {
   goesIntoIntegrationBranch,
   type AppApproval,
 } from "./approval";
-import { isSetRepository, roundUrl, setUrl } from "./constants";
+import { roundUrl, setUrl } from "./constants";
 import type { Context } from "./env";
 import { GitHubError, installationClient, type GitHubClient, type LivePull, type TokenScope } from "./github";
 import type { SetKey } from "./keys";
@@ -211,9 +211,7 @@ async function dismissApprovals(
 }
 
 // Approves the pull request, or dismisses approvals of the App, as
-// `decideApproval` tells. The reviews come from GitHub at this time. The App
-// approves in the set repositories only, so the other repositories have no
-// approval of the App to read.
+// `decideApproval` tells. The reviews come from GitHub at this time.
 //
 // The decision uses the state of the set that the updates started with. A
 // user or a report can change the set while the calls to GitHub run, so the
@@ -231,9 +229,6 @@ async function writeApproval(
   pull: PullRow,
   live: LivePull,
 ): Promise<void> {
-  if (!isSetRepository(pull.repository)) {
-    return;
-  }
   const approvals = appApprovalsOf(await client.listReviews(pull.repository, pull.number));
   const decision = decideApproval({
     repository: pull.repository,
