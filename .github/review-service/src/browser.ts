@@ -1,6 +1,7 @@
 // The routes of the site for a browser. Each route but the two routes of the
-// sign-in needs a session. A page with no session goes to the sign-in, and an
-// action with no session gets a refusal that tells the user to sign in again.
+// sign-in and the sign-out needs a session. A page with no session goes to
+// the sign-in, and an action with no session gets a refusal that tells the
+// user to sign in again.
 // Each route that changes something also needs the `Origin` of the site and
 // write access of the user to the repository that it changes, the user who
 // opened the pull request of a finding too for a "Will not fix" mark: the
@@ -490,7 +491,15 @@ export async function handleBrowser(context: Context, request: Request, url: URL
   }
   const session = await readSession(request, context.config, context.dependencies.now());
   if (session === null) {
-    return isRead ? redirectToLogin(url) : refuseActionWithoutSession(request, url);
+    if (isRead) {
+      return redirectToLogin(url);
+    }
+    // A sign-out needs no session, and it clears a session cookie that is
+    // expired or not valid.
+    if (request.method === "POST" && url.pathname === "/auth/logout") {
+      return logout();
+    }
+    return refuseActionWithoutSession(request, url);
   }
   if (isRead) {
     return handlePage(context, url, session);

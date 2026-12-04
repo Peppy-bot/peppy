@@ -13,8 +13,8 @@
 // answer as server-sent events (src/progress.ts). While the service works,
 // the panel shows each step that the service started, and then the result.
 // The controls of the form stay disabled until the result. After the result,
-// the boxes of the applied suggestions stay disabled, so that the user cannot
-// send them again. A browser with no `fetch` or no `TextDecoder` sends the
+// the boxes of the applied suggestions stay disabled, also after a later
+// apply, so that the user cannot send them again. A browser with no `fetch` or no `TextDecoder` sends the
 // form as a page does, and the service answers with a page.
 //
 // This file imports nothing, so that the test of the script in Node
@@ -175,9 +175,14 @@ function readProgress(response, view) {
   return readNext();
 }
 
+// The boxes of the suggestions that an apply of this page applied. They stay
+// disabled after each later apply too.
+var appliedControls = new WeakSet();
+
 function setControlsDisabled(form, isDisabled) {
   for (var index = 0; index < form.elements.length; index += 1) {
-    form.elements[index].disabled = isDisabled;
+    var control = form.elements[index];
+    control.disabled = isDisabled || appliedControls.has(control);
   }
 }
 
@@ -186,6 +191,7 @@ function lockApplied(form, applied) {
   for (var index = 0; index < form.elements.length; index += 1) {
     var control = form.elements[index];
     if (control.name === "finding" && applied.indexOf(control.value) !== -1) {
+      appliedControls.add(control);
       control.checked = false;
       control.disabled = true;
     }

@@ -422,6 +422,45 @@ test("a second apply starts with an empty panel", async () => {
   assert.deepEqual(stepsOf(panel), []);
 });
 
+test("the box of an applied suggestion stays disabled after a later apply, and Select all does not send it", async () => {
+  const first = eventStream();
+  const second = eventStream();
+  const third = eventStream();
+  const { page, calls } = applyPage([
+    Promise.resolve(first.response),
+    Promise.resolve(second.response),
+    Promise.resolve(third.response),
+  ]);
+  const selectAll = new FakeInput({ "data-select-all": "" }, null);
+  const applied = control({ name: "finding", value: "f_a", checked: true });
+  const other = control({ name: "finding", value: "f_b" });
+  const form = applyForm([applied, other]);
+  selectAll.form = form;
+  page.submit(form);
+  first.send({ type: "result", ok: true, title: "Suggestions applied", html: "<p>applied</p>", applied: ["f_a"] });
+  first.close();
+  await settle();
+
+  other.checked = true;
+  page.submit(form);
+  second.send({ type: "step", text: "Write the commit" });
+  second.close();
+  await settle();
+
+  assert.deepEqual([applied.disabled, applied.checked], [true, false]);
+  assert.equal(other.disabled, false);
+
+  const withSelection = loadScript({ selections: { 'input[type="checkbox"][name="finding"]': [applied, other] } });
+  selectAll.checked = true;
+  withSelection.change(selectAll);
+  page.submit(form);
+
+  assert.deepEqual(
+    calls.map((call) => call.init.body),
+    ["finding=f_a", "finding=f_b", "finding=f_b"],
+  );
+});
+
 test("an event that comes in two parts shows when it is whole", async () => {
   const answer = eventStream();
   const { page, panel } = applyPage([Promise.resolve(answer.response)]);

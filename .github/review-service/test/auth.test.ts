@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { safeReturnPath } from "../src/auth";
+import { safeReturnPath, sessionCookie } from "../src/auth";
 import { base64UrlDecode, base64UrlEncode, utf8 } from "../src/codec";
 import { pkceChallenge } from "../src/crypto";
 import { SET_KEY, createHarness, resetStore, setRound, sha, type Harness } from "./harness";
@@ -287,10 +287,21 @@ describe("a browser with no session", () => {
       expect(page).toContain("You are not signed in, or your session ended. The service did not do the action.");
       expect(page).toContain(`<a href="${signIn}">Sign in with GitHub</a>, then do the action again.`);
     }
-    const logout = await harness.fetch("/auth/logout", { method: "POST", headers: { Origin: "https://review.peppy.bot" } });
-    expect(logout.status).toBe(401);
-    expect(await logout.text()).toContain('<a href="/auth/login?return_to=%2F">Sign in with GitHub</a>');
     expect(harness.github.requests).toEqual([]);
+  });
+
+  it("signs out with no session, and clears a session cookie that is expired", async () => {
+    const expired = { login: "writer", user_id: 501, teams: ["peppy-devs"], exp: harness.clock.now.getTime() / 1000 - 1 };
+    const cookie = (await sessionCookie(expired, harness.config)).split(";")[0] ?? "";
+
+    const withExpired = await harness.fetch("/auth/logout", { method: "POST", headers: { Cookie: cookie } });
+    const withNone = await harness.fetch("/auth/logout", { method: "POST" });
+
+    for (const response of [withExpired, withNone]) {
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Set-Cookie")).toContain("__Host-ocr_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+      expect(await response.text()).toContain("You are signed out.");
+    }
   });
 
   it("gets the refusal as a result event when the script of the set page asks for the progress of an apply", async () => {
