@@ -5703,8 +5703,9 @@ SERVICE_REPOSITORY = re.compile(
 
 class ReviewServiceRepositories(unittest.TestCase):
     """The review service holds its own table of the reviewed repositories,
-    in TypeScript: it approves in the repositories of a set alone, and sets
-    the status of a pull request into the integration branch."""
+    in TypeScript: it refuses a set that holds a repository of no set, and
+    approves and sets the status of a pull request into the integration
+    branch."""
 
     def test_the_review_service_holds_the_repositories_of_the_review(self):
         text = SERVICE_CONSTANTS.read_text()

@@ -1,7 +1,7 @@
 // The page of a set: its newest round, its pull requests, and its findings
 // with their controls.
 
-import { FINDING_STATES, SEVERITIES, isSetRepository, pullAnchor, type FindingState } from "../constants";
+import { FINDING_STATES, SEVERITIES, pullAnchor, type FindingState } from "../constants";
 import type { Finding, FindingEvent, PullRow, Round, RoundListEntry, RoundWarning, SetRow } from "../store";
 import { REFUSAL_TEXTS, appliedCommits, pullRefusalReason } from "../suggestions";
 import { UNREVIEWED_NOTE } from "../summary";
@@ -91,9 +91,6 @@ The newest review did not complete. The findings on this page are those of the n
 }
 
 function renderApproval(pull: PullRow): HtmlValue {
-  if (!isSetRepository(pull.repository)) {
-    return "The App does not approve in this repository: a person approves it.";
-  }
   if (pull.approved_sha !== null && pull.approved_sha === pull.head_sha) {
     return html`${badge("approved", "state-approved")} by the App at <code>${shortSha(pull.approved_sha)}</code>`;
   }

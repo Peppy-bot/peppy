@@ -2,7 +2,7 @@
 // inputs alone: the pull request as GitHub holds it, the reviews that GitHub
 // gave, and the state of the set in the store.
 
-import { APP_BOT_LOGIN, integrationBranchOf, isSetRepository, type RepositoryName } from "./constants";
+import { APP_BOT_LOGIN, integrationBranchOf, type RepositoryName } from "./constants";
 import type { LivePull, Review } from "./github";
 
 export const OPEN_FINDINGS_MESSAGE = "The review of the set has open findings.";
@@ -25,12 +25,11 @@ export function goesIntoIntegrationBranch(repository: RepositoryName, live: Live
   return live.base_branch === integrationBranchOf(repository);
 }
 
-// A pull request that the App can approve: in one of the set repositories,
-// open, not a draft, into its integration branch, and with the head that the
-// newest round read.
+// A pull request that the App can approve: open, not a draft, into the
+// integration branch of its repository, and with the head that the newest
+// round read.
 export function isApprovable(repository: RepositoryName, live: LivePull, roundHead: string | null): boolean {
   return (
-    isSetRepository(repository) &&
     live.state === "open" &&
     !live.draft &&
     goesIntoIntegrationBranch(repository, live) &&
