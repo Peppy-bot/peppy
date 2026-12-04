@@ -83,4 +83,7 @@ export interface Context {
   db: D1Database;
   config: Config;
   dependencies: Dependencies;
+  // Keeps the Worker alive until the work ends, also after the answer is
+  // sent and when the browser closes the connection.
+  waitUntil: (work: Promise<unknown>) => void;
 }

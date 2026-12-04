@@ -1,5 +1,6 @@
 // The routes of the site for a browser. Each route but the two routes of the
-// sign-in needs a session, and a browser with no session goes to the sign-in.
+// sign-in needs a session. A page with no session goes to the sign-in, and an
+// action with no session gets a refusal that tells the user to sign in again.
 // Each route that changes something also needs the `Origin` of the site and
 // write access of the user to the repository that it changes, the user who
 // opened the pull request of a finding too for a "Will not fix" mark: the
@@ -21,7 +22,7 @@ import { GitHubError, installationClient, type GitHubClient, type TokenScope } f
 import { htmlResponse, mediaTypeOf, readBodyText, seeOther } from "./http";
 import { parseSetKey, type SetKey } from "./keys";
 import { renderDashboard } from "./pages/dashboard";
-import { commitLink, pullLabel } from "./pages/format";
+import { commitLink, pullLabel, pullLink } from "./pages/format";
 import { html, type HtmlValue } from "./pages/html";
 import { SCRIPT_PATH, STYLESHEET_PATH, renderMessagePage, renderPage, renderPublicPage } from "./pages/layout";
 import { renderRoundPage } from "./pages/round";
@@ -29,6 +30,7 @@ import { SCRIPT } from "./pages/script";
 import { renderSetPage } from "./pages/set";
 import { STYLESHEET } from "./pages/stylesheet";
 import { ParseError } from "./parse";
+import { progressResponse, resultResponse, wantsProgress, type ResultEvent } from "./progress";
 import {
   DASHBOARD_STATES,
   listDashboard,
@@ -44,7 +46,16 @@ import {
   type DashboardFilter,
   type Finding,
 } from "./store";
-import { REFUSAL_TEXTS, applySuggestions, type ApplyOutcome, type Refusal } from "./suggestions";
+import {
+  APPLY_STEP_TEXTS,
+  REFUSAL_TEXTS,
+  applySuggestions,
+  suggestionCount,
+  type ApplyOutcome,
+  type ApplyRequest,
+  type ApplyStep,
+  type Refusal,
+} from "./suggestions";
 import { syncGitHub } from "./sync";
 
 const SET_PAGE = /^\/sets\/([^/]+)\/$/;
@@ -69,14 +80,25 @@ function backToSet(key: SetKey): HtmlValue {
 }
 
 // A browser with no session goes to the sign-in, and comes back to the page
-// that it asked for, or to the set of the action that it sent.
-function redirectToLogin(request: Request, url: URL): Response {
-  const returnTo =
-    request.method === "GET" ? `${url.pathname}${url.search}` : (SET_PATH_PREFIX.exec(url.pathname)?.[0] ?? "/");
-  return new Response(null, {
-    status: request.method === "GET" ? 302 : 303,
-    headers: { Location: loginUrl(returnTo) },
-  });
+// that it asked for.
+function redirectToLogin(url: URL): Response {
+  return new Response(null, { status: 302, headers: { Location: loginUrl(`${url.pathname}${url.search}`) } });
+}
+
+// The refusal of an action with no session, for example after the end of the
+// session. The service does not send the browser to the sign-in: GitHub can
+// sign the user in with no prompt and send the browser back to the set page,
+// so the user would see the page again and not know that the action did not
+// occur. The link of the sign-in comes back to the set of the action.
+function refuseActionWithoutSession(request: Request, url: URL): Response {
+  const signIn = loginUrl(SET_PATH_PREFIX.exec(url.pathname)?.[0] ?? "/");
+  const title = "Sign in again";
+  const content = html`<p>You are not signed in, or your session ended. The service did not do the action.</p>
+<p><a href="${signIn}">Sign in with GitHub</a>, then do the action again.</p>`;
+  if (wantsProgress(request)) {
+    return resultResponse(401, { type: "result", ok: false, title, html: content.text, applied: [] });
+  }
+  return htmlResponse(401, renderPublicPage({ title, content }));
 }
 
 async function completeLogin(context: Context, request: Request, url: URL): Promise<Response> {
@@ -183,13 +205,12 @@ async function userCanWrite(context: Context, repository: RepositoryName, sessio
   return client.userCanWrite(repository, session.login);
 }
 
+function noWriteAccessText(repository: RepositoryName): HtmlValue {
+  return html`<p>You need write access to the repository ${repository} for this action.</p>`;
+}
+
 function noWriteAccess(session: Session, repository: RepositoryName, key: SetKey): Response {
-  return messageResponse(
-    session,
-    403,
-    "No write access",
-    html`<p>You need write access to the repository ${repository} for this action.</p>${backToSet(key)}`,
-  );
+  return messageResponse(session, 403, "No write access", html`${noWriteAccessText(repository)}${backToSet(key)}`);
 }
 
 async function changeFinding(
@@ -247,65 +268,128 @@ async function changeFinding(
   return seeOther(`/sets/${key}/#${findingAnchor(findingId)}`);
 }
 
+// The name of a finding in an answer, as a link to its card on the set page.
+function findingLabel(key: SetKey, findingId: string, findings: readonly Finding[]): HtmlValue {
+  const finding = findings.find((candidate) => candidate.id === findingId);
+  if (finding === undefined) {
+    return html`<code>${findingId}</code>`;
+  }
+  return html`<a href="/sets/${key}/#${findingAnchor(finding.id)}">${finding.title}</a> (<code>${finding.path}</code>)`;
+}
+
 function renderRefusals(key: SetKey, refusals: readonly Refusal[], findings: readonly Finding[]): HtmlValue {
   if (refusals.length === 0) {
     return null;
   }
-  const entries = refusals.map((refusal) => {
-    const finding = findings.find((candidate) => candidate.id === refusal.finding_id);
-    const label =
-      finding === undefined
-        ? html`<code>${refusal.finding_id}</code>`
-        : html`<a href="/sets/${key}/#${findingAnchor(finding.id)}">${finding.title}</a> (<code>${finding.path}</code>)`;
-    return html`<li>${label}: ${REFUSAL_TEXTS[refusal.reason]}</li>`;
-  });
+  const entries = refusals.map(
+    (refusal) => html`<li>${findingLabel(key, refusal.finding_id, findings)}: ${REFUSAL_TEXTS[refusal.reason]}</li>`,
+  );
   return html`<p>These suggestions were not applied:</p><ul class="plain-list">${entries}</ul>`;
 }
 
-function applyResponse(
-  session: Session,
-  target: { key: SetKey; repository: RepositoryName; number: number },
-  outcome: ApplyOutcome,
-  findings: readonly Finding[],
-): Response {
+// The answer of an apply, before it is a page or a result event.
+interface ApplyAnswer {
+  status: number;
+  title: string;
+  content: HtmlValue;
+  // The findings whose suggestions the apply applied.
+  applied: readonly string[];
+}
+
+type ApplyTarget = Pick<ApplyRequest, "key" | "repository" | "number">;
+
+function answerWithNothingApplied(status: number, title: string, content: HtmlValue): ApplyAnswer {
+  return { status, title, content, applied: [] };
+}
+
+// The answer of each outcome. An apply that makes a commit names the commit
+// and its pull request, so that the user sees where the change went.
+function applyAnswer(target: ApplyTarget, outcome: ApplyOutcome, findings: readonly Finding[]): ApplyAnswer {
   const { key, repository, number } = target;
   const refusals = renderRefusals(key, outcome.refusals, findings);
   if (outcome.outcome === "branch_moved") {
-    return messageResponse(
-      session,
+    return answerWithNothingApplied(
       409,
       "The branch moved",
       html`<p>
 The branch of ${pullLabel(repository, number)} got another commit while the service made the commit of the suggestions.
 No suggestion was applied. Open the set again and select the suggestions again.
-</p>${backToSet(key)}`,
+</p>`,
     );
   }
   if (outcome.outcome === "nothing_applied") {
-    return messageResponse(session, 422, "No suggestion applied", html`${refusals}${backToSet(key)}`);
+    return answerWithNothingApplied(422, "No suggestion applied", refusals);
   }
-  if (outcome.refusals.length === 0) {
-    return seeOther(`/sets/${key}/#pull-${repository}-${number}`);
-  }
-  const commit = commitLink(repository, outcome.commit_sha);
-  return messageResponse(
-    session,
-    200,
-    "Suggestions applied",
-    html`<p>
-The commit ${commit} on the branch of ${pullLabel(repository, number)} applies ${outcome.applied.length} of the selected
-suggestions.
-</p>${refusals}${backToSet(key)}`,
-  );
+  const applied = outcome.applied.map((finding) => finding.id);
+  const selected = applied.length + outcome.refusals.length;
+  const count =
+    outcome.refusals.length === 0
+      ? suggestionCount(applied.length)
+      : `${applied.length} of the ${selected} selected suggestions`;
+  const entries = applied.map((id) => html`<li>${findingLabel(key, id, findings)}</li>`);
+  return {
+    status: 200,
+    title: "Suggestions applied",
+    content: html`<p>
+The commit ${commitLink(repository, outcome.commit_sha)} on the branch of ${pullLink(repository, number)} applies ${count}:
+</p>
+<ul class="plain-list">${entries}</ul>
+${refusals}
+<p>The next round of the review reads the commit and judges each finding.</p>`,
+    applied,
+  };
 }
 
+function answerPage(session: Session, key: SetKey, answer: ApplyAnswer): Response {
+  return messageResponse(session, answer.status, answer.title, html`${answer.content}${backToSet(key)}`);
+}
+
+function resultEvent(answer: ApplyAnswer): ResultEvent {
+  return {
+    type: "result",
+    ok: answer.status < 300,
+    title: answer.title,
+    html: html`${answer.content}`.text,
+    applied: answer.applied,
+  };
+}
+
+// Checks the write access of the user, then applies the selected
+// suggestions. A fault of GitHub is an answer too, so that the page tells it.
+async function runApply(
+  context: Context,
+  session: Session,
+  request: ApplyRequest,
+  onStep: (step: ApplyStep) => void,
+): Promise<ApplyAnswer> {
+  try {
+    onStep("check_access");
+    if (!(await userCanWrite(context, request.repository, session))) {
+      return answerWithNothingApplied(403, "No write access", noWriteAccessText(request.repository));
+    }
+    const outcome = await applySuggestions(context, request, onStep);
+    return applyAnswer(request, outcome, await readFindings(context.db, request.key));
+  } catch (error) {
+    if (error instanceof GitHubError) {
+      return answerWithNothingApplied(502, "GitHub fault", html`<p>${error.message}</p>`);
+    }
+    throw error;
+  }
+}
+
+// Applies the selected suggestions. The script of the set page asks for the
+// steps and the result as events (src/progress.ts), and shows them while the
+// service does the apply. A form with no script gets a page with the result.
 async function applySelected(
   context: Context,
   request: Request,
   session: Session,
-  target: { key: SetKey; repository: RepositoryName; number: number },
+  target: ApplyTarget,
 ): Promise<Response> {
   const { key, repository, number } = target;
+  const isProgress = wantsProgress(request);
+  const answer = (result: ApplyAnswer): Response =>
+    isProgress ? resultResponse(result.status, resultEvent(result)) : answerPage(session, key, result);
   const body = await readForm(request, session);
   if (body.outcome === "refused") {
     return body.response;
@@ -315,7 +399,7 @@ async function applySelected(
     findingIds = parseApplyForm(body.form).findingIds;
   } catch (error) {
     if (error instanceof ParseError) {
-      return messageResponse(session, 400, "Form refused", html`<p>${error.message}</p>${backToSet(key)}`);
+      return answer(answerWithNothingApplied(400, "Form refused", html`<p>${error.message}</p>`));
     }
     throw error;
   }
@@ -323,17 +407,13 @@ async function applySelected(
   if (!pulls.some((pull) => pull.repository === repository && pull.number === number)) {
     return notFound(session);
   }
-  if (!(await userCanWrite(context, repository, session))) {
-    return noWriteAccess(session, repository, key);
+  const apply: ApplyRequest = { key, repository, number, findingIds, user: { login: session.login, id: session.user_id } };
+  if (!isProgress) {
+    return answer(await runApply(context, session, apply, () => undefined));
   }
-  const outcome = await applySuggestions(context, {
-    key,
-    repository,
-    number,
-    findingIds,
-    user: { login: session.login, id: session.user_id },
-  });
-  return applyResponse(session, target, outcome, await readFindings(context.db, key));
+  return progressResponse(context, async (step) =>
+    resultEvent(await runApply(context, session, apply, (applyStep) => step(APPLY_STEP_TEXTS[applyStep]))),
+  );
 }
 
 // The actions of the site. A request from another origin is refused, and a
@@ -410,7 +490,7 @@ export async function handleBrowser(context: Context, request: Request, url: URL
   }
   const session = await readSession(request, context.config, context.dependencies.now());
   if (session === null) {
-    return redirectToLogin(request, url);
+    return isRead ? redirectToLogin(url) : refuseActionWithoutSession(request, url);
   }
   if (isRead) {
     return handlePage(context, url, session);

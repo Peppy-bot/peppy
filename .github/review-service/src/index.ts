@@ -7,7 +7,7 @@
 import { handleApi } from "./api";
 import { handleBrowser } from "./browser";
 import { parseConfig, type Context, type Dependencies, type Env } from "./env";
-import { jsonResponse, withSecurityHeaders } from "./http";
+import { jsonResponse, logFault, withSecurityHeaders } from "./http";
 import { READ_API_PREFIX, handleReadApi } from "./read-api";
 import { runDailyMaintenance } from "./scheduled";
 
@@ -19,9 +19,12 @@ function plainText(status: number, text: string): Response {
 }
 
 // Gives what a handler needs, or null when a secret of the Worker is absent.
-function contextOf(env: Env, dependencies: Dependencies): Context | null {
+function contextOf(env: Env, dependencies: Dependencies, execution: ExecutionContext): Context | null {
   const config = parseConfig(env);
-  return config === null ? null : { db: env.DB, config, dependencies };
+  if (config === null) {
+    return null;
+  }
+  return { db: env.DB, config, dependencies, waitUntil: (work) => execution.waitUntil(work) };
 }
 
 // The read-only API of the users, the CI endpoints, or the site.
@@ -35,18 +38,17 @@ function route(context: Context, request: Request, url: URL): Promise<Response> 
   return handleBrowser(context, request, url);
 }
 
-// The log of a fault holds the type of the fault alone, because the text of
-// a fault can hold a part of a request body.
-function logFault(place: string, error: unknown): void {
-  console.error(`fault in ${place}: ${error instanceof Error ? error.name : typeof error}`);
-}
-
-async function handleRequest(dependencies: Dependencies, request: Request, env: Env): Promise<Response> {
+async function handleRequest(
+  dependencies: Dependencies,
+  request: Request,
+  env: Env,
+  execution: ExecutionContext,
+): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === HEALTH_PATH) {
     return plainText(200, "ok");
   }
-  const context = contextOf(env, dependencies);
+  const context = contextOf(env, dependencies, execution);
   if (context === null) {
     return plainText(503, "The service is not configured.");
   }
@@ -65,11 +67,11 @@ async function handleRequest(dependencies: Dependencies, request: Request, env: 
 // clock, the random source and the `fetch` of the runtime.
 export function createService(dependencies: Dependencies): ExportedHandler<Env> {
   return {
-    async fetch(request, env) {
-      return withSecurityHeaders(await handleRequest(dependencies, request, env));
+    async fetch(request, env, execution) {
+      return withSecurityHeaders(await handleRequest(dependencies, request, env, execution));
     },
-    async scheduled(controller, env) {
-      const context = contextOf(env, dependencies);
+    async scheduled(controller, env, execution) {
+      const context = contextOf(env, dependencies, execution);
       if (context === null) {
         console.error("The service is not configured: the daily work did not run.");
         return;

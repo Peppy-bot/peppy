@@ -52,6 +52,23 @@ export interface Refusal {
   reason: RefusalReason;
 }
 
+// The steps of an apply, in their order. The set page shows each step when
+// the service starts it.
+export type ApplyStep = "check_access" | "read_pull" | "check_lines" | "write_commit" | "move_branch";
+
+export const APPLY_STEP_TEXTS: Readonly<Record<ApplyStep, string>> = {
+  check_access: "Check your write access to the repository",
+  read_pull: "Read the pull request and its branch",
+  check_lines: "Compare the lines of each suggestion with the head of the branch",
+  write_commit: "Write the commit",
+  move_branch: "Move the branch to the commit",
+};
+
+// `1 suggestion`, `2 suggestions`.
+export function suggestionCount(count: number): string {
+  return count === 1 ? "1 suggestion" : `${count} suggestions`;
+}
+
 const WORKFLOW_DIRECTORY = ".github/workflows/";
 const REGULAR_FILE_MODES: readonly string[] = ["100644", "100755"];
 
@@ -184,8 +201,7 @@ export function applyEdits(content: string, edits: readonly Edit[]): string {
 }
 
 export function commitMessage(input: { count: number; key: SetKey; login: string; userId: number }): string {
-  const suggestions = input.count === 1 ? "1 suggestion" : `${input.count} suggestions`;
-  const subject = `Apply ${suggestions} of OpenCodeReview`;
+  const subject = `Apply ${suggestionCount(input.count)} of OpenCodeReview`;
   const trailer = `Co-authored-by: ${input.login} <${input.userId}+${input.login}@users.noreply.github.com>`;
   return `${subject}\n\nReview: ${setUrl(input.key)}\n\n${trailer}\n`;
 }
@@ -383,9 +399,15 @@ function selectCandidates(
 // Applies the selected suggestions of one pull request in one commit on its
 // branch. The commit has the live head as its parent, and the branch moves
 // without force, so GitHub refuses the move when the branch has another
-// commit by then. A fault of GitHub throws a GitHubError.
-export async function applySuggestions(context: Context, request: ApplyRequest): Promise<ApplyOutcome> {
+// commit by then. It gives each step to `onStep` when it starts the step. A
+// fault of GitHub throws a GitHubError.
+export async function applySuggestions(
+  context: Context,
+  request: ApplyRequest,
+  onStep: (step: ApplyStep) => void,
+): Promise<ApplyOutcome> {
   const { fetch, now } = context.dependencies;
+  onStep("read_pull");
   const [findings, events] = await Promise.all([readFindings(context.db, request.key), readEvents(context.db, request.key)]);
   const client = await installationClient(fetch, context.config.app, now(), {
     repositories: [request.repository],
@@ -393,6 +415,7 @@ export async function applySuggestions(context: Context, request: ApplyRequest):
   });
   const live = await client.getPull(request.repository, request.number);
   const selection = selectCandidates(request, findings, appliedCommits(events), live);
+  onStep("check_lines");
   const files = new RepositoryFiles(client, request.repository);
   const plans = await Promise.all(
     [...groupByPath(selection.candidates)].map(([path, ofFile]) => planFile(files, live.head_sha, path, ofFile)),
@@ -403,6 +426,7 @@ export async function applySuggestions(context: Context, request: ApplyRequest):
   if (applied.length === 0) {
     return { outcome: "nothing_applied", refusals };
   }
+  onStep("write_commit");
   const blobs = await Promise.all(
     changes.map(async (change) => ({
       path: change.path,
@@ -416,6 +440,7 @@ export async function applySuggestions(context: Context, request: ApplyRequest):
     tree,
     parent: live.head_sha,
   });
+  onStep("move_branch");
   if (!(await client.advanceBranch(request.repository, live.head_branch, { from: live.head_sha, to: commitSha }))) {
     return { outcome: "branch_moved", refusals };
   }

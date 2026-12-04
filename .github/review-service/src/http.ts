@@ -27,6 +27,12 @@ export function withSecurityHeaders(response: Response): Response {
   return secured;
 }
 
+// The log of a fault holds the type of the fault alone, because the text of
+// a fault can hold a part of a request body.
+export function logFault(place: string, error: unknown): void {
+  console.error(`fault in ${place}: ${error instanceof Error ? error.name : typeof error}`);
+}
+
 export function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,

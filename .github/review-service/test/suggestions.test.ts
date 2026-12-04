@@ -2,11 +2,28 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SetKey } from "../src/keys";
 import { readEvents, readFindings } from "../src/store";
-import { applyEdits, commitMessage, isWorkflowPath, linesAreInPlace, overlappingIds } from "../src/suggestions";
+import { ORIGIN } from "../src/constants";
+import {
+  APPLY_STEP_TEXTS,
+  applyEdits,
+  commitMessage,
+  isWorkflowPath,
+  linesAreInPlace,
+  overlappingIds,
+  type ApplyStep,
+} from "../src/suggestions";
+import type { ProgressEvent } from "../src/progress";
+import { EventReader, eventsOf } from "./events";
 import type { FakeRepository } from "./fake-github";
 import { BRANCH, READER, SET_KEY, WRITER, createHarness, resetStore, setRound, type FindingInput, type Harness } from "./harness";
 
 const FILE = ["one", "two", "three", "four", "five", "six", ""].join("\n");
+
+function steps(...names: ApplyStep[]): ProgressEvent[] {
+  return names.map((name) => ({ type: "step", text: APPLY_STEP_TEXTS[name] }));
+}
+
+const EACH_STEP: ApplyStep[] = ["check_access", "read_pull", "check_lines", "write_commit", "move_branch"];
 
 describe("the change of the lines of a file", () => {
   it("replaces the lines of an edit by the lines of its suggestion", () => {
@@ -127,11 +144,26 @@ describe("the apply of suggestions on a pull request", () => {
     return harness.submit(user, applyPath, ids.map((id): [string, string] => ["finding", id]));
   }
 
+  // Sends the selection as the script of the set page does.
+  function applyWithProgress(ids: string[], user = WRITER): Promise<Response> {
+    return harness.browse(user, applyPath, {
+      method: "POST",
+      headers: { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded", Accept: "text/event-stream" },
+      body: new URLSearchParams(ids.map((id): [string, string] => ["finding", id])).toString(),
+    });
+  }
+
+  function commitLinkOf(head: string): string {
+    return `<a href="https://github.com/Peppy-bot/peppy/commit/${head}"><code>${head.slice(0, 7)}</code></a>`;
+  }
+
+  const PULL_LINK = '<a href="https://github.com/Peppy-bot/peppy/pull/12">peppy#12</a>';
+
   function headOfBranch(): string {
     return repository.branches.get(BRANCH) ?? "";
   }
 
-  it("makes one commit on the branch with each selected suggestion", async () => {
+  it("makes one commit on the branch with each selected suggestion, and answers a page that names the commit", async () => {
     const ids = await report([
       { title: "A", path: "src/a.rs", start_line: 2, end_line: 3, suggestion: { lines: ["TWO"] } },
       { title: "B", path: "src/deep/b.rs", start_line: 1, end_line: 1, suggestion: { lines: ["ALPHA", "ALPHA 2"] } },
@@ -139,9 +171,17 @@ describe("the apply of suggestions on a pull request", () => {
 
     const response = await apply([ids.A ?? "", ids.B ?? ""]);
 
-    expect(response.status).toBe(303);
-    expect(response.headers.get("Location")).toBe(`/sets/${SET_KEY}/#pull-peppy-12`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Location")).toBeNull();
     const head = headOfBranch();
+    const page = await response.text();
+    expect(page).toContain("<h2>Suggestions applied</h2>");
+    expect(page).toContain(`The commit ${commitLinkOf(head)} on the branch of ${PULL_LINK} applies 2 suggestions:`);
+    expect(page).toContain(`<li><a href="/sets/${SET_KEY}/#finding-${ids.A}">A</a> (<code>src/a.rs</code>)</li>`);
+    expect(page).toContain(`<li><a href="/sets/${SET_KEY}/#finding-${ids.B}">B</a> (<code>src/deep/b.rs</code>)</li>`);
+    expect(page).toContain("The next round of the review reads the commit and judges each finding.");
+    expect(page).not.toContain("These suggestions were not applied");
+    expect(page).toContain(`<a href="/sets/${SET_KEY}/">Go back to the set</a>`);
     expect(head).not.toBe(reviewedHead);
     expect(repository.commits.get(head)?.parent).toBe(reviewedHead);
     expect(repository.textAt(head, "src/a.rs")).toBe("one\nTWO\nfour\nfive\nsix\n");
@@ -182,7 +222,7 @@ describe("the apply of suggestions on a pull request", () => {
 
     const response = await apply([ids.Top ?? "", ids.Bottom ?? ""]);
 
-    expect(response.status).toBe(303);
+    expect(response.status).toBe(200);
     expect(repository.textAt(headOfBranch(), "src/a.rs")).toBe("ONE a\nONE b\nONE c\ntwo\nthree\nfour\nFIVE\n");
     expect(harness.github.requestsTo("POST", /\/git\/blobs$/)).toHaveLength(1);
   });
@@ -349,9 +389,12 @@ describe("the apply of suggestions on a pull request", () => {
 
     expect(response.status).toBe(200);
     const page = await response.text();
-    expect(page).toContain("on the branch of peppy#12 applies 2 of the selected");
-    expect(page).toContain("The file changed at these lines, or above them, after the review read them.");
     const head = headOfBranch();
+    expect(page).toContain(`The commit ${commitLinkOf(head)} on the branch of ${PULL_LINK} applies 2 of the 3 selected suggestions:`);
+    expect(page).toContain("These suggestions were not applied:");
+    expect(page).toContain(
+      `<a href="/sets/${SET_KEY}/#finding-${ids.Changed}">Changed</a> (<code>src/a.rs</code>): The file changed at these lines, or above them, after the review read them.`,
+    );
     expect(repository.commits.get(head)?.parent).toBe(pushed);
     expect(repository.textAt(head, "src/a.rs")).toBe("one\nTWO\nthree\nfour\n5\nsix\n");
     expect(repository.textAt(head, "src/deep/b.rs")).toBe("alpha\nBETA\ngamma\n");
@@ -403,7 +446,7 @@ describe("the apply of suggestions on a pull request", () => {
 
     const response = await apply([ids.Grows ?? "", ids["Last brace"] ?? ""]);
 
-    expect(response.status).toBe(303);
+    expect(response.status).toBe(200);
     expect(repository.textAt(headOfBranch(), "src/braces.rs")).toBe("a1\na2\na3\n}\nb\nEND\n");
   });
 
@@ -481,5 +524,122 @@ describe("the apply of suggestions on a pull request", () => {
     expect(page).not.toContain("got another commit");
     expect(headOfBranch()).toBe(reviewedHead);
     expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
+  });
+  describe("for the script of the set page", () => {
+    const suggestionA = { title: "A", path: "src/a.rs", start_line: 2, end_line: 2, suggestion: { lines: ["TWO"] } };
+
+    it("sends each step, then the result with the commit, its pull request and the applied findings", async () => {
+      const ids = await report([
+        suggestionA,
+        { title: "B", path: "src/deep/b.rs", start_line: 1, end_line: 1, suggestion: { lines: ["ALPHA"] } },
+      ]);
+
+      const response = await applyWithProgress([ids.A ?? "", ids.B ?? ""]);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+      expect(response.headers.get("Cache-Control")).toBe("no-store, no-transform");
+      const events = await eventsOf(response);
+      const head = headOfBranch();
+      expect(events.slice(0, -1)).toEqual(steps(...EACH_STEP));
+      const result = events.at(-1);
+      expect(result).toMatchObject({ type: "result", ok: true, title: "Suggestions applied" });
+      if (result?.type !== "result") {
+        throw new Error("The last event is not the result.");
+      }
+      expect([...result.applied].sort()).toEqual([ids.A, ids.B].sort());
+      expect(result.html).toContain(`The commit ${commitLinkOf(head)} on the branch of ${PULL_LINK} applies 2 suggestions:`);
+      expect(result.html).toContain("The next round of the review reads the commit and judges each finding.");
+      expect(result.html).not.toContain("Go back to the set");
+      expect(repository.textAt(head, "src/a.rs")).toBe("one\nTWO\nthree\nfour\nfive\nsix\n");
+      expect((await readEvents(env.DB, SET_KEY)).map((event) => event.event_type)).toEqual(["suggestion_applied", "suggestion_applied"]);
+    });
+
+    it("sends each step before the work of the step ends", async () => {
+      const ids = await report([suggestionA]);
+      let giveReader: (reader: EventReader) => void = () => undefined;
+      const readerOfTest = new Promise<EventReader>((resolve) => {
+        giveReader = resolve;
+      });
+      let giveSeen: (seen: { events: ProgressEvent[]; branch: string }) => void = () => undefined;
+      const seenAtMove = new Promise<{ events: ProgressEvent[]; branch: string }>((resolve) => {
+        giveSeen = resolve;
+      });
+      harness.github.runBefore("PATCH", /\/git\/refs\/heads\//, async () => {
+        const reader = await readerOfTest;
+        const events = await reader.until((event) => event.type === "step" && event.text === APPLY_STEP_TEXTS.move_branch);
+        giveSeen({ events, branch: headOfBranch() });
+      });
+
+      const response = await applyWithProgress([ids.A ?? ""]);
+      const reader = EventReader.of(response);
+      giveReader(reader);
+      const atMove = await seenAtMove;
+
+      expect(atMove.events).toEqual(steps(...EACH_STEP));
+      expect(atMove.branch).toBe(reviewedHead);
+      expect(await reader.rest()).toMatchObject([{ type: "result", ok: true, applied: [ids.A] }]);
+      expect(headOfBranch()).not.toBe(reviewedHead);
+    });
+
+    it("sends the result alone, with the status of the refusal, when the form selects no suggestion", async () => {
+      await report([suggestionA]);
+
+      const response = await applyWithProgress([]);
+
+      expect(response.status).toBe(400);
+      expect(await eventsOf(response)).toEqual([
+        { type: "result", ok: false, title: "Form refused", html: "<p>Select one suggestion at least.</p>", applied: [] },
+      ]);
+    });
+
+    it("stops after the check of the write access for a user with no write access", async () => {
+      const ids = await report([suggestionA]);
+
+      const events = await eventsOf(await applyWithProgress([ids.A ?? ""], READER));
+
+      expect(events).toEqual([
+        ...steps("check_access"),
+        {
+          type: "result",
+          ok: false,
+          title: "No write access",
+          html: "<p>You need write access to the repository peppy for this action.</p>",
+          applied: [],
+        },
+      ]);
+      expect(harness.github.requestsTo("POST", /\/git\//)).toEqual([]);
+    });
+
+    it("stops after the check of the lines when it refuses each suggestion, and tells the reasons", async () => {
+      const ids = await report([{ title: "W", path: ".github/workflows/tests.yml", start_line: 1, end_line: 1, suggestion: { lines: ["name: CI"] } }]);
+
+      const events = await eventsOf(await applyWithProgress([ids.W ?? ""]));
+
+      expect(events.slice(0, -1)).toEqual(steps("check_access", "read_pull", "check_lines"));
+      expect(events.at(-1)).toMatchObject({ type: "result", ok: false, title: "No suggestion applied", applied: [] });
+      expect(JSON.stringify(events.at(-1))).toContain("The file is a workflow file, which the App cannot change.");
+      expect(headOfBranch()).toBe(reviewedHead);
+    });
+
+    it("sends a fault of GitHub as the result, after the step that failed", async () => {
+      const ids = await report([suggestionA]);
+      harness.github.failNext("POST", /\/git\/commits$/, 500);
+
+      const events = await eventsOf(await applyWithProgress([ids.A ?? ""]));
+
+      expect(events).toEqual([
+        ...steps("check_access", "read_pull", "check_lines", "write_commit"),
+        {
+          type: "result",
+          ok: false,
+          title: "GitHub fault",
+          html: "<p>GitHub answered HTTP 500 to: write a commit of peppy.</p>",
+          applied: [],
+        },
+      ]);
+      expect(headOfBranch()).toBe(reviewedHead);
+      expect(await readEvents(env.DB, SET_KEY)).toEqual([]);
+    });
   });
 });
