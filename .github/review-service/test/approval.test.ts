@@ -29,7 +29,7 @@ const SET_REPOSITORIES: RepositoryName[] = [
   "private-nodes-hub",
   "platform",
 ];
-const OTHER_REPOSITORIES: RepositoryName[] = ["infraops", "landing-page", "peppy-superproject"];
+const OTHER_REPOSITORIES: RepositoryName[] = ["honez", "infraops", "landing-page", "peppy-superproject"];
 
 function livePull(repository: RepositoryName, change: Partial<LivePull> = {}): LivePull {
   return {
@@ -57,7 +57,7 @@ function input(change: Partial<ApprovalInput> = {}): ApprovalInput {
 }
 
 describe("the decision on the approval of the App", () => {
-  it("names the 9 set repositories and the 3 others", () => {
+  it("names the 9 set repositories and the 4 others", () => {
     expect([...SET_REPOSITORIES, ...OTHER_REPOSITORIES].sort()).toEqual([...REPOSITORY_NAMES].sort());
   });
 

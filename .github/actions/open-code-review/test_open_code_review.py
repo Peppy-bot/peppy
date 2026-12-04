@@ -541,6 +541,7 @@ class PullRequests(unittest.TestCase):
                     f"Peppy-bot/{repository.name}"
                     for repository in merge_set.REPOSITORIES
                 ),
+                "Peppy-bot/honez",
                 "Peppy-bot/infraops",
                 "Peppy-bot/landing-page",
                 "Peppy-bot/peppy-superproject",
@@ -559,6 +560,7 @@ class PullRequests(unittest.TestCase):
 
     def test_a_repository_that_no_set_spans_merges_into_main(self):
         for repository in (
+            open_code_review.HONEZ,
             open_code_review.INFRAOPS,
             open_code_review.LANDING_PAGE,
             open_code_review.SUPERPROJECT,
@@ -618,6 +620,7 @@ class SetNames(unittest.TestCase):
 
     def test_each_other_pull_request_is_a_set_of_one(self):
         cases = {
+            "of honez": set_pull_request(open_code_review.HONEZ, 12),
             "of infraops": set_pull_request(open_code_review.INFRAOPS, 12),
             "of landing-page": set_pull_request(open_code_review.LANDING_PAGE, 12),
             "of peppy-superproject": set_pull_request(

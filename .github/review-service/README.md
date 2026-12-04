@@ -56,7 +56,7 @@ The service reads the set, its pull requests, its findings and its newest round 
 
 ## Approval of the App
 
-The App approves only in the repositories of a set: peppy, public-peppy-libs, the hubs and platform (`REPOSITORIES` in `src/constants.ts`). It never approves a pull request of infraops, of landing-page or of `peppy-superproject`: a person approves it. The App never requests changes.
+The App approves only in the repositories of a set: peppy, public-peppy-libs, the hubs and platform (`REPOSITORIES` in `src/constants.ts`). It never approves a pull request of honez, of infraops, of landing-page or of `peppy-superproject`: a person approves it. The App never requests changes.
 
 The App approves a pull request when each of these conditions is true:
 
