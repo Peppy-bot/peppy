@@ -2,9 +2,11 @@
 // inputs alone: the pull request as GitHub holds it, the reviews that GitHub
 // gave, and the state of the set in the store. The App approves a pull request
 // of which the review read no changed file too. The review reads no submodule
-// (a gitlink), so the CODEOWNERS of peppy-superproject, the one reviewed
-// repository with submodules, gives each submodule an owner: the approval of
-// the App does not count for a change of a gitlink.
+// (a gitlink) and no .gitmodules, so the CODEOWNERS of peppy-superproject, the
+// one reviewed repository with submodules, gives each gitlink and .gitmodules
+// an owner: the approval of the App does not count for a change of a
+// submodule, nor for a new submodule. Its suite submodule-owners checks that
+// each gitlink of its tree has an owner.
 
 import { APP_BOT_LOGIN, integrationBranchOf, type RepositoryName } from "./constants";
 import type { LivePull, Review } from "./github";
