@@ -1,17 +1,22 @@
 // The card of one finding, on the set page and on the round page.
 
+import { findingAnchor, type FindingState } from "../constants";
 import type { SetKey } from "../keys";
+import { findingMarkdown } from "../markdown";
 import type { Finding, FindingEvent } from "../store";
 import { REFUSAL_TEXTS, findingRefusalReason, type RefusalReason } from "../suggestions";
-import { badge, commitLink, findingBadge, formatTime } from "./format";
+import {
+  EXCERPT_LABEL,
+  FINDING_STATE_LABELS,
+  badge,
+  commitLink,
+  copyButton,
+  findingBadge,
+  formatTime,
+  lineSpan,
+  suggestionLabel,
+} from "./format";
 import { html, type Html, type HtmlValue } from "./html";
-
-const STATE_LABELS: Readonly<Record<Finding["state"], string>> = {
-  open: "open",
-  will_not_fix: "will not fix",
-  addressed: "addressed",
-  out_of_set: "out of the set",
-};
 
 // What the set page needs to show the controls of a finding. The round page
 // shows a finding with no control.
@@ -26,23 +31,10 @@ export interface FindingControls {
   applied: ReadonlyMap<string, string>;
 }
 
-export function findingAnchor(findingId: string): string {
-  return `finding-${findingId}`;
-}
-
 // The reason that stops the suggestion of the finding, or null when its card
 // has a box that selects the suggestion.
 export function suggestionRefusal(finding: Finding, controls: FindingControls): RefusalReason | null {
   return findingRefusalReason(finding, controls.applied) ?? controls.pullRefusal;
-}
-
-function lineSpan(finding: Finding): string {
-  if (finding.start_line === 0) {
-    return "whole file";
-  }
-  return finding.start_line === finding.end_line
-    ? `L${finding.start_line}`
-    : `L${finding.start_line}-L${finding.end_line}`;
 }
 
 // One line of code with the text of its gutter. The line and its parts are
@@ -68,7 +60,7 @@ function renderExcerpt(finding: Finding): HtmlValue {
     const isMarked = number >= finding.start_line && number <= finding.end_line;
     return codeLine(number, line, isMarked ? "code-line is-marked" : "code-line");
   });
-  return codePanel("code-existing", "Code at the head that the review read", lines);
+  return codePanel("code-existing", EXCERPT_LABEL, lines);
 }
 
 function renderSuggestion(finding: Finding): HtmlValue {
@@ -76,8 +68,7 @@ function renderSuggestion(finding: Finding): HtmlValue {
     return null;
   }
   const lines = finding.suggestion.lines.map((line) => codeLine("+", line, "code-line"));
-  const label = `Suggestion in place of the lines ${finding.start_line} to ${finding.end_line}`;
-  return codePanel("code-suggestion", label, lines);
+  return codePanel("code-suggestion", suggestionLabel(finding), lines);
 }
 
 function renderCode(finding: Finding): HtmlValue {
@@ -187,17 +178,35 @@ ${renderReasonForm(finding, form)}
   return null;
 }
 
+// The element that holds the Markdown of a finding in its card. A copy
+// button copies the content of such elements (src/pages/script.ts).
+const MARKDOWN_TEMPLATE = "template.finding-markdown";
+
+// The CSS selector of the Markdown of one finding.
+export function findingMarkdownSelector(findingId: string): string {
+  return `#${findingAnchor(findingId)} > ${MARKDOWN_TEMPLATE}`;
+}
+
+// The CSS selector of the Markdown of the finding cards in the element of the
+// identifier: of each card, or of the cards of one state.
+export function cardsMarkdownSelector(containerId: string, state: FindingState | null): string {
+  const card = state === null ? ".comment-card" : `.comment-card[data-state="${state}"]`;
+  return `#${containerId} ${card} > ${MARKDOWN_TEMPLATE}`;
+}
+
 export function renderFindingCard(
   finding: Finding,
   events: readonly FindingEvent[],
   controls: FindingControls | null,
 ): Html {
-  return html`<article class="comment-card" id="${findingAnchor(finding.id)}">
+  return html`<article class="comment-card" id="${findingAnchor(finding.id)}" data-state="${finding.state}">
+<template class="finding-markdown">${findingMarkdown(finding)}</template>
 <div class="comment-meta">
 ${findingBadge(finding)}
-${badge(STATE_LABELS[finding.state], `state-${finding.state}`)}
+${badge(FINDING_STATE_LABELS[finding.state], `state-${finding.state}`)}
 <span class="file-path">${finding.path}</span>
 <span class="comment-lines">${lineSpan(finding)}</span>
+${copyButton("Copy", findingMarkdownSelector(finding.id))}
 </div>
 <h4>${finding.title}</h4>
 <div class="comment-content">${finding.body}</div>

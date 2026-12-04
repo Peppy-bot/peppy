@@ -3,10 +3,9 @@
 
 import { REPOSITORY_NAMES } from "../constants";
 import { DASHBOARD_STATES, type DashboardEntry, type DashboardFilter, type DashboardState, type PullRow } from "../store";
-import { badge, formatTime, pullLink, severityBadges, tableHead } from "./format";
+import { badge, formatTime, pullLink, setTitle, severityBadges, tableHead } from "./format";
 import { html, type Html, type HtmlValue } from "./html";
 import type { Page } from "./layout";
-import { setTitle } from "./set";
 
 const STATE_LABELS: Readonly<Record<DashboardState, string>> = {
   active: "Sets with an open pull request",

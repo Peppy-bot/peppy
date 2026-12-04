@@ -1,6 +1,7 @@
 // The frame of each page: the document, the header with the breadcrumbs and
 // the signed-in user, and the two static files.
 
+import { TOKENS_PATH } from "../constants";
 import { html, type Html, type HtmlValue } from "./html";
 
 export const STYLESHEET_PATH = "/static/review.css";
@@ -41,6 +42,7 @@ export function renderPage(page: Page): string {
 <nav class="breadcrumb">
 <a class="nav-brand" href="/">OpenCodeReview</a>${page.crumbs.map(renderCrumb)}
 <form class="nav-user" method="post" action="/auth/logout">
+<a href="${TOKENS_PATH}">API tokens</a>
 <span>${page.login}</span>
 <button type="submit" class="mark-btn">Sign out</button>
 </form>

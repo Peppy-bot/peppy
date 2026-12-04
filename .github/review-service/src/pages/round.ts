@@ -3,11 +3,11 @@
 
 import type { Finding, FindingEvent, PullRow, Round, RoundHead, SetRow } from "../store";
 import { UNREVIEWED_NOTE } from "../summary";
-import { renderFindingCard } from "./finding";
-import { badge, commitLink, formatTime, metaItem, pullLink, tableHead } from "./format";
+import { cardsMarkdownSelector, renderFindingCard } from "./finding";
+import { badge, commitLink, copyButton, formatTime, metaItem, pullLink, setTitle, tableHead } from "./format";
 import { html, type Html, type HtmlValue } from "./html";
 import type { Page } from "./layout";
-import { renderWarnings, setTitle } from "./set";
+import { renderWarnings } from "./set";
 
 export interface RoundPageData {
   set: SetRow;
@@ -51,12 +51,19 @@ function renderHeadRow(head: RoundHead): Html {
 }
 
 function renderFindingList(list: {
+  id: string;
   heading: string;
   findings: readonly Finding[];
   events: readonly FindingEvent[];
   emptyText: string;
 }): Html {
-  const { heading, findings, events, emptyText } = list;
+  const { id, heading, findings, events, emptyText } = list;
+  if (findings.length === 0) {
+    return html`<section class="comments-section" id="${id}">
+<h3>${heading} <span class="findings-count">(0)</span></h3>
+<p class="empty">${emptyText}</p>
+</section>`;
+  }
   const cards = findings.map((finding) =>
     renderFindingCard(
       finding,
@@ -64,9 +71,10 @@ function renderFindingList(list: {
       null,
     ),
   );
-  return html`<section class="comments-section">
+  return html`<section class="comments-section" id="${id}">
 <h3>${heading} <span class="findings-count">(${findings.length})</span></h3>
-${cards.length === 0 ? html`<p class="empty">${emptyText}</p>` : cards}
+<div class="copy-toolbar">${copyButton("Copy these findings", cardsMarkdownSelector(id, null))}</div>
+${cards}
 </section>`;
 }
 
@@ -85,12 +93,14 @@ export function renderRoundPage(data: RoundPageData): Page {
   const title = setTitle(set, data.pulls);
   const ofRound = findingsOfRound(data.findings, round.round_number);
   const reported = renderFindingList({
+    id: "reported-findings",
     heading: "Findings that this round reported first",
     findings: ofRound.reported,
     events: data.events,
     emptyText: "This round reported no new finding.",
   });
   const addressed = renderFindingList({
+    id: "addressed-findings",
     heading: "Findings that this round judged addressed",
     findings: ofRound.addressed,
     events: data.events,

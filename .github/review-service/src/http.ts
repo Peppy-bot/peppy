@@ -34,6 +34,23 @@ export function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+export function errorResponse(status: number, error: string): Response {
+  return jsonResponse(status, { error });
+}
+
+export function unauthorized(): Response {
+  return new Response(null, { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+}
+
+// The token of the header `Authorization: Bearer <token>`, or null.
+export function bearerTokenOf(request: Request): string | null {
+  return /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? null;
+}
+
+export function markdownResponse(status: number, text: string): Response {
+  return new Response(text, { status, headers: { "Content-Type": "text/markdown; charset=utf-8" } });
+}
+
 export function htmlResponse(status: number, document: string, headers: Record<string, string> = {}): Response {
   return new Response(document, {
     status,

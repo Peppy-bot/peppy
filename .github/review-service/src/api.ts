@@ -12,7 +12,7 @@
 import { MAX_REPORT_BYTES, roundUrl, setUrl } from "./constants";
 import { newFindingId, secretsAreEqual } from "./crypto";
 import type { Context } from "./env";
-import { jsonResponse, mediaTypeOf, readBodyText } from "./http";
+import { bearerTokenOf, errorResponse, jsonResponse, mediaTypeOf, readBodyText, unauthorized } from "./http";
 import { parseSetKey, type SetKey } from "./keys";
 import { ParseError } from "./parse";
 import { parseFailedReport, parseRoundReport, type FailedReport, type RoundReport, type RunReference } from "./reports";
@@ -36,17 +36,9 @@ const STORE_ATTEMPTS = 3;
 
 const CONTEXT_ROUTE = /^\/api\/sets\/([^/]+)\/context$/;
 
-function errorResponse(status: number, error: string): Response {
-  return jsonResponse(status, { error });
-}
-
 async function hasToken(request: Request, expectedToken: string): Promise<boolean> {
-  const givenToken = /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1];
-  return givenToken !== undefined && (await secretsAreEqual(givenToken, expectedToken));
-}
-
-function unauthorized(): Response {
-  return new Response(null, { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+  const givenToken = bearerTokenOf(request);
+  return givenToken !== null && (await secretsAreEqual(givenToken, expectedToken));
 }
 
 type JsonBody = { outcome: "parsed"; value: unknown } | { outcome: "refused"; response: Response };

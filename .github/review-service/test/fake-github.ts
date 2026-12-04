@@ -216,7 +216,11 @@ export class FakeGitHub {
   readonly usersByToken = new Map<string, FakeUser>();
   readonly usersByCode = new Map<string, FakeUser>();
   readonly codeChallenges = new Map<string, string>();
-  readonly installationTokens: { token: string; repositories: string[]; permissions: Record<string, string> }[] = [];
+  // The tokens of the App. `repositories` is null for a token whose request
+  // names no repository.
+  readonly installationTokens: { token: string; repositories: string[] | null; permissions: Record<string, string> }[] = [];
+  // The identifiers of the members of each team of the organization.
+  readonly teamMembers = new Map<string, number[]>();
   readonly repositories = new Map<string, FakeRepository>();
   // The lists of the fake have this number of entries on one page.
   pageSize = 100;
@@ -322,6 +326,17 @@ export class FakeGitHub {
     return complete;
   }
 
+  addTeamMember(teamSlug: string, userId: number): void {
+    this.teamMembers.set(teamSlug, [...(this.teamMembers.get(teamSlug) ?? []), userId]);
+  }
+
+  removeTeamMember(teamSlug: string, userId: number): void {
+    this.teamMembers.set(
+      teamSlug,
+      (this.teamMembers.get(teamSlug) ?? []).filter((member) => member !== userId),
+    );
+  }
+
   setPermission(repository: string, login: string, permission: string): void {
     this.permissions.set(`${repository}/${login}`, permission);
   }
@@ -400,12 +415,21 @@ export class FakeGitHub {
       if (!(await this.isAppToken(record.authorization))) {
         return json(401, { message: "Bad credentials" });
       }
-      const body = record.json as { repositories: string[]; permissions: Record<string, string> };
+      const body = record.json as { repositories?: string[]; permissions: Record<string, string> };
       const token = `ghs_installation_${this.installationTokens.length + 1}`;
-      this.installationTokens.push({ token, repositories: body.repositories, permissions: body.permissions });
+      this.installationTokens.push({ token, repositories: body.repositories ?? null, permissions: body.permissions });
       return json(201, { token });
     }
     const userToken = (record.authorization ?? "").replace(/^Bearer /, "");
+    const teamMembersMatch = new RegExp(`^/orgs/${ORGANIZATION}/teams/([^/]+)/members$`).exec(path);
+    if (teamMembersMatch !== null && method === "GET") {
+      const installation = this.installationTokens.find((entry) => entry.token === userToken);
+      if (installation?.permissions.members !== "read") {
+        return json(403, { message: "Resource not accessible by integration" });
+      }
+      const members = this.teamMembers.get(decodeURIComponent(teamMembersMatch[1] ?? ""));
+      return members === undefined ? notFound() : this.page(url, members.map((id) => ({ id, login: `user-${id}` })));
+    }
     const user = this.usersByToken.get(userToken);
     if (path === "/user" && method === "GET") {
       return user === undefined ? json(401, { message: "Bad credentials" }) : json(200, { login: user.login, id: user.id });
