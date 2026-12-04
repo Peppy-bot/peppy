@@ -817,8 +817,9 @@ async fn converge_on_shutdown(node_runner: &NodeRunner, cancellation_token: &Can
 /// terminal.
 ///
 /// The handlers of the signals exist when this function returns, and the
-/// runtime calls it before the setup function: a signal at any moment of the
-/// setup runs the hooks that the setup registered. A listener installs the
+/// runtime calls it before the setup function: a signal that comes during the
+/// setup cancels the token, so the runtime stops the setup at its next await
+/// and runs the hooks that the setup registered. A listener installs the
 /// handler of its signal when it is created, and keeps a signal that comes
 /// before the task waits for it. So this function creates the listeners
 /// before it spawns the task, which can start after the setup: a signal that
