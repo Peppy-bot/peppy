@@ -53,8 +53,10 @@ from merge_set import (
 # type of the event `repository_dispatch` that the job `start` sends to it.
 SET_REVIEW_REPOSITORY = Repository(merge_set.REVIEW_REPOSITORY, "main", None)
 DISPATCH_EVENT = "open-code-review"
-# The command that starts a review in a comment on a pull request.
+# The command that starts a review in a comment on a pull request, and the
+# reaction that `start` adds to that comment once the dispatch succeeds.
 COMMENT_COMMAND = "/open-code-review"
+COMMENT_REACTION = "eyes"
 # The environment and secrets of the GitHub App `peppy-open-code-review`.
 OCR_APP_ENVIRONMENT = "open-code-review"
 OCR_APP_SECRETS = ("OPEN_CODE_REVIEW_CLIENT_ID", "OPEN_CODE_REVIEW_PRIVATE_KEY")
@@ -77,6 +79,10 @@ def required(environment: Mapping[str, str], name: str) -> str:
 def error(text: str) -> int:
     print(f"::error::{resolve.escape_workflow_command(text)}")
     return 1
+
+
+def warning(text: str) -> None:
+    print(f"::warning::{resolve.escape_workflow_command(text)}", flush=True)
 
 
 def step_problems(
@@ -152,6 +158,20 @@ def author_of(event_name: str, event: Mapping) -> str:
     if not isinstance(login, str) or not login:
         raise MergeSetError(f"the event `{event_name}` names no author")
     return login
+
+
+def comment_id_of(event_name: str, event: Mapping) -> int | None:
+    """The id of the comment when the event is `issue_comment`, else None."""
+    if event_name != "issue_comment":
+        return None
+    comment_id = (event.get("comment") or {}).get("id")
+    if (
+        not isinstance(comment_id, int)
+        or isinstance(comment_id, bool)
+        or comment_id < 1
+    ):
+        raise MergeSetError(f"the event `{event_name}` names no comment")
+    return comment_id
 
 
 # The actions by which a pull request leaves its set: a close (the condition
@@ -235,6 +255,8 @@ class ReviewEvent:
     reviews: bool = True
     # None when the pull request leaves no set.
     left_set: str | None = None
+    # None when the event is not `issue_comment`.
+    comment_id: int | None = None
 
 
 def parse_review_event(environment: Mapping[str, str]) -> ReviewEvent:
@@ -253,6 +275,7 @@ def parse_review_event(environment: Mapping[str, str]) -> ReviewEvent:
             and event.get("action") in LEAVING_ACTIONS
         ),
         left_set=left_set_of(repository, event_name, event),
+        comment_id=comment_id_of(event_name, event),
     )
 
 
@@ -314,7 +337,12 @@ START_ACTION_LINES = (
     "id: token",
     f"repositories: {SET_REVIEW_REPOSITORY.name}",
     "permission-contents: write",
+    "id: reaction-token",
+    "if: github.event_name == 'issue_comment'",
+    "repositories: ${{ github.event.repository.name }}",
+    "permission-pull-requests: write",
     "REVIEW_TOKEN: ${{ steps.token.outputs.token }}",
+    "REACTION_TOKEN: ${{ steps.reaction-token.outputs.token }}",
 )
 
 
@@ -602,11 +630,47 @@ def author_command() -> int:
     return 0
 
 
+def add_comment_reaction(
+    event: ReviewEvent, environment: Mapping[str, str]
+) -> None:
+    """Add COMMENT_REACTION to the `/open-code-review` comment after the
+    dispatch succeeds. A reaction failure warns rather than failing the job,
+    because the review is already dispatched."""
+    if event.comment_id is None:
+        return
+    token = environment.get("REACTION_TOKEN", "")
+    if not token:
+        warning(
+            f"REACTION_TOKEN is not set; skipped adding the `{COMMENT_REACTION}` "
+            f"reaction to comment {event.comment_id}."
+        )
+        return
+    try:
+        retrying_api(token).request(
+            "POST",
+            f"/repos/{event.repository.full_name}/issues/comments/"
+            f"{event.comment_id}/reactions",
+            body={"content": COMMENT_REACTION},
+        )
+    except ApiError as failure:
+        warning(
+            f"Could not add the `{COMMENT_REACTION}` reaction to comment "
+            f"{event.comment_id}: {failure}"
+        )
+        return
+    print(
+        f"Added the reaction `{COMMENT_REACTION}` to comment {event.comment_id} "
+        f"on {event.repository.name}#{event.number}.",
+        flush=True,
+    )
+
+
 def dispatch_command() -> int:
     """Send each event `repository_dispatch` DISPATCH_EVENT of the event of
     the run (dispatch_payloads) to SET_REVIEW_REPOSITORY, with the token of
-    the App (REVIEW_TOKEN). A pull request that leaves no set, and gets no
-    review of its own, sends none: no other pull request read it."""
+    the App (REVIEW_TOKEN), and add an eyes reaction when a comment asked for
+    the review. A pull request that leaves no set, and gets no review of its
+    own, sends none: no other pull request read it."""
     environment = os.environ
     try:
         event = parse_review_event(environment)
@@ -636,6 +700,7 @@ def dispatch_command() -> int:
         return error(f"A call to GitHub failed: {failure}")
     except MergeSetError as failure:
         return error(str(failure))
+    add_comment_reaction(event, environment)
     return 0
 
 

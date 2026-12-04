@@ -250,12 +250,24 @@ class Events(unittest.TestCase):
             {
                 "action": "created",
                 "issue": {"number": 7, "pull_request": {"url": "https://x"}},
-                "comment": {"user": {"login": "bob"}},
+                "comment": {"id": 99, "user": {"login": "bob"}},
             },
             repository="Peppy-bot/platform",
         )
         self.assertEqual(
-            event, ReviewEvent(PLATFORM, 7, "bob", keep=False, requested=True)
+            event,
+            ReviewEvent(PLATFORM, 7, "bob", keep=False, requested=True, comment_id=99),
+        )
+
+    def test_a_comment_without_a_valid_id_is_refused(self):
+        for comment in ({}, {"id": True}, {"id": 0}, {"id": "99"}):
+            with (
+                self.subTest(comment=comment),
+                self.assertRaisesRegex(MergeSetError, "names no comment"),
+            ):
+                open_code_review.comment_id_of("issue_comment", {"comment": comment})
+        self.assertIsNone(
+            open_code_review.comment_id_of("pull_request_target", {"comment": {}})
         )
 
     def test_a_pull_request_that_leaves_its_set_gets_no_review_of_its_own(self):
@@ -626,17 +638,101 @@ class DispatchCommand(unittest.TestCase):
         )
 
     def test_a_comment_asks_for_the_review_of_its_pull_request(self):
-        code, _ = self.run_command(
+        code, output = self.run_command(
             {
                 "action": "created",
                 "issue": {"number": 7, "pull_request": {"url": "https://x"}},
-                "comment": {"user": {"login": "bob"}},
+                "comment": {"id": 99, "user": {"login": "bob"}},
+            },
+            "issue_comment",
+            GITHUB_REPOSITORY="Peppy-bot/platform",
+            REACTION_TOKEN="ghs_reaction",
+        )
+        self.assertEqual(code, 0)
+        reaction_path = "/repos/Peppy-bot/platform/issues/comments/99/reactions"
+        self.assertEqual(
+            self.api.calls, [("POST", self.PATH), ("POST", reaction_path)]
+        )
+        self.assertEqual(
+            self.api.bodies,
+            [
+                (
+                    self.PATH,
+                    {
+                        "event_type": "open-code-review",
+                        "client_payload": payload_of(
+                            "platform", 7, keep=False, requested=True
+                        ),
+                    },
+                ),
+                (reaction_path, {"content": "eyes"}),
+            ],
+        )
+        self.assertEqual(self.tokens, ["ghs_token", "ghs_reaction"])
+        self.assertIn(
+            "Added the reaction `eyes` to comment 99 on platform#7.", output
+        )
+
+    def test_a_comment_reaction_failure_warns_without_failing_the_dispatch(self):
+        class FailingReactionApi(FakeApi):
+            def request(self, method, path, query=None, body=None):
+                self.calls.append((method, path))
+                if path.endswith("/reactions"):
+                    raise ApiError(f"{method} {path}", 404, "Not Found")
+                self.bodies.append((path, body))
+                return {}
+
+        code, output = self.run_command(
+            {
+                "action": "created",
+                "issue": {"number": 7, "pull_request": {"url": "https://x"}},
+                "comment": {"id": 99, "user": {"login": "bob"}},
+            },
+            "issue_comment",
+            api=FailingReactionApi(),
+            GITHUB_REPOSITORY="Peppy-bot/platform",
+            REACTION_TOKEN="ghs_reaction",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "::warning::Could not add the `eyes` reaction to comment 99:", output
+        )
+
+    def test_a_comment_without_reaction_token_warns_without_failing(self):
+        code, output = self.run_command(
+            {
+                "action": "created",
+                "issue": {"number": 7, "pull_request": {"url": "https://x"}},
+                "comment": {"id": 99, "user": {"login": "bob"}},
             },
             "issue_comment",
             GITHUB_REPOSITORY="Peppy-bot/platform",
         )
         self.assertEqual(code, 0)
         self.assert_sent(payload_of("platform", 7, keep=False, requested=True))
+        self.assertIn("::warning::REACTION_TOKEN is not set", output)
+
+    def test_a_comment_adds_no_reaction_when_the_dispatch_fails(self):
+        class RefusingApi(FakeApi):
+            def request(self, method, path, query=None, body=None):
+                self.calls.append((method, path))
+                raise ApiError(f"{method} {path}", 403, "Forbidden")
+
+        code, output = self.run_command(
+            {
+                "action": "created",
+                "issue": {"number": 7, "pull_request": {"url": "https://x"}},
+                "comment": {"id": 99, "user": {"login": "bob"}},
+            },
+            "issue_comment",
+            api=RefusingApi(),
+            GITHUB_REPOSITORY="Peppy-bot/platform",
+            REACTION_TOKEN="ghs_reaction",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(self.api.calls, [("POST", self.PATH)])
+        self.assertEqual(self.tokens, ["ghs_token"])
+        self.assertIn("::error::A call to GitHub failed: POST", output)
 
     def test_a_pull_request_that_leaves_its_set_sends_the_review_of_the_rest(self):
         for action in ("closed", "converted_to_draft"):
@@ -898,26 +994,35 @@ class AuthorActionContract(unittest.TestCase):
 
 
 class StartActionContract(unittest.TestCase):
-    STEPS = ("Make the token of the event", "Start the review of the set")
+    STEPS = (
+        "Make the token of the event",
+        "Make the token of the reaction",
+        "Start the review of the set",
+    )
 
     def test_the_action_gives_what_the_script_reads(self):
         self.assertEqual(
             open_code_review.step_problems(
                 START_ACTION.read_text(),
                 open_code_review.START_ACTION_LINES,
-                ("REVIEW_TOKEN",),
+                ("REVIEW_TOKEN", "REACTION_TOKEN"),
             ),
             [],
         )
 
-    def test_the_steps_have_no_condition_of_their_own(self):
+    def test_only_the_reaction_token_step_is_conditional(self):
         text = START_ACTION.read_text()
         self.assertEqual(tuple(step_limits(text)), self.STEPS)
-        self.assertNotIn(" if: ", text)
+        self.assertNotIn(" if: ", step_text(text, "Make the token of the event"))
+        self.assertNotIn(" if: ", step_text(text, "Start the review of the set"))
+        self.assertIn(
+            "      if: github.event_name == 'issue_comment'\n",
+            step_text(text, "Make the token of the reaction"),
+        )
         self.assertNotIn("github.token", text)
         self.assertNotIn(open_code_review.AUTHOR_COMMAND, text)
 
-    def test_the_token_sends_the_event_to_peppy_superproject_alone(self):
+    def test_the_tokens_are_scoped_to_their_repositories_and_permissions(self):
         text = START_ACTION.read_text()
         token = step_text(text, "Make the token of the event")
         self.assertEqual(permissions_of(token), ["permission-contents: write"])
@@ -925,17 +1030,35 @@ class StartActionContract(unittest.TestCase):
             f"        repositories: {open_code_review.SET_REVIEW_REPOSITORY.name}\n",
             token,
         )
+        reaction = step_text(text, "Make the token of the reaction")
+        self.assertEqual(
+            permissions_of(reaction), ["permission-pull-requests: write"]
+        )
+        self.assertIn(
+            "        repositories: ${{ github.event.repository.name }}\n",
+            reaction,
+        )
+        dispatch_step = step_text(text, "Start the review of the set")
         self.assertEqual(text.count("steps.token.outputs.token"), 1)
+        self.assertEqual(text.count("steps.reaction-token.outputs.token"), 1)
         self.assertIn(
             "        REVIEW_TOKEN: ${{ steps.token.outputs.token }}\n",
-            step_text(text, "Start the review of the set"),
+            dispatch_step,
+        )
+        self.assertIn(
+            "        REACTION_TOKEN: ${{ steps.reaction-token.outputs.token }}\n",
+            dispatch_step,
         )
 
     def test_each_command_has_a_time_limit_that_the_job_holds(self):
         limits = step_limits(START_ACTION.read_text())
         self.assertEqual(
             limits,
-            {"Make the token of the event": None, "Start the review of the set": 2},
+            {
+                "Make the token of the event": None,
+                "Make the token of the reaction": None,
+                "Start the review of the set": 2,
+            },
         )
         self.assertIn(
             "        timeout --kill-after=1m 2m \\\n"
@@ -944,7 +1067,7 @@ class StartActionContract(unittest.TestCase):
         )
         self.assertGreater(
             open_code_review.START_JOB_MINUTES,
-            worst_minutes(limits) + TOKEN_STEP_MINUTES,
+            worst_minutes(limits) + 2 * TOKEN_STEP_MINUTES,
         )
         self.assertLessEqual(open_code_review.START_JOB_MINUTES, SLIM_RUNNER_MINUTES)
 
