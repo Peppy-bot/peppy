@@ -88,12 +88,18 @@ function parseJsonOrNull(text: string): unknown {
 // True for the answer of GitHub to a token that used up its rate limit: HTTP
 // 429, or HTTP 403 with no request left (the primary rate limit) or with a
 // time to wait (a secondary rate limit).
-function isRateLimitAnswer(response: Response): boolean {
+function isRateLimitAnswer(response: Response, body: unknown): boolean {
   if (response.status === 429) {
     return true;
   }
+  if (response.status !== 403) {
+    return false;
+  }
   const { headers } = response;
-  return response.status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after"));
+  // GitHub does not always send a header with a secondary rate limit: its
+  // message alone names it then.
+  const message = typeof body === "object" && body !== null && "message" in body ? String(body.message) : "";
+  return headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after") || /rate limit/i.test(message);
 }
 
 // Sends the request one time. Gives the status and the JSON of the answer,
@@ -102,11 +108,12 @@ function isRateLimitAnswer(response: Response): boolean {
 async function sendOnce(fetcher: HttpFetch, url: string, request: HttpRequest): Promise<Answer | null> {
   try {
     const response = await fetcher(url, request);
+    const body = parseJsonOrNull(await response.text());
     return {
       status: response.status,
-      body: parseJsonOrNull(await response.text()),
+      body,
       nextPage: nextPageOf(response),
-      isRateLimit: isRateLimitAnswer(response),
+      isRateLimit: isRateLimitAnswer(response, body),
     };
   } catch {
     return null;
