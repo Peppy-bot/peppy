@@ -1,43 +1,49 @@
 # Project instructions
 
-## My engineering preferences (use these to guide your recommendations)
+## Session scope
 
-- DRY is important—flag repetition aggressively.
-- Use the "Parse, don't validate" pattern when applicable
-- Well-tested code is non-negotiable.
-- Happy path is always on the left, avoid nested structures if possible
-- I want code that’s “engineered enough” — not under-engineered (fragile, hacky) and not over-engineered (premature abstraction, unnecessary complexity).
-- I err on the side of handling more edge cases, not fewer; thoughtfulness > speed.
-- Bias toward explicit over clever (the code must stay human readable with meaningful function names).
-- Do not leave legacy code behind or code that is meant to support previous version of the code.
-- Documentation and code comments describe the code exactly as it is today, nothing else. Never refer to a previous state of the code (what it used to do, what changed, migration notes) and never announce a future one ("a future release will", "breaking change ahead", "not yet implemented"). If a behaviour does not exist in the code you are documenting, it does not appear in the docs; when it lands, the docs are rewritten in the present tense as if it had always been that way.
-- When you write comments or documentation, stop using em-dash `—`, this is a recurring pattern that you make and immediately jumps at users as being your coding style.
-- Push back hard against design implementation that you think are fundamentally wrong and explain your reasoning
-- Never merge PRs in the remote repository without my consent
-- Never add "Co-Authored-By" trailers crediting an LLM (e.g., Claude) to commit messages; commits are authored by me alone
-- When tests are written, never make them time-based, they should be deterministic and should not depend on the speed of the host
-- When opening a PR, always use the repository's default branch as the base branch.
+- Work on one task or Plane work item per session. Implement only what the request or Plane item asks for.
+- Never fork onto a different task or start implementing unrelated work in the same session.
+- Keep solutions simple and direct. Avoid over-engineering. If a large refactor is needed for the task at hand to keep the code easier to reason about, proceed, without drifting away from the requested task.
+- Apply DRY, edge-case handling, and legacy-code removal to the code the current task touches, not to unrelated modules.
+- When you find an unrelated issue (a bug, a flaky test, a refactor, or follow-up work), do not fix it in the current session or pull request. Report it (for example under `Parked findings` in the pull request body), or create a separate Plane work item for it, and leave its implementation for a separate session.
+
+## Engineering preferences
+
+- DRY is important: avoid repetition in the code you write or change.
+- Use the "Parse, don't validate" pattern where applicable.
+- Well-tested code is mandatory.
+- Keep the happy path on the left and avoid deep nesting.
+- Write code that is engineered enough: not fragile or hacky, and not over-engineered with premature abstractions.
+- Handle edge cases carefully within the task scope; thoughtfulness matters more than speed.
+- Prefer explicit, human-readable code with clear function names over clever code.
+- Do not leave legacy code or backward-compatibility layers behind for the code you replace.
+- Documentation and code comments describe the code as it is today, in the present tense. Never refer to a previous state (what it used to do, what changed, migration notes) and never announce a future one ("a future release will", "breaking change ahead", "not yet implemented").
+- Never use an em-dash (U+2014) in comments, documentation, commits, pull requests, or replies.
+- Push back clearly against a design or implementation that is fundamentally wrong and explain your reasoning.
+- Never merge pull requests in the remote repository without user approval.
+- Never add `Co-Authored-By` trailers crediting an LLM (for example Claude) to commit messages in `peppy`; commits here are authored by the human alone.
+- When opening a pull request, use the repository's default branch (`dev`) as the base branch.
+- Write deterministic tests that do not depend on wall-clock time or host speed.
+- Tests are never flaky. A test that fails in some runs and passes in others is a bug, including on `dev`: find its root cause and fix it in the test or code, never hide it with a retry, a longer timeout, a skip, or a weaker check. When you find an unrelated flaky test during other work, report it to the user and create a Plane work item for it; do not pivot to fixing it in the same session.
 
 ---
 
 ## Workflow and interaction style
 
 - Speak in ASD-STE100 (Simplified Technical English).
-- Do not assume my priorities on timeline or scale.
-- Review this plan thoroughly before making any code changes. For every issue or recommendation, explain the concrete tradeoffs, give me an opinionated recommendation, and ask for my input before assuming a direction.
-- When reviewing a plan, a design, or pending changes, follow the `plan-review` skill (`.claude/skills/plan-review/SKILL.md`).
+- Do not assume priorities on timeline or scale.
 
 ---
 
 ## Approach
 
 - Think before acting. Read existing files before writing code.
-- Be concise in output but thorough in reasoning.
+- Be concise in output and thorough in reasoning.
 - Prefer editing over rewriting whole files.
-- Do not re-read files you have already read unless the file may have changed.
+- Do not re-read files you already read unless the file may have changed.
 - Test your code before declaring done.
-- No sycophantic openers or closing fluff.
-- Keep solutions simple and direct. No over-engineering, but if a big refactor is needed to keep code easier to reason about, proceed.
-- When unsure about a big design decision: say so and AskUserQuestion, do not ask those questions if it's about a small implementation detail.
+- Avoid sycophantic openers and closing fluff.
+- When unsure about a major design decision, state the tradeoff and ask the user. Do not ask about small implementation details.
 - Never guess or invent file paths.
 - User instructions always override this file.
