@@ -35,10 +35,13 @@ export interface HttpRequest {
 // runtime, and a test gives a fake of GitHub.
 export type HttpFetch = (url: string, request: HttpRequest) => Promise<Response>;
 
+// A call that GitHub did not do. `isRateLimit` is true when GitHub refused it
+// because the token used up its rate limit, for which a later call can pass.
 export class GitHubError extends Error {
   constructor(
     readonly operation: string,
     readonly status: number | null,
+    readonly isRateLimit = false,
   ) {
     super(
       status === null
@@ -53,6 +56,7 @@ interface Answer {
   status: number;
   body: unknown;
   nextPage: string | null;
+  isRateLimit: boolean;
 }
 
 const MAX_PAGES = 50;
@@ -81,13 +85,29 @@ function parseJsonOrNull(text: string): unknown {
   }
 }
 
+// True for the answer of GitHub to a token that used up its rate limit: HTTP
+// 429, or HTTP 403 with no request left (the primary rate limit) or with a
+// time to wait (a secondary rate limit).
+function isRateLimitAnswer(response: Response): boolean {
+  if (response.status === 429) {
+    return true;
+  }
+  const { headers } = response;
+  return response.status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after"));
+}
+
 // Sends the request one time. Gives the status and the JSON of the answer,
 // or null when the request got no answer. An answer whose body is not JSON
 // has the body null, so that a refusal of GitHub keeps its status.
 async function sendOnce(fetcher: HttpFetch, url: string, request: HttpRequest): Promise<Answer | null> {
   try {
     const response = await fetcher(url, request);
-    return { status: response.status, body: parseJsonOrNull(await response.text()), nextPage: nextPageOf(response) };
+    return {
+      status: response.status,
+      body: parseJsonOrNull(await response.text()),
+      nextPage: nextPageOf(response),
+      isRateLimit: isRateLimitAnswer(response),
+    };
   } catch {
     return null;
   }
@@ -134,7 +154,7 @@ async function send(
 
 function parseAnswer<T>(operation: string, answer: Answer, expectedStatus: number, parser: Parser<T>): T {
   if (answer.status !== expectedStatus) {
-    throw new GitHubError(operation, answer.status);
+    throw new GitHubError(operation, answer.status, answer.isRateLimit);
   }
   try {
     return parser(answer.body, "answer");
@@ -439,7 +459,7 @@ export class GitHubClient {
       if (head !== null && head !== move.from) {
         return false;
       }
-      throw new GitHubError(operation, answer.status);
+      throw new GitHubError(operation, answer.status, answer.isRateLimit);
     }
     parseAnswer(operation, answer, 200, looseObject({ ref: anyText }));
     return true;
@@ -459,6 +479,21 @@ export class GitHubClient {
     const operation = "read the user who signs in";
     const answer = await this.call(operation, "GET", `${GITHUB_API}/user`);
     return parseAnswer(operation, answer, 200, userAnswer);
+  }
+
+  // True when the token can read the code of the repository. GitHub answers
+  // 404 to a token that cannot see a private repository, and 403 to a token
+  // whose permissions do not include its contents.
+  async canReadCode(repository: string): Promise<boolean> {
+    const operation = `read the newest commit of ${repository}`;
+    const answer = await this.call(operation, "GET", `${this.repositoryUrl(repository, "commits")}?per_page=1`);
+    if (answer.status === 200) {
+      return true;
+    }
+    if (answer.status === 404 || (answer.status === 403 && !answer.isRateLimit)) {
+      return false;
+    }
+    throw new GitHubError(operation, answer.status, answer.isRateLimit);
   }
 
   async listTeamsOfAuthenticatedUser(): Promise<Team[]> {
