@@ -1038,6 +1038,7 @@ class StartActionContract(unittest.TestCase):
             "        repositories: ${{ github.event.repository.name }}\n",
             reaction,
         )
+        self.assertIn("      continue-on-error: true\n", reaction)
         dispatch_step = step_text(text, "Start the review of the set")
         self.assertEqual(text.count("steps.token.outputs.token"), 1)
         self.assertEqual(text.count("steps.reaction-token.outputs.token"), 1)

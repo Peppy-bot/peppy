@@ -42,8 +42,10 @@ run-name: "OpenCodeReview of #${{ github.event.pull_request.number || github.eve
 # that uses it runs no Claude run. The job `author` holds no secret, as each
 # event that its condition takes starts it, a pull request from a fork too: it
 # reads the permission of the author with the token of the job. The job
-# `start` runs only when the event starts a review, and its token of the App
-# sends the event to peppy-superproject alone.
+# `start` runs only when the event starts a review: one token of the App sends
+# the event to peppy-superproject alone, and for a comment a second one, which
+# writes the pull requests of this repository alone, adds the `eyes` reaction
+# to the comment.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited, closed, converted_to_draft]
@@ -93,8 +95,8 @@ jobs:
     needs: author
     if: needs.author.outputs.review == 'true'
     runs-on: ubuntu-slim
-    # Above the limit of the step of the action and the call of its token
-    # step.
+    # Above the limit of the step of the action and the calls of its token
+    # steps.
     timeout-minutes: 8
     environment:
       name: open-code-review

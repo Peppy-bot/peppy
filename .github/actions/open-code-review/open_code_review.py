@@ -339,6 +339,7 @@ START_ACTION_LINES = (
     "permission-contents: write",
     "id: reaction-token",
     "if: github.event_name == 'issue_comment'",
+    "continue-on-error: true",
     "repositories: ${{ github.event.repository.name }}",
     "permission-pull-requests: write",
     "REVIEW_TOKEN: ${{ steps.token.outputs.token }}",
