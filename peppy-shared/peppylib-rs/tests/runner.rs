@@ -1243,6 +1243,10 @@ const LOST_OUTPUT_NODE_RUNS: &str = "the node whose output loses its reader runs
 /// [`node_process_that_signals_itself_during_its_setup`] runs, to the number
 /// of the signal that its setup sends to its own process.
 const SIGNALLED_NODE_PROCESS: &str = "PEPPYLIB_TEST_SIGNALLED_NODE";
+/// Set in the environment of the node process that
+/// [`node_process_that_signals_itself_during_its_setup`] runs, to the
+/// `host:port` of the router that its node uses when it runs standalone.
+const SIGNALLED_STANDALONE_NODE_ROUTER: &str = "PEPPYLIB_TEST_SIGNALLED_STANDALONE_NODE_ROUTER";
 /// The line that the shutdown hook of the node process of
 /// [`node_process_that_signals_itself_during_its_setup`] logs.
 const SIGNALLED_NODE_HOOK_RUNS: &str = "the shutdown hook of the signalled node runs";
@@ -1273,11 +1277,13 @@ fn node_process_whose_output_loses_its_reader() {
 }
 
 /// The node process of the tests whose node gets a signal during its setup: a
-/// node in daemon mode whose setup registers a shutdown hook, sends the signal
-/// that [`SIGNALLED_NODE_PROCESS`] names to its own process with no wait, and
-/// then never ends, so that only the signal can stop the node. It runs only in
-/// the process that [`assert_a_signal_during_setup_runs_the_shutdown_hooks`]
-/// starts.
+/// node whose setup registers a shutdown hook, sends the signal that
+/// [`SIGNALLED_NODE_PROCESS`] names to its own process with no wait, and then
+/// never ends, so that only the signal can stop the node. The node runs in
+/// daemon mode with the runtime config of the daemon stack of the test, or
+/// standalone on the router that [`SIGNALLED_STANDALONE_NODE_ROUTER`] names.
+/// It runs only in the process that
+/// [`assert_a_signal_during_setup_runs_the_shutdown_hooks`] starts.
 #[cfg(unix)]
 #[test]
 fn node_process_that_signals_itself_during_its_setup() {
@@ -1288,10 +1294,26 @@ fn node_process_that_signals_itself_during_its_setup() {
         .to_str()
         .and_then(|signal| signal.parse().ok())
         .expect("the signal is a number");
+    let builder = match std::env::var_os(SIGNALLED_STANDALONE_NODE_ROUTER) {
+        None => NodeBuilder::new(),
+        Some(router) => {
+            let (host, port) = router
+                .to_str()
+                .and_then(|router| router.rsplit_once(':'))
+                .expect("the router is host:port");
+            let port: u16 = port.parse().expect("the port of the router is a number");
+            NodeBuilder::new().standalone(
+                StandaloneConfig::new()
+                    .with_parameters_json(serde_json::json!({ "frequency_hz": TEST_FREQUENCY_HZ }))
+                    .with_messaging(host, port)
+                    .with_instance_id(TEST_INSTANCE_ID),
+            )
+        }
+    };
     tracing_subscriber::fmt()
         .with_writer(std::io::stdout)
         .init();
-    NodeBuilder::new()
+    builder
         .run(async |_parameters: Parameters, node_runner| {
             node_runner.on_shutdown(async {
                 tracing::info!("{SIGNALLED_NODE_HOOK_RUNS}");
@@ -1315,21 +1337,30 @@ struct NodeProcess {
 }
 
 impl NodeProcess {
-    /// Starts the node process test `entry` of this test binary in a process
-    /// of its own, with the environment variable `variable` set to `value`:
-    /// `entry` runs its node only when `variable` is set.
-    fn spawn(entry: &str, variable: &str, value: &str) -> Self {
-        let (reader, writer) = std::io::pipe().expect("a pipe for the output of the node");
-        let child = std::process::Command::new(
+    /// The command that runs the node process test `entry` of this test
+    /// binary, and no other test. The process inherits the environment and
+    /// the directory of the test: add to the command the variable that makes
+    /// `entry` run its node.
+    fn command(entry: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(
             std::env::current_exe().expect("the path of this test binary"),
-        )
-        .args(["--exact", entry, "--nocapture"])
-        .env(variable, value)
-        .stdin(std::process::Stdio::null())
-        .stdout(writer.try_clone().expect("a second end to write the pipe"))
-        .stderr(writer)
-        .spawn()
-        .expect("the node process starts");
+        );
+        command.args(["--exact", entry, "--nocapture"]);
+        command
+    }
+
+    /// Starts `command` in a process of its own, whose stdout and stderr go to
+    /// one pipe that the test reads. Takes the command by value: the command
+    /// holds the ends that write the pipe until it is dropped, and the output
+    /// ends only when no process holds them.
+    fn spawn(mut command: std::process::Command) -> Self {
+        let (reader, writer) = std::io::pipe().expect("a pipe for the output of the node");
+        let child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(writer.try_clone().expect("a second end to write the pipe"))
+            .stderr(writer)
+            .spawn()
+            .expect("the node process starts");
         Self {
             child,
             output: Some(std::io::BufReader::new(reader)),
@@ -1341,11 +1372,9 @@ impl NodeProcess {
     fn spawn_running() -> Self {
         use std::io::BufRead as _;
 
-        let mut node = Self::spawn(
-            "node_process_whose_output_loses_its_reader",
-            LOST_OUTPUT_NODE_PROCESS,
-            "1",
-        );
+        let mut command = Self::command("node_process_whose_output_loses_its_reader");
+        command.env(LOST_OUTPUT_NODE_PROCESS, "1");
+        let mut node = Self::spawn(command);
         let output = node.output.as_mut().expect("the reader is kept");
         let mut read = String::new();
         loop {
@@ -1469,24 +1498,39 @@ async fn a_node_whose_output_lost_its_reader_stops_on_sigterm() {
     assert!(status.success(), "the node exits cleanly, got {status:?}");
 }
 
-/// Starts [`node_process_that_signals_itself_during_its_setup`] with
-/// `signal`, and checks that the signal converges on the same path as `peppy
-/// node stop`: the hook that the setup registered runs, and the node exits
-/// cleanly. The default action of the signal, which the node gets when the
-/// signal comes before its handler exists, ends the process with no hook.
+/// The mode in which the node of
+/// [`node_process_that_signals_itself_during_its_setup`] runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeMode {
+    Daemon,
+    Standalone,
+}
+
+/// Starts [`node_process_that_signals_itself_during_its_setup`] in `mode`
+/// with `signal`, and checks that the signal converges on the same path as
+/// `peppy node stop`: the hook that the setup registered runs, and the node
+/// exits cleanly. The default action of the signal, which the node gets when
+/// the signal comes before its handler exists, ends the process with no hook.
 #[cfg(unix)]
-async fn assert_a_signal_during_setup_runs_the_shutdown_hooks(signal: libc::c_int) {
-    // A grace that the test never reaches: only the signal can stop the node.
-    let _stack = start_daemon_stack_with_lifecycle(TEST_NODE_PEPPY_CONFIG, |lifecycle| {
+async fn assert_a_signal_during_setup_runs_the_shutdown_hooks(mode: NodeMode, signal: libc::c_int) {
+    // A grace that the test never reaches: only the signal can stop a node in
+    // daemon mode.
+    let stack = start_daemon_stack_with_lifecycle(TEST_NODE_PEPPY_CONFIG, |lifecycle| {
         lifecycle.daemon_grace_secs = 3600;
     })
     .await;
 
-    let mut node = NodeProcess::spawn(
-        "node_process_that_signals_itself_during_its_setup",
-        SIGNALLED_NODE_PROCESS,
-        &signal.to_string(),
-    );
+    let mut command = NodeProcess::command("node_process_that_signals_itself_during_its_setup");
+    command.env(SIGNALLED_NODE_PROCESS, signal.to_string());
+    if mode == NodeMode::Standalone {
+        // With no runtime config, the node runs standalone, on the router of
+        // the stack, with the `peppy.json5` of the directory of the stack.
+        command.env_remove(RUNTIME_CONFIG_VAR_NAME).env(
+            SIGNALLED_STANDALONE_NODE_ROUTER,
+            format!("{}:{}", stack.router.host, stack.router.port),
+        );
+    }
+    let mut node = NodeProcess::spawn(command);
     let status = node.wait_for_exit(async || {}).await;
     let output = node.read_output_to_end();
 
@@ -1500,19 +1544,36 @@ async fn assert_a_signal_during_setup_runs_the_shutdown_hooks(signal: libc::c_in
     );
 }
 
-/// A SIGINT (ctrl+C) that comes during the setup runs the shutdown hooks.
+/// A SIGINT (ctrl+C) that comes during the setup of a node in daemon mode runs
+/// its shutdown hooks.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sigint_during_setup_runs_the_shutdown_hooks() {
-    assert_a_signal_during_setup_runs_the_shutdown_hooks(libc::SIGINT).await;
+async fn a_sigint_during_the_setup_of_a_daemon_node_runs_its_shutdown_hooks() {
+    assert_a_signal_during_setup_runs_the_shutdown_hooks(NodeMode::Daemon, libc::SIGINT).await;
 }
 
-/// A SIGTERM (`kill`, `systemctl stop`) that comes during the setup runs the
-/// shutdown hooks.
+/// A SIGTERM (`kill`, `systemctl stop`) that comes during the setup of a node
+/// in daemon mode runs its shutdown hooks.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sigterm_during_setup_runs_the_shutdown_hooks() {
-    assert_a_signal_during_setup_runs_the_shutdown_hooks(libc::SIGTERM).await;
+async fn a_sigterm_during_the_setup_of_a_daemon_node_runs_its_shutdown_hooks() {
+    assert_a_signal_during_setup_runs_the_shutdown_hooks(NodeMode::Daemon, libc::SIGTERM).await;
+}
+
+/// A SIGINT (ctrl+C) that comes during the setup of a standalone node runs its
+/// shutdown hooks, also when the setup never returns.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sigint_during_the_setup_of_a_standalone_node_runs_its_shutdown_hooks() {
+    assert_a_signal_during_setup_runs_the_shutdown_hooks(NodeMode::Standalone, libc::SIGINT).await;
+}
+
+/// A SIGTERM that comes during the setup of a standalone node runs its
+/// shutdown hooks, also when the setup never returns.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sigterm_during_the_setup_of_a_standalone_node_runs_its_shutdown_hooks() {
+    assert_a_signal_during_setup_runs_the_shutdown_hooks(NodeMode::Standalone, libc::SIGTERM).await;
 }
 
 /// Standalone mode awaits hooks on cancellation too (it has no daemon, so the

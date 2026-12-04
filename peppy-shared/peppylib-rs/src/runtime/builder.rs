@@ -764,10 +764,22 @@ where
 
         let _signal_bridge = spawn_signal_to_cancel_bridge(cancellation_token.clone());
 
-        // Run the user's setup function; an error falls through to the
-        // convergence below so hooks registered before the failure still run.
+        // Run the user's setup function until it returns or the token is
+        // cancelled, as in daemon mode. An error, and a cancel during setup,
+        // fall through to the convergence below, so the hooks registered up to
+        // that point still run.
         let run_result = async {
-            setup_fn(parameters, Arc::clone(&node_runner)).await?;
+            tokio::select! {
+                result = setup_fn(parameters, Arc::clone(&node_runner)) => {
+                    result?;
+                }
+                // Fired during setup by a process signal, or by a cancel of
+                // the node's own code.
+                () = cancellation_token.cancelled() => {
+                    info!("Shutdown signal during setup");
+                    return Ok(());
+                }
+            }
             // The same check daemon mode runs: every declared endpoint was
             // announced. There is no daemon to report the set to.
             node_runner.seal_endpoints()?;
