@@ -3,12 +3,16 @@
 
 -- The time of the newest report of a set: a round, or a review that did not
 -- complete. The set of a pull request is the set whose newest report names it
--- and arrived last. `updated_at` is not that time, because a mark or a reopen
--- of a finding also changes it. SQLite adds a NOT NULL column only with a
--- default, and the UPDATE gives each set the time of its newest change, which
--- is the best value that the store holds.
+-- and arrived last. `updated_at` is not that time, because a mark, a reopen or
+-- an applied suggestion also changes it. SQLite adds a NOT NULL column only
+-- with a default. The newest report of a completed set is its newest round, so
+-- `last_round_at` is that time exactly; for a failed set, `updated_at` is the
+-- best value that the store holds.
 ALTER TABLE sets ADD COLUMN last_report_at TEXT NOT NULL DEFAULT '';
-UPDATE sets SET last_report_at = updated_at;
+UPDATE sets SET last_report_at = CASE
+  WHEN status = 'completed' THEN COALESCE(last_round_at, updated_at)
+  ELSE updated_at
+END;
 
 -- Finds the sets of a pull request with no scan of the table.
 CREATE INDEX set_pull_requests_by_pull ON set_pull_requests (repository, number);
