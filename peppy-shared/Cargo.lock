@@ -3209,6 +3209,7 @@ dependencies = [
  "pmi",
  "rand 0.10.4",
  "regex",
+ "rustix",
  "schemars 1.2.3",
  "serde",
  "serde_json",

@@ -892,6 +892,45 @@ impl MockPendingGoal {
     }
 }
 
+/// The heartbeat of a daemon, published as a daemon publishes it: on the
+/// target of its core node, under its per-boot instance id, on the default
+/// link. A test plays the own daemon of a node, or a new daemon of its core
+/// node, for the node's watchdog.
+#[derive(Debug)]
+pub struct DaemonBeats {
+    publisher: TopicPublisher,
+    beat: Payload,
+}
+
+impl DaemonBeats {
+    /// Declares the heartbeat publisher of the daemon of `core_node` whose
+    /// per-boot instance id is `daemon_instance_id`.
+    pub async fn declare(
+        messenger: &MessengerHandle,
+        core_node: &str,
+        daemon_instance_id: &str,
+    ) -> Result<Self> {
+        let publisher = TopicMessenger::declare_publisher(
+            messenger,
+            core_node,
+            daemon_instance_id,
+            SenderTarget::node(core_node, names::CORE_NODE_TAG)?,
+            None,
+            TopicId::DaemonHeartbeat.name(),
+            QoSProfile::SensorData,
+            TopicRetention::LiveOnly,
+        )
+        .await?;
+        let beat = ClockTick::new(ClockTick::MIN_TIME_NS).encode()?;
+        Ok(Self { publisher, beat })
+    }
+
+    /// Publishes one beat.
+    pub async fn beat(&self) -> Result<()> {
+        self.publisher.publish(self.beat.clone()).await
+    }
+}
+
 /// The instance identity a [`MockClock`] serves under by default. Each test
 /// owns its own mesh (one router per harness), so a constant cannot collide
 /// across concurrently running harnesses.

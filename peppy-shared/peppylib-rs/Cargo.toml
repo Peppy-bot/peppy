@@ -47,6 +47,11 @@ libc = { version = "0.2", optional = true }
 # peppylib's `TryRecvError` converts from flume's matching error.
 flume = "0.12"
 
+[target.'cfg(unix)'.dependencies]
+# `poll` and `dup2` on the standard streams, which std does not offer, through
+# a safe API: `lost_output` points a stream that lost its reader at /dev/null.
+rustix = { version = "1", features = ["event", "stdio"] }
+
 [build-dependencies]
 build-helpers = { path = "../build-helpers" }
 capnpc = "0.28"
@@ -76,6 +81,11 @@ pmi = { path = "../peppy-messaging-interface", features = [
 # accounting). The same source as the honez of pmi, so the test binary shares
 # pmi's honez build instead of compiling a second one.
 honez = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-4" }
+
+[target.'cfg(unix)'.dev-dependencies]
+# The tests of `lost_output`: a pseudo-terminal that hangs up, and the kill of
+# a test process that does not end.
+rustix = { version = "1", features = ["fs", "process", "pty"] }
 
 [features]
 default = ["honez"]
