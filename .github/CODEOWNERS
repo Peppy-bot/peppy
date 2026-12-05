@@ -14,40 +14,65 @@
 #   private-nodes-hub), and each workflow file of dev can name each of them.
 #   The lockfile selects the code of each action, and no review reads it.
 # - The files that the jobs of parallel-release.yml with the environment
-#   release run, with the release token in their environment: the release
-#   scripts (scripts/parallel_release.sh, its pixi workspace and
-#   scripts/functions/), scripts/run_installer.sh, which the action
-#   release-host-env runs, and the check of the concepts video against the
-#   docs (the pixi workspace of docs/concepts_video/ and its tools/), which
-#   the job prepare runs.
+#   release run, with the release token in their environment: scripts/ (the
+#   release scripts, their pixi workspace and scripts/run_installer.sh, which
+#   the action release-host-env runs) and docs/concepts_video/ (the check of
+#   the concepts video against the docs, which the job prepare runs). The
+#   release puts scripts/ on the Python path, and the check runs in
+#   docs/concepts_video/, so a new file at the top of either directory can
+#   take the place of a module that they import. So each directory has the
+#   owner as a whole, and only its parts that no release job runs or imports
+#   have none: the tests, the build of the base images, install.sh and the
+#   other scripts of a developer, and the assets and the data of the video.
 # - The agent files (.claude/, .mcp.json, AGENTS.md, CLAUDE.md and
 #   CLAUDE.local.md, at any depth). claude.yml runs Claude Code in a checkout
 #   of peppy with write access, and the job prepare of parallel-release.yml
 #   runs Claude with the release token: both follow the agent text files.
 #   .claude/ also holds the hooks and the permissions of the agents, and
 #   .mcp.json starts processes, on the machine of each developer.
-# - /.opencodereview/, which gives the rules of each later review.
+# - /.opencodereview, a directory or a symbolic link, which gives the rules
+#   of each later review.
 #
-# A path under /.github/ has no owner only when no job that names an
-# environment runs it: no line of this file takes the owner from a path under
-# /.github/. The pattern .claude takes a symbolic link of that name, which
-# .claude/ does not.
+# Each path under /.github/ has an owner here: a path under /.github/ can have
+# none only when no job that names an environment, and no job of
+# pull_request_target with a secret, runs it. A secret of the repository or of
+# the organization outside an environment has no such guard: a pull_request
+# workflow of a branch reads it before any review. A pattern with no trailing
+# slash, as .claude and /.opencodereview, also takes a symbolic link of that
+# name, which .claude/ does not. A line with no owner gives its files no owner.
 /.github/ @Peppy-bot/peppy-super-admin
+
+# The release scripts and the check of the concepts video, and their parts
+# that no release job runs or imports.
+/scripts/ @Peppy-bot/peppy-super-admin
+/scripts/base_images/
+/scripts/docs/
+/scripts/tests/
+/scripts/build_release.sh
+/scripts/install.sh
+/scripts/run_tests.sh
+/scripts/start_ubuntu_lima.sh
+/docs/concepts_video/ @Peppy-bot/peppy-super-admin
+/docs/concepts_video/assets/
+/docs/concepts_video/compositions/
+/docs/concepts_video/styles/
+/docs/concepts_video/tests/
+/docs/concepts_video/.gitignore
+/docs/concepts_video/README.md
+/docs/concepts_video/footage.json
+/docs/concepts_video/package.json
+/docs/concepts_video/package-lock.json
+/docs/concepts_video/pins.toml
+/docs/concepts_video/transcript.toml
+/docs/concepts_video/upload.json
+/docs/concepts_video/voice_durations.json
+
+# The agent files and the rules of the review come after each line with no
+# owner, so that no such line takes their owner.
 .claude/ @Peppy-bot/peppy-super-admin
 .claude @Peppy-bot/peppy-super-admin
 .mcp.json @Peppy-bot/peppy-super-admin
 AGENTS.md @Peppy-bot/peppy-super-admin
 CLAUDE.md @Peppy-bot/peppy-super-admin
 CLAUDE.local.md @Peppy-bot/peppy-super-admin
-/.opencodereview/ @Peppy-bot/peppy-super-admin
-
-# The release scripts and the check of the concepts video.
-/scripts/parallel_release.sh @Peppy-bot/peppy-super-admin
-/scripts/pixi.toml @Peppy-bot/peppy-super-admin
-/scripts/pixi.lock @Peppy-bot/peppy-super-admin
-/scripts/pyproject.toml @Peppy-bot/peppy-super-admin
-/scripts/functions/ @Peppy-bot/peppy-super-admin
-/scripts/run_installer.sh @Peppy-bot/peppy-super-admin
-/docs/concepts_video/pixi.toml @Peppy-bot/peppy-super-admin
-/docs/concepts_video/pixi.lock @Peppy-bot/peppy-super-admin
-/docs/concepts_video/tools/ @Peppy-bot/peppy-super-admin
+/.opencodereview @Peppy-bot/peppy-super-admin
