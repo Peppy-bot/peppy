@@ -28,9 +28,6 @@
 #   /rust-toolchain.toml and /rust-toolchain): the action rust-build-env runs
 #   cargo and rustc at the root in the jobs prepare and publish, and an alias
 #   or a toolchain path there selects the program that they run.
-#
-# The release also builds the product (the Cargo workspace) and runs it in
-# the jobs hub-set and publish. The product has no owner: the review reads it.
 # - The agent files (.claude/, .mcp.json, AGENTS.md, CLAUDE.md and
 #   CLAUDE.local.md, at any depth). claude.yml runs Claude Code in a checkout
 #   of peppy with write access, and the job prepare of parallel-release.yml
@@ -39,6 +36,9 @@
 #   .mcp.json starts processes, on the machine of each developer.
 # - /.opencodereview, a directory or a symbolic link, which gives the rules
 #   of each later review.
+#
+# The release also builds the product (the Cargo workspace) and runs it in
+# the jobs hub-set and publish. The product has no owner: the review reads it.
 #
 # Each path under /.github/ has an owner here: a path under /.github/ can have
 # none only when no job that names an environment, and no job with a secret or
