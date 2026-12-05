@@ -1,9 +1,10 @@
-# A change to a file that guards the review, the merge or the release needs
-# the review of an owner, and each other file has no owner. The App
-# `peppy-open-code-review` approves a pull request when no finding of its set
-# is open, and the author controls that approval: a user with write access
-# can mark each finding "Will not fix". The approval of the App does not count
-# for a file with an owner, so a person approves each change of these files.
+# A change to a file that guards the review, the merge, the release or the
+# machine of each developer needs the review of an owner, and each other file
+# has no owner. The App `peppy-open-code-review` approves a pull request when
+# no finding of its set is open, and the author controls that approval: a user
+# with write access can mark each finding "Will not fix". The approval of the
+# App does not count for a file with an owner, so a person approves each
+# change of these files.
 #
 # These paths have an owner:
 # - /.github/, which holds the workflows, their lockfile, their actions, the
