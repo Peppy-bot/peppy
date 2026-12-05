@@ -38,7 +38,8 @@
 #   of each later review.
 #
 # The release also builds the product (the Cargo workspace) and runs it in
-# the jobs hub-set and publish. The product has no owner: the review reads it.
+# the jobs hub-set and publish. The product has no owner: the review reads its
+# code, but not Cargo.lock.
 #
 # Each path under /.github/ has an owner here: a path under /.github/ can have
 # none only when no job that names an environment, and no job with a secret or
