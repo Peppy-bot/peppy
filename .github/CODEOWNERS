@@ -1,13 +1,37 @@
-# A change to CI (the workflows, their actions, the runner settings and this
-# file), to the agent files (.claude/, .mcp.json, AGENTS.md, CLAUDE.md and
-# CLAUDE.local.md, at any depth), or to the rules of OpenCodeReview
-# (.opencodereview/) needs the review of an owner. These files run CI and the
-# review of each later pull request, and give the rules and the tools of the
-# agents, the agents of the release among them, and of the review, so only a
-# person approves a change of them. The App `peppy-open-code-review` approves a
-# pull request of a set when no finding of the set is open, but its approval
-# does not count for a file with an owner. The pattern .claude takes a symbolic
-# link of that name, which .claude/ does not.
+# A change to a file that guards the review, the merge or the release needs
+# the review of an owner, and each other file has no owner. The App
+# `peppy-open-code-review` approves a pull request when no finding of its set
+# is open, and the author controls that approval: a user with write access
+# can mark each finding "Will not fix". The approval of the App does not count
+# for a file with an owner, so a person approves each change of these files.
+#
+# These paths have an owner:
+# - /.github/, which holds the workflows, their lockfile, their actions, the
+#   merge-set bot and this file. Jobs of the workflows name the environments
+#   open-code-review (the private key of the App), merge-set (the private key
+#   of the merge-set App), merge-set-webhook (an AWS role through OIDC) and
+#   release (the private key of the release App and the deploy key of
+#   private-nodes-hub), and each workflow file of dev can name each of them.
+#   The lockfile selects the code of each action, and no review reads it.
+# - The files that the jobs of parallel-release.yml with the environment
+#   release run, with the release token in their environment: the release
+#   scripts (scripts/parallel_release.sh, its pixi workspace and
+#   scripts/functions/), scripts/run_installer.sh, which the action
+#   release-host-env runs, and the check of the concepts video against the
+#   docs (the pixi workspace of docs/concepts_video/ and its tools/), which
+#   the job prepare runs.
+# - The agent files (.claude/, .mcp.json, AGENTS.md, CLAUDE.md and
+#   CLAUDE.local.md, at any depth). claude.yml runs Claude Code in a checkout
+#   of peppy with write access, and the job prepare of parallel-release.yml
+#   runs Claude with the release token: both follow the agent text files.
+#   .claude/ also holds the hooks and the permissions of the agents, and
+#   .mcp.json starts processes, on the machine of each developer.
+# - /.opencodereview/, which gives the rules of each later review.
+#
+# A path under /.github/ has no owner only when no job that names an
+# environment runs it: no line of this file takes the owner from a path under
+# /.github/. The pattern .claude takes a symbolic link of that name, which
+# .claude/ does not.
 /.github/ @Peppy-bot/peppy-super-admin
 .claude/ @Peppy-bot/peppy-super-admin
 .claude @Peppy-bot/peppy-super-admin
@@ -16,3 +40,14 @@ AGENTS.md @Peppy-bot/peppy-super-admin
 CLAUDE.md @Peppy-bot/peppy-super-admin
 CLAUDE.local.md @Peppy-bot/peppy-super-admin
 /.opencodereview/ @Peppy-bot/peppy-super-admin
+
+# The release scripts and the check of the concepts video.
+/scripts/parallel_release.sh @Peppy-bot/peppy-super-admin
+/scripts/pixi.toml @Peppy-bot/peppy-super-admin
+/scripts/pixi.lock @Peppy-bot/peppy-super-admin
+/scripts/pyproject.toml @Peppy-bot/peppy-super-admin
+/scripts/functions/ @Peppy-bot/peppy-super-admin
+/scripts/run_installer.sh @Peppy-bot/peppy-super-admin
+/docs/concepts_video/pixi.toml @Peppy-bot/peppy-super-admin
+/docs/concepts_video/pixi.lock @Peppy-bot/peppy-super-admin
+/docs/concepts_video/tools/ @Peppy-bot/peppy-super-admin
