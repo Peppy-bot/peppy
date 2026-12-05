@@ -34,12 +34,15 @@
 #   of each later review.
 #
 # Each path under /.github/ has an owner here: a path under /.github/ can have
-# none only when no job that names an environment, and no job of
-# pull_request_target with a secret, runs it. A secret of the repository or of
-# the organization outside an environment has no such guard: a pull_request
-# workflow of a branch reads it before any review. A pattern with no trailing
-# slash, as .claude and /.opencodereview, also takes a symbolic link of that
-# name, which .claude/ does not. A line with no owner gives its files no owner.
+# none only when no job that names an environment, and no job with a secret or
+# a token with write access that a user with no write access can start
+# (pull_request_target, issue_comment, workflow_run), runs it. A secret of the
+# repository or of the organization outside an environment has no such guard: a
+# pull_request workflow of a branch reads it before any review. A pattern with
+# no trailing slash, as .claude and /.opencodereview, also takes a symbolic
+# link of that name, which .claude/ does not. The pattern takes the link, not
+# its target, so a link with an owner points into a path with an owner. A line
+# with no owner gives its files no owner.
 /.github/ @Peppy-bot/peppy-super-admin
 
 # The release scripts and the check of the concepts video, and their parts
