@@ -24,6 +24,13 @@
 #   owner as a whole, and only its parts that no release job runs or imports
 #   have none: the tests, the build of the base images, install.sh and the
 #   other scripts of a developer, and the assets and the data of the video.
+# - The configuration of cargo and rustup at the root (/.cargo,
+#   /rust-toolchain.toml and /rust-toolchain): the action rust-build-env runs
+#   cargo and rustc at the root in the jobs prepare and publish, and an alias
+#   or a toolchain path there selects the program that they run.
+#
+# The release also builds the product (the Cargo workspace) and runs it in
+# the jobs hub-set and publish. The product has no owner: the review reads it.
 # - The agent files (.claude/, .mcp.json, AGENTS.md, CLAUDE.md and
 #   CLAUDE.local.md, at any depth). claude.yml runs Claude Code in a checkout
 #   of peppy with write access, and the job prepare of parallel-release.yml
@@ -36,13 +43,13 @@
 # Each path under /.github/ has an owner here: a path under /.github/ can have
 # none only when no job that names an environment, and no job with a secret or
 # a token with write access that a user with no write access can start
-# (pull_request_target, issue_comment, workflow_run), runs it. A secret of the
-# repository or of the organization outside an environment has no such guard: a
-# pull_request workflow of a branch reads it before any review. A pattern with
-# no trailing slash, as .claude and /.opencodereview, also takes a symbolic
-# link of that name, which .claude/ does not. The pattern takes the link, not
-# its target, so a link with an owner points into a path with an owner. A line
-# with no owner gives its files no owner.
+# (pull_request_target, issue_comment, workflow_run), runs or reads it. A
+# secret of the repository or of the organization outside an environment has no
+# such guard: a pull_request workflow of a branch reads it before any review. A
+# pattern with no trailing slash, as .claude and /.opencodereview, also takes a
+# symbolic link of that name, which .claude/ does not. The pattern takes the
+# link, not its target, so a link with an owner points into a path with an
+# owner. A line with no owner gives its files no owner.
 /.github/ @Peppy-bot/peppy-super-admin
 
 # The release scripts and the check of the concepts video, and their parts
@@ -69,6 +76,9 @@
 /docs/concepts_video/transcript.toml
 /docs/concepts_video/upload.json
 /docs/concepts_video/voice_durations.json
+/.cargo @Peppy-bot/peppy-super-admin
+/rust-toolchain.toml @Peppy-bot/peppy-super-admin
+/rust-toolchain @Peppy-bot/peppy-super-admin
 
 # The agent files and the rules of the review come after each line with no
 # owner, so that no such line takes their owner.
