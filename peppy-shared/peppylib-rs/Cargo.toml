@@ -80,7 +80,7 @@ pmi = { path = "../peppy-messaging-interface", features = [
 # Raw honez session for wire-level observation in messaging tests (probe
 # accounting). The same source as the honez of pmi, so the test binary shares
 # pmi's honez build instead of compiling a second one.
-honez = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-4" }
+honez = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-5" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # The tests of `lost_output`: a pseudo-terminal that hangs up, and the kill of
