@@ -28,7 +28,7 @@ indexmap = { version = "2.2", features = ["serde"] }
 # Validates the workspace namespace as a honez non-wild key expression so an
 # invalid workspace id can never reach a live session. The same source as the
 # honez of pmi (a release of the fork Peppy-bot/honez).
-honez-keyexpr = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-4" }
+honez-keyexpr = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-5" }
 # `atomic_write::publish_atomic` stages through `NamedTempFile` siblings.
 # Optional, so that the lockfile of a node that vendors this crate has no
 # entry for it.
