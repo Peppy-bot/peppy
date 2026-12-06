@@ -36,8 +36,10 @@
 #   .claude/ also holds the hooks and the permissions of the agents, and
 #   .mcp.json starts processes, on the machine of each developer, as do the
 #   editor settings .vscode (MCP servers, a task when a folder opens, the
-#   command that rust-analyzer runs on each save) and .zed (the tool
-#   permissions of the agent of Zed), at any depth.
+#   command that rust-analyzer runs on each save), .zed (the tool permissions
+#   of the agent of Zed), .idea (the file watchers of the JetBrains IDEs,
+#   which run a program when a file changes) and .helix (the language servers
+#   that Helix starts), at any depth.
 # - /.opencodereview, a directory or a symbolic link, which gives the rules
 #   of each later review.
 #
@@ -92,6 +94,8 @@
 .mcp.json @Peppy-bot/peppy-super-admin
 .vscode @Peppy-bot/peppy-super-admin
 .zed @Peppy-bot/peppy-super-admin
+.idea @Peppy-bot/peppy-super-admin
+.helix @Peppy-bot/peppy-super-admin
 AGENTS.md @Peppy-bot/peppy-super-admin
 CLAUDE.md @Peppy-bot/peppy-super-admin
 CLAUDE.local.md @Peppy-bot/peppy-super-admin
