@@ -34,7 +34,10 @@
 #   of peppy with write access, and the job prepare of parallel-release.yml
 #   runs Claude with the release token: both follow the agent text files.
 #   .claude/ also holds the hooks and the permissions of the agents, and
-#   .mcp.json starts processes, on the machine of each developer.
+#   .mcp.json starts processes, on the machine of each developer, as do the
+#   editor settings .vscode (MCP servers, a task when a folder opens, the
+#   command that rust-analyzer runs on each save) and .zed (the tool
+#   permissions of the agent of Zed), at any depth.
 # - /.opencodereview, a directory or a symbolic link, which gives the rules
 #   of each later review.
 #
@@ -87,6 +90,8 @@
 .claude/ @Peppy-bot/peppy-super-admin
 .claude @Peppy-bot/peppy-super-admin
 .mcp.json @Peppy-bot/peppy-super-admin
+.vscode @Peppy-bot/peppy-super-admin
+.zed @Peppy-bot/peppy-super-admin
 AGENTS.md @Peppy-bot/peppy-super-admin
 CLAUDE.md @Peppy-bot/peppy-super-admin
 CLAUDE.local.md @Peppy-bot/peppy-super-admin
