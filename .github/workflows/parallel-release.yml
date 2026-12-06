@@ -221,7 +221,7 @@ jobs:
         env:
           PLAN: ${{ runner.temp }}/release-plan/release-plan.json
         run: |
-          tag="$(python3 -P -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"])' "$PLAN")"
+          tag="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"])' "$PLAN")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Claude gave this release the version \`$tag\` from the notes it drafted (see the log of the prepare job)." >> "$GITHUB_STEP_SUMMARY"
 
