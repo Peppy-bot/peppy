@@ -8,6 +8,9 @@
 # pull request of a set when no finding of the set is open, but its approval
 # does not count for a file with an owner. The pattern .claude takes a symbolic
 # link of that name, which .claude/ does not.
+#
+# The release scripts of /scripts/ also have an owner: parallel-release.yml
+# runs them in the environment release, which holds the keys of the release.
 /.github/ @Peppy-bot/peppy-super-admin
 .claude/ @Peppy-bot/peppy-super-admin
 .claude @Peppy-bot/peppy-super-admin
@@ -16,3 +19,9 @@ AGENTS.md @Peppy-bot/peppy-super-admin
 CLAUDE.md @Peppy-bot/peppy-super-admin
 CLAUDE.local.md @Peppy-bot/peppy-super-admin
 /.opencodereview/ @Peppy-bot/peppy-super-admin
+/scripts/parallel_release.sh @Peppy-bot/peppy-super-admin
+/scripts/pixi.toml @Peppy-bot/peppy-super-admin
+/scripts/pixi.lock @Peppy-bot/peppy-super-admin
+/scripts/pyproject.toml @Peppy-bot/peppy-super-admin
+/scripts/functions/ @Peppy-bot/peppy-super-admin
+/scripts/run_installer.sh @Peppy-bot/peppy-super-admin
