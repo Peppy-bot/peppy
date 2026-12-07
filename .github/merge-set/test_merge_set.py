@@ -197,10 +197,10 @@ def review(review_id, commit_id, author=REVIEWER, state="APPROVED"):
     return merge_set.Review(id=review_id, author=author, state=state, commit=commit_id)
 
 
-def approval_of(pr, approved_at=None, decision=None):
+def approval_of(pr, approved_at=None, decision=None, merge_set_approved=False):
     """The approval of the reviewer on a pull request: none unless the case
     gives one."""
-    return merge_set.PullRequestApproval(pr, approved_at, decision)
+    return merge_set.PullRequestApproval(pr, approved_at, decision, merge_set_approved)
 
 
 def set_approvals(*pull_requests):
@@ -963,10 +963,13 @@ class TickedBoxesOfAnEdit(unittest.TestCase):
                 merge_set.ticked_boxes_of_edit(edit)
 
     def test_the_answer_names_each_request_and_the_run(self):
-        ticked = merge_set.TickedBoxes("bob", (Action.MERGE, Action.RERUN))
+        ticked = merge_set.TickedBoxes(
+            "bob", (Action.MERGE, Action.APPROVE, Action.RERUN)
+        )
         self.assertEqual(
             merge_set.render_request_received(ticked, SET_NAME, RELAY_RUN_URL),
             f"@bob, the merge-set bot got your request to merge the set `{SET_NAME}` "
+            f"and to approve the pull requests of the set `{SET_NAME}` "
             f"and to re-run the out-of-date CI of the set `{SET_NAME}`. "
             f"[This run]({RELAY_RUN_URL}) acts on it, and the bot reports the result "
             "here.\n",
@@ -2299,10 +2302,68 @@ class Dashboards(unittest.TestCase):
             body,
         )
         self.assertIn(
-            f"The bot acts on a ticked box only for {merge_set.WHO_MAY_ASK}.", body
+            f"The bot acts on Merge and Re-run only for {merge_set.WHO_MAY_ASK}, "
+            f"and on Approve only for {merge_set.WHO_MAY_APPROVE}.",
+            body,
         )
+        self.assertNotIn("merge-set:approve", body)
         self.assertNotIn("merge-set:rerun", body)
         self.assertEqual(merge_set.ticked_actions(body), [])
+
+    def test_a_set_with_unapproved_pull_requests_offers_the_approve_box(self):
+        peppy, nodes = pull_request(PEPPY, 512), pull_request(NODES_HUB, 88)
+        state = set_state(member(PEPPY, peppy), member(NODES_HUB, nodes))
+        one = merge_set.render_set_dashboard(
+            state,
+            reports_by_label(
+                report(peppy),
+                report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
+            ),
+            NO_APPROVAL,
+        )
+        two = merge_set.render_set_dashboard(
+            state,
+            reports_by_label(
+                report(peppy, review=ReviewDecision.REVIEW_REQUIRED),
+                report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
+            ),
+            NO_APPROVAL,
+        )
+        self.assertIn(
+            "- [ ] <!-- merge-set:approve --> Approve the pull requests of this set (1 pull request)",
+            one,
+        )
+        self.assertIn(
+            "- [ ] <!-- merge-set:approve --> Approve the pull requests of this set (2 pull requests)",
+            two,
+        )
+
+    def test_the_approve_box_is_hidden_when_a_bot_approval_cannot_clear_any_pull_request(
+        self,
+    ):
+        peppy = pull_request(PEPPY, 512, draft=True)
+        nodes = pull_request(NODES_HUB, 88)
+        contracts = pull_request(CONTRACTS_HUB, 9)
+        state = set_state(
+            member(PEPPY, peppy), member(NODES_HUB, nodes), member(CONTRACTS_HUB, contracts)
+        )
+        approvals = merge_set.SetApprovals(
+            (
+                approval_of(peppy),
+                approval_of(nodes, commit(NODES_HUB), ReviewDecision.REVIEW_REQUIRED),
+                approval_of(contracts, merge_set_approved=True),
+            )
+        )
+        body = merge_set.render_set_dashboard(
+            state,
+            reports_by_label(
+                report(peppy, review=ReviewDecision.REVIEW_REQUIRED),
+                report(nodes, review=ReviewDecision.REVIEW_REQUIRED),
+                report(contracts, review=ReviewDecision.REVIEW_REQUIRED),
+            ),
+            approvals,
+        )
+        self.assertNotIn("merge-set:approve", body)
 
     def test_each_member_shows_the_ci_of_its_head(self):
         peppy, nodes, contracts = (
@@ -2559,12 +2620,15 @@ class Dashboards(unittest.TestCase):
     def test_the_ticked_boxes_are_read_by_their_marker(self):
         body = (
             "- [x] <!-- merge-set:merge --> Merge the 2 pull requests\n"
+            "- [x] <!-- merge-set:approve --> Approve the pull requests\n"
             "- [X] <!-- merge-set:rerun --> any text\n"
             "- [x] <!-- merge-set:unknown --> ignored\n"
             "- [ ] <!-- merge-set:merge --> unticked\n"
             "- [x] merge-set:merge without a marker\n"
         )
-        self.assertEqual(merge_set.ticked_actions(body), [Action.MERGE, Action.RERUN])
+        self.assertEqual(
+            merge_set.ticked_actions(body), [Action.MERGE, Action.APPROVE, Action.RERUN]
+        )
 
     def test_only_a_user_counts_as_the_one_who_ticked(self):
         self.assertEqual(
@@ -2964,7 +3028,12 @@ class FakeGitHub:
         self.runs = {}
         self.comments = []
         self.permissions = {}
+        self.team_memberships = set()
         self.merge_refusals = {}
+        self.approve_refusals = {}
+        # Pull requests (by label) whose review decision stays REVIEW_REQUIRED
+        # after the merge-set bot approves them, as for a CODEOWNERS file.
+        self.codeowner_pulls = set()
         # Edits made while the sync runs, by comment id: someone ticks a box
         # after the sync read the comment.
         self.edits_during_the_run = {}
@@ -2972,6 +3041,7 @@ class FakeGitHub:
         # right after the merge of a set stopped.
         self.fail_reads_after_a_merge = False
         self.merged = []
+        self.approved = []
         self.reruns = []
         self.sleeps = []
         # The reviews of each pull request, by label.
@@ -2994,6 +3064,9 @@ class FakeGitHub:
     def make_admin(self, login, repositories=merge_set.REPOSITORIES):
         for repository in repositories:
             self.permissions[(repository.name, login)] = "admin"
+
+    def add_team_member(self, team_slug, login):
+        self.team_memberships.add((team_slug.casefold(), login.casefold()))
 
     def set_author(self, pr, login):
         """The pull request as `login` opened it."""
@@ -3163,6 +3236,20 @@ class FakeGitHub:
 
     def permission(self, repository, login):
         return self.permissions.get((repository.name, login), "write")
+
+    def is_team_member(self, team_slug, login):
+        return (team_slug.casefold(), login.casefold()) in self.team_memberships
+
+    def approve(self, pr, body):
+        if pr.label in self.approve_refusals:
+            raise ApiError("POST review", 422, self.approve_refusals[pr.label])
+        self.approved.append((pr.label, pr.head_commit, body))
+        reviews = self.reviews_of.setdefault(pr.label, [])
+        reviews.append(
+            review(len(reviews) + 100, pr.head_commit, author=BOT, state="APPROVED")
+        )
+        if pr.label not in self.codeowner_pulls:
+            self.decisions[pr.label] = ReviewDecision.APPROVED
 
     def merge(self, pr, commit):
         self.test.assertEqual(
@@ -4141,6 +4228,301 @@ class SyncMergedOnItsOwn(unittest.TestCase):
         ]
         sync(self.github)
         self.assertIn("**Ready to merge.**", self.github.dashboard_body(self.nodes))
+
+
+class SyncApprove(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.peppy = self.github.open_pull_request(PEPPY, 512, author="alice")
+        self.nodes = self.github.open_pull_request(NODES_HUB, 88, author="alice")
+        self.github.decisions[self.peppy.label] = ReviewDecision.REVIEW_REQUIRED
+        self.github.decisions[self.nodes.label] = ReviewDecision.REVIEW_REQUIRED
+        sync(self.github)
+
+    def test_a_core_dev_approves_all_unapproved_pull_requests_with_one_tick(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        expected_body = f"Approved for the set `{SET_NAME}`, as @bob asked."
+        self.assertEqual(
+            self.github.approved,
+            [
+                (self.peppy.label, self.peppy.head_commit, expected_body),
+                (self.nodes.label, self.nodes.head_commit, expected_body),
+            ],
+        )
+        self.assertEqual(
+            self.github.reports_on(self.peppy),
+            [
+                f"@bob, the approval of the set `{SET_NAME}`:\n\n"
+                f"- peppy#512 approved at `{self.peppy.head_commit[:7]}`, as @bob asked.\n"
+                f"- nodes-hub#88 approved at `{self.nodes.head_commit[:7]}`, as @bob asked.\n"
+            ],
+        )
+        self.assertIn("**Ready to merge.**", self.github.dashboard_body(self.peppy))
+        self.assertNotIn("merge-set:approve", self.github.dashboard_body(self.peppy))
+
+    def test_a_super_admin_approves_remaining_pull_requests_after_approving_one_natively(
+        self,
+    ):
+        self.github.add_team_member("peppy-super-admin", "carol")
+        self.github.decisions[self.peppy.label] = ReviewDecision.APPROVED
+        sync(self.github)
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="carol")
+        sync(self.github)
+
+        self.assertEqual(
+            self.github.approved,
+            [
+                (
+                    self.nodes.label,
+                    self.nodes.head_commit,
+                    f"Approved for the set `{SET_NAME}`, as @carol asked.",
+                )
+            ],
+        )
+        self.assertEqual(
+            self.github.reports_on(self.peppy),
+            [
+                f"@carol, the approval of the set `{SET_NAME}`:\n\n"
+                "- peppy#512 is already approved.\n"
+                f"- nodes-hub#88 approved at `{self.nodes.head_commit[:7]}`, as @carol asked.\n"
+            ],
+        )
+
+    def test_a_user_outside_the_approval_teams_is_refused(self):
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="alice")
+        sync(self.github)
+
+        self.assertEqual(self.github.approved, [])
+        self.assertEqual(
+            self.github.reports_on(self.peppy),
+            [
+                "@alice, the bot did not approve the pull requests of the set for you: "
+                f"you are not {merge_set.WHO_MAY_APPROVE}.\n"
+            ],
+        )
+        self.assertIn("merge-set:approve", self.github.dashboard_body(self.peppy))
+
+    def test_a_core_dev_cannot_self_approve_their_own_pull_request(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.peppy = self.github.set_author(self.peppy, "bob")
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        self.assertEqual(
+            self.github.approved,
+            [
+                (
+                    self.nodes.label,
+                    self.nodes.head_commit,
+                    f"Approved for the set `{SET_NAME}`, as @bob asked.",
+                )
+            ],
+        )
+        self.assertIn(
+            "- peppy#512 was not approved: @bob opened it.",
+            self.github.reports_on(self.peppy)[0],
+        )
+        self.assertIn(
+            f"- nodes-hub#88 approved at `{self.nodes.head_commit[:7]}`, as @bob asked.",
+            self.github.reports_on(self.peppy)[0],
+        )
+
+    def test_two_approvers_let_the_non_author_approve_the_other_approvers_pull_request(
+        self,
+    ):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.add_team_member("peppy-super-admin", "carol")
+        self.peppy = self.github.set_author(self.peppy, "bob")
+        self.github.tick(self.github.comments_on(self.peppy)[0], Action.APPROVE, "bob")
+        self.github.tick(
+            self.github.comments_on(self.nodes)[0], Action.APPROVE, "carol"
+        )
+        sync(self.github)
+
+        self.assertEqual(
+            self.github.approved,
+            [
+                (
+                    self.peppy.label,
+                    self.peppy.head_commit,
+                    f"Approved for the set `{SET_NAME}`, as @carol asked.",
+                ),
+                (
+                    self.nodes.label,
+                    self.nodes.head_commit,
+                    f"Approved for the set `{SET_NAME}`, as @bob, @carol asked.",
+                ),
+            ],
+        )
+
+    def test_a_refused_user_does_not_block_an_allowed_approver_in_the_same_sync(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.tick(
+            self.github.comments_on(self.peppy)[0], Action.APPROVE, "alice"
+        )
+        self.github.tick(self.github.comments_on(self.nodes)[0], Action.APPROVE, "bob")
+        sync(self.github)
+
+        self.assertEqual(len(self.github.approved), 2)
+        self.assertIn("did not approve", self.github.reports_on(self.peppy)[0])
+        self.assertIn("@bob, the approval of the set", self.github.reports_on(self.nodes)[0])
+
+    def test_drafts_wrong_bases_changes_requested_and_existing_bot_approvals_are_skipped(
+        self,
+    ):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        contracts = self.github.open_pull_request(
+            CONTRACTS_HUB, 9, author="alice", draft=True
+        )
+        launchers = self.github.open_pull_request(
+            LAUNCHERS_HUB, 11, author="alice", base_branch="other"
+        )
+        platform = self.github.open_pull_request(PLATFORM, 52, author="alice")
+        self.github.decisions[contracts.label] = ReviewDecision.REVIEW_REQUIRED
+        self.github.decisions[launchers.label] = ReviewDecision.REVIEW_REQUIRED
+        self.github.decisions[platform.label] = ReviewDecision.CHANGES_REQUESTED
+        self.github.reviews_of[self.nodes.label] = [
+            review(1, self.nodes.head_commit, author=REVIEWER, state="APPROVED")
+        ]
+        sync(self.github)
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        self.assertEqual([item[0] for item in self.github.approved], [self.peppy.label])
+        report_text = self.github.reports_on(self.peppy)[0]
+        self.assertIn("- contracts-hub#9 was not approved: it is a draft.", report_text)
+        self.assertIn(
+            "- launchers-hub#11 was not approved: it targets `other`, not `main`.",
+            report_text,
+        )
+        self.assertIn(
+            "- nodes-hub#88 already has a bot approval and changes a file with a code owner",
+            report_text,
+        )
+        self.assertIn(
+            "- platform#52 was not approved: a reviewer requested changes on it.",
+            report_text,
+        )
+
+    def test_a_pull_request_with_a_code_owner_reports_that_it_still_needs_that_owner(
+        self,
+    ):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.codeowner_pulls.add(self.nodes.label)
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        report_text = self.github.reports_on(self.peppy)[0]
+        self.assertIn(
+            f"- nodes-hub#88 approved at `{self.nodes.head_commit[:7]}`, as @bob asked "
+            "(changes a file with a code owner, so it also needs the approval of that owner).",
+            report_text,
+        )
+        self.assertNotIn("merge-set:approve", self.github.dashboard_body(self.peppy))
+
+    def test_an_api_error_on_one_pull_request_is_reported_and_other_pull_requests_still_approve(
+        self,
+    ):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.approve_refusals[self.peppy.label] = "Commit is not part of the pull request"
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        self.assertEqual([item[0] for item in self.github.approved], [self.nodes.label])
+        report_text = self.github.reports_on(self.peppy)[0]
+        self.assertIn(
+            "- peppy#512 was not approved: Commit is not part of the pull request",
+            report_text,
+        )
+        self.assertIn(
+            f"- nodes-hub#88 approved at `{self.nodes.head_commit[:7]}`, as @bob asked.",
+            report_text,
+        )
+
+    def test_a_merge_set_approval_stays_when_a_new_commit_is_pushed(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        # Simulate pushing a new commit (not a clean base merge) to nodes-hub#88.
+        new_head = commit(NODES_HUB, "pushed-after-approve")
+        self.github.heads[(NODES_HUB.name, SET_NAME)] = new_head
+        pulls = self.github.pulls[NODES_HUB.name]
+        pulls[pulls.index(self.nodes)] = replace(self.nodes, head_commit=new_head)
+        self.github.check_runs_of[(NODES_HUB.name, new_head)] = [
+            CheckRun(2, "test", 15368, True, "success")
+        ]
+        self.github.reviews_of[self.nodes.label].append(
+            review(2, self.nodes.head_commit, author=REVIEWER, state="APPROVED")
+        )
+        sync(self.github)
+
+        # The reviewer's stale approval is dismissed, while merge-set's approval stays.
+        self.assertEqual(len(self.github.dismissals), 1)
+        self.assertEqual(self.github.dismissals[0][1], 2)
+        bot_reviews = [
+            r for r in self.github.reviews_of[self.nodes.label] if r.author == BOT
+        ]
+        self.assertEqual([r.state for r in bot_reviews], ["APPROVED"])
+
+    def test_approve_and_merge_ticked_together_approves_then_merges_the_set(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.tick(self.github.comments_on(self.peppy)[0], Action.APPROVE, "bob")
+        self.github.tick(
+            self.github.comments_on(self.nodes)[0], Action.MERGE, "alice"
+        )
+        sync(self.github)
+
+        self.assertEqual(len(self.github.approved), 2)
+        self.assertEqual(
+            [label for label, _ in self.github.merged],
+            [self.peppy.label, self.nodes.label],
+        )
+
+    def test_rerun_approve_and_merge_together_still_stops_merge_on_stale_ci(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        stale_run = hub_run(
+            NODES_HUB,
+            records=(JobRecord("test", tested_set(peppy=TestedRef(SET_NAME, commit(PEPPY, "old")))),),
+        )
+        self.github.runs[self.nodes.label] = [stale_run]
+        sync(self.github)
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, "bob")
+        nodes_dashboard = self.github.comments_on(self.nodes)[0]
+        self.github.tick(nodes_dashboard, Action.RERUN, "alice")
+        self.github.tick(nodes_dashboard, Action.MERGE, "alice")
+        sync(self.github)
+
+        self.assertEqual(self.github.reruns, [(NODES_HUB.name, stale_run.id)])
+        self.assertEqual(len(self.github.approved), 2)
+        self.assertEqual(self.github.merged, [])
+        self.assertIn("did not merge", self.github.reports_on(self.nodes)[-1])
+
+    def test_a_branch_without_a_pull_request_and_not_required_reviews_are_reported(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.heads[(CONTRACTS_HUB.name, SET_NAME)] = commit(CONTRACTS_HUB)
+        self.github.decisions[self.peppy.label] = ReviewDecision.NOT_REQUIRED
+        sync(self.github)
+        dashboard = self.github.comments_on(self.peppy)[0]
+        self.github.tick(dashboard, Action.APPROVE, login="bob")
+        sync(self.github)
+
+        self.assertEqual([item[0] for item in self.github.approved], [self.nodes.label])
+        report_text = self.github.reports_on(self.peppy)[0]
+        self.assertIn("- peppy#512 needs no approval.", report_text)
+        self.assertIn("contracts-hub has a change on the branch", report_text)
 
 
 class SyncRerun(unittest.TestCase):
@@ -5203,6 +5585,56 @@ class ReviewGateway(unittest.TestCase):
             ],
         )
 
+    def test_an_approval_posts_an_approve_review_for_the_head_commit(self):
+        api = FakeApi({("POST", f"{self.path}/reviews"): {"id": 9}})
+        gateway_of(api).approve(self.pr, "Approved for the set.")
+        self.assertEqual(
+            api.calls,
+            [
+                (
+                    "POST",
+                    f"{self.path}/reviews",
+                    None,
+                    {
+                        "commit_id": self.pr.head_commit,
+                        "event": "APPROVE",
+                        "body": "Approved for the set.",
+                    },
+                )
+            ],
+        )
+
+    def test_team_membership_checks_active_state_caches_and_treats_404_as_false(self):
+        api = FakeApi(
+            {
+                ("GET", "/orgs/Peppy-bot/teams/peppy-core-devs/memberships/bob"): {
+                    "state": "active",
+                    "role": "member",
+                },
+                ("GET", "/orgs/Peppy-bot/teams/peppy-core-devs/memberships/invited"): {
+                    "state": "pending",
+                    "role": "member",
+                },
+                (
+                    "GET",
+                    "/orgs/Peppy-bot/teams/peppy-core-devs/memberships/alice",
+                ): not_found("not a member"),
+                (
+                    "GET",
+                    "/orgs/Peppy-bot/teams/peppy-core-devs/memberships/broken",
+                ): ApiError("GET membership", 403, "Resource not accessible"),
+            }
+        )
+        gateway = gateway_of(api)
+        self.assertTrue(gateway.is_team_member("peppy-core-devs", "bob"))
+        # Cached regardless of case.
+        self.assertTrue(gateway.is_team_member("Peppy-Core-Devs", "BOB"))
+        self.assertFalse(gateway.is_team_member("peppy-core-devs", "invited"))
+        self.assertFalse(gateway.is_team_member("peppy-core-devs", "alice"))
+        with self.assertRaises(ApiError):
+            gateway.is_team_member("peppy-core-devs", "broken")
+        self.assertEqual(len(api.calls), 4)
+
     def test_a_clean_base_merge_of_an_approval_is_checked_once_a_sync(self):
         api = FakeApi({})
         gateway = gateway_of(api)
@@ -5505,6 +5937,7 @@ class RepositoryFacts(unittest.TestCase):
                 "permission-actions: write",
                 "permission-checks: read",
                 "permission-contents: write",
+                "permission-members: read",
                 "permission-pull-requests: write",
                 "permission-statuses: write",
                 "permission-workflows: write",
