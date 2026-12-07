@@ -67,12 +67,13 @@ name: Parallel release
 # tag the definition files of the hubs name.
 #
 # The Linux stages run on RunsOn runners. All but the install-test legs boot a
-# peppy CI image: the x86_64 ones in the shape of the cargo suites of
-# tests.yml with the peppy-ubuntu24 image, the aarch64 ones on
-# `release-arm64` with its arm64 build, peppy-ubuntu24-aarch64 (see the
-# RunsOn org config, .github/runs-on.yml of Peppy-bot/.github-private). The
-# 2 vCPU jobs, prepare, hub-set, publish and live-check, run on demand, never
-# spot. They cost little, and two of them
+# peppy CI image: the x86_64 ones on `ci-16core`, the runner class of the
+# cargo suites of tests.yml, with the peppy-ubuntu24 image, the aarch64 ones
+# on `release-arm64` with its arm64 build, peppy-ubuntu24-aarch64. Each label
+# names a runner class of the RunsOn org config (.github/runs-on.yml of
+# Peppy-bot/.github-private), which sets its size. The jobs on `ci-small`,
+# prepare, hub-set, publish and live-check, run on demand, never spot. They
+# cost little, and two of them
 # act outside the run: prepare can push a docs pull request branch, and
 # publish tags the hubs, creates the release and moves `dev` and `main`.
 # Neither of the two may stop part way and start again.
@@ -153,7 +154,7 @@ jobs:
   # docs pull requests, opens them and comments on them, so it writes contents
   # and pull requests; the checkout keeps it for those pushes.
   prepare:
-    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a/spot=false  # custom Peppy AMI
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
     environment: release
     timeout-minutes: 40
     outputs:
@@ -248,7 +249,7 @@ jobs:
             runner: runs-on=${{ github.run_id }}/runner=release-arm64${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # image (via runner): peppy-ubuntu24-aarch64, custom Peppy AMI
           - name: apptainer-x86_64
             stage: apptainer
-            runner: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=16/ram=32+64/family=c8a+c7a+m8a+m7a/volume=150gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+            runner: runs-on=${{ github.run_id }}/runner=ci-16core/volume=150gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:
@@ -286,7 +287,7 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: runs-on=${{ github.run_id }}/runner=release-arm64${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # image (via runner): peppy-ubuntu24-aarch64, custom Peppy AMI
           - target: x86_64-unknown-linux-gnu
-            runner: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=16/ram=32+64/family=c8a+c7a+m8a+m7a/volume=150gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
+            runner: runs-on=${{ github.run_id }}/runner=ci-16core/volume=150gb:gp3:500mbs:6000iops${{ fromJSON(github.run_attempt) >= 3 && '/spot=false' || '' }}  # custom Peppy AMI
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -401,7 +402,7 @@ jobs:
   # commit, as the hub's own CI checks it.
   hub-set:
     needs: [prepare, build]
-    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a/spot=false  # custom Peppy AMI
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
     environment: release
     timeout-minutes: 30
     outputs:
@@ -490,7 +491,7 @@ jobs:
   # run.
   publish:
     needs: [prepare, build, install-test, install-test-macos, hub-set]
-    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a/spot=false  # custom Peppy AMI
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
     environment: release
     timeout-minutes: 20
     steps:
@@ -570,7 +571,7 @@ jobs:
   # fast-forwarded it.
   live-check:
     needs: [prepare, publish]
-    runs-on: runs-on=${{ github.run_id }}/runner=peppy-ci-ubuntu-24.04-x86_64/image=peppy-ubuntu24/cpu=2/ram=4+8/family=c8a+c7a+m8a+m7a/spot=false  # custom Peppy AMI
+    runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
