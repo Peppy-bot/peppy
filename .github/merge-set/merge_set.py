@@ -22,8 +22,9 @@ reports it:
 - A pull request of a set gets a pending status, so its merge button stays
   blocked, and a comment, the dashboard, that lists every repository of the
   set with the state of the CI run of its head, says what blocks the merge,
-  and holds a "Merge" box, and a "Re-run the out-of-date CI" box while a hub
-  run of the set is out of date.
+  and holds a "Merge" box, an "Approve" box while an open pull request of the
+  set needs an approval that the bot can give, and a "Re-run the out-of-date
+  CI" box while a hub run of the set is out of date.
 
 A pull request of the set that merged before the rest of it, by its own merge
 button or by a merge of the set that stopped part way, stays in the set as
@@ -44,11 +45,19 @@ GitHub merges one pull request at a time, so a merge that fails part way
 leaves the set partly merged: the bot then blocks the pull requests that did
 not merge and reports what merged on every pull request of the set.
 
-The bot acts on a ticked box only for the user who opened every pull request
-of the set and has write access to every repository of it, or for a user with
-the admin role on every repository of the set. The user who ticked a box is
-the one who last edited the dashboard. To any other user who ticks a box, the
-bot answers why it does nothing.
+The bot acts on Merge and Re-run only for the user who opened every pull
+request of the set and has write access to every repository of it, or for a
+user with the admin role on every repository of the set. The bot acts on
+Approve only for an active member of `peppy-core-devs` or `peppy-super-admin`:
+it posts an approving review as the merge-set App on each unapproved open pull
+request of the set that the requester did not open (skipping drafts, pull
+requests targeting another branch, pull requests with changes requested, and
+pull requests that already have a standing bot approval). As for any App
+approval, a pull request that changes a file with a code owner still needs the
+direct approval of that owner, and the bot keeps its own approvals when new
+commits are pushed, matching native human approvals in this organisation. The
+user who ticked a box is the one who last edited the dashboard. To any other
+user who ticks a box, the bot answers why it does nothing.
 
 A user with the admin role on every repository of the set merges it without
 the approvals it lacks, as the rulesets let an admin merge a pull request of
@@ -95,9 +104,10 @@ build is not uploaded yet waits for it in that first job.
 The OpenCodeReview review (in peppy-superproject) reviews the pull
 requests of a set in one run. Its GitHub App, the reviewer, keeps one summary
 comment on each pull request, with the open findings and the link to the
-review, and approves each pull request of the set when no finding of the set is
-open. The last section of the dashboard of a set, "OpenCodeReview", shows the
-pull requests that the reviewer approved, as the reviews and the review
+review, and approves each pull request of the set opened by a member of
+`peppy-core-devs` or `peppy-super-admin` when no blocking finding of the set
+is open. The last section of the dashboard of a set, "OpenCodeReview", shows
+the pull requests that the reviewer approved, as the reviews and the review
 decision of GitHub give them. The dashboard of a pull request that is alone has
 no such section: GitHub shows the approvals of a pull request that its own
 merge button merges. When the head of a pull request moves away from the commit
@@ -106,7 +116,7 @@ the `merge-set` status of the new head, unless the head differs from that
 commit by a clean merge of its base alone. It does so for a pull request that
 is in no set too (one from a fork, or from a branch that no set is named
 after), which the reviewer reviews alone and can approve. The bot never
-dismisses the review of a person.
+dismisses the review of a person or an approval of the merge-set App.
 
 GitHub sends every event of each repository of a set to the webhook of the
 merge-set App (webhook.py, in AWS Lambda), which hands it to the relay
@@ -150,7 +160,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -1691,6 +1701,7 @@ DASHBOARD_MARKER = "<!-- peppy-merge-set -->"
 
 class Action(Enum):
     MERGE = "merge"
+    APPROVE = "approve"
     RERUN = "rerun"
 
 
@@ -1741,12 +1752,47 @@ def ci_cell(member: Member, reports: Mapping[str, PullRequestReport]) -> str:
     return f"[{ci.state.value}]({ci.url})"
 
 
+def approvable_pull_requests(
+    state: SetState,
+    reports: Mapping[str, PullRequestReport],
+    approvals: SetApprovals,
+) -> list[PullRequest]:
+    """The open pull requests of the set that need an approving review and
+    have no standing approval of the reviewer or of the merge-set bot yet. A
+    pull request that already has a standing bot approval and still needs a
+    review changes a file with a code owner, so a bot approval does not clear
+    it."""
+    by_label = {
+        approval.pull_request.label: approval for approval in approvals.pull_requests
+    }
+    approvable = []
+    for member in state.members:
+        pull_request = member.pull_request
+        if (
+            pull_request is None
+            or pull_request.draft
+            or pull_request.base_branch != pull_request.repository.integration_branch
+        ):
+            continue
+        report = reports[pull_request.label]
+        if report.review is not ReviewDecision.REVIEW_REQUIRED:
+            continue
+        known = by_label.get(pull_request.label)
+        if known is not None and (
+            known.approved_at is not None or known.merge_set_approved
+        ):
+            continue
+        approvable.append(pull_request)
+    return approvable
+
+
 def render_set_dashboard(
     state: SetState, reports: Mapping[str, PullRequestReport], approvals: SetApprovals
 ) -> str:
     """The dashboard of a set. Reports are keyed by pull request label. Its
     last section shows the approvals of the reviewer."""
     blockers = set_blockers(state, reports)
+    approvable_count = len(approvable_pull_requests(state, reports, approvals))
     stale_run_count = len(stale_runs(reports))
     lines = [
         DASHBOARD_MARKER,
@@ -1757,8 +1803,9 @@ def render_set_dashboard(
             "merge together: the CI of each hub pull request tests it with the "
             "branches of the set in peppy and in the other hubs, and the "
             "`merge-set` check keeps the merge button of each one blocked. Tick "
-            "the first box below to merge all of them. The bot acts on a ticked "
-            f"box only for {WHO_MAY_ASK}."
+            "the first box below to merge all of them. The bot acts on Merge "
+            f"and Re-run only for {WHO_MAY_ASK}, and on Approve only for "
+            f"{WHO_MAY_APPROVE}."
         ),
         "",
         "| Repository | Pull request | Head | CI | State |",
@@ -1784,6 +1831,18 @@ def render_set_dashboard(
             ),
         ]
     )
+    if approvable_count:
+        unapproved = (
+            "1 pull request"
+            if approvable_count == 1
+            else f"{approvable_count} pull requests"
+        )
+        lines.append(
+            box_line(
+                Action.APPROVE,
+                f"Approve the pull requests of this set ({unapproved})",
+            )
+        )
     if stale_run_count:
         runs = "1 run" if stale_run_count == 1 else f"{stale_run_count} runs"
         lines.append(
@@ -1975,14 +2034,20 @@ def parse_reviews(items: Sequence[Mapping]) -> list[Review]:
     ]
 
 
-def reviewer_approvals(reviews: Sequence[Review]) -> list[Review]:
-    """The approvals of the reviewer that stand, oldest first: GitHub counts
-    each one until it is dismissed."""
+def standing_approvals_of(reviews: Sequence[Review], login: str) -> list[Review]:
+    """The approvals of `login` that stand, oldest first: GitHub counts each
+    one until it is dismissed."""
     return [
         review
         for review in reviews
-        if review.author == REVIEWER_LOGIN and review.state == "APPROVED"
+        if review.author == login and review.state == "APPROVED"
     ]
+
+
+def reviewer_approvals(reviews: Sequence[Review]) -> list[Review]:
+    """The approvals of the reviewer that stand, oldest first: GitHub counts
+    each one until it is dismissed."""
+    return standing_approvals_of(reviews, REVIEWER_LOGIN)
 
 
 # Whether the head of a repository differs from a commit by a clean merge of
@@ -2026,7 +2091,8 @@ def dismissal_message(pull_request: PullRequest) -> str:
 
 @dataclass(frozen=True)
 class PullRequestApproval:
-    """The approval of the reviewer on one open pull request of the set."""
+    """The approval of the reviewer on one open pull request of the set, and
+    whether the merge-set bot also holds a standing approval on it."""
 
     pull_request: PullRequest
     # The commit of the approval of the reviewer that stands, as the reviews
@@ -2036,6 +2102,9 @@ class PullRequestApproval:
     # pull request that changes a file with a code owner still needs the
     # approval of that owner. None without an approval of the reviewer.
     decision: ReviewDecision | None
+    # True when the merge-set App holds a standing approving review on this
+    # pull request.
+    merge_set_approved: bool = False
 
 
 @dataclass(frozen=True)
@@ -2133,12 +2202,18 @@ WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 ADMIN_PERMISSION = "admin"
 # The permission of a user who is no collaborator of the repository.
 NO_PERMISSION = "none"
-# The users the bot acts for when they tick a box, as the dashboard and the
-# refusals word it.
+# The teams of the organisation whose active members may tick Approve to
+# approve the pull requests of a set together.
+APPROVAL_TEAMS = ("peppy-core-devs", "peppy-super-admin")
+# The users the bot acts for when they tick Merge or Re-run, as the dashboard
+# and the refusals word it.
 WHO_MAY_ASK = (
     "the user who opened every pull request of the set and has write access "
     "to every repository of it, or an admin of every repository of the set"
 )
+# The users the bot acts for when they tick Approve, as the dashboard and the
+# refusals word it.
+WHO_MAY_APPROVE = "a member of `peppy-core-devs` or `peppy-super-admin`"
 
 
 def is_admin_of_the_set(state: SetState, permissions: Mapping[Repository, str]) -> bool:
@@ -2421,6 +2496,86 @@ def render_access_refusal(action: Action, refusals: Mapping[str, AccessRefusal])
     return "\n\n".join(lines) + "\n"
 
 
+def render_approval_access_refusal(logins: Sequence[str]) -> str:
+    lines = [
+        f"@{login}, the bot did not approve the pull requests of the set for you: "
+        f"you are not {WHO_MAY_APPROVE}."
+        for login in logins
+    ]
+    return "\n\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class ApprovalEntry:
+    """The result of a set approval request for one member of the set."""
+
+    text: str
+    # The label and refreshed review decision of a pull request that the bot
+    # approved; None when the bot did not approve it.
+    label: str | None = None
+    decision: ReviewDecision | None = None
+
+
+def approvers_for(
+    pull_request: PullRequest, requesters: Sequence[str]
+) -> list[str]:
+    """The requesters who did not open the pull request, so they may approve
+    it."""
+    author = (pull_request.author or "").casefold()
+    return [
+        requester for requester in requesters if requester.casefold() != author
+    ]
+
+
+def approval_review_body(set_name: str, approvers: Sequence[str]) -> str:
+    return f"Approved for the set `{set_name}`, as {mention(approvers)} asked."
+
+
+def pre_approval_skip_text(
+    pull_request: PullRequest,
+    report: PullRequestReport,
+    requesters: Sequence[str],
+    approvers: Sequence[str],
+    reviews: Sequence[Review],
+    bot_login: str,
+) -> str | None:
+    """Why the bot skips approving `pull_request`; None when the bot should
+    post an approving review."""
+    label = pull_request.label
+    if report.review is ReviewDecision.APPROVED:
+        return f"{label} is already approved."
+    if report.review is ReviewDecision.NOT_REQUIRED:
+        return f"{label} needs no approval."
+    if not approvers:
+        return f"{label} was not approved: {mention(requesters)} opened it."
+    if pull_request.draft:
+        return f"{label} was not approved: it is a draft."
+    if pull_request.base_branch != pull_request.repository.integration_branch:
+        return (
+            f"{label} was not approved: it targets `{pull_request.base_branch}`, "
+            f"not `{pull_request.repository.integration_branch}`."
+        )
+    if report.review is ReviewDecision.CHANGES_REQUESTED:
+        return f"{label} was not approved: a reviewer requested changes on it."
+    if standing_approvals_of(reviews, bot_login) or reviewer_approvals(reviews):
+        return (
+            f"{label} already has a bot approval and changes a file with a code "
+            "owner, so it needs the approval of that owner."
+        )
+    return None
+
+
+def render_approval_report(
+    set_name: str, requesters: Sequence[str], entries: Sequence[ApprovalEntry]
+) -> str:
+    lines = [
+        f"{mention(requesters)}, the approval of the set `{set_name}`:",
+        "",
+        *(f"- {entry.text}" for entry in entries),
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def render_rerun_report(
     requesters: Sequence[str],
     set_name: str,
@@ -2600,6 +2755,7 @@ class GitHubGateway:
         self.bypasses: dict[tuple[str, int], RulesetBypass] = {}
         self.app_ids: dict[str, int | None] = {}
         self.permissions: dict[tuple[str, str], str] = {}
+        self.team_memberships: dict[tuple[str, str], bool] = {}
         self.ci_workflows: dict[str, frozenset[int]] = {}
 
     # Reading the set.
@@ -2917,6 +3073,28 @@ class GitHubGateway:
             self.permissions[key] = read_permission(self.api, repository, login)
         return self.permissions[key]
 
+    def is_team_member(self, team_slug: str, login: str) -> bool:
+        """Whether `login` is an active member of `team_slug` in the
+        organisation."""
+        key = (team_slug.casefold(), login.casefold())
+        if key not in self.team_memberships:
+            self.team_memberships[key] = read_team_membership(
+                self.api, team_slug, login
+            )
+        return self.team_memberships[key]
+
+    def approve(self, pull_request: PullRequest, body: str) -> None:
+        path = pull_request_path(pull_request.repository, pull_request.number)
+        self.api.request(
+            "POST",
+            f"{path}/reviews",
+            body={
+                "commit_id": pull_request.head_commit,
+                "event": "APPROVE",
+                "body": body,
+            },
+        )
+
     def merge(self, pull_request: PullRequest, commit: MergeCommit) -> str:
         """Merge the pull request at its head commit, and return the merge
         commit. A call that fails is checked against the pull request: GitHub
@@ -2994,6 +3172,24 @@ def read_permission(api: GitHubApi, repository: Repository, login: str) -> str:
             raise
         return NO_PERMISSION
     return response["permission"]
+
+
+def read_team_membership(api: GitHubApi, team_slug: str, login: str) -> bool:
+    """Whether `login` is an active member of `team_slug` in the organisation.
+    GitHub answers 404 when the user is not a member of the team, and 200 with
+    state `pending` for an invitation that is not yet accepted."""
+    try:
+        response = api.request(
+            "GET",
+            f"/orgs/{resolve.ORGANISATION}/teams/"
+            f"{urllib.parse.quote(team_slug, safe='')}/memberships/"
+            f"{urllib.parse.quote(login, safe='')}",
+        )
+    except ApiError as error:
+        if error.status != 404:
+            raise
+        return False
+    return isinstance(response, Mapping) and response.get("state") == "active"
 
 
 def github_remote(repository: Repository) -> str:
@@ -3479,6 +3675,102 @@ def rerun_out_of_date(
     )
 
 
+def is_set_approver(gateway: GitHubGateway, login: str) -> bool:
+    """Whether `login` is an active member of one of APPROVAL_TEAMS."""
+    return any(gateway.is_team_member(team, login) for team in APPROVAL_TEAMS)
+
+
+def approve_member(
+    gateway: GitHubGateway,
+    state: SetState,
+    member: Member,
+    reports: Mapping[str, PullRequestReport],
+    requesters: Sequence[str],
+) -> ApprovalEntry:
+    count_text = pull_request_count_text(state.name, member)
+    if count_text is not None:
+        return ApprovalEntry(count_text)
+    pull_request = member.pull_request
+    report = reports[pull_request.label]
+    approvers = approvers_for(pull_request, requesters)
+    reviews = (
+        gateway.reviews(pull_request)
+        if report.review is ReviewDecision.REVIEW_REQUIRED
+        else ()
+    )
+    skip = pre_approval_skip_text(
+        pull_request, report, requesters, approvers, reviews, gateway.bot_login
+    )
+    if skip is not None:
+        return ApprovalEntry(skip)
+    try:
+        gateway.approve(pull_request, approval_review_body(state.name, approvers))
+    except ApiError as error:
+        return ApprovalEntry(
+            f"{pull_request.label} was not approved: {error.message}"
+        )
+    decision = gateway.review_decision(pull_request)
+    approved_text = (
+        f"{pull_request.label} approved at `{short(pull_request.head_commit)}`, "
+        f"as {mention(approvers)} asked"
+    )
+    if decision is ReviewDecision.REVIEW_REQUIRED:
+        return ApprovalEntry(
+            f"{approved_text} (changes a file with a code owner, so it also needs "
+            "the approval of that owner).",
+            label=pull_request.label,
+            decision=decision,
+        )
+    return ApprovalEntry(
+        f"{approved_text}.", label=pull_request.label, decision=decision
+    )
+
+
+def approve_the_set(
+    gateway: GitHubGateway,
+    state: SetState,
+    reports: Mapping[str, PullRequestReport],
+    request: Request,
+    requesters: Sequence[str],
+) -> dict[str, ReviewDecision]:
+    entries = [
+        approve_member(gateway, state, member, reports, requesters)
+        for member in state.members
+    ]
+    gateway.create_comment(
+        request.dashboard.pull_request,
+        render_approval_report(state.name, requesters, entries),
+    )
+    return {
+        entry.label: entry.decision
+        for entry in entries
+        if entry.label is not None and entry.decision is not None
+    }
+
+
+def apply_approval_decisions(
+    reports: Mapping[str, PullRequestReport],
+    decisions: Mapping[str, ReviewDecision],
+) -> dict[str, PullRequestReport]:
+    """Update the review decision of each pull request that Approve approved,
+    keeping the checks and staleness that Re-run saw before it ran."""
+    updated = dict(reports)
+    for label, decision in decisions.items():
+        if label not in updated:
+            continue
+        report = updated[label]
+        updated[label] = replace(
+            report,
+            review=decision,
+            unbypassed_approval_rulesets=(
+                report.unbypassed_approval_rulesets
+                if decision is ReviewDecision.REVIEW_REQUIRED
+                else ()
+            ),
+        )
+    return updated
+
+
 def handle_requests(
     gateway: GitHubGateway,
     state: SetState,
@@ -3487,17 +3779,44 @@ def handle_requests(
     run_url: str,
 ) -> None:
     """Act on each action once, for the first user who asked for it and whom
-    the bot acts for: an admin of every repository of the set, or the user
-    who opened every pull request of the set and has write access to every
-    repository of it. Every other user who asked for it gets the reason the
-    bot does not act for them, and the reports name the users it acts for
-    alone. The re-run goes first. Both actions read the reports from before
-    the re-run, so a merge asked for at the same time stops on the CI that
-    the re-run finds out of date."""
+    the bot acts for: for Merge and Re-run, an admin of every repository of
+    the set or the user who opened every pull request of the set and has write
+    access to every repository of it; for Approve, an active member of
+    `peppy-core-devs` or `peppy-super-admin`. Every other user who asked for
+    it gets the reason the bot does not act for them, and the reports name the
+    users it acts for alone. Re-run goes first, then Approve, then Merge.
+    Merge sees the review decisions that Approve updated, and keeps the
+    reports from before Re-run so a merge asked for at the same time stops on
+    the CI that Re-run finds out of date."""
     reports = read_reports(gateway, state)
-    for action in (Action.RERUN, Action.MERGE):
+    for action in (Action.RERUN, Action.APPROVE, Action.MERGE):
         asked = [request for request in requests if request.action is action]
         if not asked:
+            continue
+        if action is Action.APPROVE:
+            refused_logins = [
+                login
+                for login in requesters_of(asked)
+                if not is_set_approver(gateway, login)
+            ]
+            if refused_logins:
+                refused = next(
+                    request for request in asked if request.requester in refused_logins
+                )
+                gateway.create_comment(
+                    refused.dashboard.pull_request,
+                    render_approval_access_refusal(refused_logins),
+                )
+            allowed = [
+                request for request in asked if request.requester not in refused_logins
+            ]
+            if not allowed:
+                continue
+            decisions = approve_the_set(
+                gateway, state, reports, allowed[0], requesters_of(allowed)
+            )
+            if decisions:
+                reports = apply_approval_decisions(reports, decisions)
             continue
         refusals = access_refusals(gateway, state, requesters_of(asked))
         if refusals:
@@ -3556,7 +3875,8 @@ def dismiss_stale_approvals(
 def read_pull_request_approval(
     gateway: GitHubGateway, pull_request: PullRequest
 ) -> PullRequestApproval:
-    approvals = reviewer_approvals(gateway.reviews(pull_request))
+    reviews = gateway.reviews(pull_request)
+    approvals = reviewer_approvals(reviews)
     approved_at = approvals[-1].commit if approvals else None
     return PullRequestApproval(
         pull_request=pull_request,
@@ -3564,6 +3884,7 @@ def read_pull_request_approval(
         decision=(
             gateway.review_decision(pull_request) if approved_at is not None else None
         ),
+        merge_set_approved=bool(standing_approvals_of(reviews, gateway.bot_login)),
     )
 
 
@@ -3697,6 +4018,8 @@ def request_text(action: Action, set_name: str) -> str:
     match action:
         case Action.MERGE:
             return f"merge the set `{set_name}`"
+        case Action.APPROVE:
+            return f"approve the pull requests of the set `{set_name}`"
         case Action.RERUN:
             return f"re-run the out-of-date CI of the set `{set_name}`"
 

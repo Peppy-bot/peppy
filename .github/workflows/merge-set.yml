@@ -71,12 +71,14 @@ jobs:
 
       # Everything the bot reads and writes, in every repository of a set:
       # contents to merge, and to fetch the commits of a branch that merged
-      # its base in, whose merge git checks; pull requests for the merge-set
-      # comments, the reviews and the dismissal of a stale approval of the
-      # reviewer, statuses for the gate, checks for the required checks,
-      # actions for the set records and the re-runs, and workflows because
-      # GitHub refuses an App the merge of a pull request that changes
-      # .github/workflows/ without it.
+      # its base in, whose merge git checks; members to read the team
+      # memberships of peppy-core-devs and peppy-super-admin for set approvals;
+      # pull requests for the merge-set comments, the reviews, the approvals
+      # of a set and the dismissal of a stale approval of the reviewer;
+      # statuses for the gate; checks for the required checks; actions for the
+      # set records and the re-runs; and workflows because GitHub refuses an
+      # App the merge of a pull request that changes .github/workflows/ without
+      # it.
       - name: Make the merge-set token
         id: token
         uses: actions/create-github-app-token@v3.3.0
@@ -88,6 +90,7 @@ jobs:
           permission-actions: write
           permission-checks: read
           permission-contents: write
+          permission-members: read
           permission-pull-requests: write
           permission-statuses: write
           permission-workflows: write
