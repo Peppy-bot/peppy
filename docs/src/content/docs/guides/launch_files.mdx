@@ -718,7 +718,6 @@ components: [
         adjustments: [
           {
             target: "backbone_inst",              // an instance the launcher's deployments define
-            set_arguments: { upstream_mode: "joints" },
             set_links: { collision_ctrl: { vacant: "the KER never produces governor_control" } },
             unset_links: ["leader_left_arm"],
           },

@@ -2796,7 +2796,7 @@ mod tests {
             r#"{
                 target: "backbone_inst",
                 when: { commander: "xr_commander" },
-                set_arguments: { upstream_mode: "pose" },
+                set_arguments: { follower_state_rate_hz: 8 },
                 set_links: { collision_ctrl: { vacant: "no producer here" } },
                 add_links: { recorder: ["recorder_inst"] },
                 unset_links: ["leader_left_arm_pose"],

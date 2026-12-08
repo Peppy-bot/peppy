@@ -867,7 +867,7 @@ fn guards_skip_and_absent_targets_skip() {
                   options: { web: { deployments: [] }, xr: {
                       fragments: ["fragments/xr.json5"],
                       adjustments: [
-                          { target: "backbone_inst", set_arguments: { upstream_mode: "pose" } },
+                          { target: "backbone_inst", set_arguments: { follower_state_rate_hz: 8 } },
                       ],
                   } } },
                 { name: "recorder", cardinality: "zero_or_one",
