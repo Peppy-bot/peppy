@@ -995,8 +995,8 @@ peppy stack resolve physical --join so101:alpha --with xr_commander,alpha.robot_
 components: robot_control=(off)  teleop=xr_commander
 copy alpha: robot=so101  robot_commander=none  recorder=lerobot_recorder  camera_rig=(off)
 adjustments applied:
-  alpha_backbone_inst.arguments.upstream_mode: "joints" -> "pose"  (so101/fragments/so101.json5)
-  alpha_backbone_inst.links.leader_pose: {"vacant":"upstream_mode joints: arm commands arrive on the joint slot"} -> "headset_inst/right_arm"  (so101/fragments/so101.json5)
+  alpha_backbone_inst.links.leader_gripper: + headset_inst/right_gripper  (so101/fragments/so101.json5)
+  alpha_backbone_inst.links.leader_pose: + headset_inst/right_arm  (so101/fragments/so101.json5)
   headset_inst.links.recorder: + alpha_recorder_inst  (physical.json5, option `robot.so101`, copy `alpha`)
   alpha_recorder_inst.arguments.robot_type: (absent) -> "so101"  (physical.json5, option `robot.so101`)
 adjustments skipped:
