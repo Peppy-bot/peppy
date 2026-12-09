@@ -451,7 +451,7 @@ impl ResourcePolicies {
     pub fn blob_mime_type(&self) -> Option<&'static str> {
         self.representation
             .as_ref()
-            .map(|representation| representation.image.mime_type())
+            .map(|representation| representation.codec().mime_type())
     }
 
     /// The policies that shape the snapshot a read serves.
@@ -910,6 +910,17 @@ mod tests {
                 r#"{
                     "image": "png16",
                     "fields": { "data": "frame", "encoding": "encoding", "width": "w", "height": "h" }
+                }"#,
+            )
+            .expect("a representation"),
+        );
+        assert_eq!(policies.blob_mime_type(), Some("image/png"));
+        policies.representation = Some(
+            serde_json::from_str(
+                r#"{
+                    "image": "png",
+                    "grid": "occupancy",
+                    "fields": { "data": "cells", "width": "columns", "height": "rows", "cell_size": "cell_size_m" }
                 }"#,
             )
             .expect("a representation"),

@@ -11,9 +11,9 @@ use peppy_mcp_catalog::DeclaredMembers;
 pub use parse::PeppyMcpExposureParser;
 pub use peppy_mcp_catalog::{
     ActionExposure, ActionOperation, DaemonInterfaceRef, ExposureManifest, ExposureTarget,
-    FreshnessPolicy, GoalBound, ImageCodec, ImageFieldMap, ImageRepresentation, JpegQuality, MaxHz,
-    McpExposure, OversizePolicy, PinnedContractRef, PublicName, RestrictBounds, ServerIdentity,
-    ServiceExposure, ServiceOperation, TargetSource, TopicExposure, UpdatePolicy,
+    FreshnessPolicy, GoalBound, ImageCodec, ImageRepresentation, JpegQuality, MaxHz, McpExposure,
+    OversizePolicy, PinnedContractRef, PublicName, RestrictBounds, ServerIdentity, ServiceExposure,
+    ServiceOperation, TargetSource, TopicExposure, UpdatePolicy,
 };
 
 /// The members of `contract` as the MCP catalog validates an exposure

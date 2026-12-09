@@ -5,22 +5,27 @@
 //! of a service exposed under a representation. It transcodes
 //! image-carrying snapshots to the declared codec: under `jpeg`, colour
 //! frames as they are and 16-bit depth frames as a greyscale picture; under
-//! `png16`, 16-bit single-channel frames such as a depth map losslessly.
-//! It then splits the snapshot into the content a read serves: the document,
-//! which is the message as JSON, and under a representation the blob, which
-//! is the encoded frame the document then leaves out. It enforces
-//! `max_result_bytes` on that content, downscaling or rejecting oversize
-//! snapshots as the exposure declares.
+//! `png16`, 16-bit single-channel frames such as a depth map losslessly;
+//! under `png`, a grid of cells as a picture in RViz's map or costmap
+//! colours. It then splits the snapshot into the content a read serves: the
+//! document, which is the message as JSON, and under a representation the
+//! blob, which is the encoded picture the document then leaves out. It
+//! enforces `max_result_bytes` on that content, downscaling or rejecting
+//! oversize snapshots as the exposure declares: a frame is resampled, and a
+//! grid is reduced cell by cell and drawn again.
 
 use crate::error::PublishError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ExtendedColorType, GrayImage, ImageFormat, Luma, RgbImage};
+use image::{
+    DynamicImage, EncodableLayout, ExtendedColorType, GrayImage, ImageBuffer, ImageFormat, Luma,
+    PixelWithColorType, Rgb, RgbImage,
+};
 use peppy_mcp_catalog::{
-    ContentPolicies, DepthRange, ImageCodec, ImageFieldMap, ImageRepresentation, OversizePolicy,
-    ResourcePolicies,
+    ContentPolicies, DepthRange, FrameCodec, FrameFields, GridFields, GridMapping, ImageCodec,
+    ImageRepresentation, JpegQuality, OversizePolicy, ResourcePolicies,
 };
 use serde_json::Value;
 use std::borrow::Cow;
@@ -36,6 +41,29 @@ pub(crate) const DOCUMENT_MIME_TYPE: &str = "application/json";
 /// Downscaling halves dimensions until the snapshot fits; below this edge
 /// length it gives up and rejects instead of serving unrecognizable thumbnails.
 const MIN_DOWNSCALE_EDGE: u32 = 16;
+
+/// The lowest `occupancy` value a halved map counts as occupied:
+/// `nav2_map_server`'s map saver default `occupied_thresh_default` of 0.65
+/// (`map_saver.cpp`), in the 0 to 100 of the cells.
+const OCCUPIED_THRESHOLD: u8 = 65;
+
+/// The colour RViz draws an unknown cell in, -1 (255 as a byte), in the map
+/// and the costmap palettes.
+const UNKNOWN_COLOUR: [u8; 3] = [0x70, 0x89, 0x86];
+
+/// The colour RViz draws the values 101 to 127 in, which neither palette
+/// gives a meaning.
+const ILLEGAL_POSITIVE_COLOUR: [u8; 3] = [0, 255, 0];
+
+/// The colour a cost of 0, free space, is drawn in: white, the free colour
+/// of the map palette. RViz draws it transparent over the map.
+const FREE_COST_COLOUR: [u8; 3] = [255, 255, 255];
+
+/// The colour RViz draws an inscribed cost (253, published as 99) in.
+const INSCRIBED_COST_COLOUR: [u8; 3] = [0, 255, 255];
+
+/// The colour RViz draws a lethal cost (254, published as 100) in.
+const LETHAL_COST_COLOUR: [u8; 3] = [255, 0, 255];
 
 /// Encoding labels that already carry JPEG bytes and pass through untouched.
 const JPEG_ENCODINGS: [&str; 2] = ["mjpeg", "jpeg"];
@@ -56,7 +84,7 @@ const TRANSCODED_PNG_ENCODING: &str = "png";
 const U16_ENCODINGS: [&str; 3] = ["z16", "mono16", "16UC1"];
 
 /// A 16-bit image in memory, before it is encoded as PNG.
-type Luma16Image = image::ImageBuffer<Luma<u16>, Vec<u16>>;
+type Luma16Image = ImageBuffer<Luma<u16>, Vec<u16>>;
 
 /// The content of one snapshot, as a read serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +110,7 @@ impl Blob {
     /// of its encoded frame.
     fn new(representation: &ImageRepresentation, base64: String) -> Self {
         Self {
-            codec: representation.image,
+            codec: representation.codec(),
             base64,
         }
     }
@@ -116,23 +144,74 @@ pub(crate) fn listed_mime_type(policies: &ResourcePolicies) -> &'static str {
 }
 
 /// Applies the representation policy and the size policy to a message,
-/// returning the content a read or a tool call serves.
+/// returning the content a read or a tool call serves. A grid of no cells
+/// is the document alone, without the member that carries the cells.
 pub(crate) fn apply_content_policies(
     policies: ContentPolicies<'_>,
     mut value: Value,
 ) -> Result<SnapshotContent, PublishError> {
-    let content = match policies.representation {
-        Some(representation) => {
-            match representation.image {
-                ImageCodec::Raw => {}
-                ImageCodec::Jpeg => transcode_jpeg(representation, &mut value)?,
-                ImageCodec::Png16 => transcode_png16(&representation.fields, &mut value)?,
-            }
-            let frame = take_frame(&mut value, &representation.fields)?;
-            SnapshotContent::new(&value, Some(Blob::new(representation, frame)))
-        }
-        None => SnapshotContent::new(&value, None),
+    let Some(representation) = policies.representation else {
+        return fit(
+            policies,
+            SnapshotContent::new(&value, None),
+            refuse_oversize,
+        );
     };
+    match representation {
+        ImageRepresentation::Frame {
+            codec,
+            quality,
+            depth_range,
+            fields,
+        } => {
+            match codec {
+                FrameCodec::Raw => {}
+                FrameCodec::Jpeg => transcode_jpeg(fields, *quality, *depth_range, &mut value)?,
+                FrameCodec::Png16 => transcode_png16(fields, &mut value)?,
+            }
+            let frame = take_frame(&mut value, &fields.data)?;
+            let content = SnapshotContent::new(&value, Some(Blob::new(representation, frame)));
+            fit(policies, content, |content, limit| {
+                match Downscale::of(*codec, *quality) {
+                    Some(downscale) => downscale_frame_to_fit(
+                        &downscale,
+                        representation,
+                        fields,
+                        value,
+                        content,
+                        limit,
+                    ),
+                    None => refuse_oversize(content, limit),
+                }
+            })
+        }
+        ImageRepresentation::Grid { grid, fields } => {
+            let grid = read_grid(*grid, fields, &value)?;
+            remove_field(&mut value, &fields.data);
+            if grid.is_empty() {
+                return fit(
+                    policies,
+                    SnapshotContent::new(&value, None),
+                    refuse_oversize,
+                );
+            }
+            let picture = grid.picture()?;
+            let content = SnapshotContent::new(&value, Some(Blob::new(representation, picture)));
+            fit(policies, content, |content, limit| {
+                downscale_grid_to_fit(grid, representation, fields, value, content, limit)
+            })
+        }
+    }
+}
+
+/// `content` when it fits `max_result_bytes`. Content over the limit is
+/// what `downscale` makes of it under `on_oversize: "downscale"`, and the
+/// oversize error under any other policy.
+fn fit(
+    policies: ContentPolicies<'_>,
+    content: SnapshotContent,
+    downscale: impl FnOnce(SnapshotContent, u64) -> Result<SnapshotContent, PublishError>,
+) -> Result<SnapshotContent, PublishError> {
     let Some(limit) = policies.max_result_bytes else {
         return Ok(content);
     };
@@ -140,20 +219,22 @@ pub(crate) fn apply_content_policies(
     if content.size() <= limit {
         return Ok(content);
     }
-    let oversize = PublishError::Oversize {
+    if policies.on_oversize != Some(OversizePolicy::Downscale) {
+        return refuse_oversize(content, limit);
+    }
+    downscale(content, limit)
+}
+
+/// The error of `content`, which exceeds `limit`.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "`fit` takes it as the downscale of content that does not shrink"
+)]
+fn refuse_oversize(content: SnapshotContent, limit: u64) -> Result<SnapshotContent, PublishError> {
+    Err(PublishError::Oversize {
         size: content.size(),
         limit,
-    };
-    if policies.on_oversize != Some(OversizePolicy::Downscale) {
-        return Err(oversize);
-    }
-    let Some(representation) = policies.representation else {
-        return Err(oversize);
-    };
-    let Some(downscale) = Downscale::of(representation) else {
-        return Err(oversize);
-    };
-    downscale_to_fit(&downscale, representation, value, content, limit)
+    })
 }
 
 /// The content a service tool answers under its policies: as
@@ -168,7 +249,7 @@ pub(crate) fn apply_response_policies(
     let Some(representation) = policies.representation else {
         return apply_content_policies(policies, value);
     };
-    let data = &representation.fields.data;
+    let data = representation.data();
     let no_frame = value
         .get(data)
         .and_then(Value::as_str)
@@ -176,9 +257,7 @@ pub(crate) fn apply_response_policies(
     if !no_frame {
         return apply_content_policies(policies, value);
     }
-    if let Some(object) = value.as_object_mut() {
-        object.shift_remove(data);
-    }
+    remove_field(&mut value, data);
     apply_content_policies(
         ContentPolicies {
             representation: None,
@@ -190,11 +269,11 @@ pub(crate) fn apply_response_policies(
 
 /// Takes the encoded frame out of the snapshot as the base64 text its data
 /// member carries, which leaves the document.
-fn take_frame(value: &mut Value, fields: &ImageFieldMap) -> Result<String, PublishError> {
-    get_str(value, &fields.data, "data")?;
+fn take_frame(value: &mut Value, data: &str) -> Result<String, PublishError> {
+    get_str(value, data, "data")?;
     match value
         .as_object_mut()
-        .and_then(|object| object.shift_remove(&fields.data))
+        .and_then(|object| object.shift_remove(data))
     {
         Some(Value::String(frame)) => Ok(frame),
         _ => unreachable!("the data member was just read as a string"),
@@ -202,10 +281,8 @@ fn take_frame(value: &mut Value, fields: &ImageFieldMap) -> Result<String, Publi
 }
 
 /// The quality a `jpeg` representation encodes at.
-fn jpeg_quality(representation: &ImageRepresentation) -> u8 {
-    representation
-        .quality
-        .map_or(DEFAULT_JPEG_QUALITY, peppy_mcp_catalog::JpegQuality::get)
+fn jpeg_quality(quality: Option<JpegQuality>) -> u8 {
+    quality.map_or(DEFAULT_JPEG_QUALITY, JpegQuality::get)
 }
 
 /// Rewrites an uncompressed frame into JPEG in place: a colour frame as it
@@ -214,17 +291,18 @@ fn jpeg_quality(representation: &ImageRepresentation) -> u8 {
 /// untouched, so no decode cost is paid for producers that compress at the
 /// source.
 fn transcode_jpeg(
-    representation: &ImageRepresentation,
+    fields: &FrameFields,
+    quality: Option<JpegQuality>,
+    depth_range: Option<DepthRange>,
     value: &mut Value,
 ) -> Result<(), PublishError> {
-    let fields = &representation.fields;
     let encoding = get_str(value, &fields.encoding, "encoding")?;
     if JPEG_ENCODINGS.contains(&encoding) {
         return Ok(());
     }
     let (width, height, bytes) = read_frame(value, fields)?;
-    let picture = decode_frame(encoding, bytes, width, height, representation.depth_range)?;
-    let jpeg = encode_jpeg(&picture, jpeg_quality(representation))?;
+    let picture = decode_frame(encoding, bytes, width, height, depth_range)?;
+    let jpeg = encode_jpeg(&picture, jpeg_quality(quality))?;
     write_frame(value, fields, &jpeg, TRANSCODED_JPEG_ENCODING);
     Ok(())
 }
@@ -232,26 +310,26 @@ fn transcode_jpeg(
 /// Rewrites a 16-bit single-channel frame into a 16-bit PNG in place,
 /// losslessly. A frame already labelled `png` passes through once it decodes
 /// as 16-bit single-channel.
-fn transcode_png16(fields: &ImageFieldMap, value: &mut Value) -> Result<(), PublishError> {
+fn transcode_png16(fields: &FrameFields, value: &mut Value) -> Result<(), PublishError> {
     let encoding = get_str(value, &fields.encoding, "encoding")?;
     if PNG_ENCODINGS.contains(&encoding) {
-        return ensure_png16(&decode_data(value, fields)?);
+        return ensure_png16(&decode_data(value, &fields.data)?);
     }
     let (width, height, bytes) = read_frame(value, fields)?;
-    let png = encode_png16(&pixels_as_luma16(encoding, &bytes, width, height)?)?;
+    let png = encode_png(&pixels_as_luma16(encoding, &bytes, width, height)?)?;
     write_frame(value, fields, &png, TRANSCODED_PNG_ENCODING);
     Ok(())
 }
 
 /// The frame's declared width and height, and its bytes.
-fn read_frame(value: &Value, fields: &ImageFieldMap) -> Result<(u32, u32, Vec<u8>), PublishError> {
+fn read_frame(value: &Value, fields: &FrameFields) -> Result<(u32, u32, Vec<u8>), PublishError> {
     let width = get_dimension(value, &fields.width, "width")?;
     let height = get_dimension(value, &fields.height, "height")?;
-    Ok((width, height, decode_data(value, fields)?))
+    Ok((width, height, decode_data(value, &fields.data)?))
 }
 
 /// Writes the encoded frame back into the snapshot under its label.
-fn write_frame(value: &mut Value, fields: &ImageFieldMap, encoded: &[u8], encoding: &str) {
+fn write_frame(value: &mut Value, fields: &FrameFields, encoded: &[u8], encoding: &str) {
     set_field(value, &fields.data, Value::String(BASE64.encode(encoded)));
     set_field(value, &fields.encoding, Value::String(encoding.to_string()));
 }
@@ -265,14 +343,15 @@ enum Downscale {
 }
 
 impl Downscale {
-    /// The downscale of `representation`, for a codec that downscales.
-    fn of(representation: &ImageRepresentation) -> Option<Self> {
-        match representation.image {
-            ImageCodec::Raw => None,
-            ImageCodec::Jpeg => Some(Self::Jpeg {
-                quality: jpeg_quality(representation),
+    /// The downscale of a frame codec that downscales, `quality` the one a
+    /// `jpeg` representation declares.
+    fn of(codec: FrameCodec, quality: Option<JpegQuality>) -> Option<Self> {
+        match codec {
+            FrameCodec::Raw => None,
+            FrameCodec::Jpeg => Some(Self::Jpeg {
+                quality: jpeg_quality(quality),
             }),
-            ImageCodec::Png16 => Some(Self::Png16),
+            FrameCodec::Png16 => Some(Self::Png16),
         }
     }
 
@@ -296,7 +375,7 @@ impl Downscale {
     fn encode(&self, picture: &DynamicImage) -> Result<Vec<u8>, PublishError> {
         match self {
             Self::Jpeg { quality } => encode_jpeg(picture, *quality),
-            Self::Png16 => encode_png16(
+            Self::Png16 => encode_png(
                 picture
                     .as_luma16()
                     .expect("a png16 snapshot holds a 16-bit single-channel PNG"),
@@ -310,14 +389,14 @@ impl Downscale {
 /// step. A JPEG picture is resampled and keeps its colour type, so a
 /// greyscale depth picture stays one channel; a 16-bit frame keeps one
 /// source sample per output pixel.
-fn downscale_to_fit(
+fn downscale_frame_to_fit(
     downscale: &Downscale,
     representation: &ImageRepresentation,
+    fields: &FrameFields,
     mut document: Value,
     mut content: SnapshotContent,
     limit: u64,
 ) -> Result<SnapshotContent, PublishError> {
-    let fields = &representation.fields;
     let frame = content
         .blob
         .as_ref()
@@ -329,10 +408,7 @@ fn downscale_to_fit(
     loop {
         let (width, height) = (picture.width(), picture.height());
         if width / 2 < MIN_DOWNSCALE_EDGE || height / 2 < MIN_DOWNSCALE_EDGE {
-            return Err(PublishError::Oversize {
-                size: content.size(),
-                limit,
-            });
+            return refuse_oversize(content, limit);
         }
         picture = picture.resize_exact(width / 2, height / 2, downscale.filter());
         set_field(&mut document, &fields.width, Value::from(width / 2));
@@ -345,9 +421,242 @@ fn downscale_to_fit(
     }
 }
 
-/// The frame bytes the snapshot's data field carries.
-fn decode_data(value: &Value, fields: &ImageFieldMap) -> Result<Vec<u8>, PublishError> {
-    decode_base64(get_str(value, &fields.data, "data")?, &fields.data)
+/// Halves the grid until the snapshot's content fits the limit, drawing
+/// it again and rewriting the blob and the document's width, height and
+/// cell size on each step. A halved edge under [`MIN_DOWNSCALE_EDGE`]
+/// gives up and rejects, as a frame does.
+fn downscale_grid_to_fit(
+    mut grid: Grid,
+    representation: &ImageRepresentation,
+    fields: &GridFields,
+    mut document: Value,
+    mut content: SnapshotContent,
+    limit: u64,
+) -> Result<SnapshotContent, PublishError> {
+    loop {
+        if grid.columns.div_ceil(2) < MIN_DOWNSCALE_EDGE
+            || grid.rows.div_ceil(2) < MIN_DOWNSCALE_EDGE
+        {
+            return refuse_oversize(content, limit);
+        }
+        grid = grid.halved();
+        set_field(&mut document, &fields.width, Value::from(grid.columns));
+        set_field(&mut document, &fields.height, Value::from(grid.rows));
+        set_field(
+            &mut document,
+            &fields.cell_size,
+            Value::from(grid.cell_size),
+        );
+        content = SnapshotContent::new(&document, Some(Blob::new(representation, grid.picture()?)));
+        if content.size() <= limit {
+            return Ok(content);
+        }
+    }
+}
+
+/// A grid of one-byte cells as a grid representation reads it: rows from
+/// the lowest y, each row from the lowest x.
+#[derive(Debug)]
+struct Grid {
+    mapping: GridMapping,
+    cells: Vec<u8>,
+    columns: u32,
+    rows: u32,
+    /// The side of a cell, in the unit of the member that carries it.
+    cell_size: f64,
+}
+
+/// The grid the snapshot carries in the members `fields` names.
+fn read_grid(
+    mapping: GridMapping,
+    fields: &GridFields,
+    value: &Value,
+) -> Result<Grid, PublishError> {
+    let columns = get_dimension(value, &fields.width, "width")?;
+    let rows = get_dimension(value, &fields.height, "height")?;
+    let cell_size = get_number(value, &fields.cell_size, "cell_size")?;
+    let cells = decode_data(value, &fields.data)?;
+    check_frame_size(&cells, columns, rows, 1, "grid")?;
+    Ok(Grid {
+        mapping,
+        cells,
+        columns,
+        rows,
+        cell_size,
+    })
+}
+
+impl Grid {
+    fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The cell at `column` and `row`, counted from the lowest x and y.
+    fn cell(&self, column: u32, row: u32) -> u8 {
+        self.cells[row as usize * self.columns as usize + column as usize]
+    }
+
+    /// The grid as RViz draws a map, with the highest y on top
+    /// (`nav2_map_server`'s map saver writes its rows so too), each cell
+    /// one pixel in the colours of its mapping.
+    fn render(&self) -> RgbImage {
+        let colour = match self.mapping {
+            GridMapping::Occupancy => occupancy_colour,
+            GridMapping::Costs => cost_colour,
+        };
+        RgbImage::from_fn(self.columns, self.rows, |x, y| {
+            Rgb(colour(self.cell(x, self.rows - 1 - y)))
+        })
+    }
+
+    /// The base64 text of the grid's picture as PNG.
+    fn picture(&self) -> Result<String, PublishError> {
+        Ok(BASE64.encode(encode_png(&self.render())?))
+    }
+
+    /// The grid at half its size, as Nav2's costmap downsampler
+    /// (`nav2_smac_planner`'s `CostmapDownsampler`) reduces a costmap by a
+    /// factor of 2: each cell covers a block of 2 x 2 cells from the lowest
+    /// x and y, an edge block covers the cells it holds, the counts round
+    /// up, the origin stays and the cell size doubles. Each cell keeps the
+    /// cell of its block that [`kept_cell`] picks.
+    fn halved(&self) -> Self {
+        let columns = self.columns.div_ceil(2);
+        let rows = self.rows.div_ceil(2);
+        let cells = (0..rows)
+            .flat_map(|row| (0..columns).map(move |column| (column, row)))
+            .map(|(column, row)| kept_cell(self.mapping, self.block(column, row)))
+            .collect();
+        Self {
+            mapping: self.mapping,
+            cells,
+            columns,
+            rows,
+            cell_size: self.cell_size * 2.0,
+        }
+    }
+
+    /// The cells the cell at `column` and `row` of the halved grid covers.
+    fn block(&self, column: u32, row: u32) -> impl Iterator<Item = u8> {
+        let columns = column * 2..(column * 2).saturating_add(2).min(self.columns);
+        let rows = row * 2..(row * 2).saturating_add(2).min(self.rows);
+        rows.flat_map(move |y| columns.clone().map(move |x| self.cell(x, y)))
+    }
+}
+
+/// The cell a block of a halved grid keeps. `costs`: the highest cost, as
+/// Nav2's costmap downsampler keeps by default, so unknown (255) wins over
+/// lethal (254). `occupancy`: the cell of the highest [`OccupancyClass`],
+/// and the highest value inside it, so a one-cell wall survives every
+/// halving.
+fn kept_cell(mapping: GridMapping, block: impl Iterator<Item = u8>) -> u8 {
+    let kept = match mapping {
+        GridMapping::Costs => block.max(),
+        GridMapping::Occupancy => block.max_by_key(|&cell| (OccupancyClass::of(cell), cell)),
+    };
+    kept.expect("a block of a halved grid covers at least one cell")
+}
+
+/// The classes of `nav2_map_server`'s map saver (`map_io.cpp`), in the order
+/// a halved map keeps them.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OccupancyClass {
+    /// 0 to 64: free, or under the occupied threshold.
+    Unoccupied,
+    /// -1 (255 as a byte) and every value above 100.
+    Unknown,
+    /// [`OCCUPIED_THRESHOLD`] to 100.
+    Occupied,
+}
+
+impl OccupancyClass {
+    fn of(cell: u8) -> Self {
+        match cell {
+            0..OCCUPIED_THRESHOLD => Self::Unoccupied,
+            OCCUPIED_THRESHOLD..=100 => Self::Occupied,
+            101..=u8::MAX => Self::Unknown,
+        }
+    }
+}
+
+/// RViz's map palette (`palette_builder.cpp`, `makeMapPalette`): 0 to 100
+/// from white to black, 101 to 127 green, 128 to 254 red to yellow, and
+/// -1 (255) unknown.
+fn occupancy_colour(cell: u8) -> [u8; 3] {
+    match cell {
+        0..=100 => [255 - percent_of_255(cell); 3],
+        101..=127 => ILLEGAL_POSITIVE_COLOUR,
+        128..=254 => illegal_negative_colour(cell),
+        255 => UNKNOWN_COLOUR,
+    }
+}
+
+/// The colour of a Nav2 cost: RViz's costmap palette over the value Nav2's
+/// costmap publisher gives it.
+fn cost_colour(cost: u8) -> [u8; 3] {
+    costmap_palette(published_cost(cost))
+}
+
+/// RViz's costmap palette (`palette_builder.cpp`, `makeCostmapPalette`): 1
+/// to 98 from blue to red, 99 (inscribed) cyan, 100 (lethal) purple, 101 to
+/// 127 green, 128 to 254 red to yellow, and -1 (255) unknown. 0 (free) is
+/// [`FREE_COST_COLOUR`].
+fn costmap_palette(value: u8) -> [u8; 3] {
+    match value {
+        0 => FREE_COST_COLOUR,
+        1..=98 => {
+            let red = percent_of_255(value);
+            [red, 0, 255 - red]
+        }
+        99 => INSCRIBED_COST_COLOUR,
+        100 => LETHAL_COST_COLOUR,
+        101..=127 => ILLEGAL_POSITIVE_COLOUR,
+        128..=254 => illegal_negative_colour(value),
+        255 => UNKNOWN_COLOUR,
+    }
+}
+
+/// `255 * value / 100` in integers, the shade RViz gives a value of 0 to
+/// 100.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a value of at most 100 gives at most 255"
+)]
+fn percent_of_255(value: u8) -> u8 {
+    (255 * u16::from(value) / 100) as u8
+}
+
+/// RViz's red to yellow for the values 128 to 254 of both palettes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a value of 128 to 254 gives at most 255"
+)]
+fn illegal_negative_colour(value: u8) -> [u8; 3] {
+    let green = (255 * u16::from(value - 128) / 126) as u8;
+    [255, green, 0]
+}
+
+/// The value Nav2's costmap publisher (`costmap_2d_publisher.cpp`) gives a
+/// cost in the grid it publishes: 0 (free) stays 0, 1 to 252 scale to 1 to
+/// 98, 253 (inscribed) is 99, 254 (lethal) 100, and 255 (unknown) -1,
+/// which is 255 as a byte.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a cost of 1 to 252 gives 1 to 98"
+)]
+fn published_cost(cost: u8) -> u8 {
+    match cost {
+        0 => 0,
+        1..=252 => (1 + 97 * (u16::from(cost) - 1) / 251) as u8,
+        253 => 99,
+        254 => 100,
+        255 => 255,
+    }
+}
+
+/// The bytes the snapshot's data member `data` carries.
+fn decode_data(value: &Value, data: &str) -> Result<Vec<u8>, PublishError> {
+    decode_base64(get_str(value, data, "data")?, data)
 }
 
 /// The bytes behind the base64 text of the data member `name`.
@@ -507,10 +816,15 @@ fn encode_jpeg(picture: &DynamicImage, quality: u8) -> Result<Vec<u8>, PublishEr
     Ok(jpeg)
 }
 
-/// Encodes a 16-bit single-channel image as PNG.
-fn encode_png16(image: &Luma16Image) -> Result<Vec<u8>, PublishError> {
+/// Encodes a picture as PNG in its own colour type: a 16-bit
+/// single-channel frame and an 8-bit RGB grid picture alike.
+fn encode_png<P>(picture: &ImageBuffer<P, Vec<P::Subpixel>>) -> Result<Vec<u8>, PublishError>
+where
+    P: PixelWithColorType,
+    [P::Subpixel]: EncodableLayout,
+{
     let mut png = Cursor::new(Vec::new());
-    image
+    picture
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|error| PublishError::BadFrame {
             detail: format!("png encoding failed: {error}"),
@@ -543,6 +857,16 @@ fn get_str<'a>(value: &'a Value, name: &str, role: &'static str) -> Result<&'a s
         })
 }
 
+fn get_number(value: &Value, name: &str, role: &'static str) -> Result<f64, PublishError> {
+    field(value, name, role)?
+        .as_f64()
+        .ok_or_else(|| PublishError::Field {
+            role,
+            name: name.to_string(),
+            problem: "is not a number".to_string(),
+        })
+}
+
 fn get_dimension(value: &Value, name: &str, role: &'static str) -> Result<u32, PublishError> {
     field(value, name, role)?
         .as_u64()
@@ -569,6 +893,12 @@ fn field<'a>(value: &'a Value, name: &str, role: &'static str) -> Result<&'a Val
 fn set_field(value: &mut Value, name: &str, new_value: Value) {
     if let Some(object) = value.as_object_mut() {
         object.insert(name.to_string(), new_value);
+    }
+}
+
+fn remove_field(value: &mut Value, name: &str) {
+    if let Some(object) = value.as_object_mut() {
+        object.shift_remove(name);
     }
 }
 
@@ -785,7 +1115,7 @@ mod tests {
     #[test]
     fn png16_passes_png_frames_through_and_refuses_color_frames() {
         let sixteen = BASE64
-            .encode(encode_png16(&Luma16Image::from_pixel(1, 1, Luma([7u16]))).expect("encodes"));
+            .encode(encode_png(&Luma16Image::from_pixel(1, 1, Luma([7u16]))).expect("encodes"));
         let png = json!({ "frame": sixteen, "encoding": "png", "width": 1, "height": 1 });
         let content = apply_content_policies(png16_policies(None, None).content(), png)
             .expect("a 16-bit single-channel PNG passes through");
@@ -798,7 +1128,7 @@ mod tests {
         );
 
         let mut eight = Vec::new();
-        RgbImage::from_pixel(1, 1, image::Rgb([1, 2, 3]))
+        RgbImage::from_pixel(1, 1, Rgb([1, 2, 3]))
             .write_to(&mut Cursor::new(&mut eight), ImageFormat::Png)
             .expect("encodes");
         let png = json!({
@@ -890,6 +1220,10 @@ mod tests {
     fn a_resource_is_listed_under_the_mime_type_of_its_blob_or_of_its_document() {
         assert_eq!(listed_mime_type(&jpeg_policies(None, None)), "image/jpeg");
         assert_eq!(listed_mime_type(&png16_policies(None, None)), "image/png");
+        assert_eq!(
+            listed_mime_type(&grid_policies("occupancy", None, None)),
+            "image/png"
+        );
         let plain = policies(json!({
             "freshness": { "max_age_ms": 2000 },
             "update": { "max_hz": 2.0 },
@@ -1271,6 +1605,382 @@ mod tests {
             error,
             PublishError::Oversize { limit: 24, .. },
             "got {error:?}"
+        );
+    }
+
+    /// Policies drawing the grid of `cells`, `columns`, `rows` and
+    /// `cell_size_m` under `mapping`, with `max_result_bytes` and
+    /// `on_oversize` when given.
+    fn grid_policies(
+        mapping: &str,
+        max_result_bytes: Option<u64>,
+        on_oversize: Option<&str>,
+    ) -> ResourcePolicies {
+        representation_policies(
+            json!({
+                "image": "png",
+                "grid": mapping,
+                "fields": {
+                    "data": "cells", "width": "columns", "height": "rows", "cell_size": "cell_size_m",
+                },
+            }),
+            max_result_bytes,
+            on_oversize,
+        )
+    }
+
+    /// A grid message: `cells` row by row from the lowest y.
+    fn grid_message(cells: &[u8], columns: u32, rows: u32, cell_size: f64) -> Value {
+        json!({
+            "cells": BASE64.encode(cells),
+            "columns": columns,
+            "rows": rows,
+            "cell_size_m": cell_size,
+        })
+    }
+
+    /// The picture of a grid snapshot, decoded from its PNG.
+    fn decoded_rgb(content: &SnapshotContent) -> RgbImage {
+        match image::load_from_memory_with_format(
+            &blob_bytes(content, "image/png"),
+            ImageFormat::Png,
+        )
+        .expect("the blob is a PNG")
+        {
+            DynamicImage::ImageRgb8(picture) => picture,
+            other => panic!("expected an 8-bit RGB picture, got {:?}", other.color()),
+        }
+    }
+
+    /// The entries both RViz palettes of `palette_builder.cpp` give the
+    /// values above 100: 101 to 127 green, 128 to 254 red to yellow, and -1
+    /// (255) gray-green.
+    fn rviz_entry_above_100(i: usize) -> [u8; 4] {
+        match i {
+            101..=127 => [0, 255, 0, 255],
+            128..=254 => [255, ((255 * (i - 128)) / (254 - 128)) as u8, 0, 255],
+            255 => [0x70, 0x89, 0x86, 255],
+            _ => panic!("{i} is a value of the 0 to 100 range"),
+        }
+    }
+
+    /// `makeMapPalette(false, _)`, one RGBA entry per value.
+    fn rviz_map_palette() -> [[u8; 4]; 256] {
+        std::array::from_fn(|i| match i {
+            0..=100 => {
+                let v = (255 - (255 * i) / 100) as u8;
+                [v, v, v, 255]
+            }
+            _ => rviz_entry_above_100(i),
+        })
+    }
+
+    /// `makeCostmapPalette(false, _)`, one RGBA entry per value.
+    fn rviz_costmap_palette() -> [[u8; 4]; 256] {
+        std::array::from_fn(|i| match i {
+            0 => [0, 0, 0, 0],
+            1..=98 => {
+                let v = ((255 * i) / 100) as u8;
+                [v, 0, 255 - v, 255]
+            }
+            99 => [0, 255, 255, 255],
+            100 => [255, 0, 255, 255],
+            _ => rviz_entry_above_100(i),
+        })
+    }
+
+    /// The RGB an RViz palette entry shows, with a transparent entry drawn
+    /// white.
+    fn shown(entry: [u8; 4]) -> [u8; 3] {
+        match entry {
+            [_, _, _, 0] => [255, 255, 255],
+            [r, g, b, _] => [r, g, b],
+        }
+    }
+
+    #[test]
+    fn occupancy_cells_take_rviz_map_colours_cell_for_cell() {
+        let palette = rviz_map_palette();
+        for cell in 0..=u8::MAX {
+            assert_eq!(
+                occupancy_colour(cell),
+                shown(palette[usize::from(cell)]),
+                "cell {cell}"
+            );
+        }
+        assert_eq!(occupancy_colour(0), [255, 255, 255]);
+        assert_eq!(occupancy_colour(50), [128, 128, 128]);
+        assert_eq!(occupancy_colour(100), [0, 0, 0]);
+        assert_eq!(occupancy_colour(255), [0x70, 0x89, 0x86]);
+    }
+
+    #[test]
+    fn costs_take_nav2_published_values_then_rviz_costmap_colours_cell_for_cell() {
+        // `cost_translation_table_` of `costmap_2d_publisher.cpp`, with -1
+        // as the byte 255.
+        let table: [u8; 256] = std::array::from_fn(|i| match i {
+            0 => 0,
+            1..253 => (1 + (97 * (i - 1)) / 251) as u8,
+            253 => 99,
+            254 => 100,
+            _ => (-1_i8).cast_unsigned(),
+        });
+        let palette = rviz_costmap_palette();
+        for cost in 0..=u8::MAX {
+            assert_eq!(
+                published_cost(cost),
+                table[usize::from(cost)],
+                "cost {cost}"
+            );
+            assert_eq!(
+                costmap_palette(cost),
+                shown(palette[usize::from(cost)]),
+                "palette value {cost}"
+            );
+            assert_eq!(
+                cost_colour(cost),
+                shown(palette[usize::from(table[usize::from(cost)])]),
+                "cost {cost}"
+            );
+        }
+        assert_eq!(cost_colour(0), [255, 255, 255], "free is white");
+        assert_eq!(cost_colour(128), [127, 0, 128]);
+        assert_eq!(cost_colour(253), [0, 255, 255], "inscribed is cyan");
+        assert_eq!(cost_colour(254), [255, 0, 255], "lethal is purple");
+        assert_eq!(cost_colour(255), [0x70, 0x89, 0x86]);
+    }
+
+    #[test]
+    fn each_mapping_draws_its_grid_as_a_png_with_the_highest_row_on_top() {
+        // Row 0 is the lowest y.
+        let cells = [0, 100, 255, 50, 101, 128];
+        for mapping in ["occupancy", "costs"] {
+            let colour = match mapping {
+                "occupancy" => occupancy_colour,
+                _ => cost_colour,
+            };
+            let content = apply_content_policies(
+                grid_policies(mapping, None, None).content(),
+                grid_message(&cells, 3, 2, 0.05),
+            )
+            .expect("draws");
+            assert_eq!(
+                document(&content),
+                json!({ "columns": 3, "rows": 2, "cell_size_m": 0.05 }),
+                "{mapping}: the document leaves the cells out"
+            );
+            let picture = decoded_rgb(&content);
+            assert_eq!((picture.width(), picture.height()), (3, 2));
+            for (x, y, pixel) in picture.enumerate_pixels() {
+                let source_row = 1 - y;
+                assert_eq!(
+                    pixel.0,
+                    colour(cells[(source_row * 3 + x) as usize]),
+                    "{mapping}: pixel ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_grid_of_no_cells_is_the_document_alone() {
+        for (columns, rows) in [(0, 0), (0, 4), (4, 0)] {
+            let content = apply_content_policies(
+                grid_policies("occupancy", Some(4096), Some("downscale")).content(),
+                grid_message(&[], columns, rows, 0.05),
+            )
+            .expect("an empty grid is answered");
+            assert_eq!(
+                content.blob, None,
+                "{columns} x {rows}: no cells, no picture"
+            );
+            assert_eq!(
+                document(&content),
+                json!({ "columns": columns, "rows": rows, "cell_size_m": 0.05 })
+            );
+        }
+        let content = apply_response_policies(
+            grid_policies("costs", Some(4096), Some("downscale")).content(),
+            json!({ "cells": "", "columns": 0, "rows": 0, "cell_size_m": 0.05, "message": "no map yet" }),
+        )
+        .expect("an empty answer is answered");
+        assert_eq!(content.blob, None);
+    }
+
+    #[test]
+    fn a_grid_its_cells_do_not_fill_or_without_a_cell_size_is_refused() {
+        let policies = grid_policies("occupancy", None, None);
+        let error = apply_content_policies(policies.content(), grid_message(&[0; 5], 3, 2, 0.05))
+            .expect_err("5 cells do not fill 3 x 2");
+        assert_eq!(
+            error,
+            PublishError::BadFrame {
+                detail: "5 bytes do not match 3x2 grid (6 expected)".to_string()
+            }
+        );
+        let mut unsized_grid = grid_message(&[0; 6], 3, 2, 0.05);
+        unsized_grid["cell_size_m"] = json!("0.05");
+        let error = apply_content_policies(policies.content(), unsized_grid)
+            .expect_err("a cell size is a number");
+        assert_eq!(
+            error,
+            PublishError::Field {
+                role: "cell_size",
+                name: "cell_size_m".to_string(),
+                problem: "is not a number".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_halved_block_keeps_its_highest_ranked_cell() {
+        let occupancy = |block: &[u8]| kept_cell(GridMapping::Occupancy, block.iter().copied());
+        assert_eq!(occupancy(&[0, 255, 100, 0]), 100, "occupied beside unknown");
+        assert_eq!(occupancy(&[65, 255]), 65, "the threshold is occupied");
+        assert_eq!(
+            occupancy(&[64, 255, 0]),
+            255,
+            "unknown above the unoccupied"
+        );
+        assert_eq!(occupancy(&[0, 101, 200, 50]), 200, "101 to 254 are unknown");
+        assert_eq!(occupancy(&[64, 30, 0, 12]), 64);
+        assert_eq!(occupancy(&[65, 100, 99]), 100);
+        let costs = |block: &[u8]| kept_cell(GridMapping::Costs, block.iter().copied());
+        assert_eq!(costs(&[254, 255, 0, 0]), 255, "unknown wins over lethal");
+        assert_eq!(costs(&[254, 253, 0, 1]), 254);
+        assert_eq!(costs(&[7]), 7, "a corner block of one cell");
+    }
+
+    /// The content of the snapshot of the grid `message` once it is the
+    /// smaller `grid`: the picture of `grid` and the document of `message`
+    /// with the counts and the cell size of `grid`.
+    fn grid_content(grid: &Grid, message: &Value) -> SnapshotContent {
+        let mut document = message.clone();
+        remove_field(&mut document, "cells");
+        set_field(&mut document, "columns", json!(grid.columns));
+        set_field(&mut document, "rows", json!(grid.rows));
+        set_field(&mut document, "cell_size_m", json!(grid.cell_size));
+        SnapshotContent::new(
+            &document,
+            Some(Blob {
+                codec: ImageCodec::Png,
+                base64: grid.picture().expect("draws"),
+            }),
+        )
+    }
+
+    /// An occupancy grid of `size` x `size` cells of free values in a
+    /// pattern PNG cannot compress well, an unknown column at the second
+    /// highest x, and a one-cell wall at the highest x.
+    fn walled_grid(size: u32) -> Vec<u8> {
+        Vec::from_fn((size * size) as usize, |index| {
+            let (x, y) = (index as u32 % size, index as u32 / size);
+            match size - 1 - x {
+                0 => 100,
+                1 => 255,
+                _ => ((x * 31 + y * 17) % u32::from(OCCUPIED_THRESHOLD)) as u8,
+            }
+        })
+    }
+
+    #[test]
+    fn a_one_cell_wall_at_an_odd_edge_survives_two_halvings() {
+        let cell_size = f64::from(0.05_f32);
+        let message = grid_message(&walled_grid(67), 67, 67, cell_size);
+        let source = Grid {
+            mapping: GridMapping::Occupancy,
+            cells: walled_grid(67),
+            columns: 67,
+            rows: 67,
+            cell_size,
+        };
+        let once = grid_content(&source.halved(), &message);
+        let twice = grid_content(&source.halved().halved(), &message);
+        assert!(
+            once.size() > twice.size(),
+            "one halving is over the limit of two"
+        );
+        let content = apply_content_policies(
+            grid_policies("occupancy", Some(twice.size()), Some("downscale")).content(),
+            message,
+        )
+        .expect("two halvings fit");
+        assert_eq!(content, twice);
+        assert_eq!(
+            document(&content),
+            json!({ "columns": 17, "rows": 17, "cell_size_m": cell_size * 4.0 }),
+            "the counts round up and the cell size doubles at each halving"
+        );
+        let picture = decoded_rgb(&content);
+        for y in 0..17 {
+            assert_eq!(picture.get_pixel(16, y).0, [0, 0, 0], "the wall at row {y}");
+        }
+    }
+
+    #[test]
+    fn a_halving_of_an_odd_count_places_the_last_source_cell_in_the_top_row_and_last_column() {
+        let mut cells = vec![0; 33 * 33];
+        cells[32 * 33 + 32] = 100;
+        cells[32] = 255;
+        let message = grid_message(&cells, 33, 33, 0.05);
+        let full = apply_content_policies(
+            grid_policies("occupancy", None, None).content(),
+            message.clone(),
+        )
+        .expect("draws");
+        let content = apply_content_policies(
+            grid_policies("occupancy", Some(full.size() - 1), Some("downscale")).content(),
+            message,
+        )
+        .expect("one halving fits");
+        assert_eq!(
+            document(&content),
+            json!({ "columns": 17, "rows": 17, "cell_size_m": 0.1 })
+        );
+        let picture = decoded_rgb(&content);
+        assert_eq!(
+            picture.get_pixel(16, 0).0,
+            [0, 0, 0],
+            "the cell at the highest x and y is the top right pixel"
+        );
+        assert_eq!(
+            picture.get_pixel(16, 16).0,
+            [0x70, 0x89, 0x86],
+            "the cell at the highest x and the lowest y is the bottom right pixel"
+        );
+        let free = picture.pixels().filter(|pixel| pixel.0 == [255; 3]).count();
+        assert_eq!(free, 17 * 17 - 2);
+    }
+
+    #[test]
+    fn a_grid_halves_while_its_halved_edges_reach_the_minimum_and_then_rejects() {
+        let cells = walled_grid(31);
+        let message = grid_message(&cells, 31, 31, 0.05);
+        let source = Grid {
+            mapping: GridMapping::Occupancy,
+            cells,
+            columns: 31,
+            rows: 31,
+            cell_size: 0.05,
+        };
+        let halved = grid_content(&source.halved(), &message);
+        let content = apply_content_policies(
+            grid_policies("occupancy", Some(halved.size()), Some("downscale")).content(),
+            message.clone(),
+        )
+        .expect("31 halves to 16, the minimum edge");
+        assert_eq!(content, halved);
+        let error = apply_content_policies(
+            grid_policies("occupancy", Some(halved.size() - 1), Some("downscale")).content(),
+            message,
+        )
+        .expect_err("16 does not halve");
+        assert_eq!(
+            error,
+            PublishError::Oversize {
+                size: halved.size(),
+                limit: halved.size() - 1
+            }
         );
     }
 }

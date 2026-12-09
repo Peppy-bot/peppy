@@ -20,7 +20,7 @@ use crate::document::{
     ActionExposure, ArgumentName, ExposureSurface, McpExposure, PictureTool, ROBOT_ARGUMENT,
     RobotSurface, ServiceExposure, TargetSource, TopicExposure,
 };
-use crate::policy::{GoalBound, ImageFieldMap, ImageRepresentation};
+use crate::policy::{GoalBound, ImageRepresentation};
 use crate::schema::{
     MaxSerializedSize, empty_object_schema, integer_bounds, max_serialized_json_bytes,
     message_format_to_json_schema, without_root_member,
@@ -564,7 +564,7 @@ fn check_topic(
     let schema = derive_schema(format, &context, violations);
 
     if let Some(representation) = &topic.representation {
-        check_representation(&context, &representation.fields, format, violations);
+        check_representation(&context, representation, format, violations);
     }
 
     check_topic_size_policy(&context, topic, format, violations);
@@ -591,7 +591,7 @@ fn check_topic(
 /// whole message, less the member a representation shows as the picture.
 fn document_schema(schema: Value, representation: Option<&ImageRepresentation>) -> Value {
     match representation {
-        Some(representation) => without_root_member(schema, &representation.fields.data),
+        Some(representation) => without_root_member(schema, representation.data()),
         None => schema,
     }
 }
@@ -661,7 +661,7 @@ fn check_service(
     if let Some(representation) = &service.representation {
         check_representation(
             &format!("{context} response"),
-            &representation.fields,
+            representation,
             response_format,
             violations,
         );
@@ -925,12 +925,32 @@ struct RepresentationRole<'a> {
     expected: &'static str,
 }
 
+impl<'a> RepresentationRole<'a> {
+    fn data(member: &'a str) -> Self {
+        Self {
+            name: "data",
+            member,
+            accepts: is_byte_carrier,
+            expected: "`bytes` or an array of `u8`",
+        }
+    }
+
+    fn dimension(name: &'static str, member: &'a str) -> Self {
+        Self {
+            name,
+            member,
+            accepts: is_dimension,
+            expected: "`u8`, `u16`, or `u32`",
+        }
+    }
+}
+
 /// Check an image representation's field mapping against the member's
 /// message format (a topic's message or a service's response): every role
 /// must name a required root member of the right type.
 fn check_representation(
     context: &str,
-    fields: &ImageFieldMap,
+    representation: &ImageRepresentation,
     format: Option<&MessageFormat>,
     violations: &mut Vec<String>,
 ) {
@@ -941,32 +961,30 @@ fn check_representation(
         ));
         return;
     };
-    let roles = [
-        RepresentationRole {
-            name: "data",
-            member: &fields.data,
-            accepts: is_byte_carrier,
-            expected: "`bytes` or an array of `u8`",
-        },
-        RepresentationRole {
-            name: "encoding",
-            member: &fields.encoding,
-            accepts: is_string,
-            expected: "`string`",
-        },
-        RepresentationRole {
-            name: "width",
-            member: &fields.width,
-            accepts: is_dimension,
-            expected: "`u8`, `u16`, or `u32`",
-        },
-        RepresentationRole {
-            name: "height",
-            member: &fields.height,
-            accepts: is_dimension,
-            expected: "`u8`, `u16`, or `u32`",
-        },
-    ];
+    let roles = match representation {
+        ImageRepresentation::Frame { fields, .. } => [
+            RepresentationRole::data(&fields.data),
+            RepresentationRole {
+                name: "encoding",
+                member: &fields.encoding,
+                accepts: is_string,
+                expected: "`string`",
+            },
+            RepresentationRole::dimension("width", &fields.width),
+            RepresentationRole::dimension("height", &fields.height),
+        ],
+        ImageRepresentation::Grid { fields, .. } => [
+            RepresentationRole::data(&fields.data),
+            RepresentationRole::dimension("width", &fields.width),
+            RepresentationRole::dimension("height", &fields.height),
+            RepresentationRole {
+                name: "cell_size",
+                member: &fields.cell_size,
+                accepts: is_float,
+                expected: "`f32` or `f64`",
+            },
+        ],
+    };
     for RepresentationRole {
         name,
         member,
@@ -1012,6 +1030,13 @@ fn is_dimension(schema: &SchemaType) -> bool {
     matches!(
         schema.as_type_token(),
         Some(TypeToken::U8 | TypeToken::U16 | TypeToken::U32)
+    )
+}
+
+fn is_float(schema: &SchemaType) -> bool {
+    matches!(
+        schema.as_type_token(),
+        Some(TypeToken::F32 | TypeToken::F64)
     )
 }
 
