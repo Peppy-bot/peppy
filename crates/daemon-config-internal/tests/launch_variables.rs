@@ -13,7 +13,10 @@ use std::assert_matches;
 use std::path::Path;
 
 mod common;
-use common::{copy_name, exposure_targets, fragment_file, join_words, name, words, write};
+use common::{
+    BinaryAxes, COMBINATION_CEILING, binary_axes, copy_name, exposure_targets, fragment_file,
+    join_words, name, words, write,
+};
 
 /// The brain of the example arm, as the launcher of the work item writes it.
 const BRAIN: &str = r#"{
@@ -913,32 +916,24 @@ fn every_name_of_every_set_is_a_launch_variable() {
     );
 }
 
-/// A launcher of fourteen axes of two options each, above the ceiling of
-/// the cross-combination check, whose one instance takes `variables`.
-fn fourteen_axes_with(variables: &str) -> String {
-    let axes: Vec<String> = (1..=14)
-        .map(|index| {
-            format!(
-                r#"{{ name: "axis_{index}", cardinality: "one", options: {{ a: {{}}, b: {{}} }} }}"#
-            )
-        })
-        .collect();
-    let deployments: Vec<String> = (1..=14)
-        .map(|index| format!(r#"{{ axis_{index}: "a" }}"#))
-        .collect();
+/// A launcher of one binary axis more than the ceiling of the
+/// cross-combination check admits, whose one instance takes `variables`.
+fn axes_above_the_ceiling_with(variables: &str) -> String {
+    let BinaryAxes {
+        components,
+        deployments,
+    } = binary_axes(COMBINATION_CEILING.ilog2() + 1);
     format!(
         r#"{{
             peppy_schema: "launcher/v1",
-            description: ["A launcher of fourteen axes."],
-            components: [{}],
+            description: ["A launcher above the ceiling."],
+            components: [{components}],
             deployments: [
-                {},
+                {deployments},
                 {{ source: {{ name: "brain", tag: "v1" }}, instances: [
                     {{ instance_id: "brain_inst", env_from_launch: {variables} }} ] }},
             ],
-        }}"#,
-        axes.join(", "),
-        deployments.join(", ")
+        }}"#
     )
 }
 
@@ -947,17 +942,19 @@ fn fourteen_axes_with(variables: &str) -> String {
 #[test]
 fn an_any_of_adds_no_combination() {
     let count = |variables: &str| {
-        let launcher = PeppyLauncherParser::from_content(&fourteen_axes_with(variables))
+        let launcher = PeppyLauncherParser::from_content(&axes_above_the_ceiling_with(variables))
             .expect("the launcher parses");
-        check_composition(&launcher, Path::new("fourteen.json5"))
+        check_composition(&launcher, Path::new("above.json5"))
     };
     let with_list = count(r#"["GEMINI_API_KEY"]"#);
     let with_any_of = count(hosted_brain::ANY_OF);
     assert_eq!(with_list, with_any_of);
+    let space = format!(
+        "the selection space has {} combinations",
+        2 * COMBINATION_CEILING
+    );
     assert!(
-        with_list
-            .iter()
-            .any(|problem| problem.contains("the selection space has 16384 combinations")),
+        with_list.iter().any(|problem| problem.contains(&space)),
         "{with_list:?}"
     );
 }

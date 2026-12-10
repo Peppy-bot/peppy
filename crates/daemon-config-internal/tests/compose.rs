@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
 mod common;
-use common::{fragment_file, words, write};
+use common::{BinaryAxes, COMBINATION_CEILING, binary_axes, fragment_file, words, write};
 
 /// The node name a deployment names; every launcher these tests compose
 /// deploys nodes, so an exposure deployment here is a mistake.
@@ -2016,25 +2016,37 @@ fn check_composition_leaves_a_one_or_more_axis_to_the_command_line() {
     }
 }
 
+/// A family of exactly the ceiling's combinations is enumerated whole: the check
+/// reports no skipped cross-combination checks, so a launcher up to that
+/// size is checked across every combination.
+#[test]
+fn check_composition_enumerates_a_family_as_large_as_the_ceiling() {
+    let BinaryAxes {
+        components: axes,
+        deployments: deployed,
+    } = binary_axes(COMBINATION_CEILING.ilog2());
+    let launcher = parse_launcher(&format!(
+        r#"{{
+            peppy_schema: "launcher/v1",
+            description: ["A test launcher."],
+            components: [{axes}],
+            deployments: [{deployed}],
+        }}"#
+    ));
+    let problems = check_composition(&launcher, Path::new("family.json5"));
+    assert!(problems.is_empty(), "got: {problems:?}");
+}
+
 /// The bare launch is one member checked on its own, so it is still
 /// checked when the family is too big to enumerate: the ceiling guard
 /// skips the cross-combination checks, not the bare launch.
 #[test]
 fn check_composition_flags_a_refused_bare_launch_above_the_ceiling() {
-    // Enough binary axes to exceed the enumeration budget.
-    let count = 8192usize.ilog2() + 1;
-    let axes = (0..count)
-        .map(|i| {
-            format!(
-                r#"{{ name: "a{i}", options: {{ one: {{ deployments: [] }}, two: {{ deployments: [] }} }} }}"#
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let deployed = (0..count)
-        .map(|i| format!(r#"{{ a{i}: "one" }}"#))
-        .collect::<Vec<_>>()
-        .join(", ");
+    // One binary axis more than the ceiling admits.
+    let BinaryAxes {
+        components: axes,
+        deployments: deployed,
+    } = binary_axes(COMBINATION_CEILING.ilog2() + 1);
     let launcher = parse_launcher(&format!(
         r#"{{
             peppy_schema: "launcher/v1",

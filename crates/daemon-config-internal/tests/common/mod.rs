@@ -75,3 +75,36 @@ pub(crate) fn exposure_targets(exposures: &[ExposureRef]) -> DeploymentTargets {
     }
     targets
 }
+
+/// The largest selection space the launcher check enumerates whole, as
+/// `COMBINATION_CEILING` in `launcher/compose/check.rs` holds it.
+pub(crate) const COMBINATION_CEILING: usize = 16384;
+
+/// Launcher entries for `count` axes of two options each, `a0`, `a1` and on.
+pub(crate) struct BinaryAxes {
+    /// The `components` entries of the axes.
+    pub(crate) components: String,
+    /// The `deployments` entries that select each axis's first option.
+    pub(crate) deployments: String,
+}
+
+/// The entries of `count` axes of two options each: a launcher of them has
+/// 2 to the power `count` combinations.
+pub(crate) fn binary_axes(count: u32) -> BinaryAxes {
+    let components = (0..count)
+        .map(|i| {
+            format!(
+                r#"{{ name: "a{i}", options: {{ one: {{ deployments: [] }}, two: {{ deployments: [] }} }} }}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let deployments = (0..count)
+        .map(|i| format!(r#"{{ a{i}: "one" }}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    BinaryAxes {
+        components,
+        deployments,
+    }
+}
