@@ -33,9 +33,10 @@ dirs = "7"
 const_format = "0.2"
 # Parses the packages base URL of the `pypi_mirror` setting.
 url = "2"
-# The exposure policy vocabulary (freshness, update rate, representation,
-# size handling, operation kinds) shared with the exposure bundle format and
-# the MCP server runtime; the document model re-exports it.
+# The MCP exposure document model and its policy vocabulary (freshness, update
+# rate, representation, size handling, operation kinds), which the exposure
+# bundle format and the MCP server runtime share; `mcp_exposure` re-exports the
+# types the daemon's crates name through it.
 peppy-mcp-catalog = { workspace = true }
 # The parser of contract documents, which the daemon interfaces, the MCP
 # deployments and the pairing manifests build on.
