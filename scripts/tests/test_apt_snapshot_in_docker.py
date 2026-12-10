@@ -374,12 +374,15 @@ def test_a_build_takes_package_files_from_the_snapshot_when_the_regular_mirror_r
     None
 ):
     # A bound socket that does not listen refuses each connection, and keeps
-    # its port from every other process for the time of the test.
+    # its port from every other process for the time of the test. It is on an
+    # address of its own, as archive.ubuntu.com and snapshot.ubuntu.com are:
+    # apt takes no file from a second mirror on the address of a mirror that
+    # refused its connection.
     with socket.socket() as nothing_listens:
-        nothing_listens.bind(("127.0.0.1", 0))
+        nothing_listens.bind(("127.0.0.2", 0))
         port = nothing_listens.getsockname()[1]
         build = _run_node_build(
-            regular_mirror_uri=f"http://127.0.0.1:{port}/regular/",
+            regular_mirror_uri=f"http://127.0.0.2:{port}/regular/",
             packages=(PACKAGE, OTHER_PACKAGE),
         )
 
