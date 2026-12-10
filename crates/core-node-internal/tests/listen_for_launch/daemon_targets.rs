@@ -68,7 +68,7 @@ fn write_directors(started: &StartedCoreNode, directory: &Path) {
 
 /// A launcher file under `directory` whose top-level deployments are
 /// `deployments`, beside a `robot` axis that runs as copies and whose
-/// `directed` option deploys the director.
+/// `directed` option deploys the director with the scope of a lease holder.
 fn launcher(directory: &Path, deployments: &str) -> PathBuf {
     let path = directory.join("directors.json5");
     fs::write(
@@ -81,7 +81,7 @@ fn launcher(directory: &Path, deployments: &str) -> PathBuf {
             deployments: [{deployments}],
             components: [{{ name: "robot", cardinality: "zero_or_more", options: {{
                 directed: {{ deployments: [{{ source: {{ name: "director", tag: "v1" }}, instances: [
-                    {{ instance_id: "director_inst" }}
+                    {{ instance_id: "director_inst", daemon_scopes: {{ fleet: {LEASE_SCOPE} }} }}
                 ] }}] }},
             }} }}],
         }}"#
@@ -152,7 +152,7 @@ async fn a_launch_binds_the_daemon_target_of_a_node_to_the_daemon() {
 /// one with a link, one on an instance placed off the coordinator, two
 /// daemon targets of one interface on one node, and one that names an
 /// interface this peppy does not serve. A join refuses a copy whose instance
-/// has a daemon target.
+/// has a scope that leases.
 #[tokio::test]
 async fn a_launch_refuses_a_daemon_target_that_breaks_a_rule() {
     let started = start_core_node_with_mock_messenger().await;
@@ -175,8 +175,9 @@ async fn a_launch_refuses_a_daemon_target_that_breaks_a_rule() {
         ),
         (
             deployment("director", &scoped(r#"core_node: "robot_pc","#)),
-            "instance `director_inst` has daemon target `fleet` and declares `core_node: \
-             \"robot_pc\"`; an instance with a daemon target runs on the coordinator",
+            "instance `director_inst` has daemon target `fleet` (robot_leases:v1) and declares \
+             `core_node: \"robot_pc\"`; a daemon target that changes the stack runs on the \
+             coordinator",
         ),
         (
             deployment("twin_director", &scoped("")),
@@ -208,7 +209,8 @@ async fn a_launch_refuses_a_daemon_target_that_breaks_a_rule() {
     let result = execute(&started, &robot_goal("delta", "directed")).await;
     result.assert_failed(
         PeppyFailureKind::Rejected,
-        "instance `delta_director_inst` of copy `delta` has daemon target `fleet`; an instance \
-         with a daemon target runs on the coordinator and belongs to the stack",
+        "the scope of daemon target `fleet` (robot_leases:v1) on instance `delta_director_inst` \
+         of copy `delta` names `lease`; an instance of a copy reads the fleet alone, with `list`, \
+         `contract`, `check_move`, `changes`, which need no scope",
     );
 }

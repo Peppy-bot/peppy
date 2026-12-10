@@ -144,11 +144,24 @@ pub(crate) struct Change {
 }
 
 /// What a follower of the fleet reads first: the revision and the listing
-/// when it started to follow, then each change after them.
+/// when it started to follow, then each change after them, and the token
+/// the book cancels when a later follow of the same process replaces it.
 pub(crate) struct Following {
     pub(crate) revision: u64,
     pub(crate) listing: Arc<FleetListing>,
     pub(crate) changes: UnboundedReceiver<Change>,
+    pub(crate) replaced: CancellationToken,
+}
+
+/// The process of a client that follows the fleet: the client, and the
+/// generation of the process, which each goal of the process carries.
+type FollowingProcess = (ClientRef, String);
+
+/// The follow of one process: where the book sends each change, and the
+/// token it cancels when a later follow of the same process replaces it.
+struct Follower {
+    changes: UnboundedSender<Change>,
+    replaced: CancellationToken,
 }
 
 /// One process of the stack: an instance, and the machine that runs it.
@@ -181,7 +194,8 @@ pub(crate) struct FleetBook {
     /// How the last lease of each client on each robot ended, which a
     /// refusal of `not_leased` gives.
     endings: BTreeMap<(ClientRef, String), String>,
-    followers: Vec<UnboundedSender<Change>>,
+    /// One follow of the fleet for each process that follows it.
+    followers: BTreeMap<FollowingProcess, Follower>,
     /// The processes of the stack that run, on every machine, as the
     /// daemon of each machine told.
     running: BTreeSet<Process>,
@@ -327,15 +341,28 @@ impl FleetBook {
             .map(|lease| (&lease.holder, lease.name.as_str()))
     }
 
-    /// Follows the changes of the fleet from now on, in order: the revision
-    /// and the listing now, then each change after them.
-    pub(crate) fn follow(&mut self) -> Following {
+    /// Follows the changes of the fleet for the process of `generation` of
+    /// `client` from now on, in order: the revision and the listing now,
+    /// then each change after them. A follow of the same process that runs
+    /// ends: the process follows the fleet once.
+    pub(crate) fn follow(&mut self, client: &ClientRef, generation: &str) -> Following {
         let (sender, changes) = unbounded_channel();
-        self.followers.push(sender);
+        let replaced = CancellationToken::new();
+        let follower = Follower {
+            changes: sender,
+            replaced: replaced.clone(),
+        };
+        if let Some(previous) = self
+            .followers
+            .insert((client.clone(), generation.to_owned()), follower)
+        {
+            previous.replaced.cancel();
+        }
         Following {
             revision: self.revision,
             listing: Arc::new(self.listing()),
             changes,
+            replaced,
         }
     }
 
@@ -344,7 +371,8 @@ impl FleetBook {
     /// that went away is dropped.
     pub(crate) fn note(&mut self, kind: ChangeKind, robot: &str) {
         self.revision += 1;
-        self.followers.retain(|follower| !follower.is_closed());
+        self.followers
+            .retain(|_, follower| !follower.changes.is_closed());
         if self.followers.is_empty() {
             return;
         }
@@ -355,7 +383,7 @@ impl FleetBook {
             listing: Arc::new(self.listing()),
         };
         self.followers
-            .retain(|follower| follower.send(change.clone()).is_ok());
+            .retain(|_, follower| follower.changes.send(change.clone()).is_ok());
     }
 
     fn tell_holder(&self, client: &ClientRef, event: LeaseEventKind, robot: &str, cause: &str) {

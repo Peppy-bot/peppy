@@ -6,7 +6,7 @@
 
 use super::codecs::Side;
 use super::{Caller, InterfaceContext, end_goal, refuse};
-use crate::services::fleet::{ClientRef, FleetBook, Following, Refusal};
+use crate::services::fleet::{ClientRef, Following, Refusal};
 use crate::services::response::failure;
 use crate::services::stack::fleet_listing::pinned_document;
 use config::failure_kind::PeppyFailureKind;
@@ -24,18 +24,15 @@ use serde::Serialize;
 const ROBOT_LEASES: DaemonInterface = DaemonInterface::RobotLeases;
 
 /// Whether `caller` may call `member`: the command line calls every member,
-/// `check_move` answers every sender, `changes` answers each MCP server of
-/// peppy, and an instance calls what the scope of its daemon target of
-/// `robot_leases:v1` gives.
+/// the members that read the fleet (`list`, `contract`, `check_move` and
+/// `changes`) answer every sender, and an instance calls what the scope of
+/// its daemon target of `robot_leases:v1` gives.
 fn authorize(
     caller: &Caller,
     member: RobotLeasesMember,
     sender: &ClientRef,
 ) -> Result<(), Failure> {
-    if member == RobotLeasesMember::CheckMove || matches!(caller, Caller::CommandLine) {
-        return Ok(());
-    }
-    if member == RobotLeasesMember::Changes && caller.is_mcp_server() {
+    if member.reads_only() || matches!(caller, Caller::CommandLine) {
         return Ok(());
     }
     if let Some(DaemonScope::RobotLeases(scope)) = caller.scope(ROBOT_LEASES)
@@ -267,7 +264,7 @@ pub(super) async fn run_goal(ctx: &InterfaceContext, member: &str, pending: Pend
         return;
     }
     match member {
-        RobotLeasesMember::Changes => follow_changes(ctx, pending).await,
+        RobotLeasesMember::Changes => follow_changes(ctx, &sender, pending).await,
         _ => hold_leases(ctx, sender, pending).await,
     }
 }
@@ -301,15 +298,21 @@ struct ChangeFeedback<'a> {
 
 /// `changes`: the listing, then one feedback per change with the revision
 /// and the listing that the book gave with it, until the client cancels the
-/// goal or is gone.
-async fn follow_changes(ctx: &InterfaceContext, pending: PendingGoal) {
+/// goal or is gone, or a later `changes` goal of the same process of the
+/// client replaces it.
+async fn follow_changes(ctx: &InterfaceContext, client: &ClientRef, pending: PendingGoal) {
+    let generation = pending.sender().generation.to_string();
     // The book gives the first listing and the changes after it in one step,
     // so no change between the two is lost.
     let Following {
         revision,
         listing,
         mut changes,
-    } = ctx.slice_ownership.fleet.with(FleetBook::follow);
+        replaced,
+    } = ctx
+        .slice_ownership
+        .fleet
+        .with(|book| book.follow(client, &generation));
     let goal = match pending.accept(Payload::new()).await {
         Ok(goal) => goal,
         Err(error) => {
@@ -328,13 +331,16 @@ async fn follow_changes(ctx: &InterfaceContext, pending: PendingGoal) {
         tracing::debug!(%error, "the listing of the fleet was not published");
         return;
     }
-    loop {
+    let reason = loop {
         let change = tokio::select! {
             biased;
-            () = goal.cancel_signal() => break,
+            () = goal.cancel_signal() => break "the client of the changes cancelled the goal",
+            () = replaced.cancelled() => {
+                break "a later `changes` goal of the same process of the client replaced it";
+            }
             change = changes.recv() => match change {
                 Some(change) => change,
-                None => break,
+                None => break "the book of the fleet closed",
             },
         };
         let feedback = ChangeFeedback {
@@ -347,12 +353,8 @@ async fn follow_changes(ctx: &InterfaceContext, pending: PendingGoal) {
             tracing::debug!(%error, "a change of the fleet was not published");
             return;
         }
-    }
-    end_goal(goal.complete_cancelled(
-        "the client of the changes cancelled the goal",
-        Payload::new(),
-    ))
-    .await;
+    };
+    end_goal(goal.complete_cancelled(reason, Payload::new())).await;
 }
 
 /// `lease`: while the goal runs, its sender holds leases, and the goal gives

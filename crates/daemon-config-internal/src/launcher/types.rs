@@ -1038,8 +1038,9 @@ pub struct DeploymentInstance {
     /// The launch parser does not know which targets are daemon targets, so
     /// a scope is a free value here. The launch, each join and `peppy stack
     /// resolve` parse it into its interface's scope type once the exposure
-    /// deployments are resolved, before anything starts. A scope belongs to
-    /// the stack: a copy's composition writes none.
+    /// deployments are resolved, before anything starts. A copy's
+    /// composition writes no scope: an instance of a copy declares its own
+    /// here.
     #[serde(
         default,
         deserialize_with = "deserialize_daemon_scopes",

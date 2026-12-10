@@ -9,8 +9,8 @@
 //! The daemon checks each call against the scope of its sender
 //! ([`caller::Caller`]): the command line has no scope and calls every
 //! member; an instance of the launch calls what the scope of its daemon
-//! target of the interface gives; `check_move` answers every sender, and
-//! `changes` answers each MCP server of peppy. The sender is the caller that
+//! target of the interface gives; the members of `robot_leases:v1` that read
+//! the fleet answer every sender. The sender is the caller that
 //! the check of the session of the daemon verified
 //! ([`crate::services::credentials`]).
 //!

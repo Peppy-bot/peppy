@@ -658,6 +658,25 @@ fn narrowed_bundle(value: &serde_json::Value) -> ExposureBundle {
     bundle
 }
 
+/// A built-in MCP server offers the members that its scope gives alone: a
+/// scope that names `halt` offers no `fleet.list`, although the daemon
+/// answers `list` for every client.
+#[test]
+fn a_robot_leases_scope_offers_no_read_that_it_does_not_name() {
+    let mut bundle = framework_controls_bundle();
+    DaemonInterface::RobotLeases
+        .parse_scope(&json!({ "members": ["halt"] }))
+        .expect("parses")
+        .narrow(&mut bundle, "fleet");
+    let fleet_tools: Vec<&str> = bundle
+        .tools
+        .iter()
+        .filter(|tool| tool.target == "fleet")
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(fleet_tools, ["fleet.halt"]);
+}
+
 /// A `robot_leases` scope leaves out the tools of the members that it does
 /// not give, and keeps every entry of another target.
 #[test]

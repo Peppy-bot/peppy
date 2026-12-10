@@ -176,7 +176,7 @@ fn a_scoped_daemon_target_resolves_with_a_cold_nodes_cache() {
     let report = report.join("\n");
     assert!(
         report.contains(
-            "daemon scopes hold: 2 daemon target(s) scoped and placed on the coordinator"
+            "daemon scopes hold: 2 daemon target(s) checked for their scopes and machines"
         ),
         "{report}"
     );
@@ -287,8 +287,8 @@ fn scopes_and_links_of_the_wrong_instance_or_target_are_refused() {
         ),
     );
     for expected in [
-        "instance `framework_controls_inst` has daemon target `fleet` and declares \
-         `core_node: \"robot_pc\"`",
+        "instance `framework_controls_inst` has daemon target `fleet` (robot_leases:v1) and \
+         declares `core_node: \"robot_pc\"`",
         "`links.stack` of instance `framework_controls_inst` names daemon target `stack`, which \
          takes no link",
     ] {
@@ -340,7 +340,7 @@ fn a_scope_written_through_a_joined_copy_is_refused() {
         error.contains(
             "copy `alpha` of option `openarm_sim` sets the scope of daemon target `stack` on \
              instance `framework_controls_inst`"
-        ) && error.contains("a scope belongs to the stack")
+        ) && error.contains("the adjustments of a copy set no scope")
             && !error.contains("would change"),
         "{error}"
     );
@@ -391,7 +391,7 @@ fn an_exposure_not_in_the_caches_skips_its_own_checks_and_no_other() {
     );
     assert!(
         report.contains(
-            "daemon scopes hold: 2 daemon target(s) scoped and placed on the coordinator"
+            "daemon scopes hold: 2 daemon target(s) checked for their scopes and machines"
         ),
         "{report}"
     );
@@ -407,8 +407,8 @@ fn an_exposure_not_in_the_caches_skips_its_own_checks_and_no_other() {
     );
     assert!(
         error.contains(
-            "instance `framework_controls_inst` has daemon target `fleet` and declares \
-             `core_node: \"robot_pc\"`"
+            "instance `framework_controls_inst` has daemon target `fleet` (robot_leases:v1) and \
+             declares `core_node: \"robot_pc\"`"
         ),
         "{error}"
     );
@@ -611,7 +611,7 @@ fn the_daemon_target_of_a_cached_node_is_checked_and_an_uncached_one_is_reported
     let report = report.join("\n");
     assert!(
         report.contains(
-            "daemon scopes hold: 3 daemon target(s) scoped and placed on the coordinator"
+            "daemon scopes hold: 3 daemon target(s) checked for their scopes and machines"
         ) && !report.contains("node deployment(s) whose manifest"),
         "{report}"
     );

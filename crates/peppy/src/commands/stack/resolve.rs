@@ -452,7 +452,7 @@ impl<'a> PlanSources<'a> {
     ) -> std::result::Result<DeploymentTargets, UnreadTargets> {
         let DeploymentSource::Exposures { exposures } = source else {
             let manifest = self.manifest_of(source).map_err(UnreadTargets::NotCached)?;
-            return DeploymentTargets::of_node(&manifest.config.manifest)
+            return DeploymentTargets::of_node(&manifest.config)
                 .map_err(|refusals| UnreadTargets::Refused(refusals.join("; ")));
         };
         let documents = core_node::resolve_exposure_documents(
@@ -650,7 +650,7 @@ fn check_daemon_scope_rules(
     let scoped: usize = checked.iter().map(|(_, served)| served.daemon.len()).sum();
     if scoped > 0 {
         report.push(format!(
-            "daemon scopes hold: {scoped} daemon target(s) scoped and placed on the coordinator"
+            "daemon scopes hold: {scoped} daemon target(s) checked for their scopes and machines"
         ));
     }
     Ok(joinable.variable_needs)

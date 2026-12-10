@@ -68,11 +68,6 @@ impl RobotLeasesMember {
         Self::ALL.into_iter().find(|member| member.name() == name)
     }
 
-    /// Whether the member is an action; every other member is a service.
-    pub fn is_action(self) -> bool {
-        matches!(self, Self::Changes | Self::Lease)
-    }
-
     /// The services that a lease holder calls while its `lease` goal runs,
     /// which a scope gives with `lease`.
     pub fn is_lease_service(self) -> bool {
@@ -80,6 +75,17 @@ impl RobotLeasesMember {
             self,
             Self::Take | Self::Release | Self::Offer | Self::Open | Self::Close
         )
+    }
+
+    /// The members that read the fleet and change nothing, in the order of
+    /// the interface. The daemon answers each for every sender, with a scope
+    /// or without one, so a node of a robot reads the fleet with no scope.
+    pub const READS: [Self; 4] = [Self::List, Self::Contract, Self::CheckMove, Self::Changes];
+
+    /// Whether the member reads the fleet and changes nothing, which the
+    /// daemon answers for every sender.
+    pub fn reads_only(self) -> bool {
+        Self::READS.contains(&self)
     }
 }
 
@@ -114,8 +120,9 @@ impl ScopedRobotLeasesMember {
 /// The scope of a daemon target of `robot_leases:v1`: the members that its
 /// client may call.
 /// `lease` brings the services of a lease holder (`take`, `release`,
-/// `offer`, `open` and `close`), and `check_move` answers every client with
-/// or without a scope.
+/// `offer`, `open` and `close`), and every scope gives `check_move`. The
+/// daemon answers the members that read the fleet (`list`, `contract`,
+/// `check_move` and `changes`) for every client, with a scope or without one.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawRobotLeasesScope")]
 pub struct RobotLeasesScope {
@@ -183,8 +190,8 @@ impl ScopedRobotLeasesMember {
 
 impl RobotLeasesScope {
     /// Leaves out of `bundle` each tool and task of the daemon target
-    /// `target` whose member the scope does not give: the server serves no
-    /// tool that the daemon refuses.
+    /// `target` whose member the scope does not give: a built-in MCP server
+    /// offers the members that its scope gives alone.
     pub(super) fn narrow(&self, bundle: &mut peppy_mcp_catalog::ExposureBundle, target: &str) {
         let given = |member: &str| {
             RobotLeasesMember::named(member).is_some_and(|member| self.allows(member))
@@ -197,7 +204,9 @@ impl RobotLeasesScope {
             .retain(|task| task.target != target || given(&task.member));
     }
 
-    /// Whether the scope lets its client call `member`.
+    /// Whether the scope gives its client `member`: `members` names it,
+    /// `lease` gives the services of a lease holder, and every scope gives
+    /// `check_move`.
     pub fn allows(&self, member: RobotLeasesMember) -> bool {
         if member == RobotLeasesMember::CheckMove {
             return true;
@@ -205,6 +214,21 @@ impl RobotLeasesScope {
         if member.is_lease_service() {
             return self.members.contains(&ScopedRobotLeasesMember::Lease);
         }
+        self.names(member)
+    }
+
+    /// The members that the scope names and that change the fleet (`halt`,
+    /// `clear_halt` and `lease`), in the order of the interface; empty for a
+    /// scope that reads the fleet alone.
+    pub fn changing_members(&self) -> Vec<RobotLeasesMember> {
+        RobotLeasesMember::ALL
+            .into_iter()
+            .filter(|member| !member.reads_only() && self.names(*member))
+            .collect()
+    }
+
+    /// Whether `members` of the scope names `member`.
+    fn names(&self, member: RobotLeasesMember) -> bool {
         self.members.iter().any(|scoped| scoped.member() == member)
     }
 }
@@ -573,6 +597,35 @@ mod tests {
     }
 
     #[test]
+    fn the_members_that_read_the_fleet_change_nothing() {
+        let reads = [
+            RobotLeasesMember::List,
+            RobotLeasesMember::Contract,
+            RobotLeasesMember::CheckMove,
+            RobotLeasesMember::Changes,
+        ];
+        for member in RobotLeasesMember::ALL {
+            assert_eq!(member.reads_only(), reads.contains(&member), "{member:?}");
+        }
+        for text in [
+            r#"{ "members": ["changes"] }"#,
+            r#"{ "members": ["check_move", "changes", "contract", "list"] }"#,
+        ] {
+            assert_eq!(scope(text).unwrap().changing_members(), [], "{text}");
+        }
+        let changing = scope(r#"{ "members": ["lease", "clear_halt", "list", "halt"] }"#).unwrap();
+        assert_eq!(
+            changing.changing_members(),
+            [
+                RobotLeasesMember::Halt,
+                RobotLeasesMember::ClearHalt,
+                RobotLeasesMember::Lease
+            ],
+            "in the order of the interface"
+        );
+    }
+
+    #[test]
     fn a_scope_refuses_an_unknown_a_repeated_or_a_lease_service_member() {
         for (text, expected) in [
             (r#"{ "members": [] }"#, "names no member"),
@@ -590,14 +643,11 @@ mod tests {
     }
 
     #[test]
-    fn every_member_has_its_name_and_its_kind() {
+    fn every_member_has_its_name() {
         for member in RobotLeasesMember::ALL {
             assert_eq!(RobotLeasesMember::named(member.name()), Some(member));
         }
         assert_eq!(RobotLeasesMember::named("stop"), None);
-        assert!(RobotLeasesMember::Changes.is_action());
-        assert!(RobotLeasesMember::Lease.is_action());
-        assert!(!RobotLeasesMember::Halt.is_action());
     }
 
     #[test]

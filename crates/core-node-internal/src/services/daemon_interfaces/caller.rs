@@ -13,11 +13,8 @@ pub(crate) enum Caller {
     CommandLine,
     /// An instance of the launch that this daemon coordinates, on the machine
     /// where the launch places it, with the scope of each daemon target it
-    /// serves, and whether it is a built-in MCP server.
-    Instance {
-        mcp_server: bool,
-        scopes: Vec<DaemonScope>,
-    },
+    /// serves.
+    Instance { scopes: Vec<DaemonScope> },
     /// Any other sender, such as a daemon or an instance of no launch of
     /// this daemon: no scope.
     Other,
@@ -41,7 +38,6 @@ impl Caller {
             return Self::Other;
         };
         let scopes = targets
-            .targets
             .iter()
             .filter_map(
                 |(interface, value)| match interface.parse_target_scope(value) {
@@ -50,31 +46,15 @@ impl Caller {
                 },
             )
             .collect();
-        Self::Instance {
-            mcp_server: targets.mcp_server,
-            scopes,
-        }
+        Self::Instance { scopes }
     }
 
     /// The scope of the caller's daemon target of `interface`, if it has
     /// one.
     pub(crate) fn scope(&self, interface: DaemonInterface) -> Option<&DaemonScope> {
         match self {
-            Self::Instance { scopes, .. } => {
-                scopes.iter().find(|scope| scope.interface() == interface)
-            }
+            Self::Instance { scopes } => scopes.iter().find(|scope| scope.interface() == interface),
             Self::CommandLine | Self::Other => None,
         }
-    }
-
-    /// Whether the caller is a built-in MCP server of peppy.
-    pub(crate) fn is_mcp_server(&self) -> bool {
-        matches!(
-            self,
-            Self::Instance {
-                mcp_server: true,
-                ..
-            }
-        )
     }
 }

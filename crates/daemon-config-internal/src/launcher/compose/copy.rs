@@ -490,9 +490,11 @@ pub(super) fn compose_copy(
     })
 }
 
-/// A scope belongs to the stack: a copy's composition that sets one, on
-/// the copy's own instances or on a stack instance, is refused, at launch,
-/// at a join and at a removal alike, since each composes the copy here.
+/// The adjustments of a copy set no scope: a copy's composition that sets
+/// one, on the copy's own instances or on a stack instance, is refused, at
+/// launch, at a join and at a removal alike, since each composes the copy
+/// here. An instance of a copy declares its scope in its own
+/// `daemon_scopes`.
 fn refuse_daemon_scopes(
     copy: &CopyName,
     option: &str,
