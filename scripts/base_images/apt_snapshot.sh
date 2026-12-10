@@ -31,8 +31,8 @@ set -eu
 # stops the build unless the image passes its checks. Then it prepares every
 # build on top of the image:
 #
-# - The sources of apt are a mirror list (see apt-transport-mirror(1)) of one
-#   line, which names the source that apt reads.
+# - The sources of apt are a mirror list (see apt-transport-mirror(1)), which
+#   names the source that apt reads.
 # - A hook of apt runs `select` before each update of the index.
 # - This script and apt_get_retry.sh, of the same directory, stay in the
 #   image. apt_get_retry.sh is the `apt-get` of the image: it runs a command
@@ -41,7 +41,8 @@ set -eu
 # `select` asks the snapshot service for the release file of each suite. When
 # it gets them all, it writes the snapshot into the mirror list. If not, it
 # writes the regular mirror. apt reads the mirror list after its hooks, so
-# that update and each install after it read the selected source alone. When
+# that update and each install after it read the index of the selected
+# source alone. When
 # the source is not the one of the update before, `select` first removes the
 # indexes that apt holds: the two sources have one name for apt, and apt
 # keeps a release file that it has when a source offers an older one. While
@@ -52,6 +53,17 @@ set -eu
 # knows the source of the indexes from the mirror list of the image, so the
 # indexes must stay in the image: a build that keeps them in a cache of its
 # own can give apt the indexes of another source than the list names.
+#
+# The mirror list of the snapshot names the regular mirror after it, for
+# package files alone. A package file has one content under its name in each
+# state of the archive, and apt checks each package file against the size and
+# the hash that the index of the snapshot gives, whichever host serves it.
+# apt asks the snapshot for each file first, and the regular mirror for a
+# package file that the snapshot fails to serve: a build installs the
+# versions of the snapshot while the snapshot service answers HTTP 503 for
+# package files. When neither host serves a file, apt reports the
+# answer of the snapshot, so the apt-get of the image runs the command again
+# after an HTTP 5xx answer of the snapshot, and stops after its HTTP 404.
 #
 # `probe-snapshot` and `probe-fallback` run in a container of a published base
 # image. Each checks that apt reads the mirror list alone, updates the index,
@@ -129,6 +141,13 @@ regular_mirror_uri() {
         arm64) printf '%s' "http://ports.ubuntu.com/ubuntu-ports/" ;;
         *) fail "no regular Ubuntu mirror is known for the architecture $architecture" ;;
     esac
+}
+
+# The mirror list of the snapshot at the URI $1, with the regular mirror at
+# the URI $2 for package files. apt tries the mirror with the lowest priority
+# first, and `type:deb` limits a mirror to package files.
+snapshot_mirror_list() {
+    printf '%s\tpriority:1\n%s\tpriority:2 type:deb' "$1" "$2"
 }
 
 # One stanza for every suite of the release. The snapshot and the mirror list
@@ -254,11 +273,11 @@ EOF
     [ -z "$other_repositories" ] || fail "apt reads a source other than ${expected}:${other_repositories}"
 }
 
-# Stops unless the mirror list names the source $1 alone. $2 says what that
-# source is.
+# Stops unless the mirror list is $1, the list of a selected source. $2 says
+# what that source is.
 require_selected_source() {
     found=$(cat "$MIRROR_LIST_FILE") || fail "$MIRROR_LIST_FILE cannot be read"
-    [ "$found" = "$1" ] || fail "$MIRROR_LIST_FILE does not name $2 alone:
+    [ "$found" = "$1" ] || fail "$MIRROR_LIST_FILE is not the mirror list of $2:
 ${found}"
 }
 
@@ -307,8 +326,8 @@ select_source() {
     # that fails in the condition of an `if`.
     suites=$(source_suites)
     if snapshot_answers "$1" "$suites"; then
-        selected=$1
-        echo "apt_snapshot.sh: apt reads the Ubuntu snapshot ${selected}" >&2
+        selected=$(snapshot_mirror_list "$1" "$2")
+        echo "apt_snapshot.sh: apt reads the Ubuntu snapshot $1, and package files it does not serve from the regular Ubuntu mirror $2" >&2
     else
         selected=$2
         echo "apt_snapshot.sh: apt reads the regular Ubuntu mirror ${selected}" >&2
@@ -353,7 +372,7 @@ setup() {
     apt-get $SETUP_RETRIES update --error-on=any
     require_no_pending_upgrade "$snapshot_id"
 
-    printf '%s\n' "$snapshot" > "$MIRROR_LIST_FILE"
+    printf '%s\n' "$(snapshot_mirror_list "$snapshot" "$regular_mirror")" > "$MIRROR_LIST_FILE"
     write_sources "$MIRROR_LIST_URI"
     require_only_source "$MIRROR_LIST_URI"
     write_select_hook "$snapshot" "$regular_mirror"
@@ -362,9 +381,10 @@ setup() {
 
 probe_snapshot() {
     snapshot=$(snapshot_uri "$1")
+    regular_mirror=$(regular_mirror_uri)
     require_only_source "$MIRROR_LIST_URI"
     apt-get update
-    require_selected_source "$snapshot" "the snapshot $1"
+    require_selected_source "$(snapshot_mirror_list "$snapshot" "$regular_mirror")" "the snapshot $1"
     require_no_pending_upgrade "$1"
     apt-get install -y --no-install-recommends "$PROBE_PACKAGE"
 }

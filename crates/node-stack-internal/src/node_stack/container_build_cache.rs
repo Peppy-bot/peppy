@@ -32,6 +32,12 @@
 //!   architecture of the build, via `PEPPY_NODE_BUILD_CACHE`: whatever a def
 //!   keeps there for its next build of that architecture, such as a part of
 //!   the image it builds again only when its inputs change.
+//! * Both, on a peppy base image: `apt-cache/<arch>/<name>_<tag>/` is the
+//!   node's apt package cache, the package files that apt downloads in its
+//!   build, via `PEPPY_APT_CACHE`, which the `apt-get` of those images reads.
+//!   A build after a failed one downloads only the package files it lacks,
+//!   and a build that succeeds removes the directory (see
+//!   [`ContainerBuildCache::clear_apt_cache`]).
 //!
 //! Caching is best effort and fails open: when the main directory of a
 //! profile cannot be set up, the build proceeds exactly as it would without
@@ -85,6 +91,7 @@ const UV_CACHE_SUBDIR: &str = "uv-cache";
 const UV_PYTHON_SUBDIR: &str = "uv-python";
 const DOWNLOADS_SUBDIR: &str = "downloads";
 const NODE_CACHES_SUBDIR: &str = "nodes";
+const APT_CACHE_SUBDIR: &str = "apt-cache";
 
 /// Names the downloads directory inside the build. Its presence is what tells
 /// a `%post` that the cache is bind mounted: without the bind, `/peppy-cache`
@@ -96,6 +103,10 @@ const DOWNLOAD_CACHE_ENV_VAR: &str = "PEPPY_DOWNLOAD_CACHE";
 /// build of another node uses. Like [`DOWNLOAD_CACHE_ENV_VAR`], it is set
 /// only while the cache is bind mounted.
 const NODE_BUILD_CACHE_ENV_VAR: &str = "PEPPY_NODE_BUILD_CACHE";
+
+/// Names the directory where the `apt-get` of a peppy base image keeps the
+/// package files it downloads (`scripts/base_images/apt_get_retry.sh`).
+const APT_CACHE_ENV_VAR: &str = "PEPPY_APT_CACHE";
 
 /// Markers showing a Rust build's own configuration would collide with its
 /// cache: a rustup install that the `CARGO_HOME` override would misplace, or
@@ -128,25 +139,42 @@ enum CacheProfile {
     /// The crates.io registry, and compiled artifacts when
     /// `sccache_in_image`: whether the build's base image ships the sccache
     /// executable.
-    Rust { sccache_in_image: bool },
+    Rust {
+        sccache_in_image: bool,
+        apt_cache_in_image: bool,
+    },
     /// The packages uv installs and the interpreters it downloads.
-    Python,
+    Python { apt_cache_in_image: bool },
 }
 
 impl CacheProfile {
     fn new(language: PeppygenLanguage, def_contents: &str) -> Self {
+        let apt_cache_in_image = def_bootstraps_from_peppy_base_image(def_contents);
         match language {
             PeppygenLanguage::Rust => Self::Rust {
                 sccache_in_image: def_contents.contains(SCCACHE_IMAGE),
+                apt_cache_in_image,
             },
-            PeppygenLanguage::Python => Self::Python,
+            PeppygenLanguage::Python => Self::Python { apt_cache_in_image },
         }
     }
 
     fn conflict_markers(self) -> &'static [&'static str] {
         match self {
             Self::Rust { .. } => &RUST_CONFLICT_MARKERS,
-            Self::Python => &PYTHON_CONFLICT_MARKERS,
+            Self::Python { .. } => &PYTHON_CONFLICT_MARKERS,
+        }
+    }
+
+    /// Whether the `apt-get` of the build's base image keeps its package
+    /// files where [`APT_CACHE_ENV_VAR`] names: that of a peppy base image
+    /// does (`scripts/base_images/apt_get_retry.sh`).
+    fn apt_cache_in_image(self) -> bool {
+        match self {
+            Self::Rust {
+                apt_cache_in_image, ..
+            }
+            | Self::Python { apt_cache_in_image } => apt_cache_in_image,
         }
     }
 }
@@ -161,13 +189,54 @@ pub(super) struct ContainerBuildCache {
     /// One-line summary streamed to the build feedback channel.
     pub summary: String,
     profile: CacheProfile,
+    /// The host directory of the node's apt package cache, when the build
+    /// has one.
+    apt_cache_dir: Option<PathBuf>,
 }
 
 impl ContainerBuildCache {
     /// Whether the build fills `uv-cache/`, which the build step then prunes
     /// once the build has written its image.
     pub(super) fn uses_uv_cache(&self) -> bool {
-        self.profile == CacheProfile::Python
+        matches!(self.profile, CacheProfile::Python { .. })
+    }
+
+    /// Removes the node's apt package cache once its build has succeeded:
+    /// the package files serve the build after a failed one. A failure costs
+    /// disk space alone, so it is a warning.
+    pub(super) async fn clear_apt_cache(&self) {
+        let Some(dir) = self.apt_cache_dir.clone() else {
+            return;
+        };
+        let removed = tokio::task::spawn_blocking(move || {
+            remove_apt_cache_unless_in_use(&dir).map_err(|e| (dir, e))
+        })
+        .await;
+        match removed {
+            Ok(Ok(())) => {}
+            Ok(Err((dir, e))) => warn!(
+                "the apt package cache of the build stays in {}: {e}",
+                dir.display()
+            ),
+            Err(e) => warn!("the apt package cache of the build stays: {e}"),
+        }
+    }
+}
+
+/// Removes the apt package cache `dir` unless a build of the node holds its
+/// lock: the `apt-get` of the image locks the directory for each command it
+/// runs (flock(1), the lock of [`std::fs::File::try_lock`]). A build that
+/// holds it removes the directory when it succeeds.
+fn remove_apt_cache_unless_in_use(dir: &Path) -> std::io::Result<()> {
+    let lock = match std::fs::File::open(dir) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    match lock.try_lock() {
+        Ok(()) => std::fs::remove_dir_all(dir),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
 }
 
@@ -200,13 +269,21 @@ pub(super) struct NodeIdentity<'a> {
 }
 
 impl NodeIdentity<'_> {
-    /// `nodes/<arch>/<name>_<tag>`, the node's directory under the cache root
-    /// for its architecture, named like its directory of built artifacts.
+    /// `<part>/<arch>/<name>_<tag>`, the node's directory of the cache part
+    /// `part` for its architecture, named like its directory of built
+    /// artifacts.
+    fn subdir_of(&self, part: &str) -> String {
+        format!("{part}/{}/{}_{}", self.arch, self.name, self.tag)
+    }
+
+    /// `nodes/<arch>/<name>_<tag>`, the node's own directory.
     fn cache_subdir(&self) -> String {
-        format!(
-            "{NODE_CACHES_SUBDIR}/{}/{}_{}",
-            self.arch, self.name, self.tag
-        )
+        self.subdir_of(NODE_CACHES_SUBDIR)
+    }
+
+    /// `apt-cache/<arch>/<name>_<tag>`, the node's apt package cache.
+    fn apt_cache_subdir(&self) -> String {
+        self.subdir_of(APT_CACHE_SUBDIR)
     }
 
     /// `sccache-cache/<arch>`, the compiled artifacts of the architecture of
@@ -248,10 +325,13 @@ fn cache_profile_for(
 /// point itself, the documented opt-in for custom base images that create
 /// the directory.
 fn def_provides_cache_mount(def_contents: &str) -> bool {
+    def_bootstraps_from_peppy_base_image(def_contents) || def_contents.contains(BIND_DEST)
+}
+
+fn def_bootstraps_from_peppy_base_image(def_contents: &str) -> bool {
     CACHE_MOUNT_IMAGES
         .iter()
         .any(|image| def_contents.contains(image))
-        || def_contents.contains(BIND_DEST)
 }
 
 /// Returns the first of the profile's markers that the def file or the extra
@@ -293,7 +373,7 @@ fn prepare_in(
     // points the toolchain at it, and its name in the summary.
     let (main_subdir, main_env_var, main_part) = match profile {
         CacheProfile::Rust { .. } => (CARGO_HOME_SUBDIR, "CARGO_HOME", "cargo registry"),
-        CacheProfile::Python => (UV_CACHE_SUBDIR, "UV_CACHE_DIR", "uv packages"),
+        CacheProfile::Python { .. } => (UV_CACHE_SUBDIR, "UV_CACHE_DIR", "uv packages"),
     };
     let main_dir = cache_root.join(main_subdir);
     if let Err(e) = std::fs::create_dir_all(&main_dir) {
@@ -307,7 +387,9 @@ fn prepare_in(
     let mut env = vec![(main_env_var, in_build(main_subdir))];
     let mut parts = vec![main_part];
     match profile {
-        CacheProfile::Rust { sccache_in_image } => {
+        CacheProfile::Rust {
+            sccache_in_image, ..
+        } => {
             let sccache_subdir = node.sccache_subdir();
             if sccache_in_image && create_optional_part(cache_root, &sccache_subdir, "sccache") {
                 env.push(("RUSTC_WRAPPER", "sccache".to_string()));
@@ -320,7 +402,7 @@ fn prepare_in(
                 parts.push("sccache");
             }
         }
-        CacheProfile::Python => {
+        CacheProfile::Python { .. } => {
             env.push(("UV_LINK_MODE", "copy".to_string()));
             if create_optional_part(cache_root, UV_PYTHON_SUBDIR, "Python interpreter cache") {
                 env.push(("UV_PYTHON_CACHE_DIR", in_build(UV_PYTHON_SUBDIR)));
@@ -340,8 +422,18 @@ fn prepare_in(
         parts.push("node cache");
     }
 
+    let apt_cache_subdir = node.apt_cache_subdir();
+    let keeps_apt_cache = profile.apt_cache_in_image()
+        && create_optional_part(cache_root, &apt_cache_subdir, "apt package cache");
+    let apt_cache_dir = keeps_apt_cache.then(|| {
+        env.push((APT_CACHE_ENV_VAR, in_build(&apt_cache_subdir)));
+        parts.push("apt packages");
+        cache_root.join(&apt_cache_subdir)
+    });
+
     Some(ContainerBuildCache {
         host_dir: cache_root.to_path_buf(),
+        apt_cache_dir,
         env,
         summary: cache_line(&parts.join(" + ")),
         profile,
@@ -706,6 +798,7 @@ mod tests {
     fn conflicting_rust_build_configuration_is_detected() {
         let rust = CacheProfile::Rust {
             sccache_in_image: true,
+            apt_cache_in_image: false,
         };
         assert_eq!(
             cache_conflict_marker(rust, "curl https://sh.rustup.rs | sh", &[]),
@@ -773,7 +866,9 @@ mod tests {
         let def = format!("{PYTHON_DEF}    curl https://sh.rustup.rs | sh -s -- -y\n");
         assert_eq!(
             cache_profile_for(PeppygenLanguage::Python, &def, &[]),
-            Some(CacheProfile::Python)
+            Some(CacheProfile::Python {
+                apt_cache_in_image: true
+            })
         );
     }
 
@@ -783,7 +878,8 @@ mod tests {
         assert_eq!(
             cache_profile_for(PeppygenLanguage::Rust, &def, &[]),
             Some(CacheProfile::Rust {
-                sccache_in_image: true
+                sccache_in_image: true,
+                apt_cache_in_image: true,
             })
         );
     }
@@ -798,12 +894,15 @@ mod tests {
     fn profile_follows_the_language_and_the_image() {
         assert_eq!(
             cache_profile_for(PeppygenLanguage::Python, PYTHON_DEF, &[]),
-            Some(CacheProfile::Python)
+            Some(CacheProfile::Python {
+                apt_cache_in_image: true
+            })
         );
         assert_eq!(
             cache_profile_for(PeppygenLanguage::Rust, RUST_DEF, &[]),
             Some(CacheProfile::Rust {
-                sccache_in_image: true
+                sccache_in_image: true,
+                apt_cache_in_image: true,
             })
         );
         assert_eq!(
@@ -813,22 +912,27 @@ mod tests {
                 &[]
             ),
             Some(CacheProfile::Rust {
-                sccache_in_image: false
+                sccache_in_image: false,
+                apt_cache_in_image: false,
             })
         );
     }
 
     /// A variable a profile sets that a build could also set must be one of
     /// the profile's markers, or the build's own value and the cache would
-    /// collide. `PEPPY_DOWNLOAD_CACHE` and `PEPPY_NODE_BUILD_CACHE` are the
-    /// exceptions: defs read them by design and never set them.
+    /// collide. `PEPPY_DOWNLOAD_CACHE`, `PEPPY_NODE_BUILD_CACHE` and
+    /// `PEPPY_APT_CACHE` are the exceptions: defs and the `apt-get` of the
+    /// image read them by design and never set them.
     #[test]
     fn every_variable_a_profile_sets_is_one_of_its_markers() {
         for profile in [
             CacheProfile::Rust {
                 sccache_in_image: true,
+                apt_cache_in_image: true,
             },
-            CacheProfile::Python,
+            CacheProfile::Python {
+                apt_cache_in_image: true,
+            },
         ] {
             let root = tempfile::tempdir().expect("create temp dir");
             let cache = prepare_in(root.path(), &NODE, profile).expect("cache prepared");
@@ -836,6 +940,7 @@ mod tests {
                 assert!(
                     key == DOWNLOAD_CACHE_ENV_VAR
                         || key == NODE_BUILD_CACHE_ENV_VAR
+                        || key == APT_CACHE_ENV_VAR
                         || profile.conflict_markers().contains(&key),
                     "{profile:?} sets {key} but does not skip a build that sets it"
                 );
@@ -851,6 +956,7 @@ mod tests {
             &NODE,
             CacheProfile::Rust {
                 sccache_in_image: true,
+                apt_cache_in_image: false,
             },
         )
         .expect("cache prepared");
@@ -890,6 +996,7 @@ mod tests {
             &NODE,
             CacheProfile::Rust {
                 sccache_in_image: false,
+                apt_cache_in_image: false,
             },
         )
         .expect("cache prepared");
@@ -915,7 +1022,14 @@ mod tests {
     #[test]
     fn python_profile_gets_uv_packages_interpreters_and_downloads() {
         let root = tempfile::tempdir().expect("create temp dir");
-        let cache = prepare_in(root.path(), &NODE, CacheProfile::Python).expect("cache prepared");
+        let cache = prepare_in(
+            root.path(),
+            &NODE,
+            CacheProfile::Python {
+                apt_cache_in_image: false,
+            },
+        )
+        .expect("cache prepared");
 
         assert!(root.path().join(UV_CACHE_SUBDIR).is_dir());
         assert!(root.path().join(UV_PYTHON_SUBDIR).is_dir());
@@ -953,6 +1067,7 @@ mod tests {
             &NODE,
             CacheProfile::Rust {
                 sccache_in_image: true,
+                apt_cache_in_image: false,
             },
         )
         .expect("cache prepared");
@@ -965,7 +1080,14 @@ mod tests {
             "Container build cache: cargo registry + sccache + node cache"
         );
 
-        let python = prepare_in(root.path(), &NODE, CacheProfile::Python).expect("cache prepared");
+        let python = prepare_in(
+            root.path(),
+            &NODE,
+            CacheProfile::Python {
+                apt_cache_in_image: false,
+            },
+        )
+        .expect("cache prepared");
         assert_eq!(
             env_keys(&python),
             vec![
@@ -987,7 +1109,14 @@ mod tests {
         std::fs::write(root.path().join(UV_PYTHON_SUBDIR), b"not a directory")
             .expect("block the uv-python dir with a file");
 
-        let cache = prepare_in(root.path(), &NODE, CacheProfile::Python).expect("cache prepared");
+        let cache = prepare_in(
+            root.path(),
+            &NODE,
+            CacheProfile::Python {
+                apt_cache_in_image: false,
+            },
+        )
+        .expect("cache prepared");
 
         assert_eq!(
             env_keys(&cache),
@@ -1016,6 +1145,7 @@ mod tests {
             &NODE,
             CacheProfile::Rust {
                 sccache_in_image: true,
+                apt_cache_in_image: false,
             },
         )
         .expect("cache prepared");
@@ -1031,6 +1161,107 @@ mod tests {
     }
 
     #[test]
+    fn a_peppy_base_image_gets_the_node_dir_of_apt_packages() {
+        for profile in [
+            CacheProfile::Rust {
+                sccache_in_image: true,
+                apt_cache_in_image: true,
+            },
+            CacheProfile::Python {
+                apt_cache_in_image: true,
+            },
+        ] {
+            let root = tempfile::tempdir().expect("create temp dir");
+            let cache = prepare_in(root.path(), &NODE, profile).expect("cache prepared");
+
+            assert_eq!(
+                cache.env.last(),
+                Some(&(
+                    APT_CACHE_ENV_VAR,
+                    "/peppy-cache/apt-cache/x86_64/node_v1".to_string()
+                )),
+                "{profile:?}"
+            );
+            assert!(root.path().join("apt-cache/x86_64/node_v1").is_dir());
+            assert!(cache.summary.ends_with(" + node cache + apt packages"));
+        }
+    }
+
+    #[test]
+    fn another_image_gets_no_dir_of_apt_packages() {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let profile = CacheProfile::Python {
+            apt_cache_in_image: false,
+        };
+        let cache = prepare_in(root.path(), &NODE, profile).expect("cache prepared");
+
+        assert!(!env_keys(&cache).contains(&APT_CACHE_ENV_VAR));
+        assert!(!root.path().join(APT_CACHE_SUBDIR).exists());
+    }
+
+    #[test]
+    fn unusable_apt_cache_dir_keeps_the_other_caches() {
+        let root = tempfile::tempdir().expect("create temp dir");
+        std::fs::write(root.path().join(APT_CACHE_SUBDIR), b"not a directory")
+            .expect("block the apt cache dir with a file");
+        let profile = CacheProfile::Python {
+            apt_cache_in_image: true,
+        };
+
+        let cache = prepare_in(root.path(), &NODE, profile).expect("cache prepared");
+
+        assert!(
+            !env_keys(&cache).contains(&APT_CACHE_ENV_VAR),
+            "a build must not be told about a package dir that does not exist"
+        );
+        assert!(cache.summary.ends_with(" + node cache"));
+    }
+
+    /// The caches of two nodes, with a package file and a partial download
+    /// in the first.
+    fn apt_caches_of_two_nodes(root: &Path) -> (ContainerBuildCache, PathBuf, PathBuf) {
+        let profile = CacheProfile::Python {
+            apt_cache_in_image: true,
+        };
+        let other = NodeIdentity {
+            name: "other",
+            ..NODE
+        };
+        let cache = prepare_in(root, &NODE, profile).expect("cache prepared");
+        prepare_in(root, &other, profile).expect("cache prepared");
+        let node_dir = root.join("apt-cache/x86_64/node_v1");
+        std::fs::create_dir_all(node_dir.join("partial")).expect("create partial dir");
+        std::fs::write(node_dir.join("hello_1.0_amd64.deb"), b"deb").expect("write file");
+        (cache, node_dir, root.join("apt-cache/x86_64/other_v1"))
+    }
+
+    #[tokio::test]
+    async fn clearing_the_apt_cache_removes_the_node_dir_alone() {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let (cache, node_dir, other_dir) = apt_caches_of_two_nodes(root.path());
+
+        cache.clear_apt_cache().await;
+        // A second clear finds no directory, which is no failure.
+        cache.clear_apt_cache().await;
+
+        assert!(!node_dir.exists());
+        assert!(other_dir.is_dir());
+    }
+
+    #[tokio::test]
+    async fn clearing_the_apt_cache_leaves_a_dir_that_another_build_holds() {
+        let root = tempfile::tempdir().expect("create temp dir");
+        let (cache, node_dir, _) = apt_caches_of_two_nodes(root.path());
+        // The lock that the `apt-get` of the image takes for each command.
+        let other_build = std::fs::File::open(&node_dir).expect("open the node dir");
+        other_build.lock().expect("lock the node dir");
+
+        cache.clear_apt_cache().await;
+
+        assert!(node_dir.join("hello_1.0_amd64.deb").is_file());
+    }
+
+    #[test]
     fn each_node_identity_gets_its_own_directory() {
         let root = tempfile::tempdir().expect("create temp dir");
         let node_dir_of = |name, tag| {
@@ -1041,7 +1272,9 @@ mod tests {
                     tag,
                     arch: "x86_64",
                 },
-                CacheProfile::Python,
+                CacheProfile::Python {
+                    apt_cache_in_image: false,
+                },
             )
             .expect("cache prepared");
             cache
@@ -1084,6 +1317,7 @@ mod tests {
                 },
                 CacheProfile::Rust {
                     sccache_in_image: true,
+                    apt_cache_in_image: false,
                 },
             )
             .expect("cache prepared");
@@ -1113,10 +1347,16 @@ mod tests {
             (
                 CacheProfile::Rust {
                     sccache_in_image: true,
+                    apt_cache_in_image: false,
                 },
                 CARGO_HOME_SUBDIR,
             ),
-            (CacheProfile::Python, UV_CACHE_SUBDIR),
+            (
+                CacheProfile::Python {
+                    apt_cache_in_image: false,
+                },
+                UV_CACHE_SUBDIR,
+            ),
         ] {
             let root = tempfile::tempdir().expect("create temp dir");
             std::fs::write(root.path().join(main_subdir), b"not a directory")
@@ -1137,12 +1377,22 @@ mod tests {
                 &with_colon,
                 &NODE,
                 CacheProfile::Rust {
-                    sccache_in_image: true
+                    sccache_in_image: true,
+                    apt_cache_in_image: false,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            prepare_in(
+                &with_colon,
+                &NODE,
+                CacheProfile::Python {
+                    apt_cache_in_image: false
                 }
             )
             .is_none()
         );
-        assert!(prepare_in(&with_colon, &NODE, CacheProfile::Python).is_none());
     }
 
     #[test]
@@ -1157,16 +1407,23 @@ mod tests {
     #[test]
     fn only_a_python_build_uses_the_uv_cache() {
         for (profile, uses_uv_cache) in [
-            (CacheProfile::Python, true),
+            (
+                CacheProfile::Python {
+                    apt_cache_in_image: false,
+                },
+                true,
+            ),
             (
                 CacheProfile::Rust {
                     sccache_in_image: true,
+                    apt_cache_in_image: false,
                 },
                 false,
             ),
             (
                 CacheProfile::Rust {
                     sccache_in_image: false,
+                    apt_cache_in_image: false,
                 },
                 false,
             ),
@@ -1181,7 +1438,14 @@ mod tests {
     #[test]
     fn the_prune_command_names_the_uv_cache_of_the_build() {
         let root = tempfile::tempdir().expect("create temp dir");
-        let cache = prepare_in(root.path(), &NODE, CacheProfile::Python).expect("cache prepared");
+        let cache = prepare_in(
+            root.path(),
+            &NODE,
+            CacheProfile::Python {
+                apt_cache_in_image: false,
+            },
+        )
+        .expect("cache prepared");
         let uv_cache_dir = &cache
             .env
             .iter()
