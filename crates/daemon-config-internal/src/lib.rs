@@ -149,10 +149,9 @@ pub mod daemon_interface {
 pub mod mcp_exposure {
     pub use crate::internal::mcp_exposure::{
         ActionExposure, ActionOperation, DaemonInterfaceRef, ExposureManifest, ExposureTarget,
-        FreshnessPolicy, GoalBound, ImageCodec, ImageRepresentation, JpegQuality, MaxHz,
-        McpExposure, OversizePolicy, PeppyMcpExposureParser, PinnedContractRef, PublicName,
-        RestrictBounds, ServerIdentity, ServiceExposure, ServiceOperation, TargetSource,
-        TopicExposure, UpdatePolicy, declared_members,
+        FreshnessPolicy, GoalBound, MaxHz, McpExposure, OversizePolicy, PeppyMcpExposureParser,
+        PinnedContractRef, PublicName, RestrictBounds, ServerIdentity, ServiceExposure,
+        ServiceOperation, TargetSource, TopicExposure, UpdatePolicy, declared_members,
     };
 }
 
