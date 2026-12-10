@@ -889,7 +889,7 @@ An option fragment can declare its own nested `components` (cardinality `one` or
 
 </details>
 
-- **`role: "robot_commander"`** (at most one per option, never on a copy axis): marks which own axis supplies the robot's local manual controller (such as a leader arm or browser panel) that drives the robot outside [leases and the halt](/advanced_guides/fleet/). Reported in the fleet listing (`none` means no commander).
+- **`role: "robot_commander"`** (at most one per option, never on a copy axis): marks which own axis supplies the robot's local manual controller (such as a leader arm or browser panel) that drives the robot outside [leases](/advanced_guides/fleet/); a [halt](/advanced_guides/fleet/#the-halt) stops the robot through its backbone, which holds the robot while the stack is halted. Reported in the fleet listing (`none` means no commander).
 - **Scoping**: A fragment's `adjustments` and `constraints` can reference both its own axes and the launcher's top-level axes. On a single-robot (`one`) axis, `--with ker_commander` or `--with robot_commander=ker_commander` reaches directly into the fragment's axes. On a multi-robot copy axis, prefix with the copy name (`--with alpha.ker_commander`).
 
 ## Copies

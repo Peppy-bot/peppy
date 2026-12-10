@@ -136,7 +136,9 @@ pub struct ComponentAxis {
 pub enum AxisRole {
     /// The axis whose option is the robot commander of a robot: a node that
     /// drives one robot of its own outside the leases, such as a leader arm
-    /// or the browser panel. Its option `none` gives no robot commander.
+    /// or the browser panel. A halt stops that robot through its backbone,
+    /// which holds the robot while the stack is halted. Its option `none`
+    /// gives no robot commander.
     RobotCommander,
 }
 
