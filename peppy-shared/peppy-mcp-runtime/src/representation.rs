@@ -1956,6 +1956,32 @@ mod tests {
     }
 
     #[test]
+    fn a_halving_keeps_the_extent_of_the_grid() {
+        let extent = json!([-1.0, 0.65, -0.5, 1.15]);
+        let message = json!({
+            "cells": BASE64.encode(vec![0; 33 * 33]),
+            "columns": 33,
+            "rows": 33,
+            "cell_size_m": 0.05,
+            "extent": extent,
+        });
+        let full = apply_content_policies(
+            grid_policies("occupancy", None, None).content(),
+            message.clone(),
+        )
+        .expect("draws");
+        let content = apply_content_policies(
+            grid_policies("occupancy", Some(full.size() - 1), Some("downscale")).content(),
+            message,
+        )
+        .expect("one halving fits");
+        assert_eq!(
+            document(&content),
+            json!({ "columns": 17, "rows": 17, "cell_size_m": 0.1, "extent": extent })
+        );
+    }
+
+    #[test]
     fn a_grid_halves_while_its_halved_edges_reach_the_minimum_and_then_rejects() {
         let cells = walled_grid(31);
         let message = grid_message(&cells, 31, 31, 0.05);
