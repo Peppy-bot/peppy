@@ -141,18 +141,20 @@ impl ImageRepresentation {
 }
 
 /// The written form of a representation: one map of roles under `fields`,
-/// the roles of a frame or of a grid as `image` names it.
+/// the roles of a frame or of a grid as `image` names it. It serializes in
+/// the order the docs write it: `image`, `quality` or `grid`, `fields`,
+/// `depth_range`.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawImageRepresentation {
     image: ImageCodec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<JpegQuality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grid: Option<GridMapping>,
     fields: RawImageFields,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     depth_range: Option<DepthRange>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    grid: Option<GridMapping>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -801,7 +803,7 @@ mod tests {
         for written in [
             r#"{"image":"jpeg","quality":80,"fields":{"data":"frame","encoding":"encoding","width":"w","height":"h"},"depth_range":{"near":100,"far":10000}}"#,
             r#"{"image":"raw","fields":{"data":"frame","encoding":"encoding","width":"w","height":"h"}}"#,
-            r#"{"image":"png","fields":{"data":"cells","width":"columns","height":"rows","cell_size":"cell_size_m"},"grid":"occupancy"}"#,
+            r#"{"image":"png","grid":"occupancy","fields":{"data":"cells","width":"columns","height":"rows","cell_size":"cell_size_m"}}"#,
         ] {
             let representation: ImageRepresentation =
                 serde_json::from_str(written).expect("a representation");
