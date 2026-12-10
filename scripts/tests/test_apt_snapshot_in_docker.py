@@ -370,6 +370,28 @@ def test_a_build_passes_in_one_run_while_the_snapshot_refuses_each_package_file(
     assert build.paths_asked_of(REGULAR_ROOT) == {_snapshot_package_path()}
 
 
+def test_a_build_takes_package_files_from_the_snapshot_when_the_regular_mirror_refuses_connections() -> (
+    None
+):
+    # A bound socket that does not listen refuses each connection, and keeps
+    # its port from every other process for the time of the test.
+    with socket.socket() as nothing_listens:
+        nothing_listens.bind(("127.0.0.1", 0))
+        port = nothing_listens.getsockname()[1]
+        build = _run_node_build(
+            regular_mirror_uri=f"http://127.0.0.1:{port}/regular/",
+            packages=(PACKAGE, OTHER_PACKAGE),
+        )
+
+    assert (build.update_status, build.install_status) == (0, 0), build.output
+    assert build.installed_version == SNAPSHOT_VERSION
+    assert build.pauses == []
+    assert build.package_files_served() == {
+        _snapshot_package_path(),
+        package_path(OTHER_PACKAGE, OTHER_VERSION, _architecture()),
+    }
+
+
 def test_a_build_takes_a_package_file_from_the_snapshot_when_the_regular_mirror_does_not_hold_it() -> (
     None
 ):

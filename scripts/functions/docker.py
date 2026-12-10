@@ -1,8 +1,9 @@
 """Docker buildx: build the base images, push them to Docker Hub, move `latest`.
 
 The base images are what the definition file of a container node starts from.
-apt in a base image, and so in every node build on top of it, reads one dated
-snapshot of the Ubuntu archive, and the regular Ubuntu mirror while the
+apt in a base image, and so in every node build on top of it, installs the
+packages of one dated snapshot of the Ubuntu archive, with the package files
+of the regular Ubuntu mirror, and the packages of the regular mirror while the
 snapshot service does not answer (see base_images/apt_snapshot.sh). A build of
 the base images picks the snapshot once, a time SNAPSHOT_AGE before it starts,
 and gives it to every image and to every platform.

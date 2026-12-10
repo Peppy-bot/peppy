@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
 
-# Makes apt in a peppy base image, and in every build on top of it, read the
-# Ubuntu archive from one dated snapshot (https://snapshot.ubuntu.com), and
-# from the regular Ubuntu mirror while the snapshot service does not answer.
+# Makes apt in a peppy base image, and in every build on top of it, install
+# the Ubuntu packages of one dated snapshot (https://snapshot.ubuntu.com),
+# with the package files of the regular Ubuntu mirror, and install the
+# packages of the regular mirror while the snapshot service does not answer.
 #
 #   apt_snapshot.sh setup <snapshot id> [<package>...]
 #   apt_snapshot.sh select <snapshot URI> <regular mirror URI>
@@ -19,8 +20,8 @@ set -eu
 #
 # The snapshot and the regular mirror are two states of the archive, so apt
 # reads the indexes of one of them alone from an update of the index to the
-# next one. The release file of a suite lists the size and the hash of each index, and an
-# index names one version of each package. A release file of the snapshot
+# next one. The release file of a suite lists the size and the hash of each
+# index, and an index names one version of each package. A release file of the snapshot
 # with an index of the regular mirror stops apt with `File has unexpected
 # size`, and an index of the snapshot names package versions that the regular
 # mirror does not hold any more.
@@ -63,7 +64,9 @@ set -eu
 # regular mirror does not serve: the versions that Ubuntu replaced after the
 # snapshot. A build installs the versions of the snapshot at the speed of the
 # regular mirror, while the snapshot service is slow or answers HTTP 503 for
-# package files. When neither host serves a package file, the apt-get of the
+# package files. Where the network drops the connections to the regular
+# mirror, apt waits for its connection timeout one time in each command,
+# then reads the package files from the snapshot. When neither host serves a package file, the apt-get of the
 # image runs the command again (see MIRROR_LIST_FILE in apt_get_retry.sh).
 #
 # `probe-snapshot` and `probe-fallback` run in a container of a published base
@@ -320,8 +323,7 @@ snapshot_answers() {
 # Writes the mirror list of the source of the next update of the index: the
 # snapshot at the URI $1, with the regular mirror at the URI $2 first for
 # package files, when the snapshot service answers, else the regular mirror
-# alone. The list is written in one move, so apt never
-# reads a part of it.
+# alone. The list is written in one move, so apt never reads a part of it.
 select_source() {
     if ! sources_read_mirror_list; then
         echo "apt_snapshot.sh: $SOURCES_FILE does not read $MIRROR_LIST_FILE: no source to select" >&2

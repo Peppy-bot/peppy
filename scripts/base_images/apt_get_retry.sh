@@ -67,8 +67,8 @@ ANSWER_NO_NEW_REQUEST_CORRECTS='  4(0[0-79]|1[0-9]|2[0-8]|[3-9][0-9])  '
 # does not hold a version that Ubuntu replaced after the snapshot, beside the
 # URI of the snapshot, which answered HTTP 503. That answer says nothing of
 # the snapshot, which holds each file that its index names, so a failed
-# package file of a list of several mirrors starts a new run whatever its
-# answer.
+# package file under the URI of the last mirror of a list of several mirrors
+# starts a new run whatever its answer.
 MIRROR_LIST_FILE="${APT_ETC_DIR:-/etc/apt}/peppy-ubuntu-mirrors.txt"
 
 # The command runs TRIES times at most. The pause before a new run starts at
@@ -124,27 +124,28 @@ run_apt_get() {
     return "$apt_get_status"
 }
 
-# The URIs of the mirror list, one per line, when it names several mirrors.
-mirrors_of_a_list_of_several() {
+# The URI of the last mirror of the mirror list, when it names several
+# mirrors.
+last_mirror_of_a_list_of_several() {
     [ -f "$MIRROR_LIST_FILE" ] || return 0
     mirrors=$(cut -f1 "$MIRROR_LIST_FILE" | grep -v '^$')
     [ "$(printf '%s\n' "$mirrors" | wc -l)" -gt 1 ] || return 0
-    printf '%s\n' "$mirrors"
+    printf '%s\n' "$mirrors" | tail -n 1
 }
 
-# Whether the URI $1 of a failed download is a package file of a mirror list
-# of several mirrors.
+# Whether the URI $1 of a failed download is a package file under the last
+# mirror of a mirror list of several mirrors.
 package_file_of_several_mirrors() {
     case "$1" in
         */pool/*) ;;
         *) return 1 ;;
     esac
-    for mirror in $(mirrors_of_a_list_of_several); do
-        case "$1" in
-            "$mirror"*) return 0 ;;
-        esac
-    done
-    return 1
+    last_mirror=$(last_mirror_of_a_list_of_several)
+    [ -n "$last_mirror" ] || return 1
+    case "$1" in
+        "$last_mirror"*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 # Whether the last run did not get a file that a new run can get. The URI of

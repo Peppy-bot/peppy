@@ -154,7 +154,8 @@ def _stand_ins(
     With *left_process_file*, each run of the stand-in leaves a process that
     holds its error output, and writes the id of that process into the file.
     With *archives_dir*, the script reads it as PEPPY_APT_CACHE. With
-    *mirror_list*, the script reads it as the mirror list of apt.
+    *mirror_list*, the script reads it as the mirror list of apt; without it,
+    there is no mirror list, as in the build of a base image.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -182,13 +183,13 @@ def _stand_ins(
     }
     if archives_dir is not None:
         env["PEPPY_APT_CACHE"] = str(archives_dir)
+    apt_etc_dir = tmp_path / "etc-apt"
+    apt_etc_dir.mkdir()
+    env["APT_ETC_DIR"] = str(apt_etc_dir)
     if mirror_list is not None:
-        apt_etc_dir = tmp_path / "etc-apt"
-        apt_etc_dir.mkdir()
         (apt_etc_dir / "peppy-ubuntu-mirrors.txt").write_text(
             mirror_list, encoding="utf-8"
         )
-        env["APT_ETC_DIR"] = str(apt_etc_dir)
     return StandIns(env, plan_dir, runs_file, pauses_file)
 
 
@@ -586,6 +587,19 @@ def _failed_fetch(uri: str, answer: str) -> str:
             2,
             id="package-file-of-two-mirrors",
         ),
+        # A 404 under the first mirror is the answer of that mirror alone.
+        pytest.param(
+            _SNAPSHOT_MIRROR_LIST,
+            f"{_REGULAR_URI}pool/main/h/hello/hello_2.10_amd64.deb",
+            1,
+            id="package-file-of-the-first-of-two-mirrors",
+        ),
+        pytest.param(
+            None,
+            f"{_SNAPSHOT_URI}pool/main/h/hello/hello_2.10_amd64.deb",
+            1,
+            id="package-file-with-no-mirror-list",
+        ),
         pytest.param(
             _REGULAR_MIRROR_LIST,
             f"{_REGULAR_URI}pool/main/h/hello/hello_2.10_amd64.deb",
@@ -609,7 +623,7 @@ def _failed_fetch(uri: str, answer: str) -> str:
     ],
 )
 def test_a_404_starts_a_new_run_for_a_package_file_of_several_mirrors_alone(
-    tmp_path: Path, mirror_list: str, uri: str, runs: int
+    tmp_path: Path, mirror_list: str | None, uri: str, runs: int
 ) -> None:
     result = _run_apt_get(
         tmp_path,
