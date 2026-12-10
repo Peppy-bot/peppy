@@ -372,7 +372,7 @@ impl From<FrameCodec> for ImageCodec {
 /// in. `occupancy`: `nav_msgs/OccupancyGrid` data, 0 to 100 and 255 for
 /// unknown (-1), in RViz's map colours. `costs`: Nav2 costs, 0 to 255, in
 /// RViz's costmap colours after Nav2's costmap publisher maps them to 0 to
-/// 100.
+/// 100, and unknown (255) to -1.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum GridMapping {

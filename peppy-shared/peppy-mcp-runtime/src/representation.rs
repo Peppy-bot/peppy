@@ -557,8 +557,11 @@ fn kept_cell(mapping: GridMapping, block: impl Iterator<Item = u8>) -> u8 {
     kept.expect("a block of a halved grid covers at least one cell")
 }
 
-/// The classes of `nav2_map_server`'s map saver (`map_io.cpp`), in the order
-/// a halved map keeps them.
+/// The classes of an `occupancy` cell, in the order a halved map keeps
+/// them. `Occupied` starts at the occupied threshold of `nav2_map_server`'s
+/// map saver; at its default thresholds the saver's trinary mode
+/// (`map_io.cpp`, `tryWriteMapToFile`) writes 0 to 25 as free, and 26 to 64
+/// with the unknown cells.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum OccupancyClass {
     /// 0 to 64: free, or under the occupied threshold.
