@@ -4,7 +4,7 @@
 
 - Work on one task or Plane work item per session. Implement only what the request or Plane item asks for.
 - Never fork onto a different task or start implementing unrelated work in the same session.
-- Keep solutions simple and direct. Avoid over-engineering. If a large refactor is needed for the task at hand to keep the code easier to reason about, proceed, without drifting away from the requested task.
+- Keep solutions simple and direct. Avoid over-engineering. If a large refactor is needed for the task at hand to keep the code easier to reason about, proceed without drifting away from the requested task.
 - Apply DRY, edge-case handling, and legacy-code removal to the code the current task touches, not to unrelated modules.
 - When you find an unrelated issue (a bug, a flaky test, a refactor, or follow-up work), do not fix it in the current session or pull request. Report it (for example under `Parked findings` in the pull request body), or create a separate Plane work item for it, and leave its implementation for a separate session.
 
@@ -29,25 +29,36 @@
 
 ---
 
+## Skills
+
+Skills live in `.agents/skills/` (`.claude/skills` is a relative symbolic link to `.agents/skills`).
+
+- `.agents/skills/pr-review/SKILL.md`: Read before pushing or when asked to review a branch, pull request, or cross-repository pull request set.
+
+---
+
 ## OpenCodeReview findings
 
-- Each pull request of this repository gets an OpenCodeReview review. The findings are on the review service `https://review.peppy.bot`, never on GitHub. Each session can read them with the login of `gh`: no token, no browser and no step of the user.
-- Read them with the script `scripts/ocr.py` of `peppy-superproject`. The command works in each checkout, because `gh` gives the script from GitHub:
+- Every pull request in this repository gets an OpenCodeReview review. Findings are stored privately at `https://review.peppy.bot`, never on GitHub. Every session can read them using the `gh` login, with no extra token, browser, or manual step.
+- Read findings using `scripts/ocr.py` from `peppy-superproject`. This command works in any checkout because `gh` fetches the script from GitHub:
 
   ```bash
   gh api -H 'Accept: application/vnd.github.raw' repos/Peppy-bot/peppy-superproject/contents/scripts/ocr.py | python3 - view
   ```
 
-  `view` shows the open findings of the pull request of the current branch. `wait` waits until a review reads the head of that pull request, then shows them: a review takes up to 30 minutes, so run `wait` in the background. `--help` tells the options and the exit statuses.
-- After you open a pull request or push to it, read the findings, fix each valid finding on the branch, and push. When you think that a finding is not valid, give its identifier and your reason to the user: do not try to close it.
-- When the user asks about the review of a pull request or its findings, run the script first. Never tell the user that you cannot read the findings, and never ask the user for a token or for the text of a finding. When the script fails, give its message to the user.
-- A review of a set can read private code: never copy the text of a finding into a comment, a pull request body or a commit message.
+  `view` prints the open findings for the current branch's pull request. `wait` waits until a review finishes for the current head and prints the findings; a review takes up to 30 minutes, so run `wait` in the background. Pass `--help` for options and exit codes.
+- After opening or pushing to a pull request, read the findings and fix them on the branch until no valid blocking finding (`critical`, `high`, or `medium`) remains open, with no limit on the number of fix pushes:
+  - After each review round, fix every valid blocking finding (`critical`, `high`, and `medium`) and push all fixes together in one push. You may include valid `low` fixes in that push, but never push only to fix `low` findings.
+  - If you believe a finding is invalid, report its identifier and your reasoning to the user; do not try to close it.
+  - Stop once no valid blocking finding remains open. If any finding stays open (such as `low` findings or findings you consider invalid), report each open finding's identifier, severity, and state to the user.
+- When the user asks about a pull request's review or its findings, run the script first. Never claim you cannot read findings before the script fails, and never ask the user for a token or finding text. If the script fails, report its error message to the user.
+- A set review can read private code: never copy finding text into a comment, pull request body, or commit message.
 
 ---
 
 ## Workflow and interaction style
 
-- Speak in ASD-STE100 (Simplified Technical English).
+- Write in clear, plain English so instructions, documentation, and replies are easy for both humans and agents to read.
 - Do not assume priorities on timeline or scale.
 
 ---
