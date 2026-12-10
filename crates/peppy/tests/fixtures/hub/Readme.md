@@ -32,6 +32,7 @@ it runnable unmodified.
 | node | `isolation_arm:v1` | a heartbeat topic, echo and release services and a move action, each logging who it heard from |
 | node | `isolation_commander:v1` | the consumer of all of them, driving its own copy's arm round by round, holding one goal per round for the gate, and logging who answered |
 | node | `isolation_gate:v1` | the test's hand on the held goals: run with `verb=cancel` or `verb=release` and linked to commanders, it moves each one's held goal on |
+| node | `halt_watcher:v1` | a node of a robot that follows `changes` of `robot_leases:v1` with no scope, logging each change with the halt, each lost feed, and each follow that its daemon does not answer |
 | contract | `rgb_camera:v1` | the camera role two nodes consume by contract |
 | pairing | `deliberation:v1` | the bidirectional planner/executor relationship |
 

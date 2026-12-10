@@ -25,7 +25,10 @@ use testcontainers::bollard::Docker;
 use testcontainers::bollard::container::LogOutput;
 use testcontainers::bollard::errors::Error as EngineError;
 use testcontainers::bollard::exec::{CreateExecOptions, StartExecResults};
-use testcontainers::bollard::models::{ContainerCreateBody, HostConfig, Mount, MountType};
+use testcontainers::bollard::models::{
+    ContainerCreateBody, HostConfig, Mount, MountType, NetworkConnectRequest,
+    NetworkDisconnectRequest,
+};
 use testcontainers::bollard::query_parameters::{
     CreateContainerOptionsBuilder, KillContainerOptionsBuilder, LogsOptionsBuilder,
     RemoveContainerOptions, RemoveContainerOptionsBuilder, RemoveVolumeOptions,
@@ -1067,6 +1070,35 @@ impl Daemon {
         self.create_and_start().await;
     }
 
+    /// Cuts this daemon's machine off the network that joins it to the
+    /// router of the federation: each link of the daemon and of its nodes to
+    /// the other machines ends, as when the network of a machine fails. The
+    /// daemon and its nodes run on.
+    async fn cut_network(&self) {
+        let request = NetworkDisconnectRequest {
+            container: self.name.clone(),
+            force: Some(true),
+        };
+        self.engine
+            .disconnect_network(BRIDGE_NETWORK, request)
+            .await
+            .unwrap_or_else(|error| panic!("cutting the network of {}: {error}", self.name));
+    }
+
+    /// Joins this daemon's machine to the network again after
+    /// [`Daemon::cut_network`]: the daemon and its nodes reach the router of
+    /// the federation again on their own.
+    async fn heal_network(&self) {
+        let request = NetworkConnectRequest {
+            container: self.name.clone(),
+            endpoint_config: None,
+        };
+        self.engine
+            .connect_network(BRIDGE_NETWORK, request)
+            .await
+            .unwrap_or_else(|error| panic!("healing the network of {}: {error}", self.name));
+    }
+
     /// SIGKILLs the process of the python node `module` on this daemon.
     async fn kill_node_process(&self, module: &str) {
         require_success(
@@ -1543,6 +1575,19 @@ const PARTS_FLEET_LAUNCHER: &str = r#"{
         } }
       ]
     }
+  } }]
+}"#;
+
+const WATCHED_FLEET_LAUNCHER_FILE: &str = "watched_fleet.json5";
+/// A station robot whose one node follows the fleet with no scope, as the
+/// backbone of a robot follows it to read each halt of the stack.
+const WATCHED_FLEET_LAUNCHER: &str = r#"{
+  peppy_schema: "launcher/v1",
+  description: ["A test launcher."],
+  deployments: [],
+  components: [{ name: "robot", cardinality: "zero_or_more", options: {
+    station: { deployments: [{ source: { name: "halt_watcher", tag: "v1" },
+      instances: [{ instance_id: "watcher_inst" }] }] }
   } }]
 }"#;
 
@@ -2224,6 +2269,10 @@ impl Substrate {
             ),
             (ISOLATION_FLEET_LAUNCHER_FILE, isolation_fleet_launcher()),
             (PARTS_FLEET_LAUNCHER_FILE, PARTS_FLEET_LAUNCHER.to_owned()),
+            (
+                WATCHED_FLEET_LAUNCHER_FILE,
+                WATCHED_FLEET_LAUNCHER.to_owned(),
+            ),
             (
                 MISSING_PUBLISHER_CLOCK_LAUNCHER_FILE,
                 missing_publisher_clock_launcher(),
@@ -7165,4 +7214,171 @@ async fn the_coordinator_serves_the_fleet_of_a_federated_launch_on_every_machine
         "clear the halt on the coordinator",
     );
     assert_eq!(fleet_listing(&federation.cloud).await["halted"], false);
+}
+
+/// The node of the robot `alpha` of the watched fleet.
+const ALPHA_WATCHER: &str = "alpha_watcher_inst";
+
+/// The line of the halt watcher's `log` that reports the first feedback of
+/// `change`.
+fn watched_change<'a>(log: &'a str, change: &str) -> &'a str {
+    let marker = format!("[halt-watcher] {change} revision=");
+    log.lines()
+        .find(|line| line.contains(&marker))
+        .unwrap_or_else(|| panic!("no `{change}` in the watcher's log:\n{log}"))
+}
+
+/// How many lines of the halt watcher's `log` hold `marker`.
+fn watcher_lines(log: &str, marker: &str) -> usize {
+    log.lines().filter(|line| line.contains(marker)).count()
+}
+
+/// Waits until the log of the halt watcher on `daemon` holds `count` lines
+/// with `marker`, polling as [`Daemon::find_node_log`] does, and returns the
+/// log.
+async fn wait_for_watcher_lines(daemon: &Daemon, marker: &str, count: usize) -> String {
+    let started = Instant::now();
+    loop {
+        let log = daemon.node_log(ALPHA_WATCHER).await;
+        if watcher_lines(&log, marker) >= count {
+            return log;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "timed out waiting for {count} lines with `{marker}` in the watcher's log:\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// A node of a copy on another machine than the coordinator follows the
+/// fleet with no scope: its first listing gives the halt that holds when it
+/// joins, then it reads the `halt_end` of `peppy fleet clear-halt` and the
+/// `halt_start` of the next halt. A restart of the coordinator's daemon
+/// ends its feed, and the follow stays lost: its binding names the daemon of
+/// the boot that started it, so no later follow is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
+    let federation = start_federation("peppy-halt-watch").await;
+    let cloud = federation.cloud_core_node.as_str();
+    let launcher = container_launcher(WATCHED_FLEET_LAUNCHER_FILE);
+    require_success(
+        federation
+            .robot
+            .peppy(&["stack", "launch", &launcher])
+            .await,
+        "launch the watched fleet",
+    );
+    require_success(
+        federation.robot.peppy(&["fleet", "halt"]).await,
+        "halt the stack",
+    );
+    let reference = format!("station:alpha@{cloud}");
+    require_success(
+        federation.robot.peppy(&["stack", "join", &reference]).await,
+        "join alpha on the cloud machine",
+    );
+    let log = federation
+        .cloud
+        .wait_for_node_log(ALPHA_WATCHER, "[halt-watcher] listing revision=")
+        .await;
+    assert!(
+        watched_change(&log, "listing").ends_with("halted=true"),
+        "{log}"
+    );
+
+    require_success(
+        federation.robot.peppy(&["fleet", "clear-halt"]).await,
+        "clear the halt",
+    );
+    let log = federation
+        .cloud
+        .wait_for_node_log(ALPHA_WATCHER, "[halt-watcher] halt_end revision=")
+        .await;
+    assert!(
+        watched_change(&log, "halt_end").ends_with("halted=false"),
+        "{log}"
+    );
+
+    require_success(
+        federation.robot.peppy(&["fleet", "halt"]).await,
+        "halt the stack again",
+    );
+    let log = federation
+        .cloud
+        .wait_for_node_log(ALPHA_WATCHER, "[halt-watcher] halt_start revision=")
+        .await;
+    assert!(
+        watched_change(&log, "halt_start").ends_with("halted=true"),
+        "{log}"
+    );
+
+    federation.robot.restart().await;
+    federation.robot.wait_until_serving().await;
+    federation
+        .cloud
+        .wait_for_node_log(ALPHA_WATCHER, "[halt-watcher] feed lost: ")
+        .await;
+    let unanswered = watcher_lines(
+        &federation.cloud.node_log(ALPHA_WATCHER).await,
+        "[halt-watcher] no follow: ",
+    );
+    let log = wait_for_watcher_lines(
+        &federation.cloud,
+        "[halt-watcher] no follow: ",
+        unanswered + 1,
+    )
+    .await;
+    assert_eq!(
+        watcher_lines(&log, "[halt-watcher] listing revision="),
+        1,
+        "the daemon of the new boot answers no follow of the watcher:\n{log}"
+    );
+}
+
+/// The follow of a node of a copy on another machine than the coordinator
+/// resumes once a cut of its machine's link heals: the watcher reads its
+/// listing, its feed reports lost while its machine is cut off, and once
+/// the link heals its next follow reads the listing again, and a halt after
+/// that reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_follow_of_a_node_on_another_machine_resumes_once_its_link_heals() {
+    let federation = start_federation("peppy-halt-link").await;
+    let cloud = federation.cloud_core_node.as_str();
+    let launcher = container_launcher(WATCHED_FLEET_LAUNCHER_FILE);
+    require_success(
+        federation
+            .robot
+            .peppy(&["stack", "launch", &launcher])
+            .await,
+        "launch the watched fleet",
+    );
+    let reference = format!("station:alpha@{cloud}");
+    require_success(
+        federation.robot.peppy(&["stack", "join", &reference]).await,
+        "join alpha on the cloud machine",
+    );
+    let listing = "[halt-watcher] listing revision=";
+    wait_for_watcher_lines(&federation.cloud, listing, 1).await;
+
+    federation.cloud.cut_network().await;
+    wait_for_watcher_lines(&federation.cloud, "[halt-watcher] feed lost: ", 1).await;
+
+    federation.cloud.heal_network().await;
+    let log = wait_for_watcher_lines(&federation.cloud, listing, 2).await;
+    assert_eq!(
+        watcher_lines(&log, "[halt-watcher] halt_start revision="),
+        0,
+        "no halt yet:\n{log}"
+    );
+    require_success(
+        federation.robot.peppy(&["fleet", "halt"]).await,
+        "halt the stack once the link healed",
+    );
+    let log =
+        wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_start revision=", 1).await;
+    assert!(
+        watched_change(&log, "halt_start").ends_with("halted=true"),
+        "{log}"
+    );
 }
