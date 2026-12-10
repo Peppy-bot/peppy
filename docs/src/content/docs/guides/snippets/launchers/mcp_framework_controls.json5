@@ -26,7 +26,7 @@
           arguments: { port: 8903 },
           // The daemon targets take no link. Each takes a scope, keyed by
           // the target's name. The instance has no `core_node`: an instance
-          // that serves a daemon target runs on the coordinator.
+          // whose daemon target changes the stack runs on the coordinator.
           daemon_scopes: {
             // The members of robot_leases:v1 that the endpoint calls: a client
             // lists the fleet and halts the stack. Without `clear_halt`, the

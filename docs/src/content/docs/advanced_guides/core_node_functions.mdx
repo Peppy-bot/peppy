@@ -376,7 +376,7 @@ A long goal of an interface, such as `changes` and `lease` of `robot_leases:v1`,
 
 ### Scoping a daemon target
 
-A launcher grants each daemon target its permissions via [`daemon_scopes`](/guides/launch_files/#daemon_scopes-optional) (keyed by `link_id`) or a `set_daemon_scopes` adjustment. Pass `{ vacant: "<reason>" }` to leave the target unserved. For `robot_leases:v1`, `members` lists one or more unique values from `list`, `contract`, `changes`, `lease`, `check_move`, `halt`, and `clear_halt` (`lease` automatically includes `take`, `release`, `offer`, `open`, and `close`):
+A launcher grants each daemon target its permissions via [`daemon_scopes`](/guides/launch_files/#daemon_scopes-optional) (keyed by `link_id`) or a `set_daemon_scopes` adjustment. Pass `{ vacant: "<reason>" }` to leave the target unserved: the daemon refuses its client each call that needs a scope. The members of `robot_leases:v1` that read the fleet, `list`, `contract`, `check_move` and `changes`, need no scope: they answer every sender, so a node that follows `changes` reads the fleet through a vacant target too. For `robot_leases:v1`, `members` lists one or more unique values from `list`, `contract`, `changes`, `lease`, `check_move`, `halt`, and `clear_halt` (`lease` automatically includes `take`, `release`, `offer`, `open`, and `close`):
 
 ```json5 title="peppy_launcher.json5"
 {
@@ -396,4 +396,4 @@ A launcher grants each daemon target its permissions via [`daemon_scopes`](/guid
 }
 ```
 
-`launch`, `join`, and `peppy stack resolve` validate every daemon target against [daemon scope rules](/guides/launch_files/#daemon_scopes-optional) before starting anything. Instances with daemon targets always run on the coordinator outside [copies](/guides/launch_files/#copies) (they cannot set `core_node` or be deployed by copy axes). Starting a node directly with `peppy node run` grants no daemon scope.
+`launch`, `join`, and `peppy stack resolve` validate every daemon target against [daemon scope rules](/guides/launch_files/#daemon_scopes-optional) before starting anything. An instance whose daemon target changes the stack runs on the coordinator outside [copies](/guides/launch_files/#copies) (it cannot set `core_node` or be deployed by copy axes). A `robot_leases:v1` target that reads the fleet alone runs on any machine, and a node that calls only `list`, `contract`, `check_move` and `changes` through it needs no scope: the backbone of a robot follows `changes` with no scope and hears each halt. Starting a node directly with `peppy node run` grants no daemon scope; the node reads the fleet of its daemon all the same, except on a machine that runs a slice of a launch that another machine coordinates, whose daemon refuses every call of a daemon interface with `precondition_failed` and names the coordinator.

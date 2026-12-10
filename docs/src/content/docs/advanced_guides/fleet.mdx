@@ -18,7 +18,8 @@ The coordinating daemon serves fleet management through the built-in `robot_leas
 | --- | --- |
 | Built-in MCP server | Calls `check_move` before invoking any `moves_robot` tool and watches `changes` to cancel active goals on halt ([Members that move a robot](/advanced_guides/mcp/#members-that-move-a-robot)). |
 | `peppy node call` | Same check and halt tracking as MCP, acting directly for the operator ([Calling a running instance](/advanced_guides/calling_instances/)). |
-| Lease holder node (`depends_on.daemon`) | Runs `lease`, `take`/`release`/`offer`/`open`/`close`, `changes`, and `check_move` within its launcher scope ([Daemon targets](/advanced_guides/core_node_functions/#daemon-targets)). |
+| Lease holder node (`depends_on.daemon`) | Runs `lease`, `take`/`release`/`offer`/`open`/`close` within its launcher scope, and `changes` and `check_move` ([Daemon targets](/advanced_guides/core_node_functions/#daemon-targets)). |
+| A robot's own node (`depends_on.daemon` on a node inside a copy, such as its backbone) | Follows `changes` with no scope, on the robot's machine, and reads each `halt_start` and `halt_end` ([`daemon_scopes`](/guides/launch_files/#daemon_scopes-optional)). Peppy enforces nothing on the robot: the node decides what its robot does during a halt. |
 | `peppy fleet` CLI | Lists the fleet, triggers a halt, and clears a halt ([The command line](#the-command-line)). |
 
 :::caution
@@ -29,9 +30,9 @@ Every call to the daemon is cryptographically signed by its caller; the daemon e
 
 ## Members that move a robot
 
-Contracts tag any member that moves a robot or changes physical device state with `marks: ["moves_robot"]` ([Marks](/advanced_guides/contract_implementation/#marks)). Every MCP server, `peppy node call`, and lease holder calls `check_move` before invoking a marked member. Downstream skill or driver nodes do not re-check leases themselves because their caller already did.
+Contracts tag any member that moves a robot or changes physical device state with `marks: ["moves_robot"]` ([Marks](/advanced_guides/contract_implementation/#marks)). Every MCP server, `peppy node call`, and lease holder calls `check_move` before invoking a marked member. Downstream skill or driver nodes do not re-check leases themselves because their caller already did. A node of a robot reads each halt from `changes`.
 
-`check_move` accepts either `instance` (the target instance ID) or `robot` (robot name, for clients streaming directly), is callable by any sender without a scope, and returns the current fleet `revision` plus an optional `refusal`:
+`check_move` accepts either `instance` (the target instance ID) or `robot` (robot name, for clients streaming directly), is callable by any sender without a scope, as every member that reads the fleet is, and returns the current fleet `revision` plus an optional `refusal`:
 
 | Fleet state | `check_move` result |
 | --- | --- |
@@ -84,12 +85,15 @@ Run `clear_halt` (or `peppy fleet clear-halt`) to clear the halt. Clients must r
 
 Clients compare `revision` numbers between `check_move` and `changes` so only a halt at a *newer* revision than a goal's move check cancels that goal.
 
+Every sender may follow `changes`, with a scope or without one. A process follows the fleet once: a new `changes` goal of the same process ends the one before it, cancelled, as a new `lease` goal of a process replaces the one before it (see [Leases](#leases)). Each goal runs until its client cancels it or is gone.
+
 ## Scopes and raw calls
 
 The daemon enforces access against each call's verified sender:
 
 - **CLI**: Unscoped access to all `robot_leases:v1` members and all raw daemon services.
-- **Launch instances**: Only the `robot_leases:v1` members granted in their [`daemon_scopes`](/advanced_guides/core_node_functions/#scoping-a-daemon-target) (remote instances only when placed there by the launch). `check_move` is open to all senders, and `changes` is open to all built-in MCP servers.
+- **Reads, open to every sender**: `list`, `contract`, `check_move` and `changes` answer any caller, with a scope or without one: a node of a copy, an MCP server and a node started with `peppy node run` included. So every sender reads the whole listing, with the pinned contract `documents` of the options and features that a scope of the launch offers, and, through `contract`, each contract document that a node of the daemon's stack pins.
+- **Writes, with a scope**: A launch instance calls `lease` (with `take`, `release`, `offer`, `open` and `close`), `halt` and `clear_halt` only as its [`daemon_scopes`](/advanced_guides/core_node_functions/#scoping-a-daemon-target) grant (remote instances only when placed there by the launch). Such a scope is refused on an instance of a copy.
 - **No raw mutating calls from nodes**: Instances cannot call raw mutating daemon actions/services (launch, join, remove, build, run, reset, stop, repo edits); these are refused with `rejected`. Nodes retain access to read-only and runtime services (clock, datastore, health, info, stack list, node info, instance documents, repo list).
 
 ## Federation

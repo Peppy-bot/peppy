@@ -4,10 +4,10 @@
     name: "robot_leases",
     tag: "v1",
     description: [
-      "The fleet of the stack: its robots, the leases that give one client the right to move one robot, and the halt of the whole stack. The peppy daemon that coordinates the stack serves this interface, and no node implements it. The daemon target of each instance of the stack reaches that daemon; a daemon that runs the slice of a launch that another machine coordinates refuses each call with precondition_failed and names the coordinator. The scope that a launcher gives a target of this interface names the members that its client may call; `lease` brings `take`, `release`, `offer`, `open` and `close`. `check_move` answers every client.",
+      "The fleet of the stack: its robots, the leases that give one client the right to move one robot, and the halt of the whole stack. The peppy daemon that coordinates the stack serves this interface, and no node implements it. The daemon target of each instance of the stack reaches that daemon; a daemon that runs the slice of a launch that another machine coordinates refuses each call with precondition_failed and names the coordinator. The scope that a launcher gives a target of this interface names the members that its client may call; `lease` brings `take`, `release`, `offer`, `open` and `close`. The members that read the fleet, `list`, `contract`, `check_move` and `changes`, answer every client, with a scope or without one.",
       "A robot is a copy of the stack, a device included: the fleet listing gives it under the name of its copy. A client is named by its instance and the machine of that instance. Only a node whose `lease` goal runs holds leases. A lease ends at its release, at a halt, and when its holder is gone: the process of the holder ends, or its `lease` goal ends. A lease that its holder received goes back to its giver instead, or ends when the giver is gone. No client takes the lease of a robot while a removal of it runs. A new launch and a stack reset end every lease and offer.",
       "Each change of the fleet counts one revision of it: `changes` gives the revision of each change, and `check_move` the revision that its answer reads, so a client orders an answer and a change.",
-      "The leases and the halt bind only the clients that ask the daemon before they move a robot. They prevent conflicts between clients. They are not a safety function: the emergency stop of the robots stays in their certified layers.",
+      "The leases and the halt bind only the clients that ask the daemon before they move a robot, and the halt reaches every node that follows `changes`; peppy itself enforces nothing on a robot. They prevent conflicts between clients. They are not a safety function: the emergency stop of the robots stays in their certified layers.",
     ],
   },
   failure_kinds: {
@@ -213,7 +213,7 @@
     actions: [
       {
         name: "changes",
-        description: "Follows the fleet: the first feedback gives the listing, and each next feedback one change, in order, with the listing after it. The goal runs until its client cancels it. Each MCP server of peppy can call it with no scope.",
+        description: "Follows the fleet: the first feedback gives the listing, and each next feedback one change, in order, with the listing after it. The goal runs until its client cancels it. Every client can call it, with a scope or without one. A new goal of the same process of a client ends the goal before it, cancelled.",
         feedback_topic: {
           qos_profile: "reliable",
           message_format: {
