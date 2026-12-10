@@ -182,8 +182,10 @@ fn failed_fetching_base_image(stderr_tail: &[String]) -> bool {
 /// working directory. Build output is streamed to both the CLI (via the feedback
 /// publisher) and the log file. On failure, the last
 /// [`crate::build_io::STDERR_TAIL_LINES`] lines of stderr are included in the
-/// error message. When the build succeeds, a Python build with the uv cache
-/// prunes that cache (see [`prune_uv_cache`]).
+/// error message. When the build succeeds, it removes the node's apt package
+/// cache (see
+/// [`container_build_cache::ContainerBuildCache::clear_apt_cache`]), and a
+/// Python build with the uv cache prunes that cache (see [`prune_uv_cache`]).
 ///
 /// Returns the path of the resulting `.sif` file, left in `working_dir` for
 /// [`move_sif_to_storage`] to relocate.
@@ -411,6 +413,9 @@ pub(super) async fn build_container_image(
         return Err(msg);
     }
 
+    if let Some(cache) = &build_cache {
+        cache.clear_apt_cache().await;
+    }
     if let Some(uv_cache_use) = uv_cache_use {
         prune_uv_cache(uv_cache_use, apptainer, &output_path, &inputs, build_key).await?;
     }

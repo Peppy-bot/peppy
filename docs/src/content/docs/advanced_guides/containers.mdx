@@ -577,6 +577,16 @@ build of the node can start while an earlier one still ends (after a
 and then renames it, as with the downloads. Nothing prunes the directory: a
 def that stores a new entry removes the entries it no longer needs.
 
+A build on a peppy base image also gets `PEPPY_APT_CACHE`, which names
+`/peppy-cache/apt-cache/<arch>/<name>_<tag>`, the apt package cache of the
+node. The `apt-get` of the base images keeps the package files that apt
+downloads there (see [The
+Ubuntu snapshot of the peppy base images](#the-ubuntu-snapshot-of-the-peppy-base-images)),
+so a build after a failed one downloads only the package files that it
+lacks. A build that succeeds removes the directory. Two builds of the node
+that use the directory at once take turns: each `apt-get` command waits
+until the other build's command ends.
+
 :::caution
 Caching requires a `/peppy-cache` directory in the base image: build-time
 binds cannot create their destination. The peppy base images
@@ -810,9 +820,9 @@ In Peppy's official base images (`peppybot/python-uv-base`, `peppybot/rust-cargo
 - Base image packages are never unexpectedly upgraded during `apt-get install`.
 - Security updates match the snapshot date; pull a newer base image and pass `--rebuild` to advance the snapshot (see [Build artifact cache](#build-artifact-cache)).
 
-Each `apt-get update` of a build selects the one source of the Ubuntu packages and prints it. The source is the snapshot when the snapshot service serves the release file of each suite. If not, it is the regular Ubuntu mirror (`archive.ubuntu.com` on `linux/amd64`, `ports.ubuntu.com` on `linux/arm64`), which holds live archive versions. That update and each `apt-get install` after it read the selected source alone, so the package index and the package files come from one state of the archive. An update that selects another source than the update before it downloads each index again. A recipe that writes its own `/etc/apt/sources.list.d/ubuntu.sources` reads the source that it names, and the selection changes nothing. The selection knows the source of the indexes from the image, so keep `/var/lib/apt/lists` in the image: a Dockerfile on top of a base image that puts this directory in a cache mount can give `apt` the indexes of another source.
+Each `apt-get update` of a build selects the one source of the Ubuntu packages and prints it. The source is the snapshot when the snapshot service serves the release file of each suite. If not, it is the regular Ubuntu mirror (`archive.ubuntu.com` on `linux/amd64`, `ports.ubuntu.com` on `linux/arm64`), which holds live archive versions. That update and each `apt-get install` after it read the package index of the selected source alone, so the package index and the package files come from one state of the archive. With the snapshot selected, `apt` reads each index from the snapshot, and each package file from the regular mirror first. It asks the snapshot for a package file that the regular mirror does not serve: the regular mirror serves the package files of a snapshot for the packages that Ubuntu has not updated since the snapshot, so the file of a version that Ubuntu replaced after the snapshot comes from the snapshot alone. `apt` checks each package file against the size and the hash that the index of the snapshot gives, so the build installs the versions of the snapshot whichever host serves a file, at the speed of the regular mirror while the snapshot service is slow. Where the network drops the connections to the regular mirror, each `apt-get` command waits for the connection timeout of `apt` one time, about 30 seconds, then reads the package files from the snapshot. An update that selects another source than the update before it downloads each index again. A recipe that writes its own `/etc/apt/sources.list.d/ubuntu.sources` reads the source that it names, and the selection changes nothing. The selection knows the source of the indexes from the image, so keep `/var/lib/apt/lists` in the image: a Dockerfile on top of a base image that puts this directory in a cache mount can give `apt` the indexes of another source.
 
-The `apt-get` of the base images, `/usr/local/bin/apt-get`, runs the `apt-get` of Ubuntu. When a download of a command fails for a cause that a new request can correct (a refused connection, a timeout, an HTTP 5xx, 408 or 429 answer, a file that is not the one of the index), it runs the same command again after a pause of 5 to 30 seconds, up to 8 runs. `apt` keeps the files that it has, so each run downloads the missing files only. A download that the archive refuses with another HTTP 4xx answer, such as 404, and a command that fails for another cause, such as a package name that does not exist, fail at once. This is also true on the regular mirror, where a 404 can come from a host that is not yet in the state of the index for some hours after Ubuntu publishes an update. The error output of each run comes after its output in the build log. Call `apt-get` by its name in `apptainer.def`: `/usr/bin/apt-get` and `apt` run without the new runs.
+The `apt-get` of the base images, `/usr/local/bin/apt-get`, runs the `apt-get` of Ubuntu. When a download of a command fails for a cause that a new request can correct (a refused connection, a timeout, an HTTP 5xx, 408 or 429 answer, a file that is not the one of the index), it runs the same command again after a pause of 5 to 30 seconds, up to 8 runs. `apt` keeps the files that it has, so each run downloads the missing files only. In a node build it keeps them in the [build cache](#build-caches-inside-container-builds), so a build after a failed one also downloads the missing files only. A download that the archive refuses with another HTTP 4xx answer, such as 404, and a command that fails for another cause, such as a package name that does not exist, fail at once. This is also true on the regular mirror, where a 404 can come from a host that is not yet in the state of the index for some hours after Ubuntu publishes an update. With the snapshot selected, the `apt-get` of the base images runs the command again when neither the regular mirror nor the snapshot serves a package file, whatever the answer: the snapshot holds each package file that its index names. The error output of each run comes after its output in the build log. Call `apt-get` by its name in `apptainer.def`: `/usr/bin/apt-get` and `apt` run without the new runs.
 
 Write each `apt-get` command on a line of its own in `%post`. In a script with `set -e`, the shell does not stop for a command that fails before the last `&&` of a line, so `apt-get update && apt-get install ...` skips the install when the update fails, and the build continues without the packages.
 
@@ -823,11 +833,10 @@ docker pull peppybot/python-uv-base:latest
 docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' peppybot/python-uv-base:latest
 ```
 
-Inside a build, `/etc/apt/peppy-ubuntu-mirrors.txt` names the selected source, and the build log shows the selection and the source of each package:
+Inside a build, `/etc/apt/peppy-ubuntu-mirrors.txt` names the selected source, and the build log shows the selection:
 
 ```text
-apt_snapshot.sh: apt reads the Ubuntu snapshot https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/
-Get:2 https://snapshot.ubuntu.com/ubuntu/20261110T073833Z noble/main amd64 libudev-dev amd64 255.4-1ubuntu8 [22.0 kB]
+apt_snapshot.sh: apt reads the Ubuntu snapshot https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/, and package files from the regular Ubuntu mirror http://archive.ubuntu.com/ubuntu/ first
 ```
 
 Third-party repositories added in `apptainer.def` (such as PPAs or vendor repos) and non-Peppy base images use their own configured mirrors rather than the Ubuntu snapshot.

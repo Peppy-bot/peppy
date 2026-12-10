@@ -397,7 +397,8 @@ mod container_e2e_tests {
     /// directory of the host through the bind, and writes into the cache of
     /// the host, which outlives the build. After the build, the uv of the
     /// image prunes the uv cache: an archive that no cache entry names is gone
-    /// from the host.
+    /// from the host. The node's apt package cache, which the `%post` writes
+    /// into, is gone too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn python_container_build_post_runs_with_the_uv_cache() {
         const NODE_NAME: &str = "uv_cache_e2e_node";
@@ -434,9 +435,10 @@ mod container_e2e_tests {
             source_dir.path().join("apptainer.def"),
             format!(
                 "Bootstrap: docker\nFrom: {DEFAULT_PYTHON_BASE_IMAGE}\n\n\
-                 %post\n    env | grep -E '^(UV_|PEPPY_DOWNLOAD)' | sort | sed 's/^/cache env: /'\n    \
+                 %post\n    env | grep -E '^(UV_|PEPPY_DOWNLOAD|PEPPY_APT)' | sort | sed 's/^/cache env: /'\n    \
                  ls /peppy-cache/uv-cache/archive-v0 | sed 's/^/cache archive: /'\n    \
-                 touch /peppy-cache/downloads/written-by-post\n"
+                 touch /peppy-cache/downloads/written-by-post\n    \
+                 touch \"$PEPPY_APT_CACHE/fetched-by-post.deb\"\n"
             ),
         )
         .expect("write apptainer.def");
@@ -465,6 +467,11 @@ mod container_e2e_tests {
         build.end.completed();
 
         let log = std::fs::read_to_string(&build.log_path).expect("read the build log");
+        let apt_archives = format!(
+            "apt-cache/{}/{NODE_NAME}_{NODE_TAG}",
+            std::env::consts::ARCH
+        );
+        let apt_cache_in_build = format!("/peppy-cache/{apt_archives}");
         assert!(
             log.contains("Container build cache: uv packages + Python interpreters + downloads"),
             "the build must announce the Python cache, got:\n{log}"
@@ -474,6 +481,7 @@ mod container_e2e_tests {
             "UV_CACHE_DIR=/peppy-cache/uv-cache",
             "UV_LINK_MODE=copy",
             "UV_PYTHON_CACHE_DIR=/peppy-cache/uv-python",
+            &format!("PEPPY_APT_CACHE={apt_cache_in_build}"),
         ] {
             assert!(
                 log.contains(&format!("cache env: {variable}")),
@@ -502,6 +510,17 @@ mod container_e2e_tests {
             !orphan_archive.exists(),
             "the prune must remove {} from the host",
             orphan_archive.display()
+        );
+        // The apt package cache of a build serves the build after a failed
+        // one: a build that succeeds removes it.
+        let apt_cache_dir = started
+            .peppy_dirs
+            .container_build_cache_dir()
+            .join(&apt_archives);
+        assert!(
+            !apt_cache_dir.exists(),
+            "the successful build must remove {}",
+            apt_cache_dir.display()
         );
     }
 

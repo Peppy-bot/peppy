@@ -106,14 +106,25 @@ class ArchiveState:
 
     @classmethod
     def holding(
-        cls, packages: Mapping[str, str], architecture: str, date: str
+        cls,
+        packages: Mapping[str, str],
+        architecture: str,
+        date: str,
+        superseded: Mapping[str, str] | None = None,
     ) -> ArchiveState:
         """A state that holds *packages*, name to version, for *architecture*.
 
         *date* is the `Date` of its release files, in the form of a release
-        file: `Thu, 01 Jan 2026 00:00:00 UTC`.
+        file: `Thu, 01 Jan 2026 00:00:00 UTC`. *superseded* names the package
+        files, name to version, that the state serves and that its index
+        does not name: the files of an older state.
         """
-        files: dict[str, bytes] = {}
+        files: dict[str, bytes] = {
+            package_path(name, version, architecture): package_file(
+                name, version, architecture
+            )
+            for name, version in (superseded or {}).items()
+        }
         stanzas = []
         for name, version in packages.items():
             content = package_file(name, version, architecture)

@@ -9,7 +9,9 @@ test_apt_snapshot_in_docker.py runs the script with the apt-get of Ubuntu.
 
 from __future__ import annotations
 
+import fcntl
 import os
+import select
 import signal
 import subprocess
 from collections.abc import Sequence
@@ -25,6 +27,7 @@ from .helpers import (
     BASE_IMAGES_DIR,
     install_stand_in,
 )
+from .install_helpers import linux_only
 
 APT_GET_RETRY_SCRIPT = BASE_IMAGES_DIR / "apt_get_retry.sh"
 # No run of the script with the stand-ins waits: each ends in milliseconds.
@@ -54,12 +57,21 @@ def _failed_download(answer: str) -> str:
 
 # Stands in for the apt-get of Ubuntu. It records the arguments of each run,
 # one argument per line, and plays the run of that number from the plan: what
-# it writes on each output, and its exit status.
+# it writes on each output, and its exit status. With PEPPY_APT_CACHE, it
+# records whether another process held the lock of that directory during
+# the run.
 _FAKE_APT_GET = """\
 #!/bin/sh
 run=$(($(cat "$FAKE_APT_RUNS") + 1))
 echo "$run" > "$FAKE_APT_RUNS"
 printf '%s\\n' "$@" > "$FAKE_APT_PLAN/arguments_$run"
+if [ -n "${PEPPY_APT_CACHE:-}" ]; then
+    if flock --nonblock "$PEPPY_APT_CACHE" true; then
+        echo free > "$FAKE_APT_PLAN/lock_$run"
+    else
+        echo held > "$FAKE_APT_PLAN/lock_$run"
+    fi
+fi
 cat "$FAKE_APT_PLAN/stdout_$run"
 cat "$FAKE_APT_PLAN/stderr_$run" >&2
 if [ -n "$FAKE_APT_LEAVES_A_PROCESS" ]; then
@@ -99,17 +111,51 @@ class RetryResult:
     arguments_of_each_run: list[list[str]]
 
 
-def _run_apt_get(
+@dataclass(frozen=True)
+class StandIns:
+    """The stand-ins of one test, and the environment of the script that
+    runs them."""
+
+    env: dict[str, str]
+    plan_dir: Path
+    runs_file: Path
+    pauses_file: Path
+
+    def runs(self) -> int:
+        return int(self.runs_file.read_text(encoding="utf-8"))
+
+    def result(self, status: int, stdout: str, stderr: str) -> RetryResult:
+        runs = self.runs()
+        return RetryResult(
+            status=status,
+            stdout=stdout,
+            stderr=stderr,
+            runs=runs,
+            pauses=self.pauses_file.read_text(encoding="utf-8").split(),
+            arguments_of_each_run=[
+                (self.plan_dir / f"arguments_{number}")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                for number in range(1, runs + 1)
+            ],
+        )
+
+
+def _stand_ins(
     tmp_path: Path,
-    arguments: Sequence[str],
     plan: Sequence[AptRun],
     left_process_file: Path | None = None,
-) -> RetryResult:
-    """Run apt_get_retry.sh with *arguments*, while the stand-in for apt-get
-    plays the runs of *plan* in their order.
+    archives_dir: Path | None = None,
+    mirror_list: str | None = None,
+) -> StandIns:
+    """The stand-ins for apt-get and sleep, where apt-get plays the runs of
+    *plan* in their order.
 
     With *left_process_file*, each run of the stand-in leaves a process that
     holds its error output, and writes the id of that process into the file.
+    With *archives_dir*, the script reads it as PEPPY_APT_CACHE. With
+    *mirror_list*, the script reads it as the mirror list of apt; without it,
+    there is no mirror list, as in the build of a base image.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -127,6 +173,37 @@ def _run_apt_get(
     pauses_file = tmp_path / "pauses"
     pauses_file.touch()
 
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "REAL_APT_GET": str(bin_dir / "real-apt-get"),
+        "FAKE_APT_PLAN": str(plan_dir),
+        "FAKE_APT_RUNS": str(runs_file),
+        "FAKE_PAUSES": str(pauses_file),
+        "FAKE_APT_LEAVES_A_PROCESS": str(left_process_file or ""),
+    }
+    if archives_dir is not None:
+        env["PEPPY_APT_CACHE"] = str(archives_dir)
+    apt_etc_dir = tmp_path / "etc-apt"
+    apt_etc_dir.mkdir()
+    env["APT_ETC_DIR"] = str(apt_etc_dir)
+    if mirror_list is not None:
+        (apt_etc_dir / "peppy-ubuntu-mirrors.txt").write_text(
+            mirror_list, encoding="utf-8"
+        )
+    return StandIns(env, plan_dir, runs_file, pauses_file)
+
+
+def _run_apt_get(
+    tmp_path: Path,
+    arguments: Sequence[str],
+    plan: Sequence[AptRun],
+    left_process_file: Path | None = None,
+    archives_dir: Path | None = None,
+    mirror_list: str | None = None,
+) -> RetryResult:
+    """Run apt_get_retry.sh with *arguments* and the stand-ins of
+    `_stand_ins`, until it ends."""
+    stand_ins = _stand_ins(tmp_path, plan, left_process_file, archives_dir, mirror_list)
     finished = subprocess.run(
         ["sh", str(APT_GET_RETRY_SCRIPT), *arguments],
         capture_output=True,
@@ -135,27 +212,9 @@ def _run_apt_get(
         # A script that waits for a process that does not end fails the test
         # in place of a run of the suite that does not end.
         timeout=_SCRIPT_MUST_END_SECONDS,
-        env={
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "REAL_APT_GET": str(bin_dir / "real-apt-get"),
-            "FAKE_APT_PLAN": str(plan_dir),
-            "FAKE_APT_RUNS": str(runs_file),
-            "FAKE_PAUSES": str(pauses_file),
-            "FAKE_APT_LEAVES_A_PROCESS": str(left_process_file or ""),
-        },
+        env=stand_ins.env,
     )
-    runs = int(runs_file.read_text(encoding="utf-8"))
-    return RetryResult(
-        status=finished.returncode,
-        stdout=finished.stdout,
-        stderr=finished.stderr,
-        runs=runs,
-        pauses=pauses_file.read_text(encoding="utf-8").split(),
-        arguments_of_each_run=[
-            (plan_dir / f"arguments_{number}").read_text(encoding="utf-8").splitlines()
-            for number in range(1, runs + 1)
-        ],
-    )
+    return stand_ins.result(finished.returncode, finished.stdout, finished.stderr)
 
 
 def test_a_command_that_passes_runs_one_time(tmp_path: Path) -> None:
@@ -362,3 +421,218 @@ def test_a_process_that_keeps_the_error_output_of_apt_get_does_not_hold_the_scri
     assert result.status == 0
     assert result.stdout == "Setting up hello (2.10) ...\n"
     assert result.stderr == "note\n"
+
+
+# flock(1), which the script runs with an archive directory, is a command of
+# Linux, as in the images that the script runs in.
+@linux_only
+def test_each_run_keeps_package_files_in_the_archive_directory(tmp_path: Path) -> None:
+    archives_dir = tmp_path / "cache" / "apt-cache"
+
+    result = _run_apt_get(
+        tmp_path,
+        ["install", "-y", "hello"],
+        [AptRun(status=APT_GET_FAILED, stderr=_DOWNLOAD_FAILURE), AptRun()],
+        archives_dir=archives_dir,
+    )
+
+    assert result.status == 0
+    with_archives = [
+        "-o",
+        f"Dir::Cache::Archives={archives_dir}/",
+        "-o",
+        "APT::Sandbox::User=root",
+        "install",
+        "-y",
+        "hello",
+    ]
+    assert result.arguments_of_each_run == [with_archives, with_archives]
+    # apt keeps its partial downloads in a directory that must exist.
+    assert (archives_dir / "partial").is_dir()
+    # The lines of the script name the command as the build wrote it.
+    assert "of `apt-get install -y hello` starts in 5 seconds" in result.stderr
+    # Each run holds the lock of the directory, which another build waits for.
+    assert [
+        (tmp_path / "plan" / f"lock_{number}").read_text(encoding="utf-8")
+        for number in (1, 2)
+    ] == ["held\n", "held\n"]
+
+
+def test_an_archive_directory_that_cannot_be_made_leaves_the_package_files_in_the_build(
+    tmp_path: Path,
+) -> None:
+    not_a_directory = tmp_path / "file"
+    not_a_directory.write_text("", encoding="utf-8")
+    archives_dir = not_a_directory / "apt-cache"
+
+    result = _run_apt_get(
+        tmp_path, ["install", "-y", "hello"], [AptRun()], archives_dir=archives_dir
+    )
+
+    assert result.status == 0
+    assert result.arguments_of_each_run == [["install", "-y", "hello"]]
+    assert f"apt-get: {archives_dir} cannot hold package files" in result.stderr
+
+
+@linux_only
+def test_a_run_waits_while_another_build_uses_the_archive_directory(
+    tmp_path: Path,
+) -> None:
+    # apt stops at once when another process holds the lock of its archive
+    # directory. Another build of the node holds the lock of the script.
+    archives_dir = tmp_path / "apt-cache"
+    archives_dir.mkdir()
+    stand_ins = _stand_ins(tmp_path, [AptRun()], archives_dir=archives_dir)
+    other_build = os.open(archives_dir, os.O_RDONLY)
+    fcntl.flock(other_build, fcntl.LOCK_EX)
+    try:
+        script = subprocess.Popen(
+            ["sh", str(APT_GET_RETRY_SCRIPT), "install", "-y", "hello"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=stand_ins.env,
+        )
+        ready, _, _ = select.select([script.stderr], [], [], _SCRIPT_MUST_END_SECONDS)
+        assert ready, "the script wrote no line while the other build held the lock"
+        assert script.stderr is not None
+        waiting = script.stderr.readline()
+    finally:
+        os.close(other_build)
+    _stdout, stderr = script.communicate(timeout=_SCRIPT_MUST_END_SECONDS)
+
+    assert waiting == f"apt-get: waiting for another build that uses {archives_dir}\n"
+    assert script.returncode == 0, stderr
+    assert stand_ins.runs() == 1
+
+
+@linux_only
+def test_a_process_that_a_package_starts_does_not_hold_the_archive_directory(
+    tmp_path: Path,
+) -> None:
+    # A process that held the lock after apt-get ends would make the next
+    # apt-get command of the build wait for it, which does not end.
+    archives_dir = tmp_path / "apt-cache"
+    left_process_file = tmp_path / "left_process"
+    try:
+        result = _run_apt_get(
+            tmp_path,
+            ["install", "-y", "hello"],
+            [AptRun()],
+            left_process_file=left_process_file,
+            archives_dir=archives_dir,
+        )
+        next_command = os.open(archives_dir, os.O_RDONLY)
+        try:
+            fcntl.flock(next_command, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(next_command)
+    finally:
+        os.kill(int(left_process_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+    assert result.status == 0
+
+
+def test_an_archive_directory_that_flock_cannot_lock_leaves_the_package_files_in_the_build(
+    tmp_path: Path,
+) -> None:
+    # flock(1) exits with 66 when it cannot open the file to lock.
+    archives_dir = tmp_path / "apt-cache"
+    stand_in_dir = tmp_path / "flock-bin"
+    stand_in_dir.mkdir()
+    install_stand_in(stand_in_dir, "flock", "#!/bin/sh\nexit 66\n")
+    stand_ins = _stand_ins(tmp_path, [AptRun()], archives_dir=archives_dir)
+    env = {
+        **stand_ins.env,
+        "PATH": f"{stand_in_dir}{os.pathsep}{stand_ins.env['PATH']}",
+    }
+
+    finished = subprocess.run(
+        ["sh", str(APT_GET_RETRY_SCRIPT), "install", "-y", "hello"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_SCRIPT_MUST_END_SECONDS,
+        env=env,
+    )
+    result = stand_ins.result(finished.returncode, finished.stdout, finished.stderr)
+
+    assert result.status == 0
+    assert result.arguments_of_each_run == [["install", "-y", "hello"]]
+    assert f"apt-get: {archives_dir} cannot hold package files" in result.stderr
+
+
+_SNAPSHOT_URI = "https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/"
+_REGULAR_URI = "http://archive.ubuntu.com/ubuntu/"
+# The mirror list of apt_snapshot.sh with the snapshot selected, and with the
+# regular mirror selected.
+_SNAPSHOT_MIRROR_LIST = (
+    f"{_REGULAR_URI}\tpriority:1 type:deb\n{_SNAPSHOT_URI}\tpriority:2\n"
+)
+_REGULAR_MIRROR_LIST = f"{_REGULAR_URI}\n"
+
+
+def _failed_fetch(uri: str, answer: str) -> str:
+    return f"E: Failed to fetch {uri}  {answer} [IP: 185.125.190.81 443]\n"
+
+
+@pytest.mark.parametrize(
+    ("mirror_list", "uri", "runs"),
+    [
+        # apt gives the 404 of the regular mirror, the first, with the URI of
+        # the snapshot, the last: the snapshot can serve the file.
+        pytest.param(
+            _SNAPSHOT_MIRROR_LIST,
+            f"{_SNAPSHOT_URI}pool/main/h/hello/hello_2.10_amd64.deb",
+            2,
+            id="package-file-of-two-mirrors",
+        ),
+        # A 404 under the first mirror is the answer of that mirror alone.
+        pytest.param(
+            _SNAPSHOT_MIRROR_LIST,
+            f"{_REGULAR_URI}pool/main/h/hello/hello_2.10_amd64.deb",
+            1,
+            id="package-file-of-the-first-of-two-mirrors",
+        ),
+        pytest.param(
+            None,
+            f"{_SNAPSHOT_URI}pool/main/h/hello/hello_2.10_amd64.deb",
+            1,
+            id="package-file-with-no-mirror-list",
+        ),
+        pytest.param(
+            _REGULAR_MIRROR_LIST,
+            f"{_REGULAR_URI}pool/main/h/hello/hello_2.10_amd64.deb",
+            1,
+            id="package-file-of-one-mirror",
+        ),
+        # The regular mirror serves no index: the 404 is the one of the
+        # snapshot.
+        pytest.param(
+            _SNAPSHOT_MIRROR_LIST,
+            f"{_SNAPSHOT_URI}dists/noble/main/binary-amd64/Packages.xz",
+            1,
+            id="index-of-two-mirrors",
+        ),
+        pytest.param(
+            _SNAPSHOT_MIRROR_LIST,
+            "https://ppa.launchpadcontent.net/a/b/ubuntu/pool/main/h/hello/hello_1_amd64.deb",
+            1,
+            id="package-file-of-another-repository",
+        ),
+    ],
+)
+def test_a_404_starts_a_new_run_for_a_package_file_of_several_mirrors_alone(
+    tmp_path: Path, mirror_list: str | None, uri: str, runs: int
+) -> None:
+    result = _run_apt_get(
+        tmp_path,
+        ["install", "-y", "hello"],
+        [
+            AptRun(status=APT_GET_FAILED, stderr=_failed_fetch(uri, "404  Not Found")),
+            AptRun(),
+        ],
+        mirror_list=mirror_list,
+    )
+
+    assert result.runs == runs
