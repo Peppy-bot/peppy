@@ -298,7 +298,7 @@ picture: {
 }
 ```
 
-The topic must carry `representation.image: "jpeg"`, the picture a model looks at. A topic under `png16`, `raw` or `png` serves its picture through its resource alone: a `png16` or a `raw` picture is data for a program, and a [service](#service-policies) tool answers a `png` grid picture as an image block. The tool answers inside the call, from the snapshot a read of the topic's resource serves, under the same freshness policy. It sends nothing to the Peppy graph. On a fixed surface it takes no argument, and on a [per-robot surface](#per-robot-surfaces) it takes the routing arguments of its target.
+The topic must carry `representation.image: "jpeg"`, the picture a model looks at. A topic under `png16`, `raw` or `png` serves its picture through its resource alone: a `png16` or a `raw` picture is data for a program, and a `png` grid of no cells is the document alone, which holds no picture for the tool to answer with. Remove `picture` from such a topic and read the picture from its resource. The tool answers inside the call, from the snapshot a read of the topic's resource serves, under the same freshness policy. It sends nothing to the Peppy graph. On a fixed surface it takes no argument, and on a [per-robot surface](#per-robot-surfaces) it takes the routing arguments of its target.
 
 ### Service policies
 

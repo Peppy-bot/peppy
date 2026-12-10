@@ -722,7 +722,14 @@ impl TopicExposure {
         }
         let reason = match self.representation.as_ref().map(ImageRepresentation::codec) {
             Some(ImageCodec::Jpeg) => return Ok(()),
-            Some(ImageCodec::Png) => "a `png` picture draws a grid, which a service answers",
+            Some(ImageCodec::Png) => {
+                return Err(format!(
+                    "{context}: a `picture` tool answers each call with a picture, and a `png` \
+                     grid of no cells is the document alone; remove `picture` and read the grid \
+                     picture from the resource `{}`",
+                    self.resource
+                ));
+            }
             Some(ImageCodec::Png16) => {
                 "a `png16` representation publishes 16-bit samples, which are data"
             }
@@ -2115,10 +2122,6 @@ mod tests {
                 "a `raw` representation publishes the frame bytes untouched, which are data",
             ),
             (
-                format!(r#"representation: {{ image: "png", grid: "occupancy", {GRID_FIELDS} }},"#),
-                "a `png` picture draws a grid, which a service answers",
-            ),
-            (
                 String::new(),
                 "the topic declares no `representation`, so it publishes no frame",
             ),
@@ -2132,6 +2135,21 @@ mod tests {
                 "{representation}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn a_picture_of_a_grid_is_refused_with_the_resource_that_serves_it() {
+        let err = parse_err(&picture_over(&format!(
+            r#"representation: {{ image: "png", grid: "occupancy", {GRID_FIELDS} }},"#
+        )));
+        assert!(
+            err.contains(
+                "target `cam` topic `video_stream`: a `picture` tool answers each call with a \
+                 picture, and a `png` grid of no cells is the document alone; remove `picture` \
+                 and read the grid picture from the resource `cam.latest_frame`"
+            ),
+            "{err}"
+        );
     }
 
     #[test]
