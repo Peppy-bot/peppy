@@ -19,8 +19,9 @@ set -u
 # and a build passes while the archive refuses a part of the requests.
 #
 # A new run of `apt-get update` selects its source again (see the hook that
-# apt_snapshot.sh writes). A new run of another command reads the source of
-# the last update, so the index and the packages come from one source.
+# apt_snapshot.sh writes). A new run of another command reads the index of
+# the last update, so the packages it installs are the versions of that
+# index.
 #
 # apt writes one line that starts with DOWNLOAD_FAILURE on its error output
 # for each file that it did not get. The images hold no translation of apt, so

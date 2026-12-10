@@ -18,8 +18,8 @@ set -eu
 # fail an install with HTTP 404.
 #
 # The snapshot and the regular mirror are two states of the archive, so apt
-# reads one of them alone from an update of the index to the next one. The
-# release file of a suite lists the size and the hash of each index, and an
+# reads the indexes of one of them alone from an update of the index to the
+# next one. The release file of a suite lists the size and the hash of each index, and an
 # index names one version of each package. A release file of the snapshot
 # with an index of the regular mirror stops apt with `File has unexpected
 # size`, and an index of the snapshot names package versions that the regular
@@ -212,9 +212,11 @@ write_select_hook() {
     cat > "$SELECT_HOOK_FILE" <<EOF
 // Written by scripts/base_images/apt_snapshot.sh of peppy.
 
-// Before each update of the index, the script writes the one source of that
+// Before each update of the index, the script writes the source of that
 // update into $MIRROR_LIST_FILE: the snapshot while the snapshot service
-// answers, else the regular mirror.
+// answers, else the regular mirror. apt reads every index from that source.
+// With the snapshot, it reads a package file that the snapshot fails to
+// serve from the regular mirror, checked against the index of the snapshot.
 APT::Update::Pre-Invoke { "sh $INSTALLED_SCRIPT select '$1' '$2'"; };
 EOF
 }
@@ -313,9 +315,9 @@ snapshot_answers() {
     rm -rf "$answers_dir"
 }
 
-# Writes the one source of the next update of the index into the mirror list:
-# the snapshot at the URI $1 when the snapshot service answers, else the
-# regular mirror at the URI $2. The list is written in one move, so apt never
+# Writes the mirror list of the source of the next update of the index: the
+# snapshot at the URI $1, with the regular mirror at the URI $2 for package
+# files, when the snapshot service answers, else the regular mirror alone. The list is written in one move, so apt never
 # reads a part of it.
 select_source() {
     if ! sources_read_mirror_list; then
