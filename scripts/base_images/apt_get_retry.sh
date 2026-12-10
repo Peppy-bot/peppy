@@ -8,9 +8,10 @@ set -u
 # download of that command failed for a cause that a new request can correct,
 # it runs the same command again, after a pause, until the command passes or
 # the tries are used. A download that the archive refuses with an HTTP 4xx
-# answer starts no new run (see ANSWER_NO_NEW_REQUEST_CORRECTS). A command
-# that fails for another cause, and a command that passes, end at once. It
-# ends with the exit status of the last run.
+# answer starts no new run (see ANSWER_NO_NEW_REQUEST_CORRECTS), unless it is
+# a package file of a mirror list of several mirrors (see MIRROR_LIST_FILE).
+# A command that fails for another cause, and a command that passes, end at
+# once. It ends with the exit status of the last run.
 #
 # apt 2.8 tries a download again by itself only after a refused connection or
 # a timeout, and never after an HTTP 5xx answer. One such answer of the
@@ -58,6 +59,17 @@ DOWNLOAD_FAILURE="E: Failed to fetch"
 # install without this script does. 408 and 429 are not in the pattern: the
 # server waited too long for the request, or got too many.
 ANSWER_NO_NEW_REQUEST_CORRECTS='  4(0[0-79]|1[0-9]|2[0-8]|[3-9][0-9])  '
+
+# The mirror list of apt (see apt_snapshot.sh). With the snapshot selected, it
+# names the regular mirror for package files, then the snapshot. When each
+# mirror fails a package file, the line of apt gives the answer of the first
+# mirror with the URI of the last one: an HTTP 404 of the regular mirror, which
+# does not hold a version that Ubuntu replaced after the snapshot, beside the
+# URI of the snapshot, which answered HTTP 503. That answer says nothing of
+# the snapshot, which holds each file that its index names, so a failed
+# package file of a list of several mirrors starts a new run whatever its
+# answer.
+MIRROR_LIST_FILE="${APT_ETC_DIR:-/etc/apt}/peppy-ubuntu-mirrors.txt"
 
 # The command runs TRIES times at most. The pause before a new run starts at
 # FIRST_PAUSE_SECONDS and doubles each time, up to LONGEST_PAUSE_SECONDS: 5,
@@ -112,10 +124,45 @@ run_apt_get() {
     return "$apt_get_status"
 }
 
-# Whether the last run did not get a file that a new run can get.
+# The URIs of the mirror list, one per line, when it names several mirrors.
+mirrors_of_a_list_of_several() {
+    [ -f "$MIRROR_LIST_FILE" ] || return 0
+    mirrors=$(cut -f1 "$MIRROR_LIST_FILE" | grep -v '^$')
+    [ "$(printf '%s\n' "$mirrors" | wc -l)" -gt 1 ] || return 0
+    printf '%s\n' "$mirrors"
+}
+
+# Whether the URI $1 of a failed download is a package file of a mirror list
+# of several mirrors.
+package_file_of_several_mirrors() {
+    case "$1" in
+        */pool/*) ;;
+        *) return 1 ;;
+    esac
+    for mirror in $(mirrors_of_a_list_of_several); do
+        case "$1" in
+            "$mirror"*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Whether the last run did not get a file that a new run can get. The URI of
+# a failed download is the fifth word of its line.
 a_new_run_can_correct_a_download() {
-    grep "^$DOWNLOAD_FAILURE" "$errors" \
-        | grep -q -v -E "$ANSWER_NO_NEW_REQUEST_CORRECTS"
+    failures=$(grep "^$DOWNLOAD_FAILURE" "$errors") || return 1
+    while IFS= read -r failure; do
+        uri=$(printf '%s\n' "$failure" | cut -d' ' -f5)
+        if package_file_of_several_mirrors "$uri"; then
+            return 0
+        fi
+        if ! printf '%s\n' "$failure" | grep -q -E "$ANSWER_NO_NEW_REQUEST_CORRECTS"; then
+            return 0
+        fi
+    done <<FAILURES
+$failures
+FAILURES
+    return 1
 }
 
 try=1

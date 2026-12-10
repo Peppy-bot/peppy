@@ -54,16 +54,17 @@ set -eu
 # indexes must stay in the image: a build that keeps them in a cache of its
 # own can give apt the indexes of another source than the list names.
 #
-# The mirror list of the snapshot names the regular mirror after it, for
+# The mirror list of the snapshot names the regular mirror before it, for
 # package files alone. A package file has one content under its name in each
 # state of the archive, and apt checks each package file against the size and
 # the hash that the index of the snapshot gives, whichever host serves it.
-# apt asks the snapshot for each file first, and the regular mirror for a
-# package file that the snapshot fails to serve: a build installs the
-# versions of the snapshot while the snapshot service answers HTTP 503 for
-# package files. When neither host serves a file, apt reports the
-# answer of the snapshot, so the apt-get of the image runs the command again
-# after an HTTP 5xx answer of the snapshot, and stops after its HTTP 404.
+# apt reads each index from the snapshot, and asks the regular mirror for
+# each package file first, and the snapshot for a package file that the
+# regular mirror does not serve: the versions that Ubuntu replaced after the
+# snapshot. A build installs the versions of the snapshot at the speed of the
+# regular mirror, while the snapshot service is slow or answers HTTP 503 for
+# package files. When neither host serves a package file, the apt-get of the
+# image runs the command again (see MIRROR_LIST_FILE in apt_get_retry.sh).
 #
 # `probe-snapshot` and `probe-fallback` run in a container of a published base
 # image. Each checks that apt reads the mirror list alone, updates the index,
@@ -144,10 +145,10 @@ regular_mirror_uri() {
 }
 
 # The mirror list of the snapshot at the URI $1, with the regular mirror at
-# the URI $2 for package files. apt tries the mirror with the lowest priority
-# first, and `type:deb` limits a mirror to package files.
+# the URI $2 first for package files. apt tries the mirror with the lowest
+# priority first, and `type:deb` limits a mirror to package files.
 snapshot_mirror_list() {
-    printf '%s\tpriority:1\n%s\tpriority:2 type:deb' "$1" "$2"
+    printf '%s\tpriority:1 type:deb\n%s\tpriority:2' "$2" "$1"
 }
 
 # One stanza for every suite of the release. The snapshot and the mirror list
@@ -215,8 +216,9 @@ write_select_hook() {
 // Before each update of the index, the script writes the source of that
 // update into $MIRROR_LIST_FILE: the snapshot while the snapshot service
 // answers, else the regular mirror. apt reads every index from that source.
-// With the snapshot, it reads a package file that the snapshot fails to
-// serve from the regular mirror, checked against the index of the snapshot.
+// With the snapshot, it reads each package file from the regular mirror, and
+// from the snapshot when the regular mirror does not serve it, checked
+// against the index of the snapshot.
 APT::Update::Pre-Invoke { "sh $INSTALLED_SCRIPT select '$1' '$2'"; };
 EOF
 }
@@ -316,8 +318,9 @@ snapshot_answers() {
 }
 
 # Writes the mirror list of the source of the next update of the index: the
-# snapshot at the URI $1, with the regular mirror at the URI $2 for package
-# files, when the snapshot service answers, else the regular mirror alone. The list is written in one move, so apt never
+# snapshot at the URI $1, with the regular mirror at the URI $2 first for
+# package files, when the snapshot service answers, else the regular mirror
+# alone. The list is written in one move, so apt never
 # reads a part of it.
 select_source() {
     if ! sources_read_mirror_list; then
@@ -329,7 +332,7 @@ select_source() {
     suites=$(source_suites)
     if snapshot_answers "$1" "$suites"; then
         selected=$(snapshot_mirror_list "$1" "$2")
-        echo "apt_snapshot.sh: apt reads the Ubuntu snapshot $1, and package files it does not serve from the regular Ubuntu mirror $2" >&2
+        echo "apt_snapshot.sh: apt reads the Ubuntu snapshot $1, and package files from the regular Ubuntu mirror $2 first" >&2
     else
         selected=$2
         echo "apt_snapshot.sh: apt reads the regular Ubuntu mirror ${selected}" >&2

@@ -468,11 +468,11 @@ def _mirror_list(source: str) -> str:
     return f"{source}\n"
 
 
-# The mirror list of the snapshot: the snapshot for each file, then the
-# regular mirror for package files.
+# The mirror list of the snapshot: the regular mirror first for package
+# files, then the snapshot for each file.
 _SNAPSHOT_MIRROR_LIST = (
-    f"{_SNAPSHOT_REPOSITORY}\tpriority:1\n"
-    f"{_REGULAR_MIRROR_OF_AMD64}\tpriority:2 type:deb\n"
+    f"{_REGULAR_MIRROR_OF_AMD64}\tpriority:1 type:deb\n"
+    f"{_SNAPSHOT_REPOSITORY}\tpriority:2\n"
 )
 _REGULAR_MIRROR_LIST = _mirror_list(_REGULAR_MIRROR_OF_AMD64)
 # What each probe requires of the mirror list after its update of the index:
@@ -747,8 +747,8 @@ def test_select_writes_the_snapshot_when_the_service_serves_each_release_file(
     assert result.returncode == 0, result.stderr
     assert result.stderr == (
         f"apt_snapshot.sh: apt reads the Ubuntu snapshot {_SNAPSHOT_REPOSITORY}, "
-        "and package files it does not serve from the regular Ubuntu mirror "
-        f"{_REGULAR_MIRROR_OF_AMD64}\n"
+        "and package files from the regular Ubuntu mirror "
+        f"{_REGULAR_MIRROR_OF_AMD64} first\n"
     )
     list_file = _apt_etc_dir(tmp_path) / "peppy-ubuntu-mirrors.txt"
     assert list_file.read_text(encoding="utf-8") == _SNAPSHOT_MIRROR_LIST

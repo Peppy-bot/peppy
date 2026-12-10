@@ -162,11 +162,11 @@ class NodeBuild:
 
     @property
     def snapshot_mirror_list(self) -> str:
-        """The mirror list that names the snapshot: the snapshot for each
-        file, then the regular mirror for package files."""
+        """The mirror list that names the snapshot: the regular mirror first
+        for package files, then the snapshot for each file."""
         return (
-            f"{self.snapshot_uri}\tpriority:1\n"
-            f"{self.regular_mirror_uri}\tpriority:2 type:deb"
+            f"{self.regular_mirror_uri}\tpriority:1 type:deb\n"
+            f"{self.snapshot_uri}\tpriority:2"
         )
 
 
@@ -306,14 +306,25 @@ def _release_paths() -> set[str]:
     return {release_path(suite) for suite in SUITES}
 
 
-def test_a_build_reads_the_snapshot_alone_while_it_answers() -> None:
+def _is_build_request_of_a_package_file(request: Request) -> bool:
+    return request.phase == BUILD_PHASE and request.path.startswith("pool/")
+
+
+def test_a_build_reads_the_index_of_the_snapshot_and_package_files_from_the_regular_mirror() -> (
+    None
+):
     build = _run_node_build()
 
     assert (build.update_status, build.install_status) == (0, 0), build.output
     assert build.installed_version == SNAPSHOT_VERSION
     assert build.source == build.snapshot_mirror_list
     assert build.pauses == []
-    assert build.paths_asked_of(REGULAR_ROOT) == set()
+    # The regular mirror served the package file of the version of the
+    # snapshot, and no release file or index.
+    assert build.paths_asked_of(REGULAR_ROOT) == {_snapshot_package_path()}
+    assert not any(
+        path.startswith("pool/") for path in build.paths_asked_of(SNAPSHOT_ROOT)
+    )
     # An image holds no index: `setup` leaves the lock of apt alone.
     assert build.files_after_setup == [f"{APT_LISTS_DIR}/lock"]
 
@@ -337,17 +348,16 @@ def test_a_build_passes_when_the_snapshot_refuses_an_index_one_time() -> None:
     assert build.source == build.snapshot_mirror_list
     # One new run of `apt-get update`, after the first pause.
     assert build.pauses == APT_GET_PAUSES[:1]
-    assert build.paths_asked_of(REGULAR_ROOT) == set()
+    assert build.paths_asked_of(REGULAR_ROOT) == {_snapshot_package_path()}
 
 
-def test_a_build_takes_a_package_file_from_the_regular_mirror_while_the_snapshot_refuses_it() -> (
+def test_a_build_passes_in_one_run_while_the_snapshot_refuses_each_package_file() -> (
     None
 ):
     def refuses(request: Request) -> int | None:
-        refused = (
-            _is_build_request_of_the_snapshot(request)
-            and request.path == _snapshot_package_path()
-        )
+        refused = _is_build_request_of_the_snapshot(
+            request
+        ) and _is_build_request_of_a_package_file(request)
         return 503 if refused else None
 
     build = _run_node_build(refuses)
@@ -357,16 +367,29 @@ def test_a_build_takes_a_package_file_from_the_regular_mirror_while_the_snapshot
     assert build.installed_version == SNAPSHOT_VERSION
     assert build.source == build.snapshot_mirror_list
     assert build.pauses == []
-    # The regular mirror served that package file, and no release file or
-    # index: apt read the index of the snapshot alone.
     assert build.paths_asked_of(REGULAR_ROOT) == {_snapshot_package_path()}
+
+
+def test_a_build_takes_a_package_file_from_the_snapshot_when_the_regular_mirror_does_not_hold_it() -> (
+    None
+):
+    build = _run_node_build(regular_serves_snapshot_files=False)
+
+    assert (build.update_status, build.install_status) == (0, 0), build.output
+    assert build.installed_version == SNAPSHOT_VERSION
+    assert build.pauses == []
+    assert [
+        (request.root, request.status)
+        for request in build.requests
+        if request.path == _snapshot_package_path()
+    ] == [(REGULAR_ROOT, 404), (SNAPSHOT_ROOT, 200)]
 
 
 def test_a_build_passes_when_neither_host_serves_a_package_file_one_time() -> None:
     # The regular mirror does not hold the version that the index of the
-    # snapshot names. apt reports the answer of the snapshot, the first
-    # mirror, so the HTTP 503 starts a new run in place of the 404 of the
-    # regular mirror.
+    # snapshot names, and the snapshot answers HTTP 503 one time. The line of
+    # apt gives the 404 of the regular mirror with the URI of the snapshot,
+    # and the apt-get of the image runs the command again all the same.
     def refuses(request: Request) -> int | None:
         refused = (
             _is_build_request_of_the_snapshot(request)
@@ -379,12 +402,9 @@ def test_a_build_passes_when_neither_host_serves_a_package_file_one_time() -> No
 
     assert (build.update_status, build.install_status) == (0, 0), build.output
     assert build.installed_version == SNAPSHOT_VERSION
+    assert "  404  Not Found" in build.output
     # One new run of `apt-get install`, after the first pause.
     assert build.pauses == APT_GET_PAUSES[:1]
-    assert [
-        request.status
-        for request in build.requests_for(REGULAR_ROOT, _snapshot_package_path())
-    ] == [404]
 
 
 @pytest.mark.parametrize("refused_suite", ["noble", "noble-security"])
@@ -434,22 +454,27 @@ def test_a_build_stops_when_neither_host_serves_a_package_file_each_time() -> No
     assert build.requests_for(REGULAR_ROOT, regular_package) == []
 
 
-def test_an_install_stops_at_once_when_the_archive_does_not_hold_a_package() -> None:
-    # HTTP 404 is the answer of an archive for a file that it does not hold:
-    # a new run of the command gets the same answer.
+def test_an_install_from_the_regular_mirror_alone_stops_at_once_when_it_does_not_hold_a_package() -> (
+    None
+):
+    # The snapshot refuses a release file, so the build reads the regular
+    # mirror alone. HTTP 404 is the answer of that mirror for a file that it
+    # does not hold: a new run of the command gets the same answer.
+    regular_package = package_path(PACKAGE, REGULAR_VERSION, _architecture())
+
     def refuses(request: Request) -> int | None:
-        refused = (
-            _is_build_request_of_the_snapshot(request)
-            and request.path == _snapshot_package_path()
-        )
+        if _is_build_request_of_the_snapshot(request):
+            return 503 if request.path == release_path(PACKAGES_SUITE) else None
+        refused = request.phase == BUILD_PHASE and request.path == regular_package
         return 404 if refused else None
 
-    build = _run_node_build(refuses, regular_serves_snapshot_files=False)
+    build = _run_node_build(refuses)
 
     assert build.update_status == 0, build.output
+    assert build.source == build.regular_mirror_uri
     assert build.install_status == APT_GET_FAILED
     assert build.pauses == []
-    assert len(build.requests_for(SNAPSHOT_ROOT, _snapshot_package_path())) == 1
+    assert len(build.requests_for(REGULAR_ROOT, regular_package)) == 1
 
 
 def test_a_build_after_a_failed_one_downloads_only_the_package_files_it_lacks() -> None:
