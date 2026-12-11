@@ -742,7 +742,9 @@ fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
         missing.to_string().ends_with(
             "has no scope; give it one in the instance's own `daemon_scopes`, where the option \
              of copy `delta` deploys it, or give it `{ vacant: \"<why>\" }`, which grants its \
-             client no member that needs a scope"
+             client no member that needs a scope. A scope of robot_leases:v1 in a copy names only \
+             `list`, `contract`, `check_move`, `changes`: deploy an instance that leases a robot \
+             or halts the stack outside the options of an axis that runs as copies"
         ),
         "{missing}"
     );
@@ -1016,7 +1018,9 @@ fn a_node_of_a_copy_reads_the_fleet_with_no_scope() {
 }
 
 /// A node of a copy that calls a member that changes the fleet takes a
-/// scope, which a copy refuses: with none, the target lacks its scope.
+/// scope, and a scope of a copy names members that read the fleet alone:
+/// with none, the refusal says to deploy the node outside the copies, or to
+/// leave its target vacant.
 #[test]
 fn a_node_of_a_copy_that_leases_takes_a_scope() {
     let missing = DaemonScopeError::MissingScope {
@@ -1027,7 +1031,16 @@ fn a_node_of_a_copy_that_leases_takes_a_scope() {
     };
     assert_eq!(
         copy_refusals(&director_deployment(r#"{ instance_id: "director_inst" }"#)),
-        [vec![missing.clone()], vec![missing]]
+        [vec![missing.clone()], vec![missing.clone()]]
+    );
+    assert_eq!(
+        missing.to_string(),
+        "daemon target `fleet` (robot_leases:v1) of instance `delta_director_inst` has no scope; \
+         give it one in the instance's own `daemon_scopes`, where the option of copy `delta` \
+         deploys it, or give it `{ vacant: \"<why>\" }`, which grants its client no member that \
+         needs a scope. A scope of robot_leases:v1 in a copy names only `list`, `contract`, \
+         `check_move`, `changes`: deploy an instance that leases a robot or halts the stack \
+         outside the options of an axis that runs as copies"
     );
 }
 

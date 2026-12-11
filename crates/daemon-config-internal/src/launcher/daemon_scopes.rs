@@ -223,7 +223,9 @@ fn linked_hint(key: &str, linked_target: bool) -> String {
 }
 
 /// Where the instance `instance` of `copy` takes the scope that its daemon
-/// target lacks.
+/// target lacks. A scope of `robot_leases:v1` in a copy names members that
+/// read the fleet alone, so an instance of a copy that calls another member
+/// runs outside the copies.
 fn scope_remedy(instance: &str, copy: Option<&str>) -> String {
     const VACANT: &str =
         "or give it `{ vacant: \"<why>\" }`, which grants its client no member that needs a scope";
@@ -234,7 +236,10 @@ fn scope_remedy(instance: &str, copy: Option<&str>) -> String {
         ),
         Some(copy) => format!(
             "give it one in the instance's own `daemon_scopes`, where the option of copy \
-             `{copy}` deploys it, {VACANT}"
+             `{copy}` deploys it, {VACANT}. A scope of robot_leases:v1 in a copy names only {}: \
+             deploy an instance that leases a robot or halts the stack outside the options of an \
+             axis that runs as copies",
+            read_members()
         ),
     }
 }
