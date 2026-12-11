@@ -293,7 +293,7 @@ A node calls a **daemon interface**, an interface that the peppy daemon serves a
 </Tabs>
 
 - **Never pinned:** Omit `sha256`. Daemon interface schemas are compiled directly into `peppy`, and each release serves one tag per interface.
-- **Single built-in producer:** Omit `cardinality` and do not add `links` entries for daemon targets in a launcher (a launch refuses them). The daemon automatically binds the slot on every start (`launch`, `join`, `peppy node run`, or restart) to the stack's coordinator daemon (or local daemon outside a launch) using its core node name and per-boot instance ID.
+- **Single built-in producer:** Omit `cardinality` and do not add `links` entries for daemon targets in a launcher (a launch refuses them). The daemon automatically binds the slot on every start (`launch`, `join`, `peppy node run`, or restart) to the stack's coordinator daemon (or local daemon outside a launch) using its core node name and per-boot instance ID. An instance on another machine keeps that binding when the coordinator's daemon restarts, so it reaches the daemon of the new boot once a launch replaces the stack of its machine: `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` for a robot that `peppy stack join` added, or `--place NAME@CORE_NODE` for a copy that the launcher lists.
 - **At most once per interface:** A node can declare each daemon interface only once, because calls use that single scope.
 - **Shared `link_id` namespace:** Daemon target `link_id` values share the same namespace as `depends_on` slots and `implements`.
 

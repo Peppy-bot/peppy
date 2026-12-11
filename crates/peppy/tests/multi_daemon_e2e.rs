@@ -1591,6 +1591,19 @@ const WATCHED_FLEET_LAUNCHER: &str = r#"{
   } }]
 }"#;
 
+const WATCHED_COPY_LAUNCHER_FILE: &str = "watched_copy.json5";
+/// The watched fleet with the station `alpha` among the launcher's own
+/// copies, which a launch places with `--place alpha@CORE_NODE`.
+const WATCHED_COPY_LAUNCHER: &str = r#"{
+  peppy_schema: "launcher/v1",
+  description: ["A test launcher."],
+  deployments: [{ robot: "station", instances: [{ instance_id: "alpha" }] }],
+  components: [{ name: "robot", cardinality: "zero_or_more", options: {
+    station: { deployments: [{ source: { name: "halt_watcher", tag: "v1" },
+      instances: [{ instance_id: "watcher_inst" }] }] }
+  } }]
+}"#;
+
 const PAIRING_FLEET_LAUNCHER_FILE: &str = "pairing_fleet.json5";
 const RESTART_FLEET_LAUNCHER_FILE: &str = "restart_fleet.json5";
 /// The pairing fleet under a stack-wide `on_failure` policy: the hub and
@@ -2273,6 +2286,7 @@ impl Substrate {
                 WATCHED_FLEET_LAUNCHER_FILE,
                 WATCHED_FLEET_LAUNCHER.to_owned(),
             ),
+            (WATCHED_COPY_LAUNCHER_FILE, WATCHED_COPY_LAUNCHER.to_owned()),
             (
                 MISSING_PUBLISHER_CLOCK_LAUNCHER_FILE,
                 missing_publisher_clock_launcher(),
@@ -7256,7 +7270,10 @@ async fn wait_for_watcher_lines(daemon: &Daemon, marker: &str, count: usize) -> 
 /// joins, then it reads the `halt_end` of `peppy fleet clear-halt` and the
 /// `halt_start` of the next halt. A restart of the coordinator's daemon
 /// ends its feed, and the follow stays lost: its binding names the daemon of
-/// the boot that started it, so no later follow is answered.
+/// the boot that started it, so no later follow is answered. A launch with
+/// the join of the robot again replaces the stack of the participant: the
+/// watcher runs again, bound to the daemon of the new boot, and reads the
+/// listing, which keeps the halt, and each halt after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
     let federation = start_federation("peppy-halt-watch").await;
@@ -7334,6 +7351,85 @@ async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
         1,
         "the daemon of the new boot answers no follow of the watcher:\n{log}"
     );
+
+    let relaunched = require_success(
+        federation
+            .robot
+            .peppy(&["stack", "launch", &launcher, "--join", &reference])
+            .await,
+        "launch again with the join of alpha",
+    );
+    assert!(
+        relaunched.contains(&format!(
+            "This launch will REPLACE the node stack on 1 remote daemon(s): {cloud}"
+        )),
+        "{relaunched}"
+    );
+    assert_watches_once_more(&federation).await;
+}
+
+/// Asserts that one process of the halt watcher runs on the participant,
+/// that it reads the listing with the halt that the restart of the
+/// coordinator kept, and that it reads the end of that halt and the next
+/// halt.
+async fn assert_watches_once_more(federation: &Federation) {
+    let processes = federation
+        .cloud
+        .exec(vec!["pgrep", "-fc", "python -m halt_watcher"])
+        .await
+        .text;
+    assert_eq!(processes.trim(), "1", "one watcher runs: {processes}");
+    let log =
+        wait_for_watcher_lines(&federation.cloud, "[halt-watcher] listing revision=", 1).await;
+    assert!(
+        watched_change(&log, "listing").ends_with("halted=true"),
+        "the halt stays after the restart:\n{log}"
+    );
+    require_success(
+        federation.robot.peppy(&["fleet", "clear-halt"]).await,
+        "clear the halt",
+    );
+    wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_end revision=", 1).await;
+    require_success(
+        federation.robot.peppy(&["fleet", "halt"]).await,
+        "halt the stack",
+    );
+    wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_start revision=", 1).await;
+}
+
+/// A robot among the launcher's own copies, placed on another machine than
+/// the coordinator, follows the fleet again after a restart of the
+/// coordinator's daemon once the coordinator launches the launcher again
+/// with the same placement, which replaces the stack of the participant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_again_brings_back_the_follow_of_a_copy_of_the_launcher() {
+    let federation = start_federation("peppy-halt-place").await;
+    let placement = format!("alpha@{}", federation.cloud_core_node);
+    let launcher = container_launcher(WATCHED_COPY_LAUNCHER_FILE);
+    let launch = [
+        "stack",
+        "launch",
+        "--place",
+        placement.as_str(),
+        launcher.as_str(),
+    ];
+    require_success(
+        federation.robot.peppy(&launch).await,
+        "launch with alpha on the cloud machine",
+    );
+    wait_for_watcher_lines(&federation.cloud, "[halt-watcher] listing revision=", 1).await;
+    require_success(
+        federation.robot.peppy(&["fleet", "halt"]).await,
+        "halt the stack",
+    );
+    wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_start revision=", 1).await;
+
+    federation.robot.restart().await;
+    federation.robot.wait_until_serving().await;
+    wait_for_watcher_lines(&federation.cloud, "[halt-watcher] feed lost: ", 1).await;
+
+    require_success(federation.robot.peppy(&launch).await, "launch again");
+    assert_watches_once_more(&federation).await;
 }
 
 /// The follow of a node of a copy on another machine than the coordinator
