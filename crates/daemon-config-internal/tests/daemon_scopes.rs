@@ -726,7 +726,7 @@ fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
         daemon_target: "stack".to_owned(),
         interface: "robot_membership:v1".to_owned(),
     };
-    assert_eq!(refused, [in_copy.clone()]);
+    assert_eq!(refused, std::slice::from_ref(&in_copy));
     assert_eq!(
         in_copy.to_string(),
         "instance `delta_endpoint_inst` of copy `delta` has daemon target `stack` \
