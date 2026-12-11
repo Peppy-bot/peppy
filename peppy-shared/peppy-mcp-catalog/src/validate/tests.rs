@@ -633,7 +633,11 @@ fn two_resources_read_one_topic_with_different_representations() {
             (
                 entry.name.as_str(),
                 bound.member.name.as_str(),
-                entry.policies.representation.as_ref().map(|r| r.image),
+                entry
+                    .policies
+                    .representation
+                    .as_ref()
+                    .map(ImageRepresentation::codec),
             )
         })
         .collect();
@@ -1392,7 +1396,7 @@ fn a_pictured_service_publishes_the_schema_of_its_document_and_the_bundle_carrie
     let look = &bundle.tools[0];
     assert_eq!(look.name, "scene.look");
     assert_eq!(
-        look.representation.as_ref().map(|r| r.image),
+        look.representation.as_ref().map(ImageRepresentation::codec),
         Some(ImageCodec::Jpeg)
     );
     assert_eq!(look.max_result_bytes.map(NonZeroU64::get), Some(524_288));
@@ -1460,6 +1464,153 @@ fn a_pictured_service_needs_its_representation_fields_in_the_response() {
     assert!(
         violations[1].contains("`height` names `encoding`")
             && violations[1].contains("`u8`, `u16`, or `u32`"),
+        "{violations:?}"
+    );
+}
+
+/// A contract whose service answers with a map as a grid of cells, with
+/// an `f64` cell size, and whose topic publishes costs with an `f32` one.
+const GRID_CONTRACT: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "room_map", tag: "v1", description: ["A test contract."] },
+    interfaces: {
+        topics: [
+            {
+                name: "costmap",
+                description: "A test topic.",
+                message_format: {
+                    cells: { $type: "array", $items: "u8" },
+                    columns: "u32",
+                    rows: "u32",
+                    cell_size_m: "f32",
+                },
+            },
+        ],
+        services: [
+            {
+                name: "get_map",
+                description: "A test service.",
+                response_message_format: {
+                    cells: { $type: "array", $items: "u8" },
+                    columns: "u32",
+                    rows: "u32",
+                    cell_size_m: "f64",
+                    frame_id: "string",
+                },
+            },
+        ],
+    },
+}"#;
+
+/// An exposure of the grid contract: its map service as `map.get` under
+/// `service_representation` and its costmap topic under
+/// `topic_representation`.
+fn grid_exposure(service_representation: &str, topic_representation: &str) -> String {
+    format!(
+        r#"{{
+        peppy_schema: "mcp_exposure/v1",
+        manifest: {{ name: "maps", tag: "v1" }},
+        server: {{ title: "Maps" }},
+        targets: {{
+            map: {{
+                contract: {{ name: "room_map", tag: "v1", sha256: "{grid_sha}" }},
+                topics: [
+                    {{
+                        member: "costmap",
+                        resource: "map.costs",
+                        description: "The latest costs.",
+                        freshness: {{ max_age_ms: 2000 }},
+                        update: {{ max_hz: 1 }},
+                        representation: {{ image: "png", grid: "costs", {topic_representation} }},
+                        max_result_bytes: 524288,
+                        on_oversize: "downscale",
+                    }},
+                ],
+                services: [
+                    {{
+                        member: "get_map",
+                        tool: "map.get",
+                        description: "The map of the room.",
+                        operation: "read_only",
+                        deadline_ms: 2000,
+                        representation: {{ image: "png", grid: "occupancy", {service_representation} }},
+                        max_result_bytes: 524288,
+                        on_oversize: "downscale",
+                    }},
+                ],
+            }},
+        }},
+    }}"#,
+        grid_sha = sha_of(GRID_CONTRACT),
+    )
+}
+
+/// The roles of a grid carried in members named `cells`, `columns`,
+/// `rows` and `cell_size_m`, as the grid contract carries it.
+const GRID_FIELDS: &str =
+    r#"fields: { data: "cells", width: "columns", height: "rows", cell_size: "cell_size_m" }"#;
+
+#[test]
+fn a_grid_publishes_the_schema_of_its_document_under_an_f32_or_f64_cell_size() {
+    let bundle = build(
+        &grid_exposure(GRID_FIELDS, GRID_FIELDS),
+        &[&fixture(GRID_CONTRACT)],
+    );
+    let map = &bundle.tools[0];
+    assert_eq!(
+        map.representation.as_ref().map(ImageRepresentation::codec),
+        Some(ImageCodec::Png)
+    );
+    assert_eq!(
+        map.output_schema["properties"]
+            .as_object()
+            .expect("object schema")
+            .keys()
+            .collect::<Vec<_>>(),
+        ["columns", "rows", "cell_size_m", "frame_id"],
+        "the document leaves out the cells the picture draws"
+    );
+    let costs = &bundle.resources[0];
+    assert_eq!(costs.policies.blob_mime_type(), Some("image/png"));
+    assert_eq!(
+        costs.schema["properties"]
+            .as_object()
+            .expect("object schema")
+            .keys()
+            .collect::<Vec<_>>(),
+        ["columns", "rows", "cell_size_m"]
+    );
+}
+
+#[test]
+fn grid_roles_must_name_real_members_with_the_right_types() {
+    let violations = violations_of(
+        &grid_exposure(
+            r#"fields: { data: "frame_id", width: "columns", height: "cell_size_m", cell_size: "rows" }"#,
+            r#"fields: { data: "cells", width: "columns", height: "rows", cell_size: "resolution" }"#,
+        ),
+        &[&fixture(GRID_CONTRACT)],
+    );
+    assert_eq!(violations.len(), 4, "{violations:?}");
+    assert!(
+        violations[0].contains("target `map` topic `costmap`")
+            && violations[0].contains("no root member `resolution`"),
+        "{violations:?}"
+    );
+    assert!(
+        violations[1].contains("target `map` service `get_map` response")
+            && violations[1].contains("`data` names `frame_id`")
+            && violations[1].contains("must be `bytes` or an array of `u8`"),
+        "{violations:?}"
+    );
+    assert!(
+        violations[2].contains("`height` names `cell_size_m`")
+            && violations[2].contains("`u8`, `u16`, or `u32`"),
+        "{violations:?}"
+    );
+    assert!(
+        violations[3].contains("`cell_size` names `rows`")
+            && violations[3].contains("must be `f32` or `f64`"),
         "{violations:?}"
     );
 }

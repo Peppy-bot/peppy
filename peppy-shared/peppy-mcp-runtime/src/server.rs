@@ -518,7 +518,7 @@ fn serves_the_picture_of(resource: &ResourceEntry, picture: &PictureEntry) -> bo
             .policies
             .representation
             .as_ref()
-            .is_some_and(|representation| representation.image == ImageCodec::Jpeg)
+            .is_some_and(|representation| representation.codec() == ImageCodec::Jpeg)
 }
 
 /// Validates one catalog entry's input schema and builds the served `Tool`
@@ -5601,6 +5601,61 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(text).expect("the text is JSON"),
             document
+        );
+    }
+
+    /// A grid of cells is drawn as a PNG picture, an image block a client
+    /// hands to its model, and an empty grid is the document alone.
+    #[tokio::test]
+    async fn a_service_with_a_grid_representation_answers_with_a_png_image() {
+        use base64::Engine as _;
+        let bundle = snap_bundle_under(
+            json!({
+                "image": "png",
+                "grid": "occupancy",
+                "fields": { "data": "cells", "width": "columns", "height": "rows", "cell_size": "cell_size_m" }
+            }),
+            "downscale",
+        );
+        let map = json!({
+            "cells": base64::engine::general_purpose::STANDARD.encode([0u8, 100, 255, 50]),
+            "columns": 2,
+            "rows": 2,
+            "cell_size_m": 0.05,
+        });
+        let result = snap(&snap_server_of(bundle.clone(), map)).await;
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        let document = json!({ "columns": 2, "rows": 2, "cell_size_m": 0.05 });
+        assert_eq!(result.structured_content, Some(document.clone()));
+        let [block, text] = result.content.as_slice() else {
+            panic!("expected an image and a text, got {:?}", result.content);
+        };
+        let picture = block.as_image().expect("the image comes first");
+        assert_eq!(picture.mime_type, "image/png");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(&picture.data)
+            .expect("base64");
+        assert_eq!(
+            image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .expect("a PNG")
+                .color(),
+            image::ColorType::Rgb8
+        );
+        let text = &text.as_text().expect("the document comes second").text;
+        assert_eq!(
+            serde_json::from_str::<Value>(text).expect("the text is JSON"),
+            document
+        );
+
+        let empty = json!({ "cells": "", "columns": 0, "rows": 0, "cell_size_m": 0.05 });
+        let result = snap(&snap_server_of(bundle, empty)).await;
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        let [text] = result.content.as_slice() else {
+            panic!("expected the document alone, got {:?}", result.content);
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text.as_text().expect("a text").text).expect("JSON"),
+            json!({ "columns": 0, "rows": 0, "cell_size_m": 0.05 })
         );
     }
 

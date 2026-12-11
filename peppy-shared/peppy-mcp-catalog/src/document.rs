@@ -720,8 +720,16 @@ impl TopicExposure {
         if self.picture.is_none() {
             return Ok(());
         }
-        let reason = match self.representation.as_ref().map(|r| r.image) {
+        let reason = match self.representation.as_ref().map(ImageRepresentation::codec) {
             Some(ImageCodec::Jpeg) => return Ok(()),
+            Some(ImageCodec::Png) => {
+                return Err(format!(
+                    "{context}: a `picture` tool answers each call with a picture, and a `png` \
+                     grid of no cells is the document alone; remove `picture` and read the grid \
+                     picture from the resource `{}`",
+                    self.resource
+                ));
+            }
             Some(ImageCodec::Png16) => {
                 "a `png16` representation publishes 16-bit samples, which are data"
             }
@@ -1194,7 +1202,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::JpegQuality;
+    use crate::policy::{FrameCodec, FrameFields, GridFields, GridMapping, JpegQuality};
 
     const RGB_SHA: &str = "9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c";
     const REC_SHA: &str = "4a814a814a814a814a814a814a814a814a814a814a814a814a814a814a814a81";
@@ -1329,6 +1337,22 @@ mod tests {
         deadline_ms: 2000,
     }"#;
 
+    /// The `jpeg` representation of the walkthrough camera's frames, at
+    /// `quality`.
+    fn walkthrough_jpeg(quality: u8) -> ImageRepresentation {
+        ImageRepresentation::Frame {
+            codec: FrameCodec::Jpeg,
+            quality: Some(JpegQuality::new(quality).expect("valid quality")),
+            depth_range: None,
+            fields: FrameFields {
+                data: "frame".to_string(),
+                encoding: "encoding".to_string(),
+                width: "width".to_string(),
+                height: "height".to_string(),
+            },
+        }
+    }
+
     #[test]
     fn parses_the_design_walkthrough_document() {
         let exposure = parse(&camera_and_recording()).expect("parses");
@@ -1350,10 +1374,7 @@ mod tests {
         assert_eq!(frame.freshness.max_age_ms.get(), 2000);
         assert_eq!(frame.update.max_hz.get(), 2.0);
         assert_eq!(frame.on_oversize, Some(OversizePolicy::Downscale));
-        let representation = frame.representation.as_ref().expect("representation");
-        assert_eq!(representation.image, ImageCodec::Jpeg);
-        assert_eq!(representation.quality.map(JpegQuality::get), Some(80));
-        assert_eq!(representation.fields.data, "frame");
+        assert_eq!(frame.representation, Some(walkthrough_jpeg(80)));
 
         let brightness = &camera.services[1];
         assert_eq!(brightness.operation, ServiceOperation::Mutating);
@@ -1664,8 +1685,11 @@ mod tests {
             .representation
             .as_ref()
             .expect("representation");
+        let ImageRepresentation::Frame { depth_range, .. } = representation else {
+            panic!("expected a frame, got {representation:?}");
+        };
         assert_eq!(
-            representation.depth_range,
+            *depth_range,
             Some(crate::policy::DepthRange::new(100, 10000).expect("valid range"))
         );
     }
@@ -1983,7 +2007,7 @@ mod tests {
             targets_of(&exposure)["front_camera"].topics[0]
                 .representation
                 .as_ref()
-                .map(|r| r.image),
+                .map(ImageRepresentation::codec),
             Some(ImageCodec::Png16)
         );
         let with_quality = camera_and_recording().replace(r#"image: "jpeg""#, r#"image: "png16""#);
@@ -2016,7 +2040,10 @@ mod tests {
             .map(|topic| {
                 (
                     topic.resource.as_str(),
-                    topic.representation.as_ref().map(|r| r.image),
+                    topic
+                        .representation
+                        .as_ref()
+                        .map(ImageRepresentation::codec),
                 )
             })
             .collect();
@@ -2058,6 +2085,9 @@ mod tests {
 
     const FRAME_FIELDS: &str =
         r#"fields: { data: "frame", encoding: "encoding", width: "width", height: "height" }"#;
+
+    const GRID_FIELDS: &str =
+        r#"fields: { data: "cells", width: "columns", height: "rows", cell_size: "cell_size_m" }"#;
 
     fn jpeg_picture() -> String {
         picture_over(&format!(
@@ -2105,6 +2135,21 @@ mod tests {
                 "{representation}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn a_picture_of_a_grid_is_refused_with_the_resource_that_serves_it() {
+        let err = parse_err(&picture_over(&format!(
+            r#"representation: {{ image: "png", grid: "occupancy", {GRID_FIELDS} }},"#
+        )));
+        assert!(
+            err.contains(
+                "target `cam` topic `video_stream`: a `picture` tool answers each call with a \
+                 picture, and a `png` grid of no cells is the document alone; remove `picture` \
+                 and read the grid picture from the resource `cam.latest_frame`"
+            ),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2266,6 +2311,44 @@ mod tests {
     }
 
     #[test]
+    fn a_service_draws_a_grid_under_a_png_representation_and_may_downscale_it() {
+        let exposure = parse(&pictured_info(&format!(
+            r#"representation: {{ image: "png", grid: "costs", {GRID_FIELDS} }},
+               max_result_bytes: 524288,
+               on_oversize: "downscale","#
+        )))
+        .expect("a grid service parses");
+        let info = &targets_of(&exposure)["front_camera"].services[0];
+        assert_eq!(
+            info.representation,
+            Some(ImageRepresentation::Grid {
+                grid: GridMapping::Costs,
+                fields: GridFields {
+                    data: "cells".to_string(),
+                    width: "columns".to_string(),
+                    height: "rows".to_string(),
+                    cell_size: "cell_size_m".to_string(),
+                },
+            })
+        );
+        let serialized = serde_json::to_string(&exposure).expect("serializes");
+        let reparsed: McpExposure = serde_json::from_str(&serialized).expect("reparses");
+        assert_eq!(reparsed, exposure);
+
+        let without_grid = pictured_info(&format!(
+            r#"representation: {{ image: "png", {GRID_FIELDS} }},"#
+        ));
+        assert!(
+            parse_err(&without_grid).contains(
+                "a `png` representation draws a grid of cells: add `grid: \"occupancy\"` or \
+                 `grid: \"costs\"`"
+            ),
+            "{}",
+            parse_err(&without_grid)
+        );
+    }
+
+    #[test]
     fn a_service_takes_the_representation_and_size_policies_of_a_topic() {
         let exposure = parse(&pictured_info(&format!(
             r#"representation: {{ image: "jpeg", quality: 80, {FRAME_FIELDS} }},
@@ -2275,12 +2358,7 @@ mod tests {
         .expect("a pictured service parses");
         let info = &targets_of(&exposure)["front_camera"].services[0];
         let representation = info.representation.as_ref().expect("representation");
-        assert_eq!(representation.image, ImageCodec::Jpeg);
-        assert_eq!(
-            representation.quality,
-            Some(JpegQuality::new(80).expect("valid"))
-        );
-        assert_eq!(representation.fields.data, "frame");
+        assert_eq!(representation, &walkthrough_jpeg(80));
         assert_eq!(info.max_result_bytes.map(NonZeroU64::get), Some(524_288));
         assert_eq!(info.on_oversize, Some(OversizePolicy::Downscale));
         assert_eq!(

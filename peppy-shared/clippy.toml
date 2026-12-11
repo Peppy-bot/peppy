@@ -12,6 +12,7 @@ doc-valid-idents = [
     "PyO3",
     "PyPI",
     "QoS",
+    "RViz",
     "SIGKILLed",
     "WebPKI",
     "x86_64",
