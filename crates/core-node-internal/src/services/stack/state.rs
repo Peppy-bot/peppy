@@ -71,7 +71,7 @@ pub(crate) struct ActiveLaunch {
 
 /// The daemon targets of one instance of a launch, each with the interface
 /// it names and what the launch gave it (a scope or a vacancy, as written).
-pub(crate) type InstanceTargets = Vec<(
+type InstanceTargets = Vec<(
     daemon_config::daemon_interface::DaemonInterface,
     serde_json::Value,
 )>;

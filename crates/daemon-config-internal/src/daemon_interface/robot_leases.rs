@@ -220,7 +220,7 @@ impl RobotLeasesScope {
     /// The members that the scope names and that change the fleet (`halt`,
     /// `clear_halt` and `lease`), in the order of the interface; empty for a
     /// scope that reads the fleet alone.
-    pub fn changing_members(&self) -> Vec<RobotLeasesMember> {
+    pub(crate) fn changing_members(&self) -> Vec<RobotLeasesMember> {
         RobotLeasesMember::ALL
             .into_iter()
             .filter(|member| !member.reads_only() && self.names(*member))

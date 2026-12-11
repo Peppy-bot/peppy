@@ -572,7 +572,6 @@ fn every_daemon_target_takes_a_scope() {
             instance: "mcp_inst".to_owned(),
             daemon_target: "stack".to_owned(),
             interface: "robot_membership:v1".to_owned(),
-            copy: None,
         }]
     );
     let message = refused[0].to_string();
@@ -674,7 +673,7 @@ fn a_robot_membership_scope_names_options_of_an_axis_that_runs_as_copies() {
 }
 
 #[test]
-fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
+fn an_instance_whose_daemon_target_changes_the_stack_runs_on_the_coordinator() {
     let (prepared, launcher) = flat(&format!(
         r#"{FRAMEWORK} {{ instance_id: "mcp_inst", core_node: "robot_pc",
                daemon_scopes: {{ stack: {SCOPE} }} }} ] }}"#
@@ -885,7 +884,6 @@ fn the_daemon_target_of_a_node_is_held_to_every_rule() {
             instance: "director_inst".to_owned(),
             daemon_target: "fleet".to_owned(),
             interface: "robot_leases:v1".to_owned(),
-            copy: None,
         }]
     );
 
@@ -1008,11 +1006,10 @@ fn a_node_of_a_copy_reads_the_fleet_with_no_scope() {
 /// leave its target vacant.
 #[test]
 fn a_node_of_a_copy_that_leases_takes_a_scope() {
-    let missing = DaemonScopeError::MissingScope {
+    let missing = DaemonScopeError::MissingScopeInCopy {
         instance: "delta_director_inst".to_owned(),
+        copy: "delta".to_owned(),
         daemon_target: "fleet".to_owned(),
-        interface: "robot_leases:v1".to_owned(),
-        copy: Some("delta".to_owned()),
     };
     assert_eq!(
         copy_refusals(&director_deployment(r#"{ instance_id: "director_inst" }"#)),
@@ -1081,11 +1078,10 @@ fn an_mcp_server_of_a_copy_takes_a_scope_that_reads_the_fleet() {
     let endpoint = |instance: &str| {
         format!(r#"{{ source: {{ exposures: ["fleet_controls:v1"] }}, instances: [{instance}] }}"#)
     };
-    let missing = DaemonScopeError::MissingScope {
+    let missing = DaemonScopeError::MissingScopeInCopy {
         instance: "delta_fleet_inst".to_owned(),
+        copy: "delta".to_owned(),
         daemon_target: "fleet".to_owned(),
-        interface: "robot_leases:v1".to_owned(),
-        copy: Some("delta".to_owned()),
     };
     assert_eq!(
         copy_refusals(&endpoint(r#"{ instance_id: "fleet_inst" }"#)),

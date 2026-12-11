@@ -122,16 +122,29 @@ pub enum DaemonScopeError {
         daemon_targets: String,
     },
     #[error(
-        "daemon target `{daemon_target}` ({interface}) of instance `{instance}` has no scope; {}",
-        scope_remedy(.instance, .copy.as_deref())
+        "daemon target `{daemon_target}` ({interface}) of instance `{instance}` has no scope; \
+         give it one in the instance's `daemon_scopes`, or with a `set_daemon_scopes` adjustment \
+         on `{instance}` in the launcher, {}",
+        VACANT_REMEDY
     )]
     MissingScope {
         instance: String,
         daemon_target: String,
         interface: String,
-        /// The copy of the instance, `None` for an instance outside every
-        /// copy.
-        copy: Option<String>,
+    },
+    #[error(
+        "daemon target `{daemon_target}` (robot_leases:v1) of instance `{instance}` has no \
+         scope; give it one in the instance's own `daemon_scopes`, where the option of copy \
+         `{copy}` deploys it, {}. A scope of robot_leases:v1 in a copy names only {}: deploy an \
+         instance that leases a robot or halts the stack outside the options of an axis that \
+         runs as copies",
+        VACANT_REMEDY,
+        read_members()
+    )]
+    MissingScopeInCopy {
+        instance: String,
+        copy: String,
+        daemon_target: String,
     },
     #[error(
         "the scope of daemon target `{daemon_target}` ({interface}) on instance `{instance}` does \
@@ -222,29 +235,10 @@ fn linked_hint(key: &str, linked_target: bool) -> String {
     }
 }
 
-/// Where the instance `instance` of `copy` takes the scope that its daemon
-/// target lacks. In a copy the target is one of `robot_leases:v1`: a copy
-/// refuses a target of another interface whatever its scope
-/// ([`DaemonScopeError::InCopy`]), and that refusal goes alone. A scope of
-/// `robot_leases:v1` in a copy names members that read the fleet alone, so
-/// an instance of a copy that calls another member runs outside the copies.
-fn scope_remedy(instance: &str, copy: Option<&str>) -> String {
-    const VACANT: &str =
-        "or give it `{ vacant: \"<why>\" }`, which grants its client no member that needs a scope";
-    match copy {
-        None => format!(
-            "give it one in the instance's `daemon_scopes`, or with a `set_daemon_scopes` \
-             adjustment on `{instance}` in the launcher, {VACANT}"
-        ),
-        Some(copy) => format!(
-            "give it one in the instance's own `daemon_scopes`, where the option of copy \
-             `{copy}` deploys it, {VACANT}. A scope of robot_leases:v1 in a copy names only {}: \
-             deploy an instance that leases a robot or halts the stack outside the options of an \
-             axis that runs as copies",
-            read_members()
-        ),
-    }
-}
+/// The part of the refusal of a missing scope that offers the target a
+/// vacancy.
+const VACANT_REMEDY: &str =
+    "or give it `{ vacant: \"<why>\" }`, which grants its client no member that needs a scope";
 
 /// The members of `robot_leases:v1` that read the fleet, as a refusal lists
 /// them.
@@ -252,9 +246,10 @@ fn read_members() -> String {
     crate::error::format_quoted_list(RobotLeasesMember::READS.map(RobotLeasesMember::name))
 }
 
-/// How a target of `interface`, which changes the stack off the coordinator,
-/// can run there instead: a target of `robot_leases:v1` that reads the fleet
-/// alone runs on any machine. Empty for a target of another interface.
+/// The end of the refusal of a target of `interface` that changes the stack
+/// off the coordinator: for `robot_leases:v1`, the scopes and the calls with
+/// which a target of it runs on any machine. Empty for a target of another
+/// interface.
 fn reads_anywhere_hint(interface: &str) -> String {
     if interface != DaemonInterface::RobotLeases.label() {
         return String::new();
@@ -438,14 +433,6 @@ impl<'a> Placement<'a> {
             .as_deref()
             .map_or(Self::Coordinator, Self::CoreNode)
     }
-
-    /// The copy of the instance, `None` outside every copy.
-    fn copy(self) -> Option<String> {
-        match self {
-            Self::Copy(copy) => Some(copy.to_string()),
-            Self::Coordinator | Self::CoreNode(_) => None,
-        }
-    }
 }
 
 /// What a daemon target lets its client do to the stack.
@@ -527,6 +514,38 @@ fn placement_refusal(
     }
 }
 
+/// The refusal of `target`, which takes a scope and has none, if any. A copy
+/// refuses a target of `robot_membership:v1` whatever its scope
+/// ([`DaemonScopeError::InCopy`]), and that refusal goes alone. A copy runs a
+/// target of `robot_leases:v1` that reads the fleet, so the refusal of one
+/// with no scope names what a scope in a copy names.
+fn missing_scope_refusal(target: ScopedTarget<'_>) -> Option<DaemonScopeError> {
+    let ScopedTarget {
+        instance,
+        daemon_target,
+        interface,
+        placement,
+        ..
+    } = target;
+    match (placement, interface) {
+        (Placement::Coordinator | Placement::CoreNode(_), _) => {
+            Some(DaemonScopeError::MissingScope {
+                instance: instance.to_owned(),
+                daemon_target: daemon_target.to_owned(),
+                interface: interface.label(),
+            })
+        }
+        (Placement::Copy(copy), DaemonInterface::RobotLeases) => {
+            Some(DaemonScopeError::MissingScopeInCopy {
+                instance: instance.to_owned(),
+                copy: copy.to_string(),
+                daemon_target: daemon_target.to_owned(),
+            })
+        }
+        (Placement::Copy(_), DaemonInterface::RobotMembership) => None,
+    }
+}
+
 /// One refusal for each interface that two daemon targets of `targets` or
 /// more name, on the instance `instance`.
 fn targets_of_one_interface(
@@ -580,7 +599,6 @@ fn check_scope(
         instance,
         daemon_target,
         interface,
-        placement,
         takes_scope,
         ..
     } = target;
@@ -598,20 +616,10 @@ fn check_scope(
         }
         Some(Ok(parsed)) => Some(parsed),
     };
-    let placement_refused = placement_refusal(target, parsed.as_ref());
-    // A copy refuses a target that changes the stack whatever its scope, and
-    // the remedy of a missing scope in a copy names where the copy takes one,
-    // so the refusal of the copy goes alone.
-    let refused_in_copy = matches!(placement_refused, Some(DaemonScopeError::InCopy { .. }));
-    if scope.is_none() && takes_scope && !refused_in_copy {
-        refusals.push(DaemonScopeError::MissingScope {
-            instance: instance.to_owned(),
-            daemon_target: daemon_target.to_owned(),
-            interface: interface.label(),
-            copy: placement.copy(),
-        });
+    if scope.is_none() && takes_scope {
+        refusals.extend(missing_scope_refusal(target));
     }
-    refusals.extend(placement_refused);
+    refusals.extend(placement_refusal(target, parsed.as_ref()));
     // A vacant target is served to no client, so nothing of the launcher
     // holds it, and it brings no node to join.
     let (Some(TargetScope::Scoped(parsed)), ScopeCheck::Launch(selection)) = (parsed, check) else {
