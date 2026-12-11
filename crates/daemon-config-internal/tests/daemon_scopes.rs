@@ -699,7 +699,9 @@ fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
     );
 
     // An option of the copy axis that deploys the endpoint: each copy's
-    // instance would run on the copy's placement.
+    // instance would run on the copy's placement. The copy refuses the
+    // target whatever its scope, so the target, which has no scope, gets that
+    // refusal alone.
     let prepared = load(&simulation_mcp(
         "",
         r#"endpoint: { deployments: [
@@ -724,29 +726,12 @@ fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
         daemon_target: "stack".to_owned(),
         interface: "robot_membership:v1".to_owned(),
     };
-    assert!(refused.contains(&in_copy), "{refused:?}");
+    assert_eq!(refused, [in_copy.clone()]);
     assert_eq!(
         in_copy.to_string(),
         "instance `delta_endpoint_inst` of copy `delta` has daemon target `stack` \
          (robot_membership:v1), which changes the stack and runs on the coordinator, so deploy \
          the instance outside the options of an axis that runs as copies"
-    );
-    let missing = DaemonScopeError::MissingScope {
-        instance: "delta_endpoint_inst".to_owned(),
-        daemon_target: "stack".to_owned(),
-        interface: "robot_membership:v1".to_owned(),
-        copy: Some("delta".to_owned()),
-    };
-    assert!(refused.contains(&missing), "{refused:?}");
-    assert!(
-        missing.to_string().ends_with(
-            "has no scope; give it one in the instance's own `daemon_scopes`, where the option \
-             of copy `delta` deploys it, or give it `{ vacant: \"<why>\" }`, which grants its \
-             client no member that needs a scope. A scope of robot_leases:v1 in a copy names only \
-             `list`, `contract`, `check_move`, `changes`: deploy an instance that leases a robot \
-             or halts the stack outside the options of an axis that runs as copies"
-        ),
-        "{missing}"
     );
 }
 

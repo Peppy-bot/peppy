@@ -223,9 +223,11 @@ fn linked_hint(key: &str, linked_target: bool) -> String {
 }
 
 /// Where the instance `instance` of `copy` takes the scope that its daemon
-/// target lacks. A scope of `robot_leases:v1` in a copy names members that
-/// read the fleet alone, so an instance of a copy that calls another member
-/// runs outside the copies.
+/// target lacks. In a copy the target is one of `robot_leases:v1`: a copy
+/// refuses a target of another interface whatever its scope
+/// ([`DaemonScopeError::InCopy`]), and that refusal goes alone. A scope of
+/// `robot_leases:v1` in a copy names members that read the fleet alone, so
+/// an instance of a copy that calls another member runs outside the copies.
 fn scope_remedy(instance: &str, copy: Option<&str>) -> String {
     const VACANT: &str =
         "or give it `{ vacant: \"<why>\" }`, which grants its client no member that needs a scope";
@@ -584,17 +586,7 @@ fn check_scope(
     } = target;
     let refusals = &mut verdicts.refusals;
     let parsed = match scope.map(|scope| interface.parse_target_scope(scope)) {
-        None => {
-            if takes_scope {
-                refusals.push(DaemonScopeError::MissingScope {
-                    instance: instance.to_owned(),
-                    daemon_target: daemon_target.to_owned(),
-                    interface: interface.label(),
-                    copy: placement.copy(),
-                });
-            }
-            None
-        }
+        None => None,
         Some(Err(reason)) => {
             refusals.push(DaemonScopeError::InvalidScope {
                 instance: instance.to_owned(),
@@ -606,7 +598,20 @@ fn check_scope(
         }
         Some(Ok(parsed)) => Some(parsed),
     };
-    refusals.extend(placement_refusal(target, parsed.as_ref()));
+    let placement_refused = placement_refusal(target, parsed.as_ref());
+    // A copy refuses a target that changes the stack whatever its scope, and
+    // the remedy of a missing scope in a copy names where the copy takes one,
+    // so the refusal of the copy goes alone.
+    let refused_in_copy = matches!(placement_refused, Some(DaemonScopeError::InCopy { .. }));
+    if scope.is_none() && takes_scope && !refused_in_copy {
+        refusals.push(DaemonScopeError::MissingScope {
+            instance: instance.to_owned(),
+            daemon_target: daemon_target.to_owned(),
+            interface: interface.label(),
+            copy: placement.copy(),
+        });
+    }
+    refusals.extend(placement_refused);
     // A vacant target is served to no client, so nothing of the launcher
     // holds it, and it brings no node to join.
     let (Some(TargetScope::Scoped(parsed)), ScopeCheck::Launch(selection)) = (parsed, check) else {
