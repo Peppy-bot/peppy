@@ -136,7 +136,9 @@ pub struct ComponentAxis {
 pub enum AxisRole {
     /// The axis whose option is the robot commander of a robot: a node that
     /// drives one robot of its own outside the leases, such as a leader arm
-    /// or the browser panel. Its option `none` gives no robot commander.
+    /// or the browser panel. A halt stops that robot through its backbone,
+    /// which holds the robot while the stack is halted. Its option `none`
+    /// gives no robot commander.
     RobotCommander,
 }
 
@@ -637,8 +639,9 @@ impl<'de> Deserialize<'de> for CopyEntry {
         }
         if raw.daemon_scopes.is_some() {
             return Err(de::Error::custom(format!(
-                "copy `{}` declares `daemon_scopes`; a scope belongs to the stack, so give it on \
-                 the stack instance that serves the daemon target",
+                "copy `{}` declares `daemon_scopes`; a copy entry sets no scope. Give the scope \
+                 of a stack instance on that instance, and the scope of an instance of a copy in \
+                 its own `daemon_scopes`, where the option deploys it",
                 raw.instance_id
             )));
         }
@@ -998,8 +1001,9 @@ pub struct Adjustment<T = Name> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unset_links: Option<Vec<String>>,
     /// Replaces the scope of each named daemon target, creating it when
-    /// absent. No operation removes a scope. A scope belongs to the stack,
-    /// so a copy's composition that applies one is refused.
+    /// absent. No operation removes a scope. A copy's composition that
+    /// applies one is refused: an instance of a copy declares its scope in
+    /// its own `daemon_scopes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_daemon_scopes: Option<BTreeMap<String, serde_json::Value>>,
     /// Replaces the target's `env_from_launch`: the variables it takes from

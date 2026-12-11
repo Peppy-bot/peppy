@@ -1190,6 +1190,7 @@ mod tests {
                 ]
                 .into_iter()
                 .collect(),
+                unscoped: BTreeSet::new(),
             }
         );
         let bundle = &plan.exposures[0].bundle;

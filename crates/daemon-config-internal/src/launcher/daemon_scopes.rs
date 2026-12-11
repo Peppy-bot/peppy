@@ -1,8 +1,14 @@
-//! The launch checks of daemon scopes: every instance that has a daemon
-//! target gives each one a scope that parses into its interface's type and
-//! holds against the launcher, runs on the coordinator outside every copy,
-//! links none of them and has at most one of each interface; no other
-//! instance declares a scope.
+//! The launch checks of daemon scopes: every daemon target of an instance
+//! takes a scope that parses into its interface's type and holds against the
+//! launcher, except a target of `robot_leases:v1` through which a node calls
+//! only members that read the fleet, which needs no scope; no instance links
+//! a daemon target or has two of one interface, and no other instance
+//! declares a scope. A daemon target that changes the stack runs on the
+//! coordinator, outside every copy. A daemon target of `robot_leases:v1`
+//! that reads the fleet alone (with no scope, vacant, or with a scope that
+//! names only `list`, `contract`, `check_move` and `changes`) runs on any
+//! machine, in a copy too: the daemon answers these members for every
+//! sender, and a node of a robot reads the fleet through them.
 //!
 //! An instance has the daemon targets of its deployment: those of the
 //! exposures of a built-in MCP deployment, and those that the manifest of a
@@ -23,31 +29,41 @@
 
 use super::compose::{CopyMembership, PreparedLauncher, UnitSelection};
 use super::joinable::Joinable;
-use super::types::Deployment;
-use crate::internal::daemon_interface::{DaemonInterface, TargetScope, served_targets};
-use config::node::Manifest;
+use super::types::{Deployment, DeploymentInstance, DeploymentSource};
+use crate::internal::daemon_interface::robot_leases::RobotLeasesMember;
+use crate::internal::daemon_interface::{
+    DaemonInterface, DaemonScope, TargetScope, served_targets,
+};
+use config::node::{InterfaceKind, Interfaces, NodeConfig};
+use config::runtime::Name;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The targets of one deployment, by name: each target that the launcher's
 /// `links` fill, and each daemon target with the interface this peppy serves
 /// for it, which takes no link and which the launcher scopes with
-/// `daemon_scopes`. For a built-in MCP deployment, the targets of its
-/// exposures ([`DeploymentTargets::of_exposures`]); for a node, its slots
+/// `daemon_scopes`, and the daemon targets that need no scope. For a
+/// built-in MCP deployment, the targets of its exposures
+/// ([`DeploymentTargets::of_exposures`]); for a node, its slots
 /// ([`DeploymentTargets::of_node`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeploymentTargets {
     pub linked: BTreeSet<String>,
     pub daemon: BTreeMap<String, DaemonInterface>,
+    /// Each daemon target of `robot_leases:v1` through which a node calls
+    /// only members that read the fleet, which the daemon answers for every
+    /// sender: the target needs no scope. A built-in MCP server serves the
+    /// tools of its scope, so each of its targets takes one.
+    pub unscoped: BTreeSet<String>,
 }
 
 impl DeploymentTargets {
-    /// The targets of a node whose manifest is `manifest`: each slot of its
+    /// The targets of the node that `config` declares: each slot of its
     /// `depends_on`, and each daemon target, a `depends_on.daemon` entry,
     /// named by its `link_id`. Every daemon target must name an interface this
     /// peppy serves at the tag it names; every one that does not is reported
     /// at once.
-    pub fn of_node(manifest: &Manifest) -> Result<Self, Vec<String>> {
-        let Some(depends_on) = &manifest.depends_on else {
+    pub fn of_node(config: &NodeConfig) -> Result<Self, Vec<String>> {
+        let Some(depends_on) = &config.manifest.depends_on else {
             return Ok(Self::default());
         };
         let daemon: BTreeMap<String, DaemonInterface> =
@@ -57,8 +73,32 @@ impl DeploymentTargets {
             .filter(|link_id| !daemon.contains_key(*link_id))
             .map(str::to_owned)
             .collect();
-        Ok(Self { linked, daemon })
+        let unscoped = daemon
+            .iter()
+            .filter(|(link_id, interface)| {
+                **interface == DaemonInterface::RobotLeases
+                    && reads_the_fleet_alone(&config.interfaces, link_id)
+            })
+            .map(|(link_id, _)| link_id.clone())
+            .collect();
+        Ok(Self {
+            linked,
+            daemon,
+            unscoped,
+        })
     }
+}
+
+/// Whether each service and action that `interfaces` consumes through the
+/// slot `link_id` is a member of `robot_leases:v1` that reads the fleet.
+fn reads_the_fleet_alone(interfaces: &Interfaces, link_id: &str) -> bool {
+    [InterfaceKind::Service, InterfaceKind::Action]
+        .into_iter()
+        .flat_map(|kind| interfaces.consumed(kind))
+        .filter(|(slot, _, _)| *slot == link_id)
+        .all(|(_, name, _)| {
+            RobotLeasesMember::named(name).is_some_and(RobotLeasesMember::reads_only)
+        })
 }
 
 /// One reason the daemon scopes of a launch do not hold.
@@ -83,14 +123,28 @@ pub enum DaemonScopeError {
     },
     #[error(
         "daemon target `{daemon_target}` ({interface}) of instance `{instance}` has no scope; \
-         give it one in the instance's `daemon_scopes`, or with a `set_daemon_scopes` \
-         adjustment on `{instance}` in the launcher, or leave it unserved with \
-         `{{ vacant: \"<why>\" }}`"
+         give it one in the instance's `daemon_scopes`, or with a `set_daemon_scopes` adjustment \
+         on `{instance}` in the launcher, {}",
+        VACANT_REMEDY
     )]
     MissingScope {
         instance: String,
         daemon_target: String,
         interface: String,
+    },
+    #[error(
+        "daemon target `{daemon_target}` (robot_leases:v1) of instance `{instance}` has no \
+         scope; give it one in the instance's own `daemon_scopes`, where the option of copy \
+         `{copy}` deploys it, {}. A scope of robot_leases:v1 in a copy names only {}: deploy an \
+         instance that leases a robot or halts the stack outside the options of an axis that \
+         runs as copies",
+        VACANT_REMEDY,
+        read_members()
+    )]
+    MissingScopeInCopy {
+        instance: String,
+        copy: String,
+        daemon_target: String,
     },
     #[error(
         "the scope of daemon target `{daemon_target}` ({interface}) on instance `{instance}` does \
@@ -113,24 +167,43 @@ pub enum DaemonScopeError {
         reason: String,
     },
     #[error(
-        "instance `{instance}` has daemon target `{daemon_target}` and declares `core_node: \
-         \"{core_node}\"`; an instance with a daemon target runs on the coordinator, the \
-         daemon whose stack it reads and changes, so remove `core_node`"
+        "instance `{instance}` has daemon target `{daemon_target}` ({interface}) and declares \
+         `core_node: \"{core_node}\"`; a daemon target that changes the stack runs on the \
+         coordinator, the daemon whose stack it changes, so remove `core_node`{}",
+        reads_anywhere_hint(.interface)
     )]
     PlacedOffCoordinator {
         instance: String,
         daemon_target: String,
+        interface: String,
         core_node: String,
     },
     #[error(
-        "instance `{instance}` of copy `{copy}` has daemon target `{daemon_target}`; an \
-         instance with a daemon target runs on the coordinator and belongs to the stack, so \
-         deploy it outside the options of an axis that runs as copies"
+        "instance `{instance}` of copy `{copy}` has daemon target `{daemon_target}` \
+         ({interface}), which changes the stack and runs on the coordinator, so deploy the \
+         instance outside the options of an axis that runs as copies"
     )]
     InCopy {
         instance: String,
         copy: String,
         daemon_target: String,
+        interface: String,
+    },
+    #[error(
+        "the scope of daemon target `{daemon_target}` (robot_leases:v1) on instance `{instance}` \
+         of copy `{copy}` names {members}; an instance of a copy reads the fleet alone, {}. A \
+         node that leases a robot or halts the stack runs outside the options of an axis that \
+         runs as copies",
+        copy_reads_remedy(.daemon_target, *.mcp_server)
+    )]
+    CopyChangesFleet {
+        instance: String,
+        copy: String,
+        daemon_target: String,
+        members: String,
+        /// Whether the instance is a built-in MCP server, which serves the
+        /// tools of its scope; else it is a node.
+        mcp_server: bool,
     },
     #[error(
         "`links.{daemon_target}` of instance `{instance}` names daemon target \
@@ -159,6 +232,50 @@ fn linked_hint(key: &str, linked_target: bool) -> String {
         format!(" (`{key}` takes `links`, not a scope)")
     } else {
         String::new()
+    }
+}
+
+/// The part of the refusal of a missing scope that offers the target a
+/// vacancy.
+const VACANT_REMEDY: &str =
+    "or give it `{ vacant: \"<why>\" }`, which grants its client no member that needs a scope";
+
+/// The members of `robot_leases:v1` that read the fleet, as a refusal lists
+/// them.
+fn read_members() -> String {
+    crate::error::format_quoted_list(RobotLeasesMember::READS.map(RobotLeasesMember::name))
+}
+
+/// The end of the refusal of a target of `interface` that changes the stack
+/// off the coordinator: for `robot_leases:v1`, the scopes and the calls with
+/// which a target of it runs on any machine. Empty for a target of another
+/// interface.
+fn reads_anywhere_hint(interface: &str) -> String {
+    if interface != DaemonInterface::RobotLeases.label() {
+        return String::new();
+    }
+    format!(
+        ". A daemon target of robot_leases:v1 whose scope names only {}, or that a node uses \
+         to call them alone with no scope, runs on any machine",
+        read_members()
+    )
+}
+
+/// What the scope of the target `daemon_target` of an instance of a copy
+/// names: a built-in MCP server serves the tools of the read members that
+/// its scope names, and a node calls them with no scope.
+fn copy_reads_remedy(daemon_target: &str, mcp_server: bool) -> String {
+    if mcp_server {
+        format!(
+            "so the scope of a built-in MCP server of a copy names only {}",
+            read_members()
+        )
+    } else {
+        format!(
+            "with {}, which need no scope, so a node of a copy takes no `daemon_scopes` entry for \
+             `{daemon_target}`",
+            read_members()
+        )
     }
 }
 
@@ -211,7 +328,15 @@ pub fn check_daemon_scopes<'a>(
     let mut verdicts = ScopeVerdicts::default();
     for (deployment, targets) in deployments {
         for instance in &deployment.instances {
-            check_instance(prepared, instance, targets, copies, check, &mut verdicts);
+            check_instance(
+                prepared,
+                deployment,
+                instance,
+                targets,
+                copies,
+                check,
+                &mut verdicts,
+            );
         }
     }
     if verdicts.refusals.is_empty() {
@@ -223,7 +348,8 @@ pub fn check_daemon_scopes<'a>(
 
 fn check_instance(
     prepared: &PreparedLauncher,
-    instance: &super::types::DeploymentInstance,
+    deployment: &Deployment,
+    instance: &DeploymentInstance,
     targets: &DeploymentTargets,
     copies: &CopyMembership,
     check: ScopeCheck<'_>,
@@ -231,27 +357,13 @@ fn check_instance(
 ) {
     let refusals = &mut verdicts.refusals;
     let id = instance.instance_id.as_str();
-    let Some(first_target) = targets.daemon.keys().next() else {
+    if targets.daemon.is_empty() {
         if !instance.daemon_scopes.is_empty() {
             refusals.push(DaemonScopeError::ScopesWithoutDaemonTarget {
                 instance: id.to_owned(),
             });
         }
         return;
-    };
-
-    if let Some(copy) = copies.copy_of(id) {
-        refusals.push(DaemonScopeError::InCopy {
-            instance: id.to_owned(),
-            copy: copy.to_string(),
-            daemon_target: first_target.clone(),
-        });
-    } else if let Some(core_node) = &instance.core_node {
-        refusals.push(DaemonScopeError::PlacedOffCoordinator {
-            instance: id.to_owned(),
-            daemon_target: first_target.clone(),
-            core_node: core_node.clone(),
-        });
     }
 
     refusals.extend(targets_of_one_interface(id, targets));
@@ -280,16 +392,157 @@ fn check_instance(
         });
     }
 
+    let placement = Placement::of(instance, copies);
     for (daemon_target, interface) in &targets.daemon {
         check_scope(
             prepared,
-            id,
-            daemon_target,
-            *interface,
+            ScopedTarget {
+                instance: id,
+                daemon_target,
+                interface: *interface,
+                placement,
+                takes_scope: !targets.unscoped.contains(daemon_target),
+                mcp_server: matches!(deployment.source, DeploymentSource::Exposures { .. }),
+            },
             instance.daemon_scopes.get(daemon_target),
             check,
             verdicts,
         );
+    }
+}
+
+/// Where an instance runs, as the rules of its daemon targets read it.
+#[derive(Debug, Clone, Copy)]
+enum Placement<'a> {
+    /// On the coordinator: outside every copy, with no `core_node`.
+    Coordinator,
+    /// Outside every copy, on the machine of this `core_node`.
+    CoreNode(&'a str),
+    /// In this copy, on the machine of the copy.
+    Copy(&'a Name),
+}
+
+impl<'a> Placement<'a> {
+    /// Where `instance` runs, its copy read from `copies`.
+    fn of(instance: &'a DeploymentInstance, copies: &'a CopyMembership) -> Self {
+        if let Some(copy) = copies.copy_of(instance.instance_id.as_str()) {
+            return Self::Copy(copy);
+        }
+        instance
+            .core_node
+            .as_deref()
+            .map_or(Self::Coordinator, Self::CoreNode)
+    }
+}
+
+/// What a daemon target lets its client do to the stack.
+#[derive(Debug, PartialEq, Eq)]
+enum TargetReach {
+    /// A target of `robot_leases:v1`, vacant or with a scope that names only
+    /// members that read the fleet.
+    ReadsFleet,
+    /// A target of `robot_leases:v1` whose scope names these members, which
+    /// change the fleet.
+    ChangesFleet(Vec<RobotLeasesMember>),
+    /// A target of another interface, whatever its scope.
+    ChangesStack,
+}
+
+impl TargetReach {
+    /// The reach of a target of `interface` given `scope`, or `None` for a
+    /// target of `robot_leases:v1` with no scope that parses, whose reach its
+    /// scope decides once it parses.
+    fn of(interface: DaemonInterface, scope: Option<&TargetScope>) -> Option<Self> {
+        match (interface, scope) {
+            (_, Some(TargetScope::Scoped(DaemonScope::RobotLeases(scope)))) => {
+                let changing = scope.changing_members();
+                Some(if changing.is_empty() {
+                    Self::ReadsFleet
+                } else {
+                    Self::ChangesFleet(changing)
+                })
+            }
+            (_, Some(TargetScope::Scoped(DaemonScope::RobotMembership(_))))
+            | (DaemonInterface::RobotMembership, Some(TargetScope::Vacant(_)) | None) => {
+                Some(Self::ChangesStack)
+            }
+            (DaemonInterface::RobotLeases, Some(TargetScope::Vacant(_))) => Some(Self::ReadsFleet),
+            (DaemonInterface::RobotLeases, None) => None,
+        }
+    }
+}
+
+/// The refusal of where `target` runs, if any: a target that reads the fleet
+/// runs on any machine, and every other target on the coordinator.
+fn placement_refusal(
+    target: ScopedTarget<'_>,
+    scope: Option<&TargetScope>,
+) -> Option<DaemonScopeError> {
+    let reach = TargetReach::of(target.interface, scope)?;
+    let ScopedTarget {
+        instance,
+        daemon_target,
+        interface,
+        placement,
+        ..
+    } = target;
+    match (placement, reach) {
+        (Placement::Coordinator, _) | (_, TargetReach::ReadsFleet) => None,
+        (Placement::CoreNode(core_node), _) => Some(DaemonScopeError::PlacedOffCoordinator {
+            instance: instance.to_owned(),
+            daemon_target: daemon_target.to_owned(),
+            interface: interface.label(),
+            core_node: core_node.to_owned(),
+        }),
+        (Placement::Copy(copy), TargetReach::ChangesFleet(members)) => {
+            Some(DaemonScopeError::CopyChangesFleet {
+                instance: instance.to_owned(),
+                copy: copy.to_string(),
+                daemon_target: daemon_target.to_owned(),
+                members: crate::error::format_quoted_list(
+                    members.into_iter().map(RobotLeasesMember::name),
+                ),
+                mcp_server: target.mcp_server,
+            })
+        }
+        (Placement::Copy(copy), TargetReach::ChangesStack) => Some(DaemonScopeError::InCopy {
+            instance: instance.to_owned(),
+            copy: copy.to_string(),
+            daemon_target: daemon_target.to_owned(),
+            interface: interface.label(),
+        }),
+    }
+}
+
+/// The refusal of `target`, which takes a scope and has none, if any. A copy
+/// refuses a target of `robot_membership:v1` whatever its scope
+/// ([`DaemonScopeError::InCopy`]), and that refusal goes alone. A copy runs a
+/// target of `robot_leases:v1` that reads the fleet, so the refusal of one
+/// with no scope names what a scope in a copy names.
+fn missing_scope_refusal(target: ScopedTarget<'_>) -> Option<DaemonScopeError> {
+    let ScopedTarget {
+        instance,
+        daemon_target,
+        interface,
+        placement,
+        ..
+    } = target;
+    match (placement, interface) {
+        (Placement::Coordinator | Placement::CoreNode(_), _) => {
+            Some(DaemonScopeError::MissingScope {
+                instance: instance.to_owned(),
+                daemon_target: daemon_target.to_owned(),
+                interface: interface.label(),
+            })
+        }
+        (Placement::Copy(copy), DaemonInterface::RobotLeases) => {
+            Some(DaemonScopeError::MissingScopeInCopy {
+                instance: instance.to_owned(),
+                copy: copy.to_string(),
+                daemon_target: daemon_target.to_owned(),
+            })
+        }
+        (Placement::Copy(_), DaemonInterface::RobotMembership) => None,
     }
 }
 
@@ -318,44 +571,58 @@ fn targets_of_one_interface(
         )
 }
 
+/// One daemon target of an instance: the instance, the target, its
+/// interface, where the instance runs, whether the target takes a scope, and
+/// whether the instance is a built-in MCP server.
+#[derive(Debug, Clone, Copy)]
+struct ScopedTarget<'a> {
+    instance: &'a str,
+    daemon_target: &'a str,
+    interface: DaemonInterface,
+    placement: Placement<'a>,
+    takes_scope: bool,
+    mcp_server: bool,
+}
+
 /// One daemon target's scope: present, a vacancy or parsed into its
-/// interface's type, and, at a launch, held to the interface's checks
-/// against the launcher, whose joins start what the joins of the other
-/// scopes start, offered by `instance`.
+/// interface's type, held to where the instance runs, and, at a launch, held
+/// to the interface's checks against the launcher, whose joins start what
+/// the joins of the other scopes start, offered by the instance.
 fn check_scope(
     prepared: &PreparedLauncher,
-    instance: &str,
-    daemon_target: &str,
-    interface: DaemonInterface,
+    target: ScopedTarget<'_>,
     scope: Option<&serde_json::Value>,
     check: ScopeCheck<'_>,
     verdicts: &mut ScopeVerdicts,
 ) {
+    let ScopedTarget {
+        instance,
+        daemon_target,
+        interface,
+        takes_scope,
+        ..
+    } = target;
     let refusals = &mut verdicts.refusals;
-    let Some(scope) = scope else {
-        refusals.push(DaemonScopeError::MissingScope {
-            instance: instance.to_owned(),
-            daemon_target: daemon_target.to_owned(),
-            interface: interface.label(),
-        });
-        return;
-    };
-    let parsed = match interface.parse_target_scope(scope) {
-        Ok(TargetScope::Scoped(parsed)) => parsed,
-        // A vacant target is served to no client, so nothing of the
-        // launcher holds it, and it brings no node to join.
-        Ok(TargetScope::Vacant(_)) => return,
-        Err(reason) => {
+    let parsed = match scope.map(|scope| interface.parse_target_scope(scope)) {
+        None => None,
+        Some(Err(reason)) => {
             refusals.push(DaemonScopeError::InvalidScope {
                 instance: instance.to_owned(),
                 daemon_target: daemon_target.to_owned(),
                 interface: interface.label(),
                 reason,
             });
-            return;
+            None
         }
+        Some(Ok(parsed)) => Some(parsed),
     };
-    let ScopeCheck::Launch(selection) = check else {
+    if scope.is_none() && takes_scope {
+        refusals.extend(missing_scope_refusal(target));
+    }
+    refusals.extend(placement_refusal(target, parsed.as_ref()));
+    // A vacant target is served to no client, so nothing of the launcher
+    // holds it, and it brings no node to join.
+    let (Some(TargetScope::Scoped(parsed)), ScopeCheck::Launch(selection)) = (parsed, check) else {
         return;
     };
     match parsed.check_launch(prepared, selection, instance) {

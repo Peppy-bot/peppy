@@ -146,7 +146,7 @@ Key rules for daemon targets:
 - **Same exposure syntax**: Public names, descriptions, and policies work just like contract targets.
 - **Fixed surfaces only**: Cannot appear on a [per-robot surface](#per-robot-surfaces) (those route every tool by `robot`).
 - **Scoped, not linked**: The daemon binds the slot automatically on startup, so the launcher supplies [`daemon_scopes`](/guides/launch_files/#daemon_scopes-optional) instead of `links`.
-- **Coordinator only**: Must run on the coordinating daemon (no `core_node`, not inside a copy).
+- **Coordinator for changes**: A target that changes the stack, `robot_membership` or a `robot_leases` scope that names `lease`, `halt` or `clear_halt`, runs on the coordinating daemon (no `core_node`, not inside a copy). A `robot_leases` target whose scope names only `list`, `contract`, `check_move` and `changes` runs on any machine.
 
 Nodes can also call daemon interfaces directly through `depends_on.daemon` ([Daemon targets](/advanced_guides/core_node_functions/#daemon-targets)).
 
@@ -181,7 +181,7 @@ At launch and during [`peppy stack resolve`](/guides/launch_files/#auditing-a-co
 2. Every `feature` selects a valid own axis and non-empty option on that robot option.
 3. Every combination of features composes cleanly as a join over the bare stack, and the base (no-feature) copy does not already include any listed feature. All nodes across these combinations are pre-built on the coordinator as [joinable nodes](/guides/launch_files/#building-the-nodes-a-join-brings).
 
-**Schema narrowing:** The running MCP server narrows its published JSON Schemas to the active scope (`join.option` restricted to scoped options; `features` restricted to scoped features or `[]`; names validated as core node names excluding `self`; `robot_leases` exposes only scoped tools). Out-of-scope calls are rejected before reaching the daemon and logged as `refused` in the [call record](#the-call-record). (`peppy mcp catalog` prints un-narrowed schemas since scopes are per-instance.)
+**Schema narrowing:** The running MCP server narrows its published JSON Schemas to the active scope (`join.option` restricted to scoped options; `features` restricted to scoped features or `[]`; names validated as core node names excluding `self`; `robot_leases` exposes only the tools of scoped members and of `check_move`, which every scope gives). Out-of-scope calls are rejected before reaching the daemon and logged as `refused` in the [call record](#the-call-record). (`peppy mcp catalog` prints un-narrowed schemas since scopes are per-instance.)
 
 #### What the tools of `robot_membership` do
 
@@ -647,7 +647,7 @@ Instance endpoints
 
 ### Placement
 
-An exposure deployment is placed like any other: `core_node` on the instance names the machine it runs on, and the coordinator ships the pinned exposure documents and the contracts they reference, from which the other machine derives the same server. An instance that serves a [daemon target](#daemon-targets) is the exception: it runs on the coordinator, so it declares no `core_node` and belongs to no copy. The [federation limits](/advanced_guides/federation/#limits) apply: an exposure or a contract resolved from a filesystem repository cannot back an instance placed on another machine. The server reads the messaging layer like any node, so a topic-heavy exposure belongs on the machine that produces the topic.
+An exposure deployment is placed like any other: `core_node` on the instance names the machine it runs on, and the coordinator ships the pinned exposure documents and the contracts they reference, from which the other machine derives the same server. An instance that serves a [daemon target](#daemon-targets) that changes the stack is the exception: it runs on the coordinator, so it declares no `core_node` and belongs to no copy. The [federation limits](/advanced_guides/federation/#limits) apply: an exposure or a contract resolved from a filesystem repository cannot back an instance placed on another machine. The server reads the messaging layer like any node, so a topic-heavy exposure belongs on the machine that produces the topic.
 
 ## What a client sees
 

@@ -604,7 +604,7 @@ async fn resolve_one(
     let root = nodes.remove(0);
     // A daemon target that names an interface this peppy does not serve
     // refuses the launch here, before anything is reserved.
-    let targets = daemon_config::launcher::DeploymentTargets::of_node(&root.config.manifest)
+    let targets = daemon_config::launcher::DeploymentTargets::of_node(&root.config)
         .map_err(|refusals| format!("deployment {label}: {}", refusals.join("; ")))?;
     Ok(ResolvedDeployment {
         config: root.config,

@@ -36,7 +36,9 @@ pub enum FleetCommands {
     },
     /// Halt the stack: end every lease, and refuse every move until `peppy
     /// fleet clear-halt`. Each client that asks the daemon before it moves a
-    /// robot cancels its moves. The halt stays after a restart of the daemon.
+    /// robot cancels its moves, and each node that follows the fleet reads
+    /// the halt; peppy itself stops no robot. The halt stays after a restart
+    /// of the daemon.
     Halt,
     /// End the halt of the stack. It starts nothing again: each client takes
     /// its leases again.

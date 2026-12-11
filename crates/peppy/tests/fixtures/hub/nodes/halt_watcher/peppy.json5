@@ -1,0 +1,27 @@
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "halt_watcher",
+    tag: "v1",
+    description: ["A test node."],
+    depends_on: {
+      // The fleet of the stack, which a node of a copy reads with no scope.
+      daemon: [
+        { name: "robot_leases", tag: "v1", link_id: "fleet" }
+      ]
+    },
+    labels: ["watcher"]
+  },
+  execution: {
+    language: "python",
+    build_cmd: ["uv", "sync", "--no-editable"],
+    run_cmd: ["./.venv/bin/python", "-m", "halt_watcher"]
+  },
+  interfaces: {
+    actions: {
+      consumes: [
+        { link_id: "fleet", name: "changes" }
+      ]
+    }
+  }
+}

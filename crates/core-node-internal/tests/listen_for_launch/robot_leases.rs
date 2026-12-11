@@ -25,6 +25,33 @@ use serde_json::{Value, json};
 const DIRECTOR: &str = "director_inst";
 /// The instance of the copy `alpha`.
 const ALPHA_ARM: &str = "alpha_arm_inst";
+/// The node of the robot `alpha` of the option `followed`, which follows the
+/// fleet with no scope.
+const ALPHA_FOLLOWER: &str = "alpha_follower_inst";
+
+/// The `depends_on` of a node with the daemon target `fleet` of
+/// `robot_leases:v1`.
+const FLEET_TARGET: &str = r#"{ daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }] }"#;
+
+/// Writes the node `follower:v1` under `directory`: a node that lists and
+/// follows the fleet through its daemon target `fleet`, members that read it
+/// alone, and runs `sleep`. Returns the directory of the node.
+fn write_follower(directory: &Path) -> PathBuf {
+    write_node_config_with_options(
+        directory,
+        "follower",
+        "v1",
+        NodeConfigOptions {
+            run_cmd: &["sleep", "300"],
+            depends_on: FLEET_TARGET,
+            interfaces: r#"{
+                services: { consumes: [{ link_id: "fleet", name: "list" }] },
+                actions: { consumes: [{ link_id: "fleet", name: "changes" }] },
+            }"#,
+            ..Default::default()
+        },
+    )
+}
 
 /// A client of a daemon interface that sends as `instance_id` on the
 /// daemon's machine, to the daemon that serves the interface.
@@ -158,12 +185,23 @@ impl<'a> InterfaceClient<'a> {
 
     /// Sends the goal `goal` of the action `member`.
     pub(super) async fn send_goal(&self, member: impl Member, goal: Value) -> GoalHandle {
+        self.send_goal_on(&self.handle(), member, goal).await
+    }
+
+    /// Sends the goal `goal` of the action `member` on the session `handle`,
+    /// one process of the instance of this client.
+    async fn send_goal_on(
+        &self,
+        handle: &MessengerHandle,
+        member: impl Member,
+        goal: Value,
+    ) -> GoalHandle {
         let document = self.interface.document();
         let name = member.name();
         ActionClient::of_contract(document, name)
             .expect("the interface declares the action")
             .fire_goal(
-                &self.handle(),
+                handle,
                 &self.identity,
                 &MemberBinding::of_contract(document, name).expect("a binding"),
                 &self.daemon,
@@ -213,7 +251,9 @@ async fn next_change(follow: &mut GoalHandle) -> FleetChange {
 /// The fleet of these tests, written under a new directory: the director, a
 /// lease holder with the daemon target `fleet` of `robot_leases:v1` scoped to
 /// `scope`, outside any copy, and the axis `robot`, whose option `real`
-/// deploys `named_robot` as the instance `arm_inst` of each copy.
+/// deploys `named_robot` as the instance `arm_inst` of each copy, and whose
+/// option `followed` deploys the follower as the instance `follower_inst` of
+/// each copy, with no scope.
 fn fleet_with_a_director(started: &StartedCoreNode, scope: &str) -> (tempfile::TempDir, PathBuf) {
     fleet_with_a_director_and_copies(started, scope, "")
 }
@@ -232,7 +272,7 @@ fn fleet_with_a_director_and_copies(
         "v1",
         NodeConfigOptions {
             run_cmd: &["sleep", "300"],
-            depends_on: r#"{ daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }] }"#,
+            depends_on: FLEET_TARGET,
             interfaces: r#"{
                 services: { consumes: [{ link_id: "fleet", name: "list" }] },
                 actions: { consumes: [{ link_id: "fleet", name: "lease" }] },
@@ -241,9 +281,11 @@ fn fleet_with_a_director_and_copies(
         },
     );
     let named_robot = write_node_config(directory.path(), "named_robot", "v1", &["sleep", "300"]);
+    let follower = write_follower(directory.path());
     TestPackagesCache::new()
         .fs_entry("director", "v1", &director)
         .fs_entry("named_robot", "v1", &named_robot)
+        .fs_entry("follower", "v1", &follower)
         .write(&started.peppy_dirs);
     let launcher = directory.path().join("fleet.json5");
     fs::write(
@@ -260,7 +302,9 @@ fn fleet_with_a_director_and_copies(
         ],
         components: [{{ name: "robot", cardinality: "zero_or_more", options: {{
             real: {{ deployments: [{{ source: {{ name: "named_robot", tag: "v1" }},
-                instances: [{{ instance_id: "arm_inst" }}] }}] }}
+                instances: [{{ instance_id: "arm_inst" }}] }}] }},
+            followed: {{ deployments: [{{ source: {{ name: "follower", tag: "v1" }},
+                instances: [{{ instance_id: "follower_inst" }}] }}] }},
         }} }}]
     }}"#
         ),
@@ -807,27 +851,40 @@ async fn the_daemon_refuses_its_raw_calls_that_change_the_stack_from_its_instanc
 /// The coordinator takes a call of an instance as that instance only from
 /// the machine where the launch places it: another machine of the
 /// federation that gives the id of the director, with a key that its own
-/// certificate proves, gets no scope.
+/// certificate proves, gets no scope, and reads the fleet as every sender
+/// does.
 #[tokio::test]
 async fn another_machine_gets_no_scope_of_an_instance_that_this_machine_runs() {
     let started = start_core_node_with_mock_messenger().await;
-    let (_directory, _responders) =
-        launched_with_alpha(&started, r#"{ members: ["list"] }"#, "fleet-machine-test").await;
+    let (_directory, _responders) = launched_with_alpha(
+        &started,
+        r#"{ members: ["clear_halt"] }"#,
+        "fleet-machine-test",
+    )
+    .await;
 
     RobotLeasesClient::sending_as(&started, DIRECTOR)
         .await
-        .listing()
-        .await;
+        .call(RobotLeasesMember::ClearHalt, json!({}))
+        .await
+        .expect("the scope of the director gives `clear_halt`");
 
     let impostor = RobotLeasesClient::from_machine(&started, "cn-other", DIRECTOR).await;
-    let refusal = impostor.refusal(RobotLeasesMember::List, json!({})).await;
+    let refusal = impostor
+        .refusal(RobotLeasesMember::ClearHalt, json!({}))
+        .await;
     assert_eq!(refusal.kind().as_str(), "rejected");
     assert!(
         refusal
             .message()
-            .contains("has no daemon target of robot_leases:v1 whose scope gives `list`"),
+            .contains("has no daemon target of robot_leases:v1 whose scope gives `clear_halt`"),
         "{}",
         refusal.message()
+    );
+    assert_eq!(
+        impostor.listing().await.robots[0].name,
+        "alpha",
+        "`list` answers every sender"
     );
 }
 
@@ -953,5 +1010,242 @@ async fn a_lease_ends_with_its_goal_and_a_reset_ends_every_lease() {
         kinds,
         [json!("lease_end"), json!("removal")],
         "the reset ends the lease, then the robot leaves the stack"
+    );
+}
+
+/// Waits until the process of `instance_id` runs with its own key, which it
+/// holds from its spawn on, before its start ends.
+async fn wait_for_its_key(started: &StartedCoreNode, instance_id: &str) {
+    let name = Name::new(instance_id).expect("an instance id");
+    poll_until(
+        common::WAIT,
+        &format!("`{instance_id}` runs with its key"),
+        || {
+            started
+                .node_stack
+                .find_instance_any_state(&name)?
+                .credential_path()
+                .map(|_| ())
+        },
+    )
+    .await;
+}
+
+/// The kind of the refusal of `lease` to `client`, and its message.
+async fn lease_refusal(client: &RobotLeasesClient<'_>) -> (String, String) {
+    let goal = client.send_goal(RobotLeasesMember::Lease, json!({})).await;
+    let refusal = goal.refusal().expect("the daemon refuses the lease");
+    (
+        refusal.kind().as_str().to_owned(),
+        refusal.message().to_owned(),
+    )
+}
+
+/// A node of a copy follows the fleet with no scope, from the start of its
+/// process during its own join, before the daemon reads its scopes, and on
+/// after the join: it reads the halt in its first listing, then the
+/// `halt_end` of a clear and the `halt_start` of the next halt. Every member
+/// that changes the fleet is refused to it.
+#[tokio::test]
+async fn a_node_of_a_copy_follows_the_fleet_from_its_own_join() {
+    let started = start_core_node_with_mock_messenger().await;
+    let (_directory, launcher) = fleet_with_a_director(&started, r#"{ members: ["list"] }"#);
+    let mut responders = answer_readiness(&started, "director", DIRECTOR).await;
+    execute(&started, &fleet_launch(launcher, "fleet-follower-test"))
+        .await
+        .assert_completed();
+    let command_line =
+        RobotLeasesClient::sending_as(&started, core_node_api::names::COMMAND_LINE_INSTANCE_ID)
+            .await;
+    command_line
+        .call(RobotLeasesMember::Halt, json!({}))
+        .await
+        .expect("the command line halts the stack");
+
+    let during_the_join = async {
+        wait_for_its_key(&started, ALPHA_FOLLOWER).await;
+        let follower = RobotLeasesClient::sending_as(&started, ALPHA_FOLLOWER).await;
+        let mut changes = follower.goal(RobotLeasesMember::Changes).await;
+        let first = next_change(&mut changes).await;
+        assert_eq!(
+            serde_json::to_value(first.change).unwrap(),
+            json!("listing")
+        );
+        assert!(first.listing.halted, "the stack is halted");
+        assert!(
+            first.listing.robots.is_empty(),
+            "the join of alpha has not committed yet"
+        );
+        assert!(follower.listing().await.halted, "`list` answers it too");
+        let (kind, message) = lease_refusal(&follower).await;
+        assert_eq!(kind, "rejected");
+        assert!(
+            message.contains("has no daemon target of robot_leases:v1 whose scope gives `lease`"),
+            "{message}"
+        );
+        responders.extend(answer_readiness(&started, "follower", ALPHA_FOLLOWER).await);
+        (follower, changes)
+    };
+    let join = robot_goal("alpha", "followed");
+    let (end, (follower, mut changes)) = tokio::join!(execute(&started, &join), during_the_join);
+    end.assert_completed();
+
+    let joined = next_change(&mut changes).await;
+    assert_eq!(serde_json::to_value(joined.change).unwrap(), json!("join"));
+    assert_eq!(joined.robot, "alpha");
+    assert_eq!(
+        joined.listing.robots[0].instances[0].instance,
+        ALPHA_FOLLOWER
+    );
+
+    command_line
+        .call(RobotLeasesMember::ClearHalt, json!({}))
+        .await
+        .expect("the command line clears the halt");
+    let cleared = next_change(&mut changes).await;
+    assert_eq!(
+        serde_json::to_value(cleared.change).unwrap(),
+        json!("halt_end")
+    );
+    assert!(!cleared.listing.halted);
+
+    command_line
+        .call(RobotLeasesMember::Halt, json!({}))
+        .await
+        .expect("the command line halts the stack again");
+    let halted = next_change(&mut changes).await;
+    assert_eq!(
+        serde_json::to_value(halted.change).unwrap(),
+        json!("halt_start")
+    );
+    assert!(halted.listing.halted);
+    assert!(
+        halted.listing.halted_by.contains("peppy-cli"),
+        "{}",
+        halted.listing.halted_by
+    );
+
+    assert_eq!(lease_refusal(&follower).await.0, "rejected");
+    let refusal = follower
+        .refusal(RobotLeasesMember::ClearHalt, json!({}))
+        .await;
+    assert_eq!(refusal.kind().as_str(), "rejected");
+    assert!(
+        refusal
+            .message()
+            .contains("has no daemon target of robot_leases:v1 whose scope gives `clear_halt`"),
+        "{}",
+        refusal.message()
+    );
+}
+
+/// A node that `peppy node run` starts alone, in no launch, reads the fleet
+/// of the daemon that runs it: the members that read the fleet answer every
+/// sender. It reads a halt as it comes, and the members that change the
+/// fleet, which need a scope that no launch gave it, are refused.
+#[tokio::test]
+async fn a_node_run_alone_reads_the_fleet_of_its_daemon() {
+    const LONE: &str = "lone_follower";
+    let started = start_core_node_with_mock_messenger().await;
+    let directory = tempdir().unwrap();
+    let follower = write_follower(directory.path());
+    common::send_node_add_then_build(
+        &started.caller_handle,
+        &started.core_node_name,
+        follower.as_path(),
+    )
+    .await
+    .expect("the follower is added and built");
+    let _responders = answer_readiness(&started, "follower", LONE).await;
+    let run = common::send_node_run_and_wait(
+        &started.caller_handle,
+        &started.core_node_name,
+        common::default_instance_plan(LONE),
+        "follower",
+        "v1",
+        &common::TIMEOUTS,
+        None,
+    )
+    .await
+    .expect("the run ends");
+    assert!(matches!(run.end, GoalEnd::Completed(_)), "{:?}", run.end);
+
+    let lone = RobotLeasesClient::sending_as(&started, LONE).await;
+    let mut changes = lone.goal(RobotLeasesMember::Changes).await;
+    let first = next_change(&mut changes).await;
+    assert_eq!(first.listing.core_node, started.core_node_name);
+    assert!(!first.listing.halted);
+    assert_eq!(lone.listing().await.core_node, started.core_node_name);
+    assert_eq!(
+        lone.check_move("lone_follower").await,
+        None,
+        "`check_move` answers it"
+    );
+    let unknown = lone
+        .refusal(
+            RobotLeasesMember::Contract,
+            json!({ "name": "limb_motion", "tag": "v1", "sha256": "0".repeat(64) }),
+        )
+        .await;
+    assert_eq!(
+        unknown.message(),
+        format!(
+            "this daemon holds no document of contract `limb_motion:v1` at sha256 `{}`",
+            "0".repeat(64)
+        ),
+        "`contract` answers it, from the documents the daemon holds"
+    );
+
+    let command_line =
+        RobotLeasesClient::sending_as(&started, core_node_api::names::COMMAND_LINE_INSTANCE_ID)
+            .await;
+    command_line
+        .call(RobotLeasesMember::Halt, json!({}))
+        .await
+        .expect("the command line halts the stack");
+    let halted = next_change(&mut changes).await;
+    assert_eq!(
+        serde_json::to_value(halted.change).unwrap(),
+        json!("halt_start")
+    );
+
+    let refusal = lone.refusal(RobotLeasesMember::ClearHalt, json!({})).await;
+    assert_eq!(refusal.kind().as_str(), "rejected");
+    assert_eq!(lease_refusal(&lone).await.0, "rejected");
+}
+
+/// A process follows the fleet once: a later `changes` goal of the same
+/// process ends the one before it, cancelled, and follows on.
+#[tokio::test]
+async fn a_later_changes_goal_of_a_process_replaces_the_one_before_it() {
+    let started = start_core_node_with_mock_messenger().await;
+    let (_directory, _responders) =
+        launched_with_alpha(&started, r#"{ members: ["list"] }"#, "fleet-replace-test").await;
+    let director = RobotLeasesClient::sending_as(&started, DIRECTOR).await;
+    let process = director.handle();
+    let first = director
+        .send_goal_on(&process, RobotLeasesMember::Changes, json!({}))
+        .await;
+    let mut second = director
+        .send_goal_on(&process, RobotLeasesMember::Changes, json!({}))
+        .await;
+    assert_eq!(
+        director.end_of(&first).await,
+        GoalOutcome::Cancelled {
+            reason: "a later `changes` goal of the same process of the client replaced it"
+                .to_owned(),
+            result: json!({}),
+        }
+    );
+    next_change(&mut second).await;
+    RobotLeasesClient::sending_as(&started, core_node_api::names::COMMAND_LINE_INSTANCE_ID)
+        .await
+        .call(RobotLeasesMember::Halt, json!({}))
+        .await
+        .expect("the command line halts the stack");
+    assert_eq!(
+        serde_json::to_value(next_change(&mut second).await.change).unwrap(),
+        json!("halt_start"),
+        "the later goal follows on"
     );
 }

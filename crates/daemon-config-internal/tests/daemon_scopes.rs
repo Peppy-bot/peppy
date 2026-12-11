@@ -117,22 +117,37 @@ const DIRECTOR: &str = r#"{
     execution: { language: "rust", run_cmd: ["./director"] },
 }"#;
 
-/// The targets of `director:v1`, read from its manifest as a launch reads
+/// The manifest of `follower:v1`: a node of a robot that follows the fleet
+/// through its daemon target `fleet` of `robot_leases:v1`, and lists it.
+const FOLLOWER: &str = r#"{
+    peppy_schema: "node/v1",
+    manifest: { name: "follower", tag: "v1", description: ["A test node."], depends_on: {
+        daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+    } },
+    interfaces: {
+        services: { consumes: [{ link_id: "fleet", name: "list" }] },
+        actions: { consumes: [{ link_id: "fleet", name: "changes" }] },
+    },
+    execution: { language: "rust", run_cmd: ["./follower"] },
+}"#;
+
+/// The targets of the node that `manifest` declares, read as a launch reads
 /// them.
-fn director_targets() -> DeploymentTargets {
-    let config = NodeConfigParser::from_content(DIRECTOR).expect("the director parses");
-    DeploymentTargets::of_node(&config.manifest).expect("this peppy serves robot_leases:v1")
+fn node_targets(manifest: &str) -> DeploymentTargets {
+    let config = NodeConfigParser::from_content(manifest).expect("the manifest parses");
+    DeploymentTargets::of_node(&config).expect("this peppy serves robot_leases:v1")
 }
 
 /// The targets the resolution of each deployment would report: the
 /// framework's endpoint serves the daemon target `stack`, the copies
 /// endpoint the daemon target `copies` of the same interface, the camera
-/// endpoint the contract target `front_camera`, the director its manifest's
-/// targets, and every other node none.
+/// endpoint the contract target `front_camera`, the director and the
+/// follower their manifests' targets, and every other node none.
 fn targets_of(deployment: &Deployment) -> DeploymentTargets {
     match &deployment.source {
         DeploymentSource::Exposures { exposures } => exposure_targets(exposures),
-        DeploymentSource::Node { name, .. } if name == "director" => director_targets(),
+        DeploymentSource::Node { name, .. } if name == "director" => node_targets(DIRECTOR),
+        DeploymentSource::Node { name, .. } if name == "follower" => node_targets(FOLLOWER),
         DeploymentSource::Node { .. } => DeploymentTargets::default(),
     }
 }
@@ -333,7 +348,7 @@ fn assert_copy_scope_refusal(error: &CompositionError, copy: &str, option: &str,
     assert_eq!(daemon_target, "stack");
     let message = error.to_string();
     assert!(
-        message.contains("a scope belongs to the stack"),
+        message.contains("the adjustments of a copy set no scope"),
         "{message}"
     );
     // The launchers hub's CI reads a join refusal that says "would change"
@@ -380,7 +395,7 @@ fn a_scope_written_through_a_copy_is_refused() {
     assert!(
         problems
             .iter()
-            .any(|problem| problem.contains("a scope belongs to the stack")),
+            .any(|problem| problem.contains("the adjustments of a copy set no scope")),
         "{problems:?}"
     );
 }
@@ -431,7 +446,7 @@ fn a_scope_written_under_an_option_that_runs_as_copies_is_refused() {
     assert!(
         problems
             .iter()
-            .any(|problem| problem.contains("a scope belongs to the stack")),
+            .any(|problem| problem.contains("the adjustments of a copy set no scope")),
         "{problems:?}"
     );
 }
@@ -469,7 +484,7 @@ fn a_copy_entry_declares_no_daemon_scopes() {
     assert!(
         error
             .to_string()
-            .contains("copy `alpha` declares `daemon_scopes`; a scope belongs to the stack"),
+            .contains("copy `alpha` declares `daemon_scopes`; a copy entry sets no scope"),
         "{error}"
     );
 }
@@ -658,7 +673,7 @@ fn a_robot_membership_scope_names_options_of_an_axis_that_runs_as_copies() {
 }
 
 #[test]
-fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
+fn an_instance_whose_daemon_target_changes_the_stack_runs_on_the_coordinator() {
     let (prepared, launcher) = flat(&format!(
         r#"{FRAMEWORK} {{ instance_id: "mcp_inst", core_node: "robot_pc",
                daemon_scopes: {{ stack: {SCOPE} }} }} ] }}"#
@@ -671,19 +686,21 @@ fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
         DaemonScopeError::PlacedOffCoordinator {
             instance: "mcp_inst".to_owned(),
             daemon_target: "stack".to_owned(),
+            interface: "robot_membership:v1".to_owned(),
             core_node: "robot_pc".to_owned(),
         }
     );
-    assert!(
-        refused[0]
-            .to_string()
-            .contains("runs on the coordinator, the daemon whose stack it reads and changes"),
-        "{}",
-        refused[0]
+    assert_eq!(
+        refused[0].to_string(),
+        "instance `mcp_inst` has daemon target `stack` (robot_membership:v1) and declares \
+         `core_node: \"robot_pc\"`; a daemon target that changes the stack runs on the \
+         coordinator, the daemon whose stack it changes, so remove `core_node`"
     );
 
     // An option of the copy axis that deploys the endpoint: each copy's
-    // instance would run on the copy's placement.
+    // instance would run on the copy's placement. The copy refuses the
+    // target whatever its scope, so the target, which has no scope, gets that
+    // refusal alone.
     let prepared = load(&simulation_mcp(
         "",
         r#"endpoint: { deployments: [
@@ -702,21 +719,18 @@ fn an_instance_that_serves_a_daemon_target_runs_on_the_coordinator() {
     )
     .expect_err("the copy's instance serves a daemon target")
     .0;
-    assert!(
-        refused.contains(&DaemonScopeError::InCopy {
-            instance: "delta_endpoint_inst".to_owned(),
-            copy: "delta".to_owned(),
-            daemon_target: "stack".to_owned(),
-        }),
-        "{refused:?}"
-    );
-    assert!(
-        refused.contains(&DaemonScopeError::MissingScope {
-            instance: "delta_endpoint_inst".to_owned(),
-            daemon_target: "stack".to_owned(),
-            interface: "robot_membership:v1".to_owned(),
-        }),
-        "{refused:?}"
+    let in_copy = DaemonScopeError::InCopy {
+        instance: "delta_endpoint_inst".to_owned(),
+        copy: "delta".to_owned(),
+        daemon_target: "stack".to_owned(),
+        interface: "robot_membership:v1".to_owned(),
+    };
+    assert_eq!(refused, std::slice::from_ref(&in_copy));
+    assert_eq!(
+        in_copy.to_string(),
+        "instance `delta_endpoint_inst` of copy `delta` has daemon target `stack` \
+         (robot_membership:v1), which changes the stack and runs on the coordinator, so deploy \
+         the instance outside the options of an axis that runs as copies"
     );
 }
 
@@ -787,7 +801,17 @@ fn director_deployment(instance: &str) -> String {
 /// registry's message.
 #[test]
 fn the_targets_of_a_node_are_read_from_its_manifest() {
-    let targets = director_targets();
+    let targets = node_targets(DIRECTOR);
+    assert_eq!(
+        targets.unscoped,
+        BTreeSet::new(),
+        "the director leases, so its target takes a scope"
+    );
+    assert_eq!(
+        node_targets(FOLLOWER).unscoped,
+        BTreeSet::from(["fleet".to_owned()]),
+        "the follower reads the fleet alone, so its target needs no scope"
+    );
     assert_eq!(
         targets.daemon.into_iter().collect::<Vec<_>>(),
         [("fleet".to_owned(), DaemonInterface::RobotLeases)]
@@ -810,8 +834,7 @@ fn the_targets_of_a_node_are_read_from_its_manifest() {
             &DIRECTOR.replace(r#"name: "robot_leases", tag: "v1""#, tag_and_name),
         )
         .expect("the manifest parses");
-        let refusals =
-            DeploymentTargets::of_node(&config.manifest).expect_err("the interface is refused");
+        let refusals = DeploymentTargets::of_node(&config).expect_err("the interface is refused");
         assert_eq!(refusals.len(), 1, "{refusals:?}");
         assert!(
             refusals[0].starts_with(expected),
@@ -867,17 +890,12 @@ fn the_daemon_target_of_a_node_is_held_to_every_rule() {
     let (prepared, launcher) = flat(&director_deployment(
         r#"{ instance_id: "director_inst", core_node: "robot_pc",
              links: { fleet: "director_inst" },
-             daemon_scopes: { fleet: { members: [] }, arm: {} } }"#,
+             daemon_scopes: { fleet: { members: ["changes", "lease"] }, arm: {} } }"#,
     ));
     let refused = refusals(&prepared, &launcher);
     assert_eq!(
-        refused[..3],
+        refused,
         [
-            DaemonScopeError::PlacedOffCoordinator {
-                instance: "director_inst".to_owned(),
-                daemon_target: "fleet".to_owned(),
-                core_node: "robot_pc".to_owned(),
-            },
             DaemonScopeError::LinkToDaemonTarget {
                 instance: "director_inst".to_owned(),
                 daemon_target: "fleet".to_owned(),
@@ -888,11 +906,29 @@ fn the_daemon_target_of_a_node_is_held_to_every_rule() {
                 linked_target: true,
                 daemon_targets: "`fleet`".to_owned(),
             },
+            DaemonScopeError::PlacedOffCoordinator {
+                instance: "director_inst".to_owned(),
+                daemon_target: "fleet".to_owned(),
+                interface: "robot_leases:v1".to_owned(),
+                core_node: "robot_pc".to_owned(),
+            },
         ],
-        "{refused:?}"
     );
-    assert_eq!(refused.len(), 4, "{refused:?}");
-    let message = refused[3].to_string();
+    assert_eq!(
+        refused[1].to_string(),
+        "`daemon_scopes.arm` of instance `director_inst` names none of its daemon targets \
+         (`arm` takes `links`, not a scope); its daemon targets: `fleet`"
+    );
+
+    // A scope that does not parse names no member, so where the instance
+    // runs waits for a scope that parses.
+    let (prepared, launcher) = flat(&director_deployment(
+        r#"{ instance_id: "director_inst", core_node: "robot_pc",
+             daemon_scopes: { fleet: { members: [] } } }"#,
+    ));
+    let refused = refusals(&prepared, &launcher);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    let message = refused[0].to_string();
     assert!(
         message.starts_with(
             "the scope of daemon target `fleet` (robot_leases:v1) on instance `director_inst` does \
@@ -900,54 +936,239 @@ fn the_daemon_target_of_a_node_is_held_to_every_rule() {
         ) && message.contains("`members` names no member"),
         "{message}"
     );
-    assert_eq!(
-        refused[2].to_string(),
-        "`daemon_scopes.arm` of instance `director_inst` names none of its daemon targets \
-         (`arm` takes `links`, not a scope); its daemon targets: `fleet`"
-    );
 }
 
-/// An instance of a node with a daemon target runs outside every copy: an
-/// option of the axis that runs as copies cannot deploy it.
-#[test]
-fn a_node_with_a_daemon_target_runs_outside_every_copy() {
+/// The launch of `simulation_mcp` with the copy `delta` of the option
+/// `directed`, whose deployments `deployments` writes.
+fn directed_launch(deployments: &str) -> (PreparedLauncher, ComposedLaunch) {
     let prepared = load(&simulation_mcp(
         "",
-        &format!(
-            "directed: {{ deployments: [{}] }},",
-            director_deployment(r#"{ instance_id: "director_inst" }"#)
-        ),
+        &format!("directed: {{ deployments: [{deployments}] }},"),
     ));
     let composed = prepared
         .launch(&[], &[launch_join("directed", "delta")])
         .expect("composes");
+    (prepared, composed)
+}
+
+/// The refusals of the scopes of [`directed_launch`] of `deployments`,
+/// under the checks of a launch and of a join.
+fn copy_refusals(deployments: &str) -> [Vec<DaemonScopeError>; 2] {
+    let (prepared, composed) = directed_launch(deployments);
     let copies = CopyMembership::of(composed.copies());
-    let refused = check(
-        &prepared,
-        &composed.launcher,
-        &copies,
-        ScopeCheck::Launch(&composed.selection),
-    )
-    .expect_err("the copy's instance has a daemon target")
-    .0;
-    assert!(
-        refused.contains(&DaemonScopeError::InCopy {
+    [ScopeCheck::Launch(&composed.selection), ScopeCheck::Join].map(|scope_check| {
+        check(&prepared, &composed.launcher, &copies, scope_check)
+            .err()
+            .map_or_else(Vec::new, |refusals| refusals.0)
+    })
+}
+
+/// The deployment of the follower, whose one instance `follower_inst` is
+/// written `instance`.
+fn follower_deployment(instance: &str) -> String {
+    format!(r#"{{ source: {{ name: "follower", tag: "v1" }}, instances: [{instance}] }}"#)
+}
+
+/// A node of a copy, a node of a robot, reads the fleet on the machine of
+/// its copy: its daemon target of `robot_leases:v1`, through which it calls
+/// only members that read the fleet, needs no scope, and takes a vacancy or
+/// a scope that names members that read the fleet alone.
+#[test]
+fn a_node_of_a_copy_reads_the_fleet_with_no_scope() {
+    let (_, composed) =
+        directed_launch(&follower_deployment(r#"{ instance_id: "follower_inst" }"#));
+    assert_eq!(
+        instance(&composed.launcher, "delta_follower_inst")
+            .core_node
+            .as_deref(),
+        Some("delta"),
+        "the node runs on the machine of its copy"
+    );
+    for scope in [
+        "",
+        r#"daemon_scopes: { fleet: { members: ["changes"] } },"#,
+        r#"daemon_scopes: { fleet: { members: ["list", "contract", "check_move", "changes"] } },"#,
+        r#"daemon_scopes: { fleet: { vacant: "this robot reads no fleet" } },"#,
+    ] {
+        let follower =
+            follower_deployment(&format!(r#"{{ {scope} instance_id: "follower_inst" }}"#));
+        assert_eq!(
+            copy_refusals(&follower),
+            [Vec::new(), Vec::new()],
+            "the launch and the join hold `{scope}`"
+        );
+    }
+}
+
+/// A node of a copy that calls a member that changes the fleet takes a
+/// scope, and a scope of a copy names members that read the fleet alone:
+/// with none, the refusal says to deploy the node outside the copies, or to
+/// leave its target vacant.
+#[test]
+fn a_node_of_a_copy_that_leases_takes_a_scope() {
+    let missing = DaemonScopeError::MissingScopeInCopy {
+        instance: "delta_director_inst".to_owned(),
+        copy: "delta".to_owned(),
+        daemon_target: "fleet".to_owned(),
+    };
+    assert_eq!(
+        copy_refusals(&director_deployment(r#"{ instance_id: "director_inst" }"#)),
+        [vec![missing.clone()], vec![missing.clone()]]
+    );
+    assert_eq!(
+        missing.to_string(),
+        "daemon target `fleet` (robot_leases:v1) of instance `delta_director_inst` has no scope; \
+         give it one in the instance's own `daemon_scopes`, where the option of copy `delta` \
+         deploys it, or give it `{ vacant: \"<why>\" }`, which grants its client no member that \
+         needs a scope. A scope of robot_leases:v1 in a copy names only `list`, `contract`, \
+         `check_move`, `changes`: deploy an instance that leases a robot or halts the stack \
+         outside the options of an axis that runs as copies"
+    );
+}
+
+/// A scope of a copy that names a member that changes the fleet is refused,
+/// and the refusal names the members that read it: a node calls them with
+/// no scope.
+#[test]
+fn a_scope_of_a_copy_that_changes_the_fleet_is_refused() {
+    for (members, named) in [
+        (r#"["lease"]"#, "`lease`"),
+        (r#"["changes", "halt"]"#, "`halt`"),
+        (r#"["clear_halt"]"#, "`clear_halt`"),
+        (r#"["lease", "list", "halt"]"#, "`halt`, `lease`"),
+    ] {
+        let director = director_deployment(&format!(
+            r#"{{ instance_id: "director_inst", daemon_scopes: {{ fleet: {{ members: {members} }} }} }}"#
+        ));
+        let refusal = DaemonScopeError::CopyChangesFleet {
             instance: "delta_director_inst".to_owned(),
             copy: "delta".to_owned(),
             daemon_target: "fleet".to_owned(),
-        }),
-        "{refused:?}"
-    );
-    let message = refused
-        .iter()
-        .find(|refusal| matches!(refusal, DaemonScopeError::InCopy { .. }))
-        .expect("the copy is refused")
-        .to_string();
+            members: named.to_owned(),
+            mcp_server: false,
+        };
+        assert_eq!(
+            copy_refusals(&director),
+            [vec![refusal.clone()], vec![refusal]],
+            "{members}"
+        );
+    }
+    let refusal = DaemonScopeError::CopyChangesFleet {
+        instance: "delta_director_inst".to_owned(),
+        copy: "delta".to_owned(),
+        daemon_target: "fleet".to_owned(),
+        members: "`lease`".to_owned(),
+        mcp_server: false,
+    };
     assert_eq!(
-        message,
-        "instance `delta_director_inst` of copy `delta` has daemon target `fleet`; an instance \
-         with a daemon target runs on the coordinator and belongs to the stack, so deploy it \
+        refusal.to_string(),
+        "the scope of daemon target `fleet` (robot_leases:v1) on instance `delta_director_inst` \
+         of copy `delta` names `lease`; an instance of a copy reads the fleet alone, with `list`, \
+         `contract`, `check_move`, `changes`, which need no scope, so a node of a copy takes no \
+         `daemon_scopes` entry for `fleet`. A node that leases a robot or halts the stack runs \
          outside the options of an axis that runs as copies"
+    );
+}
+
+/// A built-in MCP server of a copy serves its daemon target of
+/// `robot_leases:v1` within the scope it is given, so the target takes one,
+/// which names members that read the fleet alone.
+#[test]
+fn an_mcp_server_of_a_copy_takes_a_scope_that_reads_the_fleet() {
+    let endpoint = |instance: &str| {
+        format!(r#"{{ source: {{ exposures: ["fleet_controls:v1"] }}, instances: [{instance}] }}"#)
+    };
+    let missing = DaemonScopeError::MissingScopeInCopy {
+        instance: "delta_fleet_inst".to_owned(),
+        copy: "delta".to_owned(),
+        daemon_target: "fleet".to_owned(),
+    };
+    assert_eq!(
+        copy_refusals(&endpoint(r#"{ instance_id: "fleet_inst" }"#)),
+        [vec![missing.clone()], vec![missing]]
+    );
+    assert_eq!(
+        copy_refusals(&endpoint(
+            r#"{ instance_id: "fleet_inst", daemon_scopes: { fleet: { members: ["list"] } } }"#
+        )),
+        [Vec::new(), Vec::new()]
+    );
+    let halts = DaemonScopeError::CopyChangesFleet {
+        instance: "delta_fleet_inst".to_owned(),
+        copy: "delta".to_owned(),
+        daemon_target: "fleet".to_owned(),
+        members: "`halt`".to_owned(),
+        mcp_server: true,
+    };
+    assert_eq!(
+        copy_refusals(&endpoint(
+            r#"{ instance_id: "fleet_inst", daemon_scopes: { fleet: { members: ["list", "halt"] } } }"#
+        )),
+        [vec![halts.clone()], vec![halts.clone()]]
+    );
+    assert_eq!(
+        halts.to_string(),
+        "the scope of daemon target `fleet` (robot_leases:v1) on instance `delta_fleet_inst` of \
+         copy `delta` names `halt`; an instance of a copy reads the fleet alone, so the scope of a \
+         built-in MCP server of a copy names only `list`, `contract`, `check_move`, `changes`. A \
+         node that leases a robot or halts the stack runs outside the options of an axis that \
+         runs as copies"
+    );
+}
+
+/// A stack instance whose daemon target of `robot_leases:v1` reads the fleet
+/// alone runs on any machine, and needs no scope when the node calls only
+/// members that read the fleet; one whose scope changes the fleet runs on
+/// the coordinator.
+#[test]
+fn a_stack_instance_that_reads_the_fleet_runs_on_any_machine() {
+    for deployment in [
+        director_deployment(
+            r#"{ instance_id: "director_inst", core_node: "robot_pc",
+                 daemon_scopes: { fleet: { members: ["changes"] } } }"#,
+        ),
+        director_deployment(
+            r#"{ instance_id: "director_inst", core_node: "robot_pc",
+                 daemon_scopes: { fleet: { members: ["list", "check_move"] } } }"#,
+        ),
+        director_deployment(
+            r#"{ instance_id: "director_inst", core_node: "robot_pc",
+                 daemon_scopes: { fleet: { vacant: "this stack reads no fleet here" } } }"#,
+        ),
+        follower_deployment(r#"{ instance_id: "follower_inst", core_node: "robot_pc" }"#),
+        follower_deployment(r#"{ instance_id: "follower_inst" }"#),
+    ] {
+        let (prepared, launcher) = flat(&deployment);
+        let selection = prepared.launch(&[], &[]).expect("composes").selection;
+        check(
+            &prepared,
+            &launcher,
+            &CopyMembership::default(),
+            ScopeCheck::Launch(&selection),
+        )
+        .unwrap_or_else(|refusals| panic!("{deployment} holds: {refusals}"));
+    }
+    let (prepared, launcher) = flat(&director_deployment(
+        r#"{ instance_id: "director_inst", core_node: "robot_pc",
+             daemon_scopes: { fleet: { members: ["halt"] } } }"#,
+    ));
+    let refused = refusals(&prepared, &launcher);
+    assert_eq!(
+        refused,
+        [DaemonScopeError::PlacedOffCoordinator {
+            instance: "director_inst".to_owned(),
+            daemon_target: "fleet".to_owned(),
+            interface: "robot_leases:v1".to_owned(),
+            core_node: "robot_pc".to_owned(),
+        }]
+    );
+    assert_eq!(
+        refused[0].to_string(),
+        "instance `director_inst` has daemon target `fleet` (robot_leases:v1) and declares \
+         `core_node: \"robot_pc\"`; a daemon target that changes the stack runs on the \
+         coordinator, the daemon whose stack it changes, so remove `core_node`. A daemon target \
+         of robot_leases:v1 whose scope names only `list`, `contract`, `check_move`, `changes`, \
+         or that a node uses to call them alone with no scope, runs on any machine"
     );
 }
 

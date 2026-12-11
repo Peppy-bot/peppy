@@ -70,16 +70,11 @@ pub(crate) struct ActiveLaunch {
 }
 
 /// The daemon targets of one instance of a launch, each with the interface
-/// it names and what the launch gave it (a scope or a vacancy, as written),
-/// and whether the instance is a built-in MCP server.
-#[derive(Debug, Clone)]
-pub(crate) struct InstanceTargets {
-    pub(crate) mcp_server: bool,
-    pub(crate) targets: Vec<(
-        daemon_config::daemon_interface::DaemonInterface,
-        serde_json::Value,
-    )>,
-}
+/// it names and what the launch gave it (a scope or a vacancy, as written).
+type InstanceTargets = Vec<(
+    daemon_config::daemon_interface::DaemonInterface,
+    serde_json::Value,
+)>;
 
 /// One copy on the stack: the record the composer keeps of it, and the
 /// copy's machine, the machine its name places, which runs its base. Where
@@ -245,16 +240,12 @@ impl ActiveLaunch {
     }
 
     /// The daemon targets of the instance `instance_id` of this launch, with
-    /// what the launch gave each, and whether the instance is a built-in MCP
-    /// server; `None` for an id that is no instance of this launch.
+    /// what the launch gave each; `None` for an id that is no instance of
+    /// this launch.
     pub(crate) fn daemon_targets_of(&self, instance_id: &str) -> Option<InstanceTargets> {
         let (planned, instance) = self.planned_instance(instance_id)?;
-        Some(InstanceTargets {
-            mcp_server: matches!(
-                planned.root,
-                daemon_config::repository::DeploymentRoot::Exposures(_)
-            ),
-            targets: planned
+        Some(
+            planned
                 .targets
                 .daemon
                 .iter()
@@ -263,7 +254,7 @@ impl ActiveLaunch {
                     Some((*interface, scope.clone()))
                 })
                 .collect(),
-        })
+        )
     }
 
     /// The instance `instance_id` of this launch, with the deployment that

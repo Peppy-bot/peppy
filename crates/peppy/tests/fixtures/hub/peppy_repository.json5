@@ -11,6 +11,11 @@
         path: "nodes/episode_recorder/peppy.json5"
       }
     },
+    halt_watcher: {
+      v1: {
+        path: "nodes/halt_watcher/peppy.json5"
+      }
+    },
     isolation_arm: {
       v1: {
         path: "nodes/isolation_arm/peppy.json5"

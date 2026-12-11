@@ -212,7 +212,7 @@ The core node exposes fleet coordination through the `robot_leases:v1` daemon in
 - **Lease**: Grants one client exclusive permission to move a specific robot. Only nodes given a `robot_leases` scope by the launcher can hold leases.
 - **Mark**: A metadata tag on a contract member. Members tagged `moves_robot` require a check with the core node before any Peppy MCP server, `peppy node call`, or lease holder invokes them.
 - **Halt**: Immediately revokes all leases and blocks all `moves_robot` calls across the stack until explicitly cleared. Persists across core node restarts.
-- **Robot commander**: The local manual controller for a robot (such as a leader arm or browser panel), identified by the launcher axis marked `role: "robot_commander"`. A robot commander drives its own robot directly, outside leases and the halt.
+- **Robot commander**: The local manual controller for a robot (such as a leader arm or browser panel), identified by the launcher axis marked `role: "robot_commander"`. A robot commander drives its own robot directly, outside leases. A halt stops its robot through the robot's backbone, which follows `changes` and holds the robot while the stack is halted.
 
 Leases and the halt prevent software clients from fighting over the same robot. They are **not** a safety system; hardware e-stops and certified safety layers remain responsible for physical safety.
 

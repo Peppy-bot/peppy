@@ -369,9 +369,10 @@ pub enum CompositionError {
 
     #[error(
         "copy `{copy}` of option `{option}` sets the scope of daemon target `{daemon_target}` on \
-         instance `{instance}` ({origin}); a scope belongs to the stack and lasts as long as it \
-         does, so give it in the launcher's top-level `adjustments`, in an option of an axis \
-         that does not run as copies, or in the instance's own `daemon_scopes`"
+         instance `{instance}` ({origin}); the adjustments of a copy set no scope. Give the scope \
+         of a stack instance in the launcher's top-level `adjustments`, in an option of an axis \
+         that does not run as copies, or in the instance's own `daemon_scopes`, and the scope of \
+         an instance of a copy in its own `daemon_scopes`, where its option deploys it"
     )]
     CopySetsDaemonScope {
         copy: String,

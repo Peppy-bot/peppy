@@ -255,7 +255,7 @@ fn the_move_check_follows_the_leases_and_the_halt() {
 #[test]
 fn the_halt_ends_every_lease_with_no_give_back_and_refuses_leases_until_cleared() {
     let (mut book, mut goals) = book_with(&["director", "skill"]);
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "1").changes;
     book.take(&client("director"), "alpha", "run").unwrap();
     book.offer(&client("director"), &["alpha".to_owned()], &client("skill"))
         .unwrap();
@@ -383,7 +383,7 @@ fn a_join_and_a_removal_follow_the_leases() {
 #[test]
 fn a_reset_ends_every_lease_and_offer_and_followers_read_each_change_in_order() {
     let (mut book, _goals) = book_with(&["director", "skill"]);
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "2").changes;
     book.take(&client("director"), "alpha", "run").unwrap();
     book.open(&client("director"), "alpha").unwrap();
     book.close(&client("director"), "alpha").unwrap();
@@ -435,7 +435,7 @@ fn an_open_close_or_release_of_a_lease_that_the_client_does_not_hold_is_refused(
 fn the_software_of_a_robot_runs_while_each_of_its_processes_runs_and_each_change_reaches_the_followers()
  {
     let mut book = FleetBook::default();
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "3").changes;
     let arm = Process::new("cn-desk", "alpha_arm");
     let camera = Process::new("cn-arm", "alpha_camera");
     let robots = [robot_processes("alpha", &[&arm, &camera])];
@@ -457,7 +457,7 @@ fn the_software_of_a_robot_runs_while_each_of_its_processes_runs_and_each_change
         [(ChangeKind::SoftwareStop, "alpha".to_owned())],
         "one stop, and no start while one process of two runs"
     );
-    let mut listings = book.follow().changes;
+    let mut listings = book.follow(&client("follower"), "4").changes;
     book.note_process(arm.clone(), false, &robots);
     book.note_process(arm, true, &robots);
     assert!(
@@ -547,7 +547,7 @@ fn the_receiver_of_an_offer_hears_each_end_of_it() {
 #[test]
 fn an_offer_to_another_receiver_ends_the_offer_before_it() {
     let (mut book, mut goals) = book_with(&["director", "first", "second"]);
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "5").changes;
     let alpha = vec!["alpha".to_owned()];
     book.take(&client("director"), "alpha", "run").unwrap();
     book.offer(&client("director"), &alpha, &client("first"))
@@ -690,7 +690,7 @@ fn changes_with_software(follower: &mut UnboundedReceiver<Change>) -> Vec<Change
 #[test]
 fn the_join_of_a_robot_whose_processes_run_gives_it_as_running_with_no_start_of_its_own() {
     let (mut book, _goals) = book_with(&["director"]);
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "6").changes;
     let arm = Process::new("cn-one", "alpha_arm");
     let camera = Process::new("cn-one", "alpha_camera");
 
@@ -719,7 +719,7 @@ fn the_join_of_a_robot_whose_processes_run_gives_it_as_running_with_no_start_of_
 #[test]
 fn the_join_of_a_robot_whose_process_does_not_run_gives_it_as_stopped_until_its_start() {
     let mut book = FleetBook::default();
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "7").changes;
     let arm = Process::new("cn-one", "alpha_arm");
     let camera = Process::new("cn-one", "alpha_camera");
     let robots = [robot_processes("alpha", &[&arm, &camera])];
@@ -758,7 +758,7 @@ fn the_removal_of_a_robot_gives_the_robots_that_stay_with_their_software() {
     book.note_process(alpha_arm.clone(), true, &[]);
     book.note_process(beta_arm.clone(), true, &[]);
     book.set_launch(launch_of(&["alpha", "beta"]), &both);
-    let mut follower = book.follow().changes;
+    let mut follower = book.follow(&client("follower"), "8").changes;
 
     // The removal stops the process of the copy while the record of the
     // launch still holds it, then takes the copy off the record.
@@ -808,7 +808,8 @@ fn each_change_carries_its_revision_and_the_listing_after_it() {
         revision,
         listing,
         mut changes,
-    } = book.follow();
+        ..
+    } = book.follow(&client("follower"), "9");
     assert_eq!(listing.launcher, "desk", "the launch part of the listing");
     assert_eq!(listing.robots[0].software, SoftwareState::Running);
     assert_eq!(listing.leases[0].holder, "director");
@@ -844,4 +845,35 @@ fn each_change_carries_its_revision_and_the_listing_after_it() {
         book.check_move(&client("director"), None).revision,
         revision + 3
     );
+}
+
+/// A process follows the fleet once: a later follow of the same process
+/// ends the one before it, and a follow of another process of the same
+/// client, such as a second command line, runs beside it.
+#[test]
+fn a_later_follow_of_the_same_process_replaces_the_one_before_it() {
+    let mut book = FleetBook::new("v1", "cn-one");
+    let first = book.follow(&client("peppy-cli"), "process-a");
+    let mut second = book.follow(&client("peppy-cli"), "process-a");
+    let mut beside = book.follow(&client("peppy-cli"), "process-b");
+    assert!(
+        first.replaced.is_cancelled(),
+        "the later follow replaces it"
+    );
+    assert!(!second.replaced.is_cancelled());
+    assert!(
+        !beside.replaced.is_cancelled(),
+        "another process follows too"
+    );
+
+    book.halt("operator");
+    let mut first_changes = first.changes;
+    assert!(
+        first_changes.try_recv().is_err(),
+        "the replaced follow reads no change"
+    );
+    for follower in [&mut second.changes, &mut beside.changes] {
+        assert_eq!(changes(follower), [(ChangeKind::HaltStart, String::new())]);
+    }
+    assert_eq!(book.followers.len(), 2);
 }

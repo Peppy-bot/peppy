@@ -421,14 +421,39 @@ Grants scoped permissions for each daemon target on an instance, keyed by target
 
 <Code code={frameworkControlsLauncher} lang="json5" title="mcp_framework_controls.json5" />
 
-Write `{ vacant: "<reason>" }` to leave a daemon target disabled (an MCP server skips those tools; the daemon refuses node calls to that target). When the instance lives in a shared fragment, supply scopes from the launcher with a top-level [`set_daemon_scopes`](#adjustments) adjustment. Copies never set daemon scopes.
+Write `{ vacant: "<reason>" }` to leave a daemon target disabled (an MCP server skips those tools; the daemon refuses the node each call that needs a scope). When the instance lives in a shared fragment, supply scopes from the launcher with a top-level [`set_daemon_scopes`](#adjustments) adjustment. A copy entry and the adjustments of a copy set no scope.
+
+A node of a robot, an instance inside a [copy](#copies) such as its backbone, reads the fleet of the stack through a `robot_leases:v1` daemon target with no scope: `list`, `contract`, `check_move` and `changes`, the members that read the fleet, answer every sender. It follows `changes` to hear each halt of the stack. The node's manifest declares the target and consumes only members that read the fleet, and the fragment of the robot writes nothing for it:
+
+```json5 title="openarm_backbone/peppy.json5 (excerpt)"
+manifest: {
+  depends_on: {
+    daemon: [{ name: "robot_leases", tag: "v1", link_id: "fleet" }],
+  },
+},
+interfaces: {
+  actions: { consumes: [{ link_id: "fleet", name: "changes" }] },
+},
+```
+
+```json5 title="fragments/openarm.json5"
+{
+  peppy_schema: "launcher_fragment/v1",
+  deployments: [
+    { source: { name: "openarm_backbone", tag: "v1" }, instances: [{ instance_id: "backbone_inst" }] },
+  ],
+}
+```
+
+A scope on an instance of a copy that names `lease`, `halt` or `clear_halt` is refused: a node that leases a robot or halts the stack runs outside the copies, on the coordinator.
 
 **Validation** runs before anything starts (during `launch`, `join`, and [`peppy stack resolve`](#auditing-a-composed-launch)):
 
 1. **Instance & shape rules** (checked by `launch`, `join`, and `resolve`):
-   - Every daemon target must have a valid scope matching its interface schema (for example, `robot_membership` requires non-empty `options` with `model`, `max_copies >= 1`, no empty `features: []`, and no duplicate axes; `robot_leases` requires non-empty unique `members`).
+   - Every daemon target must have a valid scope matching its interface schema (for example, `robot_membership` requires non-empty `options` with `model`, `max_copies >= 1`, no empty `features: []`, and no duplicate axes; `robot_leases` requires non-empty unique `members`). A node's `robot_leases` target through which it calls only `list`, `contract`, `check_move` and `changes` needs no scope; a scope of `robot_leases` in a copy names only these members, so deploy an instance that leases a robot or halts the stack outside the options of an axis that runs as copies.
    - Unknown keys, `daemon_scopes` on an instance with no daemon target, or putting a daemon target in `links` are refused.
-   - An instance with daemon targets must run on the coordinator (no `core_node`, and not inside a copy) and cannot have two targets for the same daemon interface.
+   - A daemon target that changes the stack, a `robot_membership` target or a `robot_leases` scope that names `lease`, `halt` or `clear_halt`, must run on the coordinator (no `core_node`, and not inside a copy). A copy refuses a `robot_membership` target whatever its scope, so a missing scope on it is reported once its instance runs outside the copies. A `robot_leases` target that reads the fleet alone, vacant, with a scope that names only `list`, `contract`, `check_move` and `changes`, or with no scope on a node that calls only these members, runs on any machine.
+   - An instance cannot have two targets for the same daemon interface.
 2. **Launcher & selection rules** (checked by `launch` and `resolve` once step 1 passes; see [Scopes](/advanced_guides/mcp/#scopes)):
    - Every `robot_membership` option must belong to a copy axis (`zero_or_more` or `one_or_more`).
    - Every feature must name a valid own axis and non-empty option on that robot option.
@@ -436,7 +461,7 @@ Write `{ vacant: "<reason>" }` to leave a daemon target disabled (an MCP server 
 
 All violations across all instances are reported together. Note that `peppy stack resolve` validates exposure deployments even with an empty nodes cache, and reports any uncached node manifests whose daemon targets could not be checked.
 
-If an instance with a daemon target is started outside a launcher (such as via `peppy node run`), it receives no scopes; the built-in MCP server refuses to serve and logs which target is missing a scope.
+If an instance with a daemon target is started outside a launcher (such as via `peppy node run`), it receives no scopes; the built-in MCP server refuses to serve and logs which target is missing a scope. A node started so reads the fleet of its own daemon, since the members that read it answer every sender, except on a machine that runs a slice of a launch that another machine coordinates: that daemon refuses every call of a daemon interface with `precondition_failed` and names the coordinator.
 
 ## Clock domains
 
@@ -737,7 +762,7 @@ The launcher's own top-level `adjustments` list takes the same entries, guarded 
 | `set_links` | Replaces the target's whole entry for each named slot, creating it when absent. The value uses the ordinary [links](#links-optional) grammar, including vacancies. |
 | `add_links` | Appends targets to each named slot's array binding, creating the binding when the slot has no entry. Refused when the slot holds a scalar or a vacancy: replacing is `set_links`'s job. Appending is what lets independent options each contribute bindings to one multi-cardinality slot, and what lets a [copy](#copies) that joins add its own instances to a running instance's set. |
 | `unset_links` | Drops each named slot's entry entirely, returning the slot to absent. |
-| `set_daemon_scopes` | Replaces the [scope](#daemon_scopes-optional) of each named daemon target, creating it when absent. No operation removes a scope. Refused in the composition of a copy, because a scope belongs to the stack: write it at the top level, under an option of an axis that does not run as copies, or in the instance's own `daemon_scopes`. |
+| `set_daemon_scopes` | Replaces the [scope](#daemon_scopes-optional) of each named daemon target, creating it when absent. No operation removes a scope. Refused in the composition of a copy: write the scope of a stack instance at the top level, under an option of an axis that does not run as copies, or in the instance's own `daemon_scopes`, and the scope of an instance of a copy in its own `daemon_scopes`. |
 | `set_env_from_launch` | Replaces the target's [`env_from_launch`](#env_from_launch-optional) with the list or the `any_of`, so a launcher names exactly the keys of the models that its instances can use. An empty list is an operation: the target then takes no variable from the launch, for example an instance of a shared fragment whose model calls no service. |
 
 A fragment's adjustments run first (in file order), then option adjustments (in `components` axis order), and finally top-level launcher adjustments. Later writes win on the same field.
@@ -864,7 +889,7 @@ An option fragment can declare its own nested `components` (cardinality `one` or
 
 </details>
 
-- **`role: "robot_commander"`** (at most one per option, never on a copy axis): marks which own axis supplies the robot's local manual controller (such as a leader arm or browser panel) that drives the robot outside [leases and the halt](/advanced_guides/fleet/). Reported in the fleet listing (`none` means no commander).
+- **`role: "robot_commander"`** (at most one per option, never on a copy axis): marks which own axis supplies the robot's local manual controller (such as a leader arm or browser panel) that drives the robot outside [leases](/advanced_guides/fleet/); a [halt](/advanced_guides/fleet/#the-halt) stops the robot through its backbone, which holds the robot while the stack is halted. Reported in the fleet listing (`none` means no commander).
 - **Scoping**: A fragment's `adjustments` and `constraints` can reference both its own axes and the launcher's top-level axes. On a single-robot (`one`) axis, `--with ker_commander` or `--with robot_commander=ker_commander` reaches directly into the fragment's axes. On a multi-robot copy axis, prefix with the copy name (`--with alpha.ker_commander`).
 
 ## Copies
@@ -972,7 +997,7 @@ peppy stack remove alpha              # [bravo_backbone_inst]
 Rules for how joined copies interact with existing stack instances:
 
 - **What a join may change on a running stack instance**: Only (1) appending its own instances to a `one_or_more` / `zero_or_more` producer or observer slot, or (2) pairing into a `zero_or_one` pairing slot declared vacant (releasing the vacancy with `unset_links`; `stack remove` restores the vacancy). Any other modification to a running stack instance (such as changing an argument or restart policy) is refused.
-- **No daemon scopes in copies**: Copy entries and copy adjustments cannot declare or modify `daemon_scopes`.
+- **Daemon scopes in copies**: Copy entries and copy adjustments cannot declare or modify `daemon_scopes`. An instance of a copy declares its own in the fragment that deploys it, and a node of a copy reads the fleet with no scope ([`daemon_scopes`](#daemon_scopes-optional)).
 - **Snapshot and pins**: A launch snapshots its launcher/fragment files and resolved node pins. Later joins compose against that snapshot, reusing existing nodes on machines where they already run. (Relaunch to pick up edits to launcher files; a restarted coordinator requires a fresh launch before accepting joins.)
 
 ### How `stack remove` and `stack list` work with copies

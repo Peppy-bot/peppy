@@ -52,7 +52,8 @@ pub(crate) fn copy_name(value: &str) -> CopyName {
 /// The targets of a built-in MCP deployment of `exposures`, for the test
 /// exposures these binaries deploy: `framework_controls` and
 /// `copies_controls` serve one `robot_membership` daemon target each,
-/// `stack` and `copies`, and `camera` links `front_camera`.
+/// `stack` and `copies`, `fleet_controls` serves the `robot_leases` daemon
+/// target `fleet`, and `camera` links `front_camera`.
 pub(crate) fn exposure_targets(exposures: &[ExposureRef]) -> DeploymentTargets {
     let mut targets = DeploymentTargets::default();
     for exposure in exposures {
@@ -66,6 +67,11 @@ pub(crate) fn exposure_targets(exposures: &[ExposureRef]) -> DeploymentTargets {
                 targets
                     .daemon
                     .insert("copies".to_owned(), DaemonInterface::RobotMembership);
+            }
+            "fleet_controls" => {
+                targets
+                    .daemon
+                    .insert("fleet".to_owned(), DaemonInterface::RobotLeases);
             }
             "camera" => {
                 targets.linked.insert("front_camera".to_owned());
