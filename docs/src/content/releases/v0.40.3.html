@@ -1,0 +1,30 @@
+<entry>
+  <title>v0.40.3</title>
+  <id>https://docs.peppy.bot/releases/v0-40-3/</id>
+  <updated>2026-12-11T00:00:00Z</updated>
+
+  <summary>Expose occupancy grids and costmaps as PNG pictures over MCP, plus faster, resumable container node builds.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.40.3&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Expose occupancy grids and costmaps as PNG pictures over MCP, plus faster, resumable container node builds.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 11, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;MCP exposures&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Expose an occupancy grid or costmap over MCP as a PNG picture with an &lt;code&gt;image: "png"&lt;/code&gt; grid representation, drawn in RViz's map or costmap colors.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Container builds&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Node builds on a peppy base image keep apt package files in the build cache, so a build after a failed one downloads only the packages it still lacks.&lt;/li&gt;
+&lt;li&gt;Builds on a peppy base image fetch Ubuntu package files from the regular mirror first and fall back to the snapshot, installing the snapshot's versions at the mirror's speed.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Launcher check&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;The launcher check now enumerates up to 16384 selection combinations (up from 8192), so a larger launcher is fully verified instead of failing for its skipped combinations.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
