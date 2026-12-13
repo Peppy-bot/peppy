@@ -3192,26 +3192,26 @@ class GitHubGateway:
             },
         )
 
-    def merged_commit(self, pr: PullRequest) -> str | None:
+    def merged_commit(self, pr: PullRequest, reason: str) -> str | None:
         """Confirm a merge only for this exact head and target."""
         try:
             item = self.api.request("GET", pull_request_path(pr.repository, pr.number))
-        except ApiError as error:
+            if item["merged"] is False:
+                return None
+            if (
+                item["merged"] is True
+                and item["head"]["sha"] == pr.head_commit
+                and item["base"]["ref"] == pr.base_branch
+                and item["merge_commit_sha"]
+            ):
+                return item["merge_commit_sha"]
+        except MERGE_ERRORS as error:
             raise MergeRefused(
-                f"GitHub could not confirm the merge outcome. Check {pr.label} before resuming."
+                f"{reason} GitHub could not confirm the merge outcome. Check {pr.label} before resuming."
             ) from error
-        if item.get("merged") is False:
-            return None
-        if item.get("merged") is not True or not item.get("merge_commit_sha"):
-            raise MergeRefused(f"GitHub did not confirm a merge commit for {pr.label}.")
-        if (
-            item["head"]["sha"] != pr.head_commit
-            or item["base"]["ref"] != pr.base_branch
-        ):
-            raise MergeRefused(
-                "GitHub reports a merge with a different head or target. Check the set."
-            )
-        return item["merge_commit_sha"]
+        raise MergeRefused(
+            f"{reason} GitHub did not confirm the expected merge of {pr.label}."
+        )
 
     def merge(self, pull_request: PullRequest, commit: MergeCommit) -> str:
         """Merge the pull request at its head commit, and return the merge
@@ -3233,9 +3233,6 @@ class GitHubGateway:
                 )
             return response["sha"]
         except ApiError as error:
-            merged = self.merged_commit(pull_request)
-            if merged is not None:
-                return merged
             reason = " ".join(error.message.split())[:2000]
             if error.status is not None:
                 reason += f" (HTTP {error.status})"
@@ -3250,6 +3247,9 @@ class GitHubGateway:
                     f"{pull_request.repository.integration_branch}) and the required checks "
                     f"on `{short(pull_request.head_commit)}`."
                 )
+            merged = self.merged_commit(pull_request, reason)
+            if merged is not None:
+                return merged
             retryable = error.status in (None, 500, 502, 503, 504) or (
                 protected and error.status in (405, 409)
             )
@@ -3960,13 +3960,14 @@ def merge_in_order(
                 reasons = recheck(index)
                 # A timed-out PUT can finish during the recheck, including
                 # when the recheck itself fails or observes a changed set.
-                commit = gateway.merged_commit(pr)
+                reason = str(refusal)
+                if reasons:
+                    reason += f" Retry stopped. {' '.join(reasons)}"
+                commit = gateway.merged_commit(pr, reason)
                 if commit is not None:
                     recheck_next = True
                 elif reasons:
-                    raise MergeRefused(
-                        f"{refusal} Retry stopped. {' '.join(reasons)}"
-                    ) from refusal
+                    raise MergeRefused(reason) from refusal
                 else:
                     commit = gateway.merge(pr, message)
         except MERGE_ERRORS as error:
@@ -4452,13 +4453,29 @@ def sync(gateway: GitHubGateway, event: Event, run_url: str) -> None:
         ]
         if any(gateway.comment_body(d) != d.body for d in merges):
             return
-        for dashboard in merges:
-            body = TICKED_BOX.sub(
-                r"- [ ] <!-- merge-set:\g<action> -->", dashboard.body
-            )
-            gateway.update_comment(dashboard, body)
-            dashboards[dashboard.pull_request.label] = replace(dashboard, body=body)
-        failure = handle_requests(gateway, state, dashboards, requests, run_url)
+        consumed = []
+        try:
+            for dashboard in merges:
+                body = TICKED_BOX.sub(
+                    r"- [ ] <!-- merge-set:\g<action> -->", dashboard.body
+                )
+                # A write may succeed even if we lose its response.
+                consumed.append(dashboard.pull_request)
+                gateway.update_comment(dashboard, body)
+                dashboards[dashboard.pull_request.label] = replace(dashboard, body=body)
+            failure = handle_requests(gateway, state, dashboards, requests, run_url)
+        except MERGE_ERRORS:
+            for pr in consumed:
+                try:
+                    gateway.create_comment(
+                        pr,
+                        f"The [merge-set run]({run_url}) stopped with an error. "
+                        "Check the status of every pull request and any other requested "
+                        "actions before requesting another merge.\n",
+                    )
+                except MERGE_ERRORS as error:
+                    warn(f"Could not notify {pr.label} ({type(error).__name__}).")
+            raise
         previous = set(state.open_pull_requests())
         state = read_set(gateway, set_name)
         dismiss_stale_approvals(

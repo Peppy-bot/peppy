@@ -3265,7 +3265,7 @@ class FakeGitHub:
         if pr.label not in self.codeowner_pulls:
             self.decisions[pr.label] = ReviewDecision.APPROVED
 
-    def merged_commit(self, pr):
+    def merged_commit(self, pr, reason):
         current = self.pull_request(pr.repository, pr.number)
         if current.merged:
             return f"{pr.repository.name}-merge".encode().hex()[:40].ljust(40, "0")
@@ -3835,6 +3835,43 @@ class SyncMerge(unittest.TestCase):
         self.assertEqual(self.github.merged, [])
         for pr in (self.peppy, self.nodes, self.contracts):
             self.assertEqual(self.github.gate(pr).state, "pending")
+
+        self.assertIn(RUN_URL, self.github.reports_on(self.nodes)[0])
+
+    def test_a_failure_after_consuming_multiple_requests_notifies_each_requester(self):
+        self.github.make_admin("bob")
+        for pr, login in [(self.peppy, "alice"), (self.nodes, "bob")]:
+            self.github.tick(self.github.comments_on(pr)[0], Action.MERGE, login)
+        with (
+            patch.object(
+                merge_set, "read_reports", side_effect=ApiError("GET", 503, "offline")
+            ),
+            self.assertRaisesRegex(ApiError, "offline"),
+        ):
+            sync(self.github)
+        for pr in (self.peppy, self.nodes):
+            (report,) = self.github.reports_on(pr)
+            self.assertIn(RUN_URL, report)
+            self.assertIn("stopped with an error", report)
+        sync(self.github)
+        self.assertEqual(self.github.merged, [])
+
+    def test_a_notification_failure_keeps_the_original_error(self):
+        with (
+            patch.object(
+                self.github,
+                "refresh_protection",
+                side_effect=ApiError("GET", 503, "offline"),
+            ),
+            patch.object(
+                self.github,
+                "create_comment",
+                side_effect=ApiError("POST", 403, "unavailable"),
+            ),
+            self.assertRaisesRegex(ApiError, "offline"),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
 
     def test_a_cleanup_error_does_not_leave_later_gates_green(self):
         post = self.github.post_gate
@@ -5567,7 +5604,7 @@ class Gateway(unittest.TestCase):
         ):
             api = FakeApi(
                 {
-                    ("PUT", path + "/merge"): ApiError("PUT", None, "timeout"),
+                    ("PUT", path + "/merge"): ApiError("PUT", 504, "timeout", "R:124"),
                     ("GET", path): answer,
                 }
             )
@@ -5580,6 +5617,8 @@ class Gateway(unittest.TestCase):
                     MergeCommit(MergeMethod.MERGE, None, "message"),
                 )
             self.assertFalse(failure.exception.retryable)
+            self.assertIn("timeout (HTTP 504)", str(failure.exception))
+            self.assertIn("R:124", str(failure.exception))
 
     def test_a_merge_github_refuses_is_checked_against_the_pull_request(self):
         path = "/repos/Peppy-bot/nodes-hub/pulls/88"
