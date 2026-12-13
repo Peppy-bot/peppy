@@ -63,6 +63,14 @@ class Claude(unittest.TestCase):
         self.assertTrue(first.kwargs["check"])
         args = first.args[0]
         self.assertEqual(Path(args[0]).name, "claude")
+        self.assertNotIn("--allowed-tools", args)
+        self.assertNotIn("--add-dir", args)
+        self.assertEqual(args.count("--tools"), 1)
+        self.assertNotIn(BLOCK, " ".join(args))
+        self.assertEqual(
+            json.loads(first.kwargs["input"].removeprefix(conflicts.PROMPT)),
+            [{"path": "../../CLAUDE.md", "conflicts": 1, "text": BLOCK}],
+        )
         for flag in (
             "-p",
             "--restricted",
@@ -75,8 +83,7 @@ class Claude(unittest.TestCase):
         for option, expected in (
             ("--model", "claude-opus-5-5"),
             ("--effort", "xhigh"),
-            ("--tools", "Read Grep Glob"),
-            ("--allowed-tools", "Read Grep Glob"),
+            ("--tools", ""),
             ("--permission-mode", "dontAsk"),
             ("--output-format", "json"),
         ):

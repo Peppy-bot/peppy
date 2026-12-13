@@ -5899,12 +5899,11 @@ class GitMergesOnDisk(unittest.TestCase):
         )
 
         def answer(directory, prompt):
-            self.assertEqual(
-                sorted(p.name for p in directory.iterdir()), ["0.txt", "1.txt"]
-            )
-            self.assertIn("branch_only", prompt)
-            self.assertIn("branch 1", (directory / "1.txt").read_text())
-            self.assertIn("base 1", (directory / "1.txt").read_text())
+            self.assertEqual(list(directory.iterdir()), [])
+            files = json.loads(prompt.removeprefix(resolve_conflicts.PROMPT))
+            self.assertEqual([item["path"] for item in files], ["branch_only", "shared"])
+            self.assertIn("branch 1", files[1]["text"])
+            self.assertIn("base 1", files[1]["text"])
             return ["both additions\n", "resolved 1\n"]
 
         with patch.object(resolve_conflicts.Claude, "run", side_effect=answer):
