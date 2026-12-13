@@ -12,12 +12,13 @@ use peppy_codec::consumer::{MemberBinding, ServiceClient};
 use peppylib::core_node::transport::poll;
 use peppylib::messaging::ProducerRef;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 pub(super) fn set_halt(ctx: &AppContext, member: RobotLeasesMember) -> Result<()> {
     super::block_on(async {
         let conn = ctx.connect_to_daemon().await?;
         let daemon = fleet_daemon(&conn).await?;
-        call(&conn, &daemon, member).await?;
+        call(&conn, &daemon, member, GOAL_TIMEOUT).await?;
         Ok(())
     })
 }
@@ -70,6 +71,7 @@ async fn call(
     conn: &DaemonConnection<'_>,
     daemon: &ProducerRef,
     member: RobotLeasesMember,
+    timeout: Duration,
 ) -> Result<Value> {
     let document = DaemonInterface::RobotLeases.document();
     let name = member.name();
@@ -86,7 +88,7 @@ async fn call(
             &binding,
             daemon,
             &json!({}),
-            GOAL_TIMEOUT,
+            timeout,
         )
         .await
         .map_err(|error| failed(error.to_string()))
@@ -100,8 +102,12 @@ pub(super) struct LeaseStatus {
     pub leases: Vec<FleetLease>,
 }
 
-pub(super) async fn list(conn: &DaemonConnection<'_>, daemon: &ProducerRef) -> Result<LeaseStatus> {
-    let answer = call(conn, daemon, RobotLeasesMember::List).await?;
+pub(super) async fn list(
+    conn: &DaemonConnection<'_>,
+    daemon: &ProducerRef,
+    timeout: Duration,
+) -> Result<LeaseStatus> {
+    let answer = call(conn, daemon, RobotLeasesMember::List, timeout).await?;
     serde_json::from_value(answer).map_err(|error| {
         Error::ExecutionFailed(format!("The fleet listing does not parse: {error}"))
     })
