@@ -25,6 +25,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import merge_set
+import resolve_conflicts
 from merge_set import (
     PEPPY,
     PLATFORM,
@@ -2430,7 +2431,7 @@ class Dashboards(unittest.TestCase):
         )
         self.assertIn("launchers-hub still has the branch", body)
         self.assertIn(
-            "<!-- merge-set:rerun --> Re-run the out-of-date CI of this set (1 run)",
+            "<!-- merge-set:rerun --> Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 run)",
             body,
         )
 
@@ -3043,6 +3044,8 @@ class FakeGitHub:
         self.merged = []
         self.approved = []
         self.reruns = []
+        self.update_requests = []
+        self.updates = {}
         self.sleeps = []
         # The reviews of each pull request, by label.
         self.reviews_of = {}
@@ -3260,6 +3263,18 @@ class FakeGitHub:
         self.merged.append((pr.label, commit))
         self.merge_on_its_own(pr)
         return f"{pr.repository.name}-merge".encode().hex()[:40].ljust(40, "0")
+
+    def update_branch(self, pr):
+        self.update_requests.append(pr.label)
+        update = self.updates.get(pr.label)
+        if isinstance(update, Exception):
+            raise update
+        if update:
+            self.heads[pr.repository.name, pr.head_branch] = update.commit
+            pulls = self.pulls[pr.repository.name]
+            pulls[pulls.index(pr)] = replace(pr, head_commit=update.commit)
+            self.runs[pr.label] = []
+        return update
 
     def rerun(self, run):
         self.reruns.append((run.repository.name, run.id))
@@ -4218,7 +4233,10 @@ class SyncMergedOnItsOwn(unittest.TestCase):
             body,
         )
         self.assertIn("| CI out of date |", body)
-        self.assertIn("Re-run the out-of-date CI of this set (1 run)", body)
+        self.assertIn(
+            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 run)",
+            body,
+        )
         # The re-run reads main, which holds the merge of launchers-hub#132.
         main = TestedRef("main", commit(LAUNCHERS_HUB, "main"))
         self.github.held.add(("launchers-hub", main.commit, self.launchers.head_commit))
@@ -4550,6 +4568,7 @@ class SyncRerun(unittest.TestCase):
 
     def test_a_user_who_opened_no_pull_request_of_the_set_gets_no_re_run(self):
         self.tick_rerun(login="mallory")
+        self.assertEqual(self.github.update_requests, [])
         self.assertEqual(self.github.reruns, [])
         (refusal,) = self.github.reports_on(self.peppy)
         self.assertEqual(
@@ -4599,7 +4618,10 @@ class SyncRerun(unittest.TestCase):
             "| CI out of date |",
             body,
         )
-        self.assertIn("Re-run the out-of-date CI of this set (2 runs)", body)
+        self.assertIn(
+            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (2 runs)",
+            body,
+        )
 
     def test_a_branch_that_merged_its_base_alone_since_the_runs_needs_no_re_run(
         self,
@@ -4610,6 +4632,63 @@ class SyncRerun(unittest.TestCase):
         self.assertIn("**Ready to merge.**", body)
         self.assertIn(merge_set.CURRENT_HUB_RUNS, body)
         self.assertNotIn("merge-set:rerun", body)
+
+    def test_one_update_per_stale_pr_starts_ci_on_the_new_head(self):
+        self.github.open_pull_request(CONTRACTS_HUB)
+        self.github.updates[self.nodes.label] = merge_set.BranchUpdate("a" * 40, False)
+        self.tick_rerun()
+        self.assertEqual(self.github.update_requests, [self.nodes.label])
+        self.assertEqual(self.github.reruns, [])
+        self.assertEqual(self.github.merged, [])
+        (report,) = self.github.reports_on(self.peppy)
+        self.assertIn("Merged `main` into nodes-hub#88 at `aaaaaaa`", report)
+        self.assertNotIn("Claude", report)
+        self.assertIn("aaaaaaa", self.github.dashboard_body(self.peppy))
+
+    def test_conflict_resolution_dismisses_stale_approval_and_defers_other_actions(
+        self,
+    ):
+        self.github.updates[self.nodes.label] = merge_set.BranchUpdate("b" * 40, True)
+        self.github.reviews_of[self.nodes.label] = [review(23, self.nodes.head_commit)]
+        self.github.decisions[self.peppy.label] = ReviewDecision.REVIEW_REQUIRED
+        self.github.add_team_member("peppy-core-devs", "bob")
+        sync(self.github)
+        self.github.tick(self.github.comments_on(self.nodes)[0], Action.APPROVE, "bob")
+        self.github.tick(self.github.comments_on(self.peppy)[0], Action.MERGE)
+        self.tick_rerun()
+        self.assertEqual(self.github.approved, [])
+        self.assertEqual(self.github.merged, [])
+        self.assertEqual(self.github.dismissals[0][:2], (self.nodes.label, 23))
+        self.assertIn(
+            "Claude resolved conflicts", self.github.reports_on(self.peppy)[0]
+        )
+        self.assertIn("did not approve", self.github.reports_on(self.nodes)[0])
+        self.assertIn("did not merge", self.github.reports_on(self.peppy)[1])
+
+    def test_a_failed_update_leaves_other_prs_to_rerun_and_keeps_git_output_private(
+        self,
+    ):
+        other = self.github.open_pull_request(CONTRACTS_HUB)
+        self.github.runs[other.label] = [
+            replace(self.stale_run, repository=CONTRACTS_HUB)
+        ]
+        self.github.updates[self.nodes.label] = merge_set.GitError("private data")
+        self.tick_rerun()
+        self.assertCountEqual(
+            self.github.update_requests, [self.nodes.label, other.label]
+        )
+        self.assertEqual(self.github.reruns, [(CONTRACTS_HUB.name, 10)])
+        (report,) = self.github.reports_on(self.peppy)
+        self.assertIn("Could not update nodes-hub#88", report)
+        self.assertNotIn("private data", report)
+
+    def test_an_unresolved_conflict_skips_the_stale_run(self):
+        self.github.updates[self.nodes.label] = merge_set.UpdateRefused("Unresolved.")
+        self.tick_rerun()
+        self.assertEqual(self.github.reruns, [])
+        self.assertIn(
+            "nodes-hub#88 skipped. Unresolved.", self.github.reports_on(self.peppy)[0]
+        )
 
     def test_the_finished_stale_runs_are_re_run(self):
         self.tick_rerun()
@@ -4629,6 +4708,7 @@ class SyncRerun(unittest.TestCase):
         self.github.tick(comment, Action.RERUN)
         self.github.runs[self.nodes.label] = []
         sync(self.github)
+        self.assertEqual(self.github.update_requests, [])
         self.assertEqual(self.github.reruns, [])
         (report_text,) = self.github.reports_on(self.peppy)
         self.assertIn(
@@ -4687,7 +4767,10 @@ class SyncDepartedBranch(unittest.TestCase):
             "| CI out of date |",
             body,
         )
-        self.assertIn("Re-run the out-of-date CI of this set (1 run)", body)
+        self.assertIn(
+            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 run)",
+            body,
+        )
         self.assertIn("Merge the 2 pull requests of this set together", body)
 
     def test_the_re_run_re_runs_it(self):
@@ -5069,6 +5152,39 @@ def not_found(path):
 
 
 class Gateway(unittest.TestCase):
+    def test_no_update_of_forks_closed_prs_integration_branches_or_other_targets(self):
+        gateway = gateway_of(FakeApi({}))
+        pr = pull_request(NODES_HUB)
+        for change in (
+            {"from_fork": True},
+            {"is_open": False},
+            {"head_branch": "main"},
+            {"base_branch": "other"},
+        ):
+            with (
+                self.subTest(change=change),
+                self.assertRaises(merge_set.UpdateRefused),
+            ):
+                gateway.update_branch(replace(pr, **change))
+
+    def test_an_up_to_date_head_needs_no_push(self):
+        item = rest_pull_request_item()
+        pr = merge_set.parse_pull_request(NODES_HUB, item)
+        prefix = "/repos/Peppy-bot/nodes-hub"
+        api = FakeApi(
+            {
+                ("GET", f"{prefix}/git/ref/heads/main"): {
+                    "ref": "refs/heads/main",
+                    "object": {"sha": "base"},
+                },
+                ("GET", f"{prefix}/pulls/12"): item,
+                ("GET", f"{prefix}/compare/base...{pr.head_commit}"): comparison_item(
+                    "base"
+                ),
+            }
+        )
+        self.assertIsNone(gateway_of(api).update_branch(pr))
+
     def test_a_branch_head_is_read_by_its_exact_name(self):
         path = f"/repos/Peppy-bot/nodes-hub/git/ref/heads/{SET_NAME}"
         exact = {"ref": f"refs/heads/{SET_NAME}", "object": {"sha": commit(NODES_HUB)}}
@@ -5750,6 +5866,127 @@ class GitMergesOnDisk(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.fixture = GitFixture(directory.name)
 
+    def update(self, base, check_tips=lambda: None):
+        self.fixture.push()
+        git = merge_set.GitMerges("token", lambda repo: self.fixture.remote.as_uri())
+        pr = pull_request(NODES_HUB, head_commit=self.fixture.tested)
+        return git.merge_base_into_branch(pr, base, check_tips)
+
+    def remote(self, *args):
+        return self.fixture.git(self.fixture.remote, *args)
+
+    def test_clean_push_keeps_the_feature_as_first_parent_and_never_runs_claude(self):
+        base = self.fixture.commit_on_main(base_only="new base\n")
+        with patch.object(resolve_conflicts, "Claude") as claude:
+            update = self.update(base)
+        claude.assert_not_called()
+        self.assertFalse(update.used_claude)
+        self.assertEqual(self.remote("rev-parse", SET_NAME), update.commit)
+        self.assertEqual(self.remote("rev-parse", "main"), base)
+        self.assertEqual(
+            self.remote("show", "-s", "--format=%P", SET_NAME),
+            f"{self.fixture.tested} {base}",
+        )
+        self.assertEqual(self.remote("show", f"{SET_NAME}:base_only"), "new base")
+        self.assertEqual(self.remote("show", f"{SET_NAME}:branch_only"), "branch")
+
+    def test_only_the_conflict_blocks_are_replaced_in_the_merge_tree(self):
+        base = self.fixture.commit_on_main(
+            shared=self.fixture.LINES.replace("line 1", "base 1").replace(
+                "line 8", "base 8"
+            ),
+            branch_only="also added\n",
+        )
+
+        def answer(directory, prompt):
+            self.assertEqual(
+                sorted(p.name for p in directory.iterdir()), ["0.txt", "1.txt"]
+            )
+            self.assertIn("branch_only", prompt)
+            self.assertIn("branch 1", (directory / "1.txt").read_text())
+            self.assertIn("base 1", (directory / "1.txt").read_text())
+            return ["both additions\n", "resolved 1\n"]
+
+        with patch.object(resolve_conflicts.Claude, "run", side_effect=answer):
+            update = self.update(base)
+        self.assertTrue(update.used_claude)
+        self.assertEqual(
+            self.remote("show", f"{SET_NAME}:shared"),
+            self.fixture.LINES.replace("line 1", "resolved 1")
+            .replace("line 8", "base 8")
+            .strip(),
+        )
+        self.assertEqual(
+            self.remote("show", f"{SET_NAME}:branch_only"), "both additions"
+        )
+        self.assertEqual(self.remote("rev-parse", "main"), base)
+
+    def test_a_modify_delete_conflict_is_left_for_a_person(self):
+        f = self.fixture
+        f.git(f.work, "checkout", "--quiet", "main")
+        f.git(f.work, "rm", "shared")
+        base = f.commit("remove shared")
+        f.git(f.work, "checkout", "--quiet", SET_NAME)
+        with (
+            patch.object(resolve_conflicts, "Claude") as claude,
+            self.assertRaises(merge_set.UpdateRefused),
+        ):
+            self.update(base)
+        claude.assert_not_called()
+        self.assertEqual(self.remote("rev-parse", SET_NAME), f.tested)
+
+    def test_a_concurrent_push_is_never_overwritten(self):
+        base = self.fixture.commit_on_main(shared="conflict\n")
+        newer = self.fixture.commit("other update", branch_only="changed\n")
+        with (
+            patch.object(resolve_conflicts.Claude, "run", return_value=["merged\n"]),
+            self.assertRaises(merge_set.GitError),
+        ):
+            self.update(base)
+        self.assertEqual(self.remote("rev-parse", SET_NAME), newer)
+
+    def test_a_retarget_during_resolution_stops_the_push(self):
+        f = self.fixture
+        base = f.commit_on_main(shared="conflict\n")
+        f.push()
+        item = rest_pull_request_item()
+        item["head"]["sha"] = f.tested
+        pr = merge_set.parse_pull_request(NODES_HUB, item)
+        prefix = "/repos/Peppy-bot/nodes-hub"
+        api = FakeApi(
+            {
+                ("GET", f"{prefix}/git/ref/heads/main"): {
+                    "ref": "refs/heads/main",
+                    "object": {"sha": base},
+                },
+                ("GET", f"{prefix}/pulls/12"): item,
+                ("GET", f"{prefix}/compare/{base}...{pr.head_commit}"): comparison_item(
+                    f.fork, 1
+                ),
+            }
+        )
+        git = merge_set.GitMerges("token", lambda repo: f.remote.as_uri())
+
+        def retarget(directory, prompt):
+            item["base"]["ref"] = "elsewhere"
+            return ["merged\n"]
+
+        with (
+            patch.object(resolve_conflicts.Claude, "run", side_effect=retarget),
+            self.assertRaises(merge_set.UpdateRefused),
+        ):
+            gateway_of(api, git).update_branch(pr)
+        self.assertEqual(self.remote("rev-parse", SET_NAME), f.tested)
+
+    def test_an_incomplete_resolution_never_becomes_a_commit(self):
+        base = self.fixture.commit_on_main(shared="conflict\n")
+        with (
+            patch.object(resolve_conflicts.Claude, "run", return_value=[]),
+            self.assertRaises(merge_set.UpdateRefused),
+        ):
+            self.update(base)
+        self.assertEqual(self.remote("rev-parse", SET_NAME), self.fixture.tested)
+
     def test_a_merge_of_the_base_that_touches_no_file_of_the_branch_is_clean(self):
         base = self.fixture.commit_on_main(base_only="base 2\n")
         head = self.fixture.merge_main()
@@ -5915,6 +6152,8 @@ class RepositoryFacts(unittest.TestCase):
             "EVENT_HEAD_REPOSITORY: ${{ inputs.head-repository }}",
             "EVENT_PULL_REQUEST: ${{ inputs.pull-request }}",
             "MERGE_SET_TOKEN: ${{ steps.token.outputs.token }}",
+            "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+            "scripts",
             "MERGE_SET_BOT_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]",
             "repositories: ${{ steps.repositories.outputs.repositories }}",
             "run: python3 .github/merge-set/merge_set.py repositories",
