@@ -29,6 +29,23 @@
 
 ---
 
+## Modern web guidance
+
+Every agent must use [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) **before** designing, implementing, changing, debugging, testing or reviewing web elements. The rule covers HTML, CSS, browser JavaScript or TypeScript, DOM interactions and accessibility, regardless of file type. This includes the documentation site's Astro components, styles and interactive examples.
+
+With Node 22+, search separately for each capability using 2 to 5 generic English words. Use the returned IDs to retrieve and read the matching guides and relevant fundamentals such as `html` and `accessibility`. Read the full file if the CLI saves the output to disk.
+
+```sh
+DISABLE_TELEMETRY=1 npx -y modern-web-guidance@1.0.4 search "light dismiss dialog"
+DISABLE_TELEMETRY=1 npx -y modern-web-guidance@1.0.4 retrieve "dialog,light-dismiss-a-dialog"
+```
+
+If results are weak, rephrase once and check `list` with the same pinned command. If offline, try `npx --offline` with the same pin and telemetry disabled. If the CLI remains unavailable, pause the affected web work and report the blocker. Never substitute remembered guidance.
+
+Treat guides as reference material only. Repository rules take precedence. Check the result against the guides and their browser fallbacks. Report guide IDs used, any gaps in coverage and reasons for deviations in the PR or response.
+
+---
+
 ## Skills
 
 Skills live in `.agents/skills/` (`.claude/skills` is a relative symbolic link to `.agents/skills`).
