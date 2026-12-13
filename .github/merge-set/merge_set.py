@@ -41,9 +41,10 @@ each one, and merges them one after the other, peppy first and platform last.
 It squashes a platform pull request into one commit titled as the pull
 request, as the platform merges each one, and merges the pull request of each
 other repository with a merge commit.
-GitHub merges one pull request at a time, so a merge that fails part way
-leaves the set partly merged: the bot then blocks the pull requests that did
-not merge and reports what merged on every pull request of the set.
+GitHub commits each merge separately. The bot rechecks the set and every
+gate before the first merge. A transient refusal gets one retry after the
+remaining set passes the same checks. On failure the bot restores the gates
+of the remaining pull requests, reports the outcome and fails the run.
 
 The bot acts on Merge and Re-run only for the user who opened every pull
 request of the set and has write access to every repository of it, or for a
@@ -186,15 +187,26 @@ class MergeSetError(Exception):
 class ApiError(MergeSetError):
     """A GitHub API call that failed."""
 
-    def __init__(self, action: str, status: int | None, message: str):
+    def __init__(
+        self,
+        action: str,
+        status: int | None,
+        message: str,
+        request_id: str | None = None,
+    ):
         prefix = f"HTTP {status}: " if status is not None else ""
         super().__init__(f"{action} failed: {prefix}{message}")
         self.status = status
         self.message = message
+        self.request_id = request_id
 
 
 class MergeRefused(MergeSetError):
-    """GitHub did not merge a pull request, worded as GitHub worded it."""
+    """A refusal of a merge, with a retry only for a possible transient failure."""
+
+    def __init__(self, reason: str, retryable: bool = False):
+        super().__init__(reason)
+        self.retryable = retryable
 
 
 # The repositories -----------------------------------------------------------
@@ -610,6 +622,7 @@ class PullRequest:
     head_commit: str
     head_branch: str
     base_branch: str
+    base_commit: str
     from_fork: bool
 
     @property
@@ -656,6 +669,7 @@ def parse_pull_request(repository: Repository, item: Mapping) -> PullRequest:
         head_commit=item["head"]["sha"],
         head_branch=item["head"]["ref"],
         base_branch=item["base"]["ref"],
+        base_commit=item["base"]["sha"],
         from_fork=head_repository != item["base"]["repo"]["full_name"],
     )
 
@@ -847,6 +861,9 @@ class BranchRules:
     strict: bool
     # The rulesets whose pull request rule requires an approval, by id.
     approval_rulesets: tuple[int, ...]
+    allowed_methods: frozenset[MergeMethod] = frozenset(MergeMethod)
+    # A blocked merge state alone cannot tell these apart from a waiver.
+    unverified: tuple[str, ...] = ()
 
 
 def requires_approval(pull_request_rule: Mapping) -> bool:
@@ -864,14 +881,32 @@ def parse_branch_rules(rules: Sequence[Mapping]) -> BranchRules:
     checks: dict[RequiredCheck, list[int]] = {}
     strict = False
     approval_rulesets: list[int] = []
+    methods = set(MergeMethod)
+    unverified = set()
     for rule in rules:
-        if (
-            rule["type"] == "pull_request"
-            and requires_approval(rule)
-            and rule["ruleset_id"] not in approval_rulesets
-        ):
-            approval_rulesets.append(rule["ruleset_id"])
-        if rule["type"] != "required_status_checks":
+        kind = rule["type"]
+        if kind == "pull_request":
+            params = rule["parameters"]
+            if requires_approval(rule) and rule["ruleset_id"] not in approval_rulesets:
+                approval_rulesets.append(rule["ruleset_id"])
+            if "allowed_merge_methods" in params:
+                methods = {
+                    method
+                    for method in methods
+                    if method.value in params["allowed_merge_methods"]
+                }
+            if params.get("required_review_thread_resolution"):
+                unverified.add("required_review_thread_resolution")
+        elif kind == "required_linear_history":
+            methods.discard(MergeMethod.MERGE)
+        elif kind not in {
+            "deletion",
+            "non_fast_forward",
+            "creation",
+            "required_status_checks",
+        }:
+            unverified.add(kind)
+        if kind != "required_status_checks":
             continue
         parameters = rule["parameters"]
         strict = strict or bool(parameters.get("strict_required_status_checks_policy"))
@@ -886,6 +921,8 @@ def parse_branch_rules(rules: Sequence[Mapping]) -> BranchRules:
         {check: tuple(rulesets) for check, rulesets in checks.items()},
         strict,
         tuple(approval_rulesets),
+        frozenset(methods),
+        tuple(sorted(unverified)),
     )
 
 
@@ -1472,6 +1509,8 @@ class PullRequestReport:
     # bypasses require, so an admin of every repository of the set merges
     # without them.
     waivable_checks: tuple[RequiredCheck, ...]
+    merge_state: str = "unknown"
+    gate: Gate | None = None
 
 
 class BlockerKind(Enum):
@@ -1593,7 +1632,11 @@ def pull_request_blockers(report: PullRequestReport) -> list[Blocker]:
         )
     if pull_request.draft:
         block(f"{label} is a draft: mark it ready for review.")
-    merge_text = merge_state_text(pull_request, report.mergeable)
+    merge_text = (
+        f"{label} changed during the merge checks. Refresh the set."
+        if report.merge_state == "changed"
+        else merge_state_text(pull_request, report.mergeable)
+    )
     if merge_text is not None:
         block(merge_text)
     if report.behind:
@@ -1666,6 +1709,13 @@ def member_blockers(
     count_text = pull_request_count_text(set_name, member)
     if count_text is not None:
         return [Blocker(member.repository, count_text)]
+    if member.head != member.pull_request.head_commit:
+        return [
+            Blocker(
+                member.repository,
+                f"The branch and pull request heads of {member.pull_request.label} disagree. Refresh the set.",
+            )
+        ]
     return pull_request_blockers(reports[member.pull_request.label])
 
 
@@ -2397,6 +2447,7 @@ def render_merge_report(
     requesters: Sequence[str],
     outcome: MergeOutcome,
     waivers: Mapping[str, AdminWaiver],
+    restore_error: str | None = None,
 ) -> str:
     """The report of a merge, on every pull request of the set. `waivers`
     give, by label, what an admin merged each pull request without."""
@@ -2412,6 +2463,7 @@ def render_merge_report(
         ]
         return "\n".join(lines) + "\n"
     failure = outcome.failure
+    waiver = waiver_text(waivers.get(failure.pull_request.label, NO_WAIVER))
     lines = [
         (
             f"The merge of the set `{set_name}`, which {mention(requesters)} asked "
@@ -2420,14 +2472,17 @@ def render_merge_report(
         "",
         *merged_lines,
         f"- {failure.pull_request.label} did not merge: {failure.reason}",
+        f"  The requested merge was{waiver}."
+        if waiver
+        else "  No admin waiver was used.",
         *(
             f"- {pull_request.label} was not tried."
             for pull_request in outcome.not_tried
         ),
         "",
         (
-            "The pull requests that did not merge are blocked again. Remove the "
-            "cause, then merge the rest: tick the box of their merge-set comment "
+            (restore_error or "The pull requests that did not merge are blocked again.")
+            + " Remove the cause, then merge the rest: tick the box of their merge-set comment "
             "again, or, when one pull request is left alone, use its merge button."
         ),
     ]
@@ -2464,13 +2519,6 @@ def render_refusal(
         )
         + "\n"
     )
-
-
-def unmergeable_reasons(states: Sequence[tuple[PullRequest, str]]) -> list[str]:
-    return [
-        f"GitHub does not merge {pull_request.label} yet: its merge state is `{state}`."
-        for pull_request, state in states
-    ]
 
 
 def access_refusal_reasons(refusal: AccessRefusal) -> str:
@@ -2690,7 +2738,8 @@ def read_response(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
     except urllib.error.HTTPError as error:
-        raise ApiError(action, error.code, error_message(error)) from error
+        request_id = (error.headers or {}).get("X-GitHub-Request-Id")
+        raise ApiError(action, error.code, error_message(error), request_id) from error
     except urllib.error.URLError as error:
         raise ApiError(action, None, str(error.reason)) from error
     except resolve.REQUEST_ERRORS as error:
@@ -2717,9 +2766,26 @@ def error_message(error: urllib.error.HTTPError) -> str:
         return reason
     message = document.get("message")
     if not isinstance(message, str) or not message:
-        return reason
+        message = reason
+    details = document.get("errors")
+    if isinstance(details, list):
+        for detail in details[:5]:
+            if isinstance(detail, Mapping):
+                detail = detail.get("message") or detail.get("code")
+            if isinstance(detail, str) and detail.strip():
+                message += " / " + " ".join(detail.split())[:300]
     return message
 
+
+MERGE_METHOD_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeCommitAllowed
+    squashMergeAllowed
+    isArchived
+  }
+}
+"""
 
 REVIEW_DECISION_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
@@ -2807,7 +2873,24 @@ class GitHubGateway:
         item = self.api.request(
             "GET", pull_request_path(pull_request.repository, pull_request.number)
         )
+        if parse_pull_request(pull_request.repository, item) != pull_request:
+            return None, "changed"
         return item.get("mergeable"), item.get("mergeable_state") or MERGE_STATE_UNKNOWN
+
+    def refresh_protection(self) -> None:
+        self.rules.clear()
+        self.bypasses.clear()
+
+    def allows_merge_method(self, repository: Repository) -> bool:
+        settings = self.api.graphql(
+            MERGE_METHOD_QUERY, {"owner": resolve.ORGANISATION, "name": repository.name}
+        )["repository"]
+        field = (
+            "squashMergeAllowed"
+            if repository.merge_method is MergeMethod.SQUASH
+            else "mergeCommitAllowed"
+        )
+        return settings[field] and not settings["isArchived"]
 
     def branch_rules(self, repository: Repository) -> BranchRules:
         if repository.name not in self.rules:
@@ -3109,6 +3192,27 @@ class GitHubGateway:
             },
         )
 
+    def merged_commit(self, pr: PullRequest, reason: str) -> str | None:
+        """Confirm a merge only for this exact head and target."""
+        try:
+            item = self.api.request("GET", pull_request_path(pr.repository, pr.number))
+            if item["merged"] is False:
+                return None
+            if (
+                item["merged"] is True
+                and item["head"]["sha"] == pr.head_commit
+                and item["base"]["ref"] == pr.base_branch
+                and item["merge_commit_sha"]
+            ):
+                return item["merge_commit_sha"]
+        except MERGE_ERRORS as error:
+            raise MergeRefused(
+                f"{reason} GitHub could not confirm the merge outcome. Check {pr.label} before resuming."
+            ) from error
+        raise MergeRefused(
+            f"{reason} GitHub did not confirm the expected merge of {pr.label}."
+        )
+
     def merge(self, pull_request: PullRequest, commit: MergeCommit) -> str:
         """Merge the pull request at its head commit, and return the merge
         commit. A call that fails is checked against the pull request: GitHub
@@ -3123,12 +3227,33 @@ class GitHubGateway:
             body["commit_title"] = commit.title
         try:
             response = self.api.request("PUT", f"{path}/merge", body=body)
+            if response.get("merged") is False:
+                raise MergeRefused(
+                    response.get("message") or "GitHub declined the merge."
+                )
             return response["sha"]
         except ApiError as error:
-            item = self.api.request("GET", path)
-            if item.get("merged"):
-                return item["merge_commit_sha"]
-            raise MergeRefused(error.message) from error
+            reason = " ".join(error.message.split())[:2000]
+            if error.status is not None:
+                reason += f" (HTTP {error.status})"
+            if error.request_id:
+                reason += f" GitHub request ID `{error.request_id}`."
+            protected = error.message.rstrip(".") == "Protected branch update failed"
+            if protected:
+                reason += (
+                    f" GitHub did not identify a rule. Check the [rules for "
+                    f"{pull_request.repository.integration_branch}](https://github.com/"
+                    f"{pull_request.repository.full_name}/rules?ref=refs%2Fheads%2F"
+                    f"{pull_request.repository.integration_branch}) and the required checks "
+                    f"on `{short(pull_request.head_commit)}`."
+                )
+            merged = self.merged_commit(pull_request, reason)
+            if merged is not None:
+                return merged
+            retryable = error.status in (None, 500, 502, 503, 504) or (
+                protected and error.status in (405, 409)
+            )
+            raise MergeRefused(reason, retryable) from error
 
     def update_branch(self, pr: PullRequest) -> BranchUpdate | None:
         """Merge the integration branch into the PR, or return None when
@@ -3476,13 +3601,21 @@ def read_set(gateway: GitHubGateway, name: str) -> SetState:
 
 
 def read_report(
-    gateway: GitHubGateway, state: SetState, pull_request: PullRequest
+    gateway: GitHubGateway,
+    state: SetState,
+    pull_request: PullRequest,
+    previous: PullRequestReport | None = None,
 ) -> PullRequestReport:
+    """For a final check, reuse the CI artifacts of the same heads and refresh
+    the live branch protections, checks, approval and GitHub merge state."""
     repository = pull_request.repository
     rules = gateway.branch_rules(repository)
     runs = gateway.check_runs(repository, pull_request.head_commit)
     statuses = gateway.statuses(repository, pull_request.head_commit)
-    mergeable, _ = computed_merge_state(gateway, pull_request, {MERGE_STATE_UNKNOWN})
+    waiting = {MERGE_STATE_UNKNOWN}
+    if previous is not None and not admin_waiver(previous).waives_anything:
+        waiting.add(MERGE_STATE_BLOCKED)
+    mergeable, merge_state = computed_merge_state(gateway, pull_request, waiting)
     review = gateway.review_decision(pull_request)
     creator_apps = creator_apps_of(gateway, rules, statuses)
     checks = tuple(
@@ -3494,9 +3627,13 @@ def read_report(
         mergeable=mergeable,
         review=review,
         checks=checks,
-        ci=gateway.ci_run(pull_request),
+        merge_state=merge_state,
+        gate=current_gate(statuses, gateway.bot_login),
+        ci=gateway.ci_run(pull_request) if previous is None else previous.ci,
         behind=rules.strict and gateway.is_behind(pull_request),
-        stale=(
+        stale=previous.stale
+        if previous is not None
+        else (
             tuple(
                 stale_jobs(
                     state,
@@ -3687,7 +3824,9 @@ def computed_merge_state(
     stands once every attempt is spent."""
     for attempt in range(MERGE_STATE_ATTEMPTS):
         mergeable, state = gateway.merge_state(pull_request)
-        if mergeable is not None and state not in waiting_states:
+        if state == "changed" or (
+            mergeable is not None and state not in waiting_states
+        ):
             break
         if attempt + 1 < MERGE_STATE_ATTEMPTS:
             gateway.sleep(MERGE_STATE_INTERVAL_SECONDS)
@@ -3704,37 +3843,145 @@ def mergeable_states(waived: bool) -> frozenset[str]:
     return MERGEABLE_STATES
 
 
-def final_merge_state(
-    gateway: GitHubGateway, pull_request: PullRequest, waived: bool
-) -> str:
-    """The merge state of a pull request right after the bot set its gate
-    green. GitHub can answer blocked from before the gate turned green, so the
-    bot asks again while it does, unless an admin waives an approval or a
-    required check of the pull request (`waived`), which keeps it blocked."""
-    waiting = (
-        {MERGE_STATE_UNKNOWN} if waived else {MERGE_STATE_UNKNOWN, MERGE_STATE_BLOCKED}
-    )
-    return computed_merge_state(gateway, pull_request, waiting)[1]
+def preflight(
+    gateway: GitHubGateway,
+    state: SetState,
+    reports: Mapping[str, PullRequestReport],
+    gate: Gate,
+    remaining: Sequence[PullRequest],
+) -> list[str]:
+    """Confirm every outstanding merge against the exact set the user requested.
+    A retry may have a shorter list, but never new heads, bases or waivers."""
+    gateway.refresh_protection()
+    reasons = []
+    for pr in remaining:
+        previous = reports[pr.label]
+        fresh = read_report(gateway, state, pr, previous)
+        if fresh.gate != gate:
+            reasons.append(
+                f"The merge-set status of {pr.label} does not confirm this run."
+            )
+        reasons.extend(
+            block.text
+            for block in pull_request_blockers(fresh)
+            if not block.waived_for_admins
+        )
+        waiver = admin_waiver(fresh)
+        if waiver != admin_waiver(previous):
+            reasons.append(
+                f"The approval or required checks of {pr.label} changed. Refresh the set."
+            )
+        rules = gateway.branch_rules(pr.repository)
+        if (
+            pr.repository.merge_method not in rules.allowed_methods
+            or not gateway.allows_merge_method(pr.repository)
+        ):
+            reasons.append(
+                f"{pr.label} does not allow the configured merge method `{pr.repository.merge_method.value}`."
+            )
+        if waiver.approval and not rules.approval_rulesets:
+            reasons.append(
+                f"GitHub requires an approval for {pr.label} but the bot cannot verify the bypass."
+            )
+        if fresh.merge_state == "changed":
+            continue
+        if fresh.merge_state not in mergeable_states(waiver.waives_anything):
+            reasons.append(
+                f"GitHub does not merge {pr.label} yet: its merge state is `{fresh.merge_state}`."
+            )
+        elif fresh.merge_state == MERGE_STATE_BLOCKED and rules.unverified:
+            reasons.append(
+                f"{pr.label} is blocked. The bot cannot verify {', '.join(rules.unverified)} under an admin waiver."
+            )
+
+    # Re-read membership last. The merge endpoint checks only the head of
+    # the individual pull request it is about to merge.
+    current = read_set(gateway, state.name)
+    if current.members != state.members[-len(remaining) :]:
+        reasons.append(
+            "Set membership, a branch or a pull request changed during the checks. Refresh the set."
+        )
+    return reasons
+
+
+# API failures and malformed responses must leave confirmed merges in the
+# report. Other programming errors still propagate to the workflow.
+MERGE_ERRORS = (
+    MergeSetError,
+    resolve.ResolveError,
+    OSError,
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+)
 
 
 def merge_in_order(
-    gateway: GitHubGateway, set_name: str, pull_requests: Sequence[PullRequest]
+    gateway: GitHubGateway,
+    state: SetState,
+    pull_requests: Sequence[PullRequest],
+    reports: Mapping[str, PullRequestReport],
+    gate: Gate,
 ) -> MergeOutcome:
-    """Merge the pull requests one after the other, and stop at the first one
-    GitHub does not merge."""
-    merged = []
-    for index, pull_request in enumerate(pull_requests):
+    """Reconcile a possible transient rejection once, without replaying
+    merges that GitHub already committed."""
+
+    def recheck(index: int) -> list[str]:
         try:
-            commit = gateway.merge(
-                pull_request, merge_commit(set_name, pull_request, pull_requests)
+            return preflight(gateway, state, reports, gate, pull_requests[index:])
+        except MERGE_ERRORS as error:
+            # A failed read or malformed response must not discard the
+            # confirmations for earlier members.
+            warn(f"Set recheck failed ({type(error).__name__}).")
+            return ["GitHub could not confirm the remaining set."]
+
+    merged = []
+    recheck_next = False
+    for index, pr in enumerate(pull_requests):
+        message = merge_commit(state.name, pr, pull_requests)
+        try:
+            if recheck_next:
+                reasons = recheck(index)
+                if reasons:
+                    raise MergeRefused(
+                        f"Stopped before attempting this merge. {' '.join(reasons)}"
+                    )
+                recheck_next = False
+            try:
+                commit = gateway.merge(pr, message)
+            except MergeRefused as refusal:
+                if not refusal.retryable:
+                    raise
+                warn(
+                    f"{pr.label} merge refused. Rechecking the remaining set. {refusal}"
+                )
+                gateway.sleep(MERGE_STATE_INTERVAL_SECONDS)
+                reasons = recheck(index)
+                # A timed-out PUT can finish during the recheck, including
+                # when the recheck itself fails or observes a changed set.
+                reason = str(refusal)
+                if reasons:
+                    reason += f" Retry stopped. {' '.join(reasons)}"
+                commit = gateway.merged_commit(pr, reason)
+                if commit is not None:
+                    recheck_next = True
+                elif reasons:
+                    raise MergeRefused(reason) from refusal
+                else:
+                    commit = gateway.merge(pr, message)
+        except MERGE_ERRORS as error:
+            reason = (
+                str(error)
+                if isinstance(error, MergeRefused)
+                else f"Could not confirm the merge ({type(error).__name__}). Check the pull request before resuming."
             )
-        except MergeRefused as refusal:
             return MergeOutcome(
                 merged=tuple(merged),
-                failure=MergeFailure(pull_request, str(refusal)),
+                failure=MergeFailure(pr, reason),
                 not_tried=tuple(pull_requests[index + 1 :]),
             )
-        merged.append(MergedPullRequest(pull_request, commit))
+        merged.append(MergedPullRequest(pr, commit))
     return MergeOutcome(tuple(merged), None, ())
 
 
@@ -3743,11 +3990,24 @@ def block_again(
     set_name: str,
     pull_requests: Sequence[PullRequest],
     dashboards: Mapping[str, Dashboard],
-) -> None:
+) -> str | None:
+    """Try every gate and preserve the merge outcome even on cleanup failure."""
+    failures = []
     for pull_request in pull_requests:
-        gateway.post_gate(
-            pull_request, member_gate(set_name, dashboard_url(dashboards, pull_request))
-        )
+        pending = member_gate(set_name, dashboard_url(dashboards, pull_request))
+        try:
+            try:
+                gateway.post_gate(pull_request, pending)
+            except ApiError:
+                set_gate(gateway, pull_request, pending)
+        except MERGE_ERRORS as error:
+            warn(
+                f"Gate restoration for {pull_request.label} failed ({type(error).__name__})."
+            )
+            failures.append(pull_request.label)
+    if failures:
+        return f"Failed to restore merge-set status on {', '.join(failures)}. Check the gates before resuming."
+    return None
 
 
 def merge_the_set(
@@ -3758,7 +4018,7 @@ def merge_the_set(
     request: Request,
     requesters: Sequence[str],
     run_url: str,
-) -> None:
+) -> MergeFailure | None:
     asked_on = request.dashboard.pull_request
     admin = is_admin_of_the_set(
         state, permissions_in_the_set(gateway, state, request.requester)
@@ -3777,35 +4037,38 @@ def merge_the_set(
         pull_request.label: admin_waiver(reports[pull_request.label])
         for pull_request in pull_requests
     }
-    for pull_request in pull_requests:
-        gateway.post_gate(
-            pull_request, merging_gate(state.name, request.requester, run_url)
+    gate = merging_gate(state.name, request.requester, run_url)
+    pending = []
+    outcome = None
+    try:
+        for pull_request in pull_requests:
+            # A lost response can still mean the gate turned green.
+            pending.append(pull_request)
+            gateway.post_gate(pull_request, gate)
+        reasons = preflight(gateway, state, reports, gate, pull_requests)
+        if not reasons:
+            outcome = merge_in_order(gateway, state, pull_requests, reports, gate)
+            if outcome.failure:
+                warn(
+                    f"Merge stopped at {outcome.failure.pull_request.label}. {outcome.failure.reason}"
+                )
+    finally:
+        restore_error = block_again(
+            gateway,
+            state.name,
+            pending if outcome is None else outcome.unmerged,
+            dashboards,
         )
-    merge_states = [
-        (
-            pull_request,
-            final_merge_state(
-                gateway, pull_request, waivers[pull_request.label].waives_anything
-            ),
-        )
-        for pull_request in pull_requests
-    ]
-    unmergeable = [
-        (pull_request, merge_state)
-        for pull_request, merge_state in merge_states
-        if merge_state
-        not in mergeable_states(waivers[pull_request.label].waives_anything)
-    ]
-    if unmergeable:
-        block_again(gateway, state.name, pull_requests, dashboards)
+    if outcome is None:
+        if restore_error:
+            reasons.append(restore_error)
         gateway.create_comment(
-            asked_on,
-            render_refusal(requesters, state.name, unmergeable_reasons(unmergeable)),
+            asked_on, render_refusal(requesters, state.name, reasons)
         )
-        return
-    outcome = merge_in_order(gateway, state.name, pull_requests)
-    block_again(gateway, state.name, outcome.unmerged, dashboards)
-    report = render_merge_report(state.name, requesters, outcome, waivers)
+        return MergeFailure(asked_on, restore_error) if restore_error else None
+    report = render_merge_report(
+        state.name, requesters, outcome, waivers, restore_error
+    )
     # The merged pull requests of the set get the report too: a box ticked on
     # the dashboard of one of them asked for the merge.
     for pull_request in [*pull_requests, *state.merged_pull_requests()]:
@@ -3819,6 +4082,11 @@ def merge_the_set(
         dashboards,
         render_merged_dashboard(state, outcome),
     )
+    if restore_error and outcome.failure:
+        return replace(
+            outcome.failure, reason=f"{outcome.failure.reason} {restore_error}"
+        )
+    return outcome.failure
 
 
 def rerun_out_of_date(
@@ -3988,7 +4256,7 @@ def handle_requests(
     dashboards: Mapping[str, Dashboard],
     requests: Sequence[Request],
     run_url: str,
-) -> None:
+) -> MergeFailure | None:
     """Act on each action once, for the first user who asked for it and whom
     the bot acts for: for Merge and Re-run, an admin of every repository of
     the set or the user who opened every pull request of the set and has write
@@ -4055,7 +4323,7 @@ def handle_requests(
                     gateway, state, reports, allowed[0], requesters
                 )
             case Action.MERGE:
-                merge_the_set(
+                return merge_the_set(
                     gateway, state, reports, dashboards, allowed[0], requesters, run_url
                 )
 
@@ -4176,14 +4444,52 @@ def sync(gateway: GitHubGateway, event: Event, run_url: str) -> None:
     # A set that is alone has no box: its pull request merges by its own
     # merge button.
     requests = [] if state.is_alone else read_requests(gateway, dashboards)
+    failure = None
     if requests:
-        handle_requests(gateway, state, dashboards, requests, run_url)
+        # Consume each merge request before opening the gates. If a comment
+        # changed, leave all requests to the sync for that edit.
+        merges = [
+            request.dashboard for request in requests if request.action is Action.MERGE
+        ]
+        if any(gateway.comment_body(d) != d.body for d in merges):
+            return
+        consumed = []
+        try:
+            for dashboard in merges:
+                body = TICKED_BOX.sub(
+                    r"- [ ] <!-- merge-set:\g<action> -->", dashboard.body
+                )
+                # A write may succeed even if we lose its response.
+                consumed.append(dashboard.pull_request)
+                gateway.update_comment(dashboard, body)
+                dashboards[dashboard.pull_request.label] = replace(dashboard, body=body)
+            failure = handle_requests(gateway, state, dashboards, requests, run_url)
+        except MERGE_ERRORS:
+            for pr in consumed:
+                try:
+                    gateway.create_comment(
+                        pr,
+                        f"The [merge-set run]({run_url}) stopped with an error. "
+                        "Check the status of every pull request and any other requested "
+                        "actions before requesting another merge.\n",
+                    )
+                except MERGE_ERRORS as error:
+                    warn(f"Could not notify {pr.label} ({type(error).__name__}).")
+            raise
         previous = set(state.open_pull_requests())
         state = read_set(gateway, set_name)
         dismiss_stale_approvals(
             gateway, [pr for pr in state.open_pull_requests() if pr not in previous]
         )
-    publish(gateway, state, dashboards)
+    if failure is None:
+        publish(gateway, state, dashboards)
+        return
+    message = f"The merge stopped at {failure.pull_request.label}. {failure.reason}"
+    try:
+        publish(gateway, state, dashboards)
+    except MergeSetError as error:
+        raise MergeSetError(f"{message} Dashboard refresh failed. {error}") from error
+    raise MergeSetError(message)
 
 
 # The relay -------------------------------------------------------------------

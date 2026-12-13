@@ -114,6 +114,7 @@ def pull_request(repository, number=1, **changes):
         "head_commit": commit(repository),
         "head_branch": SET_NAME,
         "base_branch": repository.integration_branch,
+        "base_commit": commit(repository, "base"),
         "from_fork": False,
     }
     fields.update(changes)
@@ -993,7 +994,11 @@ def rest_pull_request_item(**changes):
             "ref": SET_NAME,
             "repo": {"full_name": "Peppy-bot/nodes-hub"},
         },
-        "base": {"ref": "main", "repo": {"full_name": "Peppy-bot/nodes-hub"}},
+        "base": {
+            "ref": "main",
+            "sha": commit(NODES_HUB, "base"),
+            "repo": {"full_name": "Peppy-bot/nodes-hub"},
+        },
     }
     item.update(changes)
     return item
@@ -3156,6 +3161,12 @@ class FakeGitHub:
             return answers.pop(0)
         return answers[0]
 
+    def refresh_protection(self):
+        pass
+
+    def allows_merge_method(self, repository):
+        return True
+
     def branch_rules(self, repository):
         return self.rules[repository.name]
 
@@ -3253,6 +3264,12 @@ class FakeGitHub:
         )
         if pr.label not in self.codeowner_pulls:
             self.decisions[pr.label] = ReviewDecision.APPROVED
+
+    def merged_commit(self, pr, reason):
+        current = self.pull_request(pr.repository, pr.number)
+        if current.merged:
+            return f"{pr.repository.name}-merge".encode().hex()[:40].ljust(40, "0")
+        return None
 
     def merge(self, pr, commit):
         self.test.assertEqual(
@@ -3703,9 +3720,329 @@ class SyncMerge(unittest.TestCase):
         self.assertEqual(self.github.reports_on(self.nodes), [])
         self.assertEqual(merge_set.ticked_actions(comment.body), [])
 
+    def test_an_admin_waiver_does_not_cover_another_unverified_rule(self):
+        self.github.make_admin("alice")
+        self.leave_unapproved(self.contracts)
+        self.github.rules["contracts-hub"] = merge_set.parse_branch_rules(
+            [
+                {
+                    "type": "pull_request",
+                    "ruleset_id": APPROVAL_RULESET,
+                    "parameters": {"required_approving_review_count": 1},
+                },
+                {"type": "required_deployments", "ruleset_id": 123},
+            ]
+        )
+        self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn("required_deployments", self.github.reports_on(self.nodes)[0])
+
+    def test_a_disallowed_method_on_the_last_pull_stops_the_whole_set(self):
+        self.github.rules["contracts-hub"] = merge_set.parse_branch_rules(
+            [
+                {
+                    "type": "pull_request",
+                    "ruleset_id": 1,
+                    "parameters": {"allowed_merge_methods": ["squash"]},
+                }
+            ]
+        )
+        self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn(
+            "contracts-hub#9 does not allow", self.github.reports_on(self.nodes)[0]
+        )
+
+    def test_an_unconfirmed_gate_blocks_an_admin_before_the_first_merge(self):
+        self.github.make_admin("alice")
+        self.leave_unapproved(self.contracts)
+        post = self.github.post_gate
+
+        def delayed(pr, gate):
+            if pr != self.contracts or gate.state != "success":
+                post(pr, gate)
+
+        with patch.object(self.github, "post_gate", delayed):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn(
+            "status of contracts-hub#9 does not confirm",
+            self.github.reports_on(self.nodes)[0],
+        )
+        self.assertEqual(self.github.gate(self.peppy).state, "pending")
+
+    def test_a_new_required_check_failure_is_not_hidden_by_an_admin_waiver(self):
+        self.github.make_admin("alice")
+        self.leave_unapproved(self.contracts)
+
+        def fail_check():
+            self.github.check_runs_of[("contracts-hub", self.contracts.head_commit)] = [
+                CheckRun(2, "test", 15368, True, "failure")
+            ]
+
+        with patch.object(self.github, "refresh_protection", fail_check):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn(
+            "required check `test` of contracts-hub#9 failed",
+            self.github.reports_on(self.nodes)[0],
+        )
+
+    def test_a_branch_joining_the_set_stops_every_merge(self):
+        with patch.object(
+            self.github,
+            "refresh_protection",
+            lambda: self.github.open_pull_request(PLATFORM, 17),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn("Set membership", self.github.reports_on(self.nodes)[0])
+
+    def test_an_approval_with_no_known_bypass_must_not_be_waived(self):
+        self.github.make_admin("alice")
+        self.leave_unapproved(self.contracts)
+        self.github.rules["contracts-hub"] = replace(RULES, approval_rulesets=())
+        self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn("cannot verify the bypass", self.github.reports_on(self.nodes)[0])
+
+    def test_a_moved_base_stops_the_set_before_any_merge(self):
+        def advance_base():
+            self.github.pulls["contracts-hub"][0] = replace(
+                self.contracts, base_commit="c" * 40
+            )
+
+        with patch.object(self.github, "refresh_protection", advance_base):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertIn(
+            "changed during the checks", self.github.reports_on(self.nodes)[0]
+        )
+
+    def test_a_gate_write_that_loses_its_response_restores_every_opened_gate(self):
+        post = self.github.post_gate
+
+        def lost_response(pr, gate):
+            post(pr, gate)
+            if pr == self.nodes and gate.state == "success":
+                raise ApiError("POST gate", None, "timeout")
+
+        with (
+            patch.object(self.github, "post_gate", lost_response),
+            self.assertRaises(ApiError),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        for pr in (self.peppy, self.nodes, self.contracts):
+            self.assertEqual(self.github.gate(pr).state, "pending")
+
+        self.assertIn(RUN_URL, self.github.reports_on(self.nodes)[0])
+
+    def test_a_failure_after_consuming_multiple_requests_notifies_each_requester(self):
+        self.github.make_admin("bob")
+        for pr, login in [(self.peppy, "alice"), (self.nodes, "bob")]:
+            self.github.tick(self.github.comments_on(pr)[0], Action.MERGE, login)
+        with (
+            patch.object(
+                merge_set, "read_reports", side_effect=ApiError("GET", 503, "offline")
+            ),
+            self.assertRaisesRegex(ApiError, "offline"),
+        ):
+            sync(self.github)
+        for pr in (self.peppy, self.nodes):
+            (report,) = self.github.reports_on(pr)
+            self.assertIn(RUN_URL, report)
+            self.assertIn("stopped with an error", report)
+        sync(self.github)
+        self.assertEqual(self.github.merged, [])
+
+    def test_a_notification_failure_keeps_the_original_error(self):
+        with (
+            patch.object(
+                self.github,
+                "refresh_protection",
+                side_effect=ApiError("GET", 503, "offline"),
+            ),
+            patch.object(
+                self.github,
+                "create_comment",
+                side_effect=ApiError("POST", 403, "unavailable"),
+            ),
+            self.assertRaisesRegex(ApiError, "offline"),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+
+    def test_a_cleanup_error_does_not_leave_later_gates_green(self):
+        post = self.github.post_gate
+
+        def fail_first(pr, gate):
+            if pr == self.peppy and gate.state == "pending":
+                raise ApiError("POST gate", 503, "offline")
+            post(pr, gate)
+
+        self.github.merge_states[self.contracts.label] = [(True, "blocked")]
+        with (
+            patch.object(self.github, "post_gate", fail_first),
+            self.assertRaisesRegex(MergeSetError, "restore.*peppy#512"),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        for pr in (self.nodes, self.contracts):
+            self.assertEqual(self.github.gate(pr).state, "pending")
+
+    def test_late_merge_is_recorded_even_when_the_recheck_fails(self):
+        merge = self.github.merge
+        attempts = []
+
+        def delayed(pr, message):
+            attempts.append(pr)
+            commit = merge(pr, message)
+            if pr == self.nodes:
+                raise MergeRefused("timeout", retryable=True)
+            return commit
+
+        with (
+            patch.object(self.github, "merge", delayed),
+            patch.object(
+                self.github,
+                "refresh_protection",
+                side_effect=[None, TypeError("bad response"), None],
+            ),
+        ):
+            self.tick_merge()
+        self.assertEqual(attempts, [self.peppy, self.nodes, self.contracts])
+        self.assertEqual(self.github.gate(self.nodes).state, "success")
+        self.assertIn("nodes-hub#88 merged as", self.github.reports_on(self.peppy)[0])
+
+    def test_withdrawn_merge_request_is_not_executed(self):
+        comment = self.github.comments_on(self.nodes)[0]
+        self.github.edits_during_the_run[comment.id] = comment.body
+        self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertEqual(self.github.gate(self.peppy).state, "pending")
+
+    def test_a_late_merge_does_not_hide_a_new_blocker_on_the_remaining_pull(self):
+        merge = self.github.merge
+
+        def delayed(pr, message):
+            commit = merge(pr, message)
+            if pr == self.nodes:
+                self.github.decisions[self.contracts.label] = (
+                    ReviewDecision.CHANGES_REQUESTED
+                )
+                raise MergeRefused("timeout", retryable=True)
+            return commit
+
+        with (
+            patch.object(self.github, "merge", delayed),
+            self.assertRaisesRegex(MergeSetError, "stopped at contracts-hub#9"),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.gate(self.nodes).state, "success")
+        self.assertEqual(
+            [label for label, _ in self.github.merged],
+            [self.peppy.label, self.nodes.label],
+        )
+        report = self.github.reports_on(self.peppy)[0]
+        self.assertIn("nodes-hub#88 merged as", report)
+        self.assertIn("requested changes on contracts-hub#9", report)
+
+    def test_a_failed_restore_does_not_lose_a_partial_report_or_replay_the_tick(self):
+        post = self.github.post_gate
+
+        def failed_restore(pr, gate):
+            if pr == self.nodes and gate.state == "pending":
+                raise ApiError("POST gate", 503, "offline")
+            post(pr, gate)
+
+        self.github.merge_refusals[self.nodes.label] = "Base branch was modified."
+        with (
+            patch.object(self.github, "post_gate", failed_restore),
+            self.assertRaises(MergeSetError),
+        ):
+            self.tick_merge(pr=self.contracts)
+        for pr in (self.peppy, self.nodes, self.contracts):
+            report = self.github.reports_on(pr)[0]
+            self.assertIn("peppy#512 merged as", report)
+            self.assertIn("Base branch was modified.", report)
+            self.assertIn("Failed to restore merge-set status on nodes-hub#88", report)
+            self.assertNotIn("blocked again", report)
+        self.assertEqual(
+            merge_set.ticked_actions(self.github.dashboard_body(self.contracts)), []
+        )
+        self.github.merge_refusals.clear()
+        sync(self.github)
+        self.assertEqual([label for label, _ in self.github.merged], [self.peppy.label])
+
+    def test_a_changed_pull_request_explains_the_blocker_on_the_dashboard(self):
+        self.github.merge_states[self.contracts.label] = [(None, "changed")]
+        sync(self.github)
+        body = self.github.dashboard_body(self.contracts)
+        self.assertIn("contracts-hub#9 changed during the merge checks", body)
+        self.assertNotIn("has not yet computed", body)
+
+    def test_transient_refusal_rechecks_the_remainder_without_replaying_a_merge(self):
+        self.github.make_admin("alice")
+        self.leave_unapproved(self.peppy, self.nodes, self.contracts)
+        merge = self.github.merge
+        attempts = []
+
+        def transient(pr, message):
+            attempts.append(pr)
+            if pr == self.nodes and attempts.count(pr) == 1:
+                raise MergeRefused("Protected branch update failed", retryable=True)
+            return merge(pr, message)
+
+        with patch.object(self.github, "merge", transient):
+            self.tick_merge()
+        self.assertEqual(attempts, [self.peppy, self.nodes, self.nodes, self.contracts])
+        self.assertEqual(len(self.github.merged), 3)
+        self.assertEqual(self.github.sleeps, [merge_set.MERGE_STATE_INTERVAL_SECONDS])
+
+    def test_a_changed_review_stops_the_retry_and_blocks_the_remainder(self):
+        merge = self.github.merge
+
+        def transient(pr, message):
+            if pr == self.nodes:
+                self.github.decisions[self.contracts.label] = (
+                    ReviewDecision.CHANGES_REQUESTED
+                )
+                raise MergeRefused("Protected branch update failed", retryable=True)
+            return merge(pr, message)
+
+        with (
+            patch.object(self.github, "merge", transient),
+            self.assertRaisesRegex(MergeSetError, "Retry stopped.*requested changes"),
+        ):
+            self.tick_merge()
+        self.assertEqual([label for label, _ in self.github.merged], [self.peppy.label])
+        for pr in (self.nodes, self.contracts):
+            self.assertEqual(self.github.gate(pr).state, "pending")
+            self.assertIn(
+                "requested changes on contracts-hub#9", self.github.reports_on(pr)[0]
+            )
+
+    def test_a_persistent_rejection_fails_the_run_after_one_retry(self):
+        with (
+            patch.object(
+                self.github,
+                "merge",
+                side_effect=MergeRefused("Rejected", retryable=True),
+            ) as merge,
+            self.assertRaisesRegex(MergeSetError, "stopped at peppy#512"),
+        ):
+            self.tick_merge()
+        self.assertEqual(merge.call_count, 2)
+        self.assertEqual(self.github.gate(self.peppy).state, "pending")
+        self.assertEqual(
+            merge_set.ticked_actions(self.github.dashboard_body(self.nodes)), []
+        )
+
     def test_a_merge_that_github_refuses_part_way_stops_and_reports(self):
         self.github.merge_refusals[self.nodes.label] = "Base branch was modified."
-        self.tick_merge()
+        with self.assertRaisesRegex(merge_set.MergeSetError, "stopped at nodes-hub#88"):
+            self.tick_merge()
         self.assertEqual([label for label, _ in self.github.merged], ["peppy#512"])
         (report_text,) = self.github.reports_on(self.contracts)
         self.assertIn(
@@ -3750,7 +4087,10 @@ class SyncMerge(unittest.TestCase):
 
     def test_the_pull_request_left_alone_by_a_partial_merge_merges_on_its_own(self):
         self.github.merge_refusals[self.contracts.label] = "Base branch was modified."
-        self.tick_merge()
+        with self.assertRaisesRegex(
+            merge_set.MergeSetError, "stopped at contracts-hub#9"
+        ):
+            self.tick_merge()
         self.assertEqual(
             self.github.gates(self.contracts)[-1], merge_set.alone_gate(SET_NAME)
         )
@@ -5197,13 +5537,103 @@ class Gateway(unittest.TestCase):
                 gateway = gateway_of(FakeApi({("GET", path): answer}))
                 self.assertEqual(gateway.branch_head(NODES_HUB, SET_NAME), expected)
 
+    def test_the_repository_must_allow_the_configured_merge_method(self):
+        settings = {
+            "mergeCommitAllowed": False,
+            "squashMergeAllowed": True,
+            "isArchived": False,
+        }
+        api = FakeApi(
+            {
+                ("GRAPHQL", json.dumps({"name": repo.name, "owner": "Peppy-bot"})): {
+                    "repository": settings
+                }
+                for repo in (NODES_HUB, PLATFORM)
+            }
+        )
+        gateway = gateway_of(api)
+        self.assertFalse(gateway.allows_merge_method(NODES_HUB))
+        self.assertTrue(gateway.allows_merge_method(PLATFORM))
+        settings["isArchived"] = True
+        self.assertFalse(gateway.allows_merge_method(PLATFORM))
+
+    def test_a_protection_failure_preserves_details_and_retries_only_generic_refusals(
+        self,
+    ):
+        path = "/repos/Peppy-bot/nodes-hub/pulls/88"
+        for status, details, retry in [
+            (405, [], True),
+            (405, [{"message": "Check test is pending."}], False),
+            (403, [], False),
+        ]:
+            response = {"message": "Protected branch update failed", "errors": details}
+            error = merge_set.urllib.error.HTTPError(
+                path,
+                status,
+                "refused",
+                {"X-GitHub-Request-Id": "R:123"},
+                io.BytesIO(json.dumps(response).encode()),
+            )
+            gateway = gateway_of(merge_set.GitHubApi("token"))
+            with (
+                self.subTest(status=status, details=details),
+                patch.object(
+                    merge_set.urllib.request,
+                    "urlopen",
+                    side_effect=[error, io.BytesIO(b'{"merged":false}')],
+                ),
+                self.assertRaises(MergeRefused) as failure,
+            ):
+                gateway.merge(
+                    pull_request(NODES_HUB, 88),
+                    MergeCommit(MergeMethod.MERGE, None, "message"),
+                )
+            self.assertIs(failure.exception.retryable, retry)
+            reason = str(failure.exception)
+            self.assertIn(f"HTTP {status}", reason)
+            self.assertIn("R:123", reason)
+            self.assertIn(
+                "Check test is pending." if details else "rules for main", reason
+            )
+
+    def test_an_uncertain_result_never_triggers_a_second_merge(self):
+        path = "/repos/Peppy-bot/nodes-hub/pulls/88"
+        for answer in (
+            ApiError("GET", 502, "gateway failure"),
+            {**rest_pull_request_item(), "merged": True, "head": {"sha": "other"}},
+        ):
+            api = FakeApi(
+                {
+                    ("PUT", path + "/merge"): ApiError("PUT", 504, "timeout", "R:124"),
+                    ("GET", path): answer,
+                }
+            )
+            with (
+                self.subTest(answer=answer),
+                self.assertRaises(MergeRefused) as failure,
+            ):
+                gateway_of(api).merge(
+                    pull_request(NODES_HUB, 88),
+                    MergeCommit(MergeMethod.MERGE, None, "message"),
+                )
+            self.assertFalse(failure.exception.retryable)
+            self.assertIn("timeout (HTTP 504)", str(failure.exception))
+            self.assertIn("R:124", str(failure.exception))
+
     def test_a_merge_github_refuses_is_checked_against_the_pull_request(self):
         path = "/repos/Peppy-bot/nodes-hub/pulls/88"
         refused = ApiError(
             f"PUT {path}/merge", 405, "Required status check is expected."
         )
         for pull, expected in (
-            ({"merged": True, "merge_commit_sha": "m" * 40}, "m" * 40),
+            (
+                {
+                    **rest_pull_request_item(),
+                    "merged": True,
+                    "merge_commit_sha": "m" * 40,
+                },
+                "m" * 40,
+            ),
             ({"merged": False}, None),
         ):
             with self.subTest(pull=pull):
@@ -5214,7 +5644,8 @@ class Gateway(unittest.TestCase):
                     with self.assertRaises(MergeRefused) as refusal:
                         gateway.merge(pull_request(NODES_HUB, 88), merge_commit)
                     self.assertEqual(
-                        str(refusal.exception), "Required status check is expected."
+                        str(refusal.exception),
+                        "Required status check is expected. (HTTP 405)",
                     )
                 else:
                     self.assertEqual(
@@ -5235,7 +5666,7 @@ class Gateway(unittest.TestCase):
             "state": "open",
             "created_at": "2026-10-26T20:32:00Z",
             "head": {"sha": pr.head_commit, "ref": SET_NAME, "repo": repo},
-            "base": {"ref": "main", "repo": repo},
+            "base": {"ref": "main", "sha": pr.base_commit, "repo": repo},
             "mergeable": True,
             "mergeable_state": "clean",
         }
