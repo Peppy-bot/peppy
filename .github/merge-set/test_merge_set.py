@@ -3265,6 +3265,12 @@ class FakeGitHub:
         if pr.label not in self.codeowner_pulls:
             self.decisions[pr.label] = ReviewDecision.APPROVED
 
+    def merged_commit(self, pr):
+        current = self.pull_request(pr.repository, pr.number)
+        if current.merged:
+            return f"{pr.repository.name}-merge".encode().hex()[:40].ljust(40, "0")
+        return None
+
     def merge(self, pr, commit):
         self.test.assertEqual(
             self.gate(pr).state, "success", f"{pr.label} merged while blocked"
@@ -3847,6 +3853,97 @@ class SyncMerge(unittest.TestCase):
         self.assertEqual(self.github.merged, [])
         for pr in (self.nodes, self.contracts):
             self.assertEqual(self.github.gate(pr).state, "pending")
+
+    def test_late_merge_is_recorded_even_when_the_recheck_fails(self):
+        merge = self.github.merge
+        attempts = []
+
+        def delayed(pr, message):
+            attempts.append(pr)
+            commit = merge(pr, message)
+            if pr == self.nodes:
+                raise MergeRefused("timeout", retryable=True)
+            return commit
+
+        with (
+            patch.object(self.github, "merge", delayed),
+            patch.object(
+                self.github,
+                "refresh_protection",
+                side_effect=[None, TypeError("bad response"), None],
+            ),
+        ):
+            self.tick_merge()
+        self.assertEqual(attempts, [self.peppy, self.nodes, self.contracts])
+        self.assertEqual(self.github.gate(self.nodes).state, "success")
+        self.assertIn("nodes-hub#88 merged as", self.github.reports_on(self.peppy)[0])
+
+    def test_withdrawn_merge_request_is_not_executed(self):
+        comment = self.github.comments_on(self.nodes)[0]
+        self.github.edits_during_the_run[comment.id] = comment.body
+        self.tick_merge()
+        self.assertEqual(self.github.merged, [])
+        self.assertEqual(self.github.gate(self.peppy).state, "pending")
+
+    def test_a_late_merge_does_not_hide_a_new_blocker_on_the_remaining_pull(self):
+        merge = self.github.merge
+
+        def delayed(pr, message):
+            commit = merge(pr, message)
+            if pr == self.nodes:
+                self.github.decisions[self.contracts.label] = (
+                    ReviewDecision.CHANGES_REQUESTED
+                )
+                raise MergeRefused("timeout", retryable=True)
+            return commit
+
+        with (
+            patch.object(self.github, "merge", delayed),
+            self.assertRaisesRegex(MergeSetError, "stopped at contracts-hub#9"),
+        ):
+            self.tick_merge()
+        self.assertEqual(self.github.gate(self.nodes).state, "success")
+        self.assertEqual(
+            [label for label, _ in self.github.merged],
+            [self.peppy.label, self.nodes.label],
+        )
+        report = self.github.reports_on(self.peppy)[0]
+        self.assertIn("nodes-hub#88 merged as", report)
+        self.assertIn("requested changes on contracts-hub#9", report)
+
+    def test_a_failed_restore_does_not_lose_a_partial_report_or_replay_the_tick(self):
+        post = self.github.post_gate
+
+        def failed_restore(pr, gate):
+            if pr == self.nodes and gate.state == "pending":
+                raise ApiError("POST gate", 503, "offline")
+            post(pr, gate)
+
+        self.github.merge_refusals[self.nodes.label] = "Base branch was modified."
+        with (
+            patch.object(self.github, "post_gate", failed_restore),
+            self.assertRaises(MergeSetError),
+        ):
+            self.tick_merge(pr=self.contracts)
+        for pr in (self.peppy, self.nodes, self.contracts):
+            report = self.github.reports_on(pr)[0]
+            self.assertIn("peppy#512 merged as", report)
+            self.assertIn("Base branch was modified.", report)
+            self.assertIn("Failed to restore merge-set status on nodes-hub#88", report)
+            self.assertNotIn("blocked again", report)
+        self.assertEqual(
+            merge_set.ticked_actions(self.github.dashboard_body(self.contracts)), []
+        )
+        self.github.merge_refusals.clear()
+        sync(self.github)
+        self.assertEqual([label for label, _ in self.github.merged], [self.peppy.label])
+
+    def test_a_changed_pull_request_explains_the_blocker_on_the_dashboard(self):
+        self.github.merge_states[self.contracts.label] = [(None, "changed")]
+        sync(self.github)
+        body = self.github.dashboard_body(self.contracts)
+        self.assertIn("contracts-hub#9 changed during the merge checks", body)
+        self.assertNotIn("has not yet computed", body)
 
     def test_transient_refusal_rechecks_the_remainder_without_replaying_a_merge(self):
         self.github.make_admin("alice")
