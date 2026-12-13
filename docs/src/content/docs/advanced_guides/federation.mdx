@@ -502,4 +502,5 @@ In a federated stack, the **coordinator daemon** owns the fleet: it serves `robo
 - **Identity verification:** The coordinator accepts a call from a remote instance as that instance only if the launch actually placed it on that calling machine.
 - **Process reporting:** Every participant daemon reports each local instance process start and exit to the coordinator, so the fleet listing shows every robot's software across all machines.
 - **Routing:** Any daemon target on any participant (such as an MCP server's `fleet` slot on a robot) routes automatically to the coordinator. Calling fleet interfaces directly on a non-coordinator participant is refused with an error naming the coordinator.
-- **CLI forwarding:** `peppy fleet` and `peppy node call` on any machine look up the coordinator from their target daemon's stack listing, so halting from any machine halts the entire federated stack.
+- **Halt or clear the whole stack** from any machine with `peppy stack halt` or `peppy stack clear-halt`. Both commands and the move checks in `peppy node call` reach the coordinator even when `--core-node` names a participant.
+- **Inspect the federation** with `peppy stack list` to query every live core node. The coordinator's section shows copies, leases and the halt. With `--core-node`, the command shows only the named daemon's section.

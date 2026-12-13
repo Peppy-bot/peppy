@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use auth::machine_proof::MachineCertificate;
 use config::consts::{PEPPY_CONFIG_ENV, PEPPY_HOME_ENV};
+use config::namespace::Namespace;
+use daemon_config::daemon_interface::DaemonInterface;
 use daemon_config::peppy_config::{
     ExternalHonezConfig, HonezConfig, MachineCertificatePaths, ManagedHonezConfig, OtlpEndpoint,
     PeppyConfig,
@@ -19,6 +22,8 @@ use log_export::test_support::{OtlpReceiver, ReceivedRecord};
 use node_stack::action_log::restart_separator;
 use node_stack::action_log::test_support::time_of;
 use peppy::test_support::CACHED_BUILD_REUSE_PREFIX;
+use peppy_codec::consumer::{ConsumerIdentity, MemberBinding, ServiceClient};
+use peppylib::{MessengerHandle, SessionScope, messaging::ProducerRef};
 use pmi::{HonezAdapter, HonezNetProtocol, RouterId, render_router_config};
 use testcontainers::GenericBuildableImage;
 use testcontainers::bollard::Docker;
@@ -2035,14 +2040,18 @@ fn holds_instance(stack: &str, instance_id: &str) -> bool {
         .any(|cell| cell.trim() == instance_id)
 }
 
-/// The coordinator's section of a `stack list --json` report.
-fn coordinator_section(listed: &str, core_node: &str) -> serde_json::Value {
+/// The exec output includes stderr after the JSON document on stdout.
+fn stack_report(listed: &str) -> serde_json::Value {
     let document = listed
         .lines()
         .find(|line| line.starts_with('{'))
         .unwrap_or_else(|| panic!("missing stack JSON: {listed}"));
-    let report: serde_json::Value = serde_json::from_str(document).unwrap();
-    report["core_nodes"]
+    serde_json::from_str(document).unwrap()
+}
+
+/// The section for one daemon in a `stack list --json` report.
+fn coordinator_section(listed: &str, core_node: &str) -> serde_json::Value {
+    stack_report(listed)["core_nodes"]
         .as_array()
         .unwrap()
         .iter()
@@ -2408,7 +2417,7 @@ struct Federation {
     cloud: Daemon,
     robot_core_node: String,
     cloud_core_node: String,
-    _substrate: Substrate,
+    substrate: Substrate,
 }
 
 async fn start_federation(prefix: &str) -> Federation {
@@ -2450,7 +2459,7 @@ async fn start_federation_exporting_to(
         cloud,
         robot_core_node: "cn-robot".to_owned(),
         cloud_core_node: "cn-cloud".to_owned(),
-        _substrate: substrate,
+        substrate,
     }
 }
 
@@ -7154,24 +7163,70 @@ async fn a_launch_places_a_copy_and_its_part_on_two_stations() {
         .await;
 }
 
-/// The fleet of a federated launch as `peppy fleet list --json` on `daemon`
-/// gives it.
-async fn fleet_listing(daemon: &Daemon) -> serde_json::Value {
-    let listed = require_success(
-        daemon.peppy(&["fleet", "list", "--json"]).await,
-        "fleet list",
-    );
-    parsed_fleet_listing(&listed)
+fn assert_participant_status(report: &str, core_node: &str) {
+    let participant = coordinator_section(report, core_node);
+    for field in ["halted", "halted_by", "leases"] {
+        assert_eq!(
+            participant.get(field),
+            Some(&serde_json::Value::Null),
+            "{participant}"
+        );
+    }
 }
 
-/// The fleet listing that the output `listed` of `peppy fleet list --json`
-/// holds.
-fn parsed_fleet_listing(listed: &str) -> serde_json::Value {
-    let document = listed
-        .lines()
-        .find(|line| line.starts_with('{'))
-        .unwrap_or_else(|| panic!("missing fleet JSON: {listed}"));
-    serde_json::from_str(document).unwrap()
+/// A read-only client on the test host. The fleet listing carries the
+/// process state of each robot, which the CLI does not expose.
+async fn fleet_reader(port: u16) -> (MessengerHandle, ConsumerIdentity) {
+    let identity = ConsumerIdentity {
+        core_node: "cn-observer".into(),
+        instance_id: "observer_inst".into(),
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let files = machine_certificates()
+        .ca
+        .write_machine(directory.path(), &identity.core_node);
+    let machine = MachineCertificate::of_operator(
+        &files.certificate,
+        &files.private_key,
+        &files.trust_anchor,
+    )
+    .unwrap();
+    let namespace = Namespace::local();
+    let boot = pmi::ClientKey::generate();
+    let credential = machine.boot_credential(
+        namespace.as_str(),
+        &identity.core_node,
+        "observer-boot",
+        &boot.public_key(),
+    );
+    let client = pmi::ClientKey::generate();
+    let proof = credential.client_proof(&identity.instance_id, &client.public_key(), &boot);
+    let signer = pmi::ClientCredential::new(client, Some(proof)).into_signer();
+    let handle = MessengerHandle::connect("127.0.0.1", port)
+        .scope(SessionScope::Namespace(namespace))
+        .await
+        .unwrap()
+        .signing_calls_with(signer);
+    (handle, identity)
+}
+
+async fn fleet_listing(
+    reader: &(MessengerHandle, ConsumerIdentity),
+    coordinator: &ProducerRef,
+) -> serde_json::Value {
+    let contract = DaemonInterface::RobotLeases.document();
+    ServiceClient::of_contract(contract, "list")
+        .unwrap()
+        .call(
+            &reader.0,
+            &reader.1,
+            &MemberBinding::of_contract(contract, "list").unwrap(),
+            coordinator,
+            &serde_json::json!({}),
+            TIMEOUT,
+        )
+        .await
+        .expect("robot_leases.list on the coordinator")
 }
 
 /// The daemon of the coordinator serves the fleet of a federated launch: the
@@ -7190,7 +7245,18 @@ async fn the_coordinator_serves_the_fleet_of_a_federated_launch_on_every_machine
         "join a copy on the cloud machine",
     );
 
-    let listed = fleet_listing(&federation.cloud).await;
+    let report = federation
+        .cloud
+        .stack_list_json("inspect the stack from the participant")
+        .await;
+    let section = coordinator_section(&report, robot);
+    assert_eq!(section["halted"], false, "{section}");
+    assert_eq!(section["leases"], serde_json::json!([]), "{section}");
+    assert_participant_status(&report, cloud);
+
+    let coordinator = ProducerRef::new(robot, section["instance_id"].as_str().unwrap());
+    let reader = fleet_reader(federation.substrate.router.port).await;
+    let listed = fleet_listing(&reader, &coordinator).await;
     assert_eq!(
         listed["core_node"], robot,
         "the coordinator answers: {listed}"
@@ -7201,11 +7267,42 @@ async fn the_coordinator_serves_the_fleet_of_a_federated_launch_on_every_machine
     assert_eq!(alpha["software"], "running", "{listed}");
 
     require_success(
-        federation.cloud.peppy(&["fleet", "halt"]).await,
+        federation.cloud.peppy(&["stack", "halt"]).await,
         "halt the stack from the cloud machine",
     );
-    let halted = fleet_listing(&federation.robot).await;
+    let report = federation
+        .robot
+        .stack_list_json("inspect the halt on the coordinator")
+        .await;
+    let halted = coordinator_section(&report, robot);
     assert_eq!(halted["halted"], true, "{halted}");
+    assert!(
+        halted["halted_by"].as_str().unwrap().contains(cloud),
+        "{halted}"
+    );
+    assert_eq!(halted["leases"], serde_json::json!([]), "{halted}");
+    let output = require_success(federation.cloud.stack_list(None).await, "show the halt");
+    assert!(output.contains("HALTED by "), "{output}");
+    assert!(
+        output.lines().any(|line| line.starts_with("HALTED: ")),
+        "{output}"
+    );
+
+    let target = require_success(
+        federation
+            .robot
+            .peppy(&["stack", "list", "--json", "--core-node", cloud])
+            .await,
+        "inspect just the participant",
+    );
+    assert_participant_status(&target, cloud);
+    assert_eq!(
+        stack_report(&target)["core_nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     require_success(
         federation
@@ -7214,20 +7311,26 @@ async fn the_coordinator_serves_the_fleet_of_a_federated_launch_on_every_machine
             .await,
         "stop the arm of alpha on the cloud machine",
     );
-    wait_for_listing_within(
-        &federation.robot,
-        &["fleet", "list", "--json"],
-        "the software of alpha to stop",
-        TIMEOUT,
-        |listed| parsed_fleet_listing(listed)["robots"][0]["software"] == "stopped",
-    )
-    .await;
+    tokio::time::timeout(TIMEOUT, async {
+        while fleet_listing(&reader, &coordinator).await["robots"][0]["software"] != "stopped" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the participant reports that alpha stopped");
 
     require_success(
-        federation.robot.peppy(&["fleet", "clear-halt"]).await,
-        "clear the halt on the coordinator",
+        federation
+            .robot
+            .peppy(&["stack", "clear-halt", "--core-node", cloud])
+            .await,
+        "clear the halt through the participant",
     );
-    assert_eq!(fleet_listing(&federation.cloud).await["halted"], false);
+    let report = federation
+        .cloud
+        .stack_list_json("observe the cleared halt")
+        .await;
+    assert_eq!(coordinator_section(&report, robot)["halted"], false);
 }
 
 /// The node of the robot `alpha` of the watched fleet.
@@ -7267,7 +7370,7 @@ async fn wait_for_watcher_lines(daemon: &Daemon, marker: &str, count: usize) -> 
 
 /// A node of a copy on another machine than the coordinator follows the
 /// fleet with no scope: its first listing gives the halt that holds when it
-/// joins, then it reads the `halt_end` of `peppy fleet clear-halt` and the
+/// joins, then it reads the `halt_end` of `peppy stack clear-halt` and the
 /// `halt_start` of the next halt. A restart of the coordinator's daemon
 /// ends its feed, and the follow stays lost: its binding names the daemon of
 /// the boot that started it, so no later follow is answered. A launch with
@@ -7287,7 +7390,7 @@ async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
         "launch the watched fleet",
     );
     require_success(
-        federation.robot.peppy(&["fleet", "halt"]).await,
+        federation.robot.peppy(&["stack", "halt"]).await,
         "halt the stack",
     );
     let reference = format!("station:alpha@{cloud}");
@@ -7295,6 +7398,13 @@ async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
         federation.robot.peppy(&["stack", "join", &reference]).await,
         "join alpha on the cloud machine",
     );
+    let report = federation
+        .cloud
+        .stack_list_json("observe the halt from the participant")
+        .await;
+    let section = coordinator_section(&report, &federation.robot_core_node);
+    assert_eq!(section["halted"], true);
+    assert_eq!(section["leases"], serde_json::json!([]));
     let log = federation
         .cloud
         .wait_for_node_log(ALPHA_WATCHER, "[halt-watcher] listing revision=")
@@ -7305,7 +7415,7 @@ async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
     );
 
     require_success(
-        federation.robot.peppy(&["fleet", "clear-halt"]).await,
+        federation.robot.peppy(&["stack", "clear-halt"]).await,
         "clear the halt",
     );
     let log = federation
@@ -7318,7 +7428,7 @@ async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
     );
 
     require_success(
-        federation.robot.peppy(&["fleet", "halt"]).await,
+        federation.robot.peppy(&["stack", "halt"]).await,
         "halt the stack again",
     );
     let log = federation
@@ -7332,6 +7442,14 @@ async fn a_node_of_a_copy_on_another_machine_reads_the_halt() {
 
     federation.robot.restart().await;
     federation.robot.wait_until_serving().await;
+    let report = federation
+        .robot
+        .stack_list_json("inspect the persisted halt")
+        .await;
+    let section = coordinator_section(&report, &federation.robot_core_node);
+    assert!(section["launch"].is_null(), "{section}");
+    assert_eq!(section["halted"], true, "{section}");
+    assert_eq!(section["leases"], serde_json::json!([]), "{section}");
     federation
         .cloud
         .wait_for_node_log(ALPHA_WATCHER, "[halt-watcher] feed lost: ")
@@ -7386,12 +7504,12 @@ async fn assert_watches_once_more(federation: &Federation) {
         "the halt stays after the restart:\n{log}"
     );
     require_success(
-        federation.robot.peppy(&["fleet", "clear-halt"]).await,
+        federation.robot.peppy(&["stack", "clear-halt"]).await,
         "clear the halt",
     );
     wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_end revision=", 1).await;
     require_success(
-        federation.robot.peppy(&["fleet", "halt"]).await,
+        federation.robot.peppy(&["stack", "halt"]).await,
         "halt the stack",
     );
     wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_start revision=", 1).await;
@@ -7419,7 +7537,7 @@ async fn a_launch_again_brings_back_the_follow_of_a_copy_of_the_launcher() {
     );
     wait_for_watcher_lines(&federation.cloud, "[halt-watcher] listing revision=", 1).await;
     require_success(
-        federation.robot.peppy(&["fleet", "halt"]).await,
+        federation.robot.peppy(&["stack", "halt"]).await,
         "halt the stack",
     );
     wait_for_watcher_lines(&federation.cloud, "[halt-watcher] halt_start revision=", 1).await;
@@ -7468,7 +7586,7 @@ async fn the_follow_of_a_node_on_another_machine_resumes_once_its_link_heals() {
         "no halt yet:\n{log}"
     );
     require_success(
-        federation.robot.peppy(&["fleet", "halt"]).await,
+        federation.robot.peppy(&["stack", "halt"]).await,
         "halt the stack once the link healed",
     );
     let log =

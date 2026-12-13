@@ -3,7 +3,6 @@ pub mod clock;
 mod colors;
 mod confirm;
 pub mod container;
-pub mod fleet;
 pub mod info;
 pub mod mcp;
 mod menu;
@@ -11,6 +10,7 @@ pub mod node;
 pub mod platform;
 mod prose;
 pub mod repo;
+mod robot_leases;
 pub mod service;
 pub mod stack;
 mod table;
@@ -29,6 +29,7 @@ use core_node_api::encoding::InstanceEndpoints;
 use core_node_api::{
     DaemonFailure, FlaggedTopic, InstanceEndpoint, InstanceHealth, SerializedNodeGraph,
 };
+use peppy_codec::consumer::ConsumerIdentity;
 
 use crate::{
     context::{AppContext, DaemonConnection},
@@ -40,6 +41,14 @@ use crate::{
 /// processes are two senders: the daemon ends the goals of a process that
 /// stops, and of no other.
 pub(crate) const CALLER_INSTANCE_ID: &str = core_node_api::names::COMMAND_LINE_INSTANCE_ID;
+
+/// Calls always identify the local command line, even with a remote target.
+pub(crate) fn command_line_caller(conn: &DaemonConnection<'_>) -> ConsumerIdentity {
+    ConsumerIdentity {
+        core_node: conn.core_node_name.clone(),
+        instance_id: CALLER_INSTANCE_ID.to_owned(),
+    }
+}
 
 /// The error of a request to the daemon that did not give its response,
 /// `doing` naming the request ("Failed to add repository"): the daemon's

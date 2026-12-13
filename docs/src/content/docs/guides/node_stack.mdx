@@ -257,7 +257,8 @@ $ peppy stack list
 By default, `peppy stack list` discovers every live core node in the same messaging namespace and prints one panel per core node (local first, then alphabetical):
 
 - **Filter to one machine**: `peppy stack list --core-node <name>`.
-- **Machine-readable output**: `peppy stack list --json` prints one JSON document with each core node's identity, `launch`, `reservation`, [`copies`, `copy_change`, `launch_copies`](/guides/launch_files/#copies), and either its `stack` graph (`nodes`, `edges`) or `error`.
+- **Check for a halt or lease** with the coordinator or standalone daemon's panel. It shows each active lease under its copy and lists leases on removed copies separately. A halt appears at the top of the panel and at the end of the report.
+- **Read JSON** with `peppy stack list --json`. Each entry in `core_nodes` gives the daemon's identity, `launch`, `reservation`, [`copies`, `copy_change`, `launch_copies`](/guides/launch_files/#copies), [`halted`, `halted_by`, `leases`](/advanced_guides/fleet/#the-command-line), and either its `stack` graph (`nodes`, `edges`) or `error`. The halt and lease fields are `null` for a participant or a failed query.
 - **Extra panels shown when present**: `Instance endpoints` (web pages and MCP URLs), `Instance pairings`, and launch ownership lines (`Slice of launch ...`, or `Reserved for launch ...` with the reset command that clears it).
 - **Edge cases**: If two live daemons collide on the same name, they are grouped into one warning panel. If a core node disappears mid-query, other panels still print, the missing one shows an error, and the command exits non-zero. Tables wrap automatically to fit a terminal and never wrap when piped.
 

@@ -20,7 +20,7 @@ The coordinating daemon serves fleet management through the built-in `robot_leas
 | `peppy node call` | Same check and halt tracking as MCP, acting directly for the operator ([Calling a running instance](/advanced_guides/calling_instances/)). |
 | Lease holder node (`depends_on.daemon`) | Runs `lease`, `take`/`release`/`offer`/`open`/`close` within its launcher scope, and `changes` and `check_move` ([Daemon targets](/advanced_guides/core_node_functions/#daemon-targets)). |
 | A robot's own node (`depends_on.daemon` on a node inside a copy, such as its backbone) | Follows `changes` with no scope, on the robot's machine, and reads each `halt_start` and `halt_end` ([`daemon_scopes`](/guides/launch_files/#daemon_scopes-optional)). Peppy enforces nothing on the robot: the node decides what its robot does during a halt. On another machine than the coordinator, the node follows the coordinator's daemon of the boot that started it: after that daemon restarts, the node follows again once `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` (or `--place NAME@CORE_NODE` for a copy that the launcher lists) replaces the stack of its machine. |
-| `peppy fleet` CLI | Lists the fleet, triggers a halt, and clears a halt ([The command line](#the-command-line)). |
+| `peppy stack` CLI | Lists copies and leases, halts the stack, and clears a halt ([The command line](#the-command-line)). |
 
 :::caution
 Leases and the halt are **cooperative coordination tools** to prevent software clients from fighting over the same robot. They are **not** a safety system; physical e-stops and certified safety layers remain responsible for safety.
@@ -45,7 +45,7 @@ Contracts tag any member that moves a robot or changes physical device state wit
 
 ## The fleet listing
 
-`list` (and `peppy fleet list --json`) returns the complete stack snapshot:
+Use the `list` service of `robot_leases:v1` or the `fleet.list` MCP tool for the complete fleet listing. Both return the following fields.
 
 - **Stack metadata**: `version` (Peppy release tag or `unknown`), `core_node` (coordinator), `launcher`, `halted`, `halted_by`.
 - **`robots`** (sorted by name): `name`, `option`, `core_node`, `kind` (`simulated` if all instances read a simulation clock, else `physical`), `clock`, `software` (`running` when every instance process across all machines is running, else `stopped`), `robot_commander` (the copy's option on the launcher axis marked `role: "robot_commander"`, which drives its robot outside leases; the robot's backbone holds the robot while the stack is halted), `instances` (fragment `name`, runtime `instance` ID, `core_node`, `node`, `node_tag`), and `contracts` (`name`, `tag`, `sha256`, `instances`).
@@ -70,14 +70,14 @@ Only nodes granted `lease` in their `robot_leases` scope can hold leases (MCP se
 
 ## The halt
 
-`halt` (or `peppy fleet halt`) immediately stops coordinated motion across the stack:
+`halt` (or `peppy stack halt`) immediately stops coordinated motion across the stack:
 
 1. Revokes every lease (without returning transferred leases to givers) and cancels all offers.
 2. Persists the halt marker to the daemon's data root so it **survives daemon restarts** (if writing fails, such as a full disk, the in-memory halt still applies until restart and the call returns `attempt_failed`).
 3. Blocks all new leases and makes `check_move` refuse every `moves_robot` call with `halted`.
 4. All MCP servers, `peppy node call`, and lease holders immediately cancel active `moves_robot` goals and stop sending motion commands (teleop streamers may send a brief measured-pose stop burst to hold position, letting the robot's safety layer take over). Non-motion goals and `lease`/`changes` streams stay open.
 
-Run `clear_halt` (or `peppy fleet clear-halt`) to clear the halt. Clients must re-acquire leases afterward.
+Run `clear_halt` (or `peppy stack clear-halt`) to clear the halt. Clients must re-acquire leases afterward.
 
 ## Changes
 
@@ -102,14 +102,18 @@ In a [federated](/advanced_guides/federation/) launch, the **coordinator** serve
 
 - Every participant daemon reports instance starts/stops to the coordinator and refuses direct `robot_leases:v1`/`robot_membership:v1` calls with `precondition_failed` (naming the coordinator).
 - Daemon targets on instances running on any machine automatically bind to the coordinator.
-- `peppy fleet` and `peppy node call` automatically discover and contact the launch coordinator, so halting from any machine halts the entire fleet.
+- `peppy stack halt` and `peppy stack clear-halt` reach the coordinator even when you target a participant with `--core-node`. The move checks in `peppy node call` use the same coordinator.
 
 ## The command line
 
 | Command | Action |
 | --- | --- |
-| `peppy fleet list [--json]` | Prints launcher, halt state, and each robot's option, machine, kind, software state, commander, and lease. |
-| `peppy fleet halt` | Halts the stack. |
-| `peppy fleet clear-halt` | Clears the halt. |
+| `peppy stack list [--json]` | Shows nodes, copies, active leases and the halt state on each core node. |
+| `peppy stack halt` | Halts the stack. |
+| `peppy stack clear-halt` | Clears the halt. Nothing restarts automatically. |
+
+Run `peppy stack list` on any machine to inspect all live core nodes. A halted coordinator or standalone daemon shows **HALTED** above its stack, with a reminder at the end of the report. Each active lease appears under its copy. Leases on removed copies appear separately.
+
+In `peppy stack list --json`, each entry in `core_nodes` includes `halted`, `halted_by`, and `leases`. The coordinator supplies these fields for the whole stack. A standalone daemon reports them even when no launch is running. Each lease has the fields in [the fleet listing](#the-fleet-listing). A participant reports `null` for all three fields. Targeting a participant with `--core-node` shows only that slice. If a query fails, the entry reports an `error`, the three fields are `null`, and the command exits with a nonzero status.
 
 `peppy node call`, `peppy stack join`, and `peppy stack remove` exit with code `3` whenever a lease or halt refuses the operation.

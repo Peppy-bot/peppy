@@ -20,7 +20,6 @@ use core_node_api::encoding::InstanceDocumentsRequest;
 use core_node_api::encoding::{InstanceDocuments, PinnedDocument};
 use daemon_config::pairing::{PeppyPairing, PeppyPairingParser};
 use peppy_codec::CodecError;
-use peppy_codec::consumer::ConsumerIdentity;
 use peppy_codec::contract::{PeppyContract, PeppyContractParser, RefinedMember};
 use peppylib::messaging::{ProducerRef, SenderTarget};
 use serde::Serialize;
@@ -262,17 +261,6 @@ pub(crate) fn full_name(slot: Option<&str>, name: &str) -> String {
     match slot {
         Some(slot) => format!("{slot}.{name}"),
         None => name.to_owned(),
-    }
-}
-
-/// Who `peppy node call` and `echo` are on the wire: the core node of the
-/// local daemon, and the instance id of the command line. Each process is a
-/// sender of its own, so a provider ends the goals of a command whose
-/// process ends, and of no other.
-pub(crate) fn command_line_caller(conn: &DaemonConnection<'_>) -> ConsumerIdentity {
-    ConsumerIdentity {
-        core_node: conn.core_node_name.clone(),
-        instance_id: CALLER_INSTANCE_ID.to_owned(),
     }
 }
 

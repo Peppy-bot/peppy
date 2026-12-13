@@ -52,7 +52,7 @@ async fn subscribed_echo(
         .select(&params.topic, &[InterfaceKind::Topic])
         .map_err(Error::ExecutionFailed)?;
     let echo = TopicEcho::new(&selected)?;
-    let caller = super::interfaces::command_line_caller(&conn);
+    let caller = crate::commands::command_line_caller(&conn);
     let consumer = echo.subscribe(conn.messenger, &caller).await?;
     Ok((echo, consumer))
 }
