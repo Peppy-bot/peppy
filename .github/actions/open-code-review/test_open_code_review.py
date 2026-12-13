@@ -61,7 +61,7 @@ def pull_request_item(
             "ref": branch,
             "repo": {"full_name": f"{owner}/{repository.name}"},
         },
-        "base": {"ref": base, "repo": {"full_name": repository.full_name}},
+        "base": {"ref": base, "sha": "a" * 40, "repo": {"full_name": repository.full_name}},
     }
 
 
