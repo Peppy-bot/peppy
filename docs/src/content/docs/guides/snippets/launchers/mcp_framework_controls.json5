@@ -31,7 +31,7 @@
             // The members of robot_leases:v1 that the endpoint calls: a client
             // lists the fleet and halts the stack. Without `clear_halt`, the
             // endpoint serves no fleet.clear_halt, and the halt ends with
-            // `peppy fleet clear-halt`.
+            // `peppy stack clear-halt`.
             fleet: { members: ["list", "halt"] },
             stack: {
               max_copies: 4,

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::commands::robot_leases::{self, LeaseStatus};
 use crate::commands::{CALLER_INSTANCE_ID, DomainLabels};
 use crate::context::AppContext;
 use crate::error::{Error, Result};
@@ -10,7 +11,9 @@ use core_node_api::{
     FlaggedTopic, InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance,
     SerializedNode,
 };
+use daemon_config::daemon_interface::robot_leases::FleetLease;
 use futures::future::join_all;
+use peppylib::messaging::ProducerRef;
 
 use peppylib::{CoreNodePresenceMessenger, core_node::transport::poll};
 
@@ -46,7 +49,21 @@ struct StackSection {
     /// The copies the launch of this daemon's stack started, each as the
     /// launch started it, as the daemon reports them.
     pub launch_copies: Vec<core_node_api::encoding::CopyInfo>,
+    /// Only a coordinator or standalone daemon serves the halt and leases.
+    pub lease_query: std::result::Result<Option<LeaseStatus>, String>,
     pub outcome: std::result::Result<(Vec<SerializedNode>, Vec<SerializedEdge>), String>,
+}
+
+impl StackSection {
+    fn owns_leases(&self) -> bool {
+        self.launch
+            .as_ref()
+            .is_none_or(|launch| launch.coordinator_core_node == self.core_node)
+    }
+
+    fn lease_status(&self) -> Option<&LeaseStatus> {
+        self.lease_query.as_ref().ok()?.as_ref()
+    }
 }
 
 /// The rendered output of a command that asks each core node of the
@@ -125,58 +142,79 @@ async fn collect_sections(ctx: &Arc<AppContext>) -> Result<Vec<StackSection>> {
     let targets = listing_targets(&conn).await?;
 
     let sections = join_all(targets.into_iter().map(|(core_node, live_claimants)| {
-        let messenger = conn.messenger;
-        let caller_core_node = &conn.core_node_name;
+        let conn = &conn;
         async move {
             let response = poll(
                 &StackListRequest::new(),
-                messenger,
-                caller_core_node,
+                conn.messenger,
+                &conn.core_node_name,
                 CALLER_INSTANCE_ID,
                 &core_node,
                 REQUEST_TIMEOUT,
             )
             .await;
 
-            match response {
-                Ok(response) => StackSection {
-                    // Attribute the section to the identity the daemon
-                    // self-reports, not the name the request targeted; an
-                    // empty name (daemon predating identity self-reporting)
-                    // falls back to the target.
-                    core_node: if response.core_node.is_empty() {
-                        core_node
-                    } else {
-                        response.core_node
-                    },
-                    instance_id: (!response.instance_id.is_empty()).then_some(response.instance_id),
-                    host_name: response.host_name,
-                    live_claimants,
-                    launch: response.launch,
-                    reservation: response.reservation,
-                    copies: response.copies,
-                    copy_change: response.copy_change,
-                    launch_copies: response.launch_copies,
-                    outcome: crate::commands::parse_stack_graph(&response.graph_json)
-                        .map(|mut graph| {
-                            sort_graph(&mut graph.nodes, &mut graph.edges);
-                            (graph.nodes, graph.edges)
-                        })
-                        .map_err(|error| error.to_string()),
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    return StackSection {
+                        core_node,
+                        instance_id: None,
+                        host_name: "unknown".to_string(),
+                        live_claimants,
+                        launch: None,
+                        reservation: None,
+                        copies: Vec::new(),
+                        copy_change: None,
+                        launch_copies: Vec::new(),
+                        lease_query: Ok(None),
+                        outcome: Err(error.to_string()),
+                    };
+                }
+            };
+            let mut section = StackSection {
+                // Attribute the section to the identity the daemon
+                // self-reports, not the name the request targeted; an
+                // empty name (daemon predating identity self-reporting)
+                // falls back to the target.
+                core_node: if response.core_node.is_empty() {
+                    core_node
+                } else {
+                    response.core_node
                 },
-                Err(error) => StackSection {
-                    core_node,
-                    instance_id: None,
-                    host_name: "unknown".to_string(),
-                    live_claimants,
-                    launch: None,
-                    reservation: None,
-                    copies: Vec::new(),
-                    copy_change: None,
-                    launch_copies: Vec::new(),
-                    outcome: Err(error.to_string()),
-                },
+                instance_id: (!response.instance_id.is_empty()).then_some(response.instance_id),
+                host_name: response.host_name,
+                live_claimants,
+                launch: response.launch,
+                reservation: response.reservation,
+                copies: response.copies,
+                copy_change: response.copy_change,
+                launch_copies: response.launch_copies,
+                lease_query: Ok(None),
+                outcome: crate::commands::parse_stack_graph(&response.graph_json)
+                    .map(|mut graph| {
+                        sort_graph(&mut graph.nodes, &mut graph.edges);
+                        (graph.nodes, graph.edges)
+                    })
+                    .map_err(|error| error.to_string()),
+            };
+            if section.owns_leases() {
+                let result = match &section.instance_id {
+                    Some(id) => {
+                        robot_leases::list(
+                            conn,
+                            &ProducerRef::new(&section.core_node, id),
+                            REQUEST_TIMEOUT,
+                        )
+                        .await
+                    }
+                    None => Err(Error::ExecutionFailed(
+                        "Cannot query robot_leases.list without a daemon instance id".into(),
+                    )),
+                };
+                section.lease_query = result.map(Some).map_err(|error| error.to_string());
             }
+            section
         }
     }))
     .await;
@@ -189,17 +227,18 @@ async fn collect_sections(ctx: &Arc<AppContext>) -> Result<Vec<StackSection>> {
 fn failed_names(sections: &[StackSection]) -> Vec<String> {
     sections
         .iter()
-        .filter(|section| section.outcome.is_err())
+        .filter(|section| section.outcome.is_err() || section.lease_query.is_err())
         .map(|section| section.core_node.clone())
         .collect()
 }
 
 /// The report as one JSON document: one entry per core node carrying the
 /// section's identity facts, its `launch` and `reservation`, its `copies`,
-/// `copy_change` and `launch_copies`, and either the `stack` graph (`nodes`
+/// `copy_change`, `launch_copies`, halt and leases, and either the `stack` graph (`nodes`
 /// and `edges`, as the daemon serialized them, each instance with its
 /// `health` beside them) or the query `error`; exactly one of the two is
-/// null.
+/// null. The separate `lease_error` preserves a successful graph when the
+/// daemon cannot report its leases.
 fn render_stack_json(sections: &[StackSection]) -> String {
     let launch_json = |identity: &Option<LaunchIdentity>| match identity {
         Some(identity) => serde_json::json!({
@@ -211,6 +250,7 @@ fn render_stack_json(sections: &[StackSection]) -> String {
     let core_nodes: Vec<serde_json::Value> = sections
         .iter()
         .map(|section| {
+            let status = section.lease_status();
             let (stack, error) = match &section.outcome {
                 Ok((nodes, edges)) => (
                     serde_json::json!({ "nodes": nodes_json(nodes), "edges": edges }),
@@ -228,6 +268,10 @@ fn render_stack_json(sections: &[StackSection]) -> String {
                 "copies": section.copies,
                 "copy_change": section.copy_change,
                 "launch_copies": section.launch_copies,
+                "halted": status.map(|status| status.halted),
+                "halted_by": status.map(|status| &status.halted_by),
+                "leases": status.map(|status| &status.leases),
+                "lease_error": section.lease_query.as_ref().err(),
                 "stack": stack,
                 "error": error,
             })
@@ -335,6 +379,7 @@ fn format_stack_list(
     // the tables render, is four columns narrower than the whole line.
     let inner_width = max_width.map(|w| w.saturating_sub(4));
     let mut out = String::new();
+    let mut halted = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         if index > 0 {
             let _ = writeln!(out);
@@ -345,6 +390,19 @@ fn format_stack_list(
             section.host_name
         );
         let mut body = String::new();
+        if let Err(error) = &section.lease_query {
+            let _ = writeln!(body, "Halt and leases unavailable: {error}");
+        }
+        if let Some(status) = section.lease_status()
+            && status.halted
+        {
+            halted.push(section.core_node.as_str());
+            let banner = format!(
+                "HALTED by {}: no robot moves until `peppy stack clear-halt`",
+                status.halted_by
+            );
+            let _ = writeln!(body, "{}", paint(colorize, STATUS_FAILED_COLOR, &banner));
+        }
         write_claimant_warning(&mut body, section);
         write_launch_ownership(&mut body, section);
         write_copies(&mut body, section);
@@ -358,6 +416,13 @@ fn format_stack_list(
         }
 
         render_section_panel(&mut out, &header, &body, max_width);
+    }
+    if !halted.is_empty() {
+        let summary = format!(
+            "HALTED: {}. Clear with `peppy stack clear-halt`.",
+            halted.join(", ")
+        );
+        let _ = writeln!(out, "{}", paint(colorize, STATUS_FAILED_COLOR, &summary));
     }
     out
 }
@@ -422,7 +487,14 @@ fn write_launch_ownership(body: &mut String, section: &StackSection) {
 fn write_copies(body: &mut String, section: &StackSection) {
     use std::fmt::Write as _;
 
+    let mut leases: BTreeMap<_, _> = section
+        .lease_status()
+        .into_iter()
+        .flat_map(|status| &status.leases)
+        .map(|lease| (lease.robot.as_str(), lease))
+        .collect();
     if section.copies.is_empty()
+        && leases.is_empty()
         && section.copy_change.is_none()
         && section.launch_copies.is_empty()
     {
@@ -430,6 +502,9 @@ fn write_copies(body: &mut String, section: &StackSection) {
     }
     for copy in &section.copies {
         let _ = writeln!(body, "Copy {}", copy_line(copy));
+        if let Some(lease) = leases.remove(copy.name.as_str()) {
+            let _ = writeln!(body, "  Lease: {}", lease_line(lease));
+        }
         let _ = writeln!(
             body,
             "  Instances: {}",
@@ -453,6 +528,9 @@ fn write_copies(body: &mut String, section: &StackSection) {
             );
         }
     }
+    for (robot, lease) in leases {
+        let _ = writeln!(body, "Lease on removed copy {robot}: {}", lease_line(lease));
+    }
     if let Some(change) = &section.copy_change {
         let moves = match change.action {
             CopyAction::Join => "joins",
@@ -471,6 +549,26 @@ fn write_copies(body: &mut String, section: &StackSection) {
         let _ = writeln!(body, "  Launch copy {}", copy_line(copy));
     }
     let _ = writeln!(body);
+}
+
+fn lease_line(lease: &FleetLease) -> String {
+    use std::fmt::Write as _;
+
+    let mut line = format!(
+        "{} on {} for `{}` (open: {})",
+        lease.holder, lease.holder_core_node, lease.name, lease.open
+    );
+    if !lease.giver.is_empty() {
+        let _ = write!(line, ", from {} on {}", lease.giver, lease.giver_core_node);
+    }
+    if !lease.receiver.is_empty() {
+        let _ = write!(
+            line,
+            ", offered to {} on {}",
+            lease.receiver, lease.receiver_core_node
+        );
+    }
+    line
 }
 
 /// `{name} of {option} on {core_node}`, followed by `: ` and the copy's
@@ -1103,7 +1201,7 @@ mod tests {
     use super::*;
     use crate::commands::serialized_node;
     use crate::commands::table::strip_ansi;
-    use config::runtime::{ClockBinding, ProducerRef};
+    use config::runtime::ClockBinding;
     use unicode_width::UnicodeWidthStr;
 
     /// A publisher that stopped leaves its consumers reading the instant it
@@ -1302,11 +1400,101 @@ mod tests {
             copies: Vec::new(),
             copy_change: None,
             launch_copies: Vec::new(),
+            lease_query: Ok(None),
             outcome: Ok((
                 vec![serialized_node(core_node, "v1", NodeStage::Root, &[])],
                 Vec::new(),
             )),
         }
+    }
+
+    #[test]
+    fn participants_and_failed_queries_report_unknown_halt_and_leases() {
+        let mut participant = successful_section("peer", "b");
+        participant.launch = Some(LaunchIdentity::new("launch", "coordinator"));
+        assert!(!participant.owns_leases());
+        let mut coordinator = successful_section("coordinator", "a");
+        coordinator.launch = participant.launch.clone();
+        let mut standalone = successful_section("solo", "c");
+        for section in [&mut coordinator, &mut standalone] {
+            assert!(section.owns_leases());
+            section.lease_query = Err("robot_leases.list failed".into());
+        }
+        standalone.outcome = Err("invalid graph".into());
+        let sections = [participant, coordinator, standalone];
+        assert_eq!(failed_names(&sections), ["coordinator", "solo"]);
+        let output = format_stack_list(&sections, false, None);
+        assert_eq!(
+            output
+                .matches("Halt and leases unavailable: robot_leases.list failed")
+                .count(),
+            2
+        );
+        assert!(output.contains("coordinator:v1"), "{output}");
+        assert!(output.contains("invalid graph"), "{output}");
+        assert!(!output.contains("HALTED"));
+        let doc: serde_json::Value = serde_json::from_str(&render_stack_json(&sections)).unwrap();
+        for (index, node) in doc["core_nodes"].as_array().unwrap().iter().enumerate() {
+            for field in ["halted", "halted_by", "leases"] {
+                assert_eq!(node.get(field), Some(&serde_json::Value::Null));
+            }
+            if index == 0 {
+                assert!(node["lease_error"].is_null());
+            } else {
+                assert_eq!(node["lease_error"], "robot_leases.list failed");
+            }
+        }
+        let nodes = &doc["core_nodes"];
+        assert!(nodes[1]["error"].is_null());
+        assert_eq!(nodes[1]["stack"]["nodes"][0]["name"], "coordinator");
+        assert!(nodes[2]["stack"].is_null());
+        assert_eq!(nodes[2]["error"], "invalid graph");
+    }
+
+    #[test]
+    fn a_halt_is_visible_above_the_stack_and_after_the_last_panel() {
+        let mut solo = successful_section("solo", "a");
+        solo.lease_query = Ok(Some(LeaseStatus {
+            halted: true,
+            halted_by: "operator".into(),
+            leases: vec![],
+        }));
+        let output = format_stack_list(&[solo, successful_section("peer", "b")], false, None);
+        let banner = "HALTED by operator: no robot moves until `peppy stack clear-halt`";
+        assert!(output.find(banner).unwrap() < output.find("Core node: peer").unwrap());
+        assert!(
+            output.ends_with("HALTED: solo. Clear with `peppy stack clear-halt`.\n"),
+            "{output}"
+        );
+    }
+
+    fn lease(robot: &str) -> FleetLease {
+        FleetLease {
+            robot: robot.into(),
+            holder: "director".into(),
+            holder_core_node: "desk".into(),
+            name: "pick".into(),
+            open: false,
+            giver: String::new(),
+            giver_core_node: String::new(),
+            receiver: String::new(),
+            receiver_core_node: String::new(),
+        }
+    }
+
+    #[test]
+    fn leases_survive_the_removal_of_the_last_copy() {
+        let mut section = successful_section("solo", "a");
+        let mut orphan = lease("alpha");
+        orphan.giver = "client".into();
+        orphan.giver_core_node = "laptop".into();
+        section.lease_query = Ok(Some(LeaseStatus {
+            halted: false,
+            halted_by: String::new(),
+            leases: vec![orphan],
+        }));
+        let output = format_stack_list(&[section], false, None);
+        assert!(output.contains("Lease on removed copy alpha: director on desk for `pick` (open: false), from client on laptop"), "{output}");
     }
 
     /// The JSON report mirrors the sections: the identity facts, the
@@ -1335,6 +1523,7 @@ mod tests {
             copies: Vec::new(),
             copy_change: None,
             launch_copies: Vec::new(),
+            lease_query: Ok(None),
             outcome: Err("query timed out".to_string()),
         };
 
@@ -1407,6 +1596,16 @@ mod tests {
     #[test]
     fn copies_are_listed_with_option_machine_selection_and_instances() {
         let sections = vec![StackSection {
+            lease_query: Ok(Some(LeaseStatus {
+                halted: false,
+                halted_by: String::new(),
+                leases: vec![FleetLease {
+                    open: true,
+                    receiver: "viewer".into(),
+                    receiver_core_node: "remote".into(),
+                    ..lease("alpha")
+                }],
+            })),
             copies: vec![
                 core_node_api::encoding::CopyInfo {
                     name: config::runtime::CopyName::new("alpha").unwrap(),
@@ -1447,6 +1646,15 @@ mod tests {
             ..successful_section("cn-coordinator", "robo-a")
         }];
         let out = format_stack_list(&sections, false, None);
+        let position = out
+            .find("  Lease: director on desk for `pick` (open: true), offered to viewer on remote")
+            .unwrap();
+        assert!(
+            out.find("Copy alpha").unwrap() < position
+                && position < out.find("Copy bravo").unwrap()
+        );
+        assert_eq!(out.matches("Lease:").count(), 1);
+        assert!(!out.contains("HALTED"));
         assert!(
             out.contains(
                 "Copy alpha of openarm_v2 on jetson-1: \
@@ -1460,6 +1668,17 @@ mod tests {
             "the copy lists its minted instances:\n{out}"
         );
         let json: serde_json::Value = serde_json::from_str(&render_stack_json(&sections)).unwrap();
+        let node = &json["core_nodes"][0];
+        assert_eq!(node["halted"], false);
+        assert_eq!(node["halted_by"], "");
+        assert_eq!(
+            node["leases"],
+            serde_json::json!([{
+                "robot": "alpha", "holder": "director", "holder_core_node": "desk",
+                "name": "pick", "open": true, "giver": "", "giver_core_node": "",
+                "receiver": "viewer", "receiver_core_node": "remote"
+            }])
+        );
         assert_eq!(
             json["core_nodes"][0]["copies"][0]["selections"],
             serde_json::json!([
@@ -1740,6 +1959,7 @@ mod tests {
             copies: Vec::new(),
             copy_change: None,
             launch_copies: Vec::new(),
+            lease_query: Ok(None),
             outcome: Err("daemon disappeared".to_string()),
         }];
         let out = format_stack_list(&sections, false, None);

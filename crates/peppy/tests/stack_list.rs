@@ -13,6 +13,9 @@ use peppy::commands::Command;
 use peppy::commands::node::{
     NodeCommand, NodeCommands, NodeName, TimeoutConfig, run_instance_async,
 };
+use peppy::commands::stack::{
+    StackCommand, StackCommands, list_nodes_collecting, list_nodes_json_collecting,
+};
 use peppy::context::AppContext;
 use peppylib::{CoreNodePresenceMessenger, MessengerHandle};
 
@@ -147,6 +150,57 @@ fn node_inventory_row(output: &str, label: &str) -> InventoryRow {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stack_list_shows_a_standalone_halt_until_cleared_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    {
+        let daemon = ServeCommandEmulation::with_mock_in(root.path())
+            .await
+            .unwrap();
+        let ctx = serve_app_context(&daemon, root.path());
+        StackCommand {
+            command: StackCommands::Halt,
+        }
+        .execute(&ctx)
+        .unwrap();
+    }
+    let daemon = ServeCommandEmulation::with_mock_in(root.path())
+        .await
+        .unwrap();
+    let ctx = serve_app_context(&daemon, root.path());
+    let report = list_nodes_json_collecting(&ctx).await.unwrap();
+    assert!(report.failed_names.is_empty(), "{report:?}");
+    let entry = core_node_entry(&report.output, daemon.core_node_name());
+    assert!(entry["launch"].is_null());
+    assert_eq!(entry["halted"], true);
+    assert!(
+        entry["halted_by"]
+            .as_str()
+            .unwrap()
+            .contains(daemon.core_node_name())
+    );
+    assert_eq!(entry["leases"], serde_json::json!([]));
+    let panel = list_nodes_collecting(&ctx, false, None)
+        .await
+        .unwrap()
+        .output;
+    assert!(panel.contains("HALTED by "), "{panel}");
+    assert!(
+        panel.lines().last().unwrap().starts_with("HALTED:"),
+        "{panel}"
+    );
+
+    StackCommand {
+        command: StackCommands::ClearHalt,
+    }
+    .execute(&ctx)
+    .unwrap();
+    let report = list_nodes_json_collecting(&ctx).await.unwrap();
+    let entry = core_node_entry(&report.output, daemon.core_node_name());
+    assert_eq!(entry["halted"], false);
+    assert_eq!(entry["halted_by"], "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stack_list_command_succeeds() {
     // Mock messaging is sufficient for listing and dependency graph tests (no spawned node process).
     let serve = ServeCommandEmulation::with_mock()
@@ -223,7 +277,7 @@ async fn stack_list_command_succeeds() {
     // assert on the exact text the CLI would print without capturing stdout.
     // `false`: render without ANSI color so the assertions match plain table
     // text regardless of whether the test runs attached to a terminal.
-    let output = peppy::commands::stack::list_nodes_collecting(&node_ctx, false, None)
+    let output = list_nodes_collecting(&node_ctx, false, None)
         .await
         .expect("stack list command should succeed")
         .output;
@@ -269,7 +323,7 @@ async fn stack_list_command_succeeds() {
 
     // The JSON variant reports the same stack under this core node's entry:
     // both nodes Ready with no instances, and the dependency edge.
-    let json_report = peppy::commands::stack::list_nodes_json_collecting(&node_ctx)
+    let json_report = list_nodes_json_collecting(&node_ctx)
         .await
         .expect("stack list --json should succeed");
     assert!(
@@ -424,7 +478,7 @@ async fn stack_list_renders_every_live_daemon_local_first_and_honors_override() 
     .expect("remote consumer should start");
 
     let ctx = serve_app_context(&local, local.temp_dir());
-    let report = peppy::commands::stack::list_nodes_collecting(&ctx, false, None)
+    let report = list_nodes_collecting(&ctx, false, None)
         .await
         .expect("multi-daemon stack list should succeed");
     assert!(
@@ -473,7 +527,7 @@ async fn stack_list_renders_every_live_daemon_local_first_and_honors_override() 
             .with_daemon_state_file(local.daemon_state_path())
             .with_core_node_override(Some(test_core_node_name("a-remote"))),
     );
-    let targeted_report = peppy::commands::stack::list_nodes_collecting(&targeted_ctx, false, None)
+    let targeted_report = list_nodes_collecting(&targeted_ctx, false, None)
         .await
         .expect("explicit remote stack list should succeed");
     assert!(
@@ -502,7 +556,7 @@ async fn stack_list_warns_when_multiple_live_tokens_claim_one_name() {
             .expect("foreign presence should be declared");
     let ctx = serve_app_context(&daemon, daemon.temp_dir());
 
-    let report = peppy::commands::stack::list_nodes_collecting(&ctx, false, None)
+    let report = list_nodes_collecting(&ctx, false, None)
         .await
         .expect("duplicate tokens should not duplicate or fail the section");
     assert!(
@@ -522,7 +576,7 @@ async fn stack_list_warns_when_multiple_live_tokens_claim_one_name() {
             .with_daemon_state_file(daemon.daemon_state_path())
             .with_core_node_override(Some(test_core_node_name("claimed-core"))),
     );
-    let targeted = peppy::commands::stack::list_nodes_collecting(&targeted_ctx, false, None)
+    let targeted = list_nodes_collecting(&targeted_ctx, false, None)
         .await
         .expect("targeted duplicate-name query should succeed")
         .output;
@@ -548,7 +602,7 @@ async fn stack_list_keeps_healthy_sections_when_an_enumerated_daemon_cannot_answ
         .expect("stale presence should be declared");
     let ctx = serve_app_context(&daemon, daemon.temp_dir());
 
-    let report = peppy::commands::stack::list_nodes_collecting(&ctx, false, None)
+    let report = list_nodes_collecting(&ctx, false, None)
         .await
         .expect("collection succeeds even when one section fails");
     assert!(report.output.contains("Core node: healthy-core (host:"));
@@ -675,7 +729,7 @@ async fn stack_list_renders_instance_endpoints_with_kind_and_label() {
     .await
     .expect("node run should succeed");
 
-    let output = peppy::commands::stack::list_nodes_collecting(&node_ctx, false, None)
+    let output = list_nodes_collecting(&node_ctx, false, None)
         .await
         .expect("stack list should succeed")
         .output;
@@ -709,7 +763,7 @@ async fn stack_list_renders_instance_endpoints_with_kind_and_label() {
     );
     row("http://100.123.58.116:8765");
 
-    let json_report = peppy::commands::stack::list_nodes_json_collecting(&node_ctx)
+    let json_report = list_nodes_json_collecting(&node_ctx)
         .await
         .expect("stack list --json should succeed");
     let entry = core_node_entry(&json_report.output, &core_node_name);

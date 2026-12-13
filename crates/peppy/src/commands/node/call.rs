@@ -35,7 +35,7 @@ use super::interfaces::{Member, MemberAddress, SelectedMember};
 use super::json_lines::write_json_line;
 use super::request::MessageArguments;
 use crate::commands::action_poll::{CtrlC, Interrupts};
-use crate::commands::fleet::fleet_daemon;
+use crate::commands::robot_leases::fleet_daemon;
 use crate::context::AppContext;
 use crate::error::{CallEnd, Error, Result};
 use config::node::InterfaceKind;
@@ -110,7 +110,7 @@ pub async fn call_writing(
         .select(&params.member, kinds_to_call(params.kind))
         .map_err(Error::ExecutionFailed)?;
     let call = MemberCall::new(&selected, &params.message)?;
-    let caller = super::interfaces::command_line_caller(&conn);
+    let caller = crate::commands::command_line_caller(&conn);
     let rules = if call.moves_robot {
         let rules = MoveRules::new(
             conn.messenger.clone(),

@@ -27,8 +27,9 @@ use core_node_api::encoding::{
 };
 use stack_goal::DEFAULT_BUDGETS;
 
-use super::Command;
+use super::{Command, robot_leases};
 use crate::{context::AppContext, error::Error as CommandError};
+use daemon_config::daemon_interface::robot_leases::RobotLeasesMember;
 
 #[derive(Debug, Subcommand)]
 pub enum StackCommands {
@@ -83,7 +84,17 @@ pub enum StackCommands {
         #[arg(value_parser = parse_copy_name)]
         name: CopyName,
     },
-    /// List the nodes in the current node stack
+    /// Halt the whole stack until `peppy stack clear-halt`, even across daemon restarts.
+    ///
+    /// The coordinator ends every lease and refuses new moves. Clients cancel
+    /// their moves and backbones that follow the fleet hold their robots.
+    Halt,
+    /// Clear the stack-wide halt. Nothing restarts automatically.
+    ClearHalt,
+    /// List nodes, copies, active leases and the halt state.
+    ///
+    /// Each coordinator or standalone daemon reports its leases and halt.
+    /// Targeting a participant lists only its slice.
     List {
         /// Emit machine-readable JSON on stdout, with the log lines on
         /// stderr.
@@ -405,6 +416,18 @@ impl Command for StackCommand {
                 timeouts,
             } => join::join(ctx, copy, with.words, arguments, &timeouts),
             StackCommands::Remove { name } => remove::remove(ctx, name),
+            StackCommands::Halt => {
+                robot_leases::set_halt(ctx, RobotLeasesMember::Halt)?;
+                println!("The stack is halted. No robot moves until `peppy stack clear-halt`.");
+                Ok(())
+            }
+            StackCommands::ClearHalt => {
+                robot_leases::set_halt(ctx, RobotLeasesMember::ClearHalt)?;
+                println!(
+                    "The halt is cleared. Nothing restarts automatically. Each client must take its leases again."
+                );
+                Ok(())
+            }
             StackCommands::List { json } => list::list_nodes(ctx, json),
             StackCommands::Reset { federated } => reset::reset_stack(ctx, federated),
             StackCommands::Resolve {
