@@ -62,7 +62,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            scripts
           persist-credentials: false
 
       - name: Name the repositories of a set
@@ -99,6 +101,8 @@ jobs:
       # `${{ }}` expansion in its source, so it is data the script parses.
       - name: Sync the set
         env:
+          # Only a conflicting base merge starts the restricted Claude CLI.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           MERGE_SET_TOKEN: ${{ steps.token.outputs.token }}
           MERGE_SET_BOT_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]
           EVENT_REPOSITORY: ${{ inputs.repository }}

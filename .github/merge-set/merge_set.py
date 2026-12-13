@@ -97,9 +97,14 @@ the hub-ci-peppy action uploads the set it ran with, its set record, named
 after the check run of the job. A job that does not run the action reads no
 other repository, so it has no record and is never out of date; nor has the
 first job of each hub run, which runs the action with `wait-only` to wait for
-the peppy dev build of the set and installs nothing. Ticking "Re-run" re-runs
-every finished hub run that is out of date, at once: a re-run whose peppy dev
-build is not uploaded yet waits for it in that first job.
+the peppy dev build of the set and installs nothing.
+
+Ticking "Re-run" merges the base into each hub pull request with out-of-date
+CI. A push starts CI on the new head. On a conflict, the restricted Claude
+CLI of resolve_conflicts.py proposes replacements for the conflicting text.
+If the merge cannot be completed safely, the bot reports it and leaves that
+branch alone. For a branch that already holds its base, the bot re-runs the
+finished stale runs and reports any that are still running.
 
 The OpenCodeReview review (in peppy-superproject) reviews the pull
 requests of a set in one run. Its GitHub App, the reviewer, keeps one summary
@@ -1846,7 +1851,11 @@ def render_set_dashboard(
     if stale_run_count:
         runs = "1 run" if stale_run_count == 1 else f"{stale_run_count} runs"
         lines.append(
-            box_line(Action.RERUN, f"Re-run the out-of-date CI of this set ({runs})")
+            box_line(
+                Action.RERUN,
+                "Re-run the out-of-date CI of this set and automatically fix "
+                f"conflicts with Claude ({runs})",
+            )
         )
     lines.extend(["", *review_section(approvals)])
     return "\n".join(lines) + "\n"
@@ -2581,8 +2590,13 @@ def render_rerun_report(
     set_name: str,
     rerun: Sequence[HubRun],
     running: Sequence[HubRun],
+    updates: Sequence[str],
 ) -> str:
     lines = [f"{mention(requesters)}, the out-of-date CI of the set `{set_name}`:", ""]
+    if updates:
+        lines.extend(f"- {update}" for update in updates)
+        if rerun or running:
+            lines.append("")
     if rerun:
         lines.append("Re-run now:")
         lines.extend(f"- {run_link(run)} of {run.repository.name}" for run in rerun)
@@ -3116,6 +3130,33 @@ class GitHubGateway:
                 return item["merge_commit_sha"]
             raise MergeRefused(error.message) from error
 
+    def update_branch(self, pr: PullRequest) -> BranchUpdate | None:
+        """Merge the integration branch into the PR, or return None when
+        the PR already holds its base. Check both tips again before pushing."""
+        repository = pr.repository
+        if (
+            not pr.is_open
+            or not set_name_of(pr.head_branch, pr.from_fork)
+            or pr.base_branch != repository.integration_branch
+        ):
+            raise UpdateRefused("Check the head and target branches.")
+
+        def checked_base() -> str:
+            base = self.branch_head(repository, pr.base_branch)
+            if not base or self.pull_request(repository, pr.number) != pr:
+                raise UpdateRefused("The PR changed. Check the dashboard again.")
+            return base
+
+        base = checked_base()
+        if not self.compare(repository, base, pr.head_commit).behind_by:
+            return None
+
+        def check_tips() -> None:
+            if checked_base() != base:
+                raise UpdateRefused("The base moved. Check the dashboard again.")
+
+        return self.git.merge_base_into_branch(pr, base, check_tips)
+
     def rerun(self, run: HubRun) -> None:
         self.api.request(
             "POST", f"/repos/{run.repository.full_name}/actions/runs/{run.id}/rerun"
@@ -3154,6 +3195,16 @@ MERGE_TREE_CONFLICTS = 1
 # A git command that runs longer fails, well within the 15 minutes of the
 # sync job.
 GIT_TIMEOUT_SECONDS = 120
+
+
+@dataclass(frozen=True)
+class BranchUpdate:
+    commit: str
+    used_claude: bool
+
+
+class UpdateRefused(MergeSetError):
+    """A fixed, public reason for leaving a PR branch alone."""
 
 
 class GitError(MergeSetError):
@@ -3206,6 +3257,7 @@ class GitMerges:
         self, token: str, remote_of: Callable[[Repository], str] = github_remote
     ):
         self.remote_of = remote_of
+        self.claude = None
         credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         self.environment = {
             **resolve.git_environment(),
@@ -3217,6 +3269,8 @@ class GitMerges:
             "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
             "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {credentials}",
         }
+
+        self.environment.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
 
     def is_clean_merge(
         self,
@@ -3230,19 +3284,8 @@ class GitMerges:
         `merge_base` and nothing else: git merges the two without a
         conflict, into the tree of `head`."""
         with tempfile.TemporaryDirectory(prefix="merge-set-") as scratch:
-            self.git(scratch, "init", "--quiet", "--bare")
-            self.git(scratch, "remote", "add", "origin", self.remote_of(repository))
-            self.git(scratch, "config", "remote.origin.promisor", "true")
-            self.git(scratch, "config", "remote.origin.partialCloneFilter", "blob:none")
-            self.git(
-                scratch,
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--depth=1",
-                "--filter=blob:none",
-                "origin",
-                *dict.fromkeys((merge_base, ours, theirs, head)),
+            self.fetch(
+                scratch, repository, (merge_base, ours, theirs, head), shallow=True
             )
             merge = (
                 "merge-tree",
@@ -3259,23 +3302,149 @@ class GitMerges:
             head_tree = self.git(scratch, "rev-parse", f"{head}^{{tree}}")
             return merged.stdout.splitlines()[0] == head_tree.strip()
 
-    def git(self, scratch: str, *arguments: str) -> str:
+    def fetch(
+        self,
+        scratch: str,
+        repository: Repository,
+        commits: Sequence[str],
+        *,
+        shallow: bool,
+    ) -> None:
+        self.git(scratch, "init", "--quiet", "--bare")
+        self.git(scratch, "remote", "add", "origin", self.remote_of(repository))
+        self.git(scratch, "config", "remote.origin.promisor", "true")
+        self.git(scratch, "config", "remote.origin.partialCloneFilter", "blob:none")
+        self.git(
+            scratch,
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--filter=blob:none",
+            *(["--depth=1"] if shallow else []),
+            "origin",
+            *dict.fromkeys(commits),
+        )
+
+    def merge_base_into_branch(
+        self, pr: PullRequest, base: str, check_tips: Callable[[], None]
+    ) -> BranchUpdate:
+        """Create a two-parent commit without checking out either branch.
+        The lease rejects even a concurrent rewind or deletion of the PR ref."""
+        with tempfile.TemporaryDirectory(prefix="merge-set-") as scratch:
+            self.fetch(scratch, pr.repository, (pr.head_commit, base), shallow=False)
+            merge = (
+                "-c",
+                "merge.conflictStyle=diff3",
+                "merge-tree",
+                "--write-tree",
+                "-z",
+                "--no-messages",
+                pr.head_commit,
+                base,
+            )
+            result = self.run(scratch, *merge)
+            if result.returncode not in (0, MERGE_TREE_CONFLICTS):
+                raise git_failure(merge, result)
+            tree, *stages = result.stdout.rstrip("\0").split("\0")
+            conflicts = result.returncode == MERGE_TREE_CONFLICTS
+            if conflicts:
+                tree = self.resolve_tree(scratch, tree, stages)
+            message = f"Merge {pr.base_branch} into {pr.head_branch}"
+            if conflicts:
+                message += " with conflicts resolved by Claude"
+            commit = self.git(
+                scratch,
+                "-c",
+                "user.name=peppy-merge-set[bot]",
+                "-c",
+                "user.email=peppy-merge-set[bot]@users.noreply.github.com",
+                "commit-tree",
+                tree,
+                "-p",
+                pr.head_commit,
+                "-p",
+                base,
+                "-m",
+                message,
+            ).strip()
+            check_tips()
+            ref = f"refs/heads/{pr.head_branch}"
+            self.git(
+                scratch,
+                "push",
+                "--quiet",
+                f"--force-with-lease={ref}:{pr.head_commit}",
+                "origin",
+                f"{commit}:{ref}",
+            )
+            return BranchUpdate(commit, conflicts)
+
+    def resolve_tree(self, scratch: str, tree: str, stages: Sequence[str]) -> str:
+        # The relay and the OpenCodeReview triggers also import merge_set,
+        # but only the sync has the Claude runner.
+        import resolve_conflicts
+
+        # Each record from merge-tree -z is mode, object, stage, TAB, path.
+        # Stages 2 and 3 are the PR and its base. Require regular files of
+        # the same mode on both sides so no path or mode decision goes to Claude.
+        entries: dict[str, dict[str, str]] = {}
+        for record in stages:
+            metadata, path = record.split("\t", 1)
+            mode, _, stage = metadata.split()
+            entries.setdefault(path, {})[stage] = mode
+        if not entries or any(
+            modes.get("2") not in ("100644", "100755") or modes["2"] != modes.get("3")
+            for modes in entries.values()
+        ):
+            raise UpdateRefused(
+                "Resolve the file type, path or mode conflict manually."
+            )
+
+        files = {
+            path: self.git(scratch, "cat-file", "blob", f"{tree}:{path}")
+            for path in entries
+        }
+        if self.claude is None:
+            self.claude = resolve_conflicts.Claude()
+        try:
+            resolutions = self.claude.resolve(files)
+        except resolve_conflicts.ConflictError as error:
+            raise UpdateRefused(str(error)) from error
+
+        self.git(scratch, "read-tree", tree)
+        for path, text in resolutions.items():
+            blob = self.git(scratch, "hash-object", "-w", "--stdin", data=text).strip()
+            self.git(
+                scratch, "update-index", "--cacheinfo", entries[path]["2"], blob, path
+            )
+        return self.git(scratch, "write-tree").strip()
+
+    def git(self, scratch: str, *arguments: str, data: str | None = None) -> str:
         """What git prints; a git that fails raises a GitError."""
-        result = self.run(scratch, *arguments)
+        result = self.run(scratch, *arguments, data=data)
         if result.returncode != 0:
             raise git_failure(arguments, result)
         return result.stdout
 
-    def run(self, scratch: str, *arguments: str) -> subprocess.CompletedProcess:
+    def run(
+        self, scratch: str, *arguments: str, data: str | None = None
+    ) -> subprocess.CompletedProcess:
         command = ["git", "-C", scratch, *arguments]
         try:
-            return subprocess.run(
+            # Keep the original line endings of Git blobs and file names.
+            result = subprocess.run(
                 command,
+                input=None if data is None else data.encode(),
                 capture_output=True,
-                text=True,
                 env=self.environment,
                 timeout=GIT_TIMEOUT_SECONDS,
                 check=False,
+            )
+            return subprocess.CompletedProcess(
+                command,
+                result.returncode,
+                result.stdout.decode(),
+                result.stderr.decode(errors="replace"),
             )
         except subprocess.TimeoutExpired as error:
             raise GitError(
@@ -3658,21 +3827,63 @@ def rerun_out_of_date(
     reports: Mapping[str, PullRequestReport],
     request: Request,
     requesters: Sequence[str],
-) -> None:
+) -> bool:
+    """Update each affected branch once, then retry only runs whose head
+    still stands. Return whether any push changes the set under this sync."""
     asked_on = request.dashboard.pull_request
     runs = stale_runs(reports)
     if not runs:
         gateway.create_comment(
             asked_on, render_nothing_to_rerun(requesters, state.name)
         )
-        return
-    rerun = [run for run in runs if run.completed]
-    running = [run for run in runs if not run.completed]
-    for run in rerun:
-        gateway.rerun(run)
+        return False
+
+    updates = []
+    unchanged = set()
+    pushed = False
+    for report in reports.values():
+        if not report.stale:
+            continue
+        pr = report.pull_request
+        try:
+            update = gateway.update_branch(pr)
+        except UpdateRefused as error:
+            updates.append(f"{pr.label} skipped. {error}")
+            continue
+        except (MergeSetError, OSError, UnicodeError):
+            # Git diagnostics may include private file names and contents.
+            updates.append(
+                f"Could not update {pr.label}. Check the branch and merge manually."
+            )
+            continue
+        if update is None:
+            unchanged.add(pr.repository)
+            continue
+        pushed = True
+        resolution = " Claude resolved conflicts." if update.used_claude else ""
+        updates.append(
+            f"Merged `{pr.base_branch}` into {pr.label} at `{short(update.commit)}`."
+            f"{resolution} The push starts fresh CI."
+        )
+
+    rerun, running = [], []
+    for run in runs:
+        if run.repository not in unchanged:
+            continue
+        if not run.completed:
+            running.append(run)
+            continue
+        try:
+            gateway.rerun(run)
+            rerun.append(run)
+        except ApiError:
+            updates.append(
+                f"Could not re-run {run_link(run)} of {run.repository.name}."
+            )
     gateway.create_comment(
-        asked_on, render_rerun_report(requesters, state.name, rerun, running)
+        asked_on, render_rerun_report(requesters, state.name, rerun, running, updates)
     )
+    return pushed
 
 
 def is_set_approver(gateway: GitHubGateway, login: str) -> bool:
@@ -3785,13 +3996,21 @@ def handle_requests(
     `peppy-core-devs` or `peppy-super-admin`. Every other user who asked for
     it gets the reason the bot does not act for them, and the reports name the
     users it acts for alone. Re-run goes first, then Approve, then Merge.
-    Merge sees the review decisions that Approve updated, and keeps the
-    reports from before Re-run so a merge asked for at the same time stops on
-    the CI that Re-run finds out of date."""
+    A push leaves the set for a new approval and merge request. Otherwise
+    Merge sees the review decisions that Approve updated and the stale CI
+    that Re-run found."""
     reports = read_reports(gateway, state)
+    pushed = False
     for action in (Action.RERUN, Action.APPROVE, Action.MERGE):
         asked = [request for request in requests if request.action is action]
         if not asked:
+            continue
+        if pushed:
+            gateway.create_comment(
+                asked[0].dashboard.pull_request,
+                f"{mention(requesters_of(asked))}, the bot did not {action.value} "
+                "the set because Re-run updated the branches. Review the new heads first.\n",
+            )
             continue
         if action is Action.APPROVE:
             refused_logins = [
@@ -3832,7 +4051,9 @@ def handle_requests(
         requesters = requesters_of(allowed)
         match action:
             case Action.RERUN:
-                rerun_out_of_date(gateway, state, reports, allowed[0], requesters)
+                pushed = rerun_out_of_date(
+                    gateway, state, reports, allowed[0], requesters
+                )
             case Action.MERGE:
                 merge_the_set(
                     gateway, state, reports, dashboards, allowed[0], requesters, run_url
@@ -3957,7 +4178,11 @@ def sync(gateway: GitHubGateway, event: Event, run_url: str) -> None:
     requests = [] if state.is_alone else read_requests(gateway, dashboards)
     if requests:
         handle_requests(gateway, state, dashboards, requests, run_url)
+        previous = set(state.open_pull_requests())
         state = read_set(gateway, set_name)
+        dismiss_stale_approvals(
+            gateway, [pr for pr in state.open_pull_requests() if pr not in previous]
+        )
     publish(gateway, state, dashboards)
 
 
