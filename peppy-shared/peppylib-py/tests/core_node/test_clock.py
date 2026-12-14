@@ -442,12 +442,21 @@ async def test_a_wall_clock_has_no_ticks(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("period_s", [0.0, -1.0, 1e-12, math.nan, math.inf])
+@pytest.mark.parametrize(
+    ("period_s", "refusal"),
+    [
+        (0.0, "longer than zero"),
+        (1e-12, "longer than zero"),
+        (-1.0, "period_s"),
+        (math.nan, "period_s"),
+        (math.inf, "period_s"),
+    ],
+)
 async def test_steps_refuse_a_period_that_is_not_finite_and_longer_than_zero(
-    tmp_path, period_s
+    tmp_path, period_s, refusal
 ):
     async with _wall_node(tmp_path) as (_node_runner, node_clock):
-        with pytest.raises(ValueError, match="period_s"):
+        with pytest.raises(ValueError, match=refusal):
             node_clock.steps(period_s)
 
 

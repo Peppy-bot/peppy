@@ -87,7 +87,7 @@ async def probe_wall(router, config_dir):
     await wall.sleep_until(sleep_deadline)
     assert wall.monotonic() >= sleep_deadline
     await refuses_wait(ValueError, "deadline_s", wall.sleep_until(math.nan))
-    refuses(ValueError, "period_s", lambda: wall.steps(0.0))
+    refuses(ValueError, "longer than zero", lambda: wall.steps(0.0))
 
     before_made = time.monotonic()
     steps = wall.steps(PERIOD_S)

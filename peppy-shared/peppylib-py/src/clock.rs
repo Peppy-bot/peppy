@@ -19,7 +19,7 @@ use pyo3::types::PyBytes;
 use tokio::sync::Mutex;
 
 use crate::messaging::{
-    PyTopicBuffer, decode_err, encoded_to_py_bytes, future_into_py_unit,
+    PyTopicBuffer, decode_err, duration_from_secs_f64, encoded_to_py_bytes, future_into_py_unit,
     optional_duration_from_secs_f64, to_py_err,
 };
 use crate::runtime::PyNodeRunner;
@@ -513,14 +513,11 @@ impl PyPeppyClock {
     /// Raises `ValueError` on a period that is not a finite number of
     /// seconds longer than zero.
     fn steps(&self, period_s: f64) -> PyResult<PySteps> {
-        let steps = Duration::try_from_secs_f64(period_s)
-            .ok()
-            .and_then(|period| self.clock.steps(period).ok())
-            .ok_or_else(|| {
-                PyValueError::new_err(format!(
-                    "period_s must be a finite number of seconds longer than zero, got {period_s}"
-                ))
-            })?;
+        let period = duration_from_secs_f64("period_s", period_s)?;
+        let steps = self
+            .clock
+            .steps(period)
+            .map_err(|zero_period| to_py_err(zero_period.into()))?;
         Ok(PySteps {
             steps: Arc::new(Mutex::new(steps)),
             next_step_wait: OneWait::default(),
