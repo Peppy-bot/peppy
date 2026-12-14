@@ -66,13 +66,6 @@ const TOKENS: [TypeToken; 14] = [
     TypeToken::F64,
 ];
 
-/// The fewest fields an object item of an array holds: none in the formats
-/// that encode drawn values, one in the formats that decode drawn bytes. A
-/// list pointer of a few bytes claims up to millions of objects with no
-/// field, and decoding renders each of them.
-const ANY_ITEM_FIELDS: usize = 0;
-const DECODED_ITEM_FIELDS: usize = 1;
-
 /// The form of a drawn field.
 #[derive(Debug, Clone, Copy)]
 enum Shape {
@@ -106,12 +99,7 @@ fn sibling_key(name: &str) -> String {
 
 /// The fields of one object of a drawn format, with distinct sibling keys.
 #[hegel::composite]
-fn field_maps(
-    tc: &TestCase,
-    nesting: usize,
-    min_fields: usize,
-    item_fields: usize,
-) -> Map<String, Value> {
+fn field_maps(tc: &TestCase, nesting: usize, min_fields: usize) -> Map<String, Value> {
     let names = tc.draw(
         gs::vecs(names())
             .min_size(min_fields)
@@ -120,12 +108,12 @@ fn field_maps(
     );
     names
         .into_iter()
-        .map(|name| (name, tc.draw(fields(nesting, item_fields))))
+        .map(|name| (name, tc.draw(fields(nesting))))
         .collect()
 }
 
 #[hegel::composite]
-fn fields(tc: &TestCase, nesting: usize, item_fields: usize) -> Value {
+fn fields(tc: &TestCase, nesting: usize) -> Value {
     let shapes: &[Shape] = if nesting < MAX_NESTING {
         &[Shape::Token, Shape::Array, Shape::Object]
     } else {
@@ -133,8 +121,8 @@ fn fields(tc: &TestCase, nesting: usize, item_fields: usize) -> Value {
     };
     match tc.draw(gs::sampled_from(shapes)) {
         Shape::Token => tc.draw(token_fields()),
-        Shape::Array => tc.draw(array_fields(nesting, item_fields)),
-        Shape::Object => tc.draw(object_fields(nesting, 0, item_fields, true)),
+        Shape::Array => tc.draw(array_fields(nesting)),
+        Shape::Object => tc.draw(object_fields(nesting, true)),
     }
 }
 
@@ -153,13 +141,13 @@ fn token_fields(tc: &TestCase) -> Value {
 /// An array of objects or of any token but `time`, which the layout
 /// refuses. Only an array of scalars takes a `$length`.
 #[hegel::composite]
-fn array_fields(tc: &TestCase, nesting: usize, item_fields: usize) -> Value {
+fn array_fields(tc: &TestCase, nesting: usize) -> Value {
     let item_tokens: Vec<TypeToken> = TOKENS
         .into_iter()
         .filter(|token| *token != TypeToken::Time)
         .collect();
     let (items, scalar) = if nesting < MAX_NESTING && tc.draw(gs::booleans()) {
-        let items = tc.draw(object_fields(nesting, item_fields, item_fields, false));
+        let items = tc.draw(object_fields(nesting, false));
         (items, false)
     } else {
         let token = tc.draw(gs::sampled_from(item_tokens));
@@ -181,17 +169,11 @@ fn array_fields(tc: &TestCase, nesting: usize, item_fields: usize) -> Value {
     array
 }
 
-/// An object of at least `min_fields` fields, with or without its `$type`,
-/// and `$optional` when `may_be_optional`.
+/// An object, with or without its `$type`, and `$optional` when
+/// `may_be_optional`.
 #[hegel::composite]
-fn object_fields(
-    tc: &TestCase,
-    nesting: usize,
-    min_fields: usize,
-    item_fields: usize,
-    may_be_optional: bool,
-) -> Value {
-    let mut object = tc.draw(field_maps(nesting + 1, min_fields, item_fields));
+fn object_fields(tc: &TestCase, nesting: usize, may_be_optional: bool) -> Value {
+    let mut object = tc.draw(field_maps(nesting + 1, 0));
     if tc.draw(gs::booleans()) {
         object.insert("$type".into(), json!("object"));
     }
@@ -203,8 +185,8 @@ fn object_fields(
 
 /// The JSON of a format of at least one field.
 #[hegel::composite]
-fn formats(tc: &TestCase, item_fields: usize) -> Value {
-    Value::Object(tc.draw(field_maps(0, 1, item_fields)))
+fn formats(tc: &TestCase) -> Value {
+    Value::Object(tc.draw(field_maps(0, 1)))
 }
 
 /// The format that `written` declares, and its codec.
@@ -382,7 +364,7 @@ fn inputs(tc: &TestCase) -> Vec<u8> {
         Origin::Raw => tc.draw(gs::binary().max_size(MAX_DRAWN_BYTES)),
         Origin::OneSegment => one_segment(&tc.draw(gs::binary().max_size(MAX_DRAWN_BYTES))),
         Origin::OtherFormat => {
-            let written = tc.draw(formats(DECODED_ITEM_FIELDS));
+            let written = tc.draw(formats());
             tc.draw(encoded_values(&written)).bytes
         }
     }
@@ -560,7 +542,7 @@ fn field_nanoseconds(tc: &TestCase, schema: &SchemaType, field: &Value) -> (Valu
 
 #[hegel::test]
 fn a_value_decodes_from_its_encoding_to_itself(tc: TestCase) {
-    let written = tc.draw(formats(ANY_ITEM_FIELDS));
+    let written = tc.draw(formats());
     let encoded = tc.draw(encoded_values(&written));
     let decoded = encoded
         .codec
@@ -575,14 +557,14 @@ fn a_value_decodes_from_its_encoding_to_itself(tc: TestCase) {
 
 #[hegel::test]
 fn decoding_drawn_bytes_returns_a_value_or_an_error(tc: TestCase) {
-    let (_, codec) = codec_of(&tc.draw(formats(DECODED_ITEM_FIELDS)));
+    let (_, codec) = codec_of(&tc.draw(formats()));
     let input = tc.draw(inputs());
     let _ = codec.decode(&input);
 }
 
 #[hegel::test]
 fn decoding_a_corrupted_encoding_returns_a_value_or_an_error(tc: TestCase) {
-    let written = tc.draw(formats(DECODED_ITEM_FIELDS));
+    let written = tc.draw(formats());
     let encoded = tc.draw(encoded_values(&written));
     let corrupted = tc.draw(corruptions(&encoded.bytes, &encoded.value));
     let _ = encoded.codec.decode(&corrupted);
@@ -590,7 +572,7 @@ fn decoding_a_corrupted_encoding_returns_a_value_or_an_error(tc: TestCase) {
 
 #[hegel::test]
 fn a_raw_time_decodes_exactly_when_its_nanoseconds_are_below_a_second(tc: TestCase) {
-    let mut written = tc.draw(formats(DECODED_ITEM_FIELDS));
+    let mut written = tc.draw(formats());
     // A time field beside the drawn ones, so each format holds one.
     let stamp = tc.draw(names());
     tc.assume(

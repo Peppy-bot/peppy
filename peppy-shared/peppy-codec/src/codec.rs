@@ -32,6 +32,16 @@ use serde_json::{Map, Value};
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
+/// The words a decode may read whatever the size of its message. An item of
+/// a list of objects with no field takes no space on the wire and counts as
+/// one word read, so a message of any size decodes this many such items.
+const MIN_READ_LIMIT_WORDS: usize = 65_536;
+
+/// The words a decode may read per word of its message, when that bound is
+/// above `MIN_READ_LIMIT_WORDS`. A decode reads each word of its message
+/// once, and the rest bounds the items of lists of objects with no field.
+const READ_WORDS_PER_MESSAGE_WORD: usize = 8;
+
 /// Building a codec failed: the message format could not be laid out.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot lay out `{schema_name}` on the wire: {source}")]
@@ -115,9 +125,27 @@ impl MessageCodec {
     /// nothing is copied out of `bytes` before its values are converted.
     pub fn decode(&self, mut bytes: &[u8]) -> Result<Value, ConversionError> {
         let mut budget = ObjectBudget::of_message(bytes);
-        let message = serialize::read_message_from_flat_slice(&mut bytes, ReaderOptions::new())?;
+        let options = reader_options(bytes);
+        let message = serialize::read_message_from_flat_slice(&mut bytes, options)?;
         let root = message.get_root::<RootReader<'_>>()?.0.get_struct(None)?;
         decode_struct(root, &self.layout, &mut budget)
+    }
+}
+
+/// The most words that decoding a message of `message_words` words reads,
+/// each item of a list whose items take no space counted as one word.
+fn read_limit_words(message_words: usize) -> usize {
+    message_words
+        .saturating_mul(READ_WORDS_PER_MESSAGE_WORD)
+        .max(MIN_READ_LIMIT_WORDS)
+}
+
+/// The options of the reader of the framed message `bytes`: the read limit
+/// of [`read_limit_words`] for its words, and the default nesting limit.
+fn reader_options(bytes: &[u8]) -> ReaderOptions {
+    ReaderOptions {
+        traversal_limit_in_words: Some(read_limit_words(message_words(bytes))),
+        ..ReaderOptions::new()
     }
 }
 
@@ -579,6 +607,9 @@ where
     let list = primitive_list::Reader::<T>::get_from_pointer(&pointer, None)?;
     Ok(list.iter().map(render).collect())
 }
+
+#[cfg(test)]
+mod properties;
 
 #[cfg(test)]
 mod tests {
@@ -1047,6 +1078,39 @@ mod tests {
             "invalid list for field 'inner': with its 6 objects, the lists of the message hold \
              more objects than its 13 words"
         );
+    }
+
+    /// The most items of no size that the default reader of capnp allows
+    /// in a message of 3 words: its traversal limit, less the root pointer
+    /// and the root struct.
+    #[test]
+    fn decoding_refuses_the_most_items_of_no_size_the_default_reader_allows() {
+        let default_limit = ReaderOptions::new()
+            .traversal_limit_in_words
+            .expect("the default reader has a limit");
+        let count = u32::try_from(default_limit - 2).expect("the limit fits a list count");
+        let without_fields = codec(r#"{ items: { $type: "array", $items: { $type: "object" } } }"#);
+        let error = without_fields
+            .decode(&list_of_empty_items(count))
+            .expect_err("the read limit of a decode refuses the list before any item");
+        assert_eq!(error.0, "Read limit exceeded");
+    }
+
+    /// The 1,000 objects of a message of 1,005 words (8,040 bytes), each
+    /// pointing at one list of 1,005 objects with no field, hand the decode
+    /// 1,005,000 items: the object budget takes none of them, and the read
+    /// limit refuses them.
+    #[test]
+    fn decoding_refuses_lists_of_objects_with_no_field_that_share_their_items() {
+        let codec = codec(
+            r#"{ outer: { $type: "array", $items: { inner: { $type: "array", $items: { $type: "object" } } } } }"#,
+        );
+        let message = lists_sharing_one_list(1000, 1005, 0);
+        assert_eq!(message.len(), 8040);
+        let error = codec
+            .decode(&message)
+            .expect_err("1,005,000 items pass the read limit");
+        assert_eq!(error.0, "Read limit exceeded");
     }
 
     #[test]
