@@ -82,6 +82,10 @@ pub enum Error {
     #[error("clock not ready: this instance's clock domain has published no tick yet")]
     ClockNotReady,
 
+    /// A loop asked its clock for the steps of a zero period.
+    #[error(transparent)]
+    ZeroPeriod(#[from] crate::clock::ZeroPeriod),
+
     #[error("internal encoding error for '{identifier}': {reason}")]
     InternalEncodingError { identifier: String, reason: String },
 

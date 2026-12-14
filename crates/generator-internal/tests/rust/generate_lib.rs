@@ -273,8 +273,8 @@ fn generate_peppygen_lib_cargo() {
 
 /// The clock helper is part of the generated library: `peppygen::clock`
 /// must be a real module exposing `init`, which answers the node's clock
-/// handle, `now_ns` and `now`, and the crate root must declare it so user
-/// code can call `peppygen::clock::*`.
+/// handle, `now_ns`, `now` and the clock's types, and the crate root must
+/// declare it so user code can call `peppygen::clock::*`.
 #[test]
 fn generate_peppygen_lib_emits_clock_module() {
     let (_temp_dir, peppygen_dir) =
@@ -299,6 +299,10 @@ fn generate_peppygen_lib_emits_clock_module() {
     assert!(
         clock_contents.contains("pub fn now() -> PeppyResult<SystemTime>"),
         "clock.rs must expose `now`"
+    );
+    assert!(
+        clock_contents.contains("pub use peppylib::clock::{PeppyClock, Step, Steps, ZeroPeriod};"),
+        "clock.rs must re-export the clock's types"
     );
 
     let lib_rs = peppygen_dir.join("src/lib.rs");

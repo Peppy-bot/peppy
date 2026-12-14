@@ -5,11 +5,18 @@
 //! stamps messages reads the time with a single call:
 //!
 //! ```ignore
-//! let clock = peppygen::clock::init(&node_runner).await?;
-//! let t = peppygen::clock::now_ns()?;
-//! let stamp = peppygen::clock::now()?;
-//! let mut steps = clock.steps(period)?;
+//! async fn run(node_runner: &peppygen::NodeRunner) -> peppygen::Result<()> {
+//!     let clock = peppygen::clock::init(node_runner).await?;
+//!     let stamp_ns = peppygen::clock::now_ns()?;
+//!     let stamp = peppygen::clock::now()?;
+//!     let mut steps = clock.steps(std::time::Duration::from_millis(10))?;
+//!     let step = steps.next_step().await;
+//!     Ok(())
+//! }
 //! ```
+//!
+//! The clock's types are re-exported here, so a node names them as
+//! `peppygen::clock::PeppyClock` and its siblings.
 //!
 //! `init` must run before any `now_ns` or `now` call. Each call answers a
 //! handle of its own on the node's one clock and binds the module to that
@@ -21,7 +28,8 @@
 use std::sync::{PoisonError, RwLock};
 use std::time::SystemTime;
 
-use peppylib::clock::{self, PeppyClock};
+use peppylib::clock;
+pub use peppylib::clock::{PeppyClock, Step, Steps, ZeroPeriod};
 use peppylib::runtime::NodeRunner;
 use peppylib::{PeppyError, PeppyResult};
 

@@ -233,6 +233,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_zero_period_reaches_a_peppy_result_through_the_question_mark() {
+        fn steps_of(clock: &PeppyClock, period: Duration) -> crate::error::Result<Steps> {
+            Ok(clock.steps(period)?)
+        }
+        let clock = PeppyClock {
+            source: Source::Wall,
+        };
+        let error = steps_of(&clock, Duration::ZERO).expect_err("a zero period");
+        assert_matches!(error, crate::error::Error::ZeroPeriod(ZeroPeriod));
+    }
+
     // Wall: the rule of libs `control_core::pacer::Pacer`, its tests ported.
 
     /// Steps made now on a paused tokio clock, and the instant they were made.
