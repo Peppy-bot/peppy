@@ -113,7 +113,7 @@ pub(super) fn compose_trial_join(
         std::slice::from_ref(&copy),
     )
     .map_err(|error| TrialRefusal::Composed(Box::new(error)))?;
-    attach(existing, &copy).map_err(|error| TrialRefusal::Joined(Box::new(error)))?;
+    attach(existing, bare, &copy).map_err(|error| TrialRefusal::Joined(Box::new(error)))?;
     Ok(copy)
 }
 

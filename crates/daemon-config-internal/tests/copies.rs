@@ -1950,7 +1950,7 @@ fn a_join_cannot_release_a_vacancy_it_pairs_nothing_into() {
         &launch.launcher,
     )
     .expect_err("nothing pairs into the slot");
-    assert_matches!(&err, CompositionError::JoinReleasesUnpairedVacancy { instance, slot, .. }
+    assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { instance, slot, .. }
             if instance == "simulation_inst" && slot == "arm",
         "got: {err}"
     );
@@ -1958,9 +1958,100 @@ fn a_join_cannot_release_a_vacancy_it_pairs_nothing_into() {
     assert!(
         problems
             .iter()
-            .any(|problem| problem.contains("joined") && problem.contains("pairs nothing into it")),
+            .any(|problem| problem.contains("copy of sim")
+                && problem.contains("pairs nothing into it")),
         "{problems:?}"
     );
+}
+
+/// A copy the file lists releases a vacancy as a joined copy does: one
+/// that pairs nothing into the slot is refused at launch.
+#[test]
+fn a_listed_copy_cannot_release_a_vacancy_it_pairs_nothing_into() {
+    let document = simulation_with_arm_slot_document(VACANT_ARM_SLOT, "").replace(
+        r#"deployments: [{ simulation: "mujoco" }]"#,
+        r#"deployments: [
+            { simulation: "mujoco" },
+            { robot: "sim", instances: [{ instance_id: "alpha" }] },
+        ]"#,
+    );
+    let err = load(&document)
+        .launch(&[], &[])
+        .expect_err("nothing pairs into the slot");
+    assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { name, instance, slot }
+            if name == "alpha" && instance == "simulation_inst" && slot == "arm",
+        "got: {err}"
+    );
+}
+
+/// The simulation's vacant `arm` slot beside two robot options that
+/// release it, `sim`, whose arm pairs into the slot, and `unwired_sim`,
+/// whose arm pairs into nothing, with the option entries `entries` after
+/// the simulation's.
+fn simulation_with_wired_and_unwired_robots(entries: &str) -> String {
+    simulation_with_arm_slot_document(VACANT_ARM_SLOT, PAIRS_INTO_ARM)
+        .replace(
+            "sim: {",
+            r#"unwired_sim: {
+                deployments: [{ source: { name: "sim_arm", tag: "v1" },
+                                instances: [{ instance_id: "arm_inst" }] }],
+                adjustments: [{ target: "simulation_inst", unset_links: ["arm"] }],
+            },
+            sim: {"#,
+        )
+        .replace(
+            r#"deployments: [{ simulation: "mujoco" }]"#,
+            &format!(r#"deployments: [{{ simulation: "mujoco" }}{entries}]"#),
+        )
+}
+
+/// A wired copy `alpha` and an unwired copy `bravo`, in both orders.
+const BOTH_ORDERS: [[(&str, &str); 2]; 2] = [
+    [("sim", "alpha"), ("unwired_sim", "bravo")],
+    [("unwired_sim", "bravo"), ("sim", "alpha")],
+];
+
+/// Each copy the file lists that releases a vacancy pairs into it, whatever
+/// the copies before it released: the unwired copy is refused after the
+/// wired one as it is before it.
+#[test]
+fn each_listed_copy_that_releases_a_vacancy_pairs_into_it() {
+    for order in BOTH_ORDERS {
+        let entries: String = order
+            .iter()
+            .map(|(option, copy)| {
+                format!(r#", {{ robot: "{option}", instances: [{{ instance_id: "{copy}" }}] }}"#)
+            })
+            .collect();
+        let err = load(&simulation_with_wired_and_unwired_robots(&entries))
+            .launch(&[], &[])
+            .expect_err("the unwired copy pairs nothing into the slot");
+        assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { name, .. }
+                if name == "bravo",
+            "{order:?}: {err}"
+        );
+    }
+}
+
+/// Each joined copy that releases a vacancy pairs into it, whatever the
+/// joins before it released: the unwired copy is refused after the wired
+/// one as it is before it.
+#[test]
+fn each_joined_copy_that_releases_a_vacancy_pairs_into_it() {
+    for order in BOTH_ORDERS {
+        let prepared = load(&simulation_with_wired_and_unwired_robots(""));
+        let launch = prepared.launch(&[], &[]).unwrap();
+        let err = order
+            .iter()
+            .try_fold(launch.launcher, |running, (option, copy)| {
+                join(&prepared, option, copy, &launch.selection, &running)
+            })
+            .expect_err("the unwired copy pairs nothing into the slot");
+        assert_matches!(&err, CompositionError::CopyReleasesUnpairedVacancy { name, .. }
+                if name == "bravo",
+            "{order:?}: {err}"
+        );
+    }
 }
 
 #[test]
