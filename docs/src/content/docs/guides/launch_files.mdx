@@ -148,14 +148,14 @@ Web pages:
   alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
     panel   http://127.0.0.1:8765
             http://100.123.58.116:8765
-  simulation_inst (waldo:v1) @cn-sweet-edison
-    viewer  https://127.0.0.1:23817/
-            https://100.123.58.116:23817/
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
 MCP endpoints:
+  framework_controls_inst (mcp_framework_controls_v1:builtin) @cn-sweet-edison
+    framework_controls_v1  http://127.0.0.1:8903/framework_controls/v1/mcp
   robot_control_inst (mcp_robot_control_v1:builtin) @cn-sweet-edison
-    robot_control_v1  http://127.0.0.1:8900/robot_control/v1/mcp
-  world_control_inst (mcp_simulation_v1:builtin) @cn-sweet-edison
-    simulation_v1     http://127.0.0.1:8902/simulation/v1/mcp
+    robot_control_v1       http://127.0.0.1:8900/robot_control/v1/mcp
 Launch completed successfully
 ```
 
@@ -467,7 +467,7 @@ A launcher declares the timelines its instances read in a root-level `framework`
 ```json5 title="peppy_launcher.json5"
 {
   peppy_schema: "launcher/v1",
-  description: ["An OpenArm in the Waldo simulation, on the clock of the simulation. It needs a machine that runs the simulation."],
+  description: ["An OpenArm in the MuJoCo simulation, on the clock of the simulation. It needs a machine that runs the simulation."],
   framework: {
     clocks: {
       // One instance supplies this timeline, and naming it here is what
@@ -479,8 +479,8 @@ A launcher declares the timelines its instances read in a root-level `framework`
   },
   deployments: [
     {
-      source: { name: "waldo", tag: "v1" },
-      instances: [{ instance_id: "simulation_inst" }],
+      source: { name: "sim_mujoco", tag: "v1" },
+      instances: [{ instance_id: "simulation_inst", arguments: { cameras_enabled: false, state_rate_hz: 100 } }],
     },
     {
       source: { name: "openarm_sim_arm", tag: "v1" },
@@ -574,7 +574,7 @@ If a restart was refused because its [clock domain](/advanced_guides/system_cloc
 Every node build goes through the [build artifact cache](/advanced_guides/containers/#build-caching). If staged sources match an earlier build byte for byte (same Peppy version, OS, architecture, and artifact kind), the launch reuses the cached artifact in seconds:
 
 ```
-Reusing cached build of waldo:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/waldo_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
+Reusing cached build of sim_mujoco:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/sim_mujoco_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
 ```
 
 Pass `--rebuild` to `peppy stack launch` or `peppy stack build` to force a fresh build on all machines (for example, after a floating Docker base image tag updates).
@@ -704,8 +704,8 @@ Each `--with` entry is either `option` (looked up across every axis in reach) or
 A launch of a launcher with components echoes the full resolution before anything runs, marking the axes a `deployments` entry filled:
 
 ```
-components: simulation=waldo (from file)  robot_control=(off)  scene_commander=(off)
-copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web_commander (from file)  recorder=(off)  camera_rig=none (from file)
+components: simulation=mujoco (from file)  robot_control=(off)  stack_commander=(off)
+copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web_commander (from file)  recorder=(off)  camera_rig=none (from file)  motion_planner=(off)
 ```
 
 Passing `--with` to a launcher that declares no `components` is refused.
@@ -717,8 +717,7 @@ A family of stacks often needs more than swapped deployments: selecting the reco
 ```json5
 components: [
   { name: "simulation", cardinality: "zero_or_one", provides: ["simulation_inst"],
-    options: { mujoco: "simulation/fragments/mujoco.json5", isaac_sim: "simulation/fragments/isaac_sim.json5",
-               waldo: "simulation/fragments/waldo.json5" } },
+    options: { mujoco: "simulation/fragments/mujoco.json5", isaac_sim: "simulation/fragments/isaac_sim.json5" } },
   { name: "recorder", cardinality: "zero_or_one", provides: ["recorder_inst"],
     options: {
       lerobot_recorder: {
@@ -901,12 +900,12 @@ An axis with `cardinality: "zero_or_more"` or `"one_or_more"` runs as **copies**
 ```json5
 components: [
   { name: "simulation", provides: ["simulation_inst"],
-    options: { mujoco: "...", isaac_sim: "...", waldo: "..." } },
+    options: { mujoco: "...", isaac_sim: "..." } },
   { name: "robot", cardinality: "zero_or_more",
     options: { openarm_sim: "...", so101_sim: "..." } },
 ],
 deployments: [
-  { simulation: "waldo" },
+  { simulation: "mujoco" },
   { robot: "openarm_sim", with: { robot_commander: "web_commander" }, instances: [
       { instance_id: "alpha", arguments: { commander_inst: { http_port: 8765 } } },
       { instance_id: "bravo", with: { model: "openarm_v1" }, arguments: { commander_inst: { http_port: 8766 } } },

@@ -3,7 +3,7 @@
 // the launch is up.
 {
   peppy_schema: "launcher/v1",
-  description: ["An OpenArm in the Waldo simulation, with a recorder of its episodes and an operator panel that reads the wall clock. It needs a machine that runs the simulation."],
+  description: ["An OpenArm in the MuJoCo simulation, with a recorder of its episodes and an operator panel that reads the wall clock. It needs a machine that runs the simulation."],
 
   // The clock domains this launch declares. `simulation` is supplied by one
   // instance, and naming that instance here is what makes it the publisher.
@@ -19,8 +19,15 @@
     {
       // The publisher carries no `framework.clock` of its own: the
       // declaration above already assigns it `simulation`.
-      source: { name: "waldo", tag: "v1" },
-      instances: [{ instance_id: "simulation_inst" }],
+      source: { name: "sim_mujoco", tag: "v1" },
+      instances: [
+        {
+          instance_id: "simulation_inst",
+          // The rate of its measured states is also how often its clock
+          // domain advances.
+          arguments: { cameras_enabled: false, state_rate_hz: 100 },
+        },
+      ],
     },
     {
       source: { name: "openarm_sim_arm", tag: "v1" },
