@@ -108,7 +108,7 @@ The second argument is a response timeout. Rust accepts `Option<Duration>`; Pyth
 ## `subscribe`
 
 `subscribe` opens a long-lived subscription to the ticks of this instance's own clock and returns a `ClockSubscription`. On wall time that is the bound core node's `clock` topic; on a simulated domain it is that domain's stream, whichever machine its publisher runs on.
-Call `on_next_tick` in a loop to receive each tick; it returns `None` when the subscription closes (typically because the producing side went away).
+Call `on_next_tick` in a loop to receive each tick; it returns `None` when the subscription closes, which it does with the node's own session as the node shuts down. A publisher that stops or restarts leaves the subscription open: it waits, and receives the ticks again once they resume.
 
 `subscribe` also takes a `TopicBuffer` policy controlling unread ticks on the node's session:
 
@@ -135,7 +135,7 @@ Each `ClockTick` carries a single instant, read with `time()` in Rust and the `t
         while True:
             tick = await sub.on_next_tick()
             if tick is None:
-                # The producing side closed the subscription.
+                # The node's session closed: the node is shutting down.
                 return
             print(f"clock: {tick.time} ns")
 
@@ -172,7 +172,7 @@ Each `ClockTick` carries a single instant, read with `time()` in Rust and the `t
                 {
                     println!("clock: {} ns", tick.time());
                 }
-                // Subscription closed; the producing side went away.
+                // The node's session closed: the node is shutting down.
             });
             Ok(())
         })
@@ -185,7 +185,7 @@ Each `ClockTick` carries a single instant, read with `time()` in Rust and the `t
 
 - **QoS profile is `SensorData`.** On a congested link the transport drops ticks rather than holding up the publisher: a clock value the network could not deliver fresh is not worth delivering late. Ticks that reach the node and wait unread follow the subscription's buffer: a `KeepLatest` subscription drops its oldest unread tick when it is full, and a `Backpressure` subscription keeps every tick and holds up the connection the ticks arrive over, or the node's own publish when the node publishes its domain.
 - **`synchronize` is hardened against a misbehaving server.** Offset and delay are computed in widened arithmetic and saturated when narrowed back to `i64` / `u64`, so a peer returning extreme `t1`/`t2` cannot wrap the result or flip its sign.
-- **`on_next_tick` returning `None` is terminal.** Treat it as "the producing side went away" and rebuild the subscription if you need to keep listening.
+- **`on_next_tick` returns `None` once, at shutdown.** The subscription closes with the node's own session. While the clock's publisher is stopped or restarting it stays open and waits, so a reader resumes with the publisher's next tick without subscribing again.
 - **Default timeout for `synchronize` is 10 seconds.** Pass an explicit timeout from latency-sensitive paths so a slow or unreachable core node does not stall your node.
 
 ## Clock domains
