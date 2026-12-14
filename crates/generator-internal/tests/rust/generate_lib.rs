@@ -272,8 +272,9 @@ fn generate_peppygen_lib_cargo() {
 }
 
 /// The clock helper is part of the generated library: `peppygen::clock`
-/// must be a real module exposing both `init` and `now_ns`, and the
-/// crate root must declare it so user code can call `peppygen::clock::*`.
+/// must be a real module exposing `init`, which answers the node's clock
+/// handle, `now_ns` and `now`, and the crate root must declare it so user
+/// code can call `peppygen::clock::*`.
 #[test]
 fn generate_peppygen_lib_emits_clock_module() {
     let (_temp_dir, peppygen_dir) =
@@ -287,12 +288,17 @@ fn generate_peppygen_lib_emits_clock_module() {
     );
     let clock_contents = fs::read_to_string(&clock_rs).expect("failed to read clock.rs");
     assert!(
-        clock_contents.contains("pub async fn init"),
-        "clock.rs must expose `init`"
+        clock_contents
+            .contains("pub async fn init(node_runner: &NodeRunner) -> PeppyResult<PeppyClock>"),
+        "clock.rs must expose `init`, answering the node's clock handle"
     );
     assert!(
         clock_contents.contains("pub fn now_ns"),
         "clock.rs must expose `now_ns`"
+    );
+    assert!(
+        clock_contents.contains("pub fn now() -> PeppyResult<SystemTime>"),
+        "clock.rs must expose `now`"
     );
 
     let lib_rs = peppygen_dir.join("src/lib.rs");

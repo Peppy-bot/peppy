@@ -286,6 +286,14 @@ impl PeppyClock {
         }
     }
 
+    /// [`now_ns`](Self::now_ns) as the type a message's stamp is read and
+    /// aged in: the instant this instance stamps its messages with, and the
+    /// same [`Error::ClockNotReady`] before a domain's first tick.
+    pub fn now(&self) -> Result<SystemTime> {
+        self.now_ns()
+            .map(|time_ns| UNIX_EPOCH + Duration::from_nanos(time_ns))
+    }
+
     /// The monotonic reading behavior times itself on: the machine's
     /// monotonic clock under wall time, the origin plus the simulated time
     /// passed in a domain. It never runs backwards.
@@ -872,8 +880,27 @@ mod tests {
         let (cell, clock) = domain_clock();
         let error = clock.now_ns().expect_err("no tick yet");
         assert_matches!(error, Error::ClockNotReady, "got {error:?}");
+        let error = clock.now().expect_err("no tick yet");
+        assert_matches!(error, Error::ClockNotReady, "got {error:?}");
         tick_at(&cell, 0);
         assert_eq!(clock.now_ns().expect("ticked"), FIRST_TICK_NS);
+    }
+
+    #[test]
+    fn now_is_the_newest_tick_as_a_system_time() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 2);
+        assert_eq!(
+            clock.now().expect("ticked"),
+            UNIX_EPOCH + Duration::from_nanos(FIRST_TICK_NS) + 2 * SECOND
+        );
+    }
+
+    #[test]
+    fn the_wall_now_is_the_os_realtime_clock() {
+        let before = SystemTime::now();
+        let now = wall_clock().now().expect("wall should always succeed");
+        assert!(now >= before, "{now:?} is before {before:?}");
     }
 
     #[test]
