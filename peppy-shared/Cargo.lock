@@ -624,7 +624,9 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "git2",
+ "hegeltest",
  "peppy-config-model",
+ "serde_json",
  "tempfile",
 ]
 
@@ -3184,6 +3186,8 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "clap",
+ "config-test-support",
+ "hegeltest",
  "honez-keyexpr",
  "indexmap 2.14.2",
  "peppy-config-model",

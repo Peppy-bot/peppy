@@ -41,6 +41,11 @@ tempfile = "3.8"
 peppy-config-model = { path = ".", features = ["atomic_write"] }
 # Finds the example configurations that the tests parse.
 walkdir = "2.5"
+# The property tests (`tests/properties.rs`) of the name, namespace, rate and
+# `link_id` rules, the node config parser, the format rules and the fingerprint.
+hegeltest = { workspace = true }
+# The generators of the message formats that the property tests draw.
+config-test-support = { path = "../config-test-support", features = ["generators"] }
 
 [features]
 default = []

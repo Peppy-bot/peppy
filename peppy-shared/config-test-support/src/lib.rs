@@ -5,7 +5,8 @@
 //! [`seed_workspace_lockfile`]) are always available. The git-repo and node-config-template fixtures need
 //! libgit2 + askama and so live behind the `git_fixtures` feature, so consumers
 //! that only need a scratch dir (e.g. `containers`, `generator`) don't link
-//! libgit2.
+//! libgit2. The generators of message formats for property tests need
+//! `hegeltest` and live behind the `generators` feature.
 
 #![forbid(unsafe_code)]
 
@@ -21,3 +22,8 @@ pub use scratch::*;
 mod fixtures;
 #[cfg(feature = "git_fixtures")]
 pub use fixtures::*;
+
+#[cfg(feature = "generators")]
+mod generators;
+#[cfg(feature = "generators")]
+pub use generators::*;
