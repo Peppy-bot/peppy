@@ -57,16 +57,24 @@ from peppylib import (
     TopicRetention,
     HonezdInstance,
 )
-from peppylib.clock import ClockBinding, ClockRequest, ClockResponse, ClockTick
+from peppylib.clock import (
+    ClockBinding,
+    ClockRequest,
+    ClockResponse,
+    ClockTick,
+    PeppyClock,
+    for_node,
+)
 from peppylib.messaging.services import (
     ServiceEndpoint,
     ServiceRequestContext,
     ServiceResponder,
 )
 
-#: How long readiness waits (subscriber matching, reachability) may take
-#: before failing loudly. Generous on purpose: every wait returns the moment
-#: its condition is observed, so the bound only prices the failure path.
+#: How long readiness waits (subscriber matching, reachability) and a tick's
+#: delivery to the node's clock may take before failing loudly. Generous on
+#: purpose: every wait returns the moment its condition is observed, so the
+#: bound only prices the failure path.
 READINESS_TIMEOUT = 10.0
 
 _CONNECT_RETRIES = 5
@@ -893,7 +901,8 @@ class MockClock:
     ``"wall"`` mirrors an instance reading its machine's clock: ticks are
     published automatically at :data:`MOCK_CLOCK_TICK_INTERVAL`. ``"consumer"``
     mirrors one bound to a simulated domain, with the test playing the
-    simulator: nothing ticks until it calls :meth:`tick`. ``"publisher"``
+    simulator: nothing ticks until it calls :meth:`tick`, which returns once
+    the node's clock has read the tick. ``"publisher"``
     mirrors the instance a domain declaration names, and the harness publishes
     nothing at all.
 
@@ -910,6 +919,11 @@ class MockClock:
         self._pump: asyncio.Task[None] | None = None
         self._ticker: asyncio.Task[None] | None = None
         self._domain_publisher: TestTopicPublisher | None = None
+        #: The clock of the node under test, which :meth:`attach` hands over:
+        #: a consumer's :meth:`tick` returns once it reads the tick. One tick
+        #: at a time holds the lock, so each tick waits for its own delivery.
+        self._node_clock: PeppyClock | None = None
+        self._tick_lock = asyncio.Lock()
 
     @classmethod
     async def start(
@@ -952,6 +966,12 @@ class MockClock:
                 link_id=self.binding().link_id,
             )
         return self
+
+    async def attach(self, node_runner: NodeRunner) -> None:
+        """Attach the node under test once it is built: from here on its
+        clock reads the ticks of a consumer's domain, and :meth:`tick`
+        returns once it has read each one."""
+        self._node_clock = await for_node(node_runner)
 
     def binding(self) -> ClockBinding:
         """The binding the node under test boots with, which the generated
@@ -1028,16 +1048,16 @@ class MockClock:
                 warnings.warn(f"mock clock tick emit failed: {error}", stacklevel=1)
 
     async def tick(self, time_ns: int) -> None:
-        """Advance the harness domain to ``time_ns`` and publish it, for a
-        node booted ``"consumer"``.
+        """Advance the harness domain to ``time_ns``, publish it, and return
+        once the clock of the node under test has read it, for a node booted
+        ``"consumer"`` and attached with :meth:`attach`. ``0`` is the wire's
+        not-ready sentinel and is clamped to ``1``.
 
-        The first publish waits until the node's clock subscription is
-        visible (:class:`TestTopicPublisher` semantics): ticking a domain no
-        node reads is a wiring bug surfaced as a loud error, not a silent
-        drop. ``0`` is the wire's not-ready sentinel and is clamped to ``1``.
-
-        Raises ``RuntimeError`` in the other modes: a wall-time clock ticks
-        itself, and a publisher node supplies its own domain.
+        The node's clock not reading the tick within
+        :data:`READINESS_TIMEOUT` is a wiring bug surfaced as a loud
+        ``RuntimeError``. Raises ``RuntimeError`` in the other modes: a
+        wall-time clock ticks itself, and a publisher node supplies its own
+        domain.
         """
         if self._domain_publisher is None:
             raise RuntimeError(
@@ -1045,7 +1065,24 @@ class MockClock:
                 f'clock="{self._clock}". A wall-time clock ticks itself, and a '
                 "publisher node supplies its own domain"
             )
-        await self._domain_publisher.publish(ClockTick(max(1, time_ns)).encode())
+        node_clock = self._node_clock
+        if node_clock is None:
+            raise RuntimeError(
+                "tick() returns once the node under test reads the tick: call "
+                "`await clock.attach(node_runner)` once the node is built"
+            )
+        tick = ClockTick(max(1, time_ns))
+        async with self._tick_lock:
+            await self._domain_publisher.publish(tick.encode())
+            try:
+                await asyncio.wait_for(
+                    _read_tick(node_clock, tick.time), READINESS_TIMEOUT
+                )
+            except TimeoutError:
+                raise RuntimeError(
+                    f"the clock of the node under test did not read the tick "
+                    f"{tick.time} within {READINESS_TIMEOUT}s"
+                ) from None
 
     def set_offset_ns(self, offset_ns: int) -> None:
         """Skew every timestamp the ``clock`` service answers with, by a
@@ -1097,6 +1134,12 @@ class MockClock:
                 pass
             except Exception as error:  # noqa: BLE001, teardown reports, never raises
                 warnings.warn(f"mock clock task failed: {error}", stacklevel=1)
+
+
+async def _read_tick(node_clock: PeppyClock, time_ns: int) -> None:
+    """Return once ``node_clock`` has read the tick ``time_ns``."""
+    while await node_clock.next_tick() != time_ns:
+        pass
 
 
 async def _send_clock_reply(reply: Awaitable[None]) -> None:

@@ -96,7 +96,8 @@ fn multi_instance_dep_slot_gets_an_instance_id_override() {
 fn every_harness_carries_the_daemon_clock_stand_in() {
     // The clock is node-invariant, so even a registry with no slots at all
     // gets the full surface: the kwarg, the stand-in it starts, the
-    // standalone seeding, and the readiness-barrier entry.
+    // standalone seeding, the readiness-barrier entry, and the node the
+    // stand-in's ticks wait on.
     let mut registry = TestGenRegistry::default();
     registry.record_node_identity("relay_node", "v1");
     let rendered = rendered_harness(&registry);
@@ -109,6 +110,7 @@ fn every_harness_carries_the_daemon_clock_stand_in() {
             "harness_clock,",
             ".with_clock(clock.binding())",
             "service_readiness = [clock.readiness()]",
+            "await clock.attach(core.node_runner)",
             "clock=clock,",
         ],
     );
