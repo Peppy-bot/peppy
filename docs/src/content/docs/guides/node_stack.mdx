@@ -109,7 +109,7 @@ The format is `<node_name>:<tag>` for a node that is already part of the node st
 `peppy node run` also decides which [clock](/advanced_guides/system_clock/#clock-domains) the instance reads. `--clock <DOMAIN>` binds it to a domain that is already running, named as `wall`, a short name, or a qualified `name@core_node` when one name runs on several machines; `--publish-clock <DOMAIN>` declares a domain and starts this instance as its publisher. The two flags conflict, and an instance that names neither reads wall time:
 
 ```sh
-peppy node run waldo:v1 -i simulation_inst --publish-clock simulation
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
 peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
 ```
 

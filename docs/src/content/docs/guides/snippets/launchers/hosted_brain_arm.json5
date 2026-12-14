@@ -14,7 +14,7 @@
       name: "simulation",
       cardinality: "one",
       provides: ["simulation_inst"],
-      options: { waldo: "../simulation/fragments/waldo.json5" },
+      options: { mujoco: "../simulation/fragments/mujoco.json5" },
     },
     {
       name: "robot_control",
@@ -60,7 +60,7 @@
 
   // No copy is listed: the launch starts no arm, and each stack.join adds one.
   deployments: [
-    { simulation: "waldo" },
+    { simulation: "mujoco" },
     { robot_control: "robot_control" },
     { robot: "demo_arm" },
   ],
