@@ -93,8 +93,9 @@ fn generate_peppygen_lib_uv() {
 
 /// The clock helper is part of the generated library: `peppygen.clock`
 /// must be a real module exposing `init`, which answers the node's clock,
-/// `now_ns` and `now`, and `peppygen/__init__.py` must import it so user
-/// code can call `peppygen.clock.*` directly.
+/// `now_ns` and `now`, re-exporting peppylib's clock types, and
+/// `peppygen/__init__.py` must import it so user code can call
+/// `peppygen.clock.*` directly.
 #[test]
 fn generate_peppygen_lib_emits_clock_module() {
     let (_temp_dir, peppygen_dir) =
@@ -108,8 +109,13 @@ fn generate_peppygen_lib_emits_clock_module() {
     );
     let clock_contents = fs::read_to_string(&clock_py).expect("failed to read clock.py");
     assert!(
-        clock_contents.contains("async def init(node_runner: \"peppylib.NodeRunner\") -> Clock"),
+        clock_contents
+            .contains("async def init(node_runner: \"peppylib.NodeRunner\") -> PeppyClock"),
         "clock.py must expose `init`, answering the node's clock"
+    );
+    assert!(
+        clock_contents.contains("from peppylib.clock import PeppyClock, Step, Steps"),
+        "clock.py must re-export peppylib's clock types"
     );
     assert!(
         clock_contents.contains("def now_ns() -> int"),
@@ -129,17 +135,16 @@ fn generate_peppygen_lib_emits_clock_module() {
 }
 
 /// The probe of the generated `peppygen.clock` that
-/// [`the_generated_clock_answers_a_clock_per_init_and_paces_both_bindings`]
+/// [`the_generated_clock_answers_a_clock_per_init_on_both_bindings`]
 /// runs in the node's venv.
 const CLOCK_PROBE: &str = include_str!("clock_probe.py");
 
-/// The generated `peppygen.clock` runs under both bindings: `init` answers
-/// a clock of its own per call and binds `now_ns` and `now`; a wall clock
-/// reads `time.monotonic()` and steps on asyncio's timers by `Pacer`'s
-/// rule; a domain's clock reads and waits on the ticks the harness clock
-/// supplies.
+/// The generated `peppygen.clock` runs under both bindings: it re-exports
+/// peppylib's clock types, `init` answers a clock of its own per call and
+/// binds `now_ns` and `now`, a wall clock reads the machine's clocks, and a
+/// domain's clock reads and waits on the ticks the harness clock supplies.
 #[test]
-fn the_generated_clock_answers_a_clock_per_init_and_paces_both_bindings() {
+fn the_generated_clock_answers_a_clock_per_init_on_both_bindings() {
     let (temp_dir, _peppygen_dir) =
         helpers::run_generate_peppygen_lib_test(PeppygenLanguage::Python, PEPPY_JSON5_CONFIG);
     helpers::run_python_check(temp_dir.path(), CLOCK_PROBE, "the generated clock probe");

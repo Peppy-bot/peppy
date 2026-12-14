@@ -244,7 +244,7 @@ A launch's domains are the root launcher's and every selected fragment's, merged
 
 ### Reading the clock in a node
 
-A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppygen::clock::PeppyClock` in Rust, a `peppygen.clock.Clock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the node's one clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
+A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppygen::clock::PeppyClock` in Rust, a `peppygen.clock.PeppyClock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the node's one clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
 
 The module also keeps a free `now()` and `now_ns()` that read the clock the newest `init` bound, for code that stamps messages and holds no handle. Before any `init` they return an error (Rust) or raise `RuntimeError` (Python) that names `init` as the call to add.
 
@@ -318,7 +318,7 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
 
 
     class ArmController:
-        def __init__(self, node_runner: NodeRunner, node_clock: clock.Clock) -> None:
+        def __init__(self, node_runner: NodeRunner, node_clock: clock.PeppyClock) -> None:
             self.node_runner = node_runner
             self.clock = node_clock
             # The newest joint positions, with the monotonic reading at their arrival.
@@ -471,7 +471,7 @@ A bound on how long a motion may take is behavior time, and a wait for the motio
     import asyncio
 
     from peppygen import NodeRunner
-    from peppygen.clock import Clock
+    from peppygen.clock import PeppyClock
     from peppygen.consumed_actions.brain import move_arm
 
     # How long the move may take on the clock: simulated time in a simulation.
@@ -482,7 +482,7 @@ A bound on how long a motion may take is behavior time, and a wait for the motio
     REQUEST_TIMEOUT_S = 5.0
 
 
-    async def move_within_bound(node_runner: NodeRunner, node_clock: Clock) -> None:
+    async def move_within_bound(node_runner: NodeRunner, node_clock: PeppyClock) -> None:
         arm = move_arm.bound_producer(node_runner)
         request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
         action_handle = await move_arm.ActionHandle.fire_goal(

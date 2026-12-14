@@ -13,6 +13,12 @@ publisher is the same fact as being one.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import math
+import time
+from collections.abc import Awaitable, Callable, Iterator
+
 from ._peppylib.core_node import (  # type: ignore[import-not-found]
     ClockBinding,
     ClockPublisher,
@@ -21,13 +27,14 @@ from ._peppylib.core_node import (  # type: ignore[import-not-found]
     ClockSubscription,
     ClockSync,
     ClockTick,
-    PeppyClock,
     Step,
-    Steps,
+    _DomainClock,
     synchronize,
 )
-from ._peppylib.core_node import clock_for_node as for_node
+from ._peppylib.core_node import domain_clock_for_node as _domain_clock_for_node
+from ._peppylib.core_node import step_period as _step_period
 from ._peppylib.core_node import subscribe_clock as subscribe
+from .runtime import NodeRunner
 
 __all__ = [
     "ClockBinding",
@@ -44,3 +51,198 @@ __all__ = [
     "subscribe",
     "synchronize",
 ]
+
+
+class _OneWait:
+    """The one task that waits on a place in time. A second waiter is
+    refused while the first waits; a waiter whose cancellation was requested
+    has finished."""
+
+    def __init__(self, refusal: str) -> None:
+        self._refusal = refusal
+        self._task: asyncio.Task[object] | None = None
+
+    @contextlib.contextmanager
+    def waiting(self) -> Iterator[None]:
+        task = self._task
+        if task is not None and not task.done() and not task.cancelling():
+            raise RuntimeError(self._refusal)
+        self._task = asyncio.current_task()
+        try:
+            yield
+        finally:
+            if self._task is asyncio.current_task():
+                self._task = None
+
+
+async def _sleep_until(deadline_s: float) -> None:
+    """Sleep on asyncio's timers until ``time.monotonic()`` reaches
+    ``deadline_s``."""
+    while (remaining_s := deadline_s - time.monotonic()) > 0.0:
+        await asyncio.sleep(remaining_s)
+
+
+class _WallPacer:
+    """A wall loop's steps by ``control_core``'s ``Pacer`` rule: deadlines one
+    period apart from one period after the pacer was made. A step on time
+    comes at its deadline, with ``at`` the deadline and ``late`` zero. A
+    deadline that has passed when the loop asks gives the step at once, with
+    ``at`` now and ``late`` how far past, and the deadlines start again from
+    now. The deadlines move only when a step is returned."""
+
+    def __init__(self, period_s: float) -> None:
+        self._period_s = period_s
+        self._last_s = time.monotonic()
+
+    async def next_step(self) -> Step:
+        deadline_s = self._last_s + self._period_s
+        now_s = time.monotonic()
+        if deadline_s < now_s:
+            self._last_s = now_s
+            return Step(now_s, now_s - deadline_s)
+        await _sleep_until(deadline_s)
+        self._last_s = deadline_s
+        return Step(deadline_s, 0.0)
+
+
+class _WallTime:
+    """Wall time, read and waited on in Python: the OS realtime clock for
+    stamps, ``time.monotonic()`` for behavior, asyncio's timers for waits."""
+
+    def now_ns(self) -> int:
+        return time.time_ns()
+
+    def now(self) -> float:
+        return time.time()
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    async def sleep_until(self, deadline_s: float) -> None:
+        if not math.isfinite(deadline_s):
+            raise ValueError(
+                f"deadline_s must be a finite number of seconds, got {deadline_s}"
+            )
+        await _sleep_until(deadline_s)
+
+    async def started(self) -> None:
+        return None
+
+    def steps_back(self) -> int:
+        return 0
+
+    async def next_tick(self) -> int:
+        # Wall time has no ticks: this future never resolves.
+        return await asyncio.get_running_loop().create_future()
+
+    def steps(self, period_s: float) -> _WallPacer:
+        return _WallPacer(_step_period(period_s))
+
+
+class Steps:
+    """The steps of a loop that runs every period on a :class:`PeppyClock`'s
+    ``monotonic()``, from :meth:`PeppyClock.steps`. Mirrors
+    ``peppylib::clock::Steps``.
+
+    Under wall time the deadlines lie one period apart from one period after
+    the steps were made, on ``time.monotonic()`` and asyncio's timers. A step
+    on time comes at its deadline, with ``at`` the deadline and ``late``
+    zero; a deadline that has passed when the loop asks gives the step at
+    once, with ``at`` now and ``late`` how far past, and the deadlines start
+    again from now. In a simulated domain each call takes the next point of
+    the grid the newest tick reached.
+
+    ``next_step`` is cancel-safe: the grid moves only when a step is
+    returned. One task at a time waits on it; a second task that waits
+    raises ``RuntimeError``.
+    """
+
+    def __init__(self, next_step: Callable[[], Awaitable[Step]]) -> None:
+        self._next_step = next_step
+        self._wait = _OneWait(
+            "another task waits on these steps' next_step; each loop takes steps "
+            "of its own from clock.steps(period_s)"
+        )
+
+    async def next_step(self) -> Step:
+        """Wait for the loop's next step."""
+        with self._wait.waiting():
+            return await self._next_step()
+
+
+class PeppyClock:
+    """The instance's own clock. Mirrors ``peppylib::clock::PeppyClock``: the
+    time to stamp a message with, the monotonic reading behavior times
+    itself on, in seconds, and the waits on that reading. Every handle of a
+    node reads the node's one clock.
+
+    Under wall time ``now`` and ``now_ns`` read the OS realtime clock,
+    ``monotonic()`` is ``time.monotonic()``, and the waits run on asyncio's
+    timers. Bound to a simulated domain, ``now`` and ``now_ns`` read the
+    newest tick and raise ``RuntimeError`` before the first, ``monotonic()``
+    counts the simulated seconds passed since the first tick, ``0.0``
+    before it, and a wait resolves at a tick.
+
+    ``next_tick`` moves this handle's place in the ticks, so one task at a
+    time waits on it; a second task that waits raises ``RuntimeError`` and
+    takes a handle of its own from :func:`for_node` or
+    ``peppygen.clock.init``.
+    """
+
+    def __init__(self, source: _WallTime | _DomainClock) -> None:
+        self._source = source
+        self._next_tick_wait = _OneWait(
+            "another task waits on this clock's next_tick; each task takes a clock "
+            "of its own from peppygen.clock.init(node_runner)"
+        )
+
+    def now_ns(self) -> int:
+        """The current time in nanoseconds since the Unix epoch."""
+        return self._source.now_ns()
+
+    def now(self) -> float:
+        """The current time in seconds since the Unix epoch, the type a
+        message's ``time`` field carries."""
+        return self._source.now()
+
+    def monotonic(self) -> float:
+        """The monotonic reading in seconds. It never runs backwards."""
+        return self._source.monotonic()
+
+    async def sleep_until(self, deadline_s: float) -> None:
+        """Wait until ``monotonic()`` reaches ``deadline_s``; in a domain, at
+        the first tick that brings it within a microsecond. Raises
+        ``ValueError`` on a deadline that is not finite."""
+        await self._source.sleep_until(deadline_s)
+
+    async def started(self) -> None:
+        """Wait until the clock has time to give: at once under wall time and
+        in a domain that has ticked, else at the domain's first tick."""
+        await self._source.started()
+
+    def steps_back(self) -> int:
+        """How many ticks so far came before the tick before them: ``0``
+        under wall time."""
+        return self._source.steps_back()
+
+    async def next_tick(self) -> int:
+        """Wait for the domain's next tick and answer its time in
+        nanoseconds, whether or not it moved the time. A tick that landed
+        since this handle last answered answers at once, with the newest
+        tick. Pends under wall time, which has no ticks."""
+        with self._next_tick_wait.waiting():
+            return await self._source.next_tick()
+
+    def steps(self, period_s: float) -> Steps:
+        """The steps of a loop that runs every ``period_s`` seconds on this
+        clock. Raises ``ValueError`` on a period that is not a finite number
+        of seconds longer than zero."""
+        return Steps(self._source.steps(period_s).next_step)
+
+
+async def for_node(node_runner: NodeRunner) -> PeppyClock:
+    """The clock of ``node_runner``'s instance, reading whichever clock its
+    deployment bound it to. A consumer's first call starts the node's one
+    feed of its domain's ticks."""
+    domain = await _domain_clock_for_node(node_runner)
+    return PeppyClock(_WallTime() if domain is None else domain)

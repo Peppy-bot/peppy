@@ -353,8 +353,8 @@ def _deadline(step) -> float:
 
 
 async def _cancelled(wait) -> None:
-    """Cancel ``wait``; awaiting a cancelled future returns without yielding
-    to the event loop."""
+    """Let ``wait`` start, then cancel it and let the cancellation land."""
+    await asyncio.sleep(0)
     wait.cancel()
     with pytest.raises(asyncio.CancelledError):
         await wait
@@ -366,7 +366,7 @@ async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(tmp_path):
     origin, the clock has time at once and never steps back, and its stamps
     are the OS realtime clock's."""
     async with _wall_node(tmp_path) as (_node_runner, node_clock):
-        assert node_clock.origin() is None
+        assert isinstance(node_clock, clock.PeppyClock)
         before = time.monotonic()
         reading = node_clock.monotonic()
         after = time.monotonic()
@@ -431,6 +431,14 @@ async def test_wall_steps_keep_the_pacers_rule(tmp_path):
             overrun.at + WALL_PERIOD_S, abs=ROUNDING_S
         )
 
+        # A cancelled step moves nothing.
+        await _cancelled(asyncio.ensure_future(steps.next_step()))
+        after_cancel = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert _deadline(after_cancel) == pytest.approx(
+            again.at + WALL_PERIOD_S, abs=ROUNDING_S
+        )
+        assert isinstance(steps, clock.Steps) and isinstance(after_cancel, clock.Step)
+
 
 @pytest.mark.asyncio
 async def test_a_wall_clock_has_no_ticks(tmp_path):
@@ -465,30 +473,43 @@ async def test_steps_refuse_a_period_that_is_not_finite_and_longer_than_zero(
 async def test_a_sleep_refuses_a_deadline_that_is_not_finite(tmp_path, deadline_s):
     async with _wall_node(tmp_path) as (_node_runner, node_clock):
         with pytest.raises(ValueError, match="deadline_s"):
-            node_clock.sleep_until(deadline_s)
+            await node_clock.sleep_until(deadline_s)
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        with pytest.raises(ValueError, match="deadline_s"):
+            await node_clock.sleep_until(deadline_s)
 
 
 @pytest.mark.asyncio
 async def test_one_task_waits_on_a_handle_and_a_cancelled_wait_frees_it(tmp_path):
     """``next_tick`` and ``next_step`` move a place in time, so a second
-    waiter on the same handle is refused while the first is pending; a
-    cancelled wait has finished, so the next call goes through at once,
-    and another handle of the node waits on its own."""
+    waiter on the same handle is refused while the first waits. A waiter
+    whose cancellation was requested has finished, so the next call goes
+    through in the same turn of the event loop, and another handle of the
+    node waits on its own. Real waits of one period each: the calls that go
+    through wait on wall time, which gives neither a tick nor, within the
+    period, a step."""
     async with _wall_node(tmp_path) as (node_runner, node_clock):
         steps = node_clock.steps(60.0)
         for start_wait, refusal in (
             (node_clock.next_tick, "next_tick"),
             (steps.next_step, "next_step"),
         ):
-            first = start_wait()
+            first = asyncio.ensure_future(start_wait())
+            await asyncio.sleep(0)
             with pytest.raises(RuntimeError, match=refusal):
-                start_wait()
-            await _cancelled(first)
-            await _cancelled(start_wait())
+                await start_wait()
+            first.cancel()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(start_wait(), WALL_PERIOD_S)
+            with pytest.raises(asyncio.CancelledError):
+                await first
 
         other = await clock.for_node(node_runner)
-        pending = node_clock.next_tick()
-        await _cancelled(other.next_tick())
+        pending = asyncio.ensure_future(node_clock.next_tick())
+        await asyncio.sleep(0)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(other.next_tick(), WALL_PERIOD_S)
         await _cancelled(pending)
 
 
@@ -498,7 +519,6 @@ async def test_a_domain_reads_nothing_and_stands_at_its_origin_before_its_first_
 ):
     async with _domain_node(tmp_path) as domain:
         node_clock = await clock.for_node(domain.node_runner)
-        assert node_clock.origin() == 0.0
         assert node_clock.monotonic() == 0.0
         assert node_clock.steps_back() == 0
         for read in (node_clock.now_ns, node_clock.now):
@@ -591,6 +611,7 @@ async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
         step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
         assert (step.at, step.late) == (1.5, 0.5)
         assert repr(step) == "Step(at=1.5, late=0.5)"
+        assert isinstance(steps, clock.Steps) and isinstance(step, clock.Step)
 
 
 @pytest.mark.asyncio
