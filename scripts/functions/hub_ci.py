@@ -71,7 +71,9 @@ def load_release_set(path: Path) -> resolve.HubSet:
 
 def private_hubs_token() -> resolve.PrivateHubsToken:
     """The token that reads the private hubs, which the release workflow
-    gives the stages that read the hubs. A stage without it stops."""
+    gives the stages that read the hubs, taken out of the environment of the
+    stage: no process the stage starts inherits it. A stage without it
+    stops."""
     with _refusals_as_release_errors():
         return resolve.release_private_hubs_token()
 

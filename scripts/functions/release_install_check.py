@@ -22,6 +22,10 @@ The log of a release is public. The second daemon of `hub-check`, and each
 command that runs with it, can print names and contents of the private hubs,
 so their output is withheld from the log: a failure names the command and the
 hub, and the way to run the same check where the private hubs can be read.
+
+No daemon and no command of the install holds the token that reads the
+private hubs. `hub-check` takes it out of its environment before it starts
+anything, and git alone gets it, to stage and check out the private hubs.
 """
 
 from __future__ import annotations
@@ -78,7 +82,9 @@ def check_release_install(archive: Path) -> None:
 def check_hub_set(hub_set: resolve.HubSet, archive: Path) -> None:
     """Install *archive* in a scratch directory and check every hub of
     *hub_set* at its commit with it."""
-    # Before anything is unpacked: the check reads the private hubs.
+    # Before anything is unpacked or started: the check reads the private
+    # hubs, and the token leaves the environment that the daemons and the
+    # commands of the install inherit.
     token = private_hubs_token()
     with _scratch_directory() as work_dir:
         run_hub_set_check(

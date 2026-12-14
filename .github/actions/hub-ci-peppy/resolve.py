@@ -17,12 +17,14 @@ a hub pull request tested the current head of every branch of its set, or a
 commit that differs from that head by a clean merge of its base alone.
 
 A public hub's job reads the public hubs alone, so it needs no credential, as
-a pull request from a fork has none. A private hub's job reads every hub. The
-action gives it a token that reads the private hubs over https
-(PRIVATE_HUBS_TOKEN): `git` reads their branch heads with it, and fetches each
-private sibling at its commit of the set into a repository under RUNNER_TEMP.
-The daemon reads that repository through a `file://` URL, so no credential
-reaches the daemon, its configuration or its caches.
+a pull request from a fork has none, and it stops when it is given one. A
+private hub's job reads every hub. The action gives it a token that reads the
+private hubs over https (PRIVATE_HUBS_TOKEN), which the script takes out of
+its environment as it reads it: `git` alone gets it, to read their branch
+heads and to fetch each private sibling at its commit of the set into a
+repository under RUNNER_TEMP. The daemon reads that repository through a
+`file://` URL, so no credential reaches the daemon, its configuration or its
+caches.
 
 With the action's `wait-only` input, the script instead waits until the peppy
 dev build that the job would install is uploaded, and installs nothing. Thus a
@@ -180,9 +182,13 @@ def parse_private_hubs_token(text: str) -> PrivateHubsToken | None:
     return PrivateHubsToken(token) if token else None
 
 
-def private_hubs_token_from_environment() -> PrivateHubsToken | None:
-    """The token the environment of this process holds, if any."""
-    return parse_private_hubs_token(os.environ.get(PRIVATE_HUBS_TOKEN_VARIABLE, ""))
+def take_private_hubs_token() -> PrivateHubsToken | None:
+    """The token the environment of this process holds, if any, taken out of
+    that environment. So no process that this one starts inherits the token:
+    no peppy command, no daemon, and no git command that reads a public hub.
+    A git command that reads a private hub gets the token for that one read
+    (authorized_git_environment)."""
+    return parse_private_hubs_token(os.environ.pop(PRIVATE_HUBS_TOKEN_VARIABLE, ""))
 
 
 def require_private_hubs_token(
@@ -206,9 +212,7 @@ def release_private_hubs_token() -> PrivateHubsToken:
     """The token a stage of the peppy release reads the private hubs with,
     which the release workflow gives it. A stage without it stops, before it
     reads any hub."""
-    return require_private_hubs_token(
-        private_hubs_token_from_environment(), "The peppy release"
-    )
+    return require_private_hubs_token(take_private_hubs_token(), "The peppy release")
 
 
 # The peppy builds ------------------------------------------------------------
@@ -1607,24 +1611,24 @@ def required_environment(name: str) -> str:
     return value
 
 
-# The variables action.yml gives this script, on top of the runner's own. An
-# input left empty arrives as the empty string.
+# The variables action.yml gives this script, on top of the runner's own and
+# of the token of the private hubs (take_private_hubs_token). An input left
+# empty arrives as the empty string.
 ACTION_VARIABLES = (
     "INPUT_HUB_PATH",
     "INPUT_GITHUB_TOKEN",
     "INPUT_WAIT_ONLY",
-    PRIVATE_HUBS_TOKEN_VARIABLE,
 )
 
 
 def inputs_from_environment() -> ActionInputs:
+    # First: an input that is refused below leaves no token behind either.
+    private_hubs_token = take_private_hubs_token()
     action = {name: os.environ.get(name, "").strip() for name in ACTION_VARIABLES}
     return ActionInputs(
         hub_path=parse_hub_path(action["INPUT_HUB_PATH"]),
         github_token=action["INPUT_GITHUB_TOKEN"],
-        private_hubs_token=parse_private_hubs_token(
-            action[PRIVATE_HUBS_TOKEN_VARIABLE]
-        ),
+        private_hubs_token=private_hubs_token,
         wait_only=parse_flag("`wait-only`", action["INPUT_WAIT_ONLY"]),
         under_test=hub_under_test(required_environment("GITHUB_REPOSITORY")),
         trigger=parse_trigger(
@@ -1637,14 +1641,25 @@ def inputs_from_environment() -> ActionInputs:
 
 
 def job_private_hubs_token(inputs: ActionInputs) -> PrivateHubsToken | None:
-    """The token the job reads the private hubs with. The job of a public hub
-    reads none of them, so it uses no token, even one it was given. The job
-    of a private hub stops without one, before it reads any hub."""
-    if inputs.under_test.visibility is Visibility.PUBLIC:
-        return None
-    return require_private_hubs_token(
-        inputs.private_hubs_token, f"The job of {inputs.under_test.name}"
-    )
+    """The token the job reads the private hubs with. The job of a private
+    hub stops without one, before it reads any hub. The job of a public hub
+    reads no private hub and holds no credential of them: one that was given
+    a token stops too, so that no workflow of a public hub keeps the secrets
+    of the App."""
+    name = inputs.under_test.name
+    if inputs.under_test.visibility is Visibility.PRIVATE:
+        return require_private_hubs_token(
+            inputs.private_hubs_token, f"The job of {name}"
+        )
+    if inputs.private_hubs_token is not None:
+        raise ResolveError(
+            f"The job of {name}, a public hub, was given a token that reads "
+            "the private hubs. A public hub reads no private hub and holds no "
+            "credential of them: remove the `private-hubs-client-id` and "
+            "`private-hubs-private-key` inputs of hub-ci-peppy from the "
+            f"workflows of {name}."
+        )
+    return None
 
 
 def resolve_hub_set(inputs: ActionInputs, checkout_commit: str) -> HubSet:

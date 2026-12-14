@@ -44,12 +44,14 @@ from functions.release_install_check import (
 
 from .helpers import HUB_COMMITS, FakeTime, hub_set_document
 
-# Each command prints a line and warns a line that name it and the PEPPY_HOME
-# it runs with, so a case can tell whose output reached the log. The daemon's
-# lines go to its log, and it serves, as its state file says, only after them
-# and after the record of its start.
+# Each command records its arguments, its PEPPY_HOME, its messaging port and
+# whether its environment holds the token of the private hubs. It prints a
+# line and warns a line that name it and the PEPPY_HOME it runs with, so a
+# case can tell whose output reached the log. The daemon's lines go to its
+# log, and it serves, as its state file says, only after them and after the
+# record of its start.
 FAKE_PEPPY = """#!/bin/sh
-echo "$* | PEPPY_HOME=$PEPPY_HOME | PEPPY_MESSAGING_PORT=$PEPPY_MESSAGING_PORT" >> "$FAKE_PEPPY_CALLS"
+echo "$* | PEPPY_HOME=$PEPPY_HOME | PEPPY_MESSAGING_PORT=$PEPPY_MESSAGING_PORT | token=${PRIVATE_HUBS_TOKEN+held}" >> "$FAKE_PEPPY_CALLS"
 home="$(basename "$PEPPY_HOME")"
 echo "peppy $1 $2 prints with $home"
 echo "peppy $1 $2 warns with $home" >&2
@@ -141,7 +143,7 @@ class InstallCheck:
         destination: Path,
         token: resolve.PrivateHubsToken,
     ) -> None:
-        assert token is TOKEN
+        assert token == TOKEN
         destination.mkdir(parents=True)
         self.checked_out.append((resolved.hub.name, resolved.commit, destination))
 
@@ -151,7 +153,7 @@ class InstallCheck:
         staging_dir: Path,
         token: resolve.PrivateHubsToken,
     ) -> None:
-        assert token is TOKEN
+        assert token == TOKEN
         self.staged.append((hub_set, staging_dir, len(_calls(self.calls))))
 
     def __call__(self, archive: Path | None = None) -> None:
@@ -175,6 +177,25 @@ class InstallCheck:
                 sleep=UntilTheDaemonServes().sleep,
                 clock=UntilTheDaemonServes().clock,
             )
+
+    def check_hub_set_as_the_stage(self) -> None:
+        """Check every hub of HUB_SET as the stage of the release does: with
+        the token of its environment, in a scratch directory of its own."""
+
+        def without_the_pauses(*arguments: object, **options: object) -> None:
+            waits = UntilTheDaemonServes()
+            run_hub_set_check(
+                *arguments, **{**options, "sleep": waits.sleep, "clock": waits.clock}
+            )
+
+        with (
+            self._stand_ins(),
+            patch(
+                "functions.release_install_check.run_hub_set_check",
+                side_effect=without_the_pauses,
+            ),
+        ):
+            check_hub_set(HUB_SET, self.archive)
 
     @contextmanager
     def _stand_ins(self) -> Iterator[None]:
@@ -499,6 +520,26 @@ def test_the_hub_check_reads_the_hubs_with_the_token_of_its_environment(
     [call] = check.call_args_list
     assert call.args[:2] == (HUB_SET, install.archive)
     assert call.kwargs["token"] == TOKEN
+
+
+def test_no_daemon_and_no_command_of_the_hub_check_inherits_the_token(
+    install: InstallCheck, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, TOKEN.value)
+
+    install.check_hub_set_as_the_stage()
+
+    calls = _calls(install.calls)
+    # Both daemons and each command of the two installs ran.
+    assert [call[0].split()[:2] for call in calls].count(["service", "serve"]) == 2
+    assert len(calls) == 2 * 3 + len(HUB_SET.hubs)
+    assert {call[3] for call in calls} == {"token="}
+    assert TOKEN.value not in install.calls.read_text()
+    # The private hubs were staged and checked out with the token all the same.
+    assert len(install.staged) == 1
+    assert {name for name, _, _ in install.checked_out} == {
+        resolved.hub.name for resolved in HUB_SET.hubs
+    }
 
 
 # --- the wait for the daemon ---

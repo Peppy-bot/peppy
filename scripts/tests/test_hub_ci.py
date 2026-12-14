@@ -9,6 +9,7 @@ and each of its refusals reaches a release stage as a ReleaseError.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -72,6 +73,8 @@ def test_a_stage_reads_the_private_hubs_with_the_token_of_its_environment(
     monkeypatch.setenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, "the-token")
 
     assert private_hubs_token() == resolve.PrivateHubsToken("the-token")
+    # The stage holds the token, and what it starts inherits none.
+    assert resolve.PRIVATE_HUBS_TOKEN_VARIABLE not in os.environ
 
 
 def test_a_stage_without_the_token_of_the_private_hubs_is_a_release_error(

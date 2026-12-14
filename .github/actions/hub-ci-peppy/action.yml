@@ -27,7 +27,8 @@ inputs:
       The client ID of the GitHub App that reads the private hubs: it is
       installed on the private hubs alone, and can only read their contents.
       The job of a private hub gives it with `private-hubs-private-key`, and
-      fails without them. The job of a public hub gives neither.
+      fails without them. The job of a public hub gives neither, and fails
+      when it gives them: it holds no credential of the private hubs.
     default: ""
   private-hubs-private-key:
     description: The private key of the GitHub App that reads the private hubs.
@@ -69,9 +70,10 @@ runs:
   steps:
     # The token reads the contents of every repository the App is installed
     # on, the private hubs, and nothing else. It lasts an hour and is revoked
-    # when the job ends. The resolution below is the one step that gets it:
-    # no later step of the job, and no daemon, needs it. A wait reads no hub,
-    # so it makes none.
+    # when the job ends. The resolution below is the one step that gets it,
+    # and its script takes it out of its environment, so that git alone gets
+    # it, for each read of a private hub: no later step of the job, no peppy
+    # command and no daemon holds it. A wait reads no hub, so it makes none.
     - name: Make the token that reads the private hubs
       id: private-hubs-token
       if: inputs.private-hubs-client-id != '' && inputs.wait-only != 'true'

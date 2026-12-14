@@ -343,12 +343,29 @@ class PrivateHubsTokens(unittest.TestCase):
     def test_the_token_comes_from_the_variable_the_action_sets(self):
         variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
         with patch.dict(os.environ, {variable: TOKEN.value}):
-            self.assertEqual(resolve.private_hubs_token_from_environment(), TOKEN)
+            self.assertEqual(resolve.take_private_hubs_token(), TOKEN)
         with patch.dict(os.environ, {variable: ""}):
-            self.assertIsNone(resolve.private_hubs_token_from_environment())
+            self.assertIsNone(resolve.take_private_hubs_token())
         with patch.dict(os.environ):
             os.environ.pop(variable, None)
-            self.assertIsNone(resolve.private_hubs_token_from_environment())
+            self.assertIsNone(resolve.take_private_hubs_token())
+
+    def test_a_token_that_is_taken_leaves_the_environment(self):
+        # So no process that this one starts inherits it: the environment of
+        # a git command that reads a public hub is one of them.
+        variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
+        for text in (TOKEN.value, ""):
+            with self.subTest(text=text), patch.dict(os.environ, {variable: text}):
+                resolve.take_private_hubs_token()
+                self.assertNotIn(variable, os.environ)
+                self.assertNotIn(variable, resolve.git_environment())
+                self.assertIsNone(resolve.take_private_hubs_token())
+
+    def test_a_stage_of_the_release_takes_its_token_out_of_the_environment(self):
+        variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
+        with patch.dict(os.environ, {variable: TOKEN.value}):
+            self.assertEqual(resolve.release_private_hubs_token(), TOKEN)
+            self.assertNotIn(variable, os.environ)
 
     def test_a_token_never_shows_its_value(self):
         for shown in (repr(TOKEN), str(TOKEN), f"{TOKEN}", repr([TOKEN])):
@@ -1503,6 +1520,17 @@ class ActionCommand(unittest.TestCase):
                 self.assertEqual(
                     resolve.inputs_from_environment().private_hubs_token, token
                 )
+                # The script holds the token, and its environment does not.
+                self.assertNotIn(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, os.environ)
+
+    def test_refused_inputs_leave_no_token_in_the_environment(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            self.environment(directory, "yes", private_hubs_token=TOKEN.value),
+        ):
+            with self.assertRaises(ResolveError):
+                resolve.inputs_from_environment()
+            self.assertNotIn(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, os.environ)
 
     def test_a_wait_only_that_is_not_a_flag_is_refused(self):
         with (
@@ -1861,20 +1889,32 @@ class JobReads(unittest.TestCase):
             return resolve.resolve_hub_set(inputs, CHECKOUT_COMMIT), reads
 
     def test_the_job_of_a_public_hub_reads_the_other_public_hubs_with_no_token(self):
-        for token in (None, TOKEN):
-            with self.subTest(token=token):
-                hub_set, reads = self.resolve_hub_set(action_inputs(token=token))
-                self.assertEqual(
-                    reads,
-                    [
-                        (hub, self.PATTERNS, None)
-                        for hub in PUBLIC_HUBS
-                        if hub is not NODES_HUB
-                    ],
+        hub_set, reads = self.resolve_hub_set(action_inputs())
+        self.assertEqual(
+            reads,
+            [(hub, self.PATTERNS, None) for hub in PUBLIC_HUBS if hub is not NODES_HUB],
+        )
+        self.assertEqual([resolved.hub for resolved in hub_set.hubs], PUBLIC_HUBS)
+
+    def test_the_job_of_a_public_hub_that_was_given_a_token_reads_no_hub(self):
+        for under_test in PUBLIC_HUBS:
+            with (
+                self.subTest(under_test=under_test.name),
+                patch.object(resolve, "run_git", side_effect=AssertionError("read")),
+                self.assertRaises(ResolveError) as refused,
+            ):
+                resolve.resolve_hub_set(
+                    action_inputs(under_test=under_test, token=TOKEN), CHECKOUT_COMMIT
                 )
-                self.assertEqual(
-                    [resolved.hub for resolved in hub_set.hubs], PUBLIC_HUBS
-                )
+            self.assertEqual(
+                str(refused.exception),
+                f"The job of {under_test.name}, a public hub, was given a token "
+                "that reads the private hubs. A public hub reads no private hub "
+                "and holds no credential of them: remove the "
+                "`private-hubs-client-id` and `private-hubs-private-key` inputs "
+                f"of hub-ci-peppy from the workflows of {under_test.name}.",
+            )
+            self.assertNotIn(TOKEN.value, str(refused.exception))
 
     def test_the_job_of_a_private_hub_reads_every_other_hub_with_its_token(self):
         for under_test in PRIVATE_HUBS:
