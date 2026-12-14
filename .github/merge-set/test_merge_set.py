@@ -308,7 +308,8 @@ class Repositories(unittest.TestCase):
             merge_set.repository_list(),
             "peppy,public-peppy-libs,nodes-hub,launchers-hub,contracts-hub,"
             "mcp-hub,pairings-hub,private-nodes-hub,private-launchers-hub,"
-            "private-contracts-hub,private-mcp-hub,platform,peppy-superproject",
+            "private-contracts-hub,private-mcp-hub,private-pairings-hub,platform,"
+            "peppy-superproject",
         )
 
     def test_a_repository_outside_every_set_is_refused(self):
