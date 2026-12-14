@@ -59,3 +59,7 @@ daemon-config = { path = ".", features = ["test-support"] }
 # tests of a daemon interface's schema narrowing judge input the way the
 # runtime does.
 jsonschema = { version = "0.61", default-features = false }
+# The property tests of launcher composition (`tests/properties.rs`): word
+# resolution, constraints, adjustments, links, `provides`, fragment files and
+# copies, on drawn launchers.
+hegeltest = { workspace = true }

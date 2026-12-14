@@ -1130,6 +1130,7 @@ dependencies = [
  "core-node-api",
  "daemon-config",
  "dirs 7.0.0",
+ "hegeltest",
  "jsonschema",
  "peppy-codec",
  "peppy-config-model",
