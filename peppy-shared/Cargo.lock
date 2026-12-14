@@ -3167,6 +3167,7 @@ dependencies = [
  "capnp",
  "capnpc",
  "dirs 7.0.0",
+ "hegeltest",
  "image",
  "indexmap 2.14.2",
  "peppy-config-model",

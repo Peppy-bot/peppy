@@ -65,6 +65,9 @@ capnpc = "0.28"
 # The JPEG encoder the frame benchmark measures the codec against: the
 # same crate and feature set the MCP runtime transcodes snapshots with.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# The property tests over drawn message formats: the round trip of their
+# values, and decoding drawn and corrupted bytes.
+hegeltest = { workspace = true }
 
 [[bench]]
 name = "frames"
