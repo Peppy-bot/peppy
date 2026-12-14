@@ -1,10 +1,13 @@
 use config::node::TopicRetention;
 use config::{
     consts::{NODE_CONFIG_FILE, PEPPYGEN_OUTPUT_PATH},
-    node::{ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, PeppygenLanguage},
+    node::{
+        ConsumedAction, ConsumedService, ConsumedTopic, MessageFormat, NativeEmittedTopic,
+        PeppygenLanguage,
+    },
 };
 use daemon_config::consts::PEPPYLIB_OUTPUT_PATH;
-use generator::{ConsumedActionMessage, DeploymentInterface, InterfaceVariant};
+use generator::{ConsumedActionMessage, DeploymentInterface, InterfaceVariant, LanguageGenerator};
 use generator::{NodeTree, generate_peppygen_lib};
 use std::fs;
 use std::path::Path;
@@ -728,4 +731,22 @@ fn generate_peppygen_rust_lib_renders_optional_accessor_for_a_zero_or_one_contra
             "cardinality `zero_or_one`",
         ],
     );
+}
+
+/// A field named after a keyword that Rust 2024 reserves, `gen`, generates a
+/// crate that compiles: the generated code escapes the keyword.
+#[test]
+fn a_field_named_after_a_rust_2024_keyword_compiles() {
+    let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
+    let topic: NativeEmittedTopic = serde_json5::from_str(
+        r#"{ name: "keywords", description: "A test topic.", message_format: { gen: "u8" } }"#,
+    )
+    .unwrap();
+    let user_node = helpers::generate_node_project::<generator::RustGenerator>(
+        &temp_dir,
+        helpers::STUB_NODE_CONFIG,
+        |generator| generator.add_emitted_topic(&topic, None).unwrap(),
+    );
+    helpers::init_cargo_user_node(&user_node);
+    helpers::compile_project(&user_node);
 }
