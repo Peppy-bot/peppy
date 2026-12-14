@@ -300,7 +300,8 @@ class HubsByBranch(unittest.TestCase):
             (
                 "The job of a public hub reads the public hubs alone: "
                 "private-nodes-hub, private-launchers-hub, private-contracts-hub, "
-                "private-mcp-hub are left out of this run. A branch "
+                "private-mcp-hub, private-pairings-hub are left out of this run. "
+                "A branch "
                 f"`{SET_NAME}` of one of them, if any, is not part of this run.",
             ),
         )
@@ -383,7 +384,8 @@ class PrivateHubsTokens(unittest.TestCase):
             str(refused.exception),
             "The job of private-mcp-hub needs a token that reads the private hubs "
             "(private-nodes-hub, private-launchers-hub, private-contracts-hub, "
-            "private-mcp-hub), and PRIVATE_HUBS_TOKEN is empty. The hub-ci-peppy "
+            "private-mcp-hub, private-pairings-hub), and PRIVATE_HUBS_TOKEN is "
+            "empty. The hub-ci-peppy "
             "action makes the token from its `private-hubs-client-id` and "
             "`private-hubs-private-key` inputs, and the peppy release makes it "
             "from the secrets of its `release` environment.",
@@ -1609,7 +1611,7 @@ class JobFiles(unittest.TestCase):
         entries = self.repositories(hub_set)
         self.assertEqual(
             [entry["id"] for entry in entries],
-            [1000, 1001, 1002, 1003, 1004, 2000, 2001, 2002, 2003],
+            [1000, 1001, 1002, 1003, 1004, 2000, 2001, 2002, 2003, 2004],
         )
         by_id = {entry["id"]: entry for entry in entries}
         # The hub under test is its checkout, private as it is.
@@ -2491,6 +2493,7 @@ class RepositoryFacts(unittest.TestCase):
                 "private-launchers-hub",
                 "private-contracts-hub",
                 "private-mcp-hub",
+                "private-pairings-hub",
             ],
         )
         for hub in PRIVATE_HUBS:

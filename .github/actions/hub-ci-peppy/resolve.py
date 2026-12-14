@@ -145,6 +145,7 @@ HUBS = (
         Visibility.PRIVATE,
         index_arguments=MCP_EXPOSURE_INDEX_ARGUMENTS,
     ),
+    Hub("private-pairings-hub", 2004, Visibility.PRIVATE),
 )
 HUBS_BY_NAME = {hub.name: hub for hub in HUBS}
 PRIVATE_HUBS = tuple(hub for hub in HUBS if hub.visibility is Visibility.PRIVATE)
