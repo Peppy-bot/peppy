@@ -244,7 +244,7 @@ A launch's domains are the root launcher's and every selected fragment's, merged
 
 ### Reading the clock in a node
 
-A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppylib::clock::PeppyClock` in Rust, a `peppygen.clock.Clock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the node's one clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
+A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppygen::clock::PeppyClock` in Rust, a `peppygen.clock.Clock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the node's one clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
 
 The module also keeps a free `now()` and `now_ns()` that read the clock the newest `init` bound, for code that stamps messages and holds no handle. Before any `init` they return an error (Rust) or raise `RuntimeError` (Python) that names `init` as the call to add.
 
@@ -280,7 +280,7 @@ In Rust `now()` returns a `std::time::SystemTime`, `monotonic()` a `std::time::I
 
 #### The steps of a loop
 
-`steps(period)` returns the steps of a loop that runs every `period` on `monotonic()`. A period of zero is refused: `ZeroPeriod` in Rust ("a step period must be longer than zero"), `ValueError` in Python. Each `next_step()` waits for the loop's next step and returns a `Step` with two fields: `at`, the instant the step stands for on the scale of `monotonic()`, and `late`, how far past its point the loop took the step, zero for a step on time. Read `step.at` as the step's "now": each cap, filter and integrator in the step then counts one period per step.
+`steps(period)` returns the steps of a loop that runs every `period` on `monotonic()`. A period of zero is refused: `ZeroPeriod` in Rust ("a step period must be longer than zero"), which `?` turns into the node's `Error`, and `ValueError` in Python. Each `next_step()` waits for the loop's next step and returns a `Step` with two fields: `at`, the instant the step stands for on the scale of `monotonic()`, and `late`, how far past its point the loop took the step, zero for a step on time. Read `step.at` as the step's "now": each cap, filter and integrator in the step then counts one period per step.
 
 - **On a wall binding** the deadlines lie one period apart, from one period after `steps` was called. A step on time comes at its deadline, with `at` the deadline. A deadline that has passed when the loop asks gives the step at once, with `at` the moment of asking and `late` how far past, and the deadlines start again from that moment.
 - **On a simulated domain** the grid lies one period apart from the reading when `steps` was called, and only a tick moves it. Each call takes the next grid point the newest tick reached, one per call and in order, with `at` the point and `late` zero. The points an earlier tick reached and the loop did not take are skipped, and the step after them carries the simulated span it skipped as `late`. A tick more than 1 s past the grid moves the grid to the tick's reading, with the span it jumped as `late`.
@@ -372,10 +372,9 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
+    use peppygen::clock::PeppyClock;
     use peppygen::paired_topics::arm::{joint_commands, joint_states};
     use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
-    use peppylib::clock::PeppyClock;
-    use peppylib::runtime::CancellationToken;
 
     /// The period of the control loop: 100 steps per second of the clock.
     const CONTROL_PERIOD: Duration = Duration::from_millis(10);
@@ -413,17 +412,15 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
         node_runner: Arc<NodeRunner>,
         clock: PeppyClock,
         newest: NewestState,
-        token: CancellationToken,
     ) -> Result<()> {
         let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let token = node_runner.cancellation_token();
         // At once on a wall binding; at the first tick on a simulated domain.
         tokio::select! {
             () = token.cancelled() => return Ok(()),
             () = clock.started() => {}
         }
-        let mut steps = clock
-            .steps(CONTROL_PERIOD)
-            .expect("the control period is longer than zero");
+        let mut steps = clock.steps(CONTROL_PERIOD)?;
         loop {
             let step = tokio::select! {
                 () = token.cancelled() => return Ok(()),
@@ -444,7 +441,6 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
         NodeBuilder::new().run(async |_args: Parameters, node_runner| {
             let clock = peppygen::clock::init(&node_runner).await?;
             let newest = NewestState::default();
-            let token = node_runner.cancellation_token().clone();
 
             let states = follow_states(node_runner.clone(), clock.clone(), newest.clone());
             tokio::spawn(async move {
@@ -452,7 +448,7 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
                     eprintln!("joint states stopped: {error}");
                 }
             });
-            let control = control_loop(node_runner.clone(), clock, newest, token);
+            let control = control_loop(node_runner.clone(), clock, newest);
             tokio::spawn(async move {
                 if let Err(error) = control.await {
                     eprintln!("control loop stopped: {error}");
@@ -524,9 +520,9 @@ A bound on how long a motion may take is behavior time, and a wait for the motio
     ```rust
     use std::time::Duration;
 
+    use peppygen::clock::PeppyClock;
     use peppygen::consumed_actions::brain::move_arm;
     use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
-    use peppylib::clock::PeppyClock;
 
     /// How long the move may take on the clock: simulated time in a simulation.
     const MOVE_BOUND: Duration = Duration::from_secs(10);
