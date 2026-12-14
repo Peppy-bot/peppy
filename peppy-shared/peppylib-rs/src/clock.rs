@@ -296,6 +296,15 @@ impl PeppyClock {
         }
     }
 
+    /// The monotonic reading of a simulated domain before its first tick, or
+    /// `None` under wall time.
+    pub fn origin(&self) -> Option<Instant> {
+        match &self.source {
+            Source::Wall => None,
+            Source::Domain(domain) => Some(domain.origin),
+        }
+    }
+
     /// Waits until [`monotonic`](Self::monotonic) reaches `deadline`. In a
     /// domain it resolves at the first tick at which the reading comes
     /// within a microsecond of the deadline, and at once for a deadline the
@@ -819,6 +828,21 @@ mod tests {
         assert_eq!(before, tokio::time::Instant::now().into_std());
         tokio::time::advance(5 * SECOND).await;
         assert_eq!(clock.monotonic() - before, 5 * SECOND);
+    }
+
+    #[test]
+    fn a_wall_clock_has_no_origin() {
+        assert_eq!(wall_clock().origin(), None);
+    }
+
+    #[test]
+    fn a_domain_origin_is_its_reading_before_the_first_tick_and_stays() {
+        let (cell, clock) = domain_clock();
+        assert_eq!(clock.origin(), Some(clock.monotonic()));
+        tick_at(&cell, 0);
+        tick_at(&cell, 2);
+        assert_eq!(clock.origin(), Some(cell.origin));
+        assert_eq!(clock.monotonic(), cell.origin + 2 * SECOND);
     }
 
     #[tokio::test(start_paused = true)]
