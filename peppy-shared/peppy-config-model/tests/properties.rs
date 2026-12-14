@@ -34,6 +34,9 @@
 //!   and is refused exactly when it holds a character that a wire segment
 //!   refuses; one with no ASCII letter or digit, such as the sentinels `*`,
 //!   `**` and `_`, is refused by its field.
+//! - The name of a `topics.emits`, `services.exposes` or `actions.exposes`
+//!   entry with no ASCII letter or digit is refused as empty when it is
+//!   blank, and by name otherwise.
 //! - The `link_id` of a clock domain is a wire segment that gives back the
 //!   name and the 16 hexadecimal digits of the incarnation of the domain.
 //! - `NodeConfigParser::from_content` returns on any text, arbitrary or an
@@ -144,6 +147,8 @@ fn characters_of(set: &str) -> impl PrintableGenerator<char> {
 
 /// The lowercase ASCII letters.
 const LOWERCASE_LETTERS: &str = "abcdefghijklmnopqrstuvwxyz";
+/// The uppercase ASCII letters.
+const UPPERCASE_LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// The ASCII digits.
 const DIGITS: &str = "0123456789";
 
@@ -151,6 +156,12 @@ const DIGITS: &str = "0123456789";
 /// digits.
 fn word_characters() -> String {
     [LOWERCASE_LETTERS, DIGITS].concat()
+}
+
+/// The ASCII letters and digits, one of which a pairing slot `link_id` and
+/// the name of a produced entry hold.
+fn ascii_alphanumerics() -> String {
+    [LOWERCASE_LETTERS, UPPERCASE_LETTERS, DIGITS].concat()
 }
 
 /// How often a property draws the one reserved value of its domain (`self`,
@@ -918,15 +929,44 @@ fn emitted_formats(interfaces: &Interfaces) -> Vec<&MessageFormat> {
         .collect()
 }
 
-/// The ASCII letters and digits, one of which a pairing slot `link_id` holds.
-const ASCII_ALPHANUMERICS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+/// The sections of the entries that a node produces: an interface, then the
+/// list of its entries.
+const PRODUCED_SECTIONS: [(&str, &str); 3] = [
+    ("topics", "emits"),
+    ("services", "exposes"),
+    ("actions", "exposes"),
+];
+
+#[hegel::test]
+fn a_produced_entry_name_with_no_letter_or_digit_is_refused_by_name(tc: TestCase) {
+    let (interface, list) = tc.draw(gs::sampled_from(&PRODUCED_SECTIONS[..]));
+    let excluded = format!("{}{UNREADABLE_IN_JSON5}", ascii_alphanumerics());
+    let name = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
+    let entry = json!({ "name": name, "description": "A drawn entry." });
+    let text = node_config_text(&json!({}), &json!({ interface: { list: [entry] } }));
+    let produced = format!("{interface}.{list}");
+    let written = name.trim();
+    match NodeConfigParser::from_content(&text) {
+        Err(ConfigError::Parsing(ParsingError::EmptyInterfaceName { section })) => {
+            assert!(written.is_empty(), "{written:?}");
+            assert_eq!(section, produced);
+        }
+        Err(ConfigError::Parsing(ParsingError::InterfaceNameWithoutLetterOrDigit {
+            section,
+            name,
+        })) => {
+            assert_eq!((section, name.as_str()), (produced, written));
+        }
+        other => panic!("{written:?}: {other:?}"),
+    }
+}
 
 /// A pairing slot `link_id` as a document writes it: text with no character
 /// that a wire segment refuses, which holds an ASCII letter or digit, between
 /// drawn whitespace.
 #[hegel::composite]
 fn pairing_link_ids(tc: &TestCase) -> String {
-    let alphanumeric = tc.draw(characters_of(ASCII_ALPHANUMERICS));
+    let alphanumeric = tc.draw(characters_of(&ascii_alphanumerics()));
     let excluded = format!("{WIRE_SEGMENT_RESERVED_CHARS}{UNREADABLE_IN_JSON5}");
     let text = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
     let core = with_inserted(tc, &text, alphanumeric);
@@ -968,7 +1008,7 @@ fn a_pairing_link_id_is_refused_exactly_when_it_is_not_a_wire_segment(tc: TestCa
             if link_id == unsafe_link_id.trim() && refused == reserved
     );
 
-    let excluded = format!("{ASCII_ALPHANUMERICS}{UNREADABLE_IN_JSON5}");
+    let excluded = format!("{}{UNREADABLE_IN_JSON5}", ascii_alphanumerics());
     let no_letter_or_digit = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
     assert_matches!(
         NodeConfigParser::from_content(&pairing_config_text(&no_letter_or_digit, observer)),

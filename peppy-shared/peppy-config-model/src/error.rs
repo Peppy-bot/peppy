@@ -505,6 +505,10 @@ pub enum ParsingError {
     #[error("Entries in `{section}` require a non-empty `name`")]
     EmptyInterfaceName { section: String },
     #[error(
+        "The `name` `{name}` of an entry in `{section}` holds no ASCII letter or digit: write a `name` with at least one ASCII letter or digit"
+    )]
+    InterfaceNameWithoutLetterOrDigit { section: String, name: String },
+    #[error(
         "Duplicate contract `{name}:{tag}` in manifest.implements — a node implements each contract at most once; multiplicity is the job of node instances/pairings"
     )]
     DuplicateImplementsContract { name: String, tag: String },
@@ -593,6 +597,10 @@ pub enum StructuredError {
     EmptyInterfaceName {
         section: String,
     },
+    InterfaceNameWithoutLetterOrDigit {
+        section: String,
+        name: String,
+    },
     OptionalOnPairingSlot {
         link_id: String,
         section: String,
@@ -649,6 +657,9 @@ impl From<StructuredError> for ParsingError {
                 Self::NativeEntryWithoutDescription { section, name }
             }
             StructuredError::EmptyInterfaceName { section } => Self::EmptyInterfaceName { section },
+            StructuredError::InterfaceNameWithoutLetterOrDigit { section, name } => {
+                Self::InterfaceNameWithoutLetterOrDigit { section, name }
+            }
             StructuredError::OptionalOnPairingSlot { link_id, section } => {
                 Self::OptionalOnPairingSlot { link_id, section }
             }

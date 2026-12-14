@@ -1040,20 +1040,29 @@ fn require_native_description<E: de::Error>(
     })
 }
 
-/// Validates the (required, non-empty) `name` of a produced-interface entry,
-/// surfacing a `StructuredError::EmptyInterfaceName` through the serde
-/// bridge on failure.
+/// Validates the (required) `name` of a produced-interface entry, surfacing
+/// its refusal through the serde bridge: `StructuredError::EmptyInterfaceName`
+/// for a missing or blank name, and
+/// `StructuredError::InterfaceNameWithoutLetterOrDigit` for a name that holds
+/// no ASCII letter or digit.
 fn require_interface_name<E: de::Error>(
     name: Option<&str>,
     section: &'static str,
 ) -> Result<String, E> {
-    validate_non_empty_identifier(name.unwrap_or_default(), section).map_err(|_| {
-        E::custom(
-            crate::error::StructuredError::EmptyInterfaceName {
+    let written = name.unwrap_or_default();
+    validate_non_empty_identifier(written, section).map_err(|refusal| {
+        let refusal = match refusal {
+            IdentifierRefusal::Empty(_) => crate::error::StructuredError::EmptyInterfaceName {
                 section: section.to_owned(),
+            },
+            IdentifierRefusal::NoAlphanumeric(_) => {
+                crate::error::StructuredError::InterfaceNameWithoutLetterOrDigit {
+                    section: section.to_owned(),
+                    name: written.trim().to_owned(),
+                }
             }
-            .json5_message(),
-        )
+        };
+        E::custom(refusal.json5_message())
     })
 }
 
@@ -1272,15 +1281,28 @@ where
     validate_non_empty_identifier(&raw, label).map_err(de::Error::custom)
 }
 
-fn validate_non_empty_identifier(raw: &str, label: &'static str) -> Result<String, String> {
+/// Why a written identifier is not one. Each refusal names the field by its
+/// label.
+#[derive(Debug, thiserror::Error)]
+enum IdentifierRefusal {
+    #[error("{0} cannot be empty")]
+    Empty(&'static str),
+    #[error("{0} must contain at least one alphanumeric character")]
+    NoAlphanumeric(&'static str),
+}
+
+/// The identifier `raw` writes, trimmed: refused when it is blank or holds
+/// no ASCII letter or digit.
+fn validate_non_empty_identifier(
+    raw: &str,
+    label: &'static str,
+) -> Result<String, IdentifierRefusal> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(format!("{label} cannot be empty"));
+        return Err(IdentifierRefusal::Empty(label));
     }
     if !trimmed.chars().any(|ch| ch.is_ascii_alphanumeric()) {
-        return Err(format!(
-            "{label} must contain at least one alphanumeric character"
-        ));
+        return Err(IdentifierRefusal::NoAlphanumeric(label));
     }
     Ok(trimmed.to_string())
 }

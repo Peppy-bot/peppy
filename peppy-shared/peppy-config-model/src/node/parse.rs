@@ -2440,6 +2440,27 @@ mod tests {
         );
     }
 
+    /// A produced entry whose `name` holds no ASCII letter or digit gets a refusal
+    /// that says so and what to write.
+    #[test]
+    fn an_interface_name_with_no_letter_or_digit_is_refused_by_name() {
+        let json5 = node_with(
+            "",
+            r#"{ topics: { emits: [{ name: "_", description: "A test member.", message_format: { x: "f64" } }] } }"#,
+        );
+        let error = parse_error(&json5);
+        assert_matches!(
+            &error,
+            ParsingError::InterfaceNameWithoutLetterOrDigit { section, name }
+                if section == "topics.emits" && name == "_"
+        );
+        assert_eq!(
+            error.to_string(),
+            "The `name` `_` of an entry in `topics.emits` holds no ASCII letter or digit: \
+             write a `name` with at least one ASCII letter or digit"
+        );
+    }
+
     #[test]
     fn test_empty_interface_name_rejected_via_structured_error() {
         let json5 = node_with(
