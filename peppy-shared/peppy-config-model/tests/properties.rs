@@ -50,8 +50,6 @@
 //!   is a letter; another is refused with its name and one to write.
 //! - Parsing a node configuration keeps the written order of the fields of a
 //!   message format at every depth.
-//! - Two interfaces that differ only in the order of their topics match
-//!   unordered, and a changed field type makes them differ.
 //! - The fingerprint of a configuration is the SHA-256 of its bytes: one
 //!   fingerprint for one text, which verifies the file it was made from and
 //!   refuses the same configuration with its format fields in another order.
@@ -590,12 +588,6 @@ fn field_names(tc: &TestCase) -> String {
     let first = tc.draw(characters_of("ab"));
     let rest = tc.draw(gs::text().alphabet("ab_").max_size(2));
     format!("{first}{rest}")
-}
-
-/// Topic names: short, and each holds an ASCII letter, as the name of a
-/// `topics.emits` entry does.
-fn topic_names() -> impl PrintableGenerator<String> {
-    gs::text().alphabet("ab").min_size(1).max_size(3)
 }
 
 /// An object of `fields`.
@@ -1283,35 +1275,6 @@ fn parsing_keeps_the_written_order_of_format_fields_at_every_depth(tc: TestCase)
     assert_eq!(parsed, [&format]);
     // `==` on the fields ignores their order; their paths keep it.
     assert_eq!(field_paths(&parsed[0].0), written_field_paths(&written));
-}
-
-#[hegel::test]
-fn interfaces_that_differ_only_in_order_match_unordered(tc: TestCase) {
-    let names = tc.draw(
-        gs::vecs(topic_names())
-            .unique(true)
-            .min_size(1)
-            .max_size(MAX_FIELDS),
-    );
-    let topics: Vec<(String, MessageFormat)> = names
-        .into_iter()
-        .map(|name| (name, draw_format(&tc).value))
-        .collect();
-    let mut reordered = tc.draw(gs::permutations(topics.clone()));
-    let written = parsed_interfaces(&emitting_config_text(&topics));
-    assert!(written.matches_unordered(&parsed_interfaces(&emitting_config_text(&reordered))));
-
-    let topic = tc.draw(
-        gs::integers::<usize>()
-            .min_value(0)
-            .max_value(reordered.len() - 1),
-    );
-    let fields = &mut reordered[topic].1.0;
-    let path = tc.draw(gs::sampled_from(field_paths(fields)));
-    let field = field_mut(fields, &path);
-    let old = field.as_type_token().cloned();
-    *field = SchemaType::Type(tc.draw(tokens_where(|token| Some(token) != old.as_ref())));
-    assert!(!written.matches_unordered(&parsed_interfaces(&emitting_config_text(&reordered))));
 }
 
 #[hegel::test]

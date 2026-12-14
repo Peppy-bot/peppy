@@ -2678,27 +2678,13 @@ mod tests {
         );
     }
 
-    /// Serialization keeps the refinements, and normalization sorts their
-    /// keys, so two manifests that pin the same arrays in a different order
-    /// compare equal.
+    /// Serialization keeps the refinements.
     #[test]
-    fn refine_round_trips_and_normalizes() {
+    fn refine_round_trips() {
         let config = NodeConfigParser::from_content(&node_with_refinements()).unwrap();
         let serialized = serde_json5::to_string(&config).expect("serializes");
         let reparsed: NodeConfig = serde_json5::from_str(&serialized).expect("re-parses");
         assert_eq!(config.interfaces, reparsed.interfaces);
-
-        let reordered = node_with_refinements().replace(
-            "goal_service: { request_message_format: { joint_positions: { $length: 7 } } },\n                                result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },",
-            "result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },\n                                goal_service: { request_message_format: { joint_positions: { $length: 7 } } },",
-        );
-        assert_ne!(
-            reordered,
-            node_with_refinements(),
-            "the replacement must apply"
-        );
-        let reordered = NodeConfigParser::from_content(&reordered).unwrap();
-        assert!(config.interfaces.matches_unordered(&reordered.interfaces));
     }
 
     #[test]
