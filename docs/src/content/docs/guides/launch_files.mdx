@@ -304,11 +304,8 @@ How launch variables work:
 To add launch variables to an instance defined in a shared fragment, use a [`set_env_from_launch`](#adjustments) adjustment:
 
 ```json5
-{ target: "brain_inst", when: { brain: "vlm_router_brain" },
-  set_arguments: {
-    perception_model: "gemini-robotics-er-2-preview",
-    manipulation_model: "gemini-robotics-er-2-preview",
-  },
+{ target: "brain_inst", when: { brain: "hosted_brain" },
+  set_arguments: { model: "gemini-robotics-er-2-preview" },
   set_env_from_launch: ["GEMINI_API_KEY"] },
 ```
 
@@ -708,7 +705,7 @@ A launch of a launcher with components echoes the full resolution before anythin
 
 ```
 components: simulation=waldo (from file)  robot_control=(off)  scene_commander=(off)
-copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web_commander (from file)  recorder=(off)  camera_rig=none (from file)  brain=(off)
+copy alpha: robot=openarm_sim  model=openarm_v2 (from file)  robot_commander=web_commander (from file)  recorder=(off)  camera_rig=none (from file)
 ```
 
 Passing `--with` to a launcher that declares no `components` is refused.
@@ -849,7 +846,7 @@ Fragment rules:
 
 ## An option's own axes
 
-An option fragment can declare its own nested `components` (cardinality `one` or `zero_or_one` only; nesting stops at two levels). For example, an OpenArm robot fragment can own its `model`, `robot_commander`, `recorder`, `camera_rig`, and `brain` axes:
+An option fragment can declare its own nested `components` (cardinality `one` or `zero_or_one` only; nesting stops at two levels). For example, an OpenArm robot fragment can own its `model`, `robot_commander`, `recorder`, and `camera_rig` axes:
 
 <details>
 <summary>Example fragment with its own axes (`fragments/openarm_sim.json5`)</summary>
@@ -881,8 +878,6 @@ An option fragment can declare its own nested `components` (cardinality `one` or
       options: { lerobot_recorder: "lerobot_recorder.json5" } },
     { name: "camera_rig",
       options: { none: "../../common/fragments/none.json5", cameras_sim: "cameras_sim.json5" } },
-    { name: "brain", cardinality: "zero_or_one", provides: ["brain_inst"],
-      options: { ai_brain_vla: "ai_brain_vla.json5" } },
   ],
 }
 ```
@@ -957,11 +952,11 @@ peppy stack remove charlie
 A copy runs on the coordinator by default, or on the machine named after `@`:
 
 - **Base copy**: `OPTION:NAME@CORE_NODE` (on `stack join` or `--join`), or `--place NAME@CORE_NODE` (for a copy listed in the launcher file).
-- **Individual parts** (an own axis of the copy, such as an AI brain on a GPU host): attach `@CORE_NODE` to its `--with` word (`--with ai_brain_vla@cn-gpu-box` on `stack join`, or `--with delta.ai_brain_vla@cn-gpu-box` on `stack launch`). Use `@self` for the coordinator.
+- **Individual parts** (an own axis of the copy, such as a recorder on a machine with a large disk): attach `@CORE_NODE` to its `--with` word (`--with lerobot_recorder@cn-storage-box` on `stack join`, or `--with delta.lerobot_recorder@cn-storage-box` on `stack launch`). Use `@self` for the coordinator.
 
 ```sh
-# OpenArm on jetson-1, AI brain on a GPU machine
-peppy stack join openarm_sim:delta@jetson-1 --with ai_brain_vla@cn-gpu-box
+# OpenArm on jetson-1, its recorder on a machine with a large disk
+peppy stack join openarm_sim:delta@jetson-1 --with lerobot_recorder@cn-storage-box
 ```
 
 Launcher files never hardcode machines for copies (`core_node` and `core_nodes` are forbidden in copy entries and copy fragments). Invalid placements are rejected before anything starts (for example: placing an empty `none` option, conflicting machines on one axis, putting `@machine` on a stack-level `--with` axis instead of `--place`, or placing remote machines under `--local`).
