@@ -44,6 +44,8 @@
 //! - A message format breaks a format rule exactly where it holds a field
 //!   named like transport metadata or a fixed-length array of items that are
 //!   not scalars, and the refusal names the path of that field.
+//! - A message format that writes a field name twice, at any depth, is
+//!   refused with the path to the object that writes it.
 //! - Parsing a node configuration keeps the written order of the fields of a
 //!   message format at every depth.
 //! - Two interfaces that differ only in the order of their topics match
@@ -893,20 +895,35 @@ fn node_config_text(depends_on: &Value, interfaces: &Value) -> String {
     .to_string()
 }
 
+/// A native `topics.emits` entry of `name` that carries `format`.
+fn emitted_topic(name: &str, format: &Value) -> Value {
+    json!({ "name": name, "description": "A drawn topic.", "message_format": format })
+}
+
 /// The text of a node configuration that emits one native topic of each
 /// name and format of `topics`, in that order.
 fn emitting_config_text(topics: &[(String, MessageFormat)]) -> String {
     let emits: Vec<Value> = topics
         .iter()
-        .map(|(name, format)| {
-            json!({
-                "name": name,
-                "description": "A drawn topic.",
-                "message_format": format,
-            })
-        })
+        .map(|(name, format)| emitted_topic(name, &json!(format)))
         .collect();
     node_config_text(&json!({}), &json!({ "topics": { "emits": emits } }))
+}
+
+/// Where a parse error inside the format of the one topic of a configuration
+/// points.
+const FORMAT_LOCATION: &str = "interfaces.topics.emits[0].message_format";
+
+/// What [`config_text_with_format_text`] writes in the place of the format
+/// before it puts the text of the format there.
+const FORMAT_PLACEHOLDER: &str = "the format";
+
+/// The text of a node configuration that emits one topic whose format is
+/// written as `format_text`, which may write a key twice.
+fn config_text_with_format_text(format_text: &str) -> String {
+    let topic = emitted_topic("drawn", &json!(FORMAT_PLACEHOLDER));
+    node_config_text(&json!({}), &json!({ "topics": { "emits": [topic] } }))
+        .replace(&json_string(FORMAT_PLACEHOLDER), format_text)
 }
 
 /// The interfaces of the node configuration that `text` states.
@@ -1112,6 +1129,73 @@ fn the_node_config_parser_returns_on_any_text(tc: TestCase) {
 }
 
 // -- order and fingerprint --
+
+/// The JSON text of `written`, a written format, with the field at `path`
+/// written twice: as it is, then as `again`. A path passes on through the
+/// items of an array.
+fn text_with_field_twice(written: &Value, path: &[String], again: &Value) -> String {
+    let Value::Object(entries) = written else {
+        return written.to_string();
+    };
+    let is_array = entries.get("$type") == Some(&json!("array"));
+    let entry = |key: &str, text: String| format!("{}:{text}", json_string(key));
+    let entries: Vec<String> = entries
+        .iter()
+        .flat_map(|(key, field)| match path {
+            _ if is_array && key == "$items" => {
+                vec![entry(key, text_with_field_twice(field, path, again))]
+            }
+            [name] if !is_array && name == key => {
+                vec![entry(key, field.to_string()), entry(key, again.to_string())]
+            }
+            [name, rest @ ..] if !is_array && name == key => {
+                vec![entry(key, text_with_field_twice(field, rest, again))]
+            }
+            _ => vec![entry(key, field.to_string())],
+        })
+        .collect();
+    format!("{{{}}}", entries.join(","))
+}
+
+/// Where a parse error points for the object of `fields` that the field
+/// names `parents` lead to: the format, then each field, and the items of
+/// each array among them.
+fn location_of(fields: &IndexMap<String, SchemaType>, parents: &[String]) -> String {
+    parents
+        .iter()
+        .fold(
+            (FORMAT_LOCATION.to_owned(), fields),
+            |(location, fields), name| {
+                let field = &fields[name];
+                let items = if matches!(field, SchemaType::Array(_)) {
+                    ".$items"
+                } else {
+                    ""
+                };
+                let nested = nested_fields(field).expect("a parent holds fields");
+                (format!("{location}.{name}{items}"), nested)
+            },
+        )
+        .0
+}
+
+#[hegel::test]
+fn a_format_that_writes_a_field_twice_is_refused_where_it_does(tc: TestCase) {
+    let format = draw_format(&tc).value;
+    let path = tc.draw(gs::sampled_from(field_paths(&format.0)));
+    let again = tc.draw(fields(ShortNames, MAX_NESTING));
+    let format_text = text_with_field_twice(&json!(format), &path, &again);
+    let (name, parents) = path.split_last().expect("a path names a field");
+    let expected = format!(
+        "{}: duplicate object field `{name}`: write each field name once",
+        location_of(&format.0, parents)
+    );
+    assert_matches!(
+        NodeConfigParser::from_content(&config_text_with_format_text(&format_text)),
+        Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message))) if message == expected,
+        "{format_text}"
+    );
+}
 
 #[hegel::test]
 fn parsing_keeps_the_written_order_of_format_fields_at_every_depth(tc: TestCase) {

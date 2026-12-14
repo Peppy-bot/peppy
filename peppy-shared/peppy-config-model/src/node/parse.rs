@@ -2440,6 +2440,33 @@ mod tests {
         );
     }
 
+    /// A message format that writes a field name twice, at its root or in a
+    /// nested object, is refused with the path to the object that does.
+    #[test]
+    fn a_format_field_written_twice_is_refused_where_it_is() {
+        for (format, location) in [
+            (r#"{ x: "u8", x: "string" }"#, "message_format"),
+            (
+                r#"{ pose: { x: "u8", x: "string" } }"#,
+                "message_format.pose",
+            ),
+        ] {
+            let json5 = node_with(
+                "",
+                &format!(
+                    r#"{{ topics: {{ emits: [{{ name: "pose", description: "A test member.", message_format: {format} }}] }} }}"#
+                ),
+            );
+            assert_eq!(
+                parse_error(&json5).to_string(),
+                format!(
+                    "Cannot parse configuration: interfaces.topics.emits[0].{location}: \
+                     duplicate object field `x`: write each field name once"
+                )
+            );
+        }
+    }
+
     /// A produced entry whose `name` holds no ASCII letter or digit gets a refusal
     /// that says so and what to write.
     #[test]

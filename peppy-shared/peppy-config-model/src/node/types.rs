@@ -163,7 +163,7 @@ impl<'de> Deserialize<'de> for MessageFormat {
     where
         D: Deserializer<'de>,
     {
-        let fields = IndexMap::<String, SchemaType>::deserialize(deserializer)?;
+        let fields = deserializer.deserialize_map(MessageFormatVisitor)?;
         if fields.is_empty() {
             return Err(de::Error::custom(
                 "a message format cannot be empty; omit the key entirely when the payload \
@@ -171,6 +171,131 @@ carries no fields",
             ));
         }
         Ok(Self(fields))
+    }
+}
+
+/// Reads the fields of a message format in the order they are written, and
+/// refuses a field name written twice.
+struct MessageFormatVisitor;
+
+impl<'de> Visitor<'de> for MessageFormatVisitor {
+    type Value = IndexMap<String, SchemaType>;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a message format: field names, each with its field")
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut fields = IndexMap::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if fields.contains_key(&name) {
+                return Err(duplicate_field(&name));
+            }
+            let field: SchemaType = map.next_value()?;
+            fields.insert(name, field);
+        }
+        Ok(fields)
+    }
+}
+
+/// The refusal of an object of a message format that writes the field
+/// `name` twice.
+fn duplicate_field<E: de::Error>(name: &str) -> E {
+    E::custom(format!(
+        "duplicate object field `{name}`: write each field name once"
+    ))
+}
+
+/// A field as it is written, read before its form is known: a JSON value
+/// whose objects each write a key once. A key written twice is refused while
+/// the field is read, so the refusal carries the path to the object that
+/// writes it.
+struct WrittenField(serde_json::Value);
+
+impl<'de> Deserialize<'de> for WrittenField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(WrittenFieldVisitor)
+    }
+}
+
+struct WrittenFieldVisitor;
+
+impl<'de> Visitor<'de> for WrittenFieldVisitor {
+    type Value = WrittenField;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a field: a type name, or an object with a `$type`")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<WrittenField, E> {
+        Ok(WrittenField(serde_json::Value::Null))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<WrittenField, E> {
+        Ok(WrittenField(serde_json::Value::Null))
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<WrittenField, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        WrittenField::deserialize(deserializer)
+    }
+
+    fn visit_seq<S>(self, mut seq: S) -> Result<WrittenField, S::Error>
+    where
+        S: de::SeqAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(WrittenField(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(WrittenField(serde_json::Value::Array(items)))
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<WrittenField, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut entries = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if entries.contains_key(&key) {
+                return Err(duplicate_field(&key));
+            }
+            let WrittenField(value) = map.next_value()?;
+            entries.insert(key, value);
+        }
+        Ok(WrittenField(serde_json::Value::Object(entries)))
     }
 }
 
@@ -300,7 +425,7 @@ impl<'de> Deserialize<'de> for SchemaType {
     where
         D: Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let WrittenField(value) = WrittenField::deserialize(deserializer)?;
         let form = match &value {
             serde_json::Value::String(_) => "type",
             serde_json::Value::Object(fields) => match fields.get("$type") {
@@ -545,9 +670,7 @@ impl<'de> Visitor<'de> for ObjectSchemaVisitor {
                     let value: SchemaType = map
                         .next_value()
                         .map_err(|error| de::Error::custom(format!("field `{key}`: {error}")))?;
-                    if fields.insert(key.clone(), value).is_some() {
-                        return Err(de::Error::custom(format!("duplicate object field `{key}`")));
-                    }
+                    fields.insert(key, value);
                 }
             }
         }
