@@ -137,12 +137,14 @@ async fn run(
         node_runner.daemon_scopes(),
     )?;
 
-    // The daemon's clock, sim time included, governs freshness and rate
-    // gating; `0` while a sim clock has not ticked yet reads as "stale".
-    let peppy_clock = Arc::new(peppylib::clock::for_node(&node_runner).await?);
-    let clock = Clock::from_nanos_fn({
-        let peppy_clock = Arc::clone(&peppy_clock);
-        move || peppy_clock.now_ns().unwrap_or_default()
+    // The instance's monotonic reading, simulated time included, governs
+    // freshness and rate gating, in nanoseconds since the server started.
+    let peppy_clock = peppylib::clock::for_node(&node_runner).await?;
+    let origin = peppy_clock.monotonic();
+    let clock = Clock::from_nanos_fn(move || {
+        config::duration::saturating_nanos(
+            peppy_clock.monotonic().saturating_duration_since(origin),
+        )
     });
     let identity = ConsumerIdentity {
         core_node: node_runner.processor().bound_core_node().to_owned(),
