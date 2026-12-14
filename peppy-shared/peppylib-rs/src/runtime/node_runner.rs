@@ -1,5 +1,6 @@
 use super::CancellationToken;
 
+use crate::clock::ClockCell;
 use crate::error::Result;
 use crate::{MessengerHandle, SessionScope};
 use pmi::ClientCredential;
@@ -33,6 +34,8 @@ pub struct NodeRunner {
     cancellation_token: CancellationToken,
     shutdown_hooks: Mutex<Vec<ShutdownHook>>,
     endpoints: Mutex<AnnouncedEndpoints>,
+    /// The node's one clock, read by every handle `clock::for_node` builds.
+    clock: ClockCell,
 }
 
 impl fmt::Debug for NodeRunner {
@@ -43,6 +46,7 @@ impl fmt::Debug for NodeRunner {
             .field("processor", &self.processor)
             .field("cancellation_token", &self.cancellation_token)
             .field("endpoints", &self.endpoints)
+            .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
 }
@@ -119,6 +123,7 @@ impl NodeRunner {
             cancellation_token,
             shutdown_hooks: Mutex::new(Vec::new()),
             endpoints: Mutex::new(endpoints),
+            clock: ClockCell::new(),
         }
     }
 
@@ -171,6 +176,12 @@ impl NodeRunner {
     /// Get reference to the runtime processor
     pub fn processor(&self) -> &Processor {
         &self.processor
+    }
+
+    /// The node's one clock, which `clock::for_node` and
+    /// `clock::ClockPublisher::for_node` hand out.
+    pub(crate) fn clock_cell(&self) -> &ClockCell {
+        &self.clock
     }
 
     /// The setup budget of this instance: how long the daemon waits for

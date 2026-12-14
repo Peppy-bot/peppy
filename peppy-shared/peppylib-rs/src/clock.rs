@@ -11,9 +11,12 @@
 //! timestamp stamping through by hand, this layer takes a [`NodeRunner`]
 //! directly and performs the t0/t3 stamping itself.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod steps;
+
+use std::future::pending;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::{OnceCell, watch};
 
 use config::node::{QoSProfile, TopicRetention};
 use config::runtime::{ClockBinding, ClockDomainId, ClockRole, ProducerRef};
@@ -28,6 +31,8 @@ use crate::messaging::{
 };
 use crate::runtime::{NodeRunner, TaskHandle, spawn};
 use config::failure_kind::PeppyFailureKind;
+
+pub use steps::{Step, Steps, ZeroPeriod};
 
 /// Failures observable from a [`ClockSource`]. Wall mode propagates a system
 /// clock error; sim mode reports a missing first tick.
@@ -65,29 +70,6 @@ pub struct WallClockSource;
 impl ClockSource for WallClockSource {
     fn now_ns(&self) -> std::result::Result<u64, ClockSourceError> {
         wall_now_ns().map_err(|e| ClockSourceError::Wall(e.to_string()))
-    }
-}
-
-/// Serves timestamps from a domain's cache, filled by the subscription a
-/// consumer feeds or by the instant a publisher commits. `0` is reserved as
-/// "no tick observed yet" and reads back as [`ClockSourceError::NotReady`].
-#[derive(Debug)]
-struct SimClockSource {
-    cache: Arc<AtomicU64>,
-}
-
-impl SimClockSource {
-    fn new(cache: Arc<AtomicU64>) -> Self {
-        Self { cache }
-    }
-}
-
-impl ClockSource for SimClockSource {
-    fn now_ns(&self) -> std::result::Result<u64, ClockSourceError> {
-        match self.cache.load(Ordering::Relaxed) {
-            0 => Err(ClockSourceError::NotReady),
-            ns => Ok(ns),
-        }
     }
 }
 
@@ -254,43 +236,39 @@ impl ClockSubscription {
     }
 }
 
-/// User-facing clock handle used by hot-path code that needs "what time is
-/// it now" without knowing which clock its deployment gave it. `now_ns` is
-/// sync, allocation-free, and safe to call repeatedly.
+/// How close a monotonic reading may come to a deadline or a step's point
+/// for the deadline or the point to count as reached: a tick that lands a
+/// rounding error short of it does not leave the wait for the next tick.
+const REACHED_WITHIN: Duration = Duration::from_micros(1);
+
+/// The instance's own clock: the time to stamp a message with, the
+/// monotonic reading its behavior times itself on, and the waits on that
+/// reading.
 ///
-/// Build via [`for_node`]; the constructor reads the instance's one binding
-/// and installs the matching source. The generator emits a pre-bound
-/// `peppygen::clock::now_ns()` free function so user code never threads a
-/// `PeppyClock` around.
-#[derive(Debug)]
+/// Under wall time `now_ns` is the OS realtime clock and `monotonic` the
+/// machine's monotonic clock, read through tokio, so a test on paused tokio
+/// time drives it. Bound to a simulated domain, `now_ns` is the newest tick
+/// and `monotonic` an origin plus the simulated time passed since the first
+/// tick: a tick before the tick before it passes none and counts one step
+/// back, and before the first tick the reading stays at the origin. A wait
+/// in a domain resolves at a tick, so it stays waiting while the domain's
+/// time stands still.
+///
+/// Build one with [`for_node`]; every handle of a node reads the one clock
+/// of that node, and a clone is a handle of its own. Its waits pend once the
+/// node's feeder of ticks has ended, as when the node shuts down; select on
+/// the node's cancellation token to end a task that waits. The instance that
+/// publishes its domain reads what its [`ClockPublisher`] committed, and its
+/// waits resolve as it commits.
+#[derive(Debug, Clone)]
 pub struct PeppyClock {
-    inner: PeppyClockInner,
+    source: Source,
 }
 
-#[derive(Debug)]
-enum PeppyClockInner {
+#[derive(Debug, Clone)]
+enum Source {
     Wall,
-    /// Reads the domain's ticks as they arrive, cached by a feeder task.
-    Consumer {
-        source: SimClockSource,
-        // tokio's `JoinHandle` only detaches on drop, so the `Drop` impl
-        // below must `abort()` to actually cancel the subscriber task.
-        feeder: TaskHandle<Result<()>>,
-    },
-    /// Reads what this instance last committed through its
-    /// [`ClockPublisher`], which shares the same cache.
-    Publisher {
-        source: SimClockSource,
-    },
-}
-
-impl Drop for PeppyClockInner {
-    fn drop(&mut self) {
-        match self {
-            Self::Wall | Self::Publisher { .. } => {}
-            Self::Consumer { feeder, .. } => feeder.abort(),
-        }
-    }
+    Domain(DomainClock),
 }
 
 impl PeppyClock {
@@ -299,67 +277,279 @@ impl PeppyClock {
     /// domain is the last instant its publisher supplied, or
     /// [`Error::ClockNotReady`] before the first one.
     pub fn now_ns(&self) -> Result<u64> {
-        let source = match &self.inner {
-            PeppyClockInner::Wall => return wall_now_ns(),
-            PeppyClockInner::Consumer { source, .. } | PeppyClockInner::Publisher { source } => {
-                source
+        match &self.source {
+            Source::Wall => wall_now_ns(),
+            Source::Domain(domain) => domain
+                .time()
+                .map(|time| time.newest_ns)
+                .ok_or(Error::ClockNotReady),
+        }
+    }
+
+    /// The monotonic reading behavior times itself on: the machine's
+    /// monotonic clock under wall time, the origin plus the simulated time
+    /// passed in a domain. It never runs backwards.
+    pub fn monotonic(&self) -> Instant {
+        match &self.source {
+            Source::Wall => tokio::time::Instant::now().into_std(),
+            Source::Domain(domain) => domain.reading(domain.time()),
+        }
+    }
+
+    /// Waits until [`monotonic`](Self::monotonic) reaches `deadline`. In a
+    /// domain it resolves at the first tick at which the reading comes
+    /// within a microsecond of the deadline, and at once for a deadline the
+    /// reading has already reached.
+    pub async fn sleep_until(&self, deadline: Instant) {
+        match &self.source {
+            Source::Wall => tokio::time::sleep_until(deadline.into()).await,
+            Source::Domain(domain) => {
+                domain
+                    .wait_until(|time| reached(deadline, domain.reading(*time)))
+                    .await;
             }
+        }
+    }
+
+    /// Waits until the clock has time to give: at once under wall time and
+    /// in a domain that has ticked, else at the domain's first tick.
+    pub async fn started(&self) {
+        if let Source::Domain(domain) = &self.source {
+            domain.wait_until(Option::is_some).await;
+        }
+    }
+
+    /// How many ticks so far came before the tick before them: `0` under
+    /// wall time.
+    pub fn steps_back(&self) -> u64 {
+        match &self.source {
+            Source::Wall => 0,
+            Source::Domain(domain) => domain.time().map_or(0, |time| time.steps_back),
+        }
+    }
+
+    /// Waits for the domain's next tick and answers its time in
+    /// nanoseconds, whether or not the tick moved the time. Each handle
+    /// keeps its own place in the ticks, as a tokio `watch` receiver does:
+    /// a tick that landed since this handle last returned answers at once,
+    /// with the newest tick, and a handle that has not returned yet answers
+    /// at once when its domain has ticked. Pends under wall time, which has
+    /// no ticks.
+    pub async fn next_tick(&mut self) -> u64 {
+        match &mut self.source {
+            Source::Wall => pending().await,
+            Source::Domain(domain) => domain.next_tick().await,
+        }
+    }
+
+    /// The steps of a loop that runs every `period` on this clock. See
+    /// [`Steps`] for the rule of each binding; a zero period is
+    /// [`ZeroPeriod`].
+    pub fn steps(&self, period: Duration) -> std::result::Result<Steps, ZeroPeriod> {
+        Steps::new(&self.source, period)
+    }
+}
+
+/// The simulated time one node's clock has read from its domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DomainTime {
+    /// The newest tick, in nanoseconds since the Unix epoch.
+    newest_ns: u64,
+    /// The simulated time passed since the first tick.
+    passed: Duration,
+    /// [`Self::passed`] as the tick before the newest one left it.
+    passed_before_newest: Duration,
+    /// How many ticks so far came before the tick before them.
+    steps_back: u64,
+}
+
+impl DomainTime {
+    /// The time after `time` reads the tick `time_ns`. The first tick
+    /// passes no time, and neither does a tick before the newest one, which
+    /// counts a step back.
+    fn after_tick(time: Option<Self>, time_ns: u64) -> Self {
+        let Some(time) = time else {
+            return Self {
+                newest_ns: time_ns,
+                passed: Duration::ZERO,
+                passed_before_newest: Duration::ZERO,
+                steps_back: 0,
+            };
         };
-        source.now_ns().map_err(Error::from)
+        let (advance, steps_back) = match time_ns.checked_sub(time.newest_ns) {
+            Some(advance) => (Duration::from_nanos(advance), time.steps_back),
+            None => (Duration::ZERO, time.steps_back + 1),
+        };
+        Self {
+            newest_ns: time_ns,
+            passed: time.passed.saturating_add(advance),
+            passed_before_newest: time.passed,
+            steps_back,
+        }
+    }
+}
+
+/// Whether a reading has reached `point`, within [`REACHED_WITHIN`].
+fn reached<T>(point: T, reading: T) -> bool
+where
+    T: Copy + PartialOrd + std::ops::Add<Duration, Output = T>,
+{
+    point <= reading + REACHED_WITHIN
+}
+
+/// Writes the tick `time_ns` into a node's clock and wakes every handle
+/// that waits on it.
+fn commit_tick(time: &watch::Sender<Option<DomainTime>>, time_ns: u64) {
+    time.send_modify(|time| *time = Some(DomainTime::after_tick(*time, time_ns)));
+}
+
+/// A handle onto a node's clock in a domain.
+#[derive(Debug, Clone)]
+struct DomainClock {
+    /// The monotonic reading before the first tick.
+    origin: Instant,
+    time: watch::Receiver<Option<DomainTime>>,
+}
+
+impl DomainClock {
+    fn time(&self) -> Option<DomainTime> {
+        *self.time.borrow()
+    }
+
+    /// The monotonic reading at `time`.
+    fn reading(&self, time: Option<DomainTime>) -> Instant {
+        self.origin + time.map_or(Duration::ZERO, |time| time.passed)
+    }
+
+    /// Waits until the clock's time meets `condition`, at once when it
+    /// already does. Pends once the clock's writers are gone.
+    async fn wait_until(&self, condition: impl FnMut(&Option<DomainTime>) -> bool) {
+        let mut time = self.time.clone();
+        if time.wait_for(condition).await.is_err() {
+            pending::<()>().await;
+        }
+    }
+
+    /// Waits for a tick this handle has not seen and answers the newest.
+    async fn next_tick(&mut self) -> u64 {
+        loop {
+            self.changed().await;
+            if let Some(time) = *self.time.borrow_and_update() {
+                return time.newest_ns;
+            }
+        }
+    }
+
+    /// The clock's time, marked seen by this handle.
+    fn time_seen(&mut self) -> Option<DomainTime> {
+        *self.time.borrow_and_update()
+    }
+
+    /// Waits for a write this handle has not seen. Pends once the clock's
+    /// writers are gone.
+    async fn changed(&mut self) {
+        if self.time.changed().await.is_err() {
+            pending::<()>().await;
+        }
+    }
+}
+
+/// The clock of one node, held by its runner: what its domain's ticks have
+/// told it, read by every [`PeppyClock`] the node builds and written by the
+/// node's feeder of ticks or by its [`ClockPublisher`].
+#[derive(Debug)]
+pub(crate) struct ClockCell {
+    time: watch::Sender<Option<DomainTime>>,
+    origin: Instant,
+    /// The task that writes each tick of a consumed domain as it lands,
+    /// started by the node's first [`for_node`].
+    feeder: OnceCell<TaskHandle<()>>,
+}
+
+impl ClockCell {
+    pub(crate) fn new() -> Self {
+        Self {
+            time: watch::Sender::new(None),
+            origin: tokio::time::Instant::now().into_std(),
+            feeder: OnceCell::new(),
+        }
+    }
+
+    /// A handle that has not returned a tick yet: its first
+    /// [`PeppyClock::next_tick`] answers at once when the domain has ticked.
+    fn domain_clock(&self) -> DomainClock {
+        let mut time = self.time.subscribe();
+        if time.borrow().is_some() {
+            time.mark_changed();
+        }
+        DomainClock {
+            origin: self.origin,
+            time,
+        }
+    }
+
+    /// Starts the node's feeder of `domain`'s ticks, once per node.
+    async fn feed_from(
+        &self,
+        node_runner: &NodeRunner,
+        domain: &ClockDomainId,
+        publisher: &ProducerRef,
+    ) -> Result<()> {
+        self.feeder
+            .get_or_try_init(async || {
+                let subscription =
+                    subscribe_domain(node_runner, domain, publisher, TopicBuffer::Backpressure)
+                        .await?;
+                Ok::<_, Error>(spawn(feed_ticks(subscription, self.time.clone())))
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+impl Drop for ClockCell {
+    /// Stops the feeder: tokio's `JoinHandle` only detaches on drop.
+    fn drop(&mut self) {
+        if let Some(feeder) = self.feeder.get() {
+            feeder.abort();
+        }
+    }
+}
+
+/// Writes each tick of `subscription` into a node's clock as it lands,
+/// until the subscription closes.
+async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<DomainTime>>) {
+    while let Some(message) = subscription.on_next_message().await {
+        if let Ok(tick) = ClockTick::decode(message.payload_bytes().as_ref()) {
+            commit_tick(&time, tick.time());
+        }
     }
 }
 
 /// Build a [`PeppyClock`] for `node_runner` from the clock its deployment
 /// bound it to.
 ///
-/// A consumer opens its domain's subscription up front, so the first
-/// `now_ns()` after a tick lands returns without setup latency. A publisher
-/// opens nothing: it reads the cache its own [`ClockPublisher::publish`]
-/// commits to, because a source that waited for its own tick to return
-/// through a subscription could never produce the first one. The async
-/// surface is in the constructor so the hot-path read stays sync.
+/// The node's first call as a consumer of a domain starts its one feeder of
+/// that domain's ticks, so the first `now_ns()` after a tick lands returns
+/// without setup latency. A publisher opens nothing: it reads what its own
+/// [`ClockPublisher::publish`] commits.
 pub async fn for_node(node_runner: &NodeRunner) -> Result<PeppyClock> {
-    let processor = node_runner.processor();
-    let binding = processor.clock().clone();
-    let cache = Arc::clone(processor.clock_cache());
-    let inner = match binding {
-        ClockBinding::Wall => PeppyClockInner::Wall,
+    let cell = node_runner.clock_cell();
+    let source = match node_runner.processor().clock() {
+        ClockBinding::Wall => Source::Wall,
         ClockBinding::Sim {
             role: ClockRole::Publisher,
             ..
-        } => PeppyClockInner::Publisher {
-            source: SimClockSource::new(cache),
-        },
+        } => Source::Domain(cell.domain_clock()),
         ClockBinding::Sim {
             domain,
             role: ClockRole::Consumer { publisher },
         } => {
-            // The feeder reads every tick as it lands.
-            let mut subscription =
-                subscribe_domain(node_runner, &domain, &publisher, TopicBuffer::Backpressure)
-                    .await?;
-            let feeder_cache = Arc::clone(&cache);
-            // The subscriber is detached: subscription drop happens via the
-            // TaskHandle field on PeppyClock, which aborts the task and walks
-            // the Subscription destructor.
-            let feeder = spawn(async move {
-                while let Some(message) = subscription.on_next_message().await {
-                    // A decoded tick is never `0` (`ClockTick` clamps on
-                    // decode), so storing it can never write the cache's
-                    // not-ready sentinel.
-                    if let Ok(tick) = ClockTick::decode(message.payload_bytes().as_ref()) {
-                        feeder_cache.store(tick.time(), Ordering::Relaxed);
-                    }
-                }
-                Ok(())
-            });
-            PeppyClockInner::Consumer {
-                source: SimClockSource::new(cache),
-                feeder,
-            }
+            cell.feed_from(node_runner, domain, publisher).await?;
+            Source::Domain(cell.domain_clock())
         }
     };
-    Ok(PeppyClock { inner })
+    Ok(PeppyClock { source })
 }
 
 /// The wire target a domain's ticks are published on: the `clock` topic of
@@ -491,7 +681,7 @@ pub async fn subscribe(node_runner: &NodeRunner, buffer: TopicBuffer) -> Result<
 #[derive(Debug)]
 pub struct ClockPublisher {
     domain: ClockDomainId,
-    cache: Arc<AtomicU64>,
+    time: watch::Sender<Option<DomainTime>>,
     publisher: TopicPublisher,
 }
 
@@ -522,7 +712,7 @@ impl ClockPublisher {
         .await?;
         Ok(Some(Self {
             domain,
-            cache: Arc::clone(processor.clock_cache()),
+            time: node_runner.clock_cell().time.clone(),
             publisher,
         }))
     }
@@ -534,13 +724,12 @@ impl ClockPublisher {
 
     /// Commits `time_ns` as this domain's current instant and sends it.
     ///
-    /// The commit happens first, so the source's own `now_ns()` reports the
-    /// instant it is publishing rather than waiting for the tick to return
-    /// through a subscription, which is what lets it stamp the very data it
-    /// emits for this step.
+    /// The commit happens first: the source's own clock reads the instant it
+    /// is publishing, so it stamps the data it emits for this step with it,
+    /// and the waits of its own clock resolve on it.
     pub async fn publish(&self, time_ns: u64) -> Result<()> {
         let tick = ClockTick::new(time_ns);
-        self.cache.store(tick.time(), Ordering::Relaxed);
+        commit_tick(&self.time, tick.time());
         self.publisher.publish(tick.encode()?).await
     }
 }
@@ -576,14 +765,38 @@ fn compute_sync(t0: u64, t1: u64, t2: u64, t3: u64) -> (i64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::FutureExt;
     use std::assert_matches;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn wall_clock() -> PeppyClock {
+        PeppyClock {
+            source: Source::Wall,
+        }
+    }
+
+    /// A clock bound to a domain, with the cell its ticks are written to, as
+    /// a node's feeder or its publisher writes them.
+    fn domain_clock() -> (ClockCell, PeppyClock) {
+        let cell = ClockCell::new();
+        let clock = PeppyClock {
+            source: Source::Domain(cell.domain_clock()),
+        };
+        (cell, clock)
+    }
+
+    /// The domain's first tick, in nanoseconds since the Unix epoch.
+    const FIRST_TICK_NS: u64 = 1_000_000_000;
+
+    /// Writes the tick `secs` seconds after the domain's first tick.
+    fn tick_at(cell: &ClockCell, secs: u64) {
+        commit_tick(&cell.time, FIRST_TICK_NS + secs * 1_000_000_000);
+    }
 
     #[test]
     fn peppy_clock_wall_returns_a_value() {
-        let clock = PeppyClock {
-            inner: PeppyClockInner::Wall,
-        };
-        let now = clock.now_ns().expect("wall should always succeed");
+        let now = wall_clock().now_ns().expect("wall should always succeed");
         assert!(now > 0);
     }
 
@@ -599,77 +812,189 @@ mod tests {
         assert!(second >= first, "clock went backwards: {first} -> {second}");
     }
 
-    #[tokio::test]
-    async fn a_consumer_reports_not_ready_until_its_domain_ticks() {
-        // Build the consumer shape without a live subscription by skipping
-        // `for_node`; the feeder slot holds a parked task so the type is the
-        // one a real consumer carries.
-        let cache = Arc::new(AtomicU64::new(0));
-        let cache_clone = Arc::clone(&cache);
-        let feeder = spawn(async move {
-            std::future::pending::<()>().await;
-            Ok(())
-        });
-        let clock = PeppyClock {
-            inner: PeppyClockInner::Consumer {
-                source: SimClockSource::new(cache_clone),
-                feeder,
-            },
-        };
-
-        let err = clock
-            .now_ns()
-            .expect_err("empty cache must surface ClockNotReady");
-        assert_matches!(err, Error::ClockNotReady, "got {err:?}");
-
-        cache.store(42, Ordering::Relaxed);
-        assert_eq!(clock.now_ns().expect("populated cache reads ok"), 42);
+    #[tokio::test(start_paused = true)]
+    async fn the_wall_monotonic_reading_is_the_machines_through_tokio() {
+        let clock = wall_clock();
+        let before = clock.monotonic();
+        assert_eq!(before, tokio::time::Instant::now().into_std());
+        tokio::time::advance(5 * SECOND).await;
+        assert_eq!(clock.monotonic() - before, 5 * SECOND);
     }
 
-    /// A publisher reads the instant it committed with nothing published and
-    /// no subscription open: producing the first tick cannot depend on reading
-    /// a clock only this instance advances.
+    #[tokio::test(start_paused = true)]
+    async fn a_wall_sleep_resolves_at_its_deadline() {
+        let clock = wall_clock();
+        let deadline = clock.monotonic() + 3 * SECOND;
+        clock.sleep_until(deadline).await;
+        assert_eq!(clock.monotonic(), deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wall_clock_is_started_never_steps_back_and_has_no_ticks() {
+        let mut clock = wall_clock();
+        clock
+            .started()
+            .now_or_never()
+            .expect("wall time is there at once");
+        assert_eq!(clock.steps_back(), 0);
+        let mut next_tick = Box::pin(clock.next_tick());
+        assert!((&mut next_tick).now_or_never().is_none());
+        tokio::time::advance(60 * SECOND).await;
+        assert!(next_tick.now_or_never().is_none(), "wall time has no ticks");
+    }
+
     #[test]
-    fn a_publisher_reads_what_it_committed_without_a_transport_echo() {
-        let cache = Arc::new(AtomicU64::new(0));
-        let clock = PeppyClock {
-            inner: PeppyClockInner::Publisher {
-                source: SimClockSource::new(Arc::clone(&cache)),
-            },
+    fn a_domain_reports_not_ready_until_its_first_tick() {
+        let (cell, clock) = domain_clock();
+        let error = clock.now_ns().expect_err("no tick yet");
+        assert_matches!(error, Error::ClockNotReady, "got {error:?}");
+        tick_at(&cell, 0);
+        assert_eq!(clock.now_ns().expect("ticked"), FIRST_TICK_NS);
+    }
+
+    #[test]
+    fn the_domain_reading_counts_the_simulated_time_passed_since_the_first_tick() {
+        let (cell, clock) = domain_clock();
+        assert_eq!(clock.monotonic(), cell.origin, "the origin before a tick");
+        tick_at(&cell, 10);
+        assert_eq!(clock.monotonic(), cell.origin, "the first tick passes none");
+        tick_at(&cell, 12);
+        assert_eq!(clock.monotonic(), cell.origin + 2 * SECOND);
+    }
+
+    #[test]
+    fn a_tick_before_the_tick_before_it_passes_none_and_counts_a_step_back() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 5);
+        tick_at(&cell, 7);
+        tick_at(&cell, 3);
+        assert_eq!(clock.steps_back(), 1);
+        assert_eq!(clock.monotonic(), cell.origin + 2 * SECOND);
+        assert_eq!(
+            clock.now_ns().expect("ticked"),
+            FIRST_TICK_NS + 3_000_000_000
+        );
+        // Time passes again from the tick that stepped back.
+        tick_at(&cell, 4);
+        assert_eq!(clock.monotonic(), cell.origin + 3 * SECOND);
+        // A tick equal to the newest passes none and is no step back.
+        tick_at(&cell, 4);
+        assert_eq!(clock.steps_back(), 1);
+        assert_eq!(clock.monotonic(), cell.origin + 3 * SECOND);
+    }
+
+    #[tokio::test]
+    async fn a_domain_starts_at_its_first_tick() {
+        let (cell, clock) = domain_clock();
+        let mut started = Box::pin(clock.started());
+        assert!((&mut started).now_or_never().is_none());
+        tick_at(&cell, 0);
+        started
+            .now_or_never()
+            .expect("the first tick starts the clock");
+    }
+
+    #[tokio::test]
+    async fn a_domain_sleep_resolves_at_the_first_tick_that_reaches_its_deadline() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 0);
+        let deadline = clock.monotonic() + 2 * SECOND;
+        let mut sleep = Box::pin(clock.sleep_until(deadline));
+        assert!((&mut sleep).now_or_never().is_none());
+        tick_at(&cell, 1);
+        assert!((&mut sleep).now_or_never().is_none());
+        tick_at(&cell, 2);
+        sleep.now_or_never().expect("the tick reached the deadline");
+    }
+
+    #[tokio::test]
+    async fn a_domain_deadline_within_a_microsecond_of_the_reading_is_reached() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 0);
+        let reading = clock.monotonic();
+        clock
+            .sleep_until(reading + Duration::from_micros(1))
+            .now_or_never()
+            .expect("a microsecond short counts as reached");
+        let mut beyond = Box::pin(clock.sleep_until(reading + Duration::from_nanos(1_001)));
+        assert!((&mut beyond).now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn next_tick_answers_each_tick_this_handle_has_not_seen() {
+        let (cell, mut clock) = domain_clock();
+        let mut next_tick = Box::pin(clock.next_tick());
+        assert!((&mut next_tick).now_or_never().is_none());
+        tick_at(&cell, 1);
+        assert_eq!(
+            next_tick.now_or_never(),
+            Some(FIRST_TICK_NS + 1_000_000_000)
+        );
+        // Two ticks since the last return: the newest answers at once.
+        tick_at(&cell, 2);
+        tick_at(&cell, 3);
+        assert_eq!(
+            clock.next_tick().now_or_never(),
+            Some(FIRST_TICK_NS + 3_000_000_000)
+        );
+        assert!(clock.next_tick().now_or_never().is_none());
+        // A tick that does not move the time is still a tick.
+        tick_at(&cell, 3);
+        assert_eq!(
+            clock.next_tick().now_or_never(),
+            Some(FIRST_TICK_NS + 3_000_000_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn each_handle_keeps_its_own_place_in_the_ticks() {
+        let (cell, mut first) = domain_clock();
+        let mut second = first.clone();
+        tick_at(&cell, 1);
+        assert!(first.next_tick().now_or_never().is_some());
+        assert!(first.next_tick().now_or_never().is_none());
+        assert!(
+            second.next_tick().now_or_never().is_some(),
+            "a clone sees the tick its original took"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_handle_on_a_domain_that_ticked_answers_its_first_next_tick_at_once() {
+        let cell = ClockCell::new();
+        tick_at(&cell, 1);
+        let mut clock = PeppyClock {
+            source: Source::Domain(cell.domain_clock()),
         };
+        assert_eq!(
+            clock.next_tick().now_or_never(),
+            Some(FIRST_TICK_NS + 1_000_000_000)
+        );
+    }
 
-        let err = clock
-            .now_ns()
-            .expect_err("nothing committed yet is not ready");
-        assert_matches!(err, Error::ClockNotReady, "got {err:?}");
-
-        cache.store(7, Ordering::Relaxed);
-        assert_eq!(clock.now_ns().expect("committed instant reads back"), 7);
+    #[tokio::test]
+    async fn every_wait_pends_once_the_clock_has_no_writer() {
+        let (cell, mut clock) = domain_clock();
+        drop(cell);
+        assert!(clock.started().now_or_never().is_none());
+        assert!(
+            clock
+                .sleep_until(clock.monotonic() + SECOND)
+                .now_or_never()
+                .is_none()
+        );
+        assert!(clock.next_tick().now_or_never().is_none());
     }
 }
 
 #[cfg(test)]
 mod clock_source_tests {
     use super::*;
-    use std::assert_matches;
 
     #[test]
     fn wall_clock_source_returns_a_value() {
         let now = WallClockSource.now_ns().expect("system clock available");
         assert!(now > 0);
-    }
-
-    #[test]
-    fn sim_clock_source_reports_not_ready_until_first_tick() {
-        let cache = Arc::new(AtomicU64::new(0));
-        let source = SimClockSource::new(Arc::clone(&cache));
-        let err = source
-            .now_ns()
-            .expect_err("empty cache must surface NotReady");
-        assert_matches!(err, ClockSourceError::NotReady);
-
-        cache.store(42, Ordering::Relaxed);
-        assert_eq!(source.now_ns().expect("cache populated"), 42);
     }
 }
 
@@ -677,7 +1002,7 @@ mod clock_source_tests {
 mod clock_request_tests {
     use super::*;
     use bytes::Bytes;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const CALLER_INSTANCE: &str = "caller_inst";
 
