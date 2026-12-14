@@ -314,6 +314,7 @@ pub(super) fn resolve_stack(
     // runs as copies is refused here, before anything else, since the
     // command line cannot name a copy.
     let mut chosen = Chosen::default();
+    let mut bare_on_launcher: Vec<(&OptionChoice, &ComponentAxis)> = Vec::new();
     let mut deferred: Vec<&OptionChoice> = Vec::new();
     for word in words {
         let option = word.option.as_str();
@@ -343,6 +344,9 @@ pub(super) fn resolve_stack(
                     option,
                     Box::new(WrittenWord::Stack(word.clone())),
                 )?;
+                if word.axis.is_none() {
+                    bare_on_launcher.push((word, axis));
+                }
             }
             Match::Several(axes) => {
                 return Err(ambiguous(Box::new(WrittenWord::Stack(word.clone())), &axes));
@@ -362,8 +366,16 @@ pub(super) fn resolve_stack(
         )?);
     }
 
-    // 3. The axes of the selected options, each reachable once.
+    // 3. The axes of the selected options, each reachable once. A bare word
+    // is looked up across every axis in reach, so one that names an option
+    // of a launcher axis and of one of these axes names two.
     let reach = reach_of(launcher, loaded, &entries)?;
+    for (word, launcher_axis) in bare_on_launcher {
+        let in_reach = std::iter::once(launcher_axis).chain(reach.iter().map(|item| item.axis));
+        if let Match::Several(axes) = match_word(word, in_reach) {
+            return Err(ambiguous(Box::new(WrittenWord::Stack(word.clone())), &axes));
+        }
+    }
     let mut nested_chosen = Chosen::default();
     for word in deferred {
         let option = word.option.as_str();

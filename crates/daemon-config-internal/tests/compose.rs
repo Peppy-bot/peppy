@@ -1383,6 +1383,33 @@ fn an_ambiguous_bare_word_names_the_axes() {
     compose(&launcher, Path::new("l.json5"), &words(&["robot=none"])).expect("explicit form");
 }
 
+/// A bare word naming an option of a launcher axis and of an own axis of
+/// the option it selects is refused, naming both axes; `axis=option` picks
+/// one.
+#[test]
+fn a_bare_word_on_a_launcher_axis_and_an_own_axis_in_reach_is_ambiguous() {
+    let launcher = inline_launcher(
+        r#"{ name: "robot", cardinality: "zero_or_one", options: { so101: {
+               components: [{ name: "model", cardinality: "zero_or_one",
+                              options: { so101: {} } }] } } }"#,
+        "",
+    );
+    let err = compose(&launcher, Path::new("l.json5"), &words(&["so101"]))
+        .expect_err("the word names an option of two axes in reach");
+    let CompositionError::AmbiguousSelection { axes, .. } = &err else {
+        panic!("expected AmbiguousSelection, got: {err}");
+    };
+    assert_eq!(axes, "`robot`, `model`");
+    assert!(err.to_string().contains("`axis=option` form"), "got: {err}");
+    let (_, report) = compose(
+        &launcher,
+        Path::new("l.json5"),
+        &words(&["robot=so101", "model=so101"]),
+    )
+    .expect("each axis named");
+    assert_eq!(report.selection.echo(), "robot=so101  model=so101");
+}
+
 #[test]
 fn two_different_options_on_one_axis_are_refused() {
     let launcher = inline_launcher(
