@@ -386,7 +386,7 @@ A launch checks this before anything starts, and names both endpoints and both c
 
 ```sh
 # Start the simulation as a new domain's publisher.
-peppy node run waldo:v1 -i simulation_inst --publish-clock simulation
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
 
 # Start a consumer on it. `peppy clock list` shows what is running.
 peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
