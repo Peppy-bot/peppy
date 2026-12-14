@@ -1,0 +1,35 @@
+<entry>
+  <title>v0.41.0</title>
+  <id>https://docs.peppy.bot/releases/v0-41-0/</id>
+  <updated>2026-12-14T00:00:00Z</updated>
+
+  <summary>The `peppy fleet` commands move under `peppy stack`, and any node can read the fleet and follow a halt without a scope.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.41.0&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;The `peppy fleet` commands move under `peppy stack`, and any node can read the fleet and follow a halt without a scope.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 14, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Breaking changes&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;code&gt;peppy fleet&lt;/code&gt; is removed: use &lt;code&gt;peppy stack halt&lt;/code&gt; and &lt;code&gt;peppy stack clear-halt&lt;/code&gt; for the halt, &lt;code&gt;peppy stack list&lt;/code&gt; for leases and halt state, and the &lt;code&gt;fleet.list&lt;/code&gt; MCP tool or the &lt;code&gt;robot_leases:v1&lt;/code&gt; &lt;code&gt;list&lt;/code&gt; service for the full fleet listing.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;code&gt;peppy stack list&lt;/code&gt; now reports each stack's leases and halt state, adds &lt;code&gt;halted&lt;/code&gt;, &lt;code&gt;halted_by&lt;/code&gt;, &lt;code&gt;leases&lt;/code&gt; and &lt;code&gt;lease_error&lt;/code&gt; to its &lt;code&gt;--json&lt;/code&gt; output, and exits nonzero when the lease query fails.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;A &lt;code&gt;robot_leases:v1&lt;/code&gt; target that only reads the fleet (&lt;code&gt;list&lt;/code&gt;, &lt;code&gt;contract&lt;/code&gt;, &lt;code&gt;check_move&lt;/code&gt;, &lt;code&gt;changes&lt;/code&gt;) needs no scope and can run on any machine, including inside a copy.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;Following &lt;code&gt;changes&lt;/code&gt; is now once per process: a new &lt;code&gt;changes&lt;/code&gt; goal from the same process cancels the previous one.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;A stack halt now reaches each robot's backbone, which holds the robot, so it also stops a robot driven by a robot commander outside the leases.&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
