@@ -273,31 +273,24 @@ pub async fn setup_failures(
     Ok(())
 }
 
-/// Clock-consumer entry point: reports every instant it observes on the
-/// status topic, so the test can assert the exact values it drove through
-/// `harness.clock.tick(..)`.
+/// Clock-consumer entry point: reports every tick of its domain on the
+/// status topic, with the instant its module's `now_ns` reads then, so the
+/// test can assert the exact values it drove through `harness.clock.tick(..)`.
 pub async fn setup_clock_consumer(
     _parameters: peppygen::Parameters,
     node_runner: Arc<peppygen::NodeRunner>,
 ) -> peppygen::Result<()> {
-    peppygen::clock::init(&node_runner).await?;
+    let mut clock = peppygen::clock::init(&node_runner).await?;
     let status =
         peppygen::emitted_topics::status::declare_publisher(&node_runner).await?;
-    let mut last = 0u64;
     loop {
-        // Wait on observation: before the domain's first tick now_ns errors
-        // (ClockNotReady), afterwards it returns the last driven instant.
-        match peppygen::clock::now_ns() {
-            Ok(ns) if ns != last => {
-                last = ns;
-                status
-                    .publish(peppygen::emitted_topics::status::build_message(
-                        format!("t={ns}"),
-                    )?)
-                    .await?;
-            }
-            _ => tokio::time::sleep(Duration::from_millis(5)).await,
-        }
+        let tick = clock.next_tick().await;
+        let now = peppygen::clock::now_ns()?;
+        status
+            .publish(peppygen::emitted_topics::status::build_message(format!(
+                "tick={tick} now={now}"
+            ))?)
+            .await?;
     }
 }
 
@@ -769,15 +762,15 @@ async fn a_clock_consumer_reads_the_instants_the_test_drives() {{
     .await
     .expect("harness should start on the clock domain");
 
-    // tick() itself waits for the node's clock subscription (opened by
-    // peppygen::clock::init) before publishing, so nothing here sleeps.
+    // tick() resolves once the node's clock has read the tick, so nothing
+    // here sleeps.
     harness.clock.tick(1_000).await.expect("first tick");
     let status = tokio::time::timeout(Duration::from_secs(10), harness.emitted.status.next())
         .await
         .expect("the node should observe the first instant of its domain")
         .expect("status should decode")
         .expect("status subscription should be open");
-    assert_eq!(status.outcome, "t=1000");
+    assert_eq!(status.outcome, "tick=1000 now=1000");
 
     harness.clock.tick(2_000).await.expect("second tick");
     let status = tokio::time::timeout(Duration::from_secs(10), harness.emitted.status.next())
@@ -785,7 +778,7 @@ async fn a_clock_consumer_reads_the_instants_the_test_drives() {{
         .expect("the node should observe the second instant of its domain")
         .expect("status should decode")
         .expect("status subscription should be open");
-    assert_eq!(status.outcome, "t=2000");
+    assert_eq!(status.outcome, "tick=2000 now=2000");
 
     harness.shutdown().await.expect("clean shutdown");
 }}

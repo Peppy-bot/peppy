@@ -152,6 +152,7 @@ fn every_harness_carries_the_daemon_clock_stand_in() {
             "config.clock,",
             ".with_clock(clock.binding()?)",
             "service_readiness.push(clock.readiness()?);",
+            "clock.attach(core.node_runner()).await?;",
             "pub clock: peppylib::testing::MockClock",
         ],
     );

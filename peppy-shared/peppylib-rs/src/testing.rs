@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once, PoisonError, Weak};
 use std::time::Duration;
 
-use crate::clock::{ClockSource, ClockSourceError, WallClockSource};
+use crate::clock::{ClockSource, ClockSourceError, PeppyClock, WallClockSource};
 use crate::error::{Error, Result};
 use crate::messaging::{
     ConcurrentAction, GoalContext, MessengerHandle, PendingGoal, SenderTarget, ServiceEndpoint,
@@ -49,9 +49,9 @@ pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
 
 /// How long readiness waits (subscriber matching, service/action reachability)
-/// may take before failing loudly. Generous on purpose: every wait returns the
-/// moment its condition is observed, so the bound only prices the failure
-/// path, never the happy path.
+/// and a tick's delivery to the node's clock may take before failing loudly.
+/// Generous on purpose: every wait returns the moment its condition is
+/// observed, so the bound only prices the failure path, never the happy path.
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Retry budget for opening a session against a router that just reported
@@ -997,8 +997,9 @@ enum MockClockDriver {
 /// ticks are published automatically at [`MOCK_CLOCK_TICK_INTERVAL`].
 /// [`HarnessClock::Consumer`] mirrors one bound to a simulated domain, with
 /// the test playing the simulator: nothing ticks until it calls
-/// [`tick`](Self::tick). [`HarnessClock::Publisher`] mirrors the instance a
-/// domain declaration names, and the harness publishes nothing at all.
+/// [`tick`](Self::tick), which resolves once the node's clock has read the
+/// tick. [`HarnessClock::Publisher`] mirrors the instance a domain
+/// declaration names, and the harness publishes nothing at all.
 ///
 /// The `clock` service answers from OS wall time in every mode, skewable via
 /// [`set_offset_ns`](Self::set_offset_ns), because that is what a daemon
@@ -1013,6 +1014,10 @@ pub struct MockClock {
     offset_ns: Arc<AtomicI64>,
     clock: HarnessClock,
     driver: MockClockDriver,
+    /// The clock of the node under test, which [`Self::attach`] hands over:
+    /// a consumer's [`tick`](Self::tick) resolves once it reads the tick.
+    /// One tick at a time holds it, so each tick waits for its own delivery.
+    node_clock: Option<tokio::sync::Mutex<PeppyClock>>,
 }
 
 impl MockClock {
@@ -1106,7 +1111,17 @@ impl MockClock {
             offset_ns,
             clock,
             driver,
+            node_clock: None,
         })
+    }
+
+    /// Attaches the node under test once it is built: from here on its
+    /// clock reads the ticks of a consumer's domain, and
+    /// [`tick`](Self::tick) resolves once it has read each one.
+    pub async fn attach(&mut self, node_runner: &NodeRunner) -> Result<()> {
+        let node_clock = crate::clock::for_node(node_runner).await?;
+        self.node_clock = Some(tokio::sync::Mutex::new(node_clock));
+        Ok(())
     }
 
     /// The harness's simulated domain on `core_node`. One incarnation, since a
@@ -1167,16 +1182,15 @@ impl MockClock {
         }))
     }
 
-    /// Advance the harness domain to `time_ns` and publish it, for a node
-    /// booted [`HarnessClock::Consumer`].
-    ///
-    /// The first publish waits until the node's clock subscription is visible
-    /// ([`TestTopicPublisher`] semantics): ticking a domain no node reads is a
-    /// wiring bug surfaced as a loud error, not a silent drop. `0` is the
+    /// Advance the harness domain to `time_ns`, publish it, and wait until
+    /// the clock of the node under test has read it, for a node booted
+    /// [`HarnessClock::Consumer`] and [attached](Self::attach). `0` is the
     /// wire's not-ready sentinel and is clamped to `1`.
     ///
-    /// Errors in the other modes: a wall-mode clock ticks itself, and a node
-    /// publishing its own domain is the only thing that may advance it.
+    /// The node's clock not reading the tick within [`READINESS_TIMEOUT`] is
+    /// a wiring bug surfaced as a loud error. Errors in the other modes: a
+    /// wall-mode clock ticks itself, and a node publishing its own domain is
+    /// the only thing that may advance it.
     pub async fn tick(&self, time_ns: u64) -> Result<()> {
         let MockClockDriver::Domain { publisher } = &self.driver else {
             return Err(Error::Io(std::io::Error::other(format!(
@@ -1186,9 +1200,25 @@ impl MockClock {
                 self.clock
             ))));
         };
-        publisher
-            .publish(ClockTick::new(time_ns.max(1)).encode()?)
+        let Some(node_clock) = &self.node_clock else {
+            return Err(Error::Io(std::io::Error::other(
+                "tick() resolves once the node under test reads the tick: call \
+                 `MockClock::attach(&node_runner)` once the node is built",
+            )));
+        };
+        let mut node_clock = node_clock.lock().await;
+        let tick = ClockTick::new(time_ns);
+        publisher.publish(tick.encode()?).await?;
+        let read = async { while node_clock.next_tick().await != tick.time() {} };
+        tokio::time::timeout(READINESS_TIMEOUT, read)
             .await
+            .map_err(|_| {
+                Error::Io(std::io::Error::other(format!(
+                    "the clock of the node under test did not read the tick {} within \
+                     {READINESS_TIMEOUT:?}",
+                    tick.time()
+                )))
+            })
     }
 
     /// Skew every timestamp the `clock` service answers with, by a signed
