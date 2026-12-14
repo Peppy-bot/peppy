@@ -19,7 +19,14 @@ from unittest.mock import patch
 
 import open_code_review
 from open_code_review import ReviewEvent, Visibility, merge_set
-from merge_set import PEPPY, PLATFORM, ApiError, MergeSetError, Repository
+from merge_set import (
+    PEPPY,
+    PLATFORM,
+    SUPERPROJECT,
+    ApiError,
+    MergeSetError,
+    Repository,
+)
 
 CHECK_ACTION = Path(__file__).resolve().parent / "check" / "action.yml"
 AUTHOR_ACTION = Path(__file__).resolve().parent / "author" / "action.yml"
@@ -104,6 +111,14 @@ class OrganisationRepositories(unittest.TestCase):
         self.assertIs(
             open_code_review.organisation_repository("peppy-bot/Platform"), PLATFORM
         )
+
+    def test_the_repository_of_the_review_is_a_set_repository(self):
+        self.assertIs(open_code_review.SET_REVIEW_REPOSITORY, SUPERPROJECT)
+        self.assertIs(
+            open_code_review.organisation_repository("Peppy-bot/peppy-superproject"),
+            SUPERPROJECT,
+        )
+        self.assertIn(SUPERPROJECT, merge_set.REPOSITORIES)
 
     def test_another_repository_of_the_organization_merges_into_main(self):
         repo = open_code_review.organisation_repository("Peppy-bot/other-repo")
@@ -291,6 +306,27 @@ class Events(unittest.TestCase):
                         left_set=BRANCH,
                     ),
                 )
+
+    def test_a_pull_request_of_the_repository_of_the_review_leaves_its_set(self):
+        # The review of each set runs in peppy-superproject, whose own pull
+        # requests are in the set of their branch as those of each other
+        # repository of a set.
+        event = self.parse(
+            "pull_request_target",
+            {
+                "action": "closed",
+                "pull_request": pull_request_item(
+                    number=42, fork=False, base="main", repository=SUPERPROJECT
+                ),
+            },
+            repository="Peppy-bot/peppy-superproject",
+        )
+        self.assertEqual(
+            event,
+            ReviewEvent(
+                SUPERPROJECT, 42, "alice", keep=True, reviews=False, left_set=BRANCH
+            ),
+        )
 
     def test_a_pull_request_of_no_set_leaves_no_set(self):
         for case, repository, item in (

@@ -1,11 +1,14 @@
 """Tests for functions.release_install_check.
 
 The archive is a stand-in whose `peppy` is a shell script that records how it
-is called. The checkout of each hub at its commit and the ssh-agent that holds
-the deploy key are stand-ins too. The wait for the daemon runs on a fake clock
-and a fake sleep, and the stop of the daemon on real processes that either
-stop on SIGTERM or ignore it. No case sleeps or depends on how fast the host
-is.
+is called and prints what a case looks for in the log. Its daemon writes its
+state file once it has recorded its start, so each check waits for that file
+as it waits for a real daemon, and the record of a command never precedes the
+record of the daemon it ran with. The checkout of each hub at its commit and
+the staging of the private hubs are stand-ins too. The cases of the wait
+itself run on a fake clock and a fake sleep, and the stop of the daemon on
+real processes that either stop on SIGTERM or ignore it. No result depends on
+how fast the host is.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import select
 import signal
 import subprocess
 import tarfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -29,6 +33,9 @@ from functions.cli import ReleaseError
 from functions.hub_ci import resolve
 from functions.release_install_check import (
     DAEMON_STATE_FILE,
+    PRIVATE_HUBS_HOME,
+    PUBLIC_HUBS_HOME,
+    check_hub_set,
     run_hub_set_check,
     run_install_check,
     stop_daemon,
@@ -37,12 +44,27 @@ from functions.release_install_check import (
 
 from .helpers import HUB_COMMITS, FakeTime, hub_set_document
 
+# Each command records its arguments, its PEPPY_HOME, its messaging port and
+# whether its environment holds the token of the private hubs. It prints a
+# line and warns a line that name it and the PEPPY_HOME it runs with, so a
+# case can tell whose output reached the log. The daemon's lines go to its
+# log, and it serves, as its state file says, only after them and after the
+# record of its start.
 FAKE_PEPPY = """#!/bin/sh
-echo "$* | PEPPY_HOME=$PEPPY_HOME | PEPPY_MESSAGING_PORT=$PEPPY_MESSAGING_PORT" >> "$FAKE_PEPPY_CALLS"
+echo "$* | PEPPY_HOME=$PEPPY_HOME | PEPPY_MESSAGING_PORT=$PEPPY_MESSAGING_PORT | token=${PRIVATE_HUBS_TOKEN+held}" >> "$FAKE_PEPPY_CALLS"
+home="$(basename "$PEPPY_HOME")"
+echo "peppy $1 $2 prints with $home"
+echo "peppy $1 $2 warns with $home" >&2
 case "$1 $2" in
   "container setup") exit "${FAKE_SETUP_STATUS:-0}" ;;
-  "service serve") exec sleep 1000 ;;
-  "repo refresh") exit "${FAKE_REFRESH_STATUS:-0}" ;;
+  "service serve")
+    : > "$PEPPY_HOME/$FAKE_DAEMON_STATE_FILE"
+    exec sleep 1000 ;;
+  "repo refresh")
+    case " ${FAKE_FAILING_REFRESHES:-} " in
+      *" $home "*) exit 1 ;;
+    esac
+    exit 0 ;;
   "repo index")
     case " ${FAKE_FAILING_INDEXES:-} " in
       *" $(basename "$3") "*) exit 1 ;;
@@ -53,6 +75,13 @@ exit 64
 """
 
 HUB_SET = resolve.parse_release_set(json.dumps(hub_set_document()))
+PUBLIC_HUBS = [
+    resolved.hub
+    for resolved in HUB_SET.hubs
+    if resolved.hub.visibility is resolve.Visibility.PUBLIC
+]
+PRIVATE_HUBS = list(resolve.PRIVATE_HUBS)
+TOKEN = resolve.PrivateHubsToken("the-token-of-the-private-hubs")
 
 
 def _archive(tmp_path: Path, peppy: str | None = FAKE_PEPPY) -> Path:
@@ -70,25 +99,31 @@ def _archive(tmp_path: Path, peppy: str | None = FAKE_PEPPY) -> Path:
     return archive
 
 
-class NoSleep:
-    """A sleep and a clock for a run whose daemon is up at once: any sleep
-    fails the test."""
+class UntilTheDaemonServes:
+    """The sleep and the clock of a check of the fake archive. The wait for
+    the daemon looks for its state file again after a pause that is short
+    whatever the wait asks for, and its limit, on the real clock, only turns a
+    daemon that never serves into a failure instead of a hang."""
+
+    PAUSE_SECONDS = 0.01
 
     def sleep(self, seconds: float) -> None:
-        raise AssertionError(f"slept {seconds}s")
+        time.sleep(self.PAUSE_SECONDS)
 
     def clock(self) -> float:
-        return 0.0
+        return time.monotonic()
 
 
 @dataclass
 class InstallCheck:
     """The checks of the fake archive in work_dir.
 
-    The daemon's state file is there before the daemon starts, so the wait
-    for it returns at once: the wait itself is tested on its own below. Every
-    daemon a check stops is recorded, stopped for real, and so is every hub it
-    checks out, at the commit it checks it out at.
+    Each check waits until its daemon serves (see FAKE_PEPPY): the wait
+    itself is tested on its own below. Every daemon a check stops is
+    recorded, stopped for real, and so is every hub it checks out, at the
+    commit it checks it out at, and every staging of the private hubs, with
+    the number of commands `peppy` had run by then. Each read of a hub is
+    given TOKEN.
     """
 
     archive: Path
@@ -96,17 +131,30 @@ class InstallCheck:
     calls: Path
     stopped: list[subprocess.Popen] = field(default_factory=list)
     checked_out: list[tuple[str, str, Path]] = field(default_factory=list)
-    deploy_key_loaded: bool = True
+    staged: list[tuple[resolve.HubSet, Path, int]] = field(default_factory=list)
 
     def _recording_stop(self, process: subprocess.Popen) -> None:
         stop_daemon(process)
         self.stopped.append(process)
 
     def _recording_check_out(
-        self, resolved: resolve.ResolvedHub, destination: Path
+        self,
+        resolved: resolve.ResolvedHub,
+        destination: Path,
+        token: resolve.PrivateHubsToken,
     ) -> None:
+        assert token == TOKEN
         destination.mkdir(parents=True)
         self.checked_out.append((resolved.hub.name, resolved.commit, destination))
+
+    def _recording_staging(
+        self,
+        hub_set: resolve.HubSet,
+        staging_dir: Path,
+        token: resolve.PrivateHubsToken,
+    ) -> None:
+        assert token == TOKEN
+        self.staged.append((hub_set, staging_dir, len(_calls(self.calls))))
 
     def __call__(self, archive: Path | None = None) -> None:
         """Check that the install reads the default hubs."""
@@ -114,8 +162,8 @@ class InstallCheck:
             run_install_check(
                 archive or self.archive,
                 self.work_dir,
-                sleep=NoSleep().sleep,
-                clock=NoSleep().clock,
+                sleep=UntilTheDaemonServes().sleep,
+                clock=UntilTheDaemonServes().clock,
             )
 
     def check_hub_set(self) -> None:
@@ -125,9 +173,29 @@ class InstallCheck:
                 HUB_SET,
                 self.archive,
                 self.work_dir,
-                sleep=NoSleep().sleep,
-                clock=NoSleep().clock,
+                token=TOKEN,
+                sleep=UntilTheDaemonServes().sleep,
+                clock=UntilTheDaemonServes().clock,
             )
+
+    def check_hub_set_as_the_stage(self) -> None:
+        """Check every hub of HUB_SET as the stage of the release does: with
+        the token of its environment, in a scratch directory of its own."""
+
+        def without_the_pauses(*arguments: object, **options: object) -> None:
+            waits = UntilTheDaemonServes()
+            run_hub_set_check(
+                *arguments, **{**options, "sleep": waits.sleep, "clock": waits.clock}
+            )
+
+        with (
+            self._stand_ins(),
+            patch(
+                "functions.release_install_check.run_hub_set_check",
+                side_effect=without_the_pauses,
+            ),
+        ):
+            check_hub_set(HUB_SET, self.archive)
 
     @contextmanager
     def _stand_ins(self) -> Iterator[None]:
@@ -140,7 +208,7 @@ class InstallCheck:
                 resolve, "check_out_commit", side_effect=self._recording_check_out
             ),
             patch.object(
-                resolve, "agent_holds_a_key", return_value=self.deploy_key_loaded
+                resolve, "stage_private_hubs", side_effect=self._recording_staging
             ),
         ):
             yield
@@ -150,10 +218,10 @@ class InstallCheck:
 def install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InstallCheck:
     calls = tmp_path / "calls"
     monkeypatch.setenv("FAKE_PEPPY_CALLS", str(calls))
-    work_dir = tmp_path / "work"
-    (work_dir / "home").mkdir(parents=True)
-    (work_dir / "home" / DAEMON_STATE_FILE).write_text("{}")
-    return InstallCheck(archive=_archive(tmp_path), work_dir=work_dir, calls=calls)
+    monkeypatch.setenv("FAKE_DAEMON_STATE_FILE", DAEMON_STATE_FILE)
+    return InstallCheck(
+        archive=_archive(tmp_path), work_dir=tmp_path / "work", calls=calls
+    )
 
 
 def _calls(path: Path) -> list[list[str]]:
@@ -191,16 +259,18 @@ def test_a_failed_refresh_fails_the_check_and_stops_the_daemon(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("FAKE_REFRESH_STATUS", "1")
+    monkeypatch.setenv("FAKE_FAILING_REFRESHES", PUBLIC_HUBS_HOME)
 
-    with pytest.raises(
-        ReleaseError, match=r"`peppy repo refresh --strict` failed \(exit 1\)"
-    ):
+    with pytest.raises(ReleaseError) as excinfo:
         install()
 
+    assert str(excinfo.value) == "`peppy repo refresh --strict` failed (exit 1)"
     [daemon] = install.stopped
     assert daemon.returncode is not None
-    assert "The daemon's log:" in capfd.readouterr().err
+    log = capfd.readouterr()
+    assert "The daemon's log:" in log.err
+    assert "peppy service serve prints with home" in log.err
+    assert "peppy repo refresh warns with home" in log.err
 
 
 def test_a_failed_container_setup_starts_no_daemon(
@@ -239,36 +309,82 @@ def test_an_archive_that_is_no_archive_is_refused(
 # --- the hub-check stage ---
 
 
-def test_the_hub_check_pins_the_set_refreshes_and_checks_every_index(
+def _home_of(call: list[str]) -> str:
+    """The name of the PEPPY_HOME a recorded command of `peppy` ran with."""
+    return Path(call[1].removeprefix("PEPPY_HOME=")).name
+
+
+def _commands_by_home(calls: list[list[str]]) -> dict[str, list[list[str]]]:
+    """The arguments of each recorded command, by the name of its PEPPY_HOME,
+    in the order the commands ran."""
+    by_home: dict[str, list[list[str]]] = {}
+    for call in calls:
+        by_home.setdefault(_home_of(call), []).append(call[0].split())
+    return by_home
+
+
+def _index_checks(install: InstallCheck, hubs: list[resolve.Hub]) -> list[list[str]]:
+    checkouts = install.work_dir / "hubs"
+    return [resolve.index_check_arguments(hub, checkouts / hub.name) for hub in hubs]
+
+
+def test_the_hub_check_reads_the_public_hubs_then_every_hub_with_a_second_daemon(
     install: InstallCheck,
 ) -> None:
     install.check_hub_set()
 
-    home = install.work_dir / "home"
-    assert (home / "conf" / "repositories.json5").read_text() == (
-        resolve.release_repositories_file(HUB_SET)
+    staging_dir = install.work_dir / "private-hubs"
+    # The private hubs are staged before any command of the install runs.
+    assert install.staged == [(HUB_SET, staging_dir, 0)]
+    public_home = install.work_dir / PUBLIC_HUBS_HOME
+    private_home = install.work_dir / PRIVATE_HUBS_HOME
+    assert (public_home / "conf" / "repositories.json5").read_text() == (
+        resolve.default_hubs_repositories_file(HUB_SET)
+    )
+    assert (private_home / "conf" / "repositories.json5").read_text() == (
+        resolve.release_repositories_file(HUB_SET, staging_dir)
     )
     checkouts = install.work_dir / "hubs"
     assert install.checked_out == [
         (name, commit, checkouts / name) for name, commit in HUB_COMMITS.items()
     ]
     calls = _calls(install.calls)
-    assert [call[0].split()[:2] for call in calls[:2]] == [
-        ["container", "setup"],
-        ["service", "serve"],
-    ]
-    assert [call[0].split() for call in calls[2:]] == [
-        ["repo", "refresh", "--strict"],
-        *(
-            resolve.index_check_arguments(resolved.hub, checkouts / resolved.hub.name)
-            for resolved in HUB_SET.hubs
-        ),
-    ]
-    # Every command runs with the daemon's PEPPY_HOME and messaging port.
-    assert {call[1] for call in calls} == {f"PEPPY_HOME={home}"}
-    assert len({call[2] for call in calls}) == 1
-    [daemon] = install.stopped
-    assert daemon.returncode is not None
+    # The first daemon and its commands, then the second and its commands.
+    assert [_home_of(call) for call in calls] == sorted(
+        (_home_of(call) for call in calls),
+        key=[PUBLIC_HUBS_HOME, PRIVATE_HUBS_HOME].index,
+    )
+    by_home = _commands_by_home(calls)
+    for home, hubs in (
+        (PUBLIC_HUBS_HOME, PUBLIC_HUBS),
+        (PRIVATE_HUBS_HOME, PRIVATE_HUBS),
+    ):
+        commands = by_home[home]
+        assert [command[:2] for command in commands[:2]] == [
+            ["container", "setup"],
+            ["service", "serve"],
+        ]
+        assert commands[2:] == [
+            ["repo", "refresh", "--strict"],
+            *_index_checks(install, hubs),
+        ]
+        # Every command of a daemon runs with its messaging port.
+        assert len({call[2] for call in calls if _home_of(call) == home}) == 1
+    assert len(install.stopped) == 2
+    assert all(daemon.returncode is not None for daemon in install.stopped)
+
+
+def test_the_log_gets_the_output_of_the_public_hubs_and_none_of_the_private_hubs(
+    install: InstallCheck, capfd: pytest.CaptureFixture[str]
+) -> None:
+    install.check_hub_set()
+
+    log = capfd.readouterr()
+    for command in ("container setup", "repo refresh", "repo index"):
+        assert f"peppy {command} prints with {PUBLIC_HUBS_HOME}\n" in log.out
+        assert f"peppy {command} warns with {PUBLIC_HUBS_HOME}\n" in log.err
+    assert PRIVATE_HUBS_HOME not in log.out
+    assert f"with {PRIVATE_HUBS_HOME}" not in log.err
 
 
 def test_a_failed_index_check_names_every_hub_that_failed(
@@ -276,42 +392,154 @@ def test_a_failed_index_check_names_every_hub_that_failed(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("FAKE_FAILING_INDEXES", "launchers-hub private-nodes-hub")
+    monkeypatch.setenv("FAKE_FAILING_INDEXES", "launchers-hub private-mcp-hub")
 
     with pytest.raises(ReleaseError) as excinfo:
         install.check_hub_set()
 
-    assert str(excinfo.value).startswith(
-        "the repository index check of launchers-hub, private-nodes-hub failed"
+    assert str(excinfo.value) == (
+        "the repository index check of launchers-hub, private-mcp-hub failed at "
+        "the commit of the hub set; the log above says why for a public hub. "
+        "For a private hub, its output is withheld from this log, which is "
+        "public, because it can hold names and contents of the private hubs: "
+        "run its check in a checkout of the hub at its commit, with a daemon "
+        "that reads every hub of the hub set (private-mcp-hub at "
+        f"{HUB_COMMITS['private-mcp-hub']} with `peppy repo index . --check "
+        "--validate-mcp-exposures`)"
     )
     # Every hub was checked, those after a failure included.
     assert [name for name, _, _ in install.checked_out] == list(HUB_COMMITS)
-    [daemon] = install.stopped
-    assert daemon.returncode is not None
-    assert "The daemon's log:" in capfd.readouterr().err
+    assert len(install.stopped) == 2
+    assert all(daemon.returncode is not None for daemon in install.stopped)
+    log = capfd.readouterr()
+    # The log of the daemon of the public hubs, and no line of the other.
+    assert f"peppy service serve prints with {PUBLIC_HUBS_HOME}" in log.err
+    assert "The daemon's log: its output is withheld from this log" in log.err
+    assert f"with {PRIVATE_HUBS_HOME}" not in log.out + log.err
 
 
-def test_a_hub_the_daemon_cannot_read_fails_before_any_index_check(
+def test_a_failed_index_check_of_public_hubs_alone_points_at_the_log(
     install: InstallCheck, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_REFRESH_STATUS", "1")
+    monkeypatch.setenv("FAKE_FAILING_INDEXES", "nodes-hub mcp-hub")
 
-    with pytest.raises(
-        ReleaseError, match=r"`peppy repo refresh --strict` failed \(exit 1\)"
-    ):
+    with pytest.raises(ReleaseError) as excinfo:
         install.check_hub_set()
 
+    assert str(excinfo.value) == (
+        "the repository index check of nodes-hub, mcp-hub failed at the commit "
+        "of the hub set; the log above says why for a public hub"
+    )
+
+
+def test_a_public_hub_the_daemon_cannot_read_fails_before_any_index_check(
+    install: InstallCheck, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_FAILING_REFRESHES", PUBLIC_HUBS_HOME)
+
+    with pytest.raises(ReleaseError) as excinfo:
+        install.check_hub_set()
+
+    assert str(excinfo.value) == "`peppy repo refresh --strict` failed (exit 1)"
     assert install.checked_out == []
+    # The second daemon never starts.
+    assert list(_commands_by_home(_calls(install.calls))) == [PUBLIC_HUBS_HOME]
 
 
-def test_the_hub_check_needs_the_deploy_key(install: InstallCheck) -> None:
-    install.deploy_key_loaded = False
+def test_a_private_hub_the_daemon_cannot_read_fails_with_its_output_withheld(
+    install: InstallCheck,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FAKE_FAILING_REFRESHES", PRIVATE_HUBS_HOME)
 
-    with pytest.raises(ReleaseError, match="no deploy key is loaded"):
+    with pytest.raises(ReleaseError) as excinfo:
         install.check_hub_set()
+
+    assert str(excinfo.value) == (
+        "`peppy repo refresh --strict` failed (exit 1); its output is withheld "
+        "from this log, which is public, because it can hold names and "
+        "contents of the private hubs: run it with a daemon that reads every "
+        "hub of the hub set at its recorded commit"
+    )
+    # The public hubs were checked, and no private hub was.
+    assert [name for name, _, _ in install.checked_out] == [
+        hub.name for hub in PUBLIC_HUBS
+    ]
+    assert len(install.stopped) == 2
+    log = capfd.readouterr()
+    assert "The daemon's log: its output is withheld from this log" in log.err
+    assert f"with {PRIVATE_HUBS_HOME}" not in log.out + log.err
+
+
+def test_a_failure_of_the_second_daemon_names_the_public_hubs_that_failed_too(
+    install: InstallCheck, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_FAILING_INDEXES", "pairings-hub")
+    monkeypatch.setenv("FAKE_FAILING_REFRESHES", PRIVATE_HUBS_HOME)
+
+    with pytest.raises(ReleaseError) as excinfo:
+        install.check_hub_set()
+
+    failure = str(excinfo.value)
+    assert failure.startswith("`peppy repo refresh --strict` failed (exit 1); ")
+    assert failure.endswith(
+        "; before it, the repository index check of pairings-hub failed at the "
+        "commit of the hub set; the log above says why for a public hub"
+    )
+
+
+def test_the_hub_check_needs_the_token_of_the_private_hubs(
+    install: InstallCheck, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, raising=False)
+
+    with (
+        patch(
+            "functions.release_install_check.run_hub_set_check",
+            side_effect=AssertionError("checked"),
+        ),
+        pytest.raises(
+            ReleaseError,
+            match="The peppy release needs a token that reads the private hubs",
+        ),
+    ):
+        check_hub_set(HUB_SET, install.archive)
 
     assert _calls(install.calls) == []
-    assert not (install.work_dir / "dist").exists()
+
+
+def test_the_hub_check_reads_the_hubs_with_the_token_of_its_environment(
+    install: InstallCheck, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, TOKEN.value)
+
+    with patch("functions.release_install_check.run_hub_set_check") as check:
+        check_hub_set(HUB_SET, install.archive)
+
+    [call] = check.call_args_list
+    assert call.args[:2] == (HUB_SET, install.archive)
+    assert call.kwargs["token"] == TOKEN
+
+
+def test_no_daemon_and_no_command_of_the_hub_check_inherits_the_token(
+    install: InstallCheck, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, TOKEN.value)
+
+    install.check_hub_set_as_the_stage()
+
+    calls = _calls(install.calls)
+    # Both daemons and each command of the two installs ran.
+    assert [call[0].split()[:2] for call in calls].count(["service", "serve"]) == 2
+    assert len(calls) == 2 * 3 + len(HUB_SET.hubs)
+    assert {call[3] for call in calls} == {"token="}
+    assert TOKEN.value not in install.calls.read_text()
+    # The private hubs were staged and checked out with the token all the same.
+    assert len(install.staged) == 1
+    assert {name for name, _, _ in install.checked_out} == {
+        resolved.hub.name for resolved in HUB_SET.hubs
+    }
 
 
 # --- the wait for the daemon ---

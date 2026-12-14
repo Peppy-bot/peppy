@@ -51,7 +51,7 @@ from merge_set import (
 
 # The repository whose workflow `OpenCodeReview set` reviews each set, and the
 # type of the event `repository_dispatch` that the job `start` sends to it.
-SET_REVIEW_REPOSITORY = Repository(merge_set.REVIEW_REPOSITORY, "main", None)
+SET_REVIEW_REPOSITORY = merge_set.REVIEW_REPOSITORY
 DISPATCH_EVENT = "open-code-review"
 # The command that starts a review in a comment on a pull request, and the
 # reaction that `start` adds to that comment once the dispatch succeeds.

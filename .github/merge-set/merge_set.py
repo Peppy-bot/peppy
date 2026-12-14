@@ -5,13 +5,16 @@ A change that spans several repositories lands as pull requests that share one
 head branch name, the set name (see .github/actions/hub-ci-peppy/resolve.py).
 The CI of each hub pull request tests it with the branches of the set in peppy
 and in the other hubs, so the pull requests of a set are green together and
-merge together. Two other repositories are part of a set too, so that their
+merge together. Three other repositories are part of a set too, so that their
 `main` and the `main` of the hubs change together: public-peppy-libs, the
-libraries that the nodes of the hubs build on, and platform, whose simulation
+libraries that the nodes of the hubs build on, platform, whose simulation
 chat drives a stack through the MCP endpoints that peppy and the hubs serve and
-shows the viewer page of the simulation. No hub CI reads their branches of a
-set: a hub builds the libraries at the commits that its lockfiles pin, and
-reads nothing of the platform.
+shows the viewer page of the simulation, and peppy-superproject, which holds
+what spans the repositories: each of them as a submodule, the scripts and the
+documentation of the developer workflow, and the OpenCodeReview review. No hub
+CI reads their branches of a set: a hub builds the libraries at the commits
+that its lockfiles pin, and reads nothing of the platform or of
+peppy-superproject.
 
 The `merge-set` commit status is a required check of peppy `dev` and of the
 `main` of each other repository of a set, and only the merge-set GitHub App
@@ -37,10 +40,10 @@ of the same name.
 
 Ticking "Merge" asks the bot to merge the set. The bot checks every pull
 request of the set, sets the status green on each, checks that GitHub merges
-each one, and merges them one after the other, peppy first and platform last.
-It squashes a platform pull request into one commit titled as the pull
-request, as the platform merges each one, and merges the pull request of each
-other repository with a merge commit.
+each one, and merges them one after the other, peppy first and
+peppy-superproject last. It squashes a platform pull request into one commit
+titled as the pull request, as the platform merges each one, and merges the
+pull request of each other repository with a merge commit.
 GitHub commits each merge separately. The bot rechecks the set and every
 gate before the first merge. A transient refusal gets one retry after the
 remaining set passes the same checks. On failure the bot restores the gates
@@ -92,8 +95,10 @@ its base in does not ask a re-run either: the merge of the set takes in that
 base all the same. The bot asks git to merge the commit and the base again, in
 a scratch repository (GitMerges), and compares the result with the head, so a
 conflict resolved by hand or any other change of the branch counts. A job reads
-the branches of peppy and the hubs alone, so a change of the public-peppy-libs
-or platform branch of a set makes no hub run out of date. Every job that runs
+the branches of peppy and the hubs alone, so a change of the public-peppy-libs,
+platform or peppy-superproject branch of a set makes no hub run out of date.
+The job of a public hub reads no private hub, so a change of the branch of a
+private hub makes no run of a public hub out of date. Every job that runs
 the hub-ci-peppy action uploads the set it ran with, its set record, named
 after the check run of the job. A job that does not run the action reads no
 other repository, so it has no record and is never out of date; nor has the
@@ -246,15 +251,22 @@ PUBLIC_PEPPY_LIBS = Repository("public-peppy-libs", "main", None)
 # that a deploy names one change.
 PLATFORM = Repository("platform", "main", None, MergeMethod.SQUASH)
 
+# The superproject, which holds what spans the repositories: each of them as
+# a submodule, the scripts and the documentation of the developer workflow,
+# and the OpenCodeReview review. No hub CI reads it.
+SUPERPROJECT = Repository("peppy-superproject", "main", None)
+
 # Every repository a set can span, in the order the bot merges them: peppy
 # first, then public-peppy-libs, which the hubs build on, then the hubs in the
-# order of their repository ids, then platform, which uses what they serve.
-# The order is fixed, so every report of a merge reads the same way.
+# order of their repository ids, then platform, which uses what they serve,
+# then peppy-superproject, which describes them all. The order is fixed, so
+# every report of a merge reads the same way.
 REPOSITORIES = (
     PEPPY,
     PUBLIC_PEPPY_LIBS,
     *(Repository(hub.name, resolve.HUB_MAIN_BRANCH, hub) for hub in resolve.HUBS),
     PLATFORM,
+    SUPERPROJECT,
 )
 REPOSITORIES_BY_NAME = {repository.name: repository for repository in REPOSITORIES}
 
@@ -286,8 +298,9 @@ def repository_list() -> str:
 # The OpenCodeReview review, as the bot and the review job of
 # peppy-superproject both name it.
 
-# The private repository whose workflow `OpenCodeReview set` reviews each set.
-REVIEW_REPOSITORY = "peppy-superproject"
+# The repository whose workflow `OpenCodeReview set` reviews each set. It is a
+# repository of a set too.
+REVIEW_REPOSITORY = SUPERPROJECT
 # The reviewer: the bot user of the GitHub App of the review, which approves
 # each pull request of a set when no finding of the set is open.
 REVIEWER_LOGIN = "peppy-open-code-review[bot]"
@@ -517,16 +530,19 @@ def body_before_edit(payload: Mapping) -> str:
 
 def workflow_run_subject(payload: Mapping) -> RelaySubject | None:
     """The start or the end of a CI run, the end of a run of the PR title
-    check, or the end of a run of the OpenCodeReview review of a set."""
+    check, or the end of a run of the OpenCodeReview review of a set. The
+    review runs in REVIEW_REPOSITORY alone, whose own CI and title check are
+    those of a repository of a set. A run of any other workflow changes no
+    set."""
     workflow = payload["workflow"]["name"]
-    if is_review_repository(payload["repository"]["full_name"]):
-        if workflow != OPEN_CODE_REVIEW_WORKFLOW:
-            return None
-        return open_code_review_run_subject(payload)
     if workflow == CI_WORKFLOW:
         return ci_run_subject(payload)
     if workflow == TITLE_CHECK_WORKFLOW:
         return title_check_run_subject(payload)
+    if workflow == OPEN_CODE_REVIEW_WORKFLOW and is_review_repository(
+        payload["repository"]["full_name"]
+    ):
+        return open_code_review_run_subject(payload)
     return None
 
 
@@ -579,9 +595,7 @@ def open_code_review_run_subject(payload: Mapping) -> RelaySubject | None:
 
 
 def is_review_repository(full_name: str) -> bool:
-    return (
-        full_name.casefold() == f"{resolve.ORGANISATION}/{REVIEW_REPOSITORY}".casefold()
-    )
+    return full_name.casefold() == REVIEW_REPOSITORY.full_name.casefold()
 
 
 def subject_of_run(run: Mapping) -> RelaySubject:
@@ -1341,10 +1355,10 @@ class StaleJob:
 
 
 def tested_ref_of(tested: TestedSet, repository: Repository) -> TestedRef | None:
-    """What a job ran of `repository`; None when it did not read it (a job
-    without the deploy key of the private hub, or with no peppy dev build),
-    and always None for a repository that is neither peppy nor a hub, whose
-    branch of a set no job reads."""
+    """What a job ran of `repository`; None when it did not read it (the job
+    of a public hub, which reads no private hub, or a job with no peppy dev
+    build), and always None for a repository that is neither peppy nor a hub,
+    whose branch of a set no job reads."""
     if repository.hub is not None:
         return tested.hubs.get(repository.name)
     if repository == PEPPY:

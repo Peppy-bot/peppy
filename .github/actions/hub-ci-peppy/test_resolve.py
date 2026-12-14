@@ -3,20 +3,26 @@ and of the hub set of a peppy release.
 
 Every case runs a function of resolve.py on fixed input data: an event
 payload, the refs `git ls-remote` reports, a REST response. Nothing touches
-the network: where a case runs the I/O around a decision, `git ls-remote`,
-`ssh-add` and the commands are stand-ins. The last cases hold the hub list to
-the defaults peppy bundles and the artifact names, the tokens and the deploy
-key to the workflows that use them, which are files of this repository, so
-the changes job of tests.yml runs these cases on every change.
+the network: where a case runs the I/O around a decision, `git ls-remote` and
+the commands are stand-ins. The cases of the staged hubs run the git of the
+runner on repositories of a temporary directory, and the cases of the token
+of the private hubs run it against an HTTP server of the loopback interface
+that records what git sends. The last cases hold the hub list to the defaults
+peppy bundles and the artifact names and the tokens to the workflows that use
+them, which are files of this repository, so the changes job of tests.yml
+runs these cases on every change.
 """
 
+import base64
 import http.client
+import http.server
 import io
 import json
 import os
 import re
 import subprocess
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -24,7 +30,7 @@ import urllib.response
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import resolve
 from resolve import Arch, HubOrigin, PeppyBuildKind, PeppyBuildPolicy, ResolveError
@@ -37,6 +43,9 @@ PRIVATE_NODES_HUB = resolve.HUBS_BY_NAME["private-nodes-hub"]
 PUBLIC_HUBS = [
     hub for hub in resolve.HUBS if hub.visibility is resolve.Visibility.PUBLIC
 ]
+PRIVATE_HUBS = list(resolve.PRIVATE_HUBS)
+TOKEN = resolve.PrivateHubsToken("ghs_the_token_of_the_private_hubs")
+STAGING_DIR = Path("/runner/temp/private-hubs")
 
 SET_NAME = "feat/gripper-force"
 CHECKOUT_COMMIT = "c" * 40
@@ -120,13 +129,18 @@ def all_heads(set_branch_in=()):
     }
 
 
-def choose_by_branch(
-    under_test=NODES_HUB, set_name=SET_NAME, key=True, set_branch_in=()
-):
-    """The set of a job on `under_test`, with the deploy key when `key`, when
-    the hubs named by `set_branch_in` have a branch of the set."""
+def choose_by_branch(under_test=NODES_HUB, set_name=SET_NAME, set_branch_in=()):
+    """The set of a job on `under_test`, when the hubs named by
+    `set_branch_in` have a branch of the set."""
     return resolve.choose_hubs_by_branch(
-        under_test, CHECKOUT_COMMIT, set_name, key, all_heads(set_branch_in)
+        under_test, CHECKOUT_COMMIT, set_name, all_heads(set_branch_in)
+    )
+
+
+def ls_remote_output(heads):
+    """What `git ls-remote` prints for the branch heads `heads`."""
+    return "".join(
+        f"{commit}\trefs/heads/{branch}\n" for branch, commit in heads.items()
     )
 
 
@@ -210,22 +224,28 @@ class HubUnderTest(unittest.TestCase):
 
 
 class HubsByBranch(unittest.TestCase):
+    def siblings_of_each_kind_of_job(self):
+        """Each sibling of the job of a public hub and of a private hub, as
+        (hub under test, sibling)."""
+        return [
+            (under_test, hub)
+            for under_test in (NODES_HUB, PRIVATE_NODES_HUB)
+            for hub in resolve.sibling_hubs(under_test)
+        ]
+
     def test_a_sibling_with_a_branch_of_the_set_runs_at_its_head(self):
-        for hub in resolve.HUBS:
-            if hub is NODES_HUB:
-                continue
-            with self.subTest(hub=hub.name):
-                resolved = by_name(choose_by_branch(set_branch_in={hub.name}))[hub.name]
+        for under_test, hub in self.siblings_of_each_kind_of_job():
+            with self.subTest(under_test=under_test.name, hub=hub.name):
+                hub_set = choose_by_branch(under_test, set_branch_in={hub.name})
+                resolved = by_name(hub_set)[hub.name]
                 self.assertEqual(resolved.origin, HubOrigin.SET_BRANCH)
                 self.assertEqual(resolved.ref, SET_NAME)
                 self.assertEqual(resolved.commit, commit_of(hub, SET_NAME))
 
     def test_a_sibling_without_a_branch_of_the_set_runs_at_main(self):
-        for hub in resolve.HUBS:
-            if hub is NODES_HUB:
-                continue
-            with self.subTest(hub=hub.name):
-                resolved = by_name(choose_by_branch())[hub.name]
+        for under_test, hub in self.siblings_of_each_kind_of_job():
+            with self.subTest(under_test=under_test.name, hub=hub.name):
+                resolved = by_name(choose_by_branch(under_test))[hub.name]
                 self.assertEqual(resolved.origin, HubOrigin.MAIN)
                 self.assertEqual(resolved.ref, "main")
                 self.assertEqual(resolved.commit, commit_of(hub, "main"))
@@ -249,58 +269,133 @@ class HubsByBranch(unittest.TestCase):
                     self.assertEqual(resolved.ref, "checkout")
                     self.assertEqual(resolved.commit, CHECKOUT_COMMIT)
 
-    def test_every_hub_is_in_the_set_once_ordered_by_id(self):
-        hub_set = choose_by_branch()
-        self.assertEqual(
-            [resolved.hub for resolved in hub_set.hubs], list(resolve.HUBS)
-        )
-        self.assertEqual(hub_set.notes, ())
+    def test_the_set_of_a_private_hub_holds_every_hub_once_ordered_by_id(self):
+        for under_test in PRIVATE_HUBS:
+            with self.subTest(under_test=under_test.name):
+                hub_set = choose_by_branch(under_test)
+                self.assertEqual(
+                    [resolved.hub for resolved in hub_set.hubs], list(resolve.HUBS)
+                )
+                self.assertEqual(hub_set.notes, ())
+
+    def test_the_set_of_a_public_hub_holds_the_public_hubs_alone(self):
+        # Even when a private hub has a branch of the set.
+        private_names = {hub.name for hub in PRIVATE_HUBS}
+        for under_test in PUBLIC_HUBS:
+            with self.subTest(under_test=under_test.name):
+                hub_set = choose_by_branch(under_test, set_branch_in=private_names)
+                self.assertEqual(
+                    [resolved.hub for resolved in hub_set.hubs], PUBLIC_HUBS
+                )
 
     def test_a_sibling_without_main_is_refused(self):
         with self.assertRaises(ResolveError) as refused:
             resolve.choose_sibling(NODES_HUB, SET_NAME, {"other": "0" * 40})
         self.assertIn("nodes-hub has no branch `main`", str(refused.exception))
 
-    def test_without_the_deploy_key_the_private_hub_is_left_out_and_said_so(self):
-        hub_set = choose_by_branch(key=False, set_branch_in={"private-nodes-hub"})
-        self.assertNotIn("private-nodes-hub", by_name(hub_set))
-        self.assertEqual(len(hub_set.notes), 1)
-        self.assertIn("private-nodes-hub is left out", hub_set.notes[0])
-        self.assertIn(
-            f"A branch `{SET_NAME}` of private-nodes-hub, if any, is not part of "
-            "this run.",
-            hub_set.notes[0],
-        )
-
-    def test_without_the_deploy_key_or_a_set_name_the_note_names_no_branch(self):
-        hub_set = choose_by_branch(key=False, set_name=None)
-        self.assertEqual(len(hub_set.notes), 1)
-        self.assertNotIn("A branch", hub_set.notes[0])
-
-    def test_the_private_hub_is_looked_up_only_with_the_deploy_key(self):
-        readable, unreadable = resolve.sibling_hubs(NODES_HUB, True)
-        self.assertIn(PRIVATE_NODES_HUB, readable)
-        self.assertEqual(unreadable, [])
-        readable, unreadable = resolve.sibling_hubs(NODES_HUB, False)
-        self.assertNotIn(PRIVATE_NODES_HUB, readable)
-        self.assertEqual(unreadable, [PRIVATE_NODES_HUB])
-
-    def test_the_siblings_are_every_other_hub_by_id(self):
-        readable, _ = resolve.sibling_hubs(PRIVATE_NODES_HUB, False)
-        self.assertEqual(readable, list(resolve.HUBS[:-1]))
-
-    def test_the_private_hub_under_test_needs_no_deploy_key(self):
-        hub_set = choose_by_branch(under_test=PRIVATE_NODES_HUB, key=False)
+    def test_the_summary_of_a_public_hub_names_the_private_hubs_it_leaves_out(self):
+        hub_set = choose_by_branch()
         self.assertEqual(
-            by_name(hub_set)["private-nodes-hub"].origin, HubOrigin.CHECKOUT
+            hub_set.notes,
+            (
+                "The job of a public hub reads the public hubs alone: "
+                "private-nodes-hub, private-launchers-hub, private-contracts-hub, "
+                "private-mcp-hub are left out of this run. A branch "
+                f"`{SET_NAME}` of one of them, if any, is not part of this run.",
+            ),
         )
-        self.assertEqual(hub_set.notes, ())
+
+    def test_without_a_set_name_the_note_names_no_branch(self):
+        (note,) = choose_by_branch(set_name=None).notes
+        self.assertIn("are left out of this run.", note)
+        self.assertNotIn("A branch", note)
+
+    def test_the_siblings_of_a_public_hub_are_the_other_public_hubs_by_id(self):
+        for under_test in PUBLIC_HUBS:
+            with self.subTest(under_test=under_test.name):
+                self.assertEqual(
+                    resolve.sibling_hubs(under_test),
+                    [hub for hub in PUBLIC_HUBS if hub is not under_test],
+                )
+
+    def test_the_siblings_of_a_private_hub_are_every_other_hub_by_id(self):
+        for under_test in PRIVATE_HUBS:
+            with self.subTest(under_test=under_test.name):
+                self.assertEqual(
+                    resolve.sibling_hubs(under_test),
+                    [hub for hub in resolve.HUBS if hub is not under_test],
+                )
 
     def test_the_branches_looked_up_are_main_and_the_set_name(self):
         self.assertEqual(resolve.branches_to_look_up("main", None), ["main"])
         self.assertEqual(
             resolve.branches_to_look_up("main", SET_NAME), ["main", SET_NAME]
         )
+
+
+class PrivateHubsTokens(unittest.TestCase):
+    def test_a_text_holds_a_token_and_an_empty_one_holds_none(self):
+        self.assertEqual(resolve.parse_private_hubs_token(f" {TOKEN.value}\n"), TOKEN)
+        for text in ("", " ", "\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(resolve.parse_private_hubs_token(text))
+
+    def test_the_token_comes_from_the_variable_the_action_sets(self):
+        variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
+        with patch.dict(os.environ, {variable: TOKEN.value}):
+            self.assertEqual(resolve.take_private_hubs_token(), TOKEN)
+        with patch.dict(os.environ, {variable: ""}):
+            self.assertIsNone(resolve.take_private_hubs_token())
+        with patch.dict(os.environ):
+            os.environ.pop(variable, None)
+            self.assertIsNone(resolve.take_private_hubs_token())
+
+    def test_a_token_that_is_taken_leaves_the_environment(self):
+        # So no process that this one starts inherits it: the environment of
+        # a git command that reads a public hub is one of them.
+        variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
+        for text in (TOKEN.value, ""):
+            with self.subTest(text=text), patch.dict(os.environ, {variable: text}):
+                resolve.take_private_hubs_token()
+                self.assertNotIn(variable, os.environ)
+                self.assertNotIn(variable, resolve.git_environment())
+                self.assertIsNone(resolve.take_private_hubs_token())
+
+    def test_a_stage_of_the_release_takes_its_token_out_of_the_environment(self):
+        variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
+        with patch.dict(os.environ, {variable: TOKEN.value}):
+            self.assertEqual(resolve.release_private_hubs_token(), TOKEN)
+            self.assertNotIn(variable, os.environ)
+
+    def test_a_token_never_shows_its_value(self):
+        for shown in (repr(TOKEN), str(TOKEN), f"{TOKEN}", repr([TOKEN])):
+            with self.subTest(shown=shown):
+                self.assertNotIn(TOKEN.value, shown)
+                self.assertIn("<hidden>", shown)
+
+    def test_a_reader_with_a_token_keeps_it(self):
+        self.assertIs(resolve.require_private_hubs_token(TOKEN, "The job"), TOKEN)
+
+    def test_a_reader_without_a_token_stops_and_names_what_it_lacks(self):
+        with self.assertRaises(ResolveError) as refused:
+            resolve.require_private_hubs_token(None, "The job of private-mcp-hub")
+        self.assertEqual(
+            str(refused.exception),
+            "The job of private-mcp-hub needs a token that reads the private hubs "
+            "(private-nodes-hub, private-launchers-hub, private-contracts-hub, "
+            "private-mcp-hub), and PRIVATE_HUBS_TOKEN is empty. The hub-ci-peppy "
+            "action makes the token from its `private-hubs-client-id` and "
+            "`private-hubs-private-key` inputs, and the peppy release makes it "
+            "from the secrets of its `release` environment.",
+        )
+
+    def test_a_stage_of_the_release_without_a_token_stops(self):
+        with patch.dict(os.environ, {resolve.PRIVATE_HUBS_TOKEN_VARIABLE: ""}):
+            with self.assertRaises(ResolveError) as refused:
+                resolve.release_private_hubs_token()
+        self.assertTrue(str(refused.exception).startswith("The peppy release needs"))
+        with patch.dict(os.environ, {resolve.PRIVATE_HUBS_TOKEN_VARIABLE: TOKEN.value}):
+            self.assertEqual(resolve.release_private_hubs_token(), TOKEN)
 
 
 class LsRemote(unittest.TestCase):
@@ -556,7 +651,11 @@ class DevBuild(unittest.TestCase):
         branch and the dev build artifacts, (id, expired) pairs, of each
         run."""
         return (
-            patch.object(resolve, "ls_remote_heads", side_effect=heads),
+            patch.object(
+                resolve,
+                "ls_remote",
+                side_effect=[ls_remote_output(look) for look in heads],
+            ),
             FakePeppyApi(runs_by_commit, artifacts_by_run),
         )
 
@@ -649,13 +748,17 @@ class DevBuild(unittest.TestCase):
 
     def test_a_head_without_a_ci_run_reads_no_artifacts(self):
         heads, api = self.peppy_ci([{"dev": PEPPY_DEV_COMMIT}], {}, {})
-        with heads:
+        with heads as ls_remote:
             found = resolve.look_for_dev_build(None, api)
         self.assertEqual(
             found,
             resolve.DevBuildPending(
                 PEPPY_DEV_COMMIT, "no CI run exists yet for the head of `dev`"
             ),
+        )
+        # peppy is public: its heads are read with no credential.
+        ls_remote.assert_called_once_with(
+            "https://github.com/Peppy-bot/peppy.git", ["refs/heads/dev"]
         )
 
     def test_the_build_is_looked_for_in_the_runs_of_the_branch_alone(self):
@@ -690,7 +793,7 @@ class DevBuild(unittest.TestCase):
         # GitHub fails.
         failed = ResolveError("git ls-remote … failed: fatal: unable to access")
         with (
-            patch.object(resolve, "ls_remote_heads", side_effect=failed),
+            patch.object(resolve, "ls_remote", side_effect=failed),
             self.assertRaises(resolve.TransientError) as refused,
         ):
             resolve.look_for_dev_build(SET_NAME, FakePeppyApi({}, {}))
@@ -885,17 +988,23 @@ class WaitForDevBuild(unittest.TestCase):
         self.assertEqual(self.clock.sleeps, [resolve.DEV_BUILD_POLL_SECONDS])
 
 
-def action_inputs(trigger=None, wait_only=True):
+def action_inputs(
+    trigger=None,
+    wait_only=True,
+    under_test=NODES_HUB,
+    token=None,
+    runner_temp=Path("/runner/temp"),
+):
     return resolve.ActionInputs(
-        hub_path="/runner/work/nodes-hub/nodes-hub",
+        hub_path=f"/runner/work/{under_test.name}/{under_test.name}",
         github_token="token",
-        private_key_loaded=False,
+        private_hubs_token=token,
         wait_only=wait_only,
-        under_test=NODES_HUB,
+        under_test=under_test,
         trigger=trigger
         or resolve.parse_trigger("pull_request", pull_request_event(SET_NAME)),
         machine="x86_64",
-        runner_temp=Path("/runner/temp"),
+        runner_temp=runner_temp,
     )
 
 
@@ -976,30 +1085,27 @@ def release_ls_remote_output(hub, tagged, annotated):
 
 
 class FakeRemotes:
-    """`git ls-remote` of every hub, as the release reads them."""
+    """`git ls-remote` of every hub, as the release reads them. It records
+    each read: the hub, and the token the read was given."""
 
     def __init__(self, test, tagged_in=(), annotated=True):
         self.test = test
         self.tagged_in = tagged_in
         self.annotated = annotated
-        self.urls = []
+        self.reads = []
 
-    def __call__(self, url, patterns):
+    def __call__(self, hub, patterns, token):
         self.test.assertEqual(patterns, resolve.release_ref_patterns(VERSION))
-        self.urls.append(url)
-        (hub,) = [hub for hub in resolve.HUBS if hub.clone_url == url]
+        self.reads.append((hub, token))
         return release_ls_remote_output(hub, hub.name in self.tagged_in, self.annotated)
 
 
-def read_release_set(test, tagged_in=(), annotated=True, key=True):
+def read_release_set(test, tagged_in=(), annotated=True):
     """The release set of VERSION as read from hubs of which those named by
-    `tagged_in` carry its tag, with the deploy key loaded when `key`."""
+    `tagged_in` carry its tag."""
     remotes = FakeRemotes(test, tagged_in, annotated)
-    with (
-        patch.object(resolve, "agent_holds_a_key", return_value=key),
-        patch.object(resolve, "ls_remote", side_effect=remotes),
-    ):
-        return resolve.read_release_set(VERSION), remotes
+    with patch.object(resolve, "ls_remote_hub", side_effect=remotes):
+        return resolve.read_release_set(VERSION, TOKEN), remotes
 
 
 def release_set_text(**replaced):
@@ -1096,8 +1202,8 @@ class ReleaseSet(unittest.TestCase):
                 self.assertEqual(resolved.ref, "main")
                 self.assertEqual(resolved.commit, commit_of(resolved.hub, "main"))
         self.assertEqual(hub_set.notes, ())
-        # The private hub is read over ssh, through the deploy key.
-        self.assertIn("git@github.com:Peppy-bot/private-nodes-hub.git", remotes.urls)
+        # Each hub is read once, with the token of the release.
+        self.assertEqual(remotes.reads, [(hub, TOKEN) for hub in resolve.HUBS])
 
     def test_a_hub_that_carries_the_tag_is_at_the_commit_it_names(self):
         tagged_in = {"contracts-hub", "private-nodes-hub"}
@@ -1125,12 +1231,6 @@ class ReleaseSet(unittest.TestCase):
         mcp_hub = by_name(hub_set)["mcp-hub"]
         self.assertEqual(mcp_hub.origin, HubOrigin.RELEASE_TAG)
         self.assertEqual(mcp_hub.commit, commit_of(mcp_hub.hub, RELEASE_TAG))
-
-    def test_without_the_deploy_key_nothing_is_read(self):
-        with self.assertRaises(ResolveError) as refused:
-            read_release_set(self, key=False)
-        self.assertIn("private-nodes-hub", str(refused.exception))
-        self.assertIn("load-private-hub-key.sh", str(refused.exception))
 
     def test_a_hub_with_neither_the_tag_nor_main_is_refused(self):
         with self.assertRaises(ResolveError) as refused:
@@ -1233,23 +1333,22 @@ class ReleaseSetFile(unittest.TestCase):
         hub_set = resolve.parse_release_set(
             release_set_text(**{"mcp-hub": {"ref": RELEASE_TAG, "commit": "9" * 40}})
         )
-        entries = json.loads(resolve.release_repositories_file(hub_set))
+        entries = json.loads(resolve.release_repositories_file(hub_set, STAGING_DIR))
         self.assertEqual(
             entries,
             [
                 {
                     "id": hub.repository_id,
                     "type": "git",
-                    "url": hub.clone_url,
+                    "url": hub.clone_url
+                    if hub in PUBLIC_HUBS
+                    else f"file://{STAGING_DIR}/{hub.name}.git",
                     "ref": "9" * 40
                     if hub.name == "mcp-hub"
                     else commit_of(hub, "main"),
                 }
                 for hub in resolve.HUBS
             ],
-        )
-        self.assertEqual(
-            entries[-1]["url"], "git@github.com:Peppy-bot/private-nodes-hub.git"
         )
 
     def test_the_default_hubs_repositories_file_pins_the_public_hubs_alone(self):
@@ -1272,12 +1371,12 @@ class ReleaseSetFile(unittest.TestCase):
             ],
         )
 
-    def test_the_index_check_of_mcp_hub_validates_its_exposures(self):
+    def test_the_index_check_of_a_hub_of_mcp_exposures_validates_them(self):
         checkout = Path("/checkouts/hub")
         for hub in resolve.HUBS:
             with self.subTest(hub=hub.name):
                 expected = ["repo", "index", "/checkouts/hub", "--check"]
-                if hub.name == "mcp-hub":
+                if hub.name in ("mcp-hub", "private-mcp-hub"):
                     expected.append("--validate-mcp-exposures")
                 self.assertEqual(resolve.index_check_arguments(hub, checkout), expected)
 
@@ -1332,13 +1431,15 @@ class ReleaseCommands(unittest.TestCase):
         output = self.directory / "hub-set" / "hub-set.json"
         remotes = FakeRemotes(self, tagged_in={"nodes-hub"})
         with (
-            patch.object(resolve, "agent_holds_a_key", return_value=True),
-            patch.object(resolve, "ls_remote", side_effect=remotes),
+            patch.dict(os.environ, {resolve.PRIVATE_HUBS_TOKEN_VARIABLE: TOKEN.value}),
+            patch.object(resolve, "ls_remote_hub", side_effect=remotes),
         ):
             status, log = self.run_main(
                 "release-set", "--tag", VERSION, "--output", str(output)
             )
         self.assertEqual(status, 0)
+        self.assertEqual(remotes.reads, [(hub, TOKEN) for hub in resolve.HUBS])
+        self.assertNotIn(TOKEN.value, log)
         hub_set = resolve.parse_release_set(output.read_text())
         self.assertEqual(by_name(hub_set)["nodes-hub"].ref, RELEASE_TAG)
         self.assertEqual(
@@ -1352,7 +1453,7 @@ class ReleaseCommands(unittest.TestCase):
 
     def test_a_malformed_version_is_refused_before_any_hub_is_read(self):
         output = self.directory / "hub-set.json"
-        with patch.object(resolve, "ls_remote", side_effect=AssertionError("read")):
+        with patch.object(resolve, "run_git", side_effect=AssertionError("read")):
             status, log = self.run_main(
                 "release-set", "--tag", "v0.31.2-rc1", "--output", str(output)
             )
@@ -1360,12 +1461,29 @@ class ReleaseCommands(unittest.TestCase):
         self.assertTrue(log.startswith("::error::`v0.31.2-rc1` is not a peppy release"))
         self.assertFalse(output.exists())
 
+    def test_without_the_token_no_hub_is_read(self):
+        output = self.directory / "hub-set.json"
+        with (
+            patch.dict(os.environ, {resolve.PRIVATE_HUBS_TOKEN_VARIABLE: ""}),
+            patch.object(resolve, "run_git", side_effect=AssertionError("read")),
+        ):
+            status, log = self.run_main(
+                "release-set", "--tag", VERSION, "--output", str(output)
+            )
+        self.assertEqual(status, 1)
+        self.assertTrue(
+            log.startswith(
+                "::error::The peppy release needs a token that reads the private hubs"
+            )
+        )
+        self.assertFalse(output.exists())
+
     def test_without_a_subcommand_the_action_runs(self):
         self.assertIsNone(resolve.parse_arguments([]).command)
 
 
 class ActionCommand(unittest.TestCase):
-    def environment(self, directory, wait_only):
+    def environment(self, directory, wait_only, private_hubs_token=""):
         """The variables the runner and action.yml give the script."""
         event = Path(directory) / "event.json"
         event.write_text(json.dumps(pull_request_event(SET_NAME)))
@@ -1375,7 +1493,7 @@ class ActionCommand(unittest.TestCase):
                 "INPUT_HUB_PATH": "/runner/work/nodes-hub/nodes-hub",
                 "INPUT_GITHUB_TOKEN": "token",
                 "INPUT_WAIT_ONLY": wait_only,
-                "PRIVATE_HUB_KEY_LOADED": "false",
+                "PRIVATE_HUBS_TOKEN": private_hubs_token,
                 "GITHUB_REPOSITORY": "Peppy-bot/nodes-hub",
                 "GITHUB_EVENT_NAME": "pull_request",
                 "GITHUB_EVENT_PATH": str(event),
@@ -1391,6 +1509,28 @@ class ActionCommand(unittest.TestCase):
                 self.environment(directory, text),
             ):
                 self.assertIs(resolve.inputs_from_environment().wait_only, wait_only)
+
+    def test_the_job_holds_the_token_the_action_made_or_none(self):
+        for text, token in ((TOKEN.value, TOKEN), ("", None)):
+            with (
+                self.subTest(text=text),
+                tempfile.TemporaryDirectory() as directory,
+                self.environment(directory, "false", private_hubs_token=text),
+            ):
+                self.assertEqual(
+                    resolve.inputs_from_environment().private_hubs_token, token
+                )
+                # The script holds the token, and its environment does not.
+                self.assertNotIn(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, os.environ)
+
+    def test_refused_inputs_leave_no_token_in_the_environment(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            self.environment(directory, "yes", private_hubs_token=TOKEN.value),
+        ):
+            with self.assertRaises(ResolveError):
+                resolve.inputs_from_environment()
+            self.assertNotIn(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, os.environ)
 
     def test_a_wait_only_that_is_not_a_flag_is_refused(self):
         with (
@@ -1424,11 +1564,17 @@ class ActionCommand(unittest.TestCase):
 class JobFiles(unittest.TestCase):
     HUB_PATH = "/runner/work/nodes-hub/nodes-hub"
 
+    def repositories(self, hub_set):
+        """The entries of the repositories.json5 of the job of `hub_set`."""
+        return json.loads(
+            resolve.repositories_file(hub_set, self.HUB_PATH, STAGING_DIR)
+        )
+
     def test_the_repositories_file_pins_every_hub_of_the_set(self):
         hub_set = choose_by_branch(set_branch_in={"contracts-hub"})
-        entries = json.loads(resolve.repositories_file(hub_set, self.HUB_PATH))
+        entries = self.repositories(hub_set)
         self.assertEqual(
-            [entry["id"] for entry in entries], [1000, 1001, 1002, 1003, 1004, 2000]
+            [entry["id"] for entry in entries], [1000, 1001, 1002, 1003, 1004]
         )
         by_id = {entry["id"]: entry for entry in entries}
         self.assertEqual(by_id[1000], {"id": 1000, "type": "fs", "path": self.HUB_PATH})
@@ -1454,25 +1600,54 @@ class JobFiles(unittest.TestCase):
                         "ref": commit_of(hub, "main"),
                     },
                 )
+
+    def test_the_daemon_of_a_private_hub_reads_its_private_siblings_staged(self):
+        private_mcp_hub = resolve.HUBS_BY_NAME["private-mcp-hub"]
+        hub_set = choose_by_branch(
+            PRIVATE_NODES_HUB, set_branch_in={"private-mcp-hub", "mcp-hub"}
+        )
+        entries = self.repositories(hub_set)
         self.assertEqual(
-            by_id[2000],
+            [entry["id"] for entry in entries],
+            [1000, 1001, 1002, 1003, 1004, 2000, 2001, 2002, 2003],
+        )
+        by_id = {entry["id"]: entry for entry in entries}
+        # The hub under test is its checkout, private as it is.
+        self.assertEqual(by_id[2000], {"id": 2000, "type": "fs", "path": self.HUB_PATH})
+        self.assertEqual(
+            by_id[2003],
             {
-                "id": 2000,
+                "id": 2003,
                 "type": "git",
-                "url": "git@github.com:Peppy-bot/private-nodes-hub.git",
-                "ref": commit_of(PRIVATE_NODES_HUB, "main"),
+                "url": "file:///runner/temp/private-hubs/private-mcp-hub.git",
+                "ref": commit_of(private_mcp_hub, SET_NAME),
             },
         )
+        for hub in resolve.HUBS:
+            if hub is PRIVATE_NODES_HUB:
+                continue
+            with self.subTest(hub=hub.name):
+                url = by_id[hub.repository_id]["url"]
+                if hub in PUBLIC_HUBS:
+                    self.assertEqual(
+                        url, f"https://github.com/Peppy-bot/{hub.name}.git"
+                    )
+                else:
+                    self.assertEqual(url, f"file://{STAGING_DIR}/{hub.name}.git")
 
-    def test_the_repositories_file_leaves_out_what_the_set_leaves_out(self):
-        hub_set = choose_by_branch(key=False)
-        entries = json.loads(resolve.repositories_file(hub_set, self.HUB_PATH))
-        self.assertEqual(
-            [entry["id"] for entry in entries], [1000, 1001, 1002, 1003, 1004]
-        )
+    def test_a_private_hub_is_staged_unless_it_is_the_checkout(self):
+        commit = "1" * 40
+        for hub in resolve.HUBS:
+            for origin in HubOrigin:
+                with self.subTest(hub=hub.name, origin=origin):
+                    resolved = resolve.ResolvedHub(hub, origin, "ref", commit)
+                    self.assertEqual(
+                        resolve.is_staged(resolved),
+                        hub in PRIVATE_HUBS and origin is not HubOrigin.CHECKOUT,
+                    )
 
     def test_the_set_output_follows_the_schema(self):
-        hub_set = choose_by_branch(set_branch_in={"contracts-hub"})
+        hub_set = choose_by_branch(PRIVATE_NODES_HUB, set_branch_in={"contracts-hub"})
         output = json.loads(
             resolve.compact_json(resolve.set_output(hub_set, installed_peppy()))
         )
@@ -1489,7 +1664,8 @@ class JobFiles(unittest.TestCase):
         )
         self.assertEqual(list(output["hubs"]), [hub.name for hub in resolve.HUBS])
         self.assertEqual(
-            output["hubs"]["nodes-hub"], {"ref": "checkout", "commit": CHECKOUT_COMMIT}
+            output["hubs"]["private-nodes-hub"],
+            {"ref": "checkout", "commit": CHECKOUT_COMMIT},
         )
         self.assertEqual(
             output["hubs"]["contracts-hub"],
@@ -1520,6 +1696,15 @@ class JobFiles(unittest.TestCase):
             resolve.set_record_artifact_name(51725241954), "hub-ci-set-51725241954"
         )
 
+    def test_the_set_output_of_a_public_hub_names_no_private_hub(self):
+        # The merge-set bot reads the record of a job for the hubs it names:
+        # a push to a private hub makes no run of a public hub out of date.
+        private_names = {hub.name for hub in PRIVATE_HUBS}
+        hub_set = choose_by_branch(set_branch_in=private_names)
+        output = resolve.set_output(hub_set, installed_dev_build())
+        self.assertEqual(list(output["hubs"]), [hub.name for hub in PUBLIC_HUBS])
+        self.assertNotIn("private", resolve.compact_json(output["hubs"]))
+
     def test_the_set_output_is_one_line(self):
         hub_set = choose_by_branch(set_name=None)
         text = resolve.compact_json(resolve.set_output(hub_set, installed_peppy()))
@@ -1527,7 +1712,7 @@ class JobFiles(unittest.TestCase):
         self.assertIsNone(json.loads(text)["name"])
 
     def test_the_summary_names_the_peppy_build_and_every_hub(self):
-        hub_set = choose_by_branch(key=False, set_branch_in={"contracts-hub"})
+        hub_set = choose_by_branch(set_branch_in={"contracts-hub"})
         summary = resolve.summary_markdown(
             hub_set,
             installed_peppy(),
@@ -1552,7 +1737,7 @@ class JobFiles(unittest.TestCase):
             rows,
         )
         self.assertIn("- A pull request from a fork", summary)
-        self.assertIn("- private-nodes-hub is left out", summary)
+        self.assertIn("- The job of a public hub reads the public hubs alone", summary)
 
     def test_the_summary_without_a_set_name_says_why(self):
         summary = resolve.summary_markdown(
@@ -1567,6 +1752,537 @@ class JobFiles(unittest.TestCase):
         self.assertEqual(
             resolve.escape_workflow_command("100% of\nbranch"), "100%25 of%0Abranch"
         )
+
+
+BASIC_CREDENTIALS = (
+    "Basic " + base64.b64encode(f"x-access-token:{TOKEN.value}".encode()).decode()
+)
+
+# The environment of a git that reads neither the configuration of the host
+# nor that of its user, so a case runs the same on every machine.
+ISOLATED_GIT = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
+class HubReads(unittest.TestCase):
+    """What git is run with to read a hub at GitHub. `git` is a stand-in."""
+
+    PATTERNS: ClassVar[list[str]] = ["refs/heads/main"]
+
+    def ls_remote_hub(self, hub, token, returncode=0, stderr=""):
+        """What the read of `hub` prints, and the git command it ran with its
+        environment, in a process environment that holds PATH alone."""
+        completed = subprocess.CompletedProcess(
+            [], returncode, stdout="the refs\n", stderr=stderr
+        )
+        with (
+            patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True),
+            patch.object(resolve.subprocess, "run", return_value=completed) as run,
+        ):
+            output = resolve.ls_remote_hub(hub, self.PATTERNS, token)
+        return output, run.call_args.args[0], run.call_args.kwargs["env"]
+
+    def test_a_public_hub_is_read_with_no_credential_even_by_a_job_with_a_token(
+        self,
+    ):
+        for token in (None, TOKEN):
+            with self.subTest(token=token):
+                output, command, environment = self.ls_remote_hub(NODES_HUB, token)
+                self.assertEqual(output, "the refs\n")
+                self.assertEqual(
+                    command,
+                    [
+                        "git",
+                        "ls-remote",
+                        "https://github.com/Peppy-bot/nodes-hub.git",
+                        "refs/heads/main",
+                    ],
+                )
+                self.assertEqual(
+                    environment, {"PATH": "/usr/bin", "GIT_TERMINAL_PROMPT": "0"}
+                )
+
+    def test_a_private_hub_is_read_with_the_token_in_a_header_of_its_url_alone(self):
+        for hub in PRIVATE_HUBS:
+            with self.subTest(hub=hub.name):
+                _, command, environment = self.ls_remote_hub(hub, TOKEN)
+                url = f"https://github.com/Peppy-bot/{hub.name}.git"
+                self.assertEqual(command, ["git", "ls-remote", url, "refs/heads/main"])
+                header = f"http.{url}.extraheader"
+                self.assertEqual(
+                    environment,
+                    {
+                        "PATH": "/usr/bin",
+                        "GIT_TERMINAL_PROMPT": "0",
+                        **ISOLATED_GIT,
+                        "GIT_CONFIG_COUNT": "2",
+                        # The empty value drops every header a repository
+                        # gives a prefix of the URL.
+                        "GIT_CONFIG_KEY_0": header,
+                        "GIT_CONFIG_VALUE_0": "",
+                        "GIT_CONFIG_KEY_1": header,
+                        "GIT_CONFIG_VALUE_1": f"Authorization: {BASIC_CREDENTIALS}",
+                    },
+                )
+
+    def test_a_private_hub_without_a_token_is_not_read(self):
+        with (
+            patch.object(resolve.subprocess, "run", side_effect=AssertionError("ran")),
+            self.assertRaises(ResolveError) as refused,
+        ):
+            resolve.ls_remote_hub(PRIVATE_NODES_HUB, self.PATTERNS, None)
+        self.assertTrue(
+            str(refused.exception).startswith(
+                "A read of private-nodes-hub needs a token that reads the private hubs"
+            )
+        )
+
+    def test_a_failed_read_of_a_private_hub_says_what_the_token_must_reach(self):
+        hub = resolve.HUBS_BY_NAME["private-mcp-hub"]
+        with self.assertRaises(ResolveError) as refused:
+            self.ls_remote_hub(
+                hub, TOKEN, returncode=128, stderr="fatal: repository not found\n"
+            )
+        self.assertEqual(
+            str(refused.exception),
+            "git ls-remote https://github.com/Peppy-bot/private-mcp-hub.git "
+            "refs/heads/main failed: fatal: repository not found. The token of "
+            "the private hubs must read private-mcp-hub: the GitHub App that "
+            "makes it must be installed on that repository.",
+        )
+
+    def test_a_failed_read_of_a_public_hub_says_what_git_says(self):
+        with self.assertRaises(ResolveError) as refused:
+            self.ls_remote_hub(
+                NODES_HUB, TOKEN, returncode=128, stderr="fatal: unable to access\n"
+            )
+        self.assertEqual(
+            str(refused.exception),
+            "git ls-remote https://github.com/Peppy-bot/nodes-hub.git "
+            "refs/heads/main failed: fatal: unable to access",
+        )
+
+    def test_the_heads_of_a_hub_are_the_branches_it_has(self):
+        output = ls_remote_output({"main": "1" * 40})
+        with patch.object(resolve, "ls_remote_hub", return_value=output) as read:
+            found = resolve.hub_heads(PRIVATE_NODES_HUB, ["main", SET_NAME], TOKEN)
+        self.assertEqual(found, {"main": "1" * 40})
+        read.assert_called_once_with(
+            PRIVATE_NODES_HUB, ["refs/heads/main", f"refs/heads/{SET_NAME}"], TOKEN
+        )
+
+
+class JobReads(unittest.TestCase):
+    """The hubs the job of a hub reads, and the token of each read."""
+
+    PATTERNS = ("refs/heads/main", f"refs/heads/{SET_NAME}")
+
+    def resolve_hub_set(self, inputs):
+        """The set of the job of `inputs`, and its reads: (hub, patterns,
+        token). Every hub has a branch of the set."""
+        reads = []
+
+        def ls_remote_hub(hub, patterns, token):
+            reads.append((hub, tuple(patterns), token))
+            return ls_remote_output(heads(hub, "main", SET_NAME))
+
+        with patch.object(resolve, "ls_remote_hub", side_effect=ls_remote_hub):
+            return resolve.resolve_hub_set(inputs, CHECKOUT_COMMIT), reads
+
+    def test_the_job_of_a_public_hub_reads_the_other_public_hubs_with_no_token(self):
+        hub_set, reads = self.resolve_hub_set(action_inputs())
+        self.assertEqual(
+            reads,
+            [(hub, self.PATTERNS, None) for hub in PUBLIC_HUBS if hub is not NODES_HUB],
+        )
+        self.assertEqual([resolved.hub for resolved in hub_set.hubs], PUBLIC_HUBS)
+
+    def test_the_job_of_a_public_hub_that_was_given_a_token_reads_no_hub(self):
+        for under_test in PUBLIC_HUBS:
+            with (
+                self.subTest(under_test=under_test.name),
+                patch.object(resolve, "run_git", side_effect=AssertionError("read")),
+                self.assertRaises(ResolveError) as refused,
+            ):
+                resolve.resolve_hub_set(
+                    action_inputs(under_test=under_test, token=TOKEN), CHECKOUT_COMMIT
+                )
+            self.assertEqual(
+                str(refused.exception),
+                f"The job of {under_test.name}, a public hub, was given a token "
+                "that reads the private hubs. A public hub reads no private hub "
+                "and holds no credential of them: remove the "
+                "`private-hubs-client-id` and `private-hubs-private-key` inputs "
+                f"of hub-ci-peppy from the workflows of {under_test.name}.",
+            )
+            self.assertNotIn(TOKEN.value, str(refused.exception))
+
+    def test_the_job_of_a_private_hub_reads_every_other_hub_with_its_token(self):
+        for under_test in PRIVATE_HUBS:
+            with self.subTest(under_test=under_test.name):
+                hub_set, reads = self.resolve_hub_set(
+                    action_inputs(under_test=under_test, token=TOKEN)
+                )
+                self.assertEqual(
+                    reads,
+                    [
+                        (hub, self.PATTERNS, TOKEN)
+                        for hub in resolve.HUBS
+                        if hub is not under_test
+                    ],
+                )
+                for resolved in hub_set.hubs:
+                    if resolved.hub is not under_test:
+                        self.assertEqual(resolved.origin, HubOrigin.SET_BRANCH)
+
+    def test_the_job_of_a_private_hub_without_a_token_reads_no_hub(self):
+        with (
+            patch.object(resolve, "run_git", side_effect=AssertionError("read")),
+            self.assertRaises(ResolveError) as refused,
+        ):
+            resolve.resolve_hub_set(
+                action_inputs(under_test=PRIVATE_NODES_HUB), CHECKOUT_COMMIT
+            )
+        self.assertTrue(
+            str(refused.exception).startswith(
+                "The job of private-nodes-hub needs a token that reads the private hubs"
+            )
+        )
+
+
+class LocalHub:
+    """A repository on disk that git reads as it reads a hub at GitHub. Its
+    `main` holds three commits, each with the hub index of its name."""
+
+    INDEX = "peppy_repository.json5"
+
+    def __init__(self, directory):
+        self.path = Path(directory) / "github" / "hub.git"
+        self.environment = {
+            **os.environ,
+            **ISOLATED_GIT,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        self.path.mkdir(parents=True)
+        self.git(self.path, "init", "--quiet", "--initial-branch=main")
+        # GitHub serves a fetch by commit.
+        self.git(self.path, "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.first = self.commit("first")
+        self.tagged = self.commit("tagged")
+        self.head = self.commit("head")
+
+    @property
+    def url(self):
+        return self.path.as_uri()
+
+    def run(self, where, *arguments):
+        return subprocess.run(
+            ["git", "-C", str(where), *arguments],
+            capture_output=True,
+            text=True,
+            env=self.environment,
+            check=False,
+        )
+
+    def git(self, where, *arguments):
+        """What `git <arguments>` prints in the repository `where`."""
+        result = self.run(where, *arguments)
+        if result.returncode != 0:
+            raise AssertionError(f"git {' '.join(arguments)}: {result.stderr}")
+        return result.stdout.strip()
+
+    def commit(self, name):
+        (self.path / self.INDEX).write_text(f"{name}\n")
+        self.git(self.path, "add", self.INDEX)
+        self.git(self.path, "commit", "--quiet", "--message", name)
+        return self.git(self.path, "rev-parse", "HEAD")
+
+    def holds(self, where, commit):
+        """Whether the repository `where` holds the object `commit`."""
+        return self.run(where, "cat-file", "-e", commit).returncode == 0
+
+
+class StagedHubs(unittest.TestCase):
+    """The staging and the checkout of a hub at its commit, by the git of
+    the runner. Every hub is read at a repository of a temporary directory in
+    place of GitHub."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.remote = LocalHub(self.directory)
+        clone_url = patch.object(
+            resolve.Hub,
+            "clone_url",
+            new_callable=PropertyMock,
+            return_value=self.remote.url,
+        )
+        clone_url.start()
+        self.addCleanup(clone_url.stop)
+
+    def at(self, hub, commit):
+        return resolve.ResolvedHub(hub, HubOrigin.RELEASE_SET, "main", commit)
+
+    def set_of(self, under_test):
+        """The set of the job of `under_test`, every sibling at the head of
+        the remote."""
+        return resolve.choose_hubs_by_branch(
+            under_test,
+            CHECKOUT_COMMIT,
+            None,
+            {hub: {"main": self.remote.head} for hub in resolve.HUBS},
+        )
+
+    def test_a_staged_hub_holds_its_commit_alone_under_the_staged_ref(self):
+        staged = self.directory / "staged.git"
+        resolve.stage_hub(self.at(PRIVATE_NODES_HUB, self.remote.tagged), staged, TOKEN)
+        git = self.remote.git
+        self.assertEqual(git(staged, "rev-parse", "--is-bare-repository"), "true")
+        self.assertEqual(
+            git(staged, "rev-parse", resolve.STAGED_REF), self.remote.tagged
+        )
+        self.assertEqual(
+            git(staged, "for-each-ref", "--format=%(refname)"), resolve.STAGED_REF
+        )
+        self.assertEqual(
+            git(staged, "show", f"{resolve.STAGED_REF}:{LocalHub.INDEX}"), "tagged"
+        )
+        # Neither the history of the commit nor what `main` holds after it.
+        self.assertFalse(self.remote.holds(staged, self.remote.first))
+        self.assertFalse(self.remote.holds(staged, self.remote.head))
+
+    def test_a_staged_repository_holds_neither_the_token_nor_a_remote(self):
+        staged = self.directory / "staged.git"
+        resolve.stage_hub(self.at(PRIVATE_NODES_HUB, self.remote.head), staged, TOKEN)
+        configuration = self.remote.git(staged, "config", "--local", "--list")
+        self.assertNotIn("extraheader", configuration)
+        self.assertNotIn("remote.", configuration)
+        secrets = (TOKEN.value.encode(), BASIC_CREDENTIALS.encode())
+        for file in staged.rglob("*"):
+            if file.is_file():
+                content = file.read_bytes()
+                for secret in secrets:
+                    self.assertNotIn(secret, content, file)
+
+    def test_staging_again_replaces_what_the_destination_holds(self):
+        staged = self.directory / "staged.git"
+        resolve.stage_hub(self.at(PRIVATE_NODES_HUB, self.remote.head), staged, TOKEN)
+        resolve.stage_hub(self.at(PRIVATE_NODES_HUB, self.remote.tagged), staged, TOKEN)
+        self.assertEqual(
+            self.remote.git(staged, "rev-parse", resolve.STAGED_REF), self.remote.tagged
+        )
+        self.assertFalse(self.remote.holds(staged, self.remote.head))
+
+    def test_a_commit_the_hub_lacks_is_refused(self):
+        missing = "0123456789" * 4
+        with self.assertRaises(ResolveError) as refused:
+            resolve.stage_hub(
+                self.at(PRIVATE_NODES_HUB, missing),
+                self.directory / "staged.git",
+                TOKEN,
+            )
+        self.assertIn(f"{missing} failed", str(refused.exception))
+
+    def test_a_private_hub_is_staged_only_with_the_token(self):
+        staged = self.directory / "staged.git"
+        with self.assertRaises(ResolveError) as refused:
+            resolve.stage_hub(
+                self.at(PRIVATE_NODES_HUB, self.remote.head), staged, None
+            )
+        self.assertIn(
+            "needs a token that reads the private hubs", str(refused.exception)
+        )
+        # Nothing was fetched: the repository holds no staged ref.
+        verified = self.remote.run(
+            staged, "rev-parse", "--verify", "--quiet", resolve.STAGED_REF
+        )
+        self.assertNotEqual(verified.returncode, 0)
+
+    def test_a_checkout_holds_the_files_of_its_commit(self):
+        for hub, token in ((NODES_HUB, None), (PRIVATE_NODES_HUB, TOKEN)):
+            with self.subTest(hub=hub.name):
+                checkout = self.directory / "checkouts" / hub.name
+                resolve.check_out_commit(
+                    self.at(hub, self.remote.tagged), checkout, token
+                )
+                self.assertEqual((checkout / LocalHub.INDEX).read_text(), "tagged\n")
+                self.assertEqual(
+                    self.remote.git(checkout, "rev-parse", "HEAD"), self.remote.tagged
+                )
+
+    def test_the_private_hubs_a_daemon_reads_are_staged_and_no_other(self):
+        staging_dir = self.directory / "private-hubs"
+        resolve.stage_private_hubs(self.set_of(PRIVATE_NODES_HUB), staging_dir, TOKEN)
+        self.assertEqual(
+            sorted(staged.name for staged in staging_dir.iterdir()),
+            sorted(
+                f"{hub.name}.git"
+                for hub in PRIVATE_HUBS
+                if hub is not PRIVATE_NODES_HUB
+            ),
+        )
+
+    def test_the_job_of_a_public_hub_stages_nothing(self):
+        staging_dir = self.directory / "private-hubs"
+        resolve.stage_private_hubs(self.set_of(NODES_HUB), staging_dir, None)
+        self.assertFalse(staging_dir.exists())
+
+    def test_the_home_of_the_job_of_a_private_hub_names_its_staged_siblings(self):
+        runner_temp = self.directory / "temp"
+        environment_file = self.directory / "github-env"
+        environment_file.touch()
+        inputs = action_inputs(
+            under_test=PRIVATE_NODES_HUB, token=TOKEN, runner_temp=runner_temp
+        )
+        with patch.dict(os.environ, {"GITHUB_ENV": str(environment_file)}):
+            resolve.write_peppy_home(self.set_of(PRIVATE_NODES_HUB), inputs)
+        peppy_home = runner_temp / "peppy-home"
+        self.assertEqual(environment_file.read_text(), f"PEPPY_HOME={peppy_home}\n")
+        repositories = (peppy_home / "conf" / "repositories.json5").read_text()
+        self.assertNotIn(TOKEN.value, repositories)
+        by_id = {entry["id"]: entry for entry in json.loads(repositories)}
+        self.assertEqual(
+            by_id[PRIVATE_NODES_HUB.repository_id]["path"], inputs.hub_path
+        )
+        for hub in PRIVATE_HUBS:
+            if hub is PRIVATE_NODES_HUB:
+                continue
+            with self.subTest(hub=hub.name):
+                entry = by_id[hub.repository_id]
+                staged = runner_temp / "private-hubs" / f"{hub.name}.git"
+                self.assertEqual(entry["url"], staged.as_uri())
+                # The daemon finds the commit its entry pins under a ref.
+                self.assertEqual(
+                    self.remote.git(staged, "rev-parse", resolve.STAGED_REF),
+                    entry["ref"],
+                )
+
+
+class RecordingServer:
+    """An HTTP server of the loopback interface that answers 404 to every
+    request, as GitHub answers a read that it does not authorize, and records
+    the path of each request and the Authorization headers it carries."""
+
+    def __init__(self):
+        requests = self.requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(
+                    (
+                        self.path.partition("?")[0],
+                        self.headers.get_all("Authorization", []),
+                    )
+                )
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format, *arguments):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        # The poll interval bounds how long `close` waits for the loop to end.
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.01}
+        )
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_port}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def headers_sent_to(self, repository_path):
+        """The Authorization headers of each request for the repository at
+        `repository_path`."""
+        return [
+            headers
+            for path, headers in self.requests
+            if path.startswith(f"{repository_path}/")
+        ]
+
+
+class TokenOnTheWire(unittest.TestCase):
+    """What the git of the runner sends with the environment of a read of a
+    private hub, to a server of the loopback interface in place of GitHub."""
+
+    HUB_PATH = "/Peppy-bot/private-nodes-hub.git"
+
+    def setUp(self):
+        self.server = RecordingServer()
+        self.addCleanup(self.server.close)
+        # No proxy of the host stands between git and the server.
+        direct = patch.dict(
+            os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        )
+        direct.start()
+        self.addCleanup(direct.stop)
+        self.hub_url = self.server.url + self.HUB_PATH
+        self.environment = resolve.authorized_git_environment(self.hub_url, TOKEN)
+
+    def refused_read(self, url, environment, *options):
+        """The refusal of `git <options> ls-remote <url>`: the server holds
+        no repository."""
+        with self.assertRaises(ResolveError) as refused:
+            resolve.run_git([*options, "ls-remote", url], environment)
+        return str(refused.exception)
+
+    def test_git_sends_the_token_to_the_hub(self):
+        self.refused_read(self.hub_url, self.environment)
+        sent = self.server.headers_sent_to(self.HUB_PATH)
+        self.assertTrue(sent)
+        for headers in sent:
+            self.assertEqual(headers, [BASIC_CREDENTIALS])
+
+    def test_git_sends_the_token_to_no_other_repository_of_the_host(self):
+        for other in ("/Peppy-bot/private-nodes-hub-fork.git", "/someone/hub.git"):
+            with self.subTest(other=other):
+                self.refused_read(self.server.url + other, self.environment)
+                sent = self.server.headers_sent_to(other)
+                self.assertTrue(sent)
+                for headers in sent:
+                    self.assertEqual(headers, [])
+
+    def test_the_header_of_the_checkout_git_runs_in_is_dropped(self):
+        # A checkout that keeps the credentials of its job holds a header for
+        # every URL of the host, and GitHub refuses a request with two.
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = LocalHub(directory)
+            checkout.git(
+                checkout.path,
+                "config",
+                "--local",
+                f"http.{self.server.url}/.extraheader",
+                "AUTHORIZATION: basic the-credentials-of-the-job",
+            )
+            options = ("-C", str(checkout.path))
+            self.refused_read(
+                self.hub_url, {**resolve.git_environment(), **ISOLATED_GIT}, *options
+            )
+            self.assertEqual(
+                self.server.headers_sent_to(self.HUB_PATH)[-1],
+                ["basic the-credentials-of-the-job"],
+            )
+            self.server.requests.clear()
+            self.refused_read(self.hub_url, self.environment, *options)
+        sent = self.server.headers_sent_to(self.HUB_PATH)
+        self.assertTrue(sent)
+        for headers in sent:
+            self.assertEqual(headers, [BASIC_CREDENTIALS])
+
+    def test_a_refused_read_shows_no_token(self):
+        refusal = self.refused_read(self.hub_url, self.environment)
+        self.assertIn(f"git ls-remote {self.hub_url} failed", refusal)
+        self.assertNotIn(TOKEN.value, refusal)
+        self.assertNotIn(BASIC_CREDENTIALS, refusal)
 
 
 class FakeUrlopen:
@@ -1739,6 +2455,21 @@ class RepositoryFacts(unittest.TestCase):
             {hub.repository_id: hub.clone_url for hub in PUBLIC_HUBS},
         )
 
+    def test_the_daemon_is_tested_on_a_repository_staged_as_the_action_stages_it(
+        self,
+    ):
+        # The case of refresh.rs that reads a staged repository through a
+        # `file://` URL stages it with the commands of stage_hub.
+        refresh = (
+            REPOSITORY_ROOT / "crates/core-node-internal/src/services/repo/refresh.rs"
+        ).read_text()
+        self.assertIn('git(&["init", "--quiet", "--bare", dst]);', refresh)
+        self.assertIn('"-C", dst, "fetch", "--quiet", "--depth", "1",', refresh)
+        self.assertIn(
+            f'git(&["-C", dst, "update-ref", "{resolve.STAGED_REF}", commit]);',
+            refresh,
+        )
+
     def test_the_hub_release_tag_is_the_one_peppy_reads(self):
         git_ref = (
             REPOSITORY_ROOT / "peppy-shared/core-node-api/src/encoding/repo/git_ref.rs"
@@ -1749,12 +2480,31 @@ class RepositoryFacts(unittest.TestCase):
             git_ref,
         )
 
-    def test_the_private_hub_is_in_the_reserved_id_band(self):
-        self.assertGreaterEqual(PRIVATE_NODES_HUB.repository_id, 2000)
+    def test_each_private_hub_is_the_private_one_of_a_kind_of_public_hub(self):
+        # Its id is the id of the public hub of its kind plus 1000, in the
+        # reserved band, and its index is checked as that hub's is.
+        public_by_id = {hub.repository_id: hub for hub in PUBLIC_HUBS}
         self.assertEqual(
-            PRIVATE_NODES_HUB.clone_url,
-            "git@github.com:Peppy-bot/private-nodes-hub.git",
+            [hub.name for hub in PRIVATE_HUBS],
+            [
+                "private-nodes-hub",
+                "private-launchers-hub",
+                "private-contracts-hub",
+                "private-mcp-hub",
+            ],
         )
+        for hub in PRIVATE_HUBS:
+            with self.subTest(hub=hub.name):
+                public = public_by_id[hub.repository_id - 1000]
+                self.assertEqual(hub.name, f"private-{public.name}")
+                self.assertEqual(hub.index_arguments, public.index_arguments)
+
+    def test_every_hub_is_read_over_https(self):
+        for hub in resolve.HUBS:
+            with self.subTest(hub=hub.name):
+                self.assertEqual(
+                    hub.clone_url, f"https://github.com/Peppy-bot/{hub.name}.git"
+                )
 
     def assert_has_line(self, path, line):
         self.assertTrue(line in stripped_lines(path), f"{path} has no line `{line}`")
@@ -1781,30 +2531,72 @@ class RepositoryFacts(unittest.TestCase):
             "${{ needs.hub-set.outputs.hubs }}",
         )
 
-    def test_the_release_loads_the_deploy_key_where_it_reads_the_hubs(self):
+    TOKEN_STEP = "- name: Make the token that reads the private hubs"
+
+    def token_step(self, path):
+        """The lines of the one step of `path` that makes the token of the
+        private hubs, after its name, up to the blank line that ends it."""
+        lines = stripped_lines(path)
+        self.assertEqual(lines.count(self.TOKEN_STEP), 1, path)
+        step = lines[lines.index(self.TOKEN_STEP) + 1 :]
+        return step[: step.index("")]
+
+    def test_the_token_of_the_private_hubs_reads_contents_and_nothing_else(self):
+        # No `repositories`: the token reaches each repository the App is
+        # installed on, the private hubs.
+        for path, condition, client_id, private_key in (
+            (
+                ACTION_DIR / "action.yml",
+                [
+                    "if: inputs.private-hubs-client-id != '' "
+                    "&& inputs.wait-only != 'true'"
+                ],
+                "${{ inputs.private-hubs-client-id }}",
+                "${{ inputs.private-hubs-private-key }}",
+            ),
+            (
+                REPOSITORY_ROOT / ".github/workflows/parallel-release.yml",
+                [],
+                "${{ secrets.PRIVATE_HUBS_READER_CLIENT_ID }}",
+                "${{ secrets.PRIVATE_HUBS_READER_PRIVATE_KEY }}",
+            ),
+        ):
+            with self.subTest(path=path.name):
+                self.assertEqual(
+                    self.token_step(path),
+                    [
+                        "id: private-hubs-token",
+                        *condition,
+                        "uses: actions/create-github-app-token@v3.3.0",
+                        "with:",
+                        f"client-id: {client_id}",
+                        f"private-key: {private_key}",
+                        "owner: ${{ github.repository_owner }}",
+                        "permission-contents: read",
+                    ],
+                )
+
+    def test_the_release_gives_the_token_to_the_steps_that_read_the_hubs(self):
+        # hub-set records the set and checks every hub of it.
         workflow = (
             REPOSITORY_ROOT / ".github/workflows/parallel-release.yml"
         ).read_text()
-        # hub-set records the set and checks every hub of it.
+        variable = resolve.PRIVATE_HUBS_TOKEN_VARIABLE
         self.assertEqual(
             workflow.count(
-                "run: ./.github/actions/hub-ci-peppy/load-private-hub-key.sh"
+                f"{variable}: ${{{{ steps.private-hubs-token.outputs.token }}}}"
             ),
-            1,
+            2,
         )
-        self.assertEqual(
-            workflow.count(
-                "PRIVATE_NODES_HUB_DEPLOY_KEY: ${{ secrets.PRIVATE_NODES_HUB_DEPLOY_KEY }}"
-            ),
-            1,
-        )
+        self.assertEqual(workflow.count(f"{variable}:"), 2)
 
-    def test_the_action_and_the_release_run_one_deploy_key_script(self):
-        script = ACTION_DIR / "load-private-hub-key.sh"
-        self.assertTrue(os.access(script, os.X_OK), f"{script} is not executable")
+    def test_the_action_gives_the_token_to_the_resolution_alone(self):
         action = (ACTION_DIR / "action.yml").read_text()
-        self.assertIn(
-            """run: '"$GITHUB_ACTION_PATH/load-private-hub-key.sh"'""", action
+        self.assertEqual(action.count("steps.private-hubs-token.outputs.token"), 1)
+        self.assert_has_line(
+            ACTION_DIR / "action.yml",
+            f"{resolve.PRIVATE_HUBS_TOKEN_VARIABLE}: "
+            "${{ steps.private-hubs-token.outputs.token }}",
         )
 
     def test_the_action_forwards_every_output_the_script_writes(self):
