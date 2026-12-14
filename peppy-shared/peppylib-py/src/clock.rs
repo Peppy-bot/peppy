@@ -583,6 +583,11 @@ pub struct PyStep {
 
 #[pymethods]
 impl PyStep {
+    #[new]
+    fn new(at: f64, late: f64) -> Self {
+        Self { at, late }
+    }
+
     fn __repr__(&self) -> String {
         format!("Step(at={:?}, late={:?})", self.at, self.late)
     }
