@@ -1,10 +1,14 @@
-"""Integration tests for `peppylib.clock.synchronize` and `peppylib.clock.subscribe`.
+"""Integration tests for `peppylib.clock.synchronize`, `peppylib.clock.subscribe`
+and an instance's own clock, `peppylib.clock.for_node`.
 
 Python equivalent of `peppy-shared/peppylib-rs/tests/core_node/clock.rs`,
 exercised through the high-level Python helpers.
 """
 
 import asyncio
+import contextlib
+import math
+import time
 
 import pytest
 
@@ -272,3 +276,325 @@ async def test_a_consumer_cannot_publish_its_domain(tmp_path):
         assert await clock.ClockPublisher.for_node(node_runner) is None
     finally:
         await router.stop()
+
+
+# --- The instance's clock handle ------------------------------------------------
+
+#: How far a wall reading may stand from ``time.monotonic()`` read around
+#: it: the pairing of the two clocks is good to a microsecond, and the margin
+#: keeps a slow host from failing the comparison.
+WALL_SCALE_MARGIN_S = 1e-3
+
+#: How far two float readings of one instant may differ by rounding alone.
+ROUNDING_S = 1e-9
+
+#: The same for seconds since the Unix epoch, whose floats lie about 2.4e-7
+#: apart today.
+EPOCH_ROUNDING_S = 1e-6
+
+#: A wall loop's period in these tests: short, since each step is a real
+#: wait on the machine's clock.
+WALL_PERIOD_S = 0.01
+
+#: The bound on a wait that resolves on a delivery; it prices only a failure.
+DELIVERY_TIMEOUT_S = 10.0
+
+#: The harness domain's first tick, in nanoseconds since the Unix epoch.
+FIRST_TICK_NS = 1_000_000_000_000
+SECOND_NS = 1_000_000_000
+
+
+@contextlib.asynccontextmanager
+async def _wall_node(tmp_path):
+    """A runner on wall time and a handle of its clock."""
+    async with await peppy_testing.EphemeralRouter.start() as router:
+        node_runner = await _runner_with_clock(
+            router, tmp_path, clock.ClockBinding.wall()
+        )
+        yield node_runner, await clock.for_node(node_runner)
+
+
+class _Domain:
+    """A runner bound to the harness's simulated domain, whose ticks the
+    test supplies through the harness clock, which returns once the node's
+    clock has read each one."""
+
+    def __init__(self, harness_clock, node_runner):
+        self._harness_clock = harness_clock
+        self.node_runner = node_runner
+
+    async def tick_at(self, secs: float) -> None:
+        """Tick the domain ``secs`` seconds after its first tick."""
+        await self._harness_clock.tick(FIRST_TICK_NS + round(secs * SECOND_NS))
+
+
+@contextlib.asynccontextmanager
+async def _domain_node(tmp_path):
+    async with await peppy_testing.EphemeralRouter.start() as router:
+        harness_clock = await peppy_testing.MockClock.start(
+            await router.connect(),
+            peppy_testing.STANDALONE_CORE_NODE,
+            peppy_testing.MOCK_CLOCK_INSTANCE_ID,
+            "consumer",
+        )
+        try:
+            node_runner = await _runner_with_clock(
+                router, tmp_path, harness_clock.binding()
+            )
+            await harness_clock.attach(node_runner)
+            yield _Domain(harness_clock, node_runner)
+        finally:
+            await harness_clock.close()
+
+
+def _deadline(step) -> float:
+    """The grid point or deadline a step stands for, on or after time."""
+    return step.at - step.late
+
+
+async def _cancelled(wait) -> None:
+    """Cancel ``wait``; awaiting a cancelled future returns without yielding
+    to the event loop."""
+    wait.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await wait
+
+
+@pytest.mark.asyncio
+async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(tmp_path):
+    """Under wall time the reading is ``time.monotonic()``'s and has no
+    origin, the clock has time at once and never steps back, and its stamps
+    are the OS realtime clock's."""
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        assert node_clock.origin() is None
+        before = time.monotonic()
+        reading = node_clock.monotonic()
+        after = time.monotonic()
+        assert before - WALL_SCALE_MARGIN_S <= reading <= after + WALL_SCALE_MARGIN_S
+        await asyncio.wait_for(node_clock.started(), DELIVERY_TIMEOUT_S)
+        assert node_clock.steps_back() == 0
+        before_ns = time.time_ns()
+        stamp_ns = node_clock.now_ns()
+        assert before_ns <= stamp_ns <= time.time_ns()
+        before_s = time.time()
+        stamp_s = node_clock.now()
+        assert before_s - EPOCH_ROUNDING_S <= stamp_s <= time.time() + EPOCH_ROUNDING_S
+
+
+@pytest.mark.asyncio
+async def test_a_wall_sleep_resolves_once_the_reading_reaches_its_deadline(tmp_path):
+    """A real wait, one period long: a wall sleep runs on the machine's
+    clock."""
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        deadline = node_clock.monotonic() + WALL_PERIOD_S
+        await asyncio.wait_for(node_clock.sleep_until(deadline), DELIVERY_TIMEOUT_S)
+        assert node_clock.monotonic() >= deadline
+        # A deadline already passed resolves at once.
+        await asyncio.wait_for(
+            node_clock.sleep_until(deadline - 60.0), DELIVERY_TIMEOUT_S
+        )
+
+
+@pytest.mark.asyncio
+async def test_wall_steps_keep_the_pacers_rule(tmp_path):
+    """Real waits of a few periods: a wall step happens on the machine's
+    clock. Each deadline lies one period after the step before it; a step
+    on time stands at its deadline, and a deadline the loop missed gives the
+    step at once, as late as it missed by, and the deadlines start again
+    from then. The checks hold whether or not a slow host makes a step
+    late."""
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        before_made = node_clock.monotonic()
+        steps = node_clock.steps(WALL_PERIOD_S)
+        after_made = node_clock.monotonic()
+
+        first = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert (
+            before_made + WALL_PERIOD_S - ROUNDING_S
+            <= _deadline(first)
+            <= after_made + WALL_PERIOD_S + ROUNDING_S
+        )
+        assert node_clock.monotonic() >= first.at
+
+        # Hold the loop past two deadlines.
+        time.sleep(3 * WALL_PERIOD_S)
+        before = node_clock.monotonic()
+        overrun = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert before <= overrun.at <= node_clock.monotonic()
+        assert _deadline(overrun) == pytest.approx(
+            first.at + WALL_PERIOD_S, abs=ROUNDING_S
+        )
+        assert overrun.late >= 2 * WALL_PERIOD_S
+
+        again = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert _deadline(again) == pytest.approx(
+            overrun.at + WALL_PERIOD_S, abs=ROUNDING_S
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_wall_clock_has_no_ticks(tmp_path):
+    """A real wait, one period long: a tick that never comes is only seen
+    to stay away for some time."""
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(node_clock.next_tick(), WALL_PERIOD_S)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("period_s", [0.0, -1.0, 1e-12, math.nan, math.inf])
+async def test_steps_refuse_a_period_that_is_not_finite_and_longer_than_zero(
+    tmp_path, period_s
+):
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        with pytest.raises(ValueError, match="period_s"):
+            node_clock.steps(period_s)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deadline_s", [math.nan, math.inf, -math.inf])
+async def test_a_sleep_refuses_a_deadline_that_is_not_finite(tmp_path, deadline_s):
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        with pytest.raises(ValueError, match="deadline_s"):
+            node_clock.sleep_until(deadline_s)
+
+
+@pytest.mark.asyncio
+async def test_one_task_waits_on_a_handle_and_a_cancelled_wait_frees_it(tmp_path):
+    """``next_tick`` and ``next_step`` move a place in time, so a second
+    waiter on the same handle is refused while the first is pending; a
+    cancelled wait has finished, so the next call goes through at once,
+    and another handle of the node waits on its own."""
+    async with _wall_node(tmp_path) as (node_runner, node_clock):
+        steps = node_clock.steps(60.0)
+        for start_wait, refusal in (
+            (node_clock.next_tick, "next_tick"),
+            (steps.next_step, "next_step"),
+        ):
+            first = start_wait()
+            with pytest.raises(RuntimeError, match=refusal):
+                start_wait()
+            await _cancelled(first)
+            await _cancelled(start_wait())
+
+        other = await clock.for_node(node_runner)
+        pending = node_clock.next_tick()
+        await _cancelled(other.next_tick())
+        await _cancelled(pending)
+
+
+@pytest.mark.asyncio
+async def test_a_domain_reads_nothing_and_stands_at_its_origin_before_its_first_tick(
+    tmp_path,
+):
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        assert node_clock.origin() == 0.0
+        assert node_clock.monotonic() == 0.0
+        assert node_clock.steps_back() == 0
+        for read in (node_clock.now_ns, node_clock.now):
+            with pytest.raises(RuntimeError):
+                read()
+        started = asyncio.ensure_future(node_clock.started())
+
+        await domain.tick_at(0.0)
+        await asyncio.wait_for(started, DELIVERY_TIMEOUT_S)
+        assert node_clock.now_ns() == FIRST_TICK_NS
+        assert node_clock.now() == FIRST_TICK_NS / SECOND_NS
+        assert node_clock.monotonic() == 0.0, "the first tick passes no time"
+
+        await domain.tick_at(2.5)
+        assert node_clock.monotonic() == 2.5
+        assert node_clock.now_ns() == FIRST_TICK_NS + 2_500_000_000
+
+
+@pytest.mark.asyncio
+async def test_a_tick_before_the_tick_before_it_passes_no_time_and_counts_a_step_back(
+    tmp_path,
+):
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        for secs in (5.0, 7.0, 3.0):
+            await domain.tick_at(secs)
+        assert node_clock.steps_back() == 1
+        assert node_clock.monotonic() == 2.0
+        await domain.tick_at(4.0)
+        assert node_clock.monotonic() == 3.0
+
+
+@pytest.mark.asyncio
+async def test_a_domain_sleep_resolves_at_the_tick_that_reaches_its_deadline(tmp_path):
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        sleep = asyncio.ensure_future(node_clock.sleep_until(2.0))
+        await domain.tick_at(1.0)
+        assert not sleep.done()
+        await domain.tick_at(2.0)
+        await asyncio.wait_for(sleep, DELIVERY_TIMEOUT_S)
+        # The origin and anything before it are reached at once.
+        await asyncio.wait_for(node_clock.sleep_until(-1.0), DELIVERY_TIMEOUT_S)
+
+
+@pytest.mark.asyncio
+async def test_next_tick_answers_each_tick_the_handle_has_not_seen(tmp_path):
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(1.0)
+        assert await asyncio.wait_for(
+            node_clock.next_tick(), DELIVERY_TIMEOUT_S
+        ) == (FIRST_TICK_NS + SECOND_NS)
+        # Two ticks since the last answer: the newest answers.
+        await domain.tick_at(2.0)
+        await domain.tick_at(3.0)
+        assert await asyncio.wait_for(
+            node_clock.next_tick(), DELIVERY_TIMEOUT_S
+        ) == (FIRST_TICK_NS + 3 * SECOND_NS)
+        # A tick that does not move the time is still a tick.
+        pending = asyncio.ensure_future(node_clock.next_tick())
+        await domain.tick_at(3.0)
+        assert await asyncio.wait_for(pending, DELIVERY_TIMEOUT_S) == (
+            FIRST_TICK_NS + 3 * SECOND_NS
+        )
+        # A new handle of a domain that ticked answers its first call at once.
+        fresh = await clock.for_node(domain.node_runner)
+        assert await asyncio.wait_for(fresh.next_tick(), DELIVERY_TIMEOUT_S) == (
+            FIRST_TICK_NS + 3 * SECOND_NS
+        )
+
+
+@pytest.mark.asyncio
+async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
+    """A step's ``at`` is its grid point on ``monotonic()``'s scale; a point
+    an earlier tick reached and the loop did not take is skipped, and the
+    step after it carries the simulated seconds skipped as ``late``."""
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        steps = node_clock.steps(0.5)
+        pending = asyncio.ensure_future(steps.next_step())
+        await domain.tick_at(0.5)
+        step = await asyncio.wait_for(pending, DELIVERY_TIMEOUT_S)
+        assert (step.at, step.late) == (0.5, 0.0)
+
+        await domain.tick_at(1.0)
+        await domain.tick_at(1.5)
+        step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert (step.at, step.late) == (1.5, 0.5)
+        assert repr(step) == "Step(at=1.5, late=0.5)"
+
+
+@pytest.mark.asyncio
+async def test_a_publishers_waits_resolve_as_it_commits(tmp_path):
+    """The instance that supplies its domain reads what it committed: its
+    reading moves, and its waits resolve, on its own publish."""
+    async with await peppy_testing.EphemeralRouter.start() as router:
+        binding = clock.ClockBinding.publisher(DOMAIN, CORE_NODE, 1)
+        node_runner = await _runner_with_clock(router, tmp_path, binding)
+        publisher = await clock.ClockPublisher.for_node(node_runner)
+        node_clock = await clock.for_node(node_runner)
+        await publisher.publish(FIRST_TICK_NS)
+        sleep = asyncio.ensure_future(node_clock.sleep_until(1.0))
+        await publisher.publish(FIRST_TICK_NS + SECOND_NS)
+        await asyncio.wait_for(sleep, DELIVERY_TIMEOUT_S)
+        assert node_clock.monotonic() == 1.0

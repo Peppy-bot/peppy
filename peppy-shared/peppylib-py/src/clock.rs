@@ -1,15 +1,19 @@
-//! Python bindings for the `clock` wire types and the high-level
-//! `synchronize` helper.
+//! Python bindings for the `clock` wire types, the high-level
+//! `synchronize` helper and an instance's own clock.
 //!
 //! Mirrors `core_node_api::encoding::clock::{ClockRequest, ClockResponse,
-//! ClockTick}` and `peppylib::clock::{ClockSync, synchronize}`.
+//! ClockTick}` and `peppylib::clock::{ClockSync, synchronize, PeppyClock,
+//! Steps, Step}`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use core_node_api::encoding::{ClockRequest, ClockResponse, ClockTick};
-use peppylib::clock::{ClockPublisher, ClockSync, PeppyClock, for_node, subscribe, synchronize};
+use peppylib::clock::{
+    ClockPublisher, ClockSync, PeppyClock, Steps, for_node, subscribe, synchronize,
+};
 use peppylib::messaging::Subscription;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tokio::sync::Mutex;
@@ -274,17 +278,156 @@ fn subscribe_clock_py<'py>(
     })
 }
 
-/// User-facing clock handle. Mirrors
-/// [`peppylib::clock::PeppyClock`]: hides whether the node was
-/// launched in wall or sim mode and exposes a sync `now_ns()` for hot paths.
+/// How Python reads a clock's monotonic instants: as seconds, through one
+/// instant and the seconds it reads as.
+#[derive(Debug, Clone, Copy)]
+struct Scale {
+    instant: Instant,
+    secs: f64,
+}
+
+/// The wall scale, `time.monotonic()`'s, paired once per process with the
+/// machine's monotonic clock that a wall [`PeppyClock`] reads.
+static WALL_SCALE: OnceLock<Scale> = OnceLock::new();
+
+/// How many pairings [`Scale::wall`] takes. It keeps the tightest, so a
+/// thread preempted inside one pairing leaves the scale as it is.
+const WALL_PAIRINGS: usize = 8;
+
+impl Scale {
+    /// `time.monotonic()`'s scale, from the tightest of [`WALL_PAIRINGS`]
+    /// pairings.
+    fn wall(py: Python<'_>) -> PyResult<Self> {
+        if let Some(scale) = WALL_SCALE.get() {
+            return Ok(*scale);
+        }
+        let monotonic = py.import("time")?.getattr("monotonic")?;
+        let pairings = (0..WALL_PAIRINGS)
+            .map(|_| Self::wall_pairing(&monotonic))
+            .collect::<PyResult<Vec<_>>>()?;
+        let tightest = pairings
+            .into_iter()
+            .min_by_key(|(bracket, _)| *bracket)
+            .map(|(_, scale)| scale)
+            .expect("WALL_PAIRINGS takes at least one pairing");
+        Ok(*WALL_SCALE.get_or_init(|| tightest))
+    }
+
+    /// One reading of `time.monotonic()` taken between two readings of the
+    /// machine's monotonic clock, paired with their midpoint, and the span
+    /// between those two readings.
+    fn wall_pairing(monotonic: &Bound<'_, PyAny>) -> PyResult<(Duration, Self)> {
+        let before = Instant::now();
+        let secs = monotonic.call0()?.extract::<f64>()?;
+        let bracket = before.elapsed();
+        Ok((
+            bracket,
+            Self {
+                instant: before + bracket / 2,
+                secs,
+            },
+        ))
+    }
+
+    /// The scale of `clock`: seconds since its domain's origin, or `wall`.
+    fn of(clock: &PeppyClock, wall: Self) -> Self {
+        clock.origin().map_or(wall, |origin| Self {
+            instant: origin,
+            secs: 0.0,
+        })
+    }
+
+    /// The seconds `instant` reads as.
+    fn secs(self, instant: Instant) -> f64 {
+        match instant.checked_duration_since(self.instant) {
+            Some(after) => self.secs + after.as_secs_f64(),
+            None => self.secs - self.instant.duration_since(instant).as_secs_f64(),
+        }
+    }
+
+    /// The instant a deadline of `secs` stands for. A deadline at or before
+    /// the scale's own instant stands for that instant, which every reading
+    /// of the clock has reached.
+    fn deadline(self, secs: f64) -> PyResult<Instant> {
+        if !secs.is_finite() {
+            return Err(PyValueError::new_err(format!(
+                "deadline_s must be a finite number of seconds, got {secs}"
+            )));
+        }
+        if secs <= self.secs {
+            return Ok(self.instant);
+        }
+        Duration::try_from_secs_f64(secs - self.secs)
+            .ok()
+            .and_then(|after| self.instant.checked_add(after))
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("deadline_s {secs} lies beyond the clock's range"))
+            })
+    }
+}
+
+/// The one pending wait of a handle whose waits move its place in time: the
+/// next tick of a clock, the next step of a loop.
+#[derive(Debug, Default)]
+struct OneWait {
+    pending: Option<Py<PyAny>>,
+}
+
+impl OneWait {
+    /// Starts the wait `wait` builds, or raises `RuntimeError` with `refusal`
+    /// while the previous one has not finished. A cancelled wait has
+    /// finished.
+    fn start<'py>(
+        &mut self,
+        py: Python<'py>,
+        refusal: &'static str,
+        wait: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(pending) = &self.pending
+            && !pending
+                .bind(py)
+                .call_method0(pyo3::intern!(py, "done"))?
+                .is_truthy()?
+        {
+            return Err(PyRuntimeError::new_err(refusal));
+        }
+        let started = wait()?;
+        self.pending = Some(started.clone().unbind());
+        Ok(started)
+    }
+}
+
+/// The instance's own clock. Mirrors [`peppylib::clock::PeppyClock`]: the
+/// time to stamp a message with, the monotonic reading behavior times itself
+/// on, in seconds, and the waits on that reading. Every handle of a node
+/// reads the node's one clock.
 ///
-/// Build via [`clock_for_node_py`]. A consumer opens its domain's
-/// subscription up front so subsequent `now_ns()` reads from the in-memory
-/// cache; a publisher reads what it last committed.
+/// `monotonic()` is on `time.monotonic()`'s scale under wall time and counts
+/// the seconds of simulated time passed since a domain's first tick, `0.0`
+/// before it. A wait in a domain resolves at a tick. `next_tick` moves this
+/// handle's place in the ticks, so one task waits on it at a time; another
+/// task takes a handle of its own from `peppygen.clock.init` or [`for_node`].
+///
+/// Build via [`clock_for_node_py`].
 #[derive(Debug)]
 #[pyclass(name = "PeppyClock")]
 pub struct PyPeppyClock {
-    inner: PeppyClock,
+    clock: PeppyClock,
+    /// The handle whose place `next_tick` moves.
+    ticks: Arc<Mutex<PeppyClock>>,
+    next_tick_wait: OneWait,
+    scale: Scale,
+}
+
+impl PyPeppyClock {
+    fn new(clock: PeppyClock, wall: Scale) -> Self {
+        Self {
+            ticks: Arc::new(Mutex::new(clock.clone())),
+            next_tick_wait: OneWait::default(),
+            scale: Scale::of(&clock, wall),
+            clock,
+        }
+    }
 }
 
 #[pymethods]
@@ -293,7 +436,155 @@ impl PyPeppyClock {
     /// instance's own clock. Raises `RuntimeError` if its domain has not
     /// ticked yet.
     fn now_ns(&self) -> PyResult<u64> {
-        self.inner.now_ns().map_err(to_py_err)
+        self.clock.now_ns().map_err(to_py_err)
+    }
+
+    /// `now_ns` in seconds since the Unix epoch, the type a message's `time`
+    /// field carries. Raises as `now_ns` does.
+    fn now(&self) -> PyResult<f64> {
+        let now = self.clock.now().map_err(to_py_err)?;
+        Ok(now
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock's time is a span after the Unix epoch")
+            .as_secs_f64())
+    }
+
+    /// The `monotonic()` reading of a simulated domain before its first
+    /// tick, `0.0`, or `None` under wall time.
+    fn origin(&self) -> Option<f64> {
+        self.clock.origin().map(|origin| self.scale.secs(origin))
+    }
+
+    /// The monotonic reading, in seconds: `time.monotonic()` under wall
+    /// time, the simulated seconds passed since the first tick in a domain.
+    /// It never runs backwards.
+    fn monotonic(&self) -> f64 {
+        self.scale.secs(self.clock.monotonic())
+    }
+
+    /// Wait until `monotonic()` reaches `deadline_s`. In a domain it resolves
+    /// at the first tick that brings the reading within a microsecond of the
+    /// deadline. Raises `ValueError` on a deadline that is not finite.
+    fn sleep_until<'py>(&self, py: Python<'py>, deadline_s: f64) -> PyResult<Bound<'py, PyAny>> {
+        let deadline = self.scale.deadline(deadline_s)?;
+        let clock = self.clock.clone();
+        future_into_py_unit(py, async move {
+            clock.sleep_until(deadline).await;
+            Ok(())
+        })
+    }
+
+    /// Wait until the clock has time to give: at once under wall time and in
+    /// a domain that has ticked, else at the domain's first tick.
+    fn started<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let clock = self.clock.clone();
+        future_into_py_unit(py, async move {
+            clock.started().await;
+            Ok(())
+        })
+    }
+
+    /// How many ticks so far came before the tick before them: `0` under
+    /// wall time.
+    fn steps_back(&self) -> u64 {
+        self.clock.steps_back()
+    }
+
+    /// Wait for the domain's next tick and answer its time in nanoseconds,
+    /// whether or not it moved the time. A tick that landed since this
+    /// handle last answered answers at once, with the newest tick. Pends
+    /// under wall time, which has no ticks. Raises `RuntimeError` while
+    /// another task waits on this handle's `next_tick`.
+    fn next_tick<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let ticks = Arc::clone(&self.ticks);
+        self.next_tick_wait.start(
+            py,
+            "another task waits on this clock's next_tick; each task takes a clock of its \
+             own from peppygen.clock.init(node_runner)",
+            || {
+                crate::py_future::future_into_py(py, async move {
+                    Ok::<_, PyErr>(ticks.lock().await.next_tick().await)
+                })
+            },
+        )
+    }
+
+    /// The steps of a loop that runs every `period_s` seconds on this clock.
+    /// Raises `ValueError` on a period that is not a finite number of
+    /// seconds longer than zero.
+    fn steps(&self, period_s: f64) -> PyResult<PySteps> {
+        let steps = Duration::try_from_secs_f64(period_s)
+            .ok()
+            .and_then(|period| self.clock.steps(period).ok())
+            .ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "period_s must be a finite number of seconds longer than zero, got {period_s}"
+                ))
+            })?;
+        Ok(PySteps {
+            steps: Arc::new(Mutex::new(steps)),
+            next_step_wait: OneWait::default(),
+            scale: self.scale,
+        })
+    }
+}
+
+/// The steps of a loop on a [`PyPeppyClock`]. Mirrors
+/// [`peppylib::clock::Steps`]: under wall time `next_step` comes one period
+/// after the step before it, at once with `late` set when that deadline has
+/// passed, and the deadlines start again from then; in a domain each call
+/// takes the next point of the grid the newest tick reached. A cancelled
+/// `next_step` moves nothing.
+#[derive(Debug)]
+#[pyclass(name = "Steps")]
+pub struct PySteps {
+    steps: Arc<Mutex<Steps>>,
+    next_step_wait: OneWait,
+    scale: Scale,
+}
+
+#[pymethods]
+impl PySteps {
+    /// Wait for the loop's next [`PyStep`]. Raises `RuntimeError` while
+    /// another task waits on these steps.
+    fn next_step<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let steps = Arc::clone(&self.steps);
+        let scale = self.scale;
+        self.next_step_wait.start(
+            py,
+            "another task waits on these steps' next_step; each loop takes steps of its own \
+             from clock.steps(period_s)",
+            || {
+                crate::py_future::future_into_py(py, async move {
+                    let step = steps.lock().await.next_step().await;
+                    Ok::<_, PyErr>(PyStep {
+                        at: scale.secs(step.at),
+                        late: step.late.as_secs_f64(),
+                    })
+                })
+            },
+        )
+    }
+}
+
+/// One step of a loop. Mirrors [`peppylib::clock::Step`].
+#[pyclass(name = "Step", frozen)]
+#[derive(Debug, Clone, Copy)]
+pub struct PyStep {
+    /// The time the step stands for, in seconds on its clock's `monotonic()`
+    /// scale.
+    #[pyo3(get)]
+    at: f64,
+    /// How far past its point the loop took the step, in seconds: `0.0` for
+    /// a step on time.
+    #[pyo3(get)]
+    late: f64,
+}
+
+#[pymethods]
+impl PyStep {
+    fn __repr__(&self) -> String {
+        format!("Step(at={:?}, late={:?})", self.at, self.late)
     }
 }
 
@@ -306,9 +597,10 @@ fn clock_for_node_py<'py>(
     node_runner: &PyNodeRunner,
 ) -> PyResult<Bound<'py, PyAny>> {
     let runner = Arc::clone(&node_runner.inner);
+    let wall = Scale::wall(py)?;
     crate::py_future::future_into_py(py, async move {
         let clock = for_node(&runner).await.map_err(to_py_err)?;
-        Ok(PyPeppyClock { inner: clock })
+        Ok(PyPeppyClock::new(clock, wall))
     })
 }
 
@@ -440,6 +732,8 @@ pub(crate) fn register_into(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyClockSync>()?;
     module.add_class::<PyClockSubscription>()?;
     module.add_class::<PyPeppyClock>()?;
+    module.add_class::<PySteps>()?;
+    module.add_class::<PyStep>()?;
     module.add_class::<PyClockPublisher>()?;
     module.add_class::<PyClockBinding>()?;
     module.add_function(wrap_pyfunction!(synchronize_clock, module)?)?;
