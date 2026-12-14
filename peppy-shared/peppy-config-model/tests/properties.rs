@@ -7,9 +7,11 @@
 //!   name and a copy name when it is at most 63 characters and not `self`; each
 //!   prints back as it is written, and each refuses the empty text.
 //! - A name with one character outside that set is refused by each of them.
-//! - A text with no `/`, `*`, `$`, `#` or `?` is a namespace that prints back
-//!   as it is written, unless it is empty, and one of those characters
-//!   anywhere in it is refused.
+//! - A text that holds no character a wire segment refuses, `@` aside, is a
+//!   namespace that prints back as it is written, unless it is empty; with a
+//!   printable ASCII character added anywhere, honez keeps it a namespace
+//!   exactly when the wire segment rule, `@` aside, does not refuse that
+//!   character.
 //! - Words of lowercase letters and digits that each start with a letter,
 //!   joined by one `_`, are a failure kind name and a mark name when they fit
 //!   in 64 bytes.
@@ -29,7 +31,9 @@
 //! - An array of `8k` items costs `k` times an array of 8 of them, beyond the
 //!   array of none, and 8 scalars cost 8 times the size of their Rust type.
 //! - A pairing `link_id` that holds an ASCII letter or digit is kept trimmed,
-//!   and is refused exactly when it holds `/` or `@`.
+//!   and is refused exactly when it holds a character that a wire segment
+//!   refuses; one with no ASCII letter or digit, such as the sentinels `*`,
+//!   `**` and `_`, is refused by its field.
 //! - The `link_id` of a clock domain is a wire segment that gives back the
 //!   name and the 16 hexadecimal digits of the incarnation of the domain.
 //! - `NodeConfigParser::from_content` returns on any text, arbitrary or an
@@ -57,7 +61,10 @@ use config_test_support::{
 use hegel::TestCase;
 use hegel::generators::{self as gs, PrintableGenerator};
 use indexmap::IndexMap;
-use peppy_config_model::consts::{ALLOWED_CONFIG_CHARS, NODE_CONFIG_FILE, PEPPYGEN_OUTPUT_PATH};
+use peppy_config_model::consts::{
+    ALLOWED_CONFIG_CHARS, NODE_CONFIG_FILE, PEPPYGEN_OUTPUT_PATH, WIRE_SEGMENT_RESERVED_CHARS,
+    wire_segment_reserved_char,
+};
 use peppy_config_model::duration::{saturating_millis, saturating_nanos};
 use peppy_config_model::failure_kind::FailureKindName;
 use peppy_config_model::fingerprint::{
@@ -106,6 +113,28 @@ fn with_inserted(tc: &TestCase, text: &str, inserted: char) -> String {
     let at = tc.draw(gs::integers::<usize>().max_value(chars.len()));
     chars.insert(at, inserted);
     chars.into_iter().collect()
+}
+
+/// The longest drawn namespace or `link_id` text.
+const MAX_DRAWN_TEXT: usize = 12;
+
+/// Texts of `min_size` to `max_size` characters with none of `excluded`:
+/// printable ASCII, where the characters that the wire rules name sit, or
+/// any Unicode text.
+#[hegel::composite]
+fn texts_without(tc: &TestCase, excluded: String, min_size: usize, max_size: usize) -> String {
+    let text = if tc.draw(gs::booleans()) {
+        gs::text()
+            .min_codepoint(u32::from(' '))
+            .max_codepoint(u32::from('~'))
+    } else {
+        gs::text()
+    };
+    tc.draw(
+        text.exclude_characters(&excluded)
+            .min_size(min_size)
+            .max_size(max_size),
+    )
 }
 
 /// One character of `set`.
@@ -242,20 +271,25 @@ fn a_name_with_a_character_outside_the_allowed_set_is_refused(tc: TestCase) {
 
 // -- namespaces --
 
-/// The characters that a key expression chunk with no wildcard refuses, by
-/// the honez rule that a namespace is held to: `/` splits chunks, `*` and `$`
-/// open wildcards, and `#` and `?` are reserved.
-const KEY_EXPRESSION_SPECIALS: &str = "/*$#?";
+/// The characters that a key expression chunk with no wildcard refuses: those
+/// that a wire segment refuses, but `@`, which honez accepts and which only
+/// `peppy node run --link KEY@TARGET` and `peppy stack launch --place
+/// NAME@CORE_NODE` split on. A namespace is held to the rule of honez itself,
+/// so the namespace property ties the wire segment rule to it.
+fn key_expression_reserved_chars() -> String {
+    WIRE_SEGMENT_RESERVED_CHARS
+        .chars()
+        .filter(|c| *c != '@')
+        .collect()
+}
 
 #[hegel::test]
 fn a_namespace_is_one_key_expression_chunk_with_no_wildcard(tc: TestCase) {
     let text = if tc.draw(gs::weighted_booleans(RESERVED_VALUE_CHANCE)) {
         LOCAL_NAMESPACE.to_owned()
     } else {
-        tc.draw(
-            gs::text()
-                .exclude_characters(&format!("{KEY_EXPRESSION_SPECIALS}{UNREADABLE_IN_JSON5}")),
-        )
+        let excluded = format!("{}{UNREADABLE_IN_JSON5}", key_expression_reserved_chars());
+        tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT))
     };
     match Namespace::parse(&text) {
         Ok(namespace) => {
@@ -269,10 +303,18 @@ fn a_namespace_is_one_key_expression_chunk_with_no_wildcard(tc: TestCase) {
         }
     }
 
-    let special = tc.draw(characters_of(KEY_EXPRESSION_SPECIALS));
-    let refused = with_inserted(&tc, &text, special);
-    assert_eq!(Namespace::parse(&refused).unwrap_err().value(), refused);
-    serde_json5::from_str::<Namespace>(&json_string(&refused)).unwrap_err();
+    let reserved = key_expression_reserved_chars();
+    for character in ' '..='~' {
+        let holding = with_inserted(&tc, &text, character);
+        match Namespace::parse(&holding) {
+            Ok(_) => assert!(!reserved.contains(character), "{holding:?}"),
+            Err(refusal) => {
+                assert!(reserved.contains(character), "{refusal}");
+                assert_eq!(refusal.value(), holding);
+                serde_json5::from_str::<Namespace>(&json_string(&holding)).unwrap_err();
+            }
+        }
+    }
 }
 
 // -- word names --
@@ -876,23 +918,17 @@ fn emitted_formats(interfaces: &Interfaces) -> Vec<&MessageFormat> {
         .collect()
 }
 
-/// The characters that a wire segment refuses: `/` joins segments and `@`
-/// splits `--bind KEY@VALUE`.
-const WIRE_SEPARATORS: &str = "/@";
-
 /// The ASCII letters and digits, one of which a pairing slot `link_id` holds.
 const ASCII_ALPHANUMERICS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-/// A pairing slot `link_id` as a document writes it: text with no `/` or
-/// `@` that holds an ASCII letter or digit, between drawn whitespace.
+/// A pairing slot `link_id` as a document writes it: text with no character
+/// that a wire segment refuses, which holds an ASCII letter or digit, between
+/// drawn whitespace.
 #[hegel::composite]
 fn pairing_link_ids(tc: &TestCase) -> String {
     let alphanumeric = tc.draw(characters_of(ASCII_ALPHANUMERICS));
-    let text = tc.draw(
-        gs::text()
-            .exclude_characters(&format!("{WIRE_SEPARATORS}{UNREADABLE_IN_JSON5}"))
-            .max_size(8),
-    );
+    let excluded = format!("{WIRE_SEGMENT_RESERVED_CHARS}{UNREADABLE_IN_JSON5}");
+    let text = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
     let core = with_inserted(tc, &text, alphanumeric);
     let padding = || gs::text().alphabet(" \t\n").max_size(2);
     format!("{}{core}{}", tc.draw(padding()), tc.draw(padding()))
@@ -924,12 +960,20 @@ fn a_pairing_link_id_is_refused_exactly_when_it_is_not_a_wire_segment(tc: TestCa
         [written.trim()]
     );
 
-    let separator = tc.draw(characters_of(WIRE_SEPARATORS));
-    let unsafe_link_id = with_inserted(&tc, &written, separator);
+    let reserved = tc.draw(characters_of(WIRE_SEGMENT_RESERVED_CHARS));
+    let unsafe_link_id = with_inserted(&tc, &written, reserved);
     assert_matches!(
         NodeConfigParser::from_content(&pairing_config_text(&unsafe_link_id, observer)),
-        Err(ConfigError::Parsing(ParsingError::PairingSentinelLinkId(refused)))
-            if refused == unsafe_link_id.trim()
+        Err(ConfigError::Parsing(ParsingError::PairingLinkIdReservedChar { link_id, reserved: refused }))
+            if link_id == unsafe_link_id.trim() && refused == reserved
+    );
+
+    let excluded = format!("{ASCII_ALPHANUMERICS}{UNREADABLE_IN_JSON5}");
+    let no_letter_or_digit = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
+    assert_matches!(
+        NodeConfigParser::from_content(&pairing_config_text(&no_letter_or_digit, observer)),
+        Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message)))
+            if message.contains(".link_id")
     );
 }
 
@@ -959,10 +1003,7 @@ fn the_link_id_of_a_clock_domain_is_a_wire_segment_of_its_name_and_incarnation(t
         ClockIncarnation::try_from(incarnation).expect("in range"),
     );
     let link_id = domain.link_id();
-    assert!(
-        !link_id.contains(|c| WIRE_SEPARATORS.contains(c)),
-        "{link_id}"
-    );
+    assert_eq!(wire_segment_reserved_char(&link_id), None, "{link_id}");
     let (written_name, hex) = link_id.rsplit_once('_').expect("a name and an incarnation");
     assert_eq!(written_name, name.as_str());
     assert_eq!(hex.len(), INCARNATION_HEX_DIGITS, "{link_id}");

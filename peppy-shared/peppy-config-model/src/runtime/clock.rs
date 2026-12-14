@@ -308,16 +308,15 @@ mod tests {
         assert_eq!(robot.link_id(), "robot_0000000000001234");
     }
 
-    /// The `link_id` lands in a honez key segment, which forbids `/` and `@`
-    /// and reserves `_` on its own. The rendering must never produce one.
+    /// The `link_id` lands in a wire segment, which holds no character of
+    /// [`crate::consts::WIRE_SEGMENT_RESERVED_CHARS`] and is neither empty
+    /// nor the default-link_id sentinel `_`.
     #[test]
     fn a_link_id_is_a_usable_wire_segment() {
         let link_id = domain("robot", "cn-sim", ClockIncarnation::MAX).link_id();
-        assert!(!link_id.contains('/'));
-        assert!(!link_id.contains('@'));
+        assert_eq!(crate::consts::wire_segment_reserved_char(&link_id), None);
         assert!(!link_id.is_empty());
-        assert_ne!(link_id, "_");
-        assert_ne!(link_id, "*");
+        assert_ne!(link_id, crate::consts::DEFAULT_LINK_ID_SENTINEL);
     }
 
     /// A name is one timeline per machine and per lifetime: the same name on

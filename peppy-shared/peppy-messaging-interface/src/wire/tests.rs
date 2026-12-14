@@ -60,25 +60,45 @@ fn contract_new_rejects_reserved_sentinel() {
 #[test]
 fn segment_try_from_rejects_at_sign() {
     let err = Segment::try_from("foo@bar").unwrap_err();
-    assert_matches!(err, SegmentError::ContainsAt(s) if s == "foo@bar");
+    assert_matches!(err, SegmentError::ReservedChar { segment, reserved: '@' } if segment == "foo@bar");
 }
 
 #[test]
 fn segment_try_link_id_rejects_at_sign() {
     let err = Segment::try_link_id("cam@a").unwrap_err();
-    assert_matches!(err, SegmentError::ContainsAt(s) if s == "cam@a");
+    assert_matches!(err, SegmentError::ReservedChar { segment, reserved: '@' } if segment == "cam@a");
 }
 
 #[test]
 fn segment_try_link_id_still_rejects_slash_and_wildcards() {
     assert_matches!(
         Segment::try_link_id("a/b"),
-        Err(SegmentError::ContainsSlash(_))
+        Err(SegmentError::ReservedChar { reserved: '/', .. })
     );
     assert_matches!(
         Segment::try_link_id("*"),
         Err(SegmentError::ReservedSentinel(_))
     );
+}
+
+/// A segment refuses each character of the wire-segment rule, the rule the
+/// config parser holds a pairing `link_id` to, wherever it sits.
+#[test]
+fn segment_refuses_each_character_of_the_shared_wire_segment_rule() {
+    for reserved in config::consts::WIRE_SEGMENT_RESERVED_CHARS.chars() {
+        for segment in [
+            format!("{reserved}arm"),
+            format!("ar{reserved}m"),
+            format!("arm{reserved}"),
+        ] {
+            let expected = SegmentError::ReservedChar {
+                segment: segment.clone(),
+                reserved,
+            };
+            assert_eq!(Segment::try_from(segment.as_str()), Err(expected.clone()));
+            assert_eq!(Segment::try_link_id(&segment), Err(expected));
+        }
+    }
 }
 
 // ─── SenderTarget ─────────────────────────────────────────────────────────
@@ -196,25 +216,37 @@ fn caller_senders_check_their_own_core_node_then_the_target_then_the_name() {
             "caller@core",
             Some(&invalid_core_node),
             "ping",
-            SegmentError::ContainsAt("caller@core".to_string()),
+            SegmentError::ReservedChar {
+                segment: "caller@core".to_string(),
+                reserved: '@',
+            },
         ),
         (
             "caller_core",
             Some(&invalid_core_node),
             "bad/name",
-            SegmentError::ContainsSlash("bad/core".to_string()),
+            SegmentError::ReservedChar {
+                segment: "bad/core".to_string(),
+                reserved: '/',
+            },
         ),
         (
             "caller_core",
             Some(&invalid_instance_id),
             "bad/name",
-            SegmentError::ContainsAt("bad@inst".to_string()),
+            SegmentError::ReservedChar {
+                segment: "bad@inst".to_string(),
+                reserved: '@',
+            },
         ),
         (
             "caller_core",
             None,
             "bad/name",
-            SegmentError::ContainsSlash("bad/name".to_string()),
+            SegmentError::ReservedChar {
+                segment: "bad/name".to_string(),
+                reserved: '/',
+            },
         ),
     ];
 

@@ -5,14 +5,18 @@
 //! `wire::honez_format`.
 
 use crate::call_proof::CallSigning;
+use config::consts::wire_segment_reserved_char;
 use config::runtime::ProducerRef;
 use std::fmt;
 
 /// A validated keyexpr segment. The wire format builds keyexprs by joining
-/// segments with `/`, so a segment must be non-empty, contain no `/`, and not
-/// collide with the reserved sentinels (`*`, `**`, `_`) used by the wire format
-/// for wildcard positions. `@` is also forbidden so the CLI's `--bind KEY@VALUE`
-/// parser stays unambiguous.
+/// segments with `/`, so a segment is non-empty, holds none of the characters
+/// a wire segment refuses (`config::consts::WIRE_SEGMENT_RESERVED_CHARS`: `/`
+/// joins segments, `@` splits the `KEY@TARGET` of `peppy node run --link` and
+/// the `NAME@CORE_NODE` of `peppy stack launch --place`, and honez refuses
+/// `*`, `$`, `#` and `?` in a chunk that is not a wildcard),
+/// and does not collide with the reserved sentinels (`*`, `**`, `_`) used by
+/// the wire format for wildcard positions.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Segment(String);
 
@@ -34,10 +38,10 @@ impl Segment {
     /// `link_id` default `_` alongside user-supplied `link_ids`. It rejects
     /// `*` / `**`, so a publisher can never advertise itself on a wildcard.
     pub fn try_link_id(s: &str) -> Result<Self, SegmentError> {
-        validate_segment_chars(s)?;
         if matches!(s, "*" | "**") {
             return Err(SegmentError::ReservedSentinel(s.to_string()));
         }
+        validate_segment_chars(s)?;
         Ok(Self(s.to_string()))
     }
 
@@ -89,10 +93,10 @@ impl TryFrom<&str> for Segment {
     type Error = SegmentError;
 
     fn try_from(s: &str) -> Result<Self, SegmentError> {
-        validate_segment_chars(s)?;
         if is_reserved_sentinel(s) {
             return Err(SegmentError::ReservedSentinel(s.to_string()));
         }
+        validate_segment_chars(s)?;
         Ok(Self(s.to_string()))
     }
 }
@@ -103,21 +107,22 @@ fn is_reserved_sentinel(s: &str) -> bool {
     matches!(s, "*" | "**") || s == DEFAULT_LINK_ID
 }
 
-/// Shared char-level validation: non-empty, no `/`, no `@`. The reserved
-/// sentinel check differs between [`Segment::try_link_id`] (rejects only
-/// `*`/`**`) and [`Segment::try_from`] (also rejects `_`), so callers
-/// apply that check separately.
+/// Shared char-level validation: non-empty, and no character that
+/// [`wire_segment_reserved_char`] finds, the rule the config parser holds a
+/// pairing `link_id` to as well. The reserved sentinel check differs between
+/// [`Segment::try_link_id`] (rejects only `*`/`**`) and [`Segment::try_from`]
+/// (also rejects `_`), so callers apply that check first, on its own.
 fn validate_segment_chars(s: &str) -> Result<(), SegmentError> {
     if s.is_empty() {
         return Err(SegmentError::Empty);
     }
-    if s.contains('/') {
-        return Err(SegmentError::ContainsSlash(s.to_string()));
-    }
-    if s.contains('@') {
-        return Err(SegmentError::ContainsAt(s.to_string()));
-    }
-    Ok(())
+    let Some(reserved) = wire_segment_reserved_char(s) else {
+        return Ok(());
+    };
+    Err(SegmentError::ReservedChar {
+        segment: s.to_string(),
+        reserved,
+    })
 }
 
 impl TryFrom<String> for Segment {
@@ -139,8 +144,12 @@ impl fmt::Display for Segment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SegmentError {
     Empty,
-    ContainsSlash(String),
-    ContainsAt(String),
+    /// The segment holds `reserved`, a character that a wire segment cannot
+    /// hold.
+    ReservedChar {
+        segment: String,
+        reserved: char,
+    },
     ReservedSentinel(String),
 }
 
@@ -148,11 +157,11 @@ impl fmt::Display for SegmentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("keyexpr segment must not be empty"),
-            Self::ContainsSlash(s) => {
-                write!(f, "keyexpr segment '{s}' must not contain '/'")
-            }
-            Self::ContainsAt(s) => {
-                write!(f, "keyexpr segment '{s}' must not contain '@'")
+            Self::ReservedChar { segment, reserved } => {
+                write!(
+                    f,
+                    "keyexpr segment '{segment}' must not contain '{reserved}'"
+                )
             }
             Self::ReservedSentinel(s) => {
                 write!(f, "keyexpr segment '{s}' collides with a reserved sentinel")

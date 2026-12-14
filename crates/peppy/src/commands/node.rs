@@ -165,8 +165,9 @@ fn parse_key_value_arg(s: &str) -> Result<(String, String), String> {
 /// pairing peer or an observed source that plays the role through more than one
 /// slot). Splits on the first `@`; both halves must be non-empty. KEY and the
 /// optional target `/<link_id>` are validated as wire segments via the strict
-/// `pmi::Segment::try_from`, which rejects empty, `/`, `@`, `*`, `**`, and the
-/// reserved sentinel `_`. The instance part is left free-form for the
+/// `pmi::Segment::try_from`, which rejects an empty segment, one that holds a
+/// character of `config::consts::WIRE_SEGMENT_RESERVED_CHARS`, and the
+/// reserved sentinels `*`, `**` and `_`. The instance part is left free-form for the
 /// daemon-side validators to resolve against the stack. The slot KIND is not
 /// known here (it needs the manifest), so classification is deferred to
 /// validation.

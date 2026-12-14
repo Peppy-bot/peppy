@@ -3,7 +3,7 @@ use super::types::{
 };
 use crate::{
     common::ParameterSchema,
-    consts::normalize_tag,
+    consts::{normalize_tag, wire_segment_reserved_char},
     error::{ParsingError, Result},
     internal::fingerprint::ManifestFingerprint,
     parsing::read_non_empty_file,
@@ -26,9 +26,13 @@ use std::path::Path;
 ///   the one scope of that interface that the instance has.
 /// - Rejects pairing `link_ids` that are not wire-safe segments. A participant
 ///   slot `link_id` is stamped verbatim into the producer-side `link_id` segment
-///   of every publish keyexpr, so it must be wire-safe. An observer `link_id` is
-///   a local resolution name only (never stamped on the wire), but it is held
-///   to the same rule so both pairing forms share one parser.
+///   of every publish keyexpr, so it holds no character that a wire segment
+///   refuses ([`wire_segment_reserved_char`], the rule `pmi::wire::Segment`
+///   applies too). The field deserializer refuses a `link_id` with no ASCII
+///   letter or digit before this check, which covers the wire sentinels `*`,
+///   `**` and `_`. An observer `link_id` is a local resolution name only (never
+///   stamped on the wire), but it is held to the same rule so both pairing
+///   forms share one parser.
 /// - Rejects duplicate `(name, tag)` pairs in `manifest.implements`
 ///   (including tag-sanitization collisions like `v1` vs `v-1`): wire keys
 ///   embed only `contract/{name}/{tag}` plus the `_` sentinel link slot, so
@@ -45,8 +49,12 @@ fn validate_manifest_links(manifest: &Manifest) -> Result<()> {
 
     if let Some(depends_on) = &manifest.depends_on {
         for link_id in depends_on.pairing_link_ids() {
-            if !is_wire_safe_link_id(link_id) {
-                return Err(ParsingError::PairingSentinelLinkId(link_id.to_owned()).into());
+            if let Some(reserved) = wire_segment_reserved_char(link_id) {
+                return Err(ParsingError::PairingLinkIdReservedChar {
+                    link_id: link_id.to_owned(),
+                    reserved,
+                }
+                .into());
             }
         }
         validate_daemon_targets(depends_on)?;
@@ -364,18 +372,6 @@ fn disallowed_produced_link_id(
             link_id: link_id.to_owned(),
         },
     }
-}
-
-/// A pairing slot `link_id` travels the wire as a keyexpr segment, so it must
-/// obey the segment rules from `pmi::wire::Segment` (which this crate cannot
-/// name, because pmi depends on this crate): no `/`, no `@`, and not one of the reserved
-/// sentinels (`*`, `**`, and the default-link_id sentinel `_`). Emptiness and
-/// all-punctuation values are already rejected by the field deserializer.
-fn is_wire_safe_link_id(link_id: &str) -> bool {
-    !link_id.contains('/')
-        && !link_id.contains('@')
-        && !matches!(link_id, "*" | "**")
-        && link_id != crate::consts::DEFAULT_LINK_ID_SENTINEL
 }
 
 /// Validates execution constraints.
@@ -1004,23 +1000,17 @@ mod tests {
         }"#;
         let error = parse_error(json5);
         assert_matches!(
-                &error,
-                ParsingError::PairingSentinelLinkId(id) if id == "ctrl@home",
-            "expected PairingSentinelLinkId(\"ctrl@home\"), got: {error:?}"
+            &error,
+            ParsingError::PairingLinkIdReservedChar { link_id, reserved: '@' }
+                if link_id == "ctrl@home",
+            "expected PairingLinkIdReservedChar for \"ctrl@home\", got: {error:?}"
         );
-    }
-
-    #[test]
-    fn is_wire_safe_link_id_rejects_each_reserved_shape() {
-        // Direct coverage of every branch: separator, addressing marker,
-        // reserved keyexpr sentinels, default-link_id sentinel.
-        for unsafe_id in ["a/b", "ctrl@home", "*", "**", "_"] {
-            assert!(
-                !is_wire_safe_link_id(unsafe_id),
-                "{unsafe_id:?} must be rejected as wire-unsafe"
-            );
-        }
-        assert!(is_wire_safe_link_id("controller"));
+        assert_eq!(
+            error.to_string(),
+            "Pairing link_id `ctrl@home` in manifest.depends_on.pairings or \
+             manifest.depends_on.pairing_observers holds `@`, which the producer-side link_id \
+             segment on the wire cannot hold: write the link_id without any of `/@*$#?`"
+        );
     }
 
     #[test]

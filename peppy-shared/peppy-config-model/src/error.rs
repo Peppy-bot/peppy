@@ -358,9 +358,10 @@ pub enum ParsingError {
         second: String,
     },
     #[error(
-        "Pairing link_id `{0}` in manifest.depends_on.pairings or manifest.depends_on.pairing_observers is not a valid wire segment (must not contain '/' or '@', and must not collide with a reserved sentinel): pairing slot link_ids appear on the wire as the producer-side link_id segment"
+        "Pairing link_id `{link_id}` in manifest.depends_on.pairings or manifest.depends_on.pairing_observers holds `{reserved}`, which the producer-side link_id segment on the wire cannot hold: write the link_id without any of `{reserved_chars}`",
+        reserved_chars = crate::consts::WIRE_SEGMENT_RESERVED_CHARS
     )]
-    PairingSentinelLinkId(String),
+    PairingLinkIdReservedChar { link_id: String, reserved: char },
     #[error(
         "Duplicate producer `{instance_id}@{core_node}` in a slot's bound set: a producer is a member of a slot once"
     )]
