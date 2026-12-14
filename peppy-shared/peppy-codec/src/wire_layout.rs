@@ -136,7 +136,7 @@ impl StructLayout {
     /// does, compiles it and reads back where the compiler placed each
     /// field. `schema_name` seeds the file id of the schema.
     pub fn of(schema_name: &str, format: &MessageFormat) -> Result<Self> {
-        let compiled = MessageSchema::render(schema_name, format).compile()?;
+        let compiled = MessageSchema::render(schema_name, format)?.compile()?;
         let nodes = SchemaNodes::from_request(compiled.request()?)?;
         let root = nodes.struct_node(nodes.root_message_id()?)?;
         layout_struct(&nodes, root, &format.0, "")

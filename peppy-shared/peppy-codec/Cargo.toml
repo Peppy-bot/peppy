@@ -68,6 +68,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # The property tests over drawn message formats: the round trip of their
 # values, and decoding drawn and corrupted bytes.
 hegeltest = { workspace = true }
+# The generators of the message formats that the property tests draw.
+config-test-support = { path = "../config-test-support", features = ["generators"] }
 
 [[bench]]
 name = "frames"

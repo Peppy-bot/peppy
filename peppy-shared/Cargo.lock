@@ -3166,6 +3166,7 @@ dependencies = [
  "build-helpers",
  "capnp",
  "capnpc",
+ "config-test-support",
  "dirs 7.0.0",
  "hegeltest",
  "image",

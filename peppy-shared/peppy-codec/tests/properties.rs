@@ -10,29 +10,35 @@
 //! - The encoding of a format that declares each `time` as the struct a time
 //!   is on the wire, `{ sec: "i64", nsec: "u32" }`, decodes as the format of
 //!   times exactly when each of its nanoseconds is below a second.
+//! - A drawn format lays out exactly when no two sibling names render to one
+//!   name of the schema, and the layout of one that holds such siblings
+//!   names two of them and their schema name.
 //!
 //! A drawn format is the JSON of a format as a contract writes it. The test
 //! parses it and lays it out through the Cap'n Proto compiler, as a caller of
 //! the codec does.
 
 use config::node::{MessageFormat, PrimitiveSchema, SchemaType, TypeToken};
+use config_test_support::{FieldNames, parsed_format};
 use hegel::TestCase;
-use hegel::generators::{self as gs, PrintableGenerator};
+use hegel::generators::{self as gs, Generator, PrintableGenerator};
 use indexmap::IndexMap;
 use peppy_codec::MessageCodec;
+use peppy_codec::schema::{capnp_field_name, join_path};
 use peppy_codec::value::{bytes_to_base64, float_to_json, time_to_rfc3339, value_time};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::fmt::{self, Debug};
 use std::time::{Duration, UNIX_EPOCH};
 
-/// Objects nest at most this deep below the root of a drawn format.
-const MAX_NESTING: usize = 2;
-/// The most fields an object of a drawn format holds.
+/// The most names drawn for one object of a format, before their twins.
 const MAX_FIELDS: usize = 4;
-/// The most items a drawn array holds, and the longest fixed length.
+/// The most items of a drawn value of an array with no `$length`.
 const MAX_ITEMS: usize = 4;
 /// The most characters of a drawn string and bytes of a drawn blob.
 const MAX_TEXT: usize = 16;
+/// The most characters of a drawn field name.
+const MAX_NAME: usize = 6;
 /// The longest drawn input of a decoding property.
 const MAX_DRAWN_BYTES: usize = 256;
 /// The most bytes a corruption flips.
@@ -48,32 +54,6 @@ const SEGMENT_TABLE_BYTES: usize = 2 * size_of::<u32>();
 const CUT_SHARE: f64 = 0.2;
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
-/// Every token of the format language.
-const TOKENS: [TypeToken; 14] = [
-    TypeToken::Bool,
-    TypeToken::String,
-    TypeToken::Bytes,
-    TypeToken::Time,
-    TypeToken::U8,
-    TypeToken::U16,
-    TypeToken::U32,
-    TypeToken::U64,
-    TypeToken::I8,
-    TypeToken::I16,
-    TypeToken::I32,
-    TypeToken::I64,
-    TypeToken::F32,
-    TypeToken::F64,
-];
-
-/// The form of a drawn field.
-#[derive(Debug, Clone, Copy)]
-enum Shape {
-    Token,
-    Array,
-    Object,
-}
-
 /// Where the input of a decoding property comes from.
 #[derive(Debug, Clone, Copy)]
 enum Origin {
@@ -82,117 +62,116 @@ enum Origin {
     OtherFormat,
 }
 
-/// Field names: lowercase words joined by `_`, over a short alphabet, so
-/// sibling names share words often. A name starts with a letter: the
-/// rendered schema gives a name that starts with a digit a leading `_`,
-/// which the Cap'n Proto compiler refuses.
+/// Field names: every name the format parser takes inside an object, which
+/// is a text whose first ASCII letter or digit is an ASCII letter and that
+/// does not start with the `$` of a modifier. Three sources mix: any
+/// short text after an ASCII letter and a few separators; short texts over
+/// `a`, `b`, `1` and `_`, so sibling names often differ in an `_` alone; and
+/// the names of the file-level structs of a rendered schema, `message` and
+/// `timestamp`. The parser judges each drawn name.
 fn names() -> impl PrintableGenerator<String> {
-    gs::from_regex("[ab][ab1]?(_[ab1]{1,2}){0,2}").fullmatch(true)
+    hegel::one_of!(
+        letter_led_texts(),
+        gs::text().alphabet("ab1_").min_size(1).max_size(MAX_NAME),
+        gs::sampled_from(vec!["message".to_string(), "timestamp".to_string()]),
+    )
+    .filter(|name: &String| !name.starts_with('$') && parses_as_a_field_name(name))
 }
 
-/// The key that sibling names keep distinct: the name without its
-/// underscores. The rendered schema names the struct of an object field by
-/// its name without underscores, and two structs of one name do not compile.
+/// Short texts whose first ASCII letter or digit is a drawn ASCII letter,
+/// after up to two separators and before any text.
+#[hegel::composite]
+fn letter_led_texts(tc: &TestCase) -> String {
+    let separators = tc.draw(gs::text().alphabet("_- .").max_size(2));
+    let letter = tc.draw(gs::sampled_from(
+        ('a'..='z').chain('A'..='Z').collect::<Vec<char>>(),
+    ));
+    let rest = tc.draw(gs::text().max_size(MAX_NAME));
+    format!("{separators}{letter}{rest}")
+}
+
+/// Whether the format parser takes `name` as the name of a field.
+fn parses_as_a_field_name(name: &str) -> bool {
+    let format = Map::from_iter([(name.to_owned(), Value::from("u8"))]);
+    serde_json::from_value::<MessageFormat>(Value::Object(format)).is_ok()
+}
+
+/// The key that sibling names keep distinct: their name in the rendered
+/// schema. Two fields of one schema name are one name twice in a struct,
+/// which the layout refuses.
 fn sibling_key(name: &str) -> String {
-    name.replace('_', "")
+    capnp_field_name(name)
 }
 
-/// The fields of one object of a drawn format, with distinct sibling keys.
+/// `name` with an `_` inserted at a drawn position: the name of a sibling
+/// that differs from it in an `_` alone.
 #[hegel::composite]
-fn field_maps(tc: &TestCase, nesting: usize, min_fields: usize) -> Map<String, Value> {
-    let names = tc.draw(
-        gs::vecs(names())
-            .min_size(min_fields)
-            .max_size(MAX_FIELDS)
-            .unique_by(|name: &String| sibling_key(name)),
-    );
-    names
-        .into_iter()
-        .map(|name| (name, tc.draw(fields(nesting))))
-        .collect()
-}
-
-#[hegel::composite]
-fn fields(tc: &TestCase, nesting: usize) -> Value {
-    let shapes: &[Shape] = if nesting < MAX_NESTING {
-        &[Shape::Token, Shape::Array, Shape::Object]
-    } else {
-        &[Shape::Token, Shape::Array]
-    };
-    match tc.draw(gs::sampled_from(shapes)) {
-        Shape::Token => tc.draw(token_fields()),
-        Shape::Array => tc.draw(array_fields(nesting)),
-        Shape::Object => tc.draw(object_fields(nesting, true)),
-    }
-}
-
-/// A field of one token: the token alone, or a `$type` with an `$optional`
-/// that a token behind a pointer can set.
-#[hegel::composite]
-fn token_fields(tc: &TestCase) -> Value {
-    let token = tc.draw(gs::sampled_from(&TOKENS[..]));
-    if tc.draw(gs::booleans()) {
-        return json!(token);
-    }
-    let optional = !token.is_scalar() && tc.draw(gs::booleans());
-    json!({ "$type": token, "$optional": optional })
-}
-
-/// An array of objects or of any token but `time`, which the layout
-/// refuses. Only an array of scalars takes a `$length`.
-#[hegel::composite]
-fn array_fields(tc: &TestCase, nesting: usize) -> Value {
-    let item_tokens: Vec<TypeToken> = TOKENS
-        .into_iter()
-        .filter(|token| *token != TypeToken::Time)
+fn twins(tc: &TestCase, name: &str) -> String {
+    let positions: Vec<usize> = name
+        .char_indices()
+        .map(|(position, _)| position)
+        .chain([name.len()])
         .collect();
-    let (items, scalar) = if nesting < MAX_NESTING && tc.draw(gs::booleans()) {
-        let items = tc.draw(object_fields(nesting, false));
-        (items, false)
-    } else {
-        let token = tc.draw(gs::sampled_from(item_tokens));
-        let items = if tc.draw(gs::booleans()) {
-            json!(token)
+    let position = tc.draw(gs::sampled_from(positions));
+    format!("{}_{}", &name[..position], &name[position..])
+}
+
+/// The names of the fields of one object of a drawn format: drawn names,
+/// some followed by a twin. With `clashing` the siblings are any distinct
+/// names; without, they have distinct sibling keys, the first of each key
+/// staying.
+#[derive(Debug, Clone, Copy)]
+struct SchemaNames {
+    clashing: bool,
+}
+
+impl SchemaNames {
+    /// The key that sibling names keep distinct.
+    fn key(self, name: &str) -> String {
+        if self.clashing {
+            name.to_owned()
         } else {
-            json!({ "$type": token })
-        };
-        (items, token.is_scalar())
+            sibling_key(name)
+        }
+    }
+}
+
+impl FieldNames for SchemaNames {
+    fn draw(self, tc: &TestCase, min_fields: usize) -> Vec<String> {
+        let drawn = tc.draw(
+            gs::vecs(names())
+                .min_size(min_fields)
+                .max_size(MAX_FIELDS)
+                .unique_by(move |name: &String| self.key(name)),
+        );
+        let with_twins: Vec<String> = drawn
+            .iter()
+            .flat_map(|name| {
+                let twin = tc.draw(gs::booleans()).then(|| tc.draw(twins(name)));
+                std::iter::once(name.clone()).chain(twin)
+            })
+            .collect();
+        let mut kept = HashSet::new();
+        with_twins
+            .into_iter()
+            .filter(|name| kept.insert(self.key(name)))
+            .collect()
+    }
+}
+
+/// The JSON of a format of at least one field, whose sibling names render
+/// alike only with `clashing_names`.
+#[hegel::composite]
+fn formats(tc: &TestCase, clashing_names: bool) -> Value {
+    let names = SchemaNames {
+        clashing: clashing_names,
     };
-    let mut array = json!({
-        "$type": "array",
-        "$items": items,
-        "$optional": tc.draw(gs::booleans()),
-    });
-    if scalar && tc.draw(gs::booleans()) {
-        array["$length"] = json!(tc.draw(gs::integers::<usize>().max_value(MAX_ITEMS)));
-    }
-    array
-}
-
-/// An object, with or without its `$type`, and `$optional` when
-/// `may_be_optional`.
-#[hegel::composite]
-fn object_fields(tc: &TestCase, nesting: usize, may_be_optional: bool) -> Value {
-    let mut object = tc.draw(field_maps(nesting + 1, 0));
-    if tc.draw(gs::booleans()) {
-        object.insert("$type".into(), json!("object"));
-    }
-    if may_be_optional && tc.draw(gs::booleans()) {
-        object.insert("$optional".into(), json!(true));
-    }
-    Value::Object(object)
-}
-
-/// The JSON of a format of at least one field.
-#[hegel::composite]
-fn formats(tc: &TestCase) -> Value {
-    Value::Object(tc.draw(field_maps(0, 1)))
+    tc.draw(config_test_support::formats(names, 1))
 }
 
 /// The format that `written` declares, and its codec.
 fn codec_of(written: &Value) -> (MessageFormat, MessageCodec) {
-    let format: MessageFormat = serde_json::from_value(written.clone())
-        .unwrap_or_else(|error| panic!("the parser refuses {written}: {error}"));
+    let format = parsed_format(written);
     let codec = MessageCodec::new("drawn", &format)
         .unwrap_or_else(|error| panic!("{written} does not lay out: {error}"));
     (format, codec)
@@ -364,7 +343,7 @@ fn inputs(tc: &TestCase) -> Vec<u8> {
         Origin::Raw => tc.draw(gs::binary().max_size(MAX_DRAWN_BYTES)),
         Origin::OneSegment => one_segment(&tc.draw(gs::binary().max_size(MAX_DRAWN_BYTES))),
         Origin::OtherFormat => {
-            let written = tc.draw(formats());
+            let written = tc.draw(formats(false));
             tc.draw(encoded_values(&written)).bytes
         }
     }
@@ -542,7 +521,7 @@ fn field_nanoseconds(tc: &TestCase, schema: &SchemaType, field: &Value) -> (Valu
 
 #[hegel::test]
 fn a_value_decodes_from_its_encoding_to_itself(tc: TestCase) {
-    let written = tc.draw(formats());
+    let written = tc.draw(formats(false));
     let encoded = tc.draw(encoded_values(&written));
     let decoded = encoded
         .codec
@@ -557,14 +536,14 @@ fn a_value_decodes_from_its_encoding_to_itself(tc: TestCase) {
 
 #[hegel::test]
 fn decoding_drawn_bytes_returns_a_value_or_an_error(tc: TestCase) {
-    let (_, codec) = codec_of(&tc.draw(formats()));
+    let (_, codec) = codec_of(&tc.draw(formats(false)));
     let input = tc.draw(inputs());
     let _ = codec.decode(&input);
 }
 
 #[hegel::test]
 fn decoding_a_corrupted_encoding_returns_a_value_or_an_error(tc: TestCase) {
-    let written = tc.draw(formats());
+    let written = tc.draw(formats(false));
     let encoded = tc.draw(encoded_values(&written));
     let corrupted = tc.draw(corruptions(&encoded.bytes, &encoded.value));
     let _ = encoded.codec.decode(&corrupted);
@@ -572,7 +551,7 @@ fn decoding_a_corrupted_encoding_returns_a_value_or_an_error(tc: TestCase) {
 
 #[hegel::test]
 fn a_raw_time_decodes_exactly_when_its_nanoseconds_are_below_a_second(tc: TestCase) {
-    let mut written = tc.draw(formats());
+    let mut written = tc.draw(formats(false));
     // A time field beside the drawn ones, so each format holds one.
     let stamp = tc.draw(names());
     tc.assume(
@@ -592,4 +571,62 @@ fn a_raw_time_decodes_exactly_when_its_nanoseconds_are_below_a_second(tc: TestCa
         .unwrap_or_else(|error| panic!("{raw} does not encode: {error}"));
     let decoded = codec.decode(&bytes);
     assert_eq!(decoded.is_ok(), below, "{raw}: {decoded:?}");
+}
+
+/// Each pair of sibling fields of `fields`, the fields of the object at
+/// `path`, whose names render to one schema name, at any depth: the path of
+/// each field, then their schema name.
+fn clashes(fields: &IndexMap<String, SchemaType>, path: &str) -> Vec<(String, String, String)> {
+    let names: Vec<&String> = fields.keys().collect();
+    let siblings = names.iter().enumerate().flat_map(|(index, first)| {
+        names[index + 1..]
+            .iter()
+            .filter(|second| sibling_key(first) == sibling_key(second))
+            .map(|second| {
+                (
+                    join_path(path, first),
+                    join_path(path, second),
+                    sibling_key(first),
+                )
+            })
+    });
+    let nested = fields.iter().flat_map(|(name, schema)| match schema {
+        SchemaType::Object(object) => clashes(&object.fields, &join_path(path, name)),
+        SchemaType::Array(array) => match array.items.as_ref() {
+            SchemaType::Object(items) => {
+                clashes(&items.fields, &format!("{}[]", join_path(path, name)))
+            }
+            _ => Vec::new(),
+        },
+        SchemaType::Type(_) | SchemaType::Primitive(_) => Vec::new(),
+    });
+    siblings.chain(nested).collect()
+}
+
+#[hegel::test]
+fn a_format_lays_out_unless_two_sibling_names_render_alike(tc: TestCase) {
+    let written = tc.draw(formats(true));
+    let format = parsed_format(&written);
+    let clashes = clashes(&format.0, "");
+    match MessageCodec::new("drawn", &format) {
+        Ok(_) => assert!(
+            clashes.is_empty(),
+            "{written} lays out with siblings that render alike: {clashes:?}"
+        ),
+        Err(error) => {
+            let refusals: Vec<String> = clashes
+                .iter()
+                .map(|(first, second, name)| {
+                    format!(
+                        "cannot lay out `drawn` on the wire: the fields `{first}` and `{second}` \
+                         both take the Cap'n Proto name `{name}`: rename one of them"
+                    )
+                })
+                .collect();
+            assert!(
+                refusals.contains(&error.to_string()),
+                "{written}: {error}, expected one of {refusals:?}"
+            );
+        }
+    }
 }

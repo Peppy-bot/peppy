@@ -28,28 +28,28 @@ struct Message {
   weights @24 :List(Float64);
   tags @25 :List(Text);
   chunks @26 :List(Data);
-  pose @27 :Pose;
-  profile @28 :Profile;
-  samples @29 :List(SamplesItem);
-  maybePose @30 :Maybepose;
+  pose @27 :PoseStruct;
+  profile @28 :ProfileStruct;
+  samples @29 :List(SamplesStruct);
+  maybePose @30 :MaybePoseStruct;
   maybeTags @31 :List(Text);
 
-  struct Pose {
+  struct PoseStruct {
     xM @0 :Float64;
     yM @1 :Float64;
     frame @2 :Text;
     orientation @3 :List(Float64);
   }
-  struct Profile {
+  struct ProfileStruct {
     gamma @0 :Float64;
-    whiteBalance @1 :Whitebalance;
+    whiteBalance @1 :WhiteBalanceStruct;
 
-    struct Whitebalance {
+    struct WhiteBalanceStruct {
       red @0 :Float32;
       blue @1 :Float32;
     }
   }
-  struct SamplesItem {
+  struct SamplesStruct {
     offset @0 :Int16;
     value @1 :Float64;
     label @2 :Text;
@@ -57,7 +57,7 @@ struct Message {
     history @4 :List(UInt32);
     checkedAt @5 :Timestamp;
   }
-  struct Maybepose {
+  struct MaybePoseStruct {
     xM @0 :Float64;
   }
 }
