@@ -46,6 +46,8 @@
 //!   not scalars, and the refusal names the path of that field.
 //! - A message format that writes a field name twice, at any depth, is
 //!   refused with the path to the object that writes it.
+//! - A format field name parses exactly when its first ASCII letter or digit
+//!   is a letter; another is refused with its name and one to write.
 //! - Parsing a node configuration keeps the written order of the fields of a
 //!   message format at every depth.
 //! - Two interfaces that differ only in the order of their topics match
@@ -164,6 +166,12 @@ fn word_characters() -> String {
 /// the name of a produced entry hold.
 fn ascii_alphanumerics() -> String {
     [LOWERCASE_LETTERS, UPPERCASE_LETTERS, DIGITS].concat()
+}
+
+/// The ASCII letters, one of which comes first among the ASCII letters and
+/// digits of a format field name.
+fn ascii_letters() -> String {
+    [LOWERCASE_LETTERS, UPPERCASE_LETTERS].concat()
 }
 
 /// How often a property draws the one reserved value of its domain (`self`,
@@ -575,9 +583,13 @@ fn tokens_where(keep: impl Fn(&TypeToken) -> bool) -> impl PrintableGenerator<Ty
     gs::sampled_from(TYPE_TOKENS.into_iter().filter(keep).collect::<Vec<_>>())
 }
 
-/// Field names: short, so that two fields of one object draw the same name.
-fn field_names() -> impl PrintableGenerator<String> {
-    gs::text().alphabet("ab_").min_size(1).max_size(3)
+/// Field names: a letter, then letters and `_`; short, so that two fields of
+/// one object draw the same name.
+#[hegel::composite]
+fn field_names(tc: &TestCase) -> String {
+    let first = tc.draw(characters_of("ab"));
+    let rest = tc.draw(gs::text().alphabet("ab_").max_size(2));
+    format!("{first}{rest}")
 }
 
 /// Topic names: short, and each holds an ASCII letter, as the name of a
@@ -702,6 +714,29 @@ fn field_paths(fields: &IndexMap<String, SchemaType>) -> Vec<Vec<String>> {
             )
         })
         .collect()
+}
+
+/// The fields that hold the field at `path`: those of the format, or of the
+/// object that the path passes through last.
+fn siblings_mut<'a>(
+    fields: &'a mut IndexMap<String, SchemaType>,
+    path: &[String],
+) -> &'a mut IndexMap<String, SchemaType> {
+    let (_, parents) = path.split_last().expect("a path names a field");
+    if parents.is_empty() {
+        return fields;
+    }
+    nested_fields_mut(field_mut(fields, parents)).expect("the path passes through an object")
+}
+
+/// Renames the field at `path` to `name`, in its place.
+fn rename_field(fields: &mut IndexMap<String, SchemaType>, path: &[String], name: &str) {
+    let siblings = siblings_mut(fields, path);
+    let at = siblings
+        .get_index_of(path.last().expect("a path names a field"))
+        .expect("the path names a field");
+    let (_, field) = siblings.shift_remove_index(at).expect("a field");
+    siblings.shift_insert(at, name.to_owned(), field);
 }
 
 /// The field at `path` in `fields`.
@@ -837,16 +872,8 @@ fn a_format_breaks_a_rule_exactly_where_it_holds_a_reserved_name_or_fixed_non_sc
 
     let path = tc.draw(gs::sampled_from(field_paths(&format.0)));
     if tc.draw(gs::booleans()) {
+        rename_field(&mut format.0, &path, RESERVED_FIELD_NAME);
         let (_, parents) = path.split_last().expect("a path names a field");
-        let siblings = match parents {
-            [] => &mut format.0,
-            _ => nested_fields_mut(field_mut(&mut format.0, parents)).expect("an object"),
-        };
-        let at = siblings
-            .get_index_of(&path[parents.len()])
-            .expect("a field");
-        let (_, field) = siblings.shift_remove_index(at).expect("a field");
-        siblings.shift_insert(at, RESERVED_FIELD_NAME.to_owned(), field);
         let renamed = [parents, &[RESERVED_FIELD_NAME.to_owned()]].concat();
         assert_eq!(
             format.check_reserved_field_names(),
@@ -1194,6 +1221,51 @@ fn a_format_that_writes_a_field_twice_is_refused_where_it_does(tc: TestCase) {
         NodeConfigParser::from_content(&config_text_with_format_text(&format_text)),
         Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message))) if message == expected,
         "{format_text}"
+    );
+}
+
+/// Format field names that the generators can name: text with no ASCII
+/// letter, digit or `$`, then an ASCII letter, then any text.
+#[hegel::composite]
+fn nameable_field_names(tc: &TestCase) -> String {
+    let lead_excluded = format!("{}${UNREADABLE_IN_JSON5}", ascii_alphanumerics());
+    let lead = tc.draw(texts_without(lead_excluded, 0, 2));
+    let letter = tc.draw(characters_of(&ascii_letters()));
+    let rest = tc.draw(texts_without(UNREADABLE_IN_JSON5.to_owned(), 0, 6));
+    format!("{lead}{letter}{rest}")
+}
+
+#[hegel::test]
+fn a_format_field_name_parses_exactly_when_its_first_letter_or_digit_is_a_letter(tc: TestCase) {
+    let drawn = draw_format(&tc).value;
+    let path = tc.draw(gs::sampled_from(field_paths(&drawn.0)));
+    let name = tc.draw(nameable_field_names());
+    tc.assume(
+        !field_paths(&drawn.0)
+            .iter()
+            .any(|other| other.last() == Some(&name)),
+    );
+    let mut nameable = drawn.clone();
+    rename_field(&mut nameable.0, &path, &name);
+    let text = emitting_config_text(&[("drawn".to_owned(), nameable.clone())]);
+    assert_eq!(emitted_formats(&parsed_interfaces(&text)), [&nameable]);
+
+    let unnameable = if tc.draw(gs::booleans()) {
+        format!("{}{name}", tc.draw(characters_of(DIGITS)))
+    } else {
+        let excluded = format!("{}${UNREADABLE_IN_JSON5}", ascii_letters());
+        tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT))
+    };
+    let mut refused = drawn;
+    rename_field(&mut refused.0, &path, &unnameable);
+    let text = emitting_config_text(&[("drawn".to_owned(), refused)]);
+    assert_matches!(
+        NodeConfigParser::from_content(&text),
+        Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message)))
+            if message.starts_with(FORMAT_LOCATION)
+                && message.contains(&format!("field name `{unnameable}` "))
+                && message.ends_with(&format!("such as `f{unnameable}`")),
+        "{unnameable:?}"
     );
 }
 

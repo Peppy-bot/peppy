@@ -191,6 +191,9 @@ impl<'de> Visitor<'de> for MessageFormatVisitor {
     {
         let mut fields = IndexMap::new();
         while let Some(name) = map.next_key::<String>()? {
+            if let Some(problem) = field_name_problem(&name) {
+                return Err(de::Error::custom(problem));
+            }
             if fields.contains_key(&name) {
                 return Err(duplicate_field(&name));
             }
@@ -199,6 +202,24 @@ impl<'de> Visitor<'de> for MessageFormatVisitor {
         }
         Ok(fields)
     }
+}
+
+/// Why the generated code cannot name a field `name`, or `None` when it can.
+/// The generators name a field by the ASCII letters and digits of its name,
+/// and its field in the Cap'n Proto schema by their camel case, which Cap'n
+/// Proto holds to begin with a lowercase letter: so the first ASCII letter or
+/// digit of a field name is an ASCII letter.
+fn field_name_problem(name: &str) -> Option<String> {
+    let problem = match name.chars().find(char::is_ascii_alphanumeric) {
+        Some(first) if first.is_ascii_alphabetic() => return None,
+        Some(_) if name.chars().any(|c| c.is_ascii_alphabetic()) => {
+            "has a digit before its first ASCII letter"
+        }
+        _ => "holds no ASCII letter",
+    };
+    Some(format!(
+        "field name `{name}` {problem}: start it with a lowercase ASCII letter, such as `f{name}`"
+    ))
 }
 
 /// The refusal of an object of a message format that writes the field
@@ -667,6 +688,9 @@ impl<'de> Visitor<'de> for ObjectSchemaVisitor {
                     )));
                 }
                 _ => {
+                    if let Some(problem) = field_name_problem(&key) {
+                        return Err(de::Error::custom(problem));
+                    }
                     let value: SchemaType = map
                         .next_value()
                         .map_err(|error| de::Error::custom(format!("field `{key}`: {error}")))?;

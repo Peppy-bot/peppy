@@ -44,7 +44,7 @@ A bare type string is the simplest form. These map directly to language-native t
 | `"bytes"`    | `Vec<u8>`                 | `bytes`       |
 | `"time"`     | `std::time::SystemTime`   | `float`       |
 
-Each field name appears once in its object: a name written twice is rejected when the config is parsed.
+The first ASCII letter or digit of a field name is a letter, so `pose`, `_pose` and `Pose2` are field names, while `1st`, `_1` and a name with no ASCII letter are rejected when the config is parsed. Each field name appears once in its object: a name written twice is rejected when the config is parsed.
 
 One field name is reserved: `instance_id` is rejected anywhere in a `message_format`, at the root or nested, because peppy's transport metadata claims it.
 

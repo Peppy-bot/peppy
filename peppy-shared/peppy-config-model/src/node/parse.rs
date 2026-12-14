@@ -2467,6 +2467,36 @@ mod tests {
         }
     }
 
+    /// A format field name that the generators cannot name is refused when
+    /// the node config parses, saying what to write: the generators write a
+    /// leading digit as `_1`, which Cap'n Proto refuses.
+    #[test]
+    fn a_format_field_name_with_no_letter_first_is_refused() {
+        for (format, refusal) in [
+            (
+                r#"{ "1": "u8" }"#,
+                "message_format: field name `1` holds no ASCII letter: start it with a \
+                 lowercase ASCII letter, such as `f1`",
+            ),
+            (
+                r#"{ pose: { "2d": "u8" } }"#,
+                "message_format.pose: field name `2d` has a digit before its first ASCII letter: \
+                 start it with a lowercase ASCII letter, such as `f2d`",
+            ),
+        ] {
+            let json5 = node_with(
+                "",
+                &format!(
+                    r#"{{ topics: {{ emits: [{{ name: "pose", description: "A test member.", message_format: {format} }}] }} }}"#
+                ),
+            );
+            assert_eq!(
+                parse_error(&json5).to_string(),
+                format!("Cannot parse configuration: interfaces.topics.emits[0].{refusal}")
+            );
+        }
+    }
+
     /// A produced entry whose `name` holds no ASCII letter or digit gets a refusal
     /// that says so and what to write.
     #[test]
