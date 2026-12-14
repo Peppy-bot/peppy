@@ -244,32 +244,119 @@ A launch's domains are the root launcher's and every selected fragment's, merged
 
 ### Reading the clock in a node
 
-Hot-path code reads whichever clock the instance was bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python.
+A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppylib::clock::PeppyClock` in Rust, a `peppygen.clock.Clock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the node's one clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
 
-- `init(node_runner)`: async; a consumer opens its domain's subscription here, so the first `now_ns` after a tick lands returns without setup latency. Idempotent per node: repeat calls for the same node are no-ops, and initializing a different node rebinds (how consecutive test-harness boots in one process each read their own clock). Call it once at the top of your setup function.
-- `now_ns()`: sync; reads the current time on this instance's clock. A wall instance reads its machine's OS clock. A consumer reads the last instant its domain published, and returns `Err(PeppyError::ClockNotReady)` (Rust) or raises `RuntimeError` (Python) until the first one lands. A publisher reads back the instant it last committed.
+The module also keeps a free `now()` and `now_ns()` that read the clock the newest `init` bound, for code that stamps messages and holds no handle. Before any `init` they return an error (Rust) or raise `RuntimeError` (Python) that names `init` as the call to add.
+
+Once `init` has returned, every read and wait of the handle succeeds, apart from `now()` and `now_ns()` before a simulated domain's first tick.
+
+#### Which time a node reads
+
+| Kind of time | What the node reads | Examples |
+|---|---|---|
+| A stamp on the wire | `now()`, or `now_ns()` in nanoseconds | every `timestamp` field a node writes; the age of a message by its stamp |
+| Behavior | `monotonic()`, and `sleep_until` on it | how fresh a state is, a command deadman, a trajectory's time, a settle or still window, a bound on how long a motion may take, a recorder's frame grid, an integrator's step |
+| The pace of a behavior loop | `steps(period)` | a controller's loop, a jog integrator, a recorder's loop |
+| Device, transport and machine | the machine's monotonic clock: `tokio::time` in Rust, `asyncio` and `time.monotonic()` in Python | a device's I/O loop, the wait for an answer to a request, retries and backoff, log throttles, video and UI cadence |
+
+On a physical robot `monotonic()` is the machine's monotonic clock; in a simulation it is the simulated time that has passed. A node that times its behavior on it therefore does per simulated second what it does per second on the robot, however fast or slow the simulation runs. A device and a network take the machine's time on both, so the last row reads the machine's clock in a simulation too.
+
+#### What the clock gives
+
+| Method | Wall binding | Simulated domain |
+|---|---|---|
+| `now()` | the machine's OS wall clock, as the type of a message's [`time` field](/reference/message_format/#primitive-types) | the newest tick, as the same type; `Err(PeppyError::ClockNotReady)` in Rust, `RuntimeError` in Python, before the first |
+| `now_ns()` | the machine's OS wall clock, in nanoseconds since the Unix epoch | the newest tick, in nanoseconds; not ready before the first, as `now()` |
+| `monotonic()` | the machine's monotonic clock | the origin plus the simulated time passed since the first tick; the origin before the first tick |
+| `sleep_until(deadline)` | resolves at the deadline | resolves at the first tick at which `monotonic()` reaches the deadline, a reading within 1 µs of it counting as reached, and at once for a deadline already reached |
+| `started()` | resolves at once | resolves at the domain's first tick, and at once after it |
+| `steps_back()` | `0` | how many ticks so far were earlier than the tick before them |
+| `next_tick()` | never resolves | resolves with the newest tick's time in nanoseconds: at once when a tick landed since this handle last returned, else at the next tick, whether or not that tick moved the time |
+| `steps(period)` | the steps of a loop on deadlines one period apart | the steps of a loop on a grid of simulated time one period apart |
+
+In Rust `now()` returns a `std::time::SystemTime`, `monotonic()` a `std::time::Instant`, read through tokio on a wall binding so that a test on paused tokio time drives it, and `steps` takes a `Duration`. In Python `now()` returns float seconds since the Unix epoch, `monotonic()` float seconds, `time.monotonic()` on a wall binding and `0.0` at a domain's origin, and `sleep_until` and `steps` take seconds; on a wall binding they wait on asyncio's timers.
+
+`next_tick` serves a node that follows each tick itself, such as a watchdog. Each handle keeps its own place in the ticks, as a tokio `watch` receiver does, so each task that follows the ticks holds a handle of its own. In Python one task at a time waits on a handle's `next_tick` and on a loop's `next_step`: a second task that waits raises `RuntimeError` and takes a handle of its own from `init`.
+
+#### The steps of a loop
+
+`steps(period)` returns the steps of a loop that runs every `period` on `monotonic()`. A period of zero is refused: `ZeroPeriod` in Rust ("a step period must be longer than zero"), `ValueError` in Python. Each `next_step()` waits for the loop's next step and returns a `Step` with two fields: `at`, the instant the step stands for on the scale of `monotonic()`, and `late`, how far past its point the loop took the step, zero for a step on time. Read `step.at` as the step's "now": each cap, filter and integrator in the step then counts one period per step.
+
+- **On a wall binding** the deadlines lie one period apart, from one period after `steps` was called. A step on time comes at its deadline, with `at` the deadline. A deadline that has passed when the loop asks gives the step at once, with `at` the moment of asking and `late` how far past, and the deadlines start again from that moment.
+- **On a simulated domain** the grid lies one period apart from the reading when `steps` was called, and only a tick moves it. Each call takes the next grid point the newest tick reached, one per call and in order, with `at` the point and `late` zero. The points an earlier tick reached and the loop did not take are skipped, and the step after them carries the simulated span it skipped as `late`. A tick more than 1 s past the grid moves the grid to the tick's reading, with the span it jumped as `late`.
+- **A period shorter than the time between two ticks** gives several steps on one tick, which read the same deliveries. The loop takes them one after another, and the first such tick logs a warning.
+- **`next_step` is cancel-safe**: the grid moves only when a step is returned, so a loop selects over it and other events and loses no step.
+
+#### Time that stands still, steps back or ends
+
+- **A domain's clock stands still** while its simulation is paused and while its publisher is stopped or restarting. `monotonic()` holds, and every `sleep_until`, `started` and `next_step` that waits on the domain waits with it: a loop takes no step, so a move in flight neither advances nor fails. A node still answers requests while its clock stands still when it serves them outside its loop's steps, since a request waits on the machine's clock. The clock reports nothing about a domain that has stopped ticking; a node that needs to notice one follows `next_tick` under a timeout on the machine's clock.
+- **A domain's clock steps back** when its publisher supplies an instant earlier than the newest one, as a simulator that resets its time does. `now()` and `now_ns()` follow the tick back, `monotonic()` passes no time for that tick and counts on from it, and `steps_back()` counts one more. A node that times a motion on `monotonic()` reads `steps_back()` at each step and ends the motion when the count changes.
+- **The clock's feed ends** when the node shuts down, and from then on a wait never resolves. A task that waits on the clock ends with the node: in Rust it selects on the node's [cancellation token](/advanced_guides/shutdown/), and in Python the runtime cancels the tasks that `setup` returned.
+
+#### A control loop
+
+The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-robot-arm-control-loop) commands its arm on a 100 Hz loop of steps. It waits for its clock to start, notes on `monotonic()` when each joint state arrives, and commands nothing from a state older than 100 ms, so its arm holds still when the states stop.
 
 <Tabs>
   <TabItem label="Python">
-    ```python title="src/my_node/__main__.py"
+    ```python title="src/arm_controller/__main__.py"
+    import asyncio
+
     from peppygen import NodeBuilder, NodeRunner, clock
+    from peppygen.paired_topics.arm import joint_commands, joint_states
     from peppygen.parameters import Parameters
 
+    # The period of the control loop: 100 steps per second of the clock.
+    CONTROL_PERIOD_S = 0.01
+    # How long a joint state stays fresh after it arrives.
+    STATE_FRESH_FOR_S = 0.1
 
-    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
-        # Idempotent. On a simulated domain this opens the subscription so
-        # the background feeder is already running before `now_ns()` is
-        # called below.
-        await clock.init(node_runner)
-        try:
-            # A wall instance always returns its machine's OS time. A
-            # consumer raises RuntimeError until its domain's first tick.
-            now = clock.now_ns()
-            print(f"now: {now} ns")
-        except RuntimeError:
-            # Reachable on a simulated domain before its first tick. Real
-            # apps retry or wait on a tick.
-            print("clock not ready yet")
+
+    def compute_next_target(current: list[float]) -> list[float]:
+        # Trajectory planning logic
+        return [current[0] + 0.1, current[1], current[2]]
+
+
+    class ArmController:
+        def __init__(self, node_runner: NodeRunner, node_clock: clock.Clock) -> None:
+            self.node_runner = node_runner
+            self.clock = node_clock
+            # The newest joint positions, with the monotonic reading at their arrival.
+            self.newest: tuple[list[float], float] | None = None
+
+        async def follow_states(self) -> None:
+            subscription = await joint_states.subscribe(self.node_runner)
+            while (received := await subscription.next()) is not None:
+                _peer, state = received
+                self.newest = (state.positions, self.clock.monotonic())
+
+        def fresh_positions(self, now: float) -> list[float] | None:
+            if self.newest is None:
+                return None
+            positions, arrived_at = self.newest
+            return positions if now - arrived_at < STATE_FRESH_FOR_S else None
+
+        async def control_loop(self) -> None:
+            publisher = await joint_commands.declare_publisher(self.node_runner)
+            # At once on a wall binding; at the first tick on a simulated domain.
+            await self.clock.started()
+            steps = self.clock.steps(CONTROL_PERIOD_S)
+            while True:
+                step = await steps.next_step()
+                positions = self.fresh_positions(step.at)
+                # A stale state commands nothing, so the arm holds its last command.
+                if positions is None:
+                    continue
+                target = compute_next_target(positions)
+                await publisher.publish(joint_commands.build_message(target, 1.0))
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        controller = ArmController(node_runner, await clock.init(node_runner))
+        return [
+            asyncio.create_task(controller.follow_states()),
+            asyncio.create_task(controller.control_loop()),
+        ]
 
 
     def main():
@@ -282,24 +369,211 @@ Hot-path code reads whichever clock the instance was bound to through the genera
   </TabItem>
   <TabItem label="Rust">
     ```rust title="src/main.rs"
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use peppygen::paired_topics::arm::{joint_commands, joint_states};
     use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+    use peppylib::clock::PeppyClock;
+    use peppylib::runtime::CancellationToken;
+
+    /// The period of the control loop: 100 steps per second of the clock.
+    const CONTROL_PERIOD: Duration = Duration::from_millis(10);
+    /// How long a joint state stays fresh after it arrives.
+    const STATE_FRESH_FOR: Duration = Duration::from_millis(100);
+
+    /// The newest joint positions, with the monotonic reading at their arrival.
+    type NewestState = Arc<Mutex<Option<([f64; 3], Instant)>>>;
+
+    fn compute_next_target(current: &[f64; 3]) -> [f64; 3] {
+        // Trajectory planning logic
+        [current[0] + 0.1, current[1], current[2]]
+    }
+
+    async fn follow_states(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let mut subscription = joint_states::subscribe(&node_runner).await?;
+        while let Some((_, state)) = subscription.next().await? {
+            let arrived_at = clock.monotonic();
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((state.positions, arrived_at));
+        }
+        Ok(())
+    }
+
+    fn fresh_positions(newest: &NewestState, now: Instant) -> Option<[f64; 3]> {
+        let (positions, arrived_at) = (*newest.lock().unwrap_or_else(PoisonError::into_inner))?;
+        (now.saturating_duration_since(arrived_at) < STATE_FRESH_FOR).then_some(positions)
+    }
+
+    async fn control_loop(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+        token: CancellationToken,
+    ) -> Result<()> {
+        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        // At once on a wall binding; at the first tick on a simulated domain.
+        tokio::select! {
+            () = token.cancelled() => return Ok(()),
+            () = clock.started() => {}
+        }
+        let mut steps = clock
+            .steps(CONTROL_PERIOD)
+            .expect("the control period is longer than zero");
+        loop {
+            let step = tokio::select! {
+                () = token.cancelled() => return Ok(()),
+                step = steps.next_step() => step,
+            };
+            // A stale state commands nothing, so the arm holds its last command.
+            let Some(positions) = fresh_positions(&newest, step.at) else {
+                continue;
+            };
+            let target = compute_next_target(&positions);
+            publisher
+                .publish(joint_commands::build_message(target, 1.0)?)
+                .await?;
+        }
+    }
 
     fn main() -> Result<()> {
         NodeBuilder::new().run(async |_args: Parameters, node_runner| {
-            // Idempotent. On a simulated domain this opens the subscription
-            // so the background feeder is already running before `now_ns()`
-            // is called below.
-            peppygen::clock::init(&node_runner).await?;
-            match peppygen::clock::now_ns() {
-                // A wall instance always lands here. A consumer reaches this
-                // arm once its domain has published an instant.
-                Ok(t) => println!("now: {t} ns"),
-                // Reachable on a simulated domain before its first tick.
-                // Real apps retry or wait on a tick.
-                Err(e) => println!("clock not ready yet: {e}"),
-            }
+            let clock = peppygen::clock::init(&node_runner).await?;
+            let newest = NewestState::default();
+            let token = node_runner.cancellation_token().clone();
+
+            let states = follow_states(node_runner.clone(), clock.clone(), newest.clone());
+            tokio::spawn(async move {
+                if let Err(error) = states.await {
+                    eprintln!("joint states stopped: {error}");
+                }
+            });
+            let control = control_loop(node_runner.clone(), clock, newest, token);
+            tokio::spawn(async move {
+                if let Err(error) = control.await {
+                    eprintln!("control loop stopped: {error}");
+                }
+            });
             Ok(())
         })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+#### A bound on a motion
+
+A bound on how long a motion may take is behavior time, and a wait for the motion's result is a transport wait. The caller races one wait for the result against `sleep_until` at a deadline of `monotonic()` plus the bound. When the deadline comes first, the motion has timed out and the caller cancels the goal. The result wait keeps its own timeout on the machine's clock, which bounds a server that does not answer; when that timeout runs out first, the deadline has not passed, and the caller waits for the result again. A paused simulation holds the bound with it, and a simulation that runs slower than real time stretches the bound as much as it stretches the motion. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppygen import NodeRunner
+    from peppygen.clock import Clock
+    from peppygen.consumed_actions.brain import move_arm
+
+    # How long the move may take on the clock: simulated time in a simulation.
+    MOVE_BOUND_S = 10.0
+    # How long one wait for the result may take on the machine's clock.
+    RESULT_WAIT_S = 30.0
+    # How long a request to the action's server waits, on the machine's clock.
+    REQUEST_TIMEOUT_S = 5.0
+
+
+    async def move_within_bound(node_runner: NodeRunner, node_clock: Clock) -> None:
+        arm = move_arm.bound_producer(node_runner)
+        request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+        action_handle = await move_arm.ActionHandle.fire_goal(
+            node_runner, arm, request, REQUEST_TIMEOUT_S, feedback_bound=None
+        )
+        if action_handle.refusal is not None:
+            print(f"goal refused: {action_handle.refusal.message}", flush=True)
+            return
+        motion_deadline = asyncio.ensure_future(
+            node_clock.sleep_until(node_clock.monotonic() + MOVE_BOUND_S)
+        )
+        try:
+            while True:
+                result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
+                await asyncio.wait(
+                    {motion_deadline, result_wait}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if motion_deadline.done():
+                    result_wait.cancel()
+                    await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
+                    print("the move outlasted its bound and was cancelled", flush=True)
+                    return
+                try:
+                    result = result_wait.result()
+                except TimeoutError:
+                    # The server has not answered yet, and the move is within its bound.
+                    continue
+                print(f"the move ended: {result.status}", flush=True)
+                return
+        finally:
+            motion_deadline.cancel()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::time::Duration;
+
+    use peppygen::consumed_actions::brain::move_arm;
+    use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
+    use peppylib::clock::PeppyClock;
+
+    /// How long the move may take on the clock: simulated time in a simulation.
+    const MOVE_BOUND: Duration = Duration::from_secs(10);
+    /// How long one wait for the result may take on the machine's clock.
+    const RESULT_WAIT: Duration = Duration::from_secs(30);
+    /// How long a request to the action's server waits, on the machine's clock.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn move_within_bound(node_runner: &NodeRunner, clock: &PeppyClock) -> Result<()> {
+        let arm = move_arm::bound_producer(node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            node_runner,
+            arm,
+            REQUEST_TIMEOUT,
+            request,
+            DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused: {}", refusal.message);
+            return Ok(());
+        }
+        let motion_deadline = clock.sleep_until(clock.monotonic() + MOVE_BOUND);
+        tokio::pin!(motion_deadline);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut motion_deadline => {
+                    action_handle.cancel_goal(REQUEST_TIMEOUT).await?;
+                    println!("the move outlasted its bound and was cancelled");
+                    return Ok(());
+                }
+                result = action_handle.get_result(RESULT_WAIT) => match result {
+                    Ok(result) => {
+                        println!("the move ended: {:?}", result.outcome);
+                        return Ok(());
+                    }
+                    // The server has not answered yet, and the move is within its bound.
+                    Err(Error::ActionResultTimeout { .. }) => {}
+                    Err(error) => return Err(error),
+                },
+            }
+        }
     }
     ```
   </TabItem>
@@ -360,9 +634,9 @@ The instance a declaration names as `publisher` supplies its domain's time. `Clo
   </TabItem>
 </Tabs>
 
-`publish` commits the instant before it sends it, so the publisher's own `now_ns()` reports the instant it is publishing and can stamp the very data it emits for that step.
+`publish` commits the instant before it sends it, so the publisher's own `now_ns()` reports the instant it is publishing and can stamp the very data it emits for that step. The rest of the publisher's [clock handle](#reading-the-clock-in-a-node) reads what it commits too: its `monotonic()` counts the simulated time of its own ticks, and its waits and steps resolve as it commits them. Its own loop paces on the machine's clock, since its domain moves only when it publishes.
 
-How often a publisher publishes is how finely its domain can be read: `now_ns` returns the last tick, so a publisher ticking at 100 Hz gives every reader a 10 ms grid. Publish on the cadence the readers compare against, not on the physics step, which is usually far finer than anything reads.
+How often a publisher publishes is how finely its domain can be read: `now_ns` returns the last tick, so a publisher ticking at 100 Hz gives every reader a 10 ms grid. Publish on the cadence the readers compare against, not on the physics step, which is usually far finer than anything reads. It is also how finely its readers' loops step: a loop whose period is shorter than the time between two ticks takes [several steps on one tick](#the-steps-of-a-loop).
 
 ### What makes two clocks the same
 
@@ -441,8 +715,8 @@ instance `simulation_inst` publishes clock `simulation` (simulation@cn-sim)
 
 **When a publisher stops or restarts:**
 
-- **Publisher stopped permanently** (`peppy node stop`, or exits `finished`/`failed` with no restart): The domain freezes at its last committed instant, disappears from `peppy clock list`, and frees its name so a replacement publisher can claim it.
-- **Publisher restarting under a [restart policy](/guides/launch_files/#restart-policy):** The publisher keeps ownership of the domain. While waiting for its backoff timer, the domain is absent from `peppy clock list`, its name remains reserved (blocking replacement publishers), and bound readers stay frozen at the last instant. Once the publisher restarts, readers resume receiving its new ticks (if a simulator resets time to zero, readers' time resets too).
+- **Publisher stopped permanently** (`peppy node stop`, or exits `finished`/`failed` with no restart): The domain freezes at its last committed instant, so every wait and step of its readers [stands still](#time-that-stands-still-steps-back-or-ends), disappears from `peppy clock list`, and frees its name so a replacement publisher can claim it.
+- **Publisher restarting under a [restart policy](/guides/launch_files/#restart-policy):** The publisher keeps ownership of the domain. While waiting for its backoff timer, the domain is absent from `peppy clock list`, its name remains reserved (blocking replacement publishers), and bound readers stay frozen at the last instant. Once the publisher restarts, readers resume receiving its new ticks. A simulator that resets its time to zero resets its readers' `now()` and `now_ns()` too, while their `monotonic()` passes no time for the [step back](#time-that-stands-still-steps-back-or-ends) and their `steps_back()` counts it.
 - **Same-machine readers while the publisher restarts:** A reader on the publisher's machine cannot restart while the publisher is still waiting to restart; each failed attempt counts toward the reader's `max_restarts`, and it succeeds on the first attempt after the publisher is running again. Starting a new reader (`peppy node run --clock` or `peppy stack join`) during that wait is refused with a message naming the `restarting` publisher to wait for.
 - **Same-machine readers after a publisher ends permanently:** A reader that exits after its publisher stopped or ended without restarting is refused restart and stays `failed` (its stack log names the ended domain and any current owner of that name; see [Starting a failed instance again](/guides/launch_files/#starting-a-failed-instance-again)).
 - **Remote-machine readers:** A reader on another machine restarts on its own schedule regardless of the publisher's state. It reads nothing while the publisher is down (or permanently stopped) and resumes automatically once the publisher publishes again (or after a stack relaunch).
