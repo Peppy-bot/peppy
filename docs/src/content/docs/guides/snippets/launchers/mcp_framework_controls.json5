@@ -10,8 +10,8 @@
       name: "robot",
       cardinality: "zero_or_more",
       options: {
-        // Its fragment declares the own axis `brain`, whose option
-        // `ai_brain_vla` deploys the brain's instance.
+        // Its fragment declares the own axis `recorder`, whose option
+        // `lerobot_recorder` deploys the recorder's instance.
         openarm_sim: "robots/fragments/openarm_sim.json5",
         so101_sim: "robots/fragments/so101_sim.json5",
       },
@@ -43,14 +43,14 @@
                   model: "openarm_v2",
                   description: "A simulated OpenArm v2 standing on the floor: two arms with grippers",
                   // A feature selects one option of one own axis of the
-                  // option, here `brain=ai_brain_vla`. A client adds a robot
-                  // with it, and names the machine of its part.
+                  // option, here `recorder=lerobot_recorder`. A client adds a
+                  // robot with it, and names the machine of its part.
                   features: [
                     {
-                      feature: "ai_brain",
-                      axis: "brain",
-                      option: "ai_brain_vla",
-                      description: "An AI brain that finds items by words, then grabs and places them",
+                      feature: "recorder",
+                      axis: "recorder",
+                      option: "lerobot_recorder",
+                      description: "A recorder that saves the episodes of the robot as a LeRobot dataset",
                     },
                   ],
                 },

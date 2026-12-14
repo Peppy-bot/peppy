@@ -370,9 +370,6 @@ peppy repo add https://github.com/org/repo.git --ref v2.0
 # OCI repository of prebuilt container nodes (see "OCI repositories" above)
 peppy repo add oci://ghcr.io/acme/peppy-nodes
 
-# A Peppy-bot hub that follows the Peppy release, at a pinned id
-peppy repo add git@github.com:Peppy-bot/private-nodes-hub.git --ref @{peppy-release} --id 2000
-
 # Give the new repo top priority (lower `id` than every existing entry)
 peppy repo add /path/to/my/nodes --top
 

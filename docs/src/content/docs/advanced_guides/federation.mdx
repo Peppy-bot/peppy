@@ -467,7 +467,7 @@ When a launcher includes a `zero_or_more` or `one_or_more` component axis, you c
 ```sh
 peppy stack launch physical
 peppy stack join openarm:alpha@jetson-1 --with openarm_v2
-peppy stack join openarm:bravo@jetson-2 --with openarm_v1,ai_brain_vla@cn-gpu-box
+peppy stack join openarm:bravo@jetson-2 --with openarm_v1,lerobot_recorder@cn-storage-box
 peppy stack list
 peppy stack remove bravo
 peppy stack reset --federated
@@ -477,7 +477,7 @@ peppy stack reset --federated
 
 - A copy's name acts as both its placement link and the prefix for all instances it creates.
 - Place a copy's base machine with `OPTION:NAME@CORE_NODE` (on `peppy stack join` or `--join`), `--place NAME@CORE_NODE` (for copies listed in the launcher file), or omit `@CORE_NODE` to run on the coordinator.
-- Place parts brought in by the copy's own sub-axes with `option@CORE_NODE` or `axis=option@CORE_NODE` at join time (or `NAME.option@CORE_NODE` at launch). In the example above, `bravo` runs on `jetson-2` while its `ai_brain_vla` runs on `cn-gpu-box`.
+- Place parts brought in by the copy's own sub-axes with `option@CORE_NODE` or `axis=option@CORE_NODE` at join time (or `NAME.option@CORE_NODE` at launch). In the example above, `bravo` runs on `jetson-2` while its `lerobot_recorder` runs on `cn-storage-box`.
 - Run `join` and `remove` against the coordinator (pass `--core-node <coordinator>` from another machine).
 
 **Reservations and offline machines:**

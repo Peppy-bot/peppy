@@ -181,7 +181,10 @@ fn docs_robot_membership_scope_parses() {
     assert_eq!(
         features,
         [
-            ("openarm_sim", vec![("ai_brain", "brain", "ai_brain_vla")]),
+            (
+                "openarm_sim",
+                vec![("recorder", "recorder", "lerobot_recorder")]
+            ),
             ("so101_sim", Vec::new()),
         ],
         "the scope offers the options and the features the guides describe"
