@@ -257,7 +257,7 @@ Once `init` has returned, every read and wait of the handle succeeds, apart from
 | A stamp on the wire | `now()`, or `now_ns()` in nanoseconds | every `timestamp` field a node writes; the age of a message by its stamp |
 | Behavior | `monotonic()`, and `sleep_until` on it | how fresh a state is, a command deadman, a trajectory's time, a settle or still window, a bound on how long a motion may take, a recorder's frame grid, an integrator's step |
 | The pace of a behavior loop | `steps(period)` | a controller's loop, a jog integrator, a recorder's loop |
-| Device, transport and machine | the machine's monotonic clock: `tokio::time` in Rust, `asyncio` and `time.monotonic()` in Python | a device's I/O loop, the wait for an answer to a request, retries and backoff, log throttles, video and UI cadence |
+| Device, transport and machine | the machine's monotonic clock: `tokio::time` in Rust, `asyncio` and `time.monotonic()` in Python. A handle on it with every method of the instance's handle comes from `PeppyClock::wall()` in Rust and `PeppyClock.wall()` in Python, for a bound on transport or compute | a device's I/O loop, the wait for an answer to a request, retries and backoff, log throttles, video and UI cadence |
 
 On a physical robot `monotonic()` is the machine's monotonic clock; in a simulation it is the simulated time that has passed. A node that times its behavior on it therefore does per simulated second what it does per second on the robot, however fast or slow the simulation runs. A device and a network take the machine's time on both, so the last row reads the machine's clock in a simulation too.
 

@@ -272,6 +272,15 @@ enum Source {
 }
 
 impl PeppyClock {
+    /// A handle on the machine's clock with every method of a node's handle:
+    /// a node times its transport and compute bounds on it, and its behavior
+    /// on the clock [`for_node`] gives it.
+    pub fn wall() -> Self {
+        Self {
+            source: Source::Wall,
+        }
+    }
+
     /// Read the current time in nanoseconds since the Unix epoch, on this
     /// instance's own clock. Wall time is the local OS clock. A simulated
     /// domain is the last instant its publisher supplied, or
@@ -787,12 +796,6 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    fn wall_clock() -> PeppyClock {
-        PeppyClock {
-            source: Source::Wall,
-        }
-    }
-
     /// A clock bound to a domain, with the cell its ticks are written to, as
     /// a node's feeder or its publisher writes them.
     fn domain_clock() -> (ClockCell, PeppyClock) {
@@ -813,7 +816,9 @@ mod tests {
 
     #[test]
     fn peppy_clock_wall_returns_a_value() {
-        let now = wall_clock().now_ns().expect("wall should always succeed");
+        let now = PeppyClock::wall()
+            .now_ns()
+            .expect("wall should always succeed");
         assert!(now > 0);
     }
 
@@ -831,7 +836,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_wall_monotonic_reading_is_the_machines_through_tokio() {
-        let clock = wall_clock();
+        let clock = PeppyClock::wall();
         let before = clock.monotonic();
         assert_eq!(before, tokio::time::Instant::now().into_std());
         tokio::time::advance(5 * SECOND).await;
@@ -840,7 +845,7 @@ mod tests {
 
     #[test]
     fn a_wall_clock_has_no_origin() {
-        assert_eq!(wall_clock().origin(), None);
+        assert_eq!(PeppyClock::wall().origin(), None);
     }
 
     #[test]
@@ -855,7 +860,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_wall_sleep_resolves_at_its_deadline() {
-        let clock = wall_clock();
+        let clock = PeppyClock::wall();
         let deadline = clock.monotonic() + 3 * SECOND;
         clock.sleep_until(deadline).await;
         assert_eq!(clock.monotonic(), deadline);
@@ -863,7 +868,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_wall_clock_is_started_never_steps_back_and_has_no_ticks() {
-        let mut clock = wall_clock();
+        let mut clock = PeppyClock::wall();
         clock
             .started()
             .now_or_never()
@@ -899,7 +904,9 @@ mod tests {
     #[test]
     fn the_wall_now_is_the_os_realtime_clock() {
         let before = SystemTime::now();
-        let now = wall_clock().now().expect("wall should always succeed");
+        let now = PeppyClock::wall()
+            .now()
+            .expect("wall should always succeed");
         assert!(now >= before, "{now:?} is before {before:?}");
     }
 

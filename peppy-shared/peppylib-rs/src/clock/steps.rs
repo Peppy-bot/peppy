@@ -238,9 +238,7 @@ mod tests {
         fn steps_of(clock: &PeppyClock, period: Duration) -> crate::error::Result<Steps> {
             Ok(clock.steps(period)?)
         }
-        let clock = PeppyClock {
-            source: Source::Wall,
-        };
+        let clock = PeppyClock::wall();
         let error = steps_of(&clock, Duration::ZERO).expect_err("a zero period");
         assert_matches!(error, crate::error::Error::ZeroPeriod(ZeroPeriod));
     }
@@ -250,11 +248,9 @@ mod tests {
     /// Steps made now on a paused tokio clock, and the instant they were made.
     fn wall_steps() -> (Steps, tokio::time::Instant) {
         let start = tokio::time::Instant::now();
-        let steps = PeppyClock {
-            source: Source::Wall,
-        }
-        .steps(PERIOD)
-        .expect("a period longer than zero");
+        let steps = PeppyClock::wall()
+            .steps(PERIOD)
+            .expect("a period longer than zero");
         (steps, start)
     }
 

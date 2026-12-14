@@ -314,6 +314,21 @@ async def _wall_node(tmp_path):
         yield node_runner, await clock.for_node(node_runner)
 
 
+@contextlib.asynccontextmanager
+async def _wall_clock(tmp_path, handle):
+    """A handle on wall time: the clock of a node bound to wall time, or the
+    machine's clock, which needs no node."""
+    if handle == "machine":
+        yield clock.PeppyClock.wall()
+        return
+    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+        yield node_clock
+
+
+#: Each wall test runs on a node's wall clock and on the machine's clock.
+WALL_HANDLES = pytest.mark.parametrize("handle", ["node", "machine"])
+
+
 class _Domain:
     """A runner bound to the harness's simulated domain, whose ticks the
     test supplies through the harness clock, which returns once the node's
@@ -361,11 +376,14 @@ async def _cancelled(wait) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(tmp_path):
+@WALL_HANDLES
+async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(
+    tmp_path, handle
+):
     """Under wall time the reading is ``time.monotonic()``'s and has no
     origin, the clock has time at once and never steps back, and its stamps
     are the OS realtime clock's."""
-    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+    async with _wall_clock(tmp_path, handle) as node_clock:
         assert isinstance(node_clock, clock.PeppyClock)
         before = time.monotonic()
         reading = node_clock.monotonic()
@@ -382,10 +400,13 @@ async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_wall_sleep_resolves_once_the_reading_reaches_its_deadline(tmp_path):
+@WALL_HANDLES
+async def test_a_wall_sleep_resolves_once_the_reading_reaches_its_deadline(
+    tmp_path, handle
+):
     """A real wait, one period long: a wall sleep runs on the machine's
     clock."""
-    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+    async with _wall_clock(tmp_path, handle) as node_clock:
         deadline = node_clock.monotonic() + WALL_PERIOD_S
         await asyncio.wait_for(node_clock.sleep_until(deadline), DELIVERY_TIMEOUT_S)
         assert node_clock.monotonic() >= deadline
@@ -396,14 +417,15 @@ async def test_a_wall_sleep_resolves_once_the_reading_reaches_its_deadline(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_wall_steps_keep_the_pacers_rule(tmp_path):
+@WALL_HANDLES
+async def test_wall_steps_keep_the_pacers_rule(tmp_path, handle):
     """Real waits of a few periods: a wall step happens on the machine's
     clock. Each deadline lies one period after the step before it; a step
     on time stands at its deadline, and a deadline the loop missed gives the
     step at once, as late as it missed by, and the deadlines start again
     from then. The checks hold whether or not a slow host makes a step
     late."""
-    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+    async with _wall_clock(tmp_path, handle) as node_clock:
         before_made = node_clock.monotonic()
         steps = node_clock.steps(WALL_PERIOD_S)
         after_made = node_clock.monotonic()
@@ -441,10 +463,11 @@ async def test_wall_steps_keep_the_pacers_rule(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_wall_clock_has_no_ticks(tmp_path):
+@WALL_HANDLES
+async def test_a_wall_clock_has_no_ticks(tmp_path, handle):
     """A real wait, one period long: a tick that never comes is only seen
     to stay away for some time."""
-    async with _wall_node(tmp_path) as (_node_runner, node_clock):
+    async with _wall_clock(tmp_path, handle) as node_clock:
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(node_clock.next_tick(), WALL_PERIOD_S)
 

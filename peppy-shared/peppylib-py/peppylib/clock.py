@@ -196,6 +196,13 @@ class PeppyClock:
             "of its own from peppygen.clock.init(node_runner)"
         )
 
+    @classmethod
+    def wall(cls) -> PeppyClock:
+        """A handle on the machine's clock with every method of a node's
+        handle: a node times its transport and compute bounds on it, and its
+        behavior on the clock :func:`for_node` gives it."""
+        return cls(_WallTime())
+
     def now_ns(self) -> int:
         """The current time in nanoseconds since the Unix epoch."""
         return self._source.now_ns()
@@ -245,4 +252,4 @@ async def for_node(node_runner: NodeRunner) -> PeppyClock:
     deployment bound it to. A consumer's first call starts the node's one
     feed of its domain's ticks."""
     domain = await _domain_clock_for_node(node_runner)
-    return PeppyClock(_WallTime() if domain is None else domain)
+    return PeppyClock.wall() if domain is None else PeppyClock(domain)
