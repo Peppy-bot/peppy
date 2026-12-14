@@ -1,15 +1,15 @@
 ---
 name: pr-review
-description: Review a pull request set (changes sharing one branch name across peppy, public-peppy-libs, the hubs, and platform) as a single change, reporting blocking findings and notes. Use before pushing or when asked to review a branch, pull request, or set.
+description: Review a pull request set (changes sharing one branch name across peppy, public-peppy-libs, the hubs, platform, and peppy-superproject) as a single change, reporting blocking findings and notes. Use before pushing or when asked to review a branch, pull request, or set.
 ---
 
 # Reviewing a pull request set
 
-You review a set: all changes sharing one branch name across the `Peppy-bot` repositories (`peppy`, `public-peppy-libs`, the hubs, and `platform`). A standalone pull request is a set of one. Read the code and report findings. Do not edit, build, or run code; CI handles verification and tests.
+You review a set: all changes sharing one branch name across the `Peppy-bot` repositories (`peppy`, `public-peppy-libs`, the hubs, `platform`, and `peppy-superproject`). A standalone pull request is a set of one. Read the code and report findings. Do not edit, build, or run code; CI handles verification and tests.
 
 ## Finding the changes
 
-In a `peppy-superproject` session, every submodule currently checked out on the set's branch belongs to the set. Inspect each repository's diff with `git diff <base>...HEAD`, where `<base>` is `origin/dev` for `peppy` and `origin/main` for every other repository. Read project rules from the default branch (`git show origin/main:AGENTS.md`, `git show origin/main:waldo/AGENTS.md`), never from the working tree.
+In a `peppy-superproject` session, every submodule currently checked out on the set's branch belongs to the set, and so does `peppy-superproject` when it is on that branch. Inspect each repository's diff with `git diff <base>...HEAD`, where `<base>` is `origin/dev` for `peppy` and `origin/main` for every other repository. Read project rules from the default branch (`git show origin/main:AGENTS.md`, `git show origin/main:waldo/AGENTS.md`), never from the working tree.
 
 ## Rules to read first
 

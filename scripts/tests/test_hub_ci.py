@@ -10,11 +10,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from functions.cli import ReleaseError
-from functions.hub_ci import load_release_set, parse_release_version, resolve
+from functions.hub_ci import (
+    check_out_commit,
+    load_release_set,
+    parse_release_version,
+    private_hubs_token,
+    resolve,
+    stage_private_hubs,
+)
 
 from .helpers import HUB_COMMITS, hub_set_document
 
@@ -56,3 +64,34 @@ def test_a_release_version_resolve_refuses_is_a_release_error() -> None:
     assert parse_release_version(" v0.3.0\n") == "v0.3.0"
     with pytest.raises(ReleaseError, match="is not a peppy release version"):
         parse_release_version("v0.3")
+
+
+def test_a_stage_reads_the_private_hubs_with_the_token_of_its_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, "the-token")
+
+    assert private_hubs_token() == resolve.PrivateHubsToken("the-token")
+
+
+def test_a_stage_without_the_token_of_the_private_hubs_is_a_release_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(resolve.PRIVATE_HUBS_TOKEN_VARIABLE, raising=False)
+
+    with pytest.raises(
+        ReleaseError, match="The peppy release needs a token that reads the private"
+    ):
+        private_hubs_token()
+
+
+def test_a_git_that_fails_on_a_hub_is_a_release_error(tmp_path: Path) -> None:
+    hub_set = resolve.parse_release_set(json.dumps(hub_set_document()))
+    token = resolve.PrivateHubsToken("the-token")
+    refused = resolve.ResolveError("git fetch failed: fatal: unable to access")
+
+    with patch.object(resolve, "run_git", side_effect=refused):
+        with pytest.raises(ReleaseError, match="git fetch failed"):
+            stage_private_hubs(hub_set, tmp_path / "private-hubs", token)
+        with pytest.raises(ReleaseError, match="git fetch failed"):
+            check_out_commit(hub_set.hubs[0], tmp_path / "checkout", token)

@@ -2797,6 +2797,76 @@ mod tests {
         );
     }
 
+    /// Runs `git <arguments>`, which reads neither the configuration of the
+    /// host nor that of its user.
+    fn git(arguments: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(arguments)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("`git` runs");
+        assert!(
+            output.status.success(),
+            "git {} failed: {}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Stages `commit` of the repository at `src` in a bare repository at
+    /// `dst`, as the hub CI action and the release stage a private hub for
+    /// their daemon (`stage_hub` of `.github/actions/hub-ci-peppy/resolve.py`):
+    /// the commit alone, at depth 1, under the ref `refs/heads/staged`. The
+    /// daemon fetches the commit by that ref: the local transport of libgit2
+    /// brings no commit from a repository that has no ref.
+    fn stage_commit(src: &Path, commit: &str, dst: &Path) {
+        let dst = dst.to_str().expect("a UTF-8 path");
+        let src_url = format!("file://{}", src.display());
+        git(&["init", "--quiet", "--bare", dst]);
+        git(&[
+            "-C", dst, "fetch", "--quiet", "--depth", "1", &src_url, commit,
+        ]);
+        git(&["-C", dst, "update-ref", "refs/heads/staged", commit]);
+    }
+
+    /// The hub CI and the release give their daemon each private hub as the
+    /// `file://` URL of a staged repository, pinned at the commit of the
+    /// set, so that no daemon holds a credential. The staged repository
+    /// holds that commit alone, which is behind the head of the hub, and
+    /// the daemon reads the hub there.
+    #[test]
+    fn process_refresh_reads_a_staged_repository_at_its_commit_through_a_file_url() {
+        let hubs = tempfile::tempdir().unwrap();
+        let (older, _head) = hub_with_a_tag_behind_its_head(hubs.path());
+        let staged = hubs.path().join("staged.git");
+        stage_commit(&hubs.path().join("hub"), &older, &staged);
+        let peppy_tmp = tempfile::tempdir().unwrap();
+        let peppy_dirs = PeppyDirs::new(peppy_tmp.path());
+        let url = format!("file://{}", staged.display());
+
+        let refreshed = refresh_git_repo_on(&peppy_dirs, &url, &older);
+
+        assert!(
+            refreshed.failures.is_empty(),
+            "the staged repository is read: {:?}",
+            refreshed.failures
+        );
+        let names: Vec<&str> = refreshed
+            .items
+            .nodes
+            .iter()
+            .map(RepoCacheEntry::name)
+            .collect();
+        assert_eq!(names, vec!["arm"]);
+        let (read_url, commit) = refreshed.items.nodes[0]
+            .origin
+            .checkout()
+            .expect("a git origin");
+        assert_eq!(read_url, url);
+        assert_eq!(commit.as_str(), older);
+    }
+
     #[test]
     fn process_refresh_refuses_a_configured_ref_the_remote_does_not_serve() {
         let served = tempfile::tempdir().unwrap();

@@ -30,6 +30,7 @@ from merge_set import (
     PEPPY,
     PLATFORM,
     PUBLIC_PEPPY_LIBS,
+    SUPERPROJECT,
     AccessRefusal,
     Action,
     ApiError,
@@ -239,7 +240,7 @@ def set_record_text(hubs, peppy=None):
 
 
 class Repositories(unittest.TestCase):
-    def test_peppy_merges_first_then_the_libs_then_the_hubs_then_platform(self):
+    def test_peppy_merges_first_and_the_superproject_last(self):
         self.assertEqual(
             [repository.name for repository in merge_set.REPOSITORIES],
             [
@@ -247,6 +248,7 @@ class Repositories(unittest.TestCase):
                 "public-peppy-libs",
                 *(hub.name for hub in resolve.HUBS),
                 "platform",
+                "peppy-superproject",
             ],
         )
 
@@ -254,16 +256,34 @@ class Repositories(unittest.TestCase):
         self.assertEqual(PEPPY.integration_branch, "dev")
         self.assertEqual(PUBLIC_PEPPY_LIBS.integration_branch, "main")
         self.assertEqual(PLATFORM.integration_branch, "main")
+        self.assertEqual(SUPERPROJECT.integration_branch, "main")
         for hub in resolve.HUBS:
             with self.subTest(hub=hub.name):
                 repository = merge_set.REPOSITORIES_BY_NAME[hub.name]
                 self.assertEqual(repository.integration_branch, "main")
                 self.assertIs(repository.hub, hub)
 
-    def test_peppy_the_libs_and_platform_are_no_hubs(self):
-        for repository in (PEPPY, PUBLIC_PEPPY_LIBS, PLATFORM):
+    def test_every_hub_is_a_repository_of_a_set_and_no_other_repository_is_a_hub(
+        self,
+    ):
+        self.assertEqual(
+            [
+                repository.hub
+                for repository in merge_set.REPOSITORIES
+                if repository.hub is not None
+            ],
+            list(resolve.HUBS),
+        )
+        for repository in (PEPPY, PUBLIC_PEPPY_LIBS, PLATFORM, SUPERPROJECT):
             with self.subTest(repository=repository.name):
                 self.assertIsNone(repository.hub)
+
+    def test_the_review_runs_in_the_superproject(self):
+        self.assertIs(merge_set.REVIEW_REPOSITORY, SUPERPROJECT)
+        self.assertIs(
+            merge_set.repository_of_full_name("Peppy-bot/peppy-superproject"),
+            SUPERPROJECT,
+        )
 
     def test_platform_squashes_and_every_other_repository_makes_a_merge_commit(self):
         for repository in merge_set.REPOSITORIES:
@@ -287,7 +307,8 @@ class Repositories(unittest.TestCase):
         self.assertEqual(
             merge_set.repository_list(),
             "peppy,public-peppy-libs,nodes-hub,launchers-hub,contracts-hub,"
-            "mcp-hub,pairings-hub,private-nodes-hub,platform",
+            "mcp-hub,pairings-hub,private-nodes-hub,private-launchers-hub,"
+            "private-contracts-hub,private-mcp-hub,platform,peppy-superproject",
         )
 
     def test_a_repository_outside_every_set_is_refused(self):
@@ -553,20 +574,68 @@ class Relay(unittest.TestCase):
                 )
 
     def test_an_open_code_review_run_of_a_repository_of_no_set_is_dropped(self):
-        for name in ("infraops", "landing-page", "peppy-superproject", "elsewhere"):
+        for name in ("infraops", "landing-page", "honez", "elsewhere"):
             with self.subTest(name=name):
                 self.assert_dropped(
                     "workflow_run",
                     open_code_review_run_event(title=f"OpenCodeReview of {name}#7"),
                 )
 
+    def test_an_open_code_review_run_names_a_pull_request_of_the_review_repository(
+        self,
+    ):
+        # The review repository is a repository of a set too.
+        self.assert_relayed(
+            "workflow_run",
+            open_code_review_run_event(title="OpenCodeReview of peppy-superproject#7"),
+            merge_set.RelaySubject(7, None, None, SUPERPROJECT),
+        )
+
     def test_a_run_of_another_workflow_of_the_review_repository_is_dropped(self):
-        for workflow in ("OpenCodeReview", "verify-lockfile", merge_set.CI_WORKFLOW):
-            with self.subTest(workflow=workflow):
-                payload = open_code_review_run_event()
-                payload["workflow"] = {"name": workflow}
-                self.assert_dropped("workflow_run", payload)
-                self.assertEqual(self.relay("workflow_run", payload)[1], [])
+        # `OpenCodeReview` starts the review of the set of a pull request of
+        # the review repository, as in each repository of a set.
+        for workflow in ("OpenCodeReview", "Review service", "verify-lockfile"):
+            for event in ("repository_dispatch", "pull_request", "push"):
+                with self.subTest(workflow=workflow, event=event):
+                    payload = open_code_review_run_event(event=event)
+                    payload["workflow"] = {"name": workflow}
+                    self.assert_dropped("workflow_run", payload)
+                    self.assertEqual(self.relay("workflow_run", payload)[1], [])
+
+    def test_the_ci_and_the_title_check_of_the_review_repository_are_relayed(self):
+        # They are those of a repository of a set: the review repository is
+        # one.
+        subject = merge_set.RelaySubject(7, SET_NAME, "Peppy-bot/peppy-superproject")
+        for case, payload in (
+            ("the start of a CI run", ci_run_event("requested")),
+            ("the end of a CI run", ci_run_event("completed")),
+            ("the end of a title check", title_check_run_event("completed")),
+        ):
+            with self.subTest(case=case):
+                in_review_repository(payload)
+                self.assert_relayed("workflow_run", payload, subject)
+                token, method, path, body = self.DISPATCH
+                inputs = {
+                    **body["inputs"],
+                    "repository": "peppy-superproject",
+                    "head-repository": "Peppy-bot/peppy-superproject",
+                }
+                self.assertEqual(
+                    self.relay("workflow_run", payload)[1],
+                    [(token, method, path, {**body, "inputs": inputs})],
+                )
+
+    def test_a_review_run_of_a_repository_that_is_not_the_review_repository_is_dropped(
+        self,
+    ):
+        # The review of a set runs in the review repository alone: a workflow
+        # of that name elsewhere sets no status of a set.
+        payload = open_code_review_run_event()
+        payload["repository"] = {
+            "full_name": "Peppy-bot/nodes-hub",
+            "default_branch": "main",
+        }
+        self.assert_dropped("workflow_run", payload)
 
     def test_a_run_of_the_workflow_of_a_repository_of_the_set_is_dropped(self):
         # The workflow `OpenCodeReview` of a repository of a set starts the
@@ -671,9 +740,11 @@ class Relay(unittest.TestCase):
         self.assertEqual(calls, [self.DISPATCH])
         self.assertIn(RELAY_RUN_URL, text)
 
-    def test_the_relay_starts_the_sync_for_an_event_of_the_libs_or_platform(self):
+    def test_the_relay_starts_the_sync_for_an_event_of_a_repository_that_is_no_hub(
+        self,
+    ):
         token, method, path, body = self.DISPATCH
-        for repository in (PUBLIC_PEPPY_LIBS, PLATFORM):
+        for repository in (PUBLIC_PEPPY_LIBS, PLATFORM, SUPERPROJECT):
             with self.subTest(repository=repository.name):
                 payload = pull_request_event(
                     "synchronize", head_repository=repository.full_name
@@ -831,6 +902,15 @@ def ci_run_event(
             "pull_requests": [{"number": 7}],
         },
     )
+
+
+def in_review_repository(payload):
+    """Make `payload`, an event of a run of pull request 7 of nodes-hub, the
+    same event of pull request 7 of the review repository."""
+    full_name = merge_set.REVIEW_REPOSITORY.full_name
+    payload["repository"]["full_name"] = full_name
+    payload["workflow_run"]["head_repository"] = {"full_name": full_name}
+    return payload
 
 
 def title_check_run_event(action, attempt=1, event="pull_request_target"):

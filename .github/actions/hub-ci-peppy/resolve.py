@@ -16,6 +16,14 @@ merge-set bot (.github/merge-set/merge_set.py) reads to tell whether a run of
 a hub pull request tested the current head of every branch of its set, or a
 commit that differs from that head by a clean merge of its base alone.
 
+A public hub's job reads the public hubs alone, so it needs no credential, as
+a pull request from a fork has none. A private hub's job reads every hub. The
+action gives it a token that reads the private hubs over https
+(PRIVATE_HUBS_TOKEN): `git` reads their branch heads with it, and fetches each
+private sibling at its commit of the set into a repository under RUNNER_TEMP.
+The daemon reads that repository through a `file://` URL, so no credential
+reaches the daemon, its configuration or its caches.
+
 With the action's `wait-only` input, the script instead waits until the peppy
 dev build that the job would install is uploaded, and installs nothing. Thus a
 small job can wait for the build, and the jobs that install peppy can start
@@ -30,7 +38,8 @@ the head of `main` where it does not. The step's `hubs` output names the hubs
 of that set. The release scripts (scripts/functions/hub_ci.py) load this
 module for everything else they know of the hubs: the hub list, the parser of
 a release set, the hub tag of a release, the grammar of a release version,
-and the checks of a hub at its commit.
+the token that reads the private hubs, their staged repositories, and the
+checks of a hub at its commit.
 
 The decisions are pure functions of their inputs (the event, the refs
 `git ls-remote` reports, the REST responses), tested in test_resolve.py. The
@@ -41,6 +50,7 @@ reads its outputs from. Standard library only: it runs on the runner's python3.
 from __future__ import annotations
 
 import argparse
+import base64
 import http.client
 import json
 import os
@@ -96,20 +106,23 @@ class Hub:
 
     @property
     def clone_url(self) -> str:
-        """Where peppy and `git ls-remote` read the hub: over https for a
-        public hub, over ssh for a private one, authenticated by the deploy
-        key the action loads into an ssh-agent."""
-        if self.visibility is Visibility.PRIVATE:
-            return f"git@github.com:{self.repository}.git"
+        """Where `git` reads the hub at GitHub, over https. A public hub
+        answers every reader, the daemon among them. A private hub answers a
+        reader that sends a token of the private hubs (see
+        authorized_git_environment)."""
         return f"https://github.com/{self.repository}.git"
 
 
-# Every hub, the one list of them. The public ones are the defaults peppy
-# bundles (crates/core-node-internal/assets/default_repositories.json5, which
-# test_resolve.py holds this list to); the private one is the collection
-# organisations add from the reserved id band. mcp-hub's index check also
-# resolves every exposure against the contracts it names, which needs a daemon
-# whose caches hold the contracts hub.
+# What the index check of a hub of MCP exposures takes on top: it resolves
+# every exposure against the contracts it names, which needs a daemon whose
+# caches hold the contract hubs.
+MCP_EXPOSURE_INDEX_ARGUMENTS = ("--validate-mcp-exposures",)
+
+# Every hub, the one list of them, by repository id. The public ones are the
+# defaults peppy bundles (crates/core-node-internal/assets/default_repositories.json5,
+# which test_resolve.py holds this list to). The private ones are the
+# collections of the organisation, in the reserved id band: each has the id of
+# the public hub of its kind plus 1000.
 HUBS = (
     Hub("nodes-hub", 1000, Visibility.PUBLIC),
     Hub("launchers-hub", 1001, Visibility.PUBLIC),
@@ -118,16 +131,85 @@ HUBS = (
         "mcp-hub",
         1003,
         Visibility.PUBLIC,
-        index_arguments=("--validate-mcp-exposures",),
+        index_arguments=MCP_EXPOSURE_INDEX_ARGUMENTS,
     ),
     Hub("pairings-hub", 1004, Visibility.PUBLIC),
     Hub("private-nodes-hub", 2000, Visibility.PRIVATE),
+    Hub("private-launchers-hub", 2001, Visibility.PRIVATE),
+    Hub("private-contracts-hub", 2002, Visibility.PRIVATE),
+    Hub(
+        "private-mcp-hub",
+        2003,
+        Visibility.PRIVATE,
+        index_arguments=MCP_EXPOSURE_INDEX_ARGUMENTS,
+    ),
 )
 HUBS_BY_NAME = {hub.name: hub for hub in HUBS}
+PRIVATE_HUBS = tuple(hub for hub in HUBS if hub.visibility is Visibility.PRIVATE)
 
 # The branch every hub publishes from, and so the one a sibling hub falls back
 # to when it has no branch of the set.
 HUB_MAIN_BRANCH = "main"
+
+# The token of the private hubs -------------------------------------------------
+
+
+@dataclass(frozen=True, repr=False)
+class PrivateHubsToken:
+    """A token that reads the private hubs over https: an installation token
+    of the GitHub App that is installed on the private hubs alone and can only
+    read their contents. It lasts an hour."""
+
+    value: str
+
+    def __repr__(self) -> str:
+        # A log or a traceback that shows a value holding the token never
+        # shows the token.
+        return "PrivateHubsToken(<hidden>)"
+
+
+# The variable the token reaches this script in. The action and the release
+# workflow set it for the steps that read the hubs.
+PRIVATE_HUBS_TOKEN_VARIABLE = "PRIVATE_HUBS_TOKEN"
+
+
+def parse_private_hubs_token(text: str) -> PrivateHubsToken | None:
+    """The token `text` holds. An empty text holds none: no token was made
+    for the job."""
+    token = text.strip()
+    return PrivateHubsToken(token) if token else None
+
+
+def private_hubs_token_from_environment() -> PrivateHubsToken | None:
+    """The token the environment of this process holds, if any."""
+    return parse_private_hubs_token(os.environ.get(PRIVATE_HUBS_TOKEN_VARIABLE, ""))
+
+
+def require_private_hubs_token(
+    token: PrivateHubsToken | None, reader: str
+) -> PrivateHubsToken:
+    """The token `reader` reads the private hubs with. A reader without one
+    stops."""
+    if token is not None:
+        return token
+    names = ", ".join(hub.name for hub in PRIVATE_HUBS)
+    raise ResolveError(
+        f"{reader} needs a token that reads the private hubs ({names}), and "
+        f"{PRIVATE_HUBS_TOKEN_VARIABLE} is empty. The hub-ci-peppy action makes "
+        "the token from its `private-hubs-client-id` and "
+        "`private-hubs-private-key` inputs, and the peppy release makes it from "
+        "the secrets of its `release` environment."
+    )
+
+
+def release_private_hubs_token() -> PrivateHubsToken:
+    """The token a stage of the peppy release reads the private hubs with,
+    which the release workflow gives it. A stage without it stops, before it
+    reads any hub."""
+    return require_private_hubs_token(
+        private_hubs_token_from_environment(), "The peppy release"
+    )
+
 
 # The peppy builds ------------------------------------------------------------
 
@@ -293,25 +375,22 @@ def hub_under_test(repository: str) -> Hub:
     )
 
 
-def hub_is_readable(hub: Hub, private_key_loaded: bool) -> bool:
-    """Whether this job can read `hub`: a private hub needs the deploy key."""
-    return hub.visibility is Visibility.PUBLIC or private_key_loaded
+def sibling_hubs(under_test: Hub) -> list[Hub]:
+    """The hubs a job reads next to the hub under test, by repository id.
 
-
-def sibling_hubs(
-    under_test: Hub, private_key_loaded: bool
-) -> tuple[list[Hub], list[Hub]]:
-    """The hubs next to the hub under test, by repository id: those this job
-    reads, and those it leaves out of the set for want of the deploy key."""
-    readable, unreadable = [], []
-    for hub in HUBS:
-        if hub is under_test:
-            continue
-        if hub_is_readable(hub, private_key_loaded):
-            readable.append(hub)
-        else:
-            unreadable.append(hub)
-    return readable, unreadable
+    The job of a public hub reads the public hubs alone: it holds no
+    credential, and nothing of a private hub reaches its log, its summary,
+    its artifacts or its caches. The job of a private hub reads every hub.
+    """
+    return [
+        hub
+        for hub in HUBS
+        if hub is not under_test
+        and (
+            hub.visibility is Visibility.PUBLIC
+            or under_test.visibility is Visibility.PRIVATE
+        )
+    ]
 
 
 def branches_to_look_up(fallback: str, set_name: str | None) -> list[str]:
@@ -349,12 +428,21 @@ def choose_sibling(
     return ResolvedHub(hub, HubOrigin.MAIN, HUB_MAIN_BRANCH, heads[HUB_MAIN_BRANCH])
 
 
-def no_deploy_key_note(hub: Hub, set_name: str | None) -> str:
-    note = f"{hub.name} is left out of this run: no deploy key was given."
+def private_hubs_notes(under_test: Hub, set_name: str | None) -> tuple[str, ...]:
+    """What the job summary of a public hub says about the private hubs, which
+    its set leaves out. The set of a private hub leaves none out."""
+    if under_test.visibility is Visibility.PRIVATE:
+        return ()
+    names = ", ".join(hub.name for hub in PRIVATE_HUBS)
+    note = (
+        f"The job of a public hub reads the public hubs alone: {names} are "
+        "left out of this run."
+    )
     if set_name is None:
-        return note
+        return (note,)
     return (
-        f"{note} A branch `{set_name}` of {hub.name}, if any, is not part of this run."
+        f"{note} A branch `{set_name}` of one of them, if any, is not part of "
+        "this run.",
     )
 
 
@@ -362,20 +450,20 @@ def choose_hubs_by_branch(
     under_test: Hub,
     checkout_commit: str,
     set_name: str | None,
-    private_key_loaded: bool,
     heads_by_hub: Mapping[Hub, Mapping[str, str]],
 ) -> HubSet:
     """The set of a job.
 
     `heads_by_hub` holds the branch heads of every sibling hub.
     """
-    readable, unreadable = sibling_hubs(under_test, private_key_loaded)
-    siblings = [choose_sibling(hub, set_name, heads_by_hub[hub]) for hub in readable]
-    notes = [no_deploy_key_note(hub, set_name) for hub in unreadable]
+    siblings = [
+        choose_sibling(hub, set_name, heads_by_hub[hub])
+        for hub in sibling_hubs(under_test)
+    ]
     return HubSet(
         name=set_name,
         hubs=ordered([checkout_hub(under_test, checkout_commit), *siblings]),
-        notes=tuple(notes),
+        notes=private_hubs_notes(under_test, set_name),
     )
 
 
@@ -501,17 +589,6 @@ def choose_release_set(version: str, refs_by_hub: Mapping[Hub, HubRefs]) -> HubS
         name=None,
         hubs=hubs,
         notes=(release_tag_note(version, tagged),) if tagged else (),
-    )
-
-
-def require_private_hub_key(key_loaded: bool) -> None:
-    """A release reads every hub, private-nodes-hub among them."""
-    if key_loaded:
-        return
-    raise ResolveError(
-        "the peppy release reads every hub, private-nodes-hub among them, but no "
-        "deploy key is loaded: run load-private-hub-key.sh of this action with "
-        "PRIVATE_NODES_HUB_DEPLOY_KEY first"
     )
 
 
@@ -813,13 +890,43 @@ class InstalledPeppy:
 # What the job is given -------------------------------------------------------
 
 
-def pinned_git_entry(resolved: ResolvedHub) -> dict:
-    """The repositories.json5 entry of a hub read from its git repository at
-    the commit of the set."""
+# The ref a staged repository holds at the commit of the set. A daemon reads a
+# `file://` URL through libgit2's local transport, which brings no commit from
+# a repository that has no ref: the daemon fetches its commit by this ref.
+STAGED_REF = "refs/heads/staged"
+
+
+def staged_repository(staging_dir: Path, hub: Hub) -> Path:
+    """Where `hub` is staged under `staging_dir` (see stage_hub)."""
+    return staging_dir / f"{hub.name}.git"
+
+
+def is_staged(resolved: ResolvedHub) -> bool:
+    """Whether a daemon reads `resolved` in a staged repository: a private hub
+    that is not the checkout under test. No daemon holds a credential, so it
+    reads no private hub at GitHub."""
+    return (
+        resolved.hub.visibility is Visibility.PRIVATE
+        and resolved.origin is not HubOrigin.CHECKOUT
+    )
+
+
+def daemon_git_url(resolved: ResolvedHub, staging_dir: Path) -> str:
+    """Where a daemon reads the git repository of a hub of a set: a public
+    hub at GitHub, a private hub in its staged repository under
+    `staging_dir`."""
+    if is_staged(resolved):
+        return staged_repository(staging_dir, resolved.hub).as_uri()
+    return resolved.hub.clone_url
+
+
+def pinned_git_entry(resolved: ResolvedHub, url: str) -> dict:
+    """The repositories.json5 entry of a hub read from the git repository at
+    `url`, at the commit of the set."""
     return {
         "id": resolved.hub.repository_id,
         "type": "git",
-        "url": resolved.hub.clone_url,
+        "url": url,
         "ref": resolved.commit,
     }
 
@@ -829,31 +936,38 @@ def repositories_json(entries: Sequence[dict]) -> str:
     return json.dumps(list(entries), indent=2) + "\n"
 
 
-def repository_entry(resolved: ResolvedHub, hub_path: str) -> dict:
+def repository_entry(resolved: ResolvedHub, hub_path: str, staging_dir: Path) -> dict:
     """The repositories.json5 entry of a hub of the set: the checkout itself
     for the hub under test, its git repository pinned at the commit of the set
     for every other hub."""
     if resolved.origin is HubOrigin.CHECKOUT:
         return {"id": resolved.hub.repository_id, "type": "fs", "path": hub_path}
-    return pinned_git_entry(resolved)
+    return pinned_git_entry(resolved, daemon_git_url(resolved, staging_dir))
 
 
-def repositories_file(hub_set: HubSet, hub_path: str) -> str:
+def repositories_file(hub_set: HubSet, hub_path: str, staging_dir: Path) -> str:
     """The repositories.json5 of the job's daemon, ordered by id.
 
-    Every hub is at its bundled id, so the daemon adds none of its defaults on
-    top. The hub under test is the checkout itself; every other hub is its
-    git repository pinned at the commit of the set.
+    Every public hub is at its bundled id, so the daemon adds none of its
+    defaults on top. The hub under test is the checkout itself; every other
+    hub is its git repository pinned at the commit of the set, a private one
+    in its staged repository under `staging_dir`.
     """
     return repositories_json(
-        [repository_entry(resolved, hub_path) for resolved in hub_set.hubs]
+        [repository_entry(resolved, hub_path, staging_dir) for resolved in hub_set.hubs]
     )
 
 
-def release_repositories_file(hub_set: HubSet) -> str:
+def release_repositories_file(hub_set: HubSet, staging_dir: Path) -> str:
     """The repositories.json5 of a daemon that reads a release set: every hub
-    at its id, its git repository pinned at the commit of the set."""
-    return repositories_json([pinned_git_entry(resolved) for resolved in hub_set.hubs])
+    at its id, its git repository pinned at the commit of the set, a private
+    one in its staged repository under `staging_dir`."""
+    return repositories_json(
+        [
+            pinned_git_entry(resolved, daemon_git_url(resolved, staging_dir))
+            for resolved in hub_set.hubs
+        ]
+    )
 
 
 def default_hubs_repositories_file(hub_set: HubSet) -> str:
@@ -863,7 +977,7 @@ def default_hubs_repositories_file(hub_set: HubSet) -> str:
     it: the machine of a user holds no key that reads one."""
     return repositories_json(
         [
-            pinned_git_entry(resolved)
+            pinned_git_entry(resolved, resolved.hub.clone_url)
             for resolved in hub_set.hubs
             if resolved.hub.visibility is Visibility.PUBLIC
         ]
@@ -963,23 +1077,58 @@ def summary_markdown(
 
 
 def git_environment() -> dict[str, str]:
-    """The environment of a git command that reads a remote. A job has no
-    terminal: an unauthenticated read fails rather than waiting for a
-    password."""
+    """The environment of a git command. A job has no terminal: a read that
+    lacks a credential fails rather than waiting for a password."""
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def authorized_git_environment(url: str, token: PrivateHubsToken) -> dict[str, str]:
+    """The environment of a git command that reads the repository at `url`
+    with `token`.
+
+    git sends the token in a header, and to `url` alone. The header is
+    configuration of the environment, so no command line, no URL and no file
+    of a repository holds the token. The configuration of the host is left
+    out. An empty value comes first: it drops the header that the repository
+    the command runs in gives a shorter prefix of `url`, as a checkout that
+    keeps the credentials of its job does, because GitHub refuses a request
+    that carries two Authorization headers.
+    """
+    credentials = base64.b64encode(f"x-access-token:{token.value}".encode()).decode()
+    header = f"http.{url}.extraheader"
     return {
-        **os.environ,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_SSH_COMMAND": "ssh -o BatchMode=yes",
+        **git_environment(),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": header,
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": header,
+        "GIT_CONFIG_VALUE_1": f"Authorization: Basic {credentials}",
     }
 
 
-def run_git(arguments: Sequence[str]) -> str:
-    """What `git <arguments>` prints; a git that fails stops the job."""
+def hub_git_environment(hub: Hub, token: PrivateHubsToken | None) -> dict[str, str]:
+    """The environment of a git command that reads `hub` at GitHub: a public
+    hub without a credential, a private hub with the token of the private
+    hubs."""
+    if hub.visibility is Visibility.PUBLIC:
+        return git_environment()
+    return authorized_git_environment(
+        hub.clone_url, require_private_hubs_token(token, f"A read of {hub.name}")
+    )
+
+
+def run_git(
+    arguments: Sequence[str], environment: Mapping[str, str] | None = None
+) -> str:
+    """What `git <arguments>` prints, run in `environment` (git_environment
+    when None); a git that fails stops the job."""
     result = subprocess.run(
         ["git", *arguments],
         capture_output=True,
         text=True,
-        env=git_environment(),
+        env=git_environment() if environment is None else environment,
         check=False,
     )
     if result.returncode != 0:
@@ -987,43 +1136,62 @@ def run_git(arguments: Sequence[str]) -> str:
     return result.stdout
 
 
+def run_hub_git(
+    hub: Hub, arguments: Sequence[str], token: PrivateHubsToken | None
+) -> str:
+    """What a git command that reads `hub` at GitHub prints. The failure of a
+    read of a private hub also says what its token must reach."""
+    environment = hub_git_environment(hub, token)
+    try:
+        return run_git(arguments, environment)
+    except ResolveError as error:
+        if hub.visibility is Visibility.PUBLIC:
+            raise
+        raise ResolveError(
+            f"{error}. The token of the private hubs must read {hub.name}: the "
+            "GitHub App that makes it must be installed on that repository."
+        ) from error
+
+
+def head_patterns(branches: Sequence[str]) -> list[str]:
+    """The patterns of `git ls-remote` that name the heads of `branches`."""
+    return [f"refs/heads/{branch}" for branch in branches]
+
+
 def ls_remote(url: str, patterns: Sequence[str]) -> str:
-    """What `git ls-remote` reports for `patterns` in the repository at `url`."""
+    """What `git ls-remote` reports for `patterns` in the public repository
+    at `url`."""
     return run_git(["ls-remote", url, *patterns])
 
 
-def ls_remote_heads(url: str, branches: Sequence[str]) -> dict[str, str]:
-    """The heads of `branches` in the repository at `url`; a branch that does
-    not exist is absent from the result."""
-    return parse_ls_remote(
-        ls_remote(url, [f"refs/heads/{branch}" for branch in branches])
-    )
+def ls_remote_hub(
+    hub: Hub, patterns: Sequence[str], token: PrivateHubsToken | None
+) -> str:
+    """What `git ls-remote` reports for `patterns` in `hub` at GitHub."""
+    return run_hub_git(hub, ["ls-remote", hub.clone_url, *patterns], token)
 
 
-def ls_remote_release_refs(hub: Hub, version: str) -> HubRefs:
+def hub_heads(
+    hub: Hub, branches: Sequence[str], token: PrivateHubsToken | None
+) -> dict[str, str]:
+    """The heads of `branches` in `hub`; a branch that does not exist is
+    absent from the result."""
+    return parse_ls_remote(ls_remote_hub(hub, head_patterns(branches), token))
+
+
+def ls_remote_release_refs(
+    hub: Hub, version: str, token: PrivateHubsToken | None
+) -> HubRefs:
     """The head of `main` of `hub` and its tag of the release of `version`,
     each absent from the result when the hub has none."""
-    output = ls_remote(hub.clone_url, release_ref_patterns(version))
+    output = ls_remote_hub(hub, release_ref_patterns(version), token)
     return HubRefs(heads=parse_ls_remote(output), tags=parse_ls_remote_tags(output))
 
 
-def agent_holds_a_key() -> bool:
-    """Whether an ssh-agent this process reaches holds a key, which is what
-    load-private-hub-key.sh leaves."""
-    try:
-        result = subprocess.run(
-            ["ssh-add", "-l"], capture_output=True, text=True, check=False
-        )
-    except FileNotFoundError:
-        return False
-    return result.returncode == 0
-
-
-def read_release_set(version: str) -> HubSet:
+def read_release_set(version: str, token: PrivateHubsToken) -> HubSet:
     """The release set of `version`, read from every hub."""
-    require_private_hub_key(agent_holds_a_key())
     return choose_release_set(
-        version, {hub: ls_remote_release_refs(hub, version) for hub in HUBS}
+        version, {hub: ls_remote_release_refs(hub, version, token) for hub in HUBS}
     )
 
 
@@ -1035,24 +1203,40 @@ def read_release_set_file(path: Path) -> HubSet:
     return parse_release_set(text)
 
 
-def check_out_commit(resolved: ResolvedHub, destination: Path) -> None:
-    """Check out `resolved` at its commit in `destination`, fetching that commit
-    alone, whatever branch or tag holds it now."""
+def new_repository(destination: Path, *options: str) -> None:
+    """Make `destination` a new, empty repository, in place of what it holds."""
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(parents=True)
-    run_git(["init", "--quiet", str(destination)])
-    run_git(
+    run_git(["init", "--quiet", *options, str(destination)])
+
+
+def fetch_hub_commit(
+    resolved: ResolvedHub, repository: Path, token: PrivateHubsToken | None
+) -> None:
+    """Fetch `resolved` from GitHub into `repository` at its commit alone,
+    without its history, whatever branch or tag holds that commit now."""
+    run_hub_git(
+        resolved.hub,
         [
             "-C",
-            str(destination),
+            str(repository),
             "fetch",
             "--quiet",
             "--depth",
             "1",
             resolved.hub.clone_url,
             resolved.commit,
-        ]
+        ],
+        token,
     )
+
+
+def check_out_commit(
+    resolved: ResolvedHub, destination: Path, token: PrivateHubsToken | None
+) -> None:
+    """Check out `resolved` at its commit in `destination`."""
+    new_repository(destination)
+    fetch_hub_commit(resolved, destination, token)
     run_git(["-C", str(destination), "checkout", "--quiet", "--detach", "FETCH_HEAD"])
     head = run_git(["-C", str(destination), "rev-parse", "HEAD"]).strip()
     if head != resolved.commit:
@@ -1060,6 +1244,31 @@ def check_out_commit(resolved: ResolvedHub, destination: Path) -> None:
             f"the checkout of {resolved.hub.name} is at {head}, not at "
             f"{resolved.commit}"
         )
+
+
+def stage_hub(
+    resolved: ResolvedHub, destination: Path, token: PrivateHubsToken | None
+) -> None:
+    """Make `destination` a bare repository that holds `resolved` at its
+    commit alone, under STAGED_REF.
+
+    A daemon reads it through a `file://` URL with no credential, pinned at
+    that commit (see daemon_git_url). git refuses to write the ref when the
+    fetch did not bring the commit.
+    """
+    new_repository(destination, "--bare")
+    fetch_hub_commit(resolved, destination, token)
+    run_git(["-C", str(destination), "update-ref", STAGED_REF, resolved.commit])
+
+
+def stage_private_hubs(
+    hub_set: HubSet, staging_dir: Path, token: PrivateHubsToken | None
+) -> None:
+    """Stage, under `staging_dir`, every hub of `hub_set` that a daemon reads
+    in a staged repository."""
+    for resolved in hub_set.hubs:
+        if is_staged(resolved):
+            stage_hub(resolved, staged_repository(staging_dir, resolved.hub), token)
 
 
 def checkout_head(hub_path: str) -> str:
@@ -1215,10 +1424,9 @@ def fetch_latest_release(arch: Arch, work_dir: Path) -> FetchedPeppy:
 def peppy_heads(set_name: str | None) -> dict[str, str]:
     """The heads of peppy's branch of the set and of `dev`. peppy is public,
     so a read that fails is a failure of the network or of GitHub."""
+    branches = branches_to_look_up(PEPPY_DEV_BRANCH, set_name)
     try:
-        return ls_remote_heads(
-            PEPPY_CLONE_URL, branches_to_look_up(PEPPY_DEV_BRANCH, set_name)
-        )
+        return parse_ls_remote(ls_remote(PEPPY_CLONE_URL, head_patterns(branches)))
     except ResolveError as error:
         raise TransientError(str(error)) from error
 
@@ -1357,7 +1565,9 @@ class ActionInputs:
 
     hub_path: str
     github_token: str
-    private_key_loaded: bool
+    # The token that reads the private hubs; None when the job was given
+    # none, as the job of a public hub, which reads no private hub.
+    private_hubs_token: PrivateHubsToken | None
     # Wait for the peppy dev build of the job, and install nothing.
     wait_only: bool
     under_test: Hub
@@ -1403,7 +1613,7 @@ ACTION_VARIABLES = (
     "INPUT_HUB_PATH",
     "INPUT_GITHUB_TOKEN",
     "INPUT_WAIT_ONLY",
-    "PRIVATE_HUB_KEY_LOADED",
+    PRIVATE_HUBS_TOKEN_VARIABLE,
 )
 
 
@@ -1412,8 +1622,8 @@ def inputs_from_environment() -> ActionInputs:
     return ActionInputs(
         hub_path=parse_hub_path(action["INPUT_HUB_PATH"]),
         github_token=action["INPUT_GITHUB_TOKEN"],
-        private_key_loaded=parse_flag(
-            "PRIVATE_HUB_KEY_LOADED", action["PRIVATE_HUB_KEY_LOADED"]
+        private_hubs_token=parse_private_hubs_token(
+            action[PRIVATE_HUBS_TOKEN_VARIABLE]
         ),
         wait_only=parse_flag("`wait-only`", action["INPUT_WAIT_ONLY"]),
         under_test=hub_under_test(required_environment("GITHUB_REPOSITORY")),
@@ -1426,17 +1636,26 @@ def inputs_from_environment() -> ActionInputs:
     )
 
 
+def job_private_hubs_token(inputs: ActionInputs) -> PrivateHubsToken | None:
+    """The token the job reads the private hubs with. The job of a public hub
+    reads none of them, so it uses no token, even one it was given. The job
+    of a private hub stops without one, before it reads any hub."""
+    if inputs.under_test.visibility is Visibility.PUBLIC:
+        return None
+    return require_private_hubs_token(
+        inputs.private_hubs_token, f"The job of {inputs.under_test.name}"
+    )
+
+
 def resolve_hub_set(inputs: ActionInputs, checkout_commit: str) -> HubSet:
     set_name = inputs.trigger.set_name
     branches = branches_to_look_up(HUB_MAIN_BRANCH, set_name)
-    readable, _ = sibling_hubs(inputs.under_test, inputs.private_key_loaded)
-    heads_by_hub = {hub: ls_remote_heads(hub.clone_url, branches) for hub in readable}
+    token = job_private_hubs_token(inputs)
+    heads_by_hub = {
+        hub: hub_heads(hub, branches, token) for hub in sibling_hubs(inputs.under_test)
+    }
     return choose_hubs_by_branch(
-        inputs.under_test,
-        checkout_commit,
-        set_name,
-        inputs.private_key_loaded,
-        heads_by_hub,
+        inputs.under_test, checkout_commit, set_name, heads_by_hub
     )
 
 
@@ -1474,9 +1693,14 @@ def write_repositories_file(peppy_home: Path, text: str) -> None:
 
 def write_peppy_home(hub_set: HubSet, inputs: ActionInputs) -> None:
     """Give the job's later steps a PEPPY_HOME whose repositories.json5 holds
-    the hubs of the set, for the daemon they start."""
+    the hubs of the set, for the daemon they start. The private siblings are
+    staged first, each in the repository the daemon reads it in."""
+    staging_dir = inputs.runner_temp / "private-hubs"
+    stage_private_hubs(hub_set, staging_dir, job_private_hubs_token(inputs))
     peppy_home = inputs.runner_temp / "peppy-home"
-    write_repositories_file(peppy_home, repositories_file(hub_set, inputs.hub_path))
+    write_repositories_file(
+        peppy_home, repositories_file(hub_set, inputs.hub_path, staging_dir)
+    )
     append_to_runner_file("GITHUB_ENV", f"PEPPY_HOME={peppy_home}\n")
 
 
@@ -1553,7 +1777,7 @@ def wait_for_peppy(
 def run_release_set(version: str, output: Path) -> None:
     """Record the release set of `version` in `output`, name its hubs in the
     step's `hubs` output, and report it in the log and the job summary."""
-    hub_set = read_release_set(version)
+    hub_set = read_release_set(version, release_private_hubs_token())
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(release_set_document(hub_set), indent=2) + "\n")
     append_to_runner_file("GITHUB_OUTPUT", f"hubs={hub_names(hub_set)}\n")

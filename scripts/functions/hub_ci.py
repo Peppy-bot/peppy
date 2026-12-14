@@ -2,8 +2,9 @@
 
 .github/actions/hub-ci-peppy/resolve.py holds the one model of the hubs a
 release tests and tags: the hub list, the parser of a hub set, the tag a
-release puts on each hub, the grammar of a release version, and the checks of
-a hub at its commit. The hubs' CI runs it with the runner's python3, so it is
+release puts on each hub, the grammar of a release version, the token that
+reads the private hubs, their staged repositories, and the checks of a hub at
+its commit. The hubs' CI runs it with the runner's python3, so it is
 a script of the standard library alone, and this module loads it from its
 path as `resolve`.
 
@@ -68,11 +69,20 @@ def load_release_set(path: Path) -> resolve.HubSet:
         return resolve.read_release_set_file(path)
 
 
-def require_private_hub_key() -> None:
-    """Stop unless an ssh-agent this process reaches holds the deploy key of
-    private-nodes-hub, which reads that hub over ssh."""
+def private_hubs_token() -> resolve.PrivateHubsToken:
+    """The token that reads the private hubs, which the release workflow
+    gives the stages that read the hubs. A stage without it stops."""
     with _refusals_as_release_errors():
-        resolve.require_private_hub_key(resolve.agent_holds_a_key())
+        return resolve.release_private_hubs_token()
+
+
+def stage_private_hubs(
+    hub_set: resolve.HubSet, staging_dir: Path, token: resolve.PrivateHubsToken
+) -> None:
+    """Stage each private hub of *hub_set* at its commit under *staging_dir*,
+    in the repository a daemon reads it in with no credential."""
+    with _refusals_as_release_errors():
+        resolve.stage_private_hubs(hub_set, staging_dir, token)
 
 
 def unpack_peppy(archive: Path, destination: Path) -> Path:
@@ -82,7 +92,9 @@ def unpack_peppy(archive: Path, destination: Path) -> Path:
         return resolve.unpack_peppy(archive, destination)
 
 
-def check_out_commit(resolved: resolve.ResolvedHub, destination: Path) -> None:
+def check_out_commit(
+    resolved: resolve.ResolvedHub, destination: Path, token: resolve.PrivateHubsToken
+) -> None:
     """Check out the hub *resolved* at its commit in *destination*."""
     with _refusals_as_release_errors():
-        resolve.check_out_commit(resolved, destination)
+        resolve.check_out_commit(resolved, destination, token)

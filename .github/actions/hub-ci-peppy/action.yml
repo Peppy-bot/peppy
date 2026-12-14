@@ -8,20 +8,29 @@ description: >-
   PEPPY_BUILD_POLICY in resolve.py). The action unpacks that peppy under
   RUNNER_TEMP and puts its bin on PATH, exports PEPPY_HOME, and writes the
   repositories.json5 there that pins every hub of the set. It starts no
-  daemon. It reports the set to the job summary and to the `set` output, and
-  uploads it as the set record of the job. A peppy dev build that is not
-  uploaded yet fails the job with the way to go on. A job runs it once: the
-  set record is named after the job. With `wait-only`, the action instead
-  waits for that dev build and does nothing else.
+  daemon. The job of a public hub reads the public hubs alone and needs no
+  credential. The job of a private hub reads every hub: the action makes a
+  token that reads the private hubs, reads their branches with it, and
+  fetches each private sibling into a repository under RUNNER_TEMP that the
+  daemon reads with no credential. It reports the set to the job summary and
+  to the `set` output, and uploads it as the set record of the job. A peppy
+  dev build that is not uploaded yet fails the job with the way to go on. A
+  job runs it once: the set record is named after the job. With `wait-only`,
+  the action instead waits for that dev build and does nothing else.
 
 inputs:
   hub-path:
     description: The checkout of the hub under test.
     default: ${{ github.workspace }}
-  private-nodes-hub-deploy-key:
+  private-hubs-client-id:
     description: >-
-      The SSH deploy key of private-nodes-hub. Without it, private-nodes-hub is
-      left out of the set and the job summary says so.
+      The client ID of the GitHub App that reads the private hubs: it is
+      installed on the private hubs alone, and can only read their contents.
+      The job of a private hub gives it with `private-hubs-private-key`, and
+      fails without them. The job of a public hub gives neither.
+    default: ""
+  private-hubs-private-key:
+    description: The private key of the GitHub App that reads the private hubs.
     default: ""
   github-token:
     description: The token for the GitHub REST API calls on peppy's workflow runs and artifacts.
@@ -58,16 +67,20 @@ outputs:
 runs:
   using: composite
   steps:
-    # The script loads the key into an ssh-agent of this job and exports the
-    # agent's socket through GITHUB_ENV: the resolution below reads the branch
-    # heads of private-nodes-hub through it, and so does the daemon a later
-    # step of the job starts. It pins github.com's host key (see the script).
-    - name: Give the daemon the private hub's deploy key
-      if: inputs.private-nodes-hub-deploy-key != ''
-      shell: bash
-      env:
-        PRIVATE_NODES_HUB_DEPLOY_KEY: ${{ inputs.private-nodes-hub-deploy-key }}
-      run: '"$GITHUB_ACTION_PATH/load-private-hub-key.sh"'
+    # The token reads the contents of every repository the App is installed
+    # on, the private hubs, and nothing else. It lasts an hour and is revoked
+    # when the job ends. The resolution below is the one step that gets it:
+    # no later step of the job, and no daemon, needs it. A wait reads no hub,
+    # so it makes none.
+    - name: Make the token that reads the private hubs
+      id: private-hubs-token
+      if: inputs.private-hubs-client-id != '' && inputs.wait-only != 'true'
+      uses: actions/create-github-app-token@v3.3.0
+      with:
+        client-id: ${{ inputs.private-hubs-client-id }}
+        private-key: ${{ inputs.private-hubs-private-key }}
+        owner: ${{ github.repository_owner }}
+        permission-contents: read
 
     # Every value reaches the script through the environment rather than a
     # `${{ }}` expansion in its source, so it is data the script parses.
@@ -79,7 +92,7 @@ runs:
         INPUT_HUB_PATH: ${{ inputs.hub-path }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_WAIT_ONLY: ${{ inputs.wait-only }}
-        PRIVATE_HUB_KEY_LOADED: ${{ inputs.private-nodes-hub-deploy-key != '' }}
+        PRIVATE_HUBS_TOKEN: ${{ steps.private-hubs-token.outputs.token }}
 
     # The set record: the `set` output of this job, as a file. The merge-set
     # bot of peppy (.github/merge-set/merge_set.py) reads the records of the

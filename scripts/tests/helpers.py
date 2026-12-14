@@ -85,7 +85,7 @@ def install_stand_in(bin_dir: Path, name: str, script: str) -> None:
 
 # A commit of its own for each hub, by hub name, in the order of the hubs.
 HUB_COMMITS = {
-    hub.name: f"{index:x}" * 40 for index, hub in enumerate(resolve.HUBS, start=10)
+    hub.name: f"{index:02x}" * 20 for index, hub in enumerate(resolve.HUBS, start=10)
 }
 
 

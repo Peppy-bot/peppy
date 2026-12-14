@@ -135,10 +135,12 @@ concurrency:
 # A token lasts an hour from the step that makes it, so a job's writes have to
 # fit in that hour, and it is revoked when its job ends.
 #
-# The environment also holds PRIVATE_NODES_HUB_DEPLOY_KEY, the deploy key that
-# reads private-nodes-hub. hub-set loads it and reads the public hubs over
-# https, so the steps that read the hubs need no App permission on them.
-# hub-set names the environment for that key alone.
+# The environment also holds PRIVATE_HUBS_READER_CLIENT_ID and
+# PRIVATE_HUBS_READER_PRIVATE_KEY, of the GitHub App that reads the private
+# hubs: it is installed on the private hubs alone, and can only read their
+# contents. hub-set makes a token of that App for the steps that read the
+# hubs, and reads the public hubs with no credential, so those steps hold no
+# token that writes. hub-set names the environment for that App alone.
 permissions:
   contents: read
 
@@ -338,7 +340,7 @@ jobs:
   # this release reads each default hub at the tag `peppy-release/<tag>`, which
   # publish creates. So for that test the install reads each default hub at
   # its commit of the hub set, the commit that publish tags. The machine
-  # holds no key for private-nodes-hub, as the machine of a user.
+  # holds no credential for the private hubs, as the machine of a user.
   #
   # The aarch64 leg also installs its archive on Raspberry Pi boards, in
   # containers of Raspberry Pi OS, Ubuntu and Debian (see
@@ -397,9 +399,11 @@ jobs:
   #
   # The job then checks the set with the x86_64 archive of this release (the
   # hub-check stage, see scripts/functions/release_install_check.py): an
-  # isolated daemon reads every hub of the set at its commit with `peppy repo
-  # refresh --strict`, and each hub's repository index is checked at its
-  # commit, as the hub's own CI checks it.
+  # isolated daemon reads the public hubs of the set at their commits with
+  # `peppy repo refresh --strict`, a second one reads every hub of the set,
+  # and each hub's repository index is checked at its commit, as the hub's
+  # own CI checks it. The log of this job is public, so the output of the
+  # second daemon and of the checks of the private hubs is withheld from it.
   hub-set:
     needs: [prepare, build]
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
@@ -413,21 +417,28 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      # Before the deploy key is loaded, so the provisioning never reaches it.
+      # Before the token is made, so the provisioning never reaches it.
       - uses: $/.github/actions/release-host-env
 
-      # The key is loaded into an ssh-agent whose socket every later step of
-      # the job reads private-nodes-hub through: the recording of the set, and
-      # the daemon and the checkouts of the check.
-      - name: Load the deploy key of private-nodes-hub
-        env:
-          PRIVATE_NODES_HUB_DEPLOY_KEY: ${{ secrets.PRIVATE_NODES_HUB_DEPLOY_KEY }}
-        run: ./.github/actions/hub-ci-peppy/load-private-hub-key.sh
+      # The token reads the contents of every repository the App is installed
+      # on, the private hubs, and nothing else. The two steps below that read
+      # the hubs get it: the recording of the set, and the check, which
+      # fetches each private hub at its commit into a repository of the
+      # runner that its daemon reads with no credential.
+      - name: Make the token that reads the private hubs
+        id: private-hubs-token
+        uses: actions/create-github-app-token@v3.3.0
+        with:
+          client-id: ${{ secrets.PRIVATE_HUBS_READER_CLIENT_ID }}
+          private-key: ${{ secrets.PRIVATE_HUBS_READER_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
 
       - name: Record the hub commits this release tests and tags
         id: record
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          PRIVATE_HUBS_TOKEN: ${{ steps.private-hubs-token.outputs.token }}
         run: |
           python3 .github/actions/hub-ci-peppy/resolve.py release-set \
             --tag "$TAG" \
@@ -448,6 +459,8 @@ jobs:
           path: ${{ runner.temp }}/archive
 
       - name: Check every hub of the set with the x86_64 archive
+        env:
+          PRIVATE_HUBS_TOKEN: ${{ steps.private-hubs-token.outputs.token }}
         run: |
           ./scripts/parallel_release.sh hub-check \
             --hub-set "$RUNNER_TEMP/hub-set/hub-set.json" \

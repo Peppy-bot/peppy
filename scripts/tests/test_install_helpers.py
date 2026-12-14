@@ -55,8 +55,8 @@ def test_a_hub_set_pins_each_default_hub_at_its_commit(
         for hub in resolve.HUBS
         if hub.visibility is resolve.Visibility.PUBLIC
     ]
-    # The machine of a user holds no key that reads the private hub.
-    assert "private-nodes-hub" not in json.dumps(entries)
+    # The machine of a user holds no credential that reads a private hub.
+    assert "private" not in json.dumps(entries)
 
 
 def test_the_peppy_environment_names_the_install_of_the_home() -> None:
