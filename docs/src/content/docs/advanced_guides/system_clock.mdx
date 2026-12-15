@@ -244,7 +244,7 @@ A launch's domains are the root launcher's and every selected fragment's, merged
 
 ### Reading the clock in a node
 
-A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppygen::clock::PeppyClock` in Rust, a `peppygen.clock.PeppyClock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the node's one clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
+A node reads the clock its instance is bound to through the generated clock module: `peppygen::clock` in Rust, `peppygen.clock` in Python. `init(node_runner)` is async and returns a handle on the instance's clock: a `peppygen::clock::PeppyClock` in Rust, a `peppygen.clock.PeppyClock` in Python. Call it at the top of your setup function and hand the handle to each task that reads time. Each call returns a handle of its own on the instance's clock, and in Rust so does each `clone()`. On a simulated domain the node's first `init` opens the node's one subscription to the domain's ticks, so the first read after a tick lands returns without setup latency. Initializing a different node rebinds the module, which is how consecutive test-harness boots in one process each read their own clock.
 
 The module also keeps a free `now()` and `now_ns()` that read the clock the newest `init` bound, for code that stamps messages and holds no handle. Before any `init` they return an error (Rust) or raise `RuntimeError` (Python) that names `init` as the call to add.
 
@@ -318,9 +318,9 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
 
 
     class ArmController:
-        def __init__(self, node_runner: NodeRunner, node_clock: clock.PeppyClock) -> None:
+        def __init__(self, node_runner: NodeRunner, instance_clock: clock.PeppyClock) -> None:
             self.node_runner = node_runner
-            self.clock = node_clock
+            self.clock = instance_clock
             # The newest joint positions, with the monotonic reading at their arrival.
             self.newest: tuple[list[float], float] | None = None
 
@@ -465,7 +465,7 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
 
 A bound on how long a motion may take is behavior time, and a wait for the motion's result is a transport wait. The caller sets a deadline of `monotonic()` plus the bound and loops over waits for the result, each raced against the deadline. When the deadline comes first, the motion has timed out and the caller cancels the goal. Each result wait keeps its own timeout on the machine's clock, the transport bound, which bounds a server that does not answer; when that timeout runs out first, the deadline has not passed, and the caller waits for the result again. A paused simulation holds the bound with it, and a simulation that runs slower than real time stretches the bound as much as it stretches the motion.
 
-In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance clock's counterpart of `tokio::time::timeout_at`, and answers the future's output when the future completes first and `Err(Elapsed)` once `monotonic()` reaches the deadline, as `sleep_until` reaches it. It polls the future first, so a result that is ready as the deadline passes wins. `Elapsed` comes from `peppygen::clock`, and `?` turns it into the node's `Error`. In Python, `await clock.timeout_at(deadline_s, awaitable)` runs the same race: it answers the awaitable's result when the awaitable completes first, a result that is ready as the deadline passes included, and once `monotonic()` reaches the deadline it cancels the awaitable and raises `TimeoutError`. A result wait that runs out raises `TimeoutError` too, so the caller tells the two apart by whether `timeout_at` cancelled the wait. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
+In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the counterpart of `tokio::time::timeout_at` on the instance's clock, and answers the future's output when the future completes first and `Err(Elapsed)` once `monotonic()` reaches the deadline, as `sleep_until` reaches it. It polls the future first, so a result that is ready as the deadline passes wins. `Elapsed` comes from `peppygen::clock`, and `?` turns it into the node's `Error`. In Python, `await clock.timeout_at(deadline_s, awaitable)` runs the same race: it answers the awaitable's result when the awaitable completes first, a result that is ready as the deadline passes included, and once `monotonic()` reaches the deadline it cancels the awaitable and raises `TimeoutError`. A result wait that runs out raises `TimeoutError` too, so the caller tells the two apart by whether `timeout_at` cancelled the wait. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
 
 <Tabs>
   <TabItem label="Python">
@@ -484,7 +484,7 @@ In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance
     REQUEST_TIMEOUT_S = 5.0
 
 
-    async def move_within_bound(node_runner: NodeRunner, node_clock: PeppyClock) -> None:
+    async def move_within_bound(node_runner: NodeRunner, clock: PeppyClock) -> None:
         arm = move_arm.bound_producer(node_runner)
         request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
         action_handle = await move_arm.ActionHandle.fire_goal(
@@ -493,11 +493,11 @@ In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance
         if action_handle.refusal is not None:
             print(f"goal refused: {action_handle.refusal.message}", flush=True)
             return
-        motion_deadline_s = node_clock.monotonic() + MOVE_BOUND_S
+        motion_deadline_s = clock.monotonic() + MOVE_BOUND_S
         while True:
             result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
             try:
-                result = await node_clock.timeout_at(motion_deadline_s, result_wait)
+                result = await clock.timeout_at(motion_deadline_s, result_wait)
             except TimeoutError:
                 if not result_wait.cancelled():
                     # The server has not answered yet, and the move is within its bound.
@@ -620,7 +620,7 @@ The instance a declaration names as `publisher` supplies its domain's time. `Clo
   </TabItem>
 </Tabs>
 
-`publish` commits the instant before it sends it, so the publisher's own `now_ns()` reports the instant it is publishing and can stamp the very data it emits for that step. The rest of the publisher's [clock handle](#reading-the-clock-in-a-node) reads what it commits too: its `monotonic()` counts the simulated time of its own ticks, and its waits and steps resolve as it commits them. Its own loop paces on the machine's clock, since its domain moves only when it publishes.
+`publish` commits the instant before it sends it, so the publisher's own `now_ns()` reports the instant it is publishing and can stamp the very data it emits for that step. The rest of the publisher's [clock](#reading-the-clock-in-a-node) reads what it commits too: its `monotonic()` counts the simulated time of its own ticks, and its waits and steps resolve as it commits them. Its own loop paces on the machine's clock, since its domain moves only when it publishes.
 
 How often a publisher publishes is how finely its domain can be read: `now_ns` returns the last tick, so a publisher ticking at 100 Hz gives every reader a 10 ms grid. Publish on the cadence the readers compare against, not on the physics step, which is usually far finer than anything reads. It is also how finely its readers' loops step: a loop whose period is shorter than the time between two ticks takes [several steps on one tick](#the-steps-of-a-loop).
 

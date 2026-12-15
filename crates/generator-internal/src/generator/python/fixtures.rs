@@ -1010,8 +1010,8 @@ def __init__(self, core, mocks, emitted, clock, session, router, instance_id) ->
     #: the `clock` topic, in the shape the `clock` argument asked for. The
     #: service answers wall time in every mode (skewable via
     #: `set_offset_ns`); `await clock.tick(...)` drives the simulated domain,
-    #: is only accepted under `clock="consumer"`, and returns once the node's
-    #: clock has read the tick.
+    #: is only accepted under `clock="consumer"`, and returns once the
+    #: instance's clock has read the tick.
     self.clock = clock
     #: The fixture caller/observer session (not the node's).
     self.session = session
@@ -1121,8 +1121,8 @@ spelling of a deployment's `framework.clock`. `"wall"` (the default)
 reads OS wall time, which the harness clock ticks like a daemon.
 `"consumer"` binds the node to the harness's simulated domain, where
 `peppygen.clock.now_ns` reads no time until the test advances it with
-`await harness.clock.tick(...)`, which returns once the node's clock has
-read the tick. `"publisher"` makes the node the
+`await harness.clock.tick(...)`, which returns once the instance's clock
+has read the tick. `"publisher"` makes the node the
 instance supplying that domain: it publishes its own instants and the
 test reads them back with
 `peppylib.clock.subscribe(harness.node_runner, peppylib.TopicBuffer.KeepLatest)`,

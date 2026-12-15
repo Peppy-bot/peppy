@@ -718,7 +718,7 @@ async def test_mock_clock_publisher_leaves_the_domain_to_the_node(tmp_path):
 
 
 class _UnreadClock:
-    """A node clock that never reads a tick."""
+    """An instance's clock that never reads a tick."""
 
     async def next_tick(self) -> int:
         await asyncio.Event().wait()
@@ -729,7 +729,7 @@ class _UnreadClock:
 async def test_mock_clock_tick_fails_loudly_when_the_node_never_reads_it(
     tmp_path, monkeypatch
 ):
-    """A tick the node's clock does not read within the readiness bound is a
+    """A tick the instance's clock does not read within the readiness bound is a
     wiring bug, raised with the tick it lost."""
     monkeypatch.setattr(peppy_testing, "READINESS_TIMEOUT", 0.01)
     async with await EphemeralRouter.start() as router:
@@ -739,7 +739,7 @@ async def test_mock_clock_tick_fails_loudly_when_the_node_never_reads_it(
         )
         node_runner = await _standalone_node_runner(router, tmp_path, clock.binding())
         try:
-            # The node's clock subscribes to the domain, so the publish finds
+            # The instance's clock subscribes to the domain, so the publish finds
             # its reader; the stand-in then reads nothing.
             await clock.attach(node_runner)
             monkeypatch.setattr(clock, "_node_clock", _UnreadClock())

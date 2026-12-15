@@ -19,7 +19,7 @@
 //! `peppygen::clock::PeppyClock` and its siblings.
 //!
 //! `init` must run before any `now_ns` or `now` call. Each call answers a
-//! handle of its own on the node's one clock and binds the module to that
+//! handle of its own on the instance's clock and binds the module to that
 //! node, so it is safe to call from both top-level setup and the helpers
 //! that need a handle. Initializing a different node rebinds, which is how
 //! consecutive test-harness boots in one process each read their own clock;

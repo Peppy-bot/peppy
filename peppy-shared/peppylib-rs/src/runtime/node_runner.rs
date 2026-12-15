@@ -34,7 +34,7 @@ pub struct NodeRunner {
     cancellation_token: CancellationToken,
     shutdown_hooks: Mutex<Vec<ShutdownHook>>,
     endpoints: Mutex<AnnouncedEndpoints>,
-    /// The node's one clock, read by every handle `clock::for_node` builds.
+    /// The instance's clock, read by every handle `clock::for_node` builds.
     clock: ClockCell,
 }
 
@@ -178,7 +178,7 @@ impl NodeRunner {
         &self.processor
     }
 
-    /// The node's one clock, which `clock::for_node` and
+    /// The instance's clock, which `clock::for_node` and
     /// `clock::ClockPublisher::for_node` hand out.
     pub(crate) fn clock_cell(&self) -> &ClockCell {
         &self.clock

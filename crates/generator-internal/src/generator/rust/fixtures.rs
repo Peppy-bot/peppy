@@ -912,8 +912,8 @@ fn render_harness(
             /// `Config::clock` asked for. The service answers wall time in
             /// every mode (skewable via `set_offset_ns`); `tick` drives the
             /// simulated domain, is only accepted under
-            /// `HarnessClock::Consumer`, and resolves once the node's clock
-            /// has read the tick.
+            /// `HarnessClock::Consumer`, and resolves once the instance's
+            /// clock has read the tick.
             pub clock: peppylib::testing::MockClock,
             session: peppylib::MessengerHandle,
             router: Option<peppylib::testing::EphemeralRouter>,

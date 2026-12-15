@@ -1,4 +1,4 @@
-//! The steps of a behavior loop on its node's clock.
+//! The steps of a behavior loop on the instance's clock.
 
 use std::future::pending;
 use std::time::{Duration, Instant};

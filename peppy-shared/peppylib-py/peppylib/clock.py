@@ -244,10 +244,10 @@ class Steps:
 
 
 class PeppyClock:
-    """The instance's own clock. Mirrors ``peppylib::clock::PeppyClock``: the
+    """The instance's clock. Mirrors ``peppylib::clock::PeppyClock``: the
     time to stamp a message with, the monotonic reading behavior times
     itself on, in seconds, and the waits on that reading. Every handle of a
-    node reads the node's one clock.
+    node reads the instance's clock.
 
     Under wall time ``now`` and ``now_ns`` read the OS realtime clock,
     ``monotonic()`` is ``time.monotonic()``, and the waits run on asyncio's
@@ -271,9 +271,10 @@ class PeppyClock:
 
     @classmethod
     def wall(cls) -> PeppyClock:
-        """A handle on the machine's clock with every method of a node's
-        handle: a node times its transport and compute bounds on it, and its
-        behavior on the clock :func:`for_node` gives it."""
+        """A handle on the machine's clock with every method of the
+        instance's clock: a node times its transport and compute bounds on
+        it, and its behavior on the instance's clock, which :func:`for_node`
+        gives it."""
         return cls(_WallTime())
 
     def now_ns(self) -> int:

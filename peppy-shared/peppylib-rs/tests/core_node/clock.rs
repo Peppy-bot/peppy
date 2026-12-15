@@ -170,7 +170,7 @@ async fn publish_domain_tick(
     routed
 }
 
-/// How long a test waits for its node's clock to read a tick it published:
+/// How long a test waits for the instance's clock to read a tick it published:
 /// the bound prices the failure path, never the happy path.
 const DELIVERY: Duration = Duration::from_secs(5);
 

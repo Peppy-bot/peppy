@@ -1,17 +1,17 @@
-//! The clock of a node and the clocks around it.
+//! The instance's clock and the clocks around it.
 //!
-//! - [`for_node`] answers the node's [`PeppyClock`]: the time it stamps its
-//!   messages with ([`PeppyClock::now_ns`], [`PeppyClock::now`]), the
-//!   monotonic reading its behavior times itself on
-//!   ([`PeppyClock::monotonic`]), the waits on that reading, and the
+//! - [`for_node`] answers the instance's clock, a [`PeppyClock`]: the time
+//!   the node stamps its messages with ([`PeppyClock::now_ns`],
+//!   [`PeppyClock::now`]), the monotonic reading its behavior times itself
+//!   on ([`PeppyClock::monotonic`]), the waits on that reading, and the
 //!   [`Steps`] of a loop that runs every period. Under wall time it reads the
-//!   machine's clocks; bound to a simulated domain it reads the domain's
+//!   machine's clock; bound to a simulated domain it reads the domain's
 //!   ticks, through one feeder per node.
 //! - [`ClockPublisher`] is held by the instance that supplies a simulated
-//!   domain: each `publish` commits an instant to the node's own clock and
+//!   domain: each `publish` commits an instant to the instance's clock and
 //!   sends it to every instance bound to the domain.
 //! - [`subscribe`] and [`subscribe_domain_stream`] read the raw tick stream
-//!   of a node's clock or of a domain.
+//!   of the instance's clock or of a domain.
 //! - [`synchronize`] measures, with an NTP-style 4-timestamp exchange, the
 //!   offset of the local clock from the core node's and the round trip of
 //!   the exchange; it adjusts no clock. [`handle_clock_request`] answers that
@@ -285,9 +285,9 @@ enum Source {
 }
 
 impl PeppyClock {
-    /// A handle on the machine's clock with every method of a node's handle:
-    /// a node times its transport and compute bounds on it, and its behavior
-    /// on the clock [`for_node`] gives it.
+    /// A handle on the machine's clock with every method of the instance's
+    /// clock: a node times its transport and compute bounds on it, and its
+    /// behavior on the instance's clock, which [`for_node`] gives it.
     pub fn wall() -> Self {
         Self {
             source: Source::Wall,
@@ -355,7 +355,7 @@ impl PeppyClock {
     /// first, [`Elapsed`] once the reading reaches the deadline, as
     /// [`sleep_until`](Self::sleep_until) reaches it. The future is polled
     /// first, so a future that completes as the deadline passes wins. It is
-    /// the instance clock's counterpart of `tokio::time::timeout_at`.
+    /// the counterpart of `tokio::time::timeout_at` on the instance's clock.
     pub async fn timeout_at<F: Future>(
         &self,
         deadline: Instant,
@@ -408,7 +408,7 @@ impl PeppyClock {
     }
 }
 
-/// The simulated time one node's clock has read from its domain.
+/// The simulated time the instance's clock has read from its domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DomainTime {
     /// The newest tick, in nanoseconds since the Unix epoch.
@@ -455,13 +455,13 @@ where
     point <= reading + REACHED_WITHIN
 }
 
-/// Writes the tick `time_ns` into a node's clock and wakes every handle
+/// Writes the tick `time_ns` into the instance's clock and wakes every handle
 /// that waits on it.
 fn commit_tick(time: &watch::Sender<Option<DomainTime>>, time_ns: u64) {
     time.send_modify(|time| *time = Some(DomainTime::after_tick(*time, time_ns)));
 }
 
-/// A handle onto a node's clock in a domain.
+/// A handle onto the instance's clock in a domain.
 #[derive(Debug, Clone)]
 struct DomainClock {
     /// The monotonic reading before the first tick.
@@ -574,7 +574,7 @@ impl Drop for ClockCell {
     }
 }
 
-/// Writes each tick of `subscription` into a node's clock as it lands,
+/// Writes each tick of `subscription` into the instance's clock as it lands,
 /// until the subscription closes. A tick that does not decode is left out,
 /// with a warning at most every [`UNDECODABLE_TICK_WARN_PERIOD`].
 async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<DomainTime>>) {
@@ -587,7 +587,7 @@ async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<D
                     warn!(
                         left_out,
                         %error,
-                        "ticks of the node's clock did not decode and are left out"
+                        "ticks of the instance's clock did not decode and are left out"
                     );
                 }
             }
@@ -595,7 +595,7 @@ async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<D
     }
 }
 
-/// How often the feeder of a node's clock warns of ticks it leaves out.
+/// How often the feeder of the instance's clock warns of ticks it leaves out.
 const UNDECODABLE_TICK_WARN_PERIOD: Duration = Duration::from_secs(10);
 
 /// The ticks a feeder left out since its last warning, and when it warned.

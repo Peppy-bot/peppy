@@ -326,14 +326,15 @@ async def _wall_clock(tmp_path, handle):
         yield node_clock
 
 
-#: Each wall test runs on a node's wall clock and on the machine's clock.
+#: Each wall test runs on the instance's clock of a node bound to wall time
+#: and on the machine's clock.
 WALL_HANDLES = pytest.mark.parametrize("handle", ["node", "machine"])
 
 
 class _Domain:
     """A runner bound to the harness's simulated domain, whose ticks the
-    test supplies through the harness clock, which returns once the node's
-    clock has read each one."""
+    test supplies through the harness clock, which returns once the
+    instance's clock has read each one."""
 
     def __init__(self, harness_clock, node_runner):
         self._harness_clock = harness_clock

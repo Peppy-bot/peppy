@@ -92,7 +92,7 @@ fn generate_peppygen_lib_uv() {
 }
 
 /// The clock helper is part of the generated library: `peppygen.clock`
-/// must be a real module exposing `init`, which answers the node's clock,
+/// must be a real module exposing `init`, which answers the instance's clock,
 /// `now_ns` and `now`, re-exporting peppylib's clock types, and
 /// `peppygen/__init__.py` must import it so user code can call
 /// `peppygen.clock.*` directly.
@@ -111,7 +111,7 @@ fn generate_peppygen_lib_emits_clock_module() {
     assert!(
         clock_contents
             .contains("async def init(node_runner: \"peppylib.NodeRunner\") -> PeppyClock"),
-        "clock.py must expose `init`, answering the node's clock"
+        "clock.py must expose `init`, answering the instance's clock"
     );
     assert!(
         clock_contents.contains("from peppylib.clock import PeppyClock, Step, Steps"),
@@ -141,7 +141,7 @@ const CLOCK_PROBE: &str = include_str!("clock_probe.py");
 
 /// The generated `peppygen.clock` runs under both bindings: it re-exports
 /// peppylib's clock types, `init` answers a clock of its own per call and
-/// binds `now_ns` and `now`, a wall clock reads the machine's clocks, and a
+/// binds `now_ns` and `now`, a wall clock reads the machine's clock, and a
 /// domain's clock reads and waits on the ticks the harness clock supplies.
 #[test]
 fn the_generated_clock_answers_a_clock_per_init_on_both_bindings() {

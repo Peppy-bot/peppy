@@ -762,7 +762,7 @@ async fn a_clock_consumer_reads_the_instants_the_test_drives() {{
     .await
     .expect("harness should start on the clock domain");
 
-    // tick() resolves once the node's clock has read the tick, so nothing
+    // tick() resolves once the instance's clock has read the tick, so nothing
     // here sleeps.
     harness.clock.tick(1_000).await.expect("first tick");
     let status = tokio::time::timeout(Duration::from_secs(10), harness.emitted.status.next())

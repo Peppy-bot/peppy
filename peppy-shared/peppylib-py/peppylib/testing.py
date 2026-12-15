@@ -72,7 +72,7 @@ from peppylib.messaging.services import (
 )
 
 #: How long readiness waits (subscriber matching, reachability) and a tick's
-#: delivery to the node's clock may take before failing loudly. Generous on
+#: delivery to the instance's clock may take before failing loudly. Generous on
 #: purpose: every wait returns the moment its condition is observed, so the
 #: bound only prices the failure path.
 READINESS_TIMEOUT = 10.0
@@ -902,7 +902,7 @@ class MockClock:
     published automatically at :data:`MOCK_CLOCK_TICK_INTERVAL`. ``"consumer"``
     mirrors one bound to a simulated domain, with the test playing the
     simulator: nothing ticks until it calls :meth:`tick`, which returns once
-    the node's clock has read the tick. ``"publisher"``
+    the instance's clock has read the tick. ``"publisher"``
     mirrors the instance a domain declaration names, and the harness publishes
     nothing at all.
 
@@ -1053,7 +1053,7 @@ class MockClock:
         ``"consumer"`` and attached with :meth:`attach`. ``0`` is the wire's
         not-ready sentinel and is clamped to ``1``.
 
-        The node's clock not reading the tick within
+        The instance's clock not reading the tick within
         :data:`READINESS_TIMEOUT` is a wiring bug surfaced as a loud
         ``RuntimeError``. Raises ``RuntimeError`` in the other modes: a
         wall-time clock ticks itself, and a publisher node supplies its own

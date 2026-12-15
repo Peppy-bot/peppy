@@ -1,7 +1,7 @@
 """Probe of the generated ``peppygen.clock``: it re-exports peppylib's
 ``PeppyClock``, ``Step`` and ``Steps``; ``init`` answers a clock of its own
 per call and binds ``now_ns`` and ``now``; a wall clock reads the machine's
-clocks; a domain's clock reads and waits on the ticks the harness clock
+clock; a domain's clock reads and waits on the ticks the harness clock
 supplies. peppylib's suite covers each method of the clock under both
 bindings.
 

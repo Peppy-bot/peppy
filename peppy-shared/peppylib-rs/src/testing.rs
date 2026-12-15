@@ -49,7 +49,8 @@ pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
 
 /// How long readiness waits (subscriber matching, service/action reachability)
-/// and a tick's delivery to the node's clock may take before failing loudly.
+/// and a tick's delivery to the instance's clock may take before failing
+/// loudly.
 /// Generous on purpose: every wait returns the moment its condition is
 /// observed, so the bound only prices the failure path, never the happy path.
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -997,8 +998,8 @@ enum MockClockDriver {
 /// ticks are published automatically at [`MOCK_CLOCK_TICK_INTERVAL`].
 /// [`HarnessClock::Consumer`] mirrors one bound to a simulated domain, with
 /// the test playing the simulator: nothing ticks until it calls
-/// [`tick`](Self::tick), which resolves once the node's clock has read the
-/// tick. [`HarnessClock::Publisher`] mirrors the instance a domain
+/// [`tick`](Self::tick), which resolves once the instance's clock has read
+/// the tick. [`HarnessClock::Publisher`] mirrors the instance a domain
 /// declaration names, and the harness publishes nothing at all.
 ///
 /// The `clock` service answers from OS wall time in every mode, skewable via
@@ -1018,7 +1019,7 @@ pub struct MockClock {
     /// a consumer's [`tick`](Self::tick) resolves once it reads the tick.
     /// One tick at a time holds it, so each tick waits for its own delivery.
     node_clock: Option<tokio::sync::Mutex<PeppyClock>>,
-    /// How long a tick waits for the node's clock to read it.
+    /// How long a tick waits for the instance's clock to read it.
     delivery_timeout: Duration,
 }
 
