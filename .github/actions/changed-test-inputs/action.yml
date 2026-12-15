@@ -43,6 +43,9 @@ outputs:
   scripts:
     description: Whether the mocked release scripts suite's inputs changed.
     value: ${{ steps.detect.outputs.scripts }}
+  docs_site:
+    description: Whether the documentation site's inputs changed.
+    value: ${{ steps.detect.outputs.docs_site }}
   concepts_video:
     description: >-
       Whether the inputs of the concepts video checks changed: the video

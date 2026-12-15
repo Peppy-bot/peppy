@@ -4,8 +4,8 @@ import { firstNode, quickstart, searchReady, stubThirdParties } from './support'
 /**
  * Visual regression of the Assembly theme, in both schemes. The quickstart is
  * the main subject: its content is pinned by the concepts video, so its
- * screenshots change only when the theme does. Update the baselines with
- * `npm run test:browser -- --project=chromium --update-snapshots visual`.
+ * screenshots change only when the theme does. Use the Playwright image in
+ * docs/README.md to update the baselines with the same fonts as CI.
  */
 
 const widths = [360, 768, 1024, 1280];

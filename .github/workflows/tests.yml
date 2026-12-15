@@ -27,13 +27,14 @@ env:
 # slowest suite rather than the sum of them. Every suite is gated on its inputs
 # by the changes job and waits for that job alone, never for another suite.
 #
-# Every job runs on a RunsOn runner: an EC2 instance of its own, booted for
-# the job and discarded after it. The runs-on label of each job names a
+# The docs site runs in a Playwright container on GitHub-hosted Linux.
+# The other jobs run on RunsOn runners, each on an EC2 instance of its own,
+# booted for the job and discarded after it. Each RunsOn label names a
 # runner class of the RunsOn org config (.github/runs-on.yml of
 # Peppy-bot/.github-private), and the class sets the size of the instance.
 # This repository has no runner config of its own, because RunsOn reads that
 # file of a public repository from dev only, so a pull request could not
-# change or test it. Every job but the two install-script jobs boots the
+# change or test it. Every RunsOn job but the two install-script jobs boots the
 # peppy-ubuntu24 image. install-archive-aarch64 builds on release-arm64
 # (Graviton), from peppy-ubuntu24-aarch64, the arm64 build of the image. The
 # gates run on ci-small. The cargo suites run on ci-16core, 16 physical cores
@@ -102,6 +103,7 @@ jobs:
       cross_check: ${{ steps.changes.outputs.cross_check }}
       lint: ${{ steps.changes.outputs.lint }}
       scripts: ${{ steps.changes.outputs.scripts }}
+      docs_site: ${{ steps.changes.outputs.docs_site }}
       concepts_video: ${{ steps.changes.outputs.concepts_video }}
       install_script: ${{ steps.changes.outputs.install_script }}
       peppy_shared_packages: ${{ steps.changes.outputs.peppy_shared_packages }}
@@ -410,6 +412,46 @@ jobs:
         env:
           PEPPY_DOCKER_TESTS_REQUIRED: "1"
         run: ./scripts/run_tests.sh -m 'not install'
+
+  docs-site:
+    needs: changes
+    if: needs.changes.outputs.docs_site == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # This image provides Node 26 and the browsers and fonts used to record
+    # the screenshots. Match @playwright/test in docs/package-lock.json.
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      options: --shm-size=1g
+    defaults:
+      run:
+        working-directory: docs
+    env:
+      npm_config_engine_strict: 'true'
+      ASTRO_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:browser
+
+      - name: Upload Playwright report and test results
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: docs-site-playwright
+          path: |
+            docs/playwright-report/
+            docs/test-results/
+          if-no-files-found: ignore
 
   # The concepts video of the docs (docs/concepts_video). CI does not build
   # the video. This job runs the tests of the video project, which hold its
@@ -827,6 +869,7 @@ jobs:
       - multi-daemon-e2e
       - docs-integration
       - release-scripts
+      - docs-site
       - concepts-video
       - install-archive
       - install-script
