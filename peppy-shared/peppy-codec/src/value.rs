@@ -15,20 +15,19 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The field when present; `None` when absent. Canonical JSON omits
 /// optional fields instead of writing `null`.
-pub fn optional<'a>(input: &'a Value, name: &str) -> Option<&'a Value> {
-    let object = input.as_object()?;
+pub fn optional<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     object.get(name)
 }
 
 /// The field, or an error naming it.
-pub fn require<'a>(input: &'a Value, name: &str) -> Result<&'a Value, String> {
-    optional(input, name).ok_or_else(|| format!("`{name}` is missing"))
+pub fn require<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a Value, String> {
+    optional(object, name).ok_or_else(|| format!("`{name}` is missing"))
 }
 
 pub fn value_bool(value: &Value, name: &str) -> Result<bool, String> {
@@ -59,6 +58,29 @@ pub fn value_array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, S
     value
         .as_array()
         .ok_or_else(|| format!("`{name}` is not an array"))
+}
+
+/// The error of the key at `field`, a path from the root of the message,
+/// that names none of `fields`, the fields of the object the key sits in.
+pub fn unknown_field(field: &str, fields: &[&str]) -> String {
+    format!(
+        "the message has no field `{field}`; {}",
+        fields_there(fields)
+    )
+}
+
+/// The error of a value that is not an object, given for `subject`, an
+/// object of `fields`.
+pub(crate) fn not_an_object(subject: &str, fields: &[&str]) -> String {
+    format!("{subject} is not an object; {}", fields_there(fields))
+}
+
+/// The fields an object takes, for an error that says what to write there.
+fn fields_there(fields: &[&str]) -> String {
+    if fields.is_empty() {
+        return "the fields there: none, so write `{}`".to_owned();
+    }
+    format!("the fields there: {}", fields.join(", "))
 }
 
 /// Defines `$fn_name`, the accessor of a JSON integer that `$as_wide` reads
@@ -409,10 +431,11 @@ mod tests {
     #[test]
     fn optional_distinguishes_absent_from_present() {
         let input = json!({ "there": 1 });
-        assert!(optional(&input, "there").is_some());
-        assert!(optional(&input, "missing").is_none());
+        let object = input.as_object().expect("an object");
+        assert!(optional(object, "there").is_some());
+        assert!(optional(object, "missing").is_none());
         assert!(
-            require(&input, "missing")
+            require(object, "missing")
                 .unwrap_err()
                 .contains("`missing` is missing")
         );

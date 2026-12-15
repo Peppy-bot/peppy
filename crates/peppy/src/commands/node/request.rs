@@ -218,11 +218,8 @@ fn unknown_field(
     fields: &IndexMap<String, SchemaType>,
 ) -> String {
     let names: Vec<&str> = fields.keys().map(String::as_str).collect();
-    format!(
-        "`{path}`: the message has no field `{}`; the fields there: {}",
-        reached.join("."),
-        names.join(", ")
-    )
+    let field = peppy_codec::value::unknown_field(&reached.join("."), &names);
+    format!("`{path}`: {field}")
 }
 
 /// Whether the canonical JSON of `schema` is a string: a string, bytes in
