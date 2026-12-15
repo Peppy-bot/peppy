@@ -286,8 +286,9 @@ enum Source {
 
 impl PeppyClock {
     /// A handle on the machine's clock with every method of the instance's
-    /// clock: a node times its transport and compute bounds on it, and its
-    /// behavior on the instance's clock, which [`for_node`] gives it.
+    /// clock: a node times its transport and compute bounds and steps its
+    /// device and UI loops on it, and its behavior on the instance's clock,
+    /// which [`for_node`] gives it.
     pub fn wall() -> Self {
         Self {
             source: Source::Wall,

@@ -1,4 +1,5 @@
-//! The steps of a behavior loop on the instance's clock.
+//! The steps of a loop that runs every period on a clock, and the report of
+//! its late steps.
 
 use std::future::pending;
 use std::time::{Duration, Instant};
@@ -15,6 +16,9 @@ pub struct ZeroPeriod;
 /// How far a domain's monotonic reading may run past the next point of a
 /// grid before the grid re-anchors to the reading.
 const REANCHOR_PAST: Duration = Duration::from_secs(1);
+
+/// How often, on the machine's clock, a loop's late steps are reported.
+const LATE_STEPS_REPORT_PERIOD: Duration = Duration::from_secs(1);
 
 /// One step of a loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +51,12 @@ pub struct Step {
 /// the simulated span it skipped as `late`. The first tick that holds more
 /// than one step logs a warning.
 ///
+/// The steps report their late steps themselves: a step with a `late` above
+/// zero counts toward one warning logged at most once a second of the
+/// machine's clock, the first a second after the steps were made, with how
+/// many steps came late since the last warning, the worst lateness among
+/// them and the period.
+///
 /// [`next_step`](Self::next_step) is cancel-safe: the grid moves only when
 /// a step is returned.
 ///
@@ -56,6 +66,7 @@ pub struct Step {
 pub struct Steps {
     period: Duration,
     grid: Grid,
+    late_report: LateSteps,
 }
 
 #[derive(Debug)]
@@ -87,7 +98,11 @@ impl Steps {
                 warned_of_a_crowded_tick: false,
             },
         };
-        Ok(Self { period, grid })
+        Ok(Self {
+            period,
+            grid,
+            late_report: LateSteps::reporting_from(tokio::time::Instant::now()),
+        })
     }
 
     /// The period the loop steps on.
@@ -95,17 +110,72 @@ impl Steps {
         self.period
     }
 
-    /// Waits for the loop's next step.
+    /// Waits for the loop's next step, and logs the loop's late steps when
+    /// their report is due.
     pub async fn next_step(&mut self) -> Step {
         let period = self.period;
-        match &mut self.grid {
+        let step = match &mut self.grid {
             Grid::Wall { last } => next_wall_step(last, period).await,
             Grid::Domain {
                 clock,
                 last,
                 warned_of_a_crowded_tick,
             } => next_domain_step(clock, last, period, warned_of_a_crowded_tick).await,
+        };
+        if let Some(Tally { count, worst }) = self
+            .late_report
+            .record(step.late, tokio::time::Instant::now())
+        {
+            warn!(
+                "{count} control-loop overrun(s) since last report (period {period:?}, worst \
+                 {worst:?} late)"
+            );
         }
+        step
+    }
+}
+
+/// The late steps of a loop since their last report.
+#[derive(Debug)]
+struct LateSteps {
+    since_report: Tally,
+    /// When the last report went out, or when the steps were made.
+    reported_at: tokio::time::Instant,
+}
+
+/// How many steps came late, and the worst lateness among them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Tally {
+    count: u64,
+    worst: Duration,
+}
+
+impl LateSteps {
+    /// No late steps yet, the first report due [`LATE_STEPS_REPORT_PERIOD`]
+    /// after `start`.
+    fn reporting_from(start: tokio::time::Instant) -> Self {
+        Self {
+            since_report: Tally::default(),
+            reported_at: start,
+        }
+    }
+
+    /// Counts a step `late` past its point at `now`, nothing for a step on
+    /// time, and answers the tally to report when a report is due: at least
+    /// one late step and [`LATE_STEPS_REPORT_PERIOD`] since the last report.
+    /// A report starts the tally again.
+    fn record(&mut self, late: Duration, now: tokio::time::Instant) -> Option<Tally> {
+        if !late.is_zero() {
+            self.since_report.count += 1;
+            self.since_report.worst = self.since_report.worst.max(late);
+        }
+        if self.since_report.count == 0
+            || now.duration_since(self.reported_at) < LATE_STEPS_REPORT_PERIOD
+        {
+            return None;
+        }
+        self.reported_at = now;
+        Some(std::mem::take(&mut self.since_report))
     }
 }
 
@@ -211,6 +281,7 @@ mod tests {
     use crate::clock::{ClockCell, PeppyClock, commit_tick};
     use futures::FutureExt;
     use std::assert_matches;
+    use std::sync::{Arc, Mutex};
 
     const PERIOD: Duration = Duration::from_millis(10);
 
@@ -574,6 +645,140 @@ mod tests {
             steps.next_step().await;
             assert!(other_task.is_finished(), "the other task ran first");
         }
+    }
+
+    // Late steps: tallied, and reported at most once a second of the
+    // machine's clock.
+
+    #[test]
+    fn late_steps_are_reported_a_report_period_after_the_last_report() {
+        let start = tokio::time::Instant::now();
+        let second = LATE_STEPS_REPORT_PERIOD;
+        let mut late_steps = LateSteps::reporting_from(start);
+        // The late steps of the first second are held.
+        assert_eq!(late_steps.record(ms(2), start + ms(250)), None);
+        assert_eq!(late_steps.record(Duration::ZERO, start + ms(400)), None);
+        assert_eq!(late_steps.record(ms(4), start + ms(500)), None);
+        assert_eq!(late_steps.record(ms(3), start + ms(750)), None);
+        // The step a second after the start reports them.
+        assert_eq!(
+            late_steps.record(Duration::ZERO, start + second),
+            Some(Tally {
+                count: 3,
+                worst: ms(4)
+            })
+        );
+        // The tally starts again, its report due a second after the last.
+        assert_eq!(late_steps.record(ms(1), start + second + ms(500)), None);
+        assert_eq!(
+            late_steps.record(Duration::ZERO, start + 2 * second - ms(1)),
+            None
+        );
+        assert_eq!(
+            late_steps.record(Duration::ZERO, start + 2 * second),
+            Some(Tally {
+                count: 1,
+                worst: ms(1)
+            })
+        );
+    }
+
+    #[test]
+    fn a_loop_on_time_reports_nothing() {
+        let start = tokio::time::Instant::now();
+        let mut late_steps = LateSteps::reporting_from(start);
+        for seconds in 1..=3 {
+            assert_eq!(
+                late_steps.record(Duration::ZERO, start + seconds * LATE_STEPS_REPORT_PERIOD),
+                None
+            );
+        }
+    }
+
+    /// The lines logged on this thread, without time, level or target, while
+    /// the guard [`LoggedLines::capture`] answers lives.
+    #[derive(Clone, Default)]
+    struct LoggedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LoggedLines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("no writer panicked")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LoggedLines {
+        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            let lines = Self::default();
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .without_time()
+                .with_level(false)
+                .with_target(false)
+                .finish();
+            (lines, tracing::subscriber::set_default(subscriber))
+        }
+
+        fn lines(&self) -> Vec<String> {
+            let bytes = self.0.lock().expect("no writer panicked").clone();
+            String::from_utf8(bytes)
+                .expect("a log line is text")
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wall_steps_log_their_late_steps_once_a_second_of_the_machines_clock() {
+        let (logged, _capture) = LoggedLines::capture();
+        let (mut steps, start) = wall_steps();
+        // Three bodies run past their deadlines: 2, 4 and 3 ms.
+        for late in [ms(2), ms(4), ms(3)] {
+            tokio::time::advance(PERIOD + late).await;
+            assert_eq!(steps.next_step().await.late, late);
+        }
+        // On-time steps up to a second after the steps were made log nothing.
+        let report_due = (start + LATE_STEPS_REPORT_PERIOD).into_std();
+        while steps.next_step().await.at < report_due {
+            assert_eq!(logged.lines(), Vec::<String>::new());
+        }
+        assert_eq!(
+            logged.lines(),
+            ["3 control-loop overrun(s) since last report (period 10ms, worst 4ms late)"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn domain_steps_log_the_span_a_step_skips_as_its_lateness() {
+        let (logged, _capture) = LoggedLines::capture();
+        let (cell, clock) = domain_clock();
+        let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+        tick_at(&cell, Duration::ZERO);
+        // The ticks to 25 and 35 ms land while the loop takes no step: its
+        // step at 30 ms skips 20 ms.
+        tick_at(&cell, ms(25));
+        tick_at(&cell, ms(35));
+        let skipping = poll_past_the_yield(&mut steps).expect("the tick is due");
+        assert_eq!(skipping.late, ms(20));
+        assert_eq!(logged.lines(), Vec::<String>::new());
+        tokio::time::advance(LATE_STEPS_REPORT_PERIOD).await;
+        tick_at(&cell, ms(45));
+        let on_time = poll_past_the_yield(&mut steps).expect("the tick is due");
+        assert_eq!(on_time.late, Duration::ZERO);
+        assert_eq!(
+            logged.lines(),
+            ["1 control-loop overrun(s) since last report (period 10ms, worst 20ms late)"]
+        );
     }
 
     #[tokio::test]
