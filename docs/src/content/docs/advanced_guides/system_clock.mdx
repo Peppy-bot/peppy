@@ -465,7 +465,7 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
 
 A bound on how long a motion may take is behavior time, and a wait for the motion's result is a transport wait. The caller sets a deadline of `monotonic()` plus the bound and loops over waits for the result, each raced against the deadline. When the deadline comes first, the motion has timed out and the caller cancels the goal. Each result wait keeps its own timeout on the machine's clock, the transport bound, which bounds a server that does not answer; when that timeout runs out first, the deadline has not passed, and the caller waits for the result again. A paused simulation holds the bound with it, and a simulation that runs slower than real time stretches the bound as much as it stretches the motion.
 
-In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance clock's counterpart of `tokio::time::timeout_at`, and answers the future's output when the future completes first and `Err(Elapsed)` once `monotonic()` reaches the deadline, as `sleep_until` reaches it. It polls the future first, so a result that is ready as the deadline passes wins. `Elapsed` comes from `peppygen::clock`, and `?` turns it into the node's `Error`. In Python the caller races the result wait against `sleep_until` on the deadline. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
+In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance clock's counterpart of `tokio::time::timeout_at`, and answers the future's output when the future completes first and `Err(Elapsed)` once `monotonic()` reaches the deadline, as `sleep_until` reaches it. It polls the future first, so a result that is ready as the deadline passes wins. `Elapsed` comes from `peppygen::clock`, and `?` turns it into the node's `Error`. In Python, `await clock.timeout_at(deadline_s, awaitable)` runs the same race: it answers the awaitable's result when the awaitable completes first, a result that is ready as the deadline passes included, and once `monotonic()` reaches the deadline it cancels the awaitable and raises `TimeoutError`. A result wait that runs out raises `TimeoutError` too, so the caller tells the two apart by whether `timeout_at` cancelled the wait. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
 
 <Tabs>
   <TabItem label="Python">
@@ -493,29 +493,20 @@ In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance
         if action_handle.refusal is not None:
             print(f"goal refused: {action_handle.refusal.message}", flush=True)
             return
-        motion_deadline = asyncio.ensure_future(
-            node_clock.sleep_until(node_clock.monotonic() + MOVE_BOUND_S)
-        )
-        try:
-            while True:
-                result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
-                await asyncio.wait(
-                    {motion_deadline, result_wait}, return_when=asyncio.FIRST_COMPLETED
-                )
-                if motion_deadline.done():
-                    result_wait.cancel()
-                    await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
-                    print("the move outlasted its bound and was cancelled", flush=True)
-                    return
-                try:
-                    result = result_wait.result()
-                except TimeoutError:
+        motion_deadline_s = node_clock.monotonic() + MOVE_BOUND_S
+        while True:
+            result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
+            try:
+                result = await node_clock.timeout_at(motion_deadline_s, result_wait)
+            except TimeoutError:
+                if not result_wait.cancelled():
                     # The server has not answered yet, and the move is within its bound.
                     continue
-                print(f"the move ended: {result.status}", flush=True)
+                await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
+                print("the move outlasted its bound and was cancelled", flush=True)
                 return
-        finally:
-            motion_deadline.cancel()
+            print(f"the move ended: {result.status}", flush=True)
+            return
     ```
   </TabItem>
   <TabItem label="Rust">
