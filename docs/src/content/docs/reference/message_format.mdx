@@ -52,7 +52,7 @@ One field name is reserved: `instance_id` is rejected anywhere in a `message_for
 
 ## Optional modifier
 
-A field with a presence bit on the wire can be made optional by using the structured form with `$optional`:
+A field of any type can be made optional by using the structured form with `$optional`:
 
 ```json5
 note: {
@@ -63,13 +63,13 @@ note: {
 
 | Field       | Required | Description                            |
 |-------------|----------|----------------------------------------|
-| `$type`     | Yes      | `string`, `bytes`, or `time` (arrays and objects take `$optional` in their own structured forms) |
+| `$type`     | Yes      | Any of the [primitive types](#primitive-types) (arrays and objects take `$optional` in their own structured forms) |
 | `$optional` | No       | When `true`, the field may be absent. Defaults to `false` |
 
-Scalar-copy types (`bool`, the integer types, `f32`, `f64`) carry no presence bit, so an absent value is indistinguishable from a zero one: `$optional` on them is rejected when the config is parsed. Leave out `$optional`, or hold the value in an optional object, which is absent as a whole:
+An optional `bool`, integer, `f32` or `f64` travels behind a pointer on the wire, so an absent value and a present `0` or `false` are different values. A request leaves out a limit that it does not set, and sends `0` for a limit of zero:
 
 ```json5
-max_speed: { $type: "object", $optional: true, value: "f64" }
+max_effort: { $type: "f64", $optional: true }
 ```
 
 `$optional` applies at any depth: to a field of the `message_format`, to a field of a nested object, and to a field of the objects an array holds. Each object holds the presence of its own fields, so each item of this array gives its `orientation` or leaves it out:
@@ -85,7 +85,7 @@ waypoints: {
 }
 ```
 
-The field is an `Option<T>` in the Rust struct of its object and an `Optional[T]` in its Python dataclass. The items of an array take no `$optional`: each item of an array is present, and an optional array is absent as a whole.
+The field is an `Option<T>` in the Rust struct of its object and an `Optional[T]` in its Python dataclass: `max_effort` above is an `Option<f64>` and an `Optional[float]`. The items of an array take no `$optional`: each item of an array is present, and an optional array is absent as a whole.
 
 :::note
 Use `$optional` for genuinely optional fields (such as an optional request timestamp or an extra note in a response). Never use optional fields to report failures: service errors and failed or refused action goals already carry a structured [failure kind](/advanced_guides/actions/#how-a-goal-ends) and message outside the payload, so a returned response or result always represents success.
