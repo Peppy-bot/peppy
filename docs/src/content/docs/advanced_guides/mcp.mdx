@@ -376,6 +376,8 @@ The server is an instance of the stack, with a [clock](/advanced_guides/system_c
 
 In a simulation, a goal thus gets its bound in the time its robot moves in. A paused simulation holds the bound with the robot, and a simulation at half speed takes twice the bound of the machine's time. The client can cancel the goal at any moment, also while the simulation is paused: the cancel reaches the provider, and the goal ends as the provider ends it. A provider that goes away ends the goal as abandoned.
 
+A paused simulation also keeps a resource's snapshot as fresh as it was when the pause began. A simulation that resets its time ends the snapshots from before the reset: a read is refused, as one of a resource that has no snapshot yet, until the next message comes. The endpoint admits that message at once, whatever `update.max_hz` says.
+
 The waits for one answer count on the machine's clock: the admission of a goal, the answer to a cancel, the result of a goal whose feedback ended, the confirmation of a task, and a resource read that waits for the next message. So does the TTL of a task (see [What a client sees](#what-a-client-sees)).
 
 ### Members that move a robot

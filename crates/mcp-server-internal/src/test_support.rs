@@ -254,7 +254,10 @@ impl<T: Send + 'static> PausedRuntime<T> {
     }
 }
 
-/// A simulation whose time moves only when the test advances it, with the
+/// The instant a [`SimulatedClock`] starts at.
+const FIRST_INSTANT_NS: u64 = 1;
+
+/// A simulation whose time moves only when the test ticks it, with the
 /// clock of an instance in it.
 pub(crate) struct SimulatedClock {
     pub(crate) clock: PeppyClock,
@@ -294,7 +297,10 @@ impl SimulatedClock {
             .await
             .expect("the clock's topic is declared")
             .expect("the instance publishes the simulation's time");
-        publisher.publish(1).await.expect("the simulation ticks");
+        publisher
+            .publish(FIRST_INSTANT_NS)
+            .await
+            .expect("the simulation ticks");
         let clock = peppylib::clock::for_node(&instance)
             .await
             .expect("the instance has a clock");
@@ -312,6 +318,20 @@ impl SimulatedClock {
             .publish(newest_ns + config::duration::saturating_nanos(by))
             .await
             .expect("the simulation ticks");
+    }
+
+    /// Ticks the simulation once at its first instant, and returns once the
+    /// clock stepped back to it.
+    pub(crate) async fn reset(&self) {
+        let mut clock = self.clock.clone();
+        let steps_back = clock.steps_back();
+        self.publisher
+            .publish(FIRST_INSTANT_NS)
+            .await
+            .expect("the simulation ticks");
+        while clock.steps_back() == steps_back {
+            clock.next_tick().await;
+        }
     }
 }
 

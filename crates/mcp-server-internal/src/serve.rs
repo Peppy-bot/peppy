@@ -12,7 +12,9 @@ use daemon_config::mcp_deployment::{
 };
 use peppy_codec::consumer::ConsumerIdentity;
 use peppy_mcp_catalog::BundleSurface;
-use peppy_mcp_runtime::{Clock, ExposureServer, ExposureServerBuilder, ExposureSet, FleetHandle};
+use peppy_mcp_runtime::{
+    Clock, ExposureServer, ExposureServerBuilder, ExposureSet, FleetHandle, Reading,
+};
 use peppylib::clock::PeppyClock;
 use peppylib::runtime::{EndpointBinding, NodeBuilder, NodeRunner, bind_preferred};
 use serde::Deserialize;
@@ -121,11 +123,16 @@ pub fn serve() -> Result<(), ServeError> {
 
 /// The clock the freshness and update-rate policies read: the instance's
 /// monotonic reading, simulated time included, in nanoseconds since this
-/// call. It never runs backwards.
+/// call, and how often its time stepped back.
 fn policy_clock(peppy_clock: PeppyClock) -> Clock {
     let start = peppy_clock.monotonic();
-    Clock::from_nanos_fn(move || {
-        config::duration::saturating_nanos(peppy_clock.monotonic().saturating_duration_since(start))
+    Clock::from_fn(move || {
+        let steps_back = peppy_clock.steps_back();
+        let passed = peppy_clock.monotonic().saturating_duration_since(start);
+        Reading {
+            nanos: config::duration::saturating_nanos(passed),
+            steps_back,
+        }
     })
 }
 

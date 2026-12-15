@@ -210,7 +210,7 @@ impl CallRecord {
         arguments: &JsonObject,
         dropped: DroppedCall,
     ) -> Recording {
-        let now = self.clock.now_nanos();
+        let now = self.clock.now().nanos;
         let arguments_bytes = serialized_len(arguments);
         let arguments =
             (arguments_bytes <= ARGUMENTS_KEPT_BYTES).then(|| Value::Object(arguments.clone()));
@@ -356,7 +356,7 @@ impl Recording {
         let Some(kept) = self.kept.take() else {
             return;
         };
-        let now = kept.clock.now_nanos();
+        let now = kept.clock.now().nanos;
         let mut call = kept.call.lock().expect("call lock is never poisoned");
         call.outcome = end.outcome;
         call.failure_kind = end.failure_kind;

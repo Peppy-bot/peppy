@@ -55,7 +55,7 @@ pub mod server;
 mod state;
 pub mod tasks;
 
-pub use clock::Clock;
+pub use clock::{Clock, Reading};
 pub use error::{BuildError, PublishError, ToolCallError};
 pub use failure::ProviderFailure;
 pub use fleet::{FleetMember, FleetSource, MemberAddress};
