@@ -288,9 +288,10 @@ WALL_SCALE_MARGIN_S = 1e-3
 #: How far two float readings of one instant may differ by rounding alone.
 ROUNDING_S = 1e-9
 
-#: The same for seconds since the Unix epoch, whose floats lie about 2.4e-7
-#: apart today.
-EPOCH_ROUNDING_S = 1e-6
+#: How far a stamp may stand from the OS realtime clock read beside it: the
+#: realtime clock can step between two readings, and a stamp from any other
+#: clock stands days or years away.
+REALTIME_WINDOW_S = 1.0
 
 #: A wall loop's period in these tests: short, since each step is a real
 #: wait on the machine's clock.
@@ -391,12 +392,8 @@ async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(
         assert before - WALL_SCALE_MARGIN_S <= reading <= after + WALL_SCALE_MARGIN_S
         await asyncio.wait_for(node_clock.started(), DELIVERY_TIMEOUT_S)
         assert node_clock.steps_back() == 0
-        before_ns = time.time_ns()
-        stamp_ns = node_clock.now_ns()
-        assert before_ns <= stamp_ns <= time.time_ns()
-        before_s = time.time()
-        stamp_s = node_clock.now()
-        assert before_s - EPOCH_ROUNDING_S <= stamp_s <= time.time() + EPOCH_ROUNDING_S
+        assert abs(node_clock.now_ns() - time.time_ns()) <= REALTIME_WINDOW_S * 1e9
+        assert abs(node_clock.now() - time.time()) <= REALTIME_WINDOW_S
 
 
 @pytest.mark.asyncio
@@ -452,14 +449,31 @@ async def test_wall_steps_keep_the_pacers_rule(tmp_path, handle):
         assert _deadline(again) == pytest.approx(
             overrun.at + WALL_PERIOD_S, abs=ROUNDING_S
         )
+        assert isinstance(steps, clock.Steps) and isinstance(again, clock.Step)
 
-        # A cancelled step moves nothing.
-        await _cancelled(asyncio.ensure_future(steps.next_step()))
-        after_cancel = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
-        assert _deadline(after_cancel) == pytest.approx(
-            again.at + WALL_PERIOD_S, abs=ROUNDING_S
-        )
-        assert isinstance(steps, clock.Steps) and isinstance(after_cancel, clock.Step)
+
+class _SetMonotonic:
+    """The ``time`` module as peppylib's wall clock reads it, with a
+    ``monotonic()`` the test sets."""
+
+    def __init__(self, now_s: float) -> None:
+        self.now_s = now_s
+
+    def monotonic(self) -> float:
+        return self.now_s
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_wall_step_moves_nothing(monkeypatch):
+    """A wall step whose wait is cancelled moves no deadline: the next step,
+    asked for past the first deadline, is late from that deadline."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    steps = clock.PeppyClock.wall().steps(1.0)
+    await _cancelled(asyncio.ensure_future(steps.next_step()))
+    machine_time.now_s = 105.0
+    step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+    assert (step.at, step.late) == (105.0, 4.0)
 
 
 @pytest.mark.asyncio

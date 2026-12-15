@@ -24,9 +24,10 @@ CONFIG = """{
 }"""
 #: A wall loop's period: short, since its step is a real wait.
 PERIOD_S = 0.01
-#: How far two float readings of seconds since the Unix epoch may differ by
-#: rounding alone.
-EPOCH_ROUNDING_S = 1e-6
+#: How far a stamp may stand from the OS realtime clock read beside it: the
+#: realtime clock can step between two readings, and a stamp from any other
+#: clock stands days or years away.
+REALTIME_WINDOW_S = 1.0
 #: The bound on a wait that resolves on a delivery; it prices only a failure.
 DELIVERY_TIMEOUT_S = 10.0
 FIRST_TICK_NS = 1_000_000_000_000
@@ -61,10 +62,8 @@ async def probe_wall(router, config_dir):
     assert await peppygen.clock.init(runner) is not wall, "each init answers a clock"
     before = time.monotonic()
     assert before <= wall.monotonic() <= time.monotonic()
-    before_ns = time.time_ns()
-    assert before_ns <= peppygen.clock.now_ns() <= time.time_ns()
-    before_s = time.time()
-    assert before_s - EPOCH_ROUNDING_S <= peppygen.clock.now() <= time.time() + EPOCH_ROUNDING_S
+    assert abs(peppygen.clock.now_ns() - time.time_ns()) <= REALTIME_WINDOW_S * 1e9
+    assert abs(peppygen.clock.now() - time.time()) <= REALTIME_WINDOW_S
     steps = wall.steps(PERIOD_S)
     assert isinstance(steps, peppygen.clock.Steps)
     assert isinstance(await steps.next_step(), peppygen.clock.Step)
