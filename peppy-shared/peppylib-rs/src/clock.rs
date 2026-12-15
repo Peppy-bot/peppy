@@ -23,6 +23,7 @@ use std::future::pending;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{OnceCell, watch};
+use tracing::warn;
 
 use config::node::{QoSProfile, TopicRetention};
 use config::runtime::{ClockBinding, ClockDomainId, ClockRole, ProducerRef};
@@ -550,12 +551,50 @@ impl Drop for ClockCell {
 }
 
 /// Writes each tick of `subscription` into a node's clock as it lands,
-/// until the subscription closes.
+/// until the subscription closes. A tick that does not decode is left out,
+/// with a warning at most every [`UNDECODABLE_TICK_WARN_PERIOD`].
 async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<DomainTime>>) {
+    let mut undecodable = UndecodableTicks::default();
     while let Some(message) = subscription.on_next_message().await {
-        if let Ok(tick) = ClockTick::decode(message.payload_bytes().as_ref()) {
-            commit_tick(&time, tick.time());
+        match ClockTick::decode(message.payload_bytes().as_ref()) {
+            Ok(tick) => commit_tick(&time, tick.time()),
+            Err(error) => {
+                if let Some(left_out) = undecodable.left_out(tokio::time::Instant::now()) {
+                    warn!(
+                        left_out,
+                        %error,
+                        "ticks of the node's clock did not decode and are left out"
+                    );
+                }
+            }
         }
+    }
+}
+
+/// How often the feeder of a node's clock warns of ticks it leaves out.
+const UNDECODABLE_TICK_WARN_PERIOD: Duration = Duration::from_secs(10);
+
+/// The ticks a feeder left out since its last warning, and when it warned.
+#[derive(Debug, Default)]
+struct UndecodableTicks {
+    since_warning: u64,
+    warned_at: Option<tokio::time::Instant>,
+}
+
+impl UndecodableTicks {
+    /// Counts one tick left out at `now`, and answers the count a warning
+    /// due now reports, the first warning at once and the next once
+    /// [`UNDECODABLE_TICK_WARN_PERIOD`] has passed.
+    fn left_out(&mut self, now: tokio::time::Instant) -> Option<u64> {
+        self.since_warning += 1;
+        if self
+            .warned_at
+            .is_some_and(|warned_at| now.duration_since(warned_at) < UNDECODABLE_TICK_WARN_PERIOD)
+        {
+            return None;
+        }
+        self.warned_at = Some(now);
+        Some(std::mem::take(&mut self.since_warning))
     }
 }
 
@@ -905,6 +944,24 @@ mod tests {
         assert_eq!(
             clock.now().expect("ticked"),
             UNIX_EPOCH + Duration::from_nanos(FIRST_TICK_NS) + 2 * SECOND
+        );
+    }
+
+    #[test]
+    fn undecodable_ticks_warn_at_once_then_at_most_once_a_period() {
+        let start = tokio::time::Instant::now();
+        let mut undecodable = UndecodableTicks::default();
+        assert_eq!(undecodable.left_out(start), Some(1));
+        assert_eq!(undecodable.left_out(start + SECOND), None);
+        assert_eq!(undecodable.left_out(start + 2 * SECOND), None);
+        assert_eq!(
+            undecodable.left_out(start + UNDECODABLE_TICK_WARN_PERIOD),
+            Some(3),
+            "the warning counts the ticks left out since the last one"
+        );
+        assert_eq!(
+            undecodable.left_out(start + UNDECODABLE_TICK_WARN_PERIOD + SECOND),
+            None
         );
     }
 
