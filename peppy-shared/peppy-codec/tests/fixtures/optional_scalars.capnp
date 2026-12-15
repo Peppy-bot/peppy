@@ -1,4 +1,4 @@
-@0xf2f6894ee2eb81cf;
+@0xd49f0ab4ff6bb853;
 
 struct Message {
   label @0 :Text;

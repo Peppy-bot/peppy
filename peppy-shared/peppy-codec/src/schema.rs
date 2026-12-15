@@ -330,6 +330,11 @@ fn schema_id(schema_name: &str, fields: &IndexMap<String, SchemaType>) -> u64 {
             | SchemaType::Primitive(PrimitiveSchema { kind: token, .. }) => {
                 hash = update(hash, b"type");
                 hash = update(hash, schema_id_token(token).as_bytes());
+                // An optional scalar travels in a wrapper struct, so its
+                // format differs from the format of the required scalar.
+                if schema.optional_scalar().is_some() {
+                    hash = update(hash, b"optional");
+                }
             }
             SchemaType::Array(array) => {
                 hash = update(hash, b"array");
@@ -707,6 +712,38 @@ struct Message {
             id("move_arm_goal_request"),
             id("move_arm_goal_request"),
             "same name and fields must produce identical schema IDs"
+        );
+    }
+
+    /// An optional scalar, at any depth, gives its schema another file id
+    /// than the required scalar; `$optional` on a pointer-backed field
+    /// leaves the id as it is.
+    #[test]
+    fn an_optional_scalar_changes_the_schema_id() {
+        let id = |fields: &str| {
+            MessageSchema::render("optional_ids", &format(fields))
+                .expect("the format renders")
+                .text()
+                .lines()
+                .next()
+                .expect("first line")
+                .to_owned()
+        };
+        for (required, optional) in [
+            (
+                r#"{ effort: "f64" }"#,
+                r#"{ effort: { $type: "f64", $optional: true } }"#,
+            ),
+            (
+                r#"{ pose: { $type: "object", armed: "bool" } }"#,
+                r#"{ pose: { $type: "object", armed: { $type: "bool", $optional: true } } }"#,
+            ),
+        ] {
+            assert_ne!(id(required), id(optional), "{optional}");
+        }
+        assert_eq!(
+            id(r#"{ note: "string" }"#),
+            id(r#"{ note: { $type: "string", $optional: true } }"#)
         );
     }
 

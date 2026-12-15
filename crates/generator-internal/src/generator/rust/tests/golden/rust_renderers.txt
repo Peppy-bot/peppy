@@ -25219,7 +25219,7 @@ impl Harness {
 ================================================================
 CapnpSchema :: optional_service_message (key optional_service, module optional_service_message)
 ================================================================
-@0x86ce8d2c95d95a61;
+@0xf9f34c78226de2f9;
 
 struct OptionalServiceMessage {
   label @0 :Text;
@@ -25319,7 +25319,7 @@ struct OptionalFloat64 {
 ================================================================
 CapnpSchema :: optional_service_response_message (key optional_service_response, module optional_service_response_message)
 ================================================================
-@0x94695818a4510545;
+@0xc2f1e9833450b745;
 
 struct OptionalServiceResponseMessage {
   label @0 :Text;
@@ -25419,7 +25419,7 @@ struct OptionalFloat64 {
 ================================================================
 CapnpSchema :: poll_optional_producer_optional_service_message (key poll_optional_producer_optional_service, module optional_service_message)
 ================================================================
-@0x87117de1fa8f734d;
+@0xc8d7cdb59a0d9c5d;
 
 struct OptionalServiceMessage {
   label @0 :Text;
@@ -25519,7 +25519,7 @@ struct OptionalFloat64 {
 ================================================================
 CapnpSchema :: poll_optional_producer_optional_service_response_message (key poll_optional_producer_optional_service_response, module optional_service_response_message)
 ================================================================
-@0xa8412d0654ce7f21;
+@0x9f5a8f9c911450b9;
 
 struct OptionalServiceResponseMessage {
   label @0 :Text;
