@@ -293,11 +293,6 @@ impl Origin {
     /// The instant a deadline of `secs` stands for. A deadline at or before
     /// the origin stands for the origin, which every reading has reached.
     fn deadline(self, secs: f64) -> PyResult<Instant> {
-        if !secs.is_finite() {
-            return Err(PyValueError::new_err(format!(
-                "deadline_s must be a finite number of seconds, got {secs}"
-            )));
-        }
         if secs <= 0.0 {
             return Ok(self.0);
         }
@@ -349,8 +344,8 @@ impl PyDomainClock {
     }
 
     /// Wait for the first tick that brings `monotonic()` within a
-    /// microsecond of `deadline_s`. Raises `ValueError` on a deadline that is
-    /// not finite.
+    /// microsecond of `deadline_s`. Raises `ValueError` on a deadline beyond
+    /// the clock's range.
     fn sleep_until<'py>(&self, py: Python<'py>, deadline_s: f64) -> PyResult<Bound<'py, PyAny>> {
         let deadline = self.origin.deadline(deadline_s)?;
         let clock = self.clock.clone();
@@ -412,43 +407,15 @@ pub struct PyDomainSteps {
 
 #[pymethods]
 impl PyDomainSteps {
-    /// Wait for the loop's next [`PyStep`].
+    /// Wait for the loop's next step and answer its `at` and `late`, the
+    /// fields of `peppylib.clock.Step`.
     fn next_step<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let steps = Arc::clone(&self.steps);
         let origin = self.origin;
         crate::py_future::future_into_py(py, async move {
             let step = steps.lock().await.next_step().await;
-            Ok::<_, PyErr>(PyStep {
-                at: origin.secs(step.at),
-                late: step.late.as_secs_f64(),
-            })
+            Ok::<_, PyErr>((origin.secs(step.at), step.late.as_secs_f64()))
         })
-    }
-}
-
-/// One step of a loop. Mirrors [`peppylib::clock::Step`].
-#[pyclass(name = "Step", frozen)]
-#[derive(Debug, Clone, Copy)]
-pub struct PyStep {
-    /// The time the step stands for, in seconds on its clock's `monotonic()`
-    /// scale.
-    #[pyo3(get)]
-    at: f64,
-    /// How far past its point the loop took the step, in seconds: `0.0` for
-    /// a step on time.
-    #[pyo3(get)]
-    late: f64,
-}
-
-#[pymethods]
-impl PyStep {
-    #[new]
-    fn new(at: f64, late: f64) -> Self {
-        Self { at, late }
-    }
-
-    fn __repr__(&self) -> String {
-        format!("Step(at={:?}, late={:?})", self.at, self.late)
     }
 }
 
@@ -612,7 +579,6 @@ pub(crate) fn register_into(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyClockSubscription>()?;
     module.add_class::<PyDomainClock>()?;
     module.add_class::<PyDomainSteps>()?;
-    module.add_class::<PyStep>()?;
     module.add_class::<PyClockPublisher>()?;
     module.add_class::<PyClockBinding>()?;
     module.add_function(wrap_pyfunction!(synchronize_clock, module)?)?;

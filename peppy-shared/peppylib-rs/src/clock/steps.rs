@@ -479,7 +479,7 @@ mod tests {
             for tick in [2 * pair - 1, 2 * pair] {
                 tick_at(&cell, Duration::from_nanos(tick * 1_000_000_000 / 60));
             }
-            taken.extend(steps_due(&mut steps, cell.origin));
+            taken.extend(steps_due(&mut steps, cell.unticked.origin));
         }
         assert_eq!(taken, points(1, 100));
     }
@@ -490,7 +490,7 @@ mod tests {
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         tick_at(&cell, Duration::ZERO);
         tick_at(&cell, ms(100));
-        assert_eq!(steps_due(&mut steps, cell.origin), points(1, 10));
+        assert_eq!(steps_due(&mut steps, cell.unticked.origin), points(1, 10));
     }
 
     #[tokio::test]
@@ -501,13 +501,13 @@ mod tests {
             tick_at(&cell, Duration::ZERO);
             tick_at(&cell, ms(jump));
             assert_eq!(
-                steps_due(&mut steps, cell.origin),
+                steps_due(&mut steps, cell.unticked.origin),
                 [(ms(jump), ms(jump - 10))]
             );
             // The grid starts again from the reading.
             tick_at(&cell, ms(jump + 10));
             assert_eq!(
-                steps_due(&mut steps, cell.origin),
+                steps_due(&mut steps, cell.unticked.origin),
                 [(ms(jump + 10), Duration::ZERO)]
             );
         }
@@ -524,7 +524,7 @@ mod tests {
             "the first tick passes no time"
         );
         tick_at(&cell, ms(25));
-        let origin = cell.origin;
+        let origin = cell.unticked.origin;
         assert_eq!(
             poll_past_the_yield(&mut steps),
             Some(Step {
@@ -570,7 +570,7 @@ mod tests {
         tick_at(&cell, Duration::ZERO);
         tick_at(&cell, ms(25));
         let step = poll_past_the_yield(&mut steps).expect("the tick is due");
-        assert_eq!(step.at, cell.origin + ms(10));
+        assert_eq!(step.at, cell.unticked.origin + ms(10));
         (cell, steps)
     }
 
@@ -578,20 +578,20 @@ mod tests {
     async fn a_tick_that_repeats_the_newest_instant_leaves_the_points_untaken() {
         let (cell, mut steps) = steps_with_a_point_untaken();
         tick_at(&cell, ms(25));
-        assert_eq!(steps_due(&mut steps, cell.origin), points(2, 2));
+        assert_eq!(steps_due(&mut steps, cell.unticked.origin), points(2, 2));
     }
 
     #[tokio::test]
     async fn a_step_back_drops_the_points_untaken_and_starts_the_grid_again() {
         let (cell, mut steps) = steps_with_a_point_untaken();
         tick_at(&cell, Duration::ZERO);
-        assert_eq!(steps_due(&mut steps, cell.origin), []);
+        assert_eq!(steps_due(&mut steps, cell.unticked.origin), []);
         // The reading holds at 25 ms over the step back and counts on.
         tick_at(&cell, ms(9));
-        assert_eq!(steps_due(&mut steps, cell.origin), []);
+        assert_eq!(steps_due(&mut steps, cell.unticked.origin), []);
         tick_at(&cell, ms(10));
         assert_eq!(
-            steps_due(&mut steps, cell.origin),
+            steps_due(&mut steps, cell.unticked.origin),
             [(ms(35), Duration::ZERO)]
         );
     }
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(
             step.now_or_never(),
             Some(Step {
-                at: cell.origin + ms(35),
+                at: cell.unticked.origin + ms(35),
                 late: Duration::ZERO
             })
         );
@@ -622,7 +622,7 @@ mod tests {
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         tick_at(&cell, ms(14));
         let step = poll_past_the_yield(&mut steps).expect("the tick is due");
-        assert_eq!(step.at, cell.origin + ms(14));
+        assert_eq!(step.at, cell.unticked.origin + ms(14));
     }
 
     #[tokio::test]
@@ -644,7 +644,7 @@ mod tests {
         // A due step dropped at its yield.
         assert_eq!(steps.next_step().now_or_never(), None);
         let step = poll_past_the_yield(&mut steps).expect("the tick is due");
-        assert_eq!(step.at, cell.origin + ms(10));
+        assert_eq!(step.at, cell.unticked.origin + ms(10));
     }
 
     #[tokio::test]

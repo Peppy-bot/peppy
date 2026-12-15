@@ -522,7 +522,9 @@ impl DomainClock {
 #[derive(Debug)]
 pub(crate) struct ClockCell {
     time: watch::Sender<Option<DomainTime>>,
-    origin: Instant,
+    /// A handle that has seen no tick, which every other handle is cloned
+    /// from.
+    unticked: DomainClock,
     /// The task that writes each tick of a consumed domain as it lands,
     /// started by the node's first [`for_node`].
     feeder: OnceCell<TaskHandle<()>>,
@@ -530,9 +532,13 @@ pub(crate) struct ClockCell {
 
 impl ClockCell {
     pub(crate) fn new() -> Self {
+        let (time, ticks) = watch::channel(None);
         Self {
-            time: watch::Sender::new(None),
-            origin: tokio::time::Instant::now().into_std(),
+            time,
+            unticked: DomainClock {
+                origin: tokio::time::Instant::now().into_std(),
+                time: ticks,
+            },
             feeder: OnceCell::new(),
         }
     }
@@ -540,14 +546,7 @@ impl ClockCell {
     /// A handle that has not returned a tick yet: its first
     /// [`PeppyClock::next_tick`] answers at once when the domain has ticked.
     fn domain_clock(&self) -> DomainClock {
-        let mut time = self.time.subscribe();
-        if time.borrow().is_some() {
-            time.mark_changed();
-        }
-        DomainClock {
-            origin: self.origin,
-            time,
-        }
+        self.unticked.clone()
     }
 
     /// Starts the node's feeder of `domain`'s ticks, once per node.
@@ -562,10 +561,9 @@ impl ClockCell {
                 let mut subscription =
                     subscribe_domain(node_runner, domain, publisher, TopicBuffer::Backpressure)
                         .await?;
-                let ticks_end = TicksEnd {
+                let ticks_ended = Error::ClockTicksEnded {
                     domain: domain.to_string(),
                     publisher: publisher.instance_id.clone(),
-                    node: node_runner.failure().clone(),
                 };
                 Ok::<_, Error>(spawn(feed_ticks(
                     async move || {
@@ -573,7 +571,8 @@ impl ClockCell {
                         Some(ClockTick::decode(message.payload_bytes().as_ref()))
                     },
                     self.time.clone(),
-                    ticks_end,
+                    node_runner.failure().clone(),
+                    ticks_ended,
                 )))
             })
             .await?;
@@ -590,72 +589,27 @@ impl Drop for ClockCell {
     }
 }
 
-/// The domain whose ticks a feeder writes, and the node their end fails.
-struct TicksEnd {
-    domain: String,
-    publisher: String,
-    node: NodeFailure,
-}
-
 /// Writes each tick that `next_tick` decodes into the instance's clock as it
-/// lands, until the ticks end. A tick that does not decode is left out, with
-/// a warning at most every [`UNDECODABLE_TICK_WARN_PERIOD`]. Ticks that end
-/// while the node runs leave its time standing still for good, so they end
-/// the node with [`Error::ClockTicksEnded`]; an end during the node's
+/// lands, until the ticks end. A tick that does not decode is left out with a
+/// warning. Ticks that end while the node runs leave its time standing still
+/// for good, so they end `node` with `ticks_ended`; an end during the node's
 /// shutdown, which closes the subscription, ends nothing.
 async fn feed_ticks(
     mut next_tick: impl AsyncFnMut() -> Option<core_node_api::Result<ClockTick>>,
     time: watch::Sender<Option<DomainTime>>,
-    ticks_end: TicksEnd,
+    node: NodeFailure,
+    ticks_ended: Error,
 ) {
-    let mut undecodable = UndecodableTicks::default();
     while let Some(decoded) = next_tick().await {
         match decoded {
             Ok(tick) => commit_tick(&time, tick.time()),
             Err(error) => {
-                if let Some(left_out) = undecodable.left_out(tokio::time::Instant::now()) {
-                    warn!(
-                        left_out,
-                        %error,
-                        "ticks of the instance's clock did not decode and are left out"
-                    );
-                }
+                warn!(%error, "a tick of the instance's clock did not decode and is left out");
             }
         }
     }
-    if ticks_end.node.is_shutting_down() {
-        return;
-    }
-    ticks_end.node.raise(Error::ClockTicksEnded {
-        domain: ticks_end.domain,
-        publisher: ticks_end.publisher,
-    });
-}
-
-/// How often the feeder of the instance's clock warns of ticks it leaves out.
-const UNDECODABLE_TICK_WARN_PERIOD: Duration = Duration::from_secs(10);
-
-/// The ticks a feeder left out since its last warning, and when it warned.
-#[derive(Debug, Default)]
-struct UndecodableTicks {
-    since_warning: u64,
-    warned_at: Option<tokio::time::Instant>,
-}
-
-impl UndecodableTicks {
-    /// Counts one tick left out at `now`, and answers the count a warning
-    /// due now reports, the first warning at once and the next once
-    /// [`UNDECODABLE_TICK_WARN_PERIOD`] has passed.
-    fn left_out(&mut self, now: tokio::time::Instant) -> Option<u64> {
-        self.since_warning += 1;
-        if self
-            .warned_at
-            .is_some_and(|warned_at| now.duration_since(warned_at) < UNDECODABLE_TICK_WARN_PERIOD)
-        {
-            return None;
-        }
-        self.warned_at = Some(now);
-        Some(std::mem::take(&mut self.since_warning))
+    if !node.is_shutting_down() {
+        node.raise(ticks_ended);
     }
 }
 
@@ -964,8 +918,8 @@ mod tests {
         assert_eq!(clock.origin(), Some(clock.monotonic()));
         tick_at(&cell, 0);
         tick_at(&cell, 2);
-        assert_eq!(clock.origin(), Some(cell.origin));
-        assert_eq!(clock.monotonic(), cell.origin + 2 * SECOND);
+        assert_eq!(clock.origin(), Some(cell.unticked.origin));
+        assert_eq!(clock.monotonic(), cell.unticked.origin + 2 * SECOND);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1011,36 +965,27 @@ mod tests {
         );
     }
 
-    #[test]
-    fn undecodable_ticks_warn_at_once_then_at_most_once_a_period() {
-        let start = tokio::time::Instant::now();
-        let mut undecodable = UndecodableTicks::default();
-        assert_eq!(undecodable.left_out(start), Some(1));
-        assert_eq!(undecodable.left_out(start + SECOND), None);
-        assert_eq!(undecodable.left_out(start + 2 * SECOND), None);
-        assert_eq!(
-            undecodable.left_out(start + UNDECODABLE_TICK_WARN_PERIOD),
-            Some(3),
-            "the warning counts the ticks left out since the last one"
-        );
-        assert_eq!(
-            undecodable.left_out(start + UNDECODABLE_TICK_WARN_PERIOD + SECOND),
-            None
-        );
-    }
-
-    /// Feeds `cell` the ticks at `secs` after the domain's first, then the
-    /// end of the ticks, for the node that `node` fails.
+    /// Feeds `cell` the ticks at `secs` after the domain's first, a tick that
+    /// does not decode before each, then the end of the ticks, for the node
+    /// that `node` fails.
     async fn feed_then_end(cell: &ClockCell, secs: &[u64], node: &NodeFailure) {
-        let mut ticks = secs
-            .iter()
-            .map(|secs| Ok(ClockTick::new(FIRST_TICK_NS + secs * SECOND_NS)));
-        let ticks_end = TicksEnd {
+        let mut ticks = secs.iter().flat_map(|secs| {
+            [
+                ClockTick::decode(b"not a tick"),
+                Ok(ClockTick::new(FIRST_TICK_NS + secs * SECOND_NS)),
+            ]
+        });
+        let ticks_ended = Error::ClockTicksEnded {
             domain: "robot@machine".to_string(),
             publisher: "simulator".to_string(),
-            node: node.clone(),
         };
-        feed_ticks(async || ticks.next(), cell.time.clone(), ticks_end).await;
+        feed_ticks(
+            async || ticks.next(),
+            cell.time.clone(),
+            node.clone(),
+            ticks_ended,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1051,7 +996,7 @@ mod tests {
         assert_eq!(
             clock.now_ns().expect("ticked"),
             FIRST_TICK_NS + SECOND_NS,
-            "the ticks before the end are read"
+            "the ticks before the end are read past those that do not decode"
         );
         assert!(node.is_shutting_down(), "the node stops");
         assert_matches!(
@@ -1088,11 +1033,19 @@ mod tests {
     #[test]
     fn the_domain_reading_counts_the_simulated_time_passed_since_the_first_tick() {
         let (cell, clock) = domain_clock();
-        assert_eq!(clock.monotonic(), cell.origin, "the origin before a tick");
+        assert_eq!(
+            clock.monotonic(),
+            cell.unticked.origin,
+            "the origin before a tick"
+        );
         tick_at(&cell, 10);
-        assert_eq!(clock.monotonic(), cell.origin, "the first tick passes none");
+        assert_eq!(
+            clock.monotonic(),
+            cell.unticked.origin,
+            "the first tick passes none"
+        );
         tick_at(&cell, 12);
-        assert_eq!(clock.monotonic(), cell.origin + 2 * SECOND);
+        assert_eq!(clock.monotonic(), cell.unticked.origin + 2 * SECOND);
     }
 
     #[test]
@@ -1102,18 +1055,18 @@ mod tests {
         tick_at(&cell, 7);
         tick_at(&cell, 3);
         assert_eq!(clock.steps_back(), 1);
-        assert_eq!(clock.monotonic(), cell.origin + 2 * SECOND);
+        assert_eq!(clock.monotonic(), cell.unticked.origin + 2 * SECOND);
         assert_eq!(
             clock.now_ns().expect("ticked"),
             FIRST_TICK_NS + 3_000_000_000
         );
         // Time passes again from the tick that stepped back.
         tick_at(&cell, 4);
-        assert_eq!(clock.monotonic(), cell.origin + 3 * SECOND);
+        assert_eq!(clock.monotonic(), cell.unticked.origin + 3 * SECOND);
         // A tick equal to the newest passes none and is no step back.
         tick_at(&cell, 4);
         assert_eq!(clock.steps_back(), 1);
-        assert_eq!(clock.monotonic(), cell.origin + 3 * SECOND);
+        assert_eq!(clock.monotonic(), cell.unticked.origin + 3 * SECOND);
     }
 
     #[tokio::test]

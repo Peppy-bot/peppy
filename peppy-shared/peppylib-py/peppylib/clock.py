@@ -20,7 +20,7 @@ import math
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from typing import Generic, TypeVar
+from typing import Generic, NamedTuple, TypeVar
 
 from ._peppylib.core_node import (  # type: ignore[import-not-found]
     ClockBinding,
@@ -30,7 +30,6 @@ from ._peppylib.core_node import (  # type: ignore[import-not-found]
     ClockSubscription,
     ClockSync,
     ClockTick,
-    Step,
     _DomainClock,
     synchronize,
 )
@@ -64,6 +63,15 @@ __all__ = [
 ]
 
 
+class Step(NamedTuple):
+    """One step of a loop. Mirrors ``peppylib::clock::Step``: ``at`` is the
+    time the step stands for, in seconds on its clock's ``monotonic()``
+    scale, and ``late`` how far past its point the loop took it, in seconds."""
+
+    at: float
+    late: float
+
+
 class _OneWait:
     """The one task that waits on a place in time. A second waiter is
     refused while the first waits; a waiter whose cancellation was requested
@@ -91,13 +99,6 @@ async def _sleep_until(deadline_s: float) -> None:
     ``deadline_s``."""
     while (remaining_s := deadline_s - time.monotonic()) > 0.0:
         await asyncio.sleep(remaining_s)
-
-
-def _sleep_blocking_until(deadline_s: float) -> None:
-    """Sleep the calling thread until ``time.monotonic()`` reaches
-    ``deadline_s``."""
-    while (remaining_s := deadline_s - time.monotonic()) > 0.0:
-        time.sleep(remaining_s)
 
 
 class _Held(Generic[_T]):
@@ -166,7 +167,7 @@ class _WallSteps:
     def next_step_blocking(self) -> Step:
         step = self._due()
         # A late step stands at the time the loop asked, which has passed.
-        _sleep_blocking_until(step.at)
+        time.sleep(max(0.0, step.at - time.monotonic()))
         self._last_s = step.at
         return step
 
@@ -176,8 +177,13 @@ class _DomainSteps:
     next point of the grid the clock has reached, and the step a
     cancelled call took goes to the next call."""
 
-    def __init__(self, native_next_step: Callable[[], Awaitable[Step]]) -> None:
-        self.next_step: Callable[[], Awaitable[Step]] = _Held(native_next_step)
+    def __init__(
+        self, native_next_step: Callable[[], Awaitable[tuple[float, float]]]
+    ) -> None:
+        self._native_next_step = _Held(native_next_step)
+
+    async def next_step(self) -> Step:
+        return Step(*await self._native_next_step())
 
     def next_step_blocking(self) -> Step:
         raise RuntimeError(
@@ -241,10 +247,6 @@ class _WallTime:
         return None
 
     async def sleep_until(self, deadline_s: float) -> None:
-        if not math.isfinite(deadline_s):
-            raise ValueError(
-                f"deadline_s must be a finite number of seconds, got {deadline_s}"
-            )
         await _sleep_until(deadline_s)
 
     async def started(self) -> None:
@@ -420,6 +422,10 @@ class PeppyClock:
         """Wait until ``monotonic()`` reaches ``deadline_s``; in a domain, at
         the first tick that brings it within a microsecond. Raises
         ``ValueError`` on a deadline that is not finite."""
+        if not math.isfinite(deadline_s):
+            raise ValueError(
+                f"deadline_s must be a finite number of seconds, got {deadline_s}"
+            )
         await self._source.sleep_until(deadline_s)
 
     async def timeout_at(self, deadline_s: float, awaitable: Awaitable[_T]) -> _T:
