@@ -252,6 +252,11 @@ def test_the_codec_carries_an_optional_scalar_present_at_zero_and_absent():
     for value in (present, zero, absent):
         assert codec.decode(codec.encode(value)) == value
     assert codec.encode(zero) != codec.encode(absent)
+    with pytest.raises(
+        ConversionError,
+        match="`max_effort` is null: leave `max_effort` out of the object when it is absent",
+    ):
+        codec.encode({"max_effort": None, "pose": {}, "waypoints": []})
 
 
 def test_a_client_of_a_member_that_the_contract_does_not_declare_is_refused(arm):

@@ -12,7 +12,8 @@
 //! assumed of them), and renders it with the canonical value rules.
 //!
 //! An optional field is present exactly when its pointer is non-null; it is
-//! omitted from the JSON object when absent and never written as `null`. An
+//! omitted from the JSON object when absent and never written as `null`, and
+//! encoding refuses a `null` in its place. An
 //! optional scalar points to the wrapper struct that holds its value, so a
 //! present zero and an absent value are different bytes.
 
@@ -175,8 +176,14 @@ fn encode_struct(
             } => {
                 let field_value = if *optional {
                     match value::optional(value, name) {
-                        Some(field_value) => field_value,
                         None => continue,
+                        Some(Value::Null) => {
+                            return Err(ConversionError(format!(
+                                "`{name}` is null: leave `{name}` out of the object when it is \
+                                 absent"
+                            )));
+                        }
+                        Some(field_value) => field_value,
                     }
                 } else {
                     value::require(value, name)?
@@ -1100,13 +1107,13 @@ mod tests {
             |v| {
                 v.insert("note".into(), Value::Null);
             },
-            "`note` is not a string",
+            "`note` is null: leave `note` out of the object when it is absent",
         );
         refused(
             |v| {
                 v.insert("max_effort".into(), Value::Null);
             },
-            "`max_effort` is not a number",
+            "`max_effort` is null: leave `max_effort` out of the object when it is absent",
         );
     }
 
