@@ -7,7 +7,9 @@ exercised through the high-level Python helpers.
 
 import asyncio
 import contextlib
+import logging
 import math
+import threading
 import time
 
 import pytest
@@ -455,13 +457,16 @@ async def test_wall_steps_keep_their_rule(tmp_path, handle):
 
 class _SetMonotonic:
     """The ``time`` module as peppylib's wall clock reads it, with a
-    ``monotonic()`` the test sets."""
+    ``monotonic()`` the test sets and a ``sleep`` that moves it."""
 
     def __init__(self, now_s: float) -> None:
         self.now_s = now_s
 
     def monotonic(self) -> float:
         return self.now_s
+
+    def sleep(self, seconds: float) -> None:
+        self.now_s += seconds
 
 
 @pytest.mark.asyncio
@@ -523,6 +528,125 @@ async def test_a_wall_loop_whose_body_overruns_still_lets_other_tasks_run(
             assert step.late > 0.0
             turns_at_each_step.append(other.turns)
     assert turns_at_each_step == [1, 2, 3]
+
+
+def _late_step_lines(caplog) -> list[str]:
+    """The lines peppylib logs of a loop's late steps."""
+    return [
+        message
+        for name, level, message in caplog.record_tuples
+        if (name, level) == ("peppylib.clock", logging.WARNING)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_late_wall_steps_are_logged_once_a_second_of_the_machines_clock(
+    monkeypatch, caplog
+):
+    """Steps that come late are tallied and logged in one line a second of
+    the machine's clock, with their count, the worst lateness and the
+    period; the line after it waits a second more."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    steps = clock.PeppyClock.wall().steps(0.25)
+    # Two bodies run past their deadlines, by 125 and 62.5 ms.
+    for now_s, late_s in ((100.375, 0.125), (100.6875, 0.0625)):
+        machine_time.now_s = now_s
+        assert (await steps.next_step()).late == late_s
+    assert _late_step_lines(caplog) == []
+
+    # The step a second after the steps were made logs the tally, its own
+    # lateness included.
+    machine_time.now_s = 101.0
+    assert (await steps.next_step()).late == 0.0625
+    assert _late_step_lines(caplog) == [
+        "3 control-loop overrun(s) since last report (period 250ms, worst 125ms late)"
+    ]
+
+    # The tally starts again: a late step, then steps on time, log a second
+    # after the line.
+    machine_time.now_s = 101.5
+    assert (await steps.next_step()).late == 0.25
+    machine_time.now_s = 101.75
+    assert (await steps.next_step()).late == 0.0
+    assert len(_late_step_lines(caplog)) == 1
+    machine_time.now_s = 102.0
+    assert (await steps.next_step()).late == 0.0
+    assert _late_step_lines(caplog)[1:] == [
+        "1 control-loop overrun(s) since last report (period 250ms, worst 250ms late)"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_wall_loop_on_time_logs_nothing(monkeypatch, caplog):
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    steps = clock.PeppyClock.wall().steps(0.5)
+    for step_index in range(1, 5):
+        machine_time.now_s = 100.0 + 0.5 * step_index
+        assert (await steps.next_step()).late == 0.0
+    assert _late_step_lines(caplog) == []
+
+
+def test_a_blocking_wall_step_keeps_the_wall_rule_and_logs_its_late_steps(
+    monkeypatch, caplog
+):
+    """A thread's step sleeps on the machine's clock to its deadline; a
+    deadline that has passed gives the step at once with its lateness, and
+    the deadlines start again from then. Its late steps are logged as an
+    awaited step's are."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    steps = clock.PeppyClock.wall().steps(0.25)
+    step = steps.next_step_blocking()
+    assert (step.at, step.late, machine_time.now_s) == (100.25, 0.0, 100.25)
+
+    # The body runs past the next deadline, at 100.5, by 125 ms.
+    machine_time.now_s = 100.625
+    step = steps.next_step_blocking()
+    assert (step.at, step.late, machine_time.now_s) == (100.625, 0.125, 100.625)
+    step = steps.next_step_blocking()
+    assert (step.at, step.late, machine_time.now_s) == (100.875, 0.0, 100.875)
+    assert _late_step_lines(caplog) == []
+
+    step = steps.next_step_blocking()
+    assert (step.at, machine_time.now_s) == (101.125, 101.125)
+    assert _late_step_lines(caplog) == [
+        "1 control-loop overrun(s) since last report (period 250ms, worst 125ms late)"
+    ]
+
+
+def test_one_thread_waits_on_blocking_steps(monkeypatch):
+    """A second thread that waits on the steps a thread waits on is
+    refused; the steps are free again once the first step returns."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    asleep = threading.Event()
+    wake = threading.Event()
+
+    def sleep_until_woken(seconds: float) -> None:
+        asleep.set()
+        wake.wait(DELIVERY_TIMEOUT_S)
+        machine_time.now_s += seconds
+
+    monkeypatch.setattr(machine_time, "sleep", sleep_until_woken)
+    steps = clock.PeppyClock.wall().steps(0.25)
+    first = threading.Thread(target=steps.next_step_blocking)
+    first.start()
+    assert asleep.wait(DELIVERY_TIMEOUT_S)
+    with pytest.raises(RuntimeError, match="next_step_blocking"):
+        steps.next_step_blocking()
+    wake.set()
+    first.join(DELIVERY_TIMEOUT_S)
+    assert steps.next_step_blocking().at == 100.5
+
+
+@pytest.mark.asyncio
+async def test_a_domain_refuses_a_blocking_step(tmp_path):
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        with pytest.raises(RuntimeError, match=r"await steps\.next_step\(\)"):
+            node_clock.steps(0.5).next_step_blocking()
 
 
 @pytest.mark.asyncio
@@ -706,6 +830,34 @@ async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
         assert (step.at, step.late) == (1.5, 0.5)
         assert repr(step) == "Step(at=1.5, late=0.5)"
         assert isinstance(steps, clock.Steps) and isinstance(step, clock.Step)
+
+
+@pytest.mark.asyncio
+async def test_a_domain_loop_logs_the_span_a_step_skips_as_its_lateness(
+    tmp_path, monkeypatch, caplog
+):
+    """A domain step that skips grid points counts as late by the span it
+    skipped, logged a second of the machine's clock after the steps were
+    made."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        steps = node_clock.steps(0.5)
+        await domain.tick_at(0.5)
+        await domain.tick_at(1.0)
+        step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert (step.at, step.late) == (1.0, 0.5)
+        assert _late_step_lines(caplog) == []
+
+        machine_time.now_s = 101.0
+        await domain.tick_at(1.5)
+        step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert (step.at, step.late) == (1.5, 0.0)
+        assert _late_step_lines(caplog) == [
+            "1 control-loop overrun(s) since last report (period 500ms, worst 500ms late)"
+        ]
 
 
 @pytest.mark.asyncio

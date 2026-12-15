@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import math
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Generic, TypeVar
@@ -38,6 +40,12 @@ from ._peppylib.core_node import subscribe_clock as subscribe
 from .runtime import NodeRunner
 
 _T = TypeVar("_T")
+
+#: How often, in seconds of the machine's clock, a loop's late steps are
+#: reported.
+_LATE_STEPS_REPORT_PERIOD_S = 1.0
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "ClockBinding",
@@ -85,6 +93,13 @@ async def _sleep_until(deadline_s: float) -> None:
         await asyncio.sleep(remaining_s)
 
 
+def _sleep_blocking_until(deadline_s: float) -> None:
+    """Sleep the calling thread until ``time.monotonic()`` reaches
+    ``deadline_s``."""
+    while (remaining_s := deadline_s - time.monotonic()) > 0.0:
+        time.sleep(remaining_s)
+
+
 class _Held(Generic[_T]):
     """A native wait that moves a place in time: the next tick of a handle,
     the next step of a loop. A cancel reaches the native wait a moment after
@@ -119,26 +134,95 @@ class _WallSteps:
     """A wall loop's steps: deadlines one period apart from one period after
     the steps were made. A step on time comes at its deadline, with ``at``
     the deadline and ``late`` zero. A deadline that has passed when the loop
-    asks gives the step after one turn of the event loop, with ``at`` the
-    time the loop asked and ``late`` how far past, and the deadlines start
-    again from then. The deadlines move only when a step is returned."""
+    asks gives the step at once, to a task after one turn of the event loop,
+    with ``at`` the time the loop asked and ``late`` how far past, and the
+    deadlines start again from then. The deadlines move only when a step is
+    returned."""
 
     def __init__(self, period_s: float) -> None:
         self._period_s = period_s
         self._last_s = time.monotonic()
 
-    async def next_step(self) -> Step:
+    def _due(self) -> Step:
+        """The next step as of now: at its deadline, or now with its
+        lateness once the deadline has passed."""
         deadline_s = self._last_s + self._period_s
         now_s = time.monotonic()
         if deadline_s < now_s:
+            return Step(now_s, now_s - deadline_s)
+        return Step(deadline_s, 0.0)
+
+    async def next_step(self) -> Step:
+        step = self._due()
+        if step.late > 0.0:
             # The turn lets the node's other tasks run while the loop's body
             # overruns its period.
             await asyncio.sleep(0)
-            self._last_s = now_s
-            return Step(now_s, now_s - deadline_s)
-        await _sleep_until(deadline_s)
-        self._last_s = deadline_s
-        return Step(deadline_s, 0.0)
+        else:
+            await _sleep_until(step.at)
+        self._last_s = step.at
+        return step
+
+    def next_step_blocking(self) -> Step:
+        step = self._due()
+        # A late step stands at the time the loop asked, which has passed.
+        _sleep_blocking_until(step.at)
+        self._last_s = step.at
+        return step
+
+
+class _DomainSteps:
+    """A domain loop's steps, through the native steps: each call takes the
+    next point of the grid the newest tick reached, and the step a
+    cancelled call took goes to the next call."""
+
+    def __init__(self, native_next_step: Callable[[], Awaitable[Step]]) -> None:
+        self.next_step: Callable[[], Awaitable[Step]] = _Held(native_next_step)
+
+    def next_step_blocking(self) -> Step:
+        raise RuntimeError(
+            "the steps of a simulated domain come at its ticks, in the node's event "
+            "loop: await steps.next_step() there, or pace a thread on the machine's "
+            "clock with PeppyClock.wall().steps(period_s).next_step_blocking()"
+        )
+
+
+class _LateSteps:
+    """The late steps of a loop that steps every ``period_s``: how many came
+    past their point since the last report and the worst lateness among
+    them, logged as one warning at most once every
+    ``_LATE_STEPS_REPORT_PERIOD_S`` of the machine's clock, the first one
+    report period after the steps were made."""
+
+    def __init__(self, period_s: float) -> None:
+        self._period_s = period_s
+        self._count = 0
+        self._worst_s = 0.0
+        self._reported_at_s = time.monotonic()
+
+    def record(self, late_s: float) -> None:
+        """Tally a step ``late_s`` past its point, nothing for a step on time,
+        then log the tally when a report is due. A report starts the tally
+        again."""
+        if late_s > 0.0:
+            self._count += 1
+            self._worst_s = max(self._worst_s, late_s)
+        now_s = time.monotonic()
+        if (
+            self._count == 0
+            or now_s - self._reported_at_s < _LATE_STEPS_REPORT_PERIOD_S
+        ):
+            return
+        self._reported_at_s = now_s
+        _log.warning(
+            "%d control-loop overrun(s) since last report "
+            "(period %gms, worst %gms late)",
+            self._count,
+            self._period_s * 1e3,
+            self._worst_s * 1e3,
+        )
+        self._count = 0
+        self._worst_s = 0.0
 
 
 class _WallTime:
@@ -171,8 +255,8 @@ class _WallTime:
         # Wall time has no ticks: this future never resolves.
         return await asyncio.get_running_loop().create_future()
 
-    def steps(self, period_s: float) -> Callable[[], Awaitable[Step]]:
-        return _WallSteps(period_s).next_step
+    def steps(self, period_s: float) -> _WallSteps:
+        return _WallSteps(period_s)
 
 
 class _Domain:
@@ -202,8 +286,8 @@ class _Domain:
     def steps_back(self) -> int:
         return self._native.steps_back()
 
-    def steps(self, period_s: float) -> Callable[[], Awaitable[Step]]:
-        return _Held(self._native.steps(period_s).next_step)
+    def steps(self, period_s: float) -> _DomainSteps:
+        return _DomainSteps(self._native.steps(period_s).next_step)
 
 
 class Steps:
@@ -225,17 +309,23 @@ class Steps:
     nothing, and in a domain the step it took goes to the next call. One
     task at a time waits on it; a second task that waits raises
     ``RuntimeError``.
+
+    The steps report their late steps themselves: a step with a ``late``
+    above zero counts toward one warning of the ``peppylib.clock`` logger,
+    logged at most once a second of the machine's clock, the first a second
+    after the steps were made, with how many steps came late since the last
+    warning, the worst lateness among them and the period.
     """
 
-    def __init__(
-        self, period_s: float, next_step: Callable[[], Awaitable[Step]]
-    ) -> None:
+    def __init__(self, period_s: float, steps: _WallSteps | _DomainSteps) -> None:
         self._period_s = period_s
-        self._next_step = next_step
+        self._steps = steps
+        self._late_steps = _LateSteps(period_s)
         self._wait = _OneWait(
             "another task waits on these steps' next_step; each loop takes steps "
             "of its own from clock.steps(period_s)"
         )
+        self._blocking_wait = threading.Lock()
 
     @property
     def period(self) -> float:
@@ -245,7 +335,31 @@ class Steps:
     async def next_step(self) -> Step:
         """Wait for the loop's next step."""
         with self._wait.waiting():
-            return await self._next_step()
+            step = await self._steps.next_step()
+        self._late_steps.record(step.late)
+        return step
+
+    def next_step_blocking(self) -> Step:
+        """Block the calling thread until the loop's next step, on the
+        machine's clock: the steps of :meth:`PeppyClock.wall`, which a
+        thread that paces blocking I/O takes. A step on time comes at its
+        deadline; a deadline that has passed gives the step at once with
+        its lateness, and the deadlines start again from then. One thread at
+        a time waits on it; a second thread that waits raises
+        ``RuntimeError``. The steps of a simulated domain come at its ticks
+        through the async :meth:`next_step`, and raise ``RuntimeError``
+        here."""
+        if not self._blocking_wait.acquire(blocking=False):
+            raise RuntimeError(
+                "another thread waits on these steps' next_step_blocking; each "
+                "thread takes steps of its own from PeppyClock.wall().steps(period_s)"
+            )
+        try:
+            step = self._steps.next_step_blocking()
+        finally:
+            self._blocking_wait.release()
+        self._late_steps.record(step.late)
+        return step
 
 
 class PeppyClock:
@@ -277,9 +391,9 @@ class PeppyClock:
     @classmethod
     def wall(cls) -> PeppyClock:
         """A handle on the machine's clock with every method of the
-        instance's clock: a node times its transport and compute bounds on
-        it, and its behavior on the instance's clock, which :func:`for_node`
-        gives it."""
+        instance's clock: a node times its transport and compute bounds and
+        steps its device and UI loops on it, and its behavior on the
+        instance's clock, which :func:`for_node` gives it."""
         return cls(_WallTime())
 
     def now_ns(self) -> int:
