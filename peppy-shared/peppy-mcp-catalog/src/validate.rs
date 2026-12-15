@@ -1002,7 +1002,8 @@ fn check_representation(
         if schema_type.is_optional() {
             violations.push(format!(
                 "{context}: representation field `{name}` names `{member}`, which is \
-                 `$optional`; a frame the runtime interprets must always carry it"
+                 `$optional`, and a picture needs it in every message: remove `$optional` from \
+                 `{member}`"
             ));
             continue;
         }
