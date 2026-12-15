@@ -610,7 +610,7 @@ where
 {
     // The items' `$optional` is read before their schema, so an optional
     // scalar item gets this refusal.
-    let items = serde_json::Value::deserialize(deserializer)?;
+    let WrittenField(items) = WrittenField::deserialize(deserializer)?;
     if items.get("$optional") == Some(&serde_json::Value::Bool(true)) {
         return Err(de::Error::custom(
             "`$optional` is not supported on array items: each item of an array is present. \
@@ -687,6 +687,9 @@ impl<'de> Visitor<'de> for ObjectSchemaVisitor {
                 _ => {
                     if let Some(problem) = field_name_problem(&key) {
                         return Err(de::Error::custom(problem));
+                    }
+                    if fields.contains_key(&key) {
+                        return Err(duplicate_field(&key));
                     }
                     let value: SchemaType = map
                         .next_value()
@@ -4566,5 +4569,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown field `clock`"), "{err}");
+    }
+
+    /// An object schema and an array schema read on their own refuse a field
+    /// written twice, as a message format does.
+    #[test]
+    fn an_object_or_array_schema_read_alone_refuses_a_field_written_twice() {
+        let object = r#"{ $type: "object", x: "u8", x: "string" }"#;
+        let array = r#"{ $type: "array", $items: { $type: "object", x: "u8", x: "string" } }"#;
+        for error in [
+            serde_json5::from_str::<ObjectSchema>(object)
+                .unwrap_err()
+                .to_string(),
+            serde_json5::from_str::<ArraySchema>(array)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(
+                error.contains("duplicate object field `x`: write each field name once"),
+                "{error}"
+            );
+        }
     }
 }
