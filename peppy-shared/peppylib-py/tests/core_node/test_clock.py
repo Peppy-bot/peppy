@@ -808,8 +808,8 @@ async def test_next_tick_answers_each_tick_the_handle_has_not_seen(tmp_path):
 @pytest.mark.asyncio
 async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
     """A step's ``at`` is its grid point on ``monotonic()``'s scale; a loop
-    more than 100 ms behind takes one step at the reading, with the simulated
-    seconds it skipped as ``late``."""
+    with two points of half a second to take steps once, at the reading, with
+    the simulated seconds it skipped as ``late``."""
     async with _domain_node(tmp_path) as domain:
         node_clock = await clock.for_node(domain.node_runner)
         await domain.tick_at(0.0)

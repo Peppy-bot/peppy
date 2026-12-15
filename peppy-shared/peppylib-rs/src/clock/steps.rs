@@ -6,14 +6,17 @@ use std::time::{Duration, Instant};
 
 use tracing::warn;
 
-use super::{DomainClock, DomainTime, REPORT_PERIOD, Source, ThrottledCount, reached};
+use super::{
+    DomainClock, DomainTime, REACHED_WITHIN, REPORT_PERIOD, Source, ThrottledCount, reached,
+};
 
 /// A loop steps on a period longer than zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a step period must be longer than zero, such as 10 ms")]
 pub struct ZeroPeriod;
 
-/// The most simulated time a loop catches up.
+/// The most simulated time that the steps a loop takes back to back cover. A
+/// longer period still gets its one step.
 const MAX_CATCH_UP: Duration = Duration::from_millis(100);
 
 /// One step of a loop.
@@ -144,15 +147,16 @@ struct DueStep {
 /// The step after `last` on a grid of `period` at `time`, or `None` when the
 /// clock has not reached it.
 fn due_step(last: Duration, period: Duration, time: DomainTime) -> Option<DueStep> {
-    let next = last.max(time.passed_at_step_back).saturating_add(period);
+    let last = last.max(time.passed_at_step_back);
+    let next = last.saturating_add(period);
     if !reached(next, time.passed) {
         return None;
     }
-    let behind = time.passed.saturating_sub(next);
-    if behind > MAX_CATCH_UP {
+    let steps_in = |span: Duration| (span + REACHED_WITHIN).as_nanos() / period.as_nanos();
+    if steps_in(time.passed.saturating_sub(last)) > steps_in(MAX_CATCH_UP).max(1) {
         return Some(DueStep {
             point: time.passed,
-            late: behind,
+            late: time.passed.saturating_sub(next),
         });
     }
     Some(DueStep {
@@ -170,6 +174,7 @@ pub(super) mod tests {
     use std::sync::{Arc, Mutex};
 
     const PERIOD: Duration = Duration::from_millis(10);
+    const SIXTIETH: Duration = Duration::from_nanos(16_666_667);
 
     fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
@@ -346,22 +351,27 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_loop_up_to_100_ms_behind_takes_the_next_point_on_time() {
-        assert_eq!(
-            due_step(ms(0), PERIOD, time(ms(10) + MAX_CATCH_UP)),
-            Some(on_time(ms(10)))
-        );
-    }
-
-    #[test]
-    fn a_loop_further_behind_steps_once_at_the_reading_with_the_span_it_skipped() {
-        assert_eq!(
-            due_step(ms(0), PERIOD, time(ms(1_000))),
-            Some(DueStep {
-                point: ms(1_000),
-                late: ms(990),
-            })
-        );
+    fn a_loop_catches_up_the_steps_that_100_ms_hold_and_at_least_one() {
+        for (period, caught_up, skipped) in [
+            (PERIOD, ms(100), ms(110)),
+            (SIXTIETH, ms(116), Duration::from_nanos(116_666_667)),
+            (ms(30), ms(119), ms(120)),
+            (ms(250), ms(499), ms(500)),
+        ] {
+            assert_eq!(
+                due_step(ms(0), period, time(caught_up)),
+                Some(on_time(period)),
+                "{period:?} at {caught_up:?}"
+            );
+            assert_eq!(
+                due_step(ms(0), period, time(skipped)),
+                Some(DueStep {
+                    point: skipped,
+                    late: skipped.saturating_sub(period),
+                }),
+                "{period:?} at {skipped:?}"
+            );
+        }
     }
 
     /// A clock bound to a domain, with the cell that writes its ticks.
@@ -413,16 +423,19 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_tick_of_100_ms_gives_every_point_it_reaches() {
-        let (cell, clock) = domain_clock();
-        let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
-        tick_at(&cell, Duration::ZERO);
-        tick_at(&cell, ms(100));
-        assert_eq!(steps_due(&mut steps, cell.unticked.origin), points(1, 10));
+        for (period, count) in [(PERIOD, 10), (SIXTIETH, 6)] {
+            let (cell, clock) = domain_clock();
+            let mut steps = clock.steps(period).expect("a period longer than zero");
+            tick_at(&cell, Duration::ZERO);
+            tick_at(&cell, ms(100));
+            let every_point: Vec<_> = (1..=count).map(|n| (period * n, Duration::ZERO)).collect();
+            assert_eq!(steps_due(&mut steps, cell.unticked.origin), every_point);
+        }
     }
 
     #[tokio::test]
     async fn a_longer_tick_gives_one_step_late_by_the_span_it_skipped() {
-        for jump in [900, 1_000] {
+        for jump in [110, 900, 1_000] {
             let (cell, clock) = domain_clock();
             let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
             tick_at(&cell, Duration::ZERO);
