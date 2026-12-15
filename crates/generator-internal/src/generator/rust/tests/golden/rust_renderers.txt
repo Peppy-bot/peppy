@@ -21954,10 +21954,16 @@ impl std::fmt::Display for Failure {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
+pub struct ResponsePoseOptionalBool {
+    pub value: bool,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ResponsePose {
     pub x_m: f64,
     pub yaw: Option<f64>,
     pub armed: Option<bool>,
+    pub optional_bool: ResponsePoseOptionalBool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -21984,6 +21990,11 @@ pub struct ResponseMaybeTrack {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
+pub struct ResponseOptionalFloat64 {
+    pub value: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct Response {
     pub label: String,
     pub flag: Option<bool>,
@@ -22001,6 +22012,12 @@ pub struct Response {
     pub samples: Vec<ResponseSamplesItem>,
     pub maybe_pose: Option<ResponseMaybePose>,
     pub maybe_track: Option<ResponseMaybeTrack>,
+    pub optional_float64: ResponseOptionalFloat64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OptionalServicePoseOptionalBool {
+    pub value: bool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22008,6 +22025,7 @@ pub struct OptionalServicePose {
     pub x_m: f64,
     pub yaw: Option<f64>,
     pub armed: Option<bool>,
+    pub optional_bool: OptionalServicePoseOptionalBool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22034,6 +22052,11 @@ pub struct OptionalServiceMaybeTrack {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
+pub struct OptionalServiceOptionalFloat64 {
+    pub value: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct Request {
     pub instance_id: String,
     pub core_node: String,
@@ -22057,6 +22080,7 @@ impl Response {
         samples: Vec<ResponseSamplesItem>,
         maybe_pose: Option<ResponseMaybePose>,
         maybe_track: Option<ResponseMaybeTrack>,
+        optional_float64: ResponseOptionalFloat64,
     ) -> Self {
         Self {
             label,
@@ -22075,6 +22099,7 @@ impl Response {
             samples,
             maybe_pose,
             maybe_track,
+            optional_float64,
         }
     }
 }
@@ -22097,6 +22122,7 @@ pub struct RequestData {
     pub samples: Vec<OptionalServiceSamplesItem>,
     pub maybe_pose: Option<OptionalServiceMaybePose>,
     pub maybe_track: Option<OptionalServiceMaybeTrack>,
+    pub optional_float64: OptionalServiceOptionalFloat64,
 }
 /// Answers each request of this service with `handler` until the
 /// request stream of the service ends. The service listens once,
@@ -22195,44 +22221,48 @@ fn serialize_response(response: Response) -> crate::Result<peppylib::Payload> {
             if let Some(value_13) = ((response.pose).armed).as_ref() {
                 builder_11.reborrow().init_armed().set_value(*value_13);
             }
-            let mut list_14 = root
+            let mut builder_14 = builder_11.reborrow().init_optional_bool();
+            builder_14.set_value(((response.pose).optional_bool).value);
+            let mut list_15 = root
                 .reborrow()
                 .init_samples(
                     u32::try_from((response.samples).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_15, element_16) in (response.samples).iter().enumerate() {
-                let mut builder_17 = list_14.reborrow().get(idx_15 as u32);
-                builder_17.set_value(element_16.value);
-                if let Some(value_18) = (element_16.attempts).as_ref() {
-                    builder_17.reborrow().init_attempts().set_value(*value_18);
+            for (idx_16, element_17) in (response.samples).iter().enumerate() {
+                let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
+                builder_18.set_value(element_17.value);
+                if let Some(value_19) = (element_17.attempts).as_ref() {
+                    builder_18.reborrow().init_attempts().set_value(*value_19);
                 }
             }
-            if let Some(value_19) = (response.maybe_pose).as_ref() {
-                let mut builder_20 = root.reborrow().init_maybe_pose();
-                if let Some(value_21) = (&(value_19).yaw).as_ref() {
-                    builder_20.reborrow().init_yaw().set_value(*value_21);
+            if let Some(value_20) = (response.maybe_pose).as_ref() {
+                let mut builder_21 = root.reborrow().init_maybe_pose();
+                if let Some(value_22) = (&(value_20).yaw).as_ref() {
+                    builder_21.reborrow().init_yaw().set_value(*value_22);
                 }
-                if let Some(value_22) = (&(value_19).armed).as_ref() {
-                    builder_20.reborrow().init_armed().set_value(*value_22);
+                if let Some(value_23) = (&(value_20).armed).as_ref() {
+                    builder_21.reborrow().init_armed().set_value(*value_23);
                 }
             }
-            if let Some(value_23) = (response.maybe_track).as_ref() {
-                let mut builder_24 = root.reborrow().init_maybe_track();
-                let mut list_25 = builder_24
+            if let Some(value_24) = (response.maybe_track).as_ref() {
+                let mut builder_25 = root.reborrow().init_maybe_track();
+                let mut list_26 = builder_25
                     .reborrow()
                     .init_points(
-                        u32::try_from((&(value_23).points).len())
+                        u32::try_from((&(value_24).points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_26, element_27) in (&(value_23).points).iter().enumerate() {
-                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
-                    builder_28.set_x_m(*&element_27.x_m);
-                    if let Some(value_29) = (&element_27.attempts).as_ref() {
-                        builder_28.reborrow().init_attempts().set_value(*value_29);
+                for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
+                    let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
+                    builder_29.set_x_m(*&element_28.x_m);
+                    if let Some(value_30) = (&element_28.attempts).as_ref() {
+                        builder_29.reborrow().init_attempts().set_value(*value_30);
                     }
                 }
             }
+            let mut builder_31 = root.reborrow().init_optional_float64();
+            builder_31.set_value((response.optional_float64).value);
         }
         let mut buffer = Vec::new();
         capnp::serialize::write_message(&mut buffer, &capnp_msg)
@@ -22500,12 +22530,27 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     } else {
         None
     };
-    let pose_43 = OptionalServicePose {
+    let reader_43 = reader_35
+        .reborrow()
+        .get_optional_bool()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from(SERVICE_NAME);
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "optional_bool", context, source),
+            )
+        })?;
+    let value_44 = reader_43.reborrow().get_value();
+    let optional_bool_45 = OptionalServicePoseOptionalBool {
+        value: value_44,
+    };
+    let pose_46 = OptionalServicePose {
         x_m: x_m_36,
         yaw: yaw_opt_37,
         armed: armed_opt_40,
+        optional_bool: optional_bool_45,
     };
-    let list_44 = root
+    let list_47 = root
         .reborrow()
         .get_samples()
         .map_err(|source| {
@@ -22515,11 +22560,11 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "samples", context, source),
             )
         })?;
-    let mut result_45 = Vec::with_capacity(list_44.len() as usize);
-    for element_47 in list_44.iter() {
-        let value_48 = element_47.reborrow().get_value();
-        let attempts_opt_49 = if element_47.reborrow().has_attempts() {
-            let wrapper_50 = element_47
+    let mut result_48 = Vec::with_capacity(list_47.len() as usize);
+    for element_50 in list_47.iter() {
+        let value_51 = element_50.reborrow().get_value();
+        let attempts_opt_52 = if element_50.reborrow().has_attempts() {
+            let wrapper_53 = element_50
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -22529,20 +22574,20 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_51 = wrapper_50.get_value();
-            Some(attempts_51)
+            let attempts_54 = wrapper_53.get_value();
+            Some(attempts_54)
         } else {
             None
         };
-        result_45
+        result_48
             .push(OptionalServiceSamplesItem {
-                value: value_48,
-                attempts: attempts_opt_49,
+                value: value_51,
+                attempts: attempts_opt_52,
             });
     }
-    let samples_46 = result_45;
-    let maybe_pose_opt_52 = if root.reborrow().has_maybe_pose() {
-        let reader_53 = root
+    let samples_49 = result_48;
+    let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
+        let reader_56 = root
             .reborrow()
             .get_maybe_pose()
             .map_err(|source| {
@@ -22552,8 +22597,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "maybe_pose", context, source),
                 )
             })?;
-        let yaw_opt_54 = if reader_53.reborrow().has_yaw() {
-            let wrapper_55 = reader_53
+        let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
+            let wrapper_58 = reader_56
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -22563,13 +22608,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_56 = wrapper_55.get_value();
-            Some(yaw_56)
+            let yaw_59 = wrapper_58.get_value();
+            Some(yaw_59)
         } else {
             None
         };
-        let armed_opt_57 = if reader_53.reborrow().has_armed() {
-            let wrapper_58 = reader_53
+        let armed_opt_60 = if reader_56.reborrow().has_armed() {
+            let wrapper_61 = reader_56
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -22579,21 +22624,21 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_59 = wrapper_58.get_value();
-            Some(armed_59)
+            let armed_62 = wrapper_61.get_value();
+            Some(armed_62)
         } else {
             None
         };
-        let maybe_pose_60 = OptionalServiceMaybePose {
-            yaw: yaw_opt_54,
-            armed: armed_opt_57,
+        let maybe_pose_63 = OptionalServiceMaybePose {
+            yaw: yaw_opt_57,
+            armed: armed_opt_60,
         };
-        Some(maybe_pose_60)
+        Some(maybe_pose_63)
     } else {
         None
     };
-    let maybe_track_opt_61 = if root.reborrow().has_maybe_track() {
-        let reader_62 = root
+    let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
+        let reader_65 = root
             .reborrow()
             .get_maybe_track()
             .map_err(|source| {
@@ -22603,7 +22648,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "maybe_track", context, source),
                 )
             })?;
-        let list_63 = reader_62
+        let list_66 = reader_65
             .reborrow()
             .get_points()
             .map_err(|source| {
@@ -22613,11 +22658,11 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "points", context, source),
                 )
             })?;
-        let mut result_64 = Vec::with_capacity(list_63.len() as usize);
-        for element_66 in list_63.iter() {
-            let x_m_67 = element_66.reborrow().get_x_m();
-            let attempts_opt_68 = if element_66.reborrow().has_attempts() {
-                let wrapper_69 = element_66
+        let mut result_67 = Vec::with_capacity(list_66.len() as usize);
+        for element_69 in list_66.iter() {
+            let x_m_70 = element_69.reborrow().get_x_m();
+            let attempts_opt_71 = if element_69.reborrow().has_attempts() {
+                let wrapper_72 = element_69
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -22627,24 +22672,38 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_70 = wrapper_69.get_value();
-                Some(attempts_70)
+                let attempts_73 = wrapper_72.get_value();
+                Some(attempts_73)
             } else {
                 None
             };
-            result_64
+            result_67
                 .push(OptionalServiceMaybeTrackPointsItem {
-                    x_m: x_m_67,
-                    attempts: attempts_opt_68,
+                    x_m: x_m_70,
+                    attempts: attempts_opt_71,
                 });
         }
-        let points_65 = result_64;
-        let maybe_track_71 = OptionalServiceMaybeTrack {
-            points: points_65,
+        let points_68 = result_67;
+        let maybe_track_74 = OptionalServiceMaybeTrack {
+            points: points_68,
         };
-        Some(maybe_track_71)
+        Some(maybe_track_74)
     } else {
         None
+    };
+    let reader_75 = root
+        .reborrow()
+        .get_optional_float64()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from(SERVICE_NAME);
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "optional_float64", context, source),
+            )
+        })?;
+    let value_76 = reader_75.reborrow().get_value();
+    let optional_float64_77 = OptionalServiceOptionalFloat64 {
+        value: value_76,
     };
     Ok(RequestData {
         label: label_0,
@@ -22659,10 +22718,11 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
         big_signed: big_signed_opt_26,
         ratio: ratio_opt_29,
         precise: precise_opt_32,
-        pose: pose_43,
-        samples: samples_46,
-        maybe_pose: maybe_pose_opt_52,
-        maybe_track: maybe_track_opt_61,
+        pose: pose_46,
+        samples: samples_49,
+        maybe_pose: maybe_pose_opt_55,
+        maybe_track: maybe_track_opt_64,
+        optional_float64: optional_float64_77,
     })
 }
 fn handle_request_payload<F>(
@@ -22830,10 +22890,16 @@ impl std::fmt::Display for Failure {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
+pub struct ResponseDataPoseOptionalBool {
+    pub value: bool,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ResponseDataPose {
     pub x_m: f64,
     pub yaw: Option<f64>,
     pub armed: Option<bool>,
+    pub optional_bool: ResponseDataPoseOptionalBool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22860,6 +22926,11 @@ pub struct ResponseDataMaybeTrack {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
+pub struct ResponseDataOptionalFloat64 {
+    pub value: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ResponseData {
     pub label: String,
     pub flag: Option<bool>,
@@ -22877,6 +22948,12 @@ pub struct ResponseData {
     pub samples: Vec<ResponseDataSamplesItem>,
     pub maybe_pose: Option<ResponseDataMaybePose>,
     pub maybe_track: Option<ResponseDataMaybeTrack>,
+    pub optional_float64: ResponseDataOptionalFloat64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OptionalServicePoseOptionalBool {
+    pub value: bool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22884,6 +22961,7 @@ pub struct OptionalServicePose {
     pub x_m: f64,
     pub yaw: Option<f64>,
     pub armed: Option<bool>,
+    pub optional_bool: OptionalServicePoseOptionalBool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22910,6 +22988,11 @@ pub struct OptionalServiceMaybeTrack {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
+pub struct OptionalServiceOptionalFloat64 {
+    pub value: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct Request {
     pub label: String,
     pub flag: Option<bool>,
@@ -22927,6 +23010,7 @@ pub struct Request {
     pub samples: Vec<OptionalServiceSamplesItem>,
     pub maybe_pose: Option<OptionalServiceMaybePose>,
     pub maybe_track: Option<OptionalServiceMaybeTrack>,
+    pub optional_float64: OptionalServiceOptionalFloat64,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22953,6 +23037,7 @@ impl ResponseData {
         samples: Vec<ResponseDataSamplesItem>,
         maybe_pose: Option<ResponseDataMaybePose>,
         maybe_track: Option<ResponseDataMaybeTrack>,
+        optional_float64: ResponseDataOptionalFloat64,
     ) -> Self {
         Self {
             label,
@@ -22971,6 +23056,7 @@ impl ResponseData {
             samples,
             maybe_pose,
             maybe_track,
+            optional_float64,
         }
     }
 }
@@ -22992,6 +23078,7 @@ impl Request {
         samples: Vec<OptionalServiceSamplesItem>,
         maybe_pose: Option<OptionalServiceMaybePose>,
         maybe_track: Option<OptionalServiceMaybeTrack>,
+        optional_float64: OptionalServiceOptionalFloat64,
     ) -> Self {
         Self {
             label,
@@ -23010,6 +23097,7 @@ impl Request {
             samples,
             maybe_pose,
             maybe_track,
+            optional_float64,
         }
     }
 }
@@ -23051,6 +23139,7 @@ pub async fn poll(
             let samples = request.samples;
             let maybe_pose = request.maybe_pose;
             let maybe_track = request.maybe_track;
+            let optional_float64 = request.optional_float64;
             let mut root = capnp_msg
                 .init_root::<
                     crate::capnp::poll_optional_producer_optional_service_message_capnp::optional_service_message::Builder,
@@ -23097,43 +23186,47 @@ pub async fn poll(
             if let Some(value_13) = ((pose).armed).as_ref() {
                 builder_11.reborrow().init_armed().set_value(*value_13);
             }
-            let mut list_14 = root
+            let mut builder_14 = builder_11.reborrow().init_optional_bool();
+            builder_14.set_value(((pose).optional_bool).value);
+            let mut list_15 = root
                 .reborrow()
                 .init_samples(
                     u32::try_from((samples).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_15, element_16) in (samples).iter().enumerate() {
-                let mut builder_17 = list_14.reborrow().get(idx_15 as u32);
-                builder_17.set_value(element_16.value);
-                if let Some(value_18) = (element_16.attempts).as_ref() {
-                    builder_17.reborrow().init_attempts().set_value(*value_18);
+            for (idx_16, element_17) in (samples).iter().enumerate() {
+                let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
+                builder_18.set_value(element_17.value);
+                if let Some(value_19) = (element_17.attempts).as_ref() {
+                    builder_18.reborrow().init_attempts().set_value(*value_19);
                 }
             }
-            if let Some(value_19) = (maybe_pose).as_ref() {
-                let mut builder_20 = root.reborrow().init_maybe_pose();
-                if let Some(value_21) = (&(value_19).yaw).as_ref() {
-                    builder_20.reborrow().init_yaw().set_value(*value_21);
+            if let Some(value_20) = (maybe_pose).as_ref() {
+                let mut builder_21 = root.reborrow().init_maybe_pose();
+                if let Some(value_22) = (&(value_20).yaw).as_ref() {
+                    builder_21.reborrow().init_yaw().set_value(*value_22);
                 }
-                if let Some(value_22) = (&(value_19).armed).as_ref() {
-                    builder_20.reborrow().init_armed().set_value(*value_22);
+                if let Some(value_23) = (&(value_20).armed).as_ref() {
+                    builder_21.reborrow().init_armed().set_value(*value_23);
                 }
             }
-            if let Some(value_23) = (maybe_track).as_ref() {
-                let mut builder_24 = root.reborrow().init_maybe_track();
-                let mut list_25 = builder_24
+            if let Some(value_24) = (maybe_track).as_ref() {
+                let mut builder_25 = root.reborrow().init_maybe_track();
+                let mut list_26 = builder_25
                     .reborrow()
                     .init_points(
-                        u32::try_from((&(value_23).points).len())
+                        u32::try_from((&(value_24).points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_26, element_27) in (&(value_23).points).iter().enumerate() {
-                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
-                    builder_28.set_x_m(*&element_27.x_m);
-                    if let Some(value_29) = (&element_27.attempts).as_ref() {
-                        builder_28.reborrow().init_attempts().set_value(*value_29);
+                for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
+                    let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
+                    builder_29.set_x_m(*&element_28.x_m);
+                    if let Some(value_30) = (&element_28.attempts).as_ref() {
+                        builder_29.reborrow().init_attempts().set_value(*value_30);
                     }
                 }
             }
+            let mut builder_31 = root.reborrow().init_optional_float64();
+            builder_31.set_value((optional_float64).value);
         }
         let mut buffer = Vec::new();
         capnp::serialize::write_message(&mut buffer, &capnp_msg)
@@ -23420,12 +23513,27 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     } else {
         None
     };
-    let pose_43 = ResponseDataPose {
+    let reader_43 = reader_35
+        .reborrow()
+        .get_optional_bool()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = context.clone();
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "optional_bool", context, source),
+            )
+        })?;
+    let value_44 = reader_43.reborrow().get_value();
+    let optional_bool_45 = ResponseDataPoseOptionalBool {
+        value: value_44,
+    };
+    let pose_46 = ResponseDataPose {
         x_m: x_m_36,
         yaw: yaw_opt_37,
         armed: armed_opt_40,
+        optional_bool: optional_bool_45,
     };
-    let list_44 = root
+    let list_47 = root
         .reborrow()
         .get_samples()
         .map_err(|source| {
@@ -23435,11 +23543,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "samples", context, source),
             )
         })?;
-    let mut result_45 = Vec::with_capacity(list_44.len() as usize);
-    for element_47 in list_44.iter() {
-        let value_48 = element_47.reborrow().get_value();
-        let attempts_opt_49 = if element_47.reborrow().has_attempts() {
-            let wrapper_50 = element_47
+    let mut result_48 = Vec::with_capacity(list_47.len() as usize);
+    for element_50 in list_47.iter() {
+        let value_51 = element_50.reborrow().get_value();
+        let attempts_opt_52 = if element_50.reborrow().has_attempts() {
+            let wrapper_53 = element_50
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -23449,20 +23557,20 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_51 = wrapper_50.get_value();
-            Some(attempts_51)
+            let attempts_54 = wrapper_53.get_value();
+            Some(attempts_54)
         } else {
             None
         };
-        result_45
+        result_48
             .push(ResponseDataSamplesItem {
-                value: value_48,
-                attempts: attempts_opt_49,
+                value: value_51,
+                attempts: attempts_opt_52,
             });
     }
-    let samples_46 = result_45;
-    let maybe_pose_opt_52 = if root.reborrow().has_maybe_pose() {
-        let reader_53 = root
+    let samples_49 = result_48;
+    let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
+        let reader_56 = root
             .reborrow()
             .get_maybe_pose()
             .map_err(|source| {
@@ -23472,8 +23580,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "maybe_pose", context, source),
                 )
             })?;
-        let yaw_opt_54 = if reader_53.reborrow().has_yaw() {
-            let wrapper_55 = reader_53
+        let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
+            let wrapper_58 = reader_56
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -23483,13 +23591,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_56 = wrapper_55.get_value();
-            Some(yaw_56)
+            let yaw_59 = wrapper_58.get_value();
+            Some(yaw_59)
         } else {
             None
         };
-        let armed_opt_57 = if reader_53.reborrow().has_armed() {
-            let wrapper_58 = reader_53
+        let armed_opt_60 = if reader_56.reborrow().has_armed() {
+            let wrapper_61 = reader_56
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -23499,21 +23607,21 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_59 = wrapper_58.get_value();
-            Some(armed_59)
+            let armed_62 = wrapper_61.get_value();
+            Some(armed_62)
         } else {
             None
         };
-        let maybe_pose_60 = ResponseDataMaybePose {
-            yaw: yaw_opt_54,
-            armed: armed_opt_57,
+        let maybe_pose_63 = ResponseDataMaybePose {
+            yaw: yaw_opt_57,
+            armed: armed_opt_60,
         };
-        Some(maybe_pose_60)
+        Some(maybe_pose_63)
     } else {
         None
     };
-    let maybe_track_opt_61 = if root.reborrow().has_maybe_track() {
-        let reader_62 = root
+    let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
+        let reader_65 = root
             .reborrow()
             .get_maybe_track()
             .map_err(|source| {
@@ -23523,7 +23631,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "maybe_track", context, source),
                 )
             })?;
-        let list_63 = reader_62
+        let list_66 = reader_65
             .reborrow()
             .get_points()
             .map_err(|source| {
@@ -23533,11 +23641,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "points", context, source),
                 )
             })?;
-        let mut result_64 = Vec::with_capacity(list_63.len() as usize);
-        for element_66 in list_63.iter() {
-            let x_m_67 = element_66.reborrow().get_x_m();
-            let attempts_opt_68 = if element_66.reborrow().has_attempts() {
-                let wrapper_69 = element_66
+        let mut result_67 = Vec::with_capacity(list_66.len() as usize);
+        for element_69 in list_66.iter() {
+            let x_m_70 = element_69.reborrow().get_x_m();
+            let attempts_opt_71 = if element_69.reborrow().has_attempts() {
+                let wrapper_72 = element_69
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -23547,24 +23655,38 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_70 = wrapper_69.get_value();
-                Some(attempts_70)
+                let attempts_73 = wrapper_72.get_value();
+                Some(attempts_73)
             } else {
                 None
             };
-            result_64
+            result_67
                 .push(ResponseDataMaybeTrackPointsItem {
-                    x_m: x_m_67,
-                    attempts: attempts_opt_68,
+                    x_m: x_m_70,
+                    attempts: attempts_opt_71,
                 });
         }
-        let points_65 = result_64;
-        let maybe_track_71 = ResponseDataMaybeTrack {
-            points: points_65,
+        let points_68 = result_67;
+        let maybe_track_74 = ResponseDataMaybeTrack {
+            points: points_68,
         };
-        Some(maybe_track_71)
+        Some(maybe_track_74)
     } else {
         None
+    };
+    let reader_75 = root
+        .reborrow()
+        .get_optional_float64()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = context.clone();
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "optional_float64", context, source),
+            )
+        })?;
+    let value_76 = reader_75.reborrow().get_value();
+    let optional_float64_77 = ResponseDataOptionalFloat64 {
+        value: value_76,
     };
     Ok(ResponseData {
         label: label_0,
@@ -23579,10 +23701,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         big_signed: big_signed_opt_26,
         ratio: ratio_opt_29,
         precise: precise_opt_32,
-        pose: pose_43,
-        samples: samples_46,
-        maybe_pose: maybe_pose_opt_52,
-        maybe_track: maybe_track_opt_61,
+        pose: pose_46,
+        samples: samples_49,
+        maybe_pose: maybe_pose_opt_55,
+        maybe_track: maybe_track_opt_64,
+        optional_float64: optional_float64_77,
     })
 }
 
@@ -23972,12 +24095,27 @@ pub mod optional_service {
         } else {
             None
         };
-        let pose_43 = OptionalServicePose {
+        let reader_43 = reader_35
+            .reborrow()
+            .get_optional_bool()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock optional_service request");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "optional_bool", context, source),
+                )
+            })?;
+        let value_44 = reader_43.reborrow().get_value();
+        let optional_bool_45 = OptionalServicePoseOptionalBool {
+            value: value_44,
+        };
+        let pose_46 = OptionalServicePose {
             x_m: x_m_36,
             yaw: yaw_opt_37,
             armed: armed_opt_40,
+            optional_bool: optional_bool_45,
         };
-        let list_44 = root
+        let list_47 = root
             .reborrow()
             .get_samples()
             .map_err(|source| {
@@ -23987,11 +24125,11 @@ pub mod optional_service {
                     format!("field '{}' in {}: {}", "samples", context, source),
                 )
             })?;
-        let mut result_45 = Vec::with_capacity(list_44.len() as usize);
-        for element_47 in list_44.iter() {
-            let value_48 = element_47.reborrow().get_value();
-            let attempts_opt_49 = if element_47.reborrow().has_attempts() {
-                let wrapper_50 = element_47
+        let mut result_48 = Vec::with_capacity(list_47.len() as usize);
+        for element_50 in list_47.iter() {
+            let value_51 = element_50.reborrow().get_value();
+            let attempts_opt_52 = if element_50.reborrow().has_attempts() {
+                let wrapper_53 = element_50
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -24001,20 +24139,20 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_51 = wrapper_50.get_value();
-                Some(attempts_51)
+                let attempts_54 = wrapper_53.get_value();
+                Some(attempts_54)
             } else {
                 None
             };
-            result_45
+            result_48
                 .push(OptionalServiceSamplesItem {
-                    value: value_48,
-                    attempts: attempts_opt_49,
+                    value: value_51,
+                    attempts: attempts_opt_52,
                 });
         }
-        let samples_46 = result_45;
-        let maybe_pose_opt_52 = if root.reborrow().has_maybe_pose() {
-            let reader_53 = root
+        let samples_49 = result_48;
+        let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
+            let reader_56 = root
                 .reborrow()
                 .get_maybe_pose()
                 .map_err(|source| {
@@ -24024,8 +24162,8 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "maybe_pose", context, source),
                     )
                 })?;
-            let yaw_opt_54 = if reader_53.reborrow().has_yaw() {
-                let wrapper_55 = reader_53
+            let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
+                let wrapper_58 = reader_56
                     .reborrow()
                     .get_yaw()
                     .map_err(|source| {
@@ -24035,13 +24173,13 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "yaw", context, source),
                         )
                     })?;
-                let yaw_56 = wrapper_55.get_value();
-                Some(yaw_56)
+                let yaw_59 = wrapper_58.get_value();
+                Some(yaw_59)
             } else {
                 None
             };
-            let armed_opt_57 = if reader_53.reborrow().has_armed() {
-                let wrapper_58 = reader_53
+            let armed_opt_60 = if reader_56.reborrow().has_armed() {
+                let wrapper_61 = reader_56
                     .reborrow()
                     .get_armed()
                     .map_err(|source| {
@@ -24051,21 +24189,21 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "armed", context, source),
                         )
                     })?;
-                let armed_59 = wrapper_58.get_value();
-                Some(armed_59)
+                let armed_62 = wrapper_61.get_value();
+                Some(armed_62)
             } else {
                 None
             };
-            let maybe_pose_60 = OptionalServiceMaybePose {
-                yaw: yaw_opt_54,
-                armed: armed_opt_57,
+            let maybe_pose_63 = OptionalServiceMaybePose {
+                yaw: yaw_opt_57,
+                armed: armed_opt_60,
             };
-            Some(maybe_pose_60)
+            Some(maybe_pose_63)
         } else {
             None
         };
-        let maybe_track_opt_61 = if root.reborrow().has_maybe_track() {
-            let reader_62 = root
+        let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
+            let reader_65 = root
                 .reborrow()
                 .get_maybe_track()
                 .map_err(|source| {
@@ -24075,7 +24213,7 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "maybe_track", context, source),
                     )
                 })?;
-            let list_63 = reader_62
+            let list_66 = reader_65
                 .reborrow()
                 .get_points()
                 .map_err(|source| {
@@ -24085,11 +24223,11 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "points", context, source),
                     )
                 })?;
-            let mut result_64 = Vec::with_capacity(list_63.len() as usize);
-            for element_66 in list_63.iter() {
-                let x_m_67 = element_66.reborrow().get_x_m();
-                let attempts_opt_68 = if element_66.reborrow().has_attempts() {
-                    let wrapper_69 = element_66
+            let mut result_67 = Vec::with_capacity(list_66.len() as usize);
+            for element_69 in list_66.iter() {
+                let x_m_70 = element_69.reborrow().get_x_m();
+                let attempts_opt_71 = if element_69.reborrow().has_attempts() {
+                    let wrapper_72 = element_69
                         .reborrow()
                         .get_attempts()
                         .map_err(|source| {
@@ -24099,24 +24237,38 @@ pub mod optional_service {
                                 format!("field '{}' in {}: {}", "attempts", context, source),
                             )
                         })?;
-                    let attempts_70 = wrapper_69.get_value();
-                    Some(attempts_70)
+                    let attempts_73 = wrapper_72.get_value();
+                    Some(attempts_73)
                 } else {
                     None
                 };
-                result_64
+                result_67
                     .push(OptionalServiceMaybeTrackPointsItem {
-                        x_m: x_m_67,
-                        attempts: attempts_opt_68,
+                        x_m: x_m_70,
+                        attempts: attempts_opt_71,
                     });
             }
-            let points_65 = result_64;
-            let maybe_track_71 = OptionalServiceMaybeTrack {
-                points: points_65,
+            let points_68 = result_67;
+            let maybe_track_74 = OptionalServiceMaybeTrack {
+                points: points_68,
             };
-            Some(maybe_track_71)
+            Some(maybe_track_74)
         } else {
             None
+        };
+        let reader_75 = root
+            .reborrow()
+            .get_optional_float64()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock optional_service request");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "optional_float64", context, source),
+                )
+            })?;
+        let value_76 = reader_75.reborrow().get_value();
+        let optional_float64_77 = OptionalServiceOptionalFloat64 {
+            value: value_76,
         };
         Ok(Request {
             label: label_0,
@@ -24131,10 +24283,11 @@ pub mod optional_service {
             big_signed: big_signed_opt_26,
             ratio: ratio_opt_29,
             precise: precise_opt_32,
-            pose: pose_43,
-            samples: samples_46,
-            maybe_pose: maybe_pose_opt_52,
-            maybe_track: maybe_track_opt_61,
+            pose: pose_46,
+            samples: samples_49,
+            maybe_pose: maybe_pose_opt_55,
+            maybe_track: maybe_track_opt_64,
+            optional_float64: optional_float64_77,
         })
     }
     fn serialize_response(value: &ResponseData) -> crate::Result<peppylib::Payload> {
@@ -24187,44 +24340,48 @@ pub mod optional_service {
                 if let Some(value_13) = ((value.pose).armed).as_ref() {
                     builder_11.reborrow().init_armed().set_value(*value_13);
                 }
-                let mut list_14 = root
+                let mut builder_14 = builder_11.reborrow().init_optional_bool();
+                builder_14.set_value(((value.pose).optional_bool).value);
+                let mut list_15 = root
                     .reborrow()
                     .init_samples(
                         u32::try_from((value.samples).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_15, element_16) in (value.samples).iter().enumerate() {
-                    let mut builder_17 = list_14.reborrow().get(idx_15 as u32);
-                    builder_17.set_value(element_16.value);
-                    if let Some(value_18) = (element_16.attempts).as_ref() {
-                        builder_17.reborrow().init_attempts().set_value(*value_18);
+                for (idx_16, element_17) in (value.samples).iter().enumerate() {
+                    let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
+                    builder_18.set_value(element_17.value);
+                    if let Some(value_19) = (element_17.attempts).as_ref() {
+                        builder_18.reborrow().init_attempts().set_value(*value_19);
                     }
                 }
-                if let Some(value_19) = (value.maybe_pose).as_ref() {
-                    let mut builder_20 = root.reborrow().init_maybe_pose();
-                    if let Some(value_21) = (&(value_19).yaw).as_ref() {
-                        builder_20.reborrow().init_yaw().set_value(*value_21);
+                if let Some(value_20) = (value.maybe_pose).as_ref() {
+                    let mut builder_21 = root.reborrow().init_maybe_pose();
+                    if let Some(value_22) = (&(value_20).yaw).as_ref() {
+                        builder_21.reborrow().init_yaw().set_value(*value_22);
                     }
-                    if let Some(value_22) = (&(value_19).armed).as_ref() {
-                        builder_20.reborrow().init_armed().set_value(*value_22);
+                    if let Some(value_23) = (&(value_20).armed).as_ref() {
+                        builder_21.reborrow().init_armed().set_value(*value_23);
                     }
                 }
-                if let Some(value_23) = (value.maybe_track).as_ref() {
-                    let mut builder_24 = root.reborrow().init_maybe_track();
-                    let mut list_25 = builder_24
+                if let Some(value_24) = (value.maybe_track).as_ref() {
+                    let mut builder_25 = root.reborrow().init_maybe_track();
+                    let mut list_26 = builder_25
                         .reborrow()
                         .init_points(
-                            u32::try_from((&(value_23).points).len())
+                            u32::try_from((&(value_24).points).len())
                                 .expect("list length exceeds u32::MAX"),
                         );
-                    for (idx_26, element_27) in (&(value_23).points).iter().enumerate() {
-                        let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
-                        builder_28.set_x_m(*&element_27.x_m);
-                        if let Some(value_29) = (&element_27.attempts).as_ref() {
-                            builder_28.reborrow().init_attempts().set_value(*value_29);
+                    for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
+                        let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
+                        builder_29.set_x_m(*&element_28.x_m);
+                        if let Some(value_30) = (&element_28.attempts).as_ref() {
+                            builder_29.reborrow().init_attempts().set_value(*value_30);
                         }
                     }
                 }
+                let mut builder_31 = root.reborrow().init_optional_float64();
+                builder_31.set_value((value.optional_float64).value);
             }
             let mut buffer = Vec::new();
             capnp::serialize::write_message(&mut buffer, &capnp_msg)
@@ -24331,44 +24488,48 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
             if let Some(value_13) = ((value.pose).armed).as_ref() {
                 builder_11.reborrow().init_armed().set_value(*value_13);
             }
-            let mut list_14 = root
+            let mut builder_14 = builder_11.reborrow().init_optional_bool();
+            builder_14.set_value(((value.pose).optional_bool).value);
+            let mut list_15 = root
                 .reborrow()
                 .init_samples(
                     u32::try_from((value.samples).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_15, element_16) in (value.samples).iter().enumerate() {
-                let mut builder_17 = list_14.reborrow().get(idx_15 as u32);
-                builder_17.set_value(element_16.value);
-                if let Some(value_18) = (element_16.attempts).as_ref() {
-                    builder_17.reborrow().init_attempts().set_value(*value_18);
+            for (idx_16, element_17) in (value.samples).iter().enumerate() {
+                let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
+                builder_18.set_value(element_17.value);
+                if let Some(value_19) = (element_17.attempts).as_ref() {
+                    builder_18.reborrow().init_attempts().set_value(*value_19);
                 }
             }
-            if let Some(value_19) = (value.maybe_pose).as_ref() {
-                let mut builder_20 = root.reborrow().init_maybe_pose();
-                if let Some(value_21) = (&(value_19).yaw).as_ref() {
-                    builder_20.reborrow().init_yaw().set_value(*value_21);
+            if let Some(value_20) = (value.maybe_pose).as_ref() {
+                let mut builder_21 = root.reborrow().init_maybe_pose();
+                if let Some(value_22) = (&(value_20).yaw).as_ref() {
+                    builder_21.reborrow().init_yaw().set_value(*value_22);
                 }
-                if let Some(value_22) = (&(value_19).armed).as_ref() {
-                    builder_20.reborrow().init_armed().set_value(*value_22);
+                if let Some(value_23) = (&(value_20).armed).as_ref() {
+                    builder_21.reborrow().init_armed().set_value(*value_23);
                 }
             }
-            if let Some(value_23) = (value.maybe_track).as_ref() {
-                let mut builder_24 = root.reborrow().init_maybe_track();
-                let mut list_25 = builder_24
+            if let Some(value_24) = (value.maybe_track).as_ref() {
+                let mut builder_25 = root.reborrow().init_maybe_track();
+                let mut list_26 = builder_25
                     .reborrow()
                     .init_points(
-                        u32::try_from((&(value_23).points).len())
+                        u32::try_from((&(value_24).points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_26, element_27) in (&(value_23).points).iter().enumerate() {
-                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
-                    builder_28.set_x_m(*&element_27.x_m);
-                    if let Some(value_29) = (&element_27.attempts).as_ref() {
-                        builder_28.reborrow().init_attempts().set_value(*value_29);
+                for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
+                    let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
+                    builder_29.set_x_m(*&element_28.x_m);
+                    if let Some(value_30) = (&element_28.attempts).as_ref() {
+                        builder_29.reborrow().init_attempts().set_value(*value_30);
                     }
                 }
             }
+            let mut builder_31 = root.reborrow().init_optional_float64();
+            builder_31.set_value((value.optional_float64).value);
         }
         let mut buffer = Vec::new();
         capnp::serialize::write_message(&mut buffer, &capnp_msg)
@@ -24636,12 +24797,27 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     } else {
         None
     };
-    let pose_43 = ResponsePose {
+    let reader_43 = reader_35
+        .reborrow()
+        .get_optional_bool()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures poll optional_service response");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "optional_bool", context, source),
+            )
+        })?;
+    let value_44 = reader_43.reborrow().get_value();
+    let optional_bool_45 = ResponsePoseOptionalBool {
+        value: value_44,
+    };
+    let pose_46 = ResponsePose {
         x_m: x_m_36,
         yaw: yaw_opt_37,
         armed: armed_opt_40,
+        optional_bool: optional_bool_45,
     };
-    let list_44 = root
+    let list_47 = root
         .reborrow()
         .get_samples()
         .map_err(|source| {
@@ -24651,11 +24827,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "samples", context, source),
             )
         })?;
-    let mut result_45 = Vec::with_capacity(list_44.len() as usize);
-    for element_47 in list_44.iter() {
-        let value_48 = element_47.reborrow().get_value();
-        let attempts_opt_49 = if element_47.reborrow().has_attempts() {
-            let wrapper_50 = element_47
+    let mut result_48 = Vec::with_capacity(list_47.len() as usize);
+    for element_50 in list_47.iter() {
+        let value_51 = element_50.reborrow().get_value();
+        let attempts_opt_52 = if element_50.reborrow().has_attempts() {
+            let wrapper_53 = element_50
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -24667,20 +24843,20 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_51 = wrapper_50.get_value();
-            Some(attempts_51)
+            let attempts_54 = wrapper_53.get_value();
+            Some(attempts_54)
         } else {
             None
         };
-        result_45
+        result_48
             .push(ResponseSamplesItem {
-                value: value_48,
-                attempts: attempts_opt_49,
+                value: value_51,
+                attempts: attempts_opt_52,
             });
     }
-    let samples_46 = result_45;
-    let maybe_pose_opt_52 = if root.reborrow().has_maybe_pose() {
-        let reader_53 = root
+    let samples_49 = result_48;
+    let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
+        let reader_56 = root
             .reborrow()
             .get_maybe_pose()
             .map_err(|source| {
@@ -24690,8 +24866,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "maybe_pose", context, source),
                 )
             })?;
-        let yaw_opt_54 = if reader_53.reborrow().has_yaw() {
-            let wrapper_55 = reader_53
+        let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
+            let wrapper_58 = reader_56
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -24703,13 +24879,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_56 = wrapper_55.get_value();
-            Some(yaw_56)
+            let yaw_59 = wrapper_58.get_value();
+            Some(yaw_59)
         } else {
             None
         };
-        let armed_opt_57 = if reader_53.reborrow().has_armed() {
-            let wrapper_58 = reader_53
+        let armed_opt_60 = if reader_56.reborrow().has_armed() {
+            let wrapper_61 = reader_56
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -24721,21 +24897,21 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_59 = wrapper_58.get_value();
-            Some(armed_59)
+            let armed_62 = wrapper_61.get_value();
+            Some(armed_62)
         } else {
             None
         };
-        let maybe_pose_60 = ResponseMaybePose {
-            yaw: yaw_opt_54,
-            armed: armed_opt_57,
+        let maybe_pose_63 = ResponseMaybePose {
+            yaw: yaw_opt_57,
+            armed: armed_opt_60,
         };
-        Some(maybe_pose_60)
+        Some(maybe_pose_63)
     } else {
         None
     };
-    let maybe_track_opt_61 = if root.reborrow().has_maybe_track() {
-        let reader_62 = root
+    let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
+        let reader_65 = root
             .reborrow()
             .get_maybe_track()
             .map_err(|source| {
@@ -24745,7 +24921,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "maybe_track", context, source),
                 )
             })?;
-        let list_63 = reader_62
+        let list_66 = reader_65
             .reborrow()
             .get_points()
             .map_err(|source| {
@@ -24755,11 +24931,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "points", context, source),
                 )
             })?;
-        let mut result_64 = Vec::with_capacity(list_63.len() as usize);
-        for element_66 in list_63.iter() {
-            let x_m_67 = element_66.reborrow().get_x_m();
-            let attempts_opt_68 = if element_66.reborrow().has_attempts() {
-                let wrapper_69 = element_66
+        let mut result_67 = Vec::with_capacity(list_66.len() as usize);
+        for element_69 in list_66.iter() {
+            let x_m_70 = element_69.reborrow().get_x_m();
+            let attempts_opt_71 = if element_69.reborrow().has_attempts() {
+                let wrapper_72 = element_69
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -24771,24 +24947,38 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_70 = wrapper_69.get_value();
-                Some(attempts_70)
+                let attempts_73 = wrapper_72.get_value();
+                Some(attempts_73)
             } else {
                 None
             };
-            result_64
+            result_67
                 .push(ResponseMaybeTrackPointsItem {
-                    x_m: x_m_67,
-                    attempts: attempts_opt_68,
+                    x_m: x_m_70,
+                    attempts: attempts_opt_71,
                 });
         }
-        let points_65 = result_64;
-        let maybe_track_71 = ResponseMaybeTrack {
-            points: points_65,
+        let points_68 = result_67;
+        let maybe_track_74 = ResponseMaybeTrack {
+            points: points_68,
         };
-        Some(maybe_track_71)
+        Some(maybe_track_74)
     } else {
         None
+    };
+    let reader_75 = root
+        .reborrow()
+        .get_optional_float64()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("fixtures poll optional_service response");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "optional_float64", context, source),
+            )
+        })?;
+    let value_76 = reader_75.reborrow().get_value();
+    let optional_float64_77 = ResponseOptionalFloat64 {
+        value: value_76,
     };
     Ok(Response {
         label: label_0,
@@ -24803,10 +24993,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
         big_signed: big_signed_opt_26,
         ratio: ratio_opt_29,
         precise: precise_opt_32,
-        pose: pose_43,
-        samples: samples_46,
-        maybe_pose: maybe_pose_opt_52,
-        maybe_track: maybe_track_opt_61,
+        pose: pose_46,
+        samples: samples_49,
+        maybe_pose: maybe_pose_opt_55,
+        maybe_track: maybe_track_opt_64,
+        optional_float64: optional_float64_77,
     })
 }
 
@@ -25028,7 +25219,7 @@ impl Harness {
 ================================================================
 CapnpSchema :: optional_service_message (key optional_service, module optional_service_message)
 ================================================================
-@0xa45c5f4188b5ff2b;
+@0x86ce8d2c95d95a61;
 
 struct OptionalServiceMessage {
   label @0 :Text;
@@ -25047,11 +25238,17 @@ struct OptionalServiceMessage {
   samples @13 :List(SamplesStruct);
   maybePose @14 :MaybePoseStruct;
   maybeTrack @15 :MaybeTrackStruct;
+  optionalFloat64 @16 :OptionalFloat64Struct;
 
   struct PoseStruct {
     xM @0 :Float64;
     yaw @1 :OptionalFloat64;
     armed @2 :OptionalBool;
+    optionalBool @3 :OptionalBoolStruct;
+
+    struct OptionalBoolStruct {
+      value @0 :Bool;
+    }
   }
   struct SamplesStruct {
     value @0 :Float64;
@@ -25068,6 +25265,9 @@ struct OptionalServiceMessage {
       xM @0 :Float64;
       attempts @1 :OptionalUInt32;
     }
+  }
+  struct OptionalFloat64Struct {
+    value @0 :Float64;
   }
 }
 
@@ -25119,7 +25319,7 @@ struct OptionalFloat64 {
 ================================================================
 CapnpSchema :: optional_service_response_message (key optional_service_response, module optional_service_response_message)
 ================================================================
-@0x8e39536a6a84af87;
+@0x94695818a4510545;
 
 struct OptionalServiceResponseMessage {
   label @0 :Text;
@@ -25138,11 +25338,17 @@ struct OptionalServiceResponseMessage {
   samples @13 :List(SamplesStruct);
   maybePose @14 :MaybePoseStruct;
   maybeTrack @15 :MaybeTrackStruct;
+  optionalFloat64 @16 :OptionalFloat64Struct;
 
   struct PoseStruct {
     xM @0 :Float64;
     yaw @1 :OptionalFloat64;
     armed @2 :OptionalBool;
+    optionalBool @3 :OptionalBoolStruct;
+
+    struct OptionalBoolStruct {
+      value @0 :Bool;
+    }
   }
   struct SamplesStruct {
     value @0 :Float64;
@@ -25159,6 +25365,9 @@ struct OptionalServiceResponseMessage {
       xM @0 :Float64;
       attempts @1 :OptionalUInt32;
     }
+  }
+  struct OptionalFloat64Struct {
+    value @0 :Float64;
   }
 }
 
@@ -25210,7 +25419,7 @@ struct OptionalFloat64 {
 ================================================================
 CapnpSchema :: poll_optional_producer_optional_service_message (key poll_optional_producer_optional_service, module optional_service_message)
 ================================================================
-@0xe3e6ad5e65141bef;
+@0x87117de1fa8f734d;
 
 struct OptionalServiceMessage {
   label @0 :Text;
@@ -25229,11 +25438,17 @@ struct OptionalServiceMessage {
   samples @13 :List(SamplesStruct);
   maybePose @14 :MaybePoseStruct;
   maybeTrack @15 :MaybeTrackStruct;
+  optionalFloat64 @16 :OptionalFloat64Struct;
 
   struct PoseStruct {
     xM @0 :Float64;
     yaw @1 :OptionalFloat64;
     armed @2 :OptionalBool;
+    optionalBool @3 :OptionalBoolStruct;
+
+    struct OptionalBoolStruct {
+      value @0 :Bool;
+    }
   }
   struct SamplesStruct {
     value @0 :Float64;
@@ -25250,6 +25465,9 @@ struct OptionalServiceMessage {
       xM @0 :Float64;
       attempts @1 :OptionalUInt32;
     }
+  }
+  struct OptionalFloat64Struct {
+    value @0 :Float64;
   }
 }
 
@@ -25301,7 +25519,7 @@ struct OptionalFloat64 {
 ================================================================
 CapnpSchema :: poll_optional_producer_optional_service_response_message (key poll_optional_producer_optional_service_response, module optional_service_response_message)
 ================================================================
-@0xe2fe81412861aaeb;
+@0xa8412d0654ce7f21;
 
 struct OptionalServiceResponseMessage {
   label @0 :Text;
@@ -25320,11 +25538,17 @@ struct OptionalServiceResponseMessage {
   samples @13 :List(SamplesStruct);
   maybePose @14 :MaybePoseStruct;
   maybeTrack @15 :MaybeTrackStruct;
+  optionalFloat64 @16 :OptionalFloat64Struct;
 
   struct PoseStruct {
     xM @0 :Float64;
     yaw @1 :OptionalFloat64;
     armed @2 :OptionalBool;
+    optionalBool @3 :OptionalBoolStruct;
+
+    struct OptionalBoolStruct {
+      value @0 :Bool;
+    }
   }
   struct SamplesStruct {
     value @0 :Float64;
@@ -25341,6 +25565,9 @@ struct OptionalServiceResponseMessage {
       xM @0 :Float64;
       attempts @1 :OptionalUInt32;
     }
+  }
+  struct OptionalFloat64Struct {
+    value @0 :Float64;
   }
 }
 

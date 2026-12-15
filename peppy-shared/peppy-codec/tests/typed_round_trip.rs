@@ -401,6 +401,10 @@ fn typed_optional_scalars(value: &Value) -> Vec<u8> {
                     .init_armed()
                     .set_value(armed.as_bool().unwrap());
             }
+            builder
+                .reborrow()
+                .init_optional_bool()
+                .set_value(pose["optional_bool"]["value"].as_bool().unwrap());
         }
         {
             let samples = value["samples"].as_array().unwrap();
@@ -448,6 +452,9 @@ fn typed_optional_scalars(value: &Value) -> Vec<u8> {
                 }
             }
         }
+        root.reborrow()
+            .init_optional_float64()
+            .set_value(value["optional_float64"]["value"].as_f64().unwrap());
     }
     frame_bytes(&message)
 }

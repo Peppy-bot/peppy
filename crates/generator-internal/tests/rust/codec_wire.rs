@@ -219,7 +219,7 @@ fn echo(data: echo_everything::RequestData) -> echo_everything::Response {
 fn echo_optional(data: echo_optional_scalars::RequestData) -> echo_optional_scalars::Response {
     use echo_optional_scalars::{
         Response, ResponseMaybePose, ResponseMaybeTrack, ResponseMaybeTrackPointsItem,
-        ResponsePose, ResponseSamplesItem,
+        ResponseOptionalFloat64, ResponsePose, ResponsePoseOptionalBool, ResponseSamplesItem,
     };
     Response {
         label: data.label,
@@ -238,6 +238,9 @@ fn echo_optional(data: echo_optional_scalars::RequestData) -> echo_optional_scal
             x_m: data.pose.x_m,
             yaw: data.pose.yaw,
             armed: data.pose.armed,
+            optional_bool: ResponsePoseOptionalBool {
+                value: data.pose.optional_bool.value,
+            },
         },
         samples: data
             .samples
@@ -261,6 +264,9 @@ fn echo_optional(data: echo_optional_scalars::RequestData) -> echo_optional_scal
                 })
                 .collect(),
         }),
+        optional_float64: ResponseOptionalFloat64 {
+            value: data.optional_float64.value,
+        },
     }
 }
 

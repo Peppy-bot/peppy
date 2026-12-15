@@ -2,7 +2,9 @@
 // string, an optional `f64` and `bool` in a nested object beside a required
 // `f64`, an optional `u32` in the object items of an array beside a required
 // `f64`, an optional `f64` and `bool` in an optional object, and an optional
-// `u32` in the object items of an array that an optional object holds.
+// `u32` in the object items of an array that an optional object holds. An
+// object named like the wrapper struct of an optional scalar sits beside an
+// optional scalar of that type, at the root and in the nested object.
 {
   label: "string",
   flag: { $type: "bool", $optional: true },
@@ -21,6 +23,7 @@
     x_m: "f64",
     yaw: { $type: "f64", $optional: true },
     armed: { $type: "bool", $optional: true },
+    optional_bool: { $type: "object", value: "bool" },
   },
   samples: {
     $type: "array",
@@ -48,4 +51,5 @@
       },
     },
   },
+  optional_float64: { $type: "object", value: "f64" },
 }

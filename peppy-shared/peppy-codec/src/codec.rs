@@ -851,6 +851,83 @@ mod tests {
         assert_eq!(codec.decode(&absent).expect("decodes"), absent_value);
     }
 
+    /// An object field named like the wrapper struct of an optional scalar
+    /// beside an optional scalar of that type, at the root and in a nested
+    /// object, round-trips with the optional scalar present and absent: the
+    /// struct nested for the object and the wrapper struct have different
+    /// names.
+    #[test]
+    fn an_object_named_like_an_optional_scalar_wrapper_round_trips_beside_it() {
+        let codec = codec(
+            r#"{
+                max_effort: { $type: "f64", $optional: true },
+                optional_float64: { $type: "object", value: "f64" },
+                pose: {
+                    $type: "object",
+                    armed: { $type: "bool", $optional: true },
+                    optional_bool: { $type: "object", value: "bool" },
+                },
+            }"#,
+        );
+        round_trip(
+            &codec,
+            json!({
+                "max_effort": 0.0,
+                "optional_float64": { "value": 1.5 },
+                "pose": { "armed": false, "optional_bool": { "value": true } },
+            }),
+        );
+        round_trip(
+            &codec,
+            json!({
+                "optional_float64": { "value": 1.5 },
+                "pose": { "optional_bool": { "value": true } },
+            }),
+        );
+    }
+
+    /// An object field named `timestamp` beside a `time` field, at the root,
+    /// in a nested object and in the object items of an array, round-trips:
+    /// the struct nested for the object and `Timestamp` have different
+    /// names.
+    #[test]
+    fn an_object_named_timestamp_round_trips_beside_a_time() {
+        let codec = codec(
+            r#"{
+                stamp: "time",
+                timestamp: { $type: "object", frame: "string" },
+                pose: {
+                    $type: "object",
+                    taken_at: { $type: "time", $optional: true },
+                    timestamp: { $type: "object", frame: "string" },
+                },
+                samples: {
+                    $type: "array",
+                    $items: {
+                        $type: "object",
+                        taken_at: "time",
+                        timestamp: { $type: "object", frame: "string" },
+                    },
+                },
+            }"#,
+        );
+        round_trip(
+            &codec,
+            json!({
+                "stamp": "2026-10-25T10:00:00.000000000Z",
+                "timestamp": { "frame": "map" },
+                "pose": {
+                    "taken_at": "2026-10-25T10:00:01.000000000Z",
+                    "timestamp": { "frame": "odom" },
+                },
+                "samples": [{
+                    "taken_at": "2026-10-25T10:00:02.000000000Z",
+                    "timestamp": { "frame": "base_link" },
+                }],
+            }),
+        );
+    }
+
     #[test]
     fn nested_objects_lists_and_fixed_arrays_round_trip() {
         let codec = codec(

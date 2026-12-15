@@ -11,11 +11,12 @@
   "big_signed": "-9223372036854775808",
   "ratio": 1.5,
   "precise": -2.25,
-  "pose": { "x_m": 1.25, "yaw": 0.5, "armed": true },
+  "pose": { "x_m": 1.25, "yaw": 0.5, "armed": true, "optional_bool": { "value": true } },
   "samples": [
     { "value": 0.125, "attempts": 3 },
     { "value": 0.25, "attempts": 4294967295 }
   ],
   "maybe_pose": { "yaw": -0.5, "armed": true },
-  "maybe_track": { "points": [{ "x_m": 1.0, "attempts": 2 }, { "x_m": 2.0, "attempts": 7 }] }
+  "maybe_track": { "points": [{ "x_m": 1.0, "attempts": 2 }, { "x_m": 2.0, "attempts": 7 }] },
+  "optional_float64": { "value": 1.5 }
 }

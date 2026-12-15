@@ -11,11 +11,12 @@
   "big_signed": "0",
   "ratio": 0.0,
   "precise": 0.0,
-  "pose": { "x_m": 0.0, "yaw": 0.0, "armed": false },
+  "pose": { "x_m": 0.0, "yaw": 0.0, "armed": false, "optional_bool": { "value": false } },
   "samples": [
     { "value": 0.0, "attempts": 0 },
     { "value": 0.0, "attempts": 0 }
   ],
   "maybe_pose": { "yaw": 0.0, "armed": false },
-  "maybe_track": { "points": [{ "x_m": 0.0, "attempts": 0 }] }
+  "maybe_track": { "points": [{ "x_m": 0.0, "attempts": 0 }] },
+  "optional_float64": { "value": 0.0 }
 }

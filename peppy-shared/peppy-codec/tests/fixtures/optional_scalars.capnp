@@ -1,4 +1,4 @@
-@0xcbcb2cf1aa625ae5;
+@0xf2f6894ee2eb81cf;
 
 struct Message {
   label @0 :Text;
@@ -17,11 +17,17 @@ struct Message {
   samples @13 :List(SamplesStruct);
   maybePose @14 :MaybePoseStruct;
   maybeTrack @15 :MaybeTrackStruct;
+  optionalFloat64 @16 :OptionalFloat64Struct;
 
   struct PoseStruct {
     xM @0 :Float64;
     yaw @1 :OptionalFloat64;
     armed @2 :OptionalBool;
+    optionalBool @3 :OptionalBoolStruct;
+
+    struct OptionalBoolStruct {
+      value @0 :Bool;
+    }
   }
   struct SamplesStruct {
     value @0 :Float64;
@@ -38,6 +44,9 @@ struct Message {
       xM @0 :Float64;
       attempts @1 :OptionalUInt32;
     }
+  }
+  struct OptionalFloat64Struct {
+    value @0 :Float64;
   }
 }
 

@@ -8157,10 +8157,15 @@ def _optional_service_response_message_capnp() -> types.ModuleType:
     return capnp.load(str(files("peppygen") / "capnp" / "optional_service_response_message.capnp"))
 
 @dataclass
+class ResponsePoseOptionalBool:
+    value: bool
+
+@dataclass
 class ResponsePose:
     x_m: float
     yaw: Optional[float]
     armed: Optional[bool]
+    optional_bool: ResponsePoseOptionalBool
 
 @dataclass
 class ResponseSamplesItem:
@@ -8182,6 +8187,10 @@ class ResponseMaybeTrack:
     points: list[ResponseMaybeTrackPointsItem]
 
 @dataclass
+class ResponseOptionalFloat64:
+    value: float
+
+@dataclass
 class Response:
     label: str
     flag: Optional[bool]
@@ -8199,12 +8208,18 @@ class Response:
     samples: list[ResponseSamplesItem]
     maybe_pose: Optional[ResponseMaybePose]
     maybe_track: Optional[ResponseMaybeTrack]
+    optional_float64: ResponseOptionalFloat64
+
+@dataclass
+class RequestDataPoseOptionalBool:
+    value: bool
 
 @dataclass
 class RequestDataPose:
     x_m: float
     yaw: Optional[float]
     armed: Optional[bool]
+    optional_bool: RequestDataPoseOptionalBool
 
 @dataclass
 class RequestDataSamplesItem:
@@ -8226,6 +8241,10 @@ class RequestDataMaybeTrack:
     points: list[RequestDataMaybeTrackPointsItem]
 
 @dataclass
+class RequestDataOptionalFloat64:
+    value: float
+
+@dataclass
 class RequestData:
     label: str
     flag: Optional[bool]
@@ -8243,6 +8262,7 @@ class RequestData:
     samples: list[RequestDataSamplesItem]
     maybe_pose: Optional[RequestDataMaybePose]
     maybe_track: Optional[RequestDataMaybeTrack]
+    optional_float64: RequestDataOptionalFloat64
 
 @dataclass
 class Request:
@@ -8362,44 +8382,50 @@ def _deserialize_request(payload: bytes) -> RequestData:
             armed_15 = reader_12.armed.value
         else:
             armed_15 = None
-        pose_16 = RequestDataPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15)
-        list_17 = capnp_msg.samples
-        samples_18 = []
-        for elem_19 in list_17:
-            value_20 = elem_19.value
-            if elem_19._has("attempts"):
-                attempts_21 = elem_19.attempts.value
+        reader_16 = reader_12.optionalBool
+        value_17 = reader_16.value
+        optional_bool_18 = RequestDataPoseOptionalBool(value=value_17)
+        pose_19 = RequestDataPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
+        list_20 = capnp_msg.samples
+        samples_21 = []
+        for elem_22 in list_20:
+            value_23 = elem_22.value
+            if elem_22._has("attempts"):
+                attempts_24 = elem_22.attempts.value
             else:
-                attempts_21 = None
-            samples_18.append(RequestDataSamplesItem(value=value_20, attempts=attempts_21))
+                attempts_24 = None
+            samples_21.append(RequestDataSamplesItem(value=value_23, attempts=attempts_24))
         if capnp_msg._has("maybePose"):
-            reader_22 = capnp_msg.maybePose
-            if reader_22._has("yaw"):
-                yaw_23 = reader_22.yaw.value
+            reader_25 = capnp_msg.maybePose
+            if reader_25._has("yaw"):
+                yaw_26 = reader_25.yaw.value
             else:
-                yaw_23 = None
-            if reader_22._has("armed"):
-                armed_24 = reader_22.armed.value
+                yaw_26 = None
+            if reader_25._has("armed"):
+                armed_27 = reader_25.armed.value
             else:
-                armed_24 = None
-            maybe_pose_25 = RequestDataMaybePose(yaw=yaw_23, armed=armed_24)
+                armed_27 = None
+            maybe_pose_28 = RequestDataMaybePose(yaw=yaw_26, armed=armed_27)
         else:
-            maybe_pose_25 = None
+            maybe_pose_28 = None
         if capnp_msg._has("maybeTrack"):
-            reader_26 = capnp_msg.maybeTrack
-            list_27 = reader_26.points
-            points_28 = []
-            for elem_29 in list_27:
-                x_m_30 = elem_29.xM
-                if elem_29._has("attempts"):
-                    attempts_31 = elem_29.attempts.value
+            reader_29 = capnp_msg.maybeTrack
+            list_30 = reader_29.points
+            points_31 = []
+            for elem_32 in list_30:
+                x_m_33 = elem_32.xM
+                if elem_32._has("attempts"):
+                    attempts_34 = elem_32.attempts.value
                 else:
-                    attempts_31 = None
-                points_28.append(RequestDataMaybeTrackPointsItem(x_m=x_m_30, attempts=attempts_31))
-            maybe_track_32 = RequestDataMaybeTrack(points=points_28)
+                    attempts_34 = None
+                points_31.append(RequestDataMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
+            maybe_track_35 = RequestDataMaybeTrack(points=points_31)
         else:
-            maybe_track_32 = None
-        return RequestData(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_16, samples=samples_18, maybe_pose=maybe_pose_25, maybe_track=maybe_track_32)
+            maybe_track_35 = None
+        reader_36 = capnp_msg.optionalFloat64
+        value_37 = reader_36.value
+        optional_float64_38 = RequestDataOptionalFloat64(value=value_37)
+        return RequestData(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
 
 async def _handle_request_payload(payload: bytes, handler: Callable[[Request], Response | Failure], core_node: str, instance_id: str) -> bytes:
     try:
@@ -8445,26 +8471,30 @@ async def _handle_request_payload(payload: bytes, handler: Callable[[Request], R
         builder_0.init("yaw").value = response.pose.yaw
     if response.pose.armed is not None:
         builder_0.init("armed").value = response.pose.armed
-    list_1 = capnp_msg.init("samples", len(response.samples))
-    for i_1, elem_1 in enumerate(response.samples):
-        eb_1 = list_1[i_1]
-        eb_1.value = elem_1.value
-        if elem_1.attempts is not None:
-            eb_1.init("attempts").value = elem_1.attempts
+    builder_1 = builder_0.init("optionalBool")
+    builder_1.value = response.pose.optional_bool.value
+    list_2 = capnp_msg.init("samples", len(response.samples))
+    for i_2, elem_2 in enumerate(response.samples):
+        eb_2 = list_2[i_2]
+        eb_2.value = elem_2.value
+        if elem_2.attempts is not None:
+            eb_2.init("attempts").value = elem_2.attempts
     if response.maybe_pose is not None:
-        builder_2 = capnp_msg.init("maybePose")
+        builder_3 = capnp_msg.init("maybePose")
         if response.maybe_pose.yaw is not None:
-            builder_2.init("yaw").value = response.maybe_pose.yaw
+            builder_3.init("yaw").value = response.maybe_pose.yaw
         if response.maybe_pose.armed is not None:
-            builder_2.init("armed").value = response.maybe_pose.armed
+            builder_3.init("armed").value = response.maybe_pose.armed
     if response.maybe_track is not None:
-        builder_3 = capnp_msg.init("maybeTrack")
-        list_4 = builder_3.init("points", len(response.maybe_track.points))
-        for i_4, elem_4 in enumerate(response.maybe_track.points):
-            eb_4 = list_4[i_4]
-            eb_4.xM = elem_4.x_m
-            if elem_4.attempts is not None:
-                eb_4.init("attempts").value = elem_4.attempts
+        builder_4 = capnp_msg.init("maybeTrack")
+        list_5 = builder_4.init("points", len(response.maybe_track.points))
+        for i_5, elem_5 in enumerate(response.maybe_track.points):
+            eb_5 = list_5[i_5]
+            eb_5.xM = elem_5.x_m
+            if elem_5.attempts is not None:
+                eb_5.init("attempts").value = elem_5.attempts
+    builder_6 = capnp_msg.init("optionalFloat64")
+    builder_6.value = response.optional_float64.value
     return capnp_msg.to_bytes()
 
 async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[Request], Response | Failure]) -> None:
@@ -8573,10 +8603,15 @@ class Failure(peppylib.FailureError):
         return f"{self.kind.value}: {self.message}"
 
 @dataclass
+class RequestPoseOptionalBool:
+    value: bool
+
+@dataclass
 class RequestPose:
     x_m: float
     yaw: Optional[float]
     armed: Optional[bool]
+    optional_bool: RequestPoseOptionalBool
 
 @dataclass
 class RequestSamplesItem:
@@ -8598,6 +8633,10 @@ class RequestMaybeTrack:
     points: list[RequestMaybeTrackPointsItem]
 
 @dataclass
+class RequestOptionalFloat64:
+    value: float
+
+@dataclass
 class Request:
     label: str
     flag: Optional[bool]
@@ -8615,12 +8654,18 @@ class Request:
     samples: list[RequestSamplesItem]
     maybe_pose: Optional[RequestMaybePose]
     maybe_track: Optional[RequestMaybeTrack]
+    optional_float64: RequestOptionalFloat64
+
+@dataclass
+class ResponseDataPoseOptionalBool:
+    value: bool
 
 @dataclass
 class ResponseDataPose:
     x_m: float
     yaw: Optional[float]
     armed: Optional[bool]
+    optional_bool: ResponseDataPoseOptionalBool
 
 @dataclass
 class ResponseDataSamplesItem:
@@ -8642,6 +8687,10 @@ class ResponseDataMaybeTrack:
     points: list[ResponseDataMaybeTrackPointsItem]
 
 @dataclass
+class ResponseDataOptionalFloat64:
+    value: float
+
+@dataclass
 class ResponseData:
     label: str
     flag: Optional[bool]
@@ -8659,6 +8708,7 @@ class ResponseData:
     samples: list[ResponseDataSamplesItem]
     maybe_pose: Optional[ResponseDataMaybePose]
     maybe_track: Optional[ResponseDataMaybeTrack]
+    optional_float64: ResponseDataOptionalFloat64
 
 @dataclass
 class Response:
@@ -8724,44 +8774,50 @@ def _deserialize_response(payload: bytes) -> ResponseData:
             armed_15 = reader_12.armed.value
         else:
             armed_15 = None
-        pose_16 = ResponseDataPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15)
-        list_17 = capnp_msg.samples
-        samples_18 = []
-        for elem_19 in list_17:
-            value_20 = elem_19.value
-            if elem_19._has("attempts"):
-                attempts_21 = elem_19.attempts.value
+        reader_16 = reader_12.optionalBool
+        value_17 = reader_16.value
+        optional_bool_18 = ResponseDataPoseOptionalBool(value=value_17)
+        pose_19 = ResponseDataPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
+        list_20 = capnp_msg.samples
+        samples_21 = []
+        for elem_22 in list_20:
+            value_23 = elem_22.value
+            if elem_22._has("attempts"):
+                attempts_24 = elem_22.attempts.value
             else:
-                attempts_21 = None
-            samples_18.append(ResponseDataSamplesItem(value=value_20, attempts=attempts_21))
+                attempts_24 = None
+            samples_21.append(ResponseDataSamplesItem(value=value_23, attempts=attempts_24))
         if capnp_msg._has("maybePose"):
-            reader_22 = capnp_msg.maybePose
-            if reader_22._has("yaw"):
-                yaw_23 = reader_22.yaw.value
+            reader_25 = capnp_msg.maybePose
+            if reader_25._has("yaw"):
+                yaw_26 = reader_25.yaw.value
             else:
-                yaw_23 = None
-            if reader_22._has("armed"):
-                armed_24 = reader_22.armed.value
+                yaw_26 = None
+            if reader_25._has("armed"):
+                armed_27 = reader_25.armed.value
             else:
-                armed_24 = None
-            maybe_pose_25 = ResponseDataMaybePose(yaw=yaw_23, armed=armed_24)
+                armed_27 = None
+            maybe_pose_28 = ResponseDataMaybePose(yaw=yaw_26, armed=armed_27)
         else:
-            maybe_pose_25 = None
+            maybe_pose_28 = None
         if capnp_msg._has("maybeTrack"):
-            reader_26 = capnp_msg.maybeTrack
-            list_27 = reader_26.points
-            points_28 = []
-            for elem_29 in list_27:
-                x_m_30 = elem_29.xM
-                if elem_29._has("attempts"):
-                    attempts_31 = elem_29.attempts.value
+            reader_29 = capnp_msg.maybeTrack
+            list_30 = reader_29.points
+            points_31 = []
+            for elem_32 in list_30:
+                x_m_33 = elem_32.xM
+                if elem_32._has("attempts"):
+                    attempts_34 = elem_32.attempts.value
                 else:
-                    attempts_31 = None
-                points_28.append(ResponseDataMaybeTrackPointsItem(x_m=x_m_30, attempts=attempts_31))
-            maybe_track_32 = ResponseDataMaybeTrack(points=points_28)
+                    attempts_34 = None
+                points_31.append(ResponseDataMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
+            maybe_track_35 = ResponseDataMaybeTrack(points=points_31)
         else:
-            maybe_track_32 = None
-        return ResponseData(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_16, samples=samples_18, maybe_pose=maybe_pose_25, maybe_track=maybe_track_32)
+            maybe_track_35 = None
+        reader_36 = capnp_msg.optionalFloat64
+        value_37 = reader_36.value
+        optional_float64_38 = ResponseDataOptionalFloat64(value=value_37)
+        return ResponseData(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
 
 
 def bound_producer(node_runner: peppylib.NodeRunner) -> peppylib.ProducerRef:
@@ -8817,26 +8873,30 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
         builder_0.init("yaw").value = request.pose.yaw
     if request.pose.armed is not None:
         builder_0.init("armed").value = request.pose.armed
-    list_1 = capnp_msg.init("samples", len(request.samples))
-    for i_1, elem_1 in enumerate(request.samples):
-        eb_1 = list_1[i_1]
-        eb_1.value = elem_1.value
-        if elem_1.attempts is not None:
-            eb_1.init("attempts").value = elem_1.attempts
+    builder_1 = builder_0.init("optionalBool")
+    builder_1.value = request.pose.optional_bool.value
+    list_2 = capnp_msg.init("samples", len(request.samples))
+    for i_2, elem_2 in enumerate(request.samples):
+        eb_2 = list_2[i_2]
+        eb_2.value = elem_2.value
+        if elem_2.attempts is not None:
+            eb_2.init("attempts").value = elem_2.attempts
     if request.maybe_pose is not None:
-        builder_2 = capnp_msg.init("maybePose")
+        builder_3 = capnp_msg.init("maybePose")
         if request.maybe_pose.yaw is not None:
-            builder_2.init("yaw").value = request.maybe_pose.yaw
+            builder_3.init("yaw").value = request.maybe_pose.yaw
         if request.maybe_pose.armed is not None:
-            builder_2.init("armed").value = request.maybe_pose.armed
+            builder_3.init("armed").value = request.maybe_pose.armed
     if request.maybe_track is not None:
-        builder_3 = capnp_msg.init("maybeTrack")
-        list_4 = builder_3.init("points", len(request.maybe_track.points))
-        for i_4, elem_4 in enumerate(request.maybe_track.points):
-            eb_4 = list_4[i_4]
-            eb_4.xM = elem_4.x_m
-            if elem_4.attempts is not None:
-                eb_4.init("attempts").value = elem_4.attempts
+        builder_4 = capnp_msg.init("maybeTrack")
+        list_5 = builder_4.init("points", len(request.maybe_track.points))
+        for i_5, elem_5 in enumerate(request.maybe_track.points):
+            eb_5 = list_5[i_5]
+            eb_5.xM = elem_5.x_m
+            if elem_5.attempts is not None:
+                eb_5.init("attempts").value = elem_5.attempts
+    builder_6 = capnp_msg.init("optionalFloat64")
+    builder_6.value = request.optional_float64.value
     request_payload = capnp_msg.to_bytes()
     try:
         response_message = await peppylib.ServiceMessenger.poll(
@@ -8948,44 +9008,50 @@ def _deserialize_optional_service_request(payload: bytes) -> _optional_service.R
             armed_15 = reader_12.armed.value
         else:
             armed_15 = None
-        pose_16 = _optional_service.RequestPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15)
-        list_17 = capnp_msg.samples
-        samples_18 = []
-        for elem_19 in list_17:
-            value_20 = elem_19.value
-            if elem_19._has("attempts"):
-                attempts_21 = elem_19.attempts.value
+        reader_16 = reader_12.optionalBool
+        value_17 = reader_16.value
+        optional_bool_18 = _optional_service.RequestPoseOptionalBool(value=value_17)
+        pose_19 = _optional_service.RequestPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
+        list_20 = capnp_msg.samples
+        samples_21 = []
+        for elem_22 in list_20:
+            value_23 = elem_22.value
+            if elem_22._has("attempts"):
+                attempts_24 = elem_22.attempts.value
             else:
-                attempts_21 = None
-            samples_18.append(_optional_service.RequestSamplesItem(value=value_20, attempts=attempts_21))
+                attempts_24 = None
+            samples_21.append(_optional_service.RequestSamplesItem(value=value_23, attempts=attempts_24))
         if capnp_msg._has("maybePose"):
-            reader_22 = capnp_msg.maybePose
-            if reader_22._has("yaw"):
-                yaw_23 = reader_22.yaw.value
+            reader_25 = capnp_msg.maybePose
+            if reader_25._has("yaw"):
+                yaw_26 = reader_25.yaw.value
             else:
-                yaw_23 = None
-            if reader_22._has("armed"):
-                armed_24 = reader_22.armed.value
+                yaw_26 = None
+            if reader_25._has("armed"):
+                armed_27 = reader_25.armed.value
             else:
-                armed_24 = None
-            maybe_pose_25 = _optional_service.RequestMaybePose(yaw=yaw_23, armed=armed_24)
+                armed_27 = None
+            maybe_pose_28 = _optional_service.RequestMaybePose(yaw=yaw_26, armed=armed_27)
         else:
-            maybe_pose_25 = None
+            maybe_pose_28 = None
         if capnp_msg._has("maybeTrack"):
-            reader_26 = capnp_msg.maybeTrack
-            list_27 = reader_26.points
-            points_28 = []
-            for elem_29 in list_27:
-                x_m_30 = elem_29.xM
-                if elem_29._has("attempts"):
-                    attempts_31 = elem_29.attempts.value
+            reader_29 = capnp_msg.maybeTrack
+            list_30 = reader_29.points
+            points_31 = []
+            for elem_32 in list_30:
+                x_m_33 = elem_32.xM
+                if elem_32._has("attempts"):
+                    attempts_34 = elem_32.attempts.value
                 else:
-                    attempts_31 = None
-                points_28.append(_optional_service.RequestMaybeTrackPointsItem(x_m=x_m_30, attempts=attempts_31))
-            maybe_track_32 = _optional_service.RequestMaybeTrack(points=points_28)
+                    attempts_34 = None
+                points_31.append(_optional_service.RequestMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
+            maybe_track_35 = _optional_service.RequestMaybeTrack(points=points_31)
         else:
-            maybe_track_32 = None
-        return _optional_service.Request(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_16, samples=samples_18, maybe_pose=maybe_pose_25, maybe_track=maybe_track_32)
+            maybe_track_35 = None
+        reader_36 = capnp_msg.optionalFloat64
+        value_37 = reader_36.value
+        optional_float64_38 = _optional_service.RequestOptionalFloat64(value=value_37)
+        return _optional_service.Request(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
 
 OptionalServiceRequest = _optional_service.Request
 
@@ -9024,26 +9090,30 @@ def _serialize_optional_service_response(value: _optional_service.ResponseData) 
         builder_0.init("yaw").value = value.pose.yaw
     if value.pose.armed is not None:
         builder_0.init("armed").value = value.pose.armed
-    list_1 = capnp_msg.init("samples", len(value.samples))
-    for i_1, elem_1 in enumerate(value.samples):
-        eb_1 = list_1[i_1]
-        eb_1.value = elem_1.value
-        if elem_1.attempts is not None:
-            eb_1.init("attempts").value = elem_1.attempts
+    builder_1 = builder_0.init("optionalBool")
+    builder_1.value = value.pose.optional_bool.value
+    list_2 = capnp_msg.init("samples", len(value.samples))
+    for i_2, elem_2 in enumerate(value.samples):
+        eb_2 = list_2[i_2]
+        eb_2.value = elem_2.value
+        if elem_2.attempts is not None:
+            eb_2.init("attempts").value = elem_2.attempts
     if value.maybe_pose is not None:
-        builder_2 = capnp_msg.init("maybePose")
+        builder_3 = capnp_msg.init("maybePose")
         if value.maybe_pose.yaw is not None:
-            builder_2.init("yaw").value = value.maybe_pose.yaw
+            builder_3.init("yaw").value = value.maybe_pose.yaw
         if value.maybe_pose.armed is not None:
-            builder_2.init("armed").value = value.maybe_pose.armed
+            builder_3.init("armed").value = value.maybe_pose.armed
     if value.maybe_track is not None:
-        builder_3 = capnp_msg.init("maybeTrack")
-        list_4 = builder_3.init("points", len(value.maybe_track.points))
-        for i_4, elem_4 in enumerate(value.maybe_track.points):
-            eb_4 = list_4[i_4]
-            eb_4.xM = elem_4.x_m
-            if elem_4.attempts is not None:
-                eb_4.init("attempts").value = elem_4.attempts
+        builder_4 = capnp_msg.init("maybeTrack")
+        list_5 = builder_4.init("points", len(value.maybe_track.points))
+        for i_5, elem_5 in enumerate(value.maybe_track.points):
+            eb_5 = list_5[i_5]
+            eb_5.xM = elem_5.x_m
+            if elem_5.attempts is not None:
+                eb_5.init("attempts").value = elem_5.attempts
+    builder_6 = capnp_msg.init("optionalFloat64")
+    builder_6.value = value.optional_float64.value
     return capnp_msg.to_bytes()
 
 OptionalServiceResponseData = _optional_service.ResponseData
@@ -9186,26 +9256,30 @@ def _serialize_request(value: _production.RequestData) -> bytes:
         builder_0.init("yaw").value = value.pose.yaw
     if value.pose.armed is not None:
         builder_0.init("armed").value = value.pose.armed
-    list_1 = capnp_msg.init("samples", len(value.samples))
-    for i_1, elem_1 in enumerate(value.samples):
-        eb_1 = list_1[i_1]
-        eb_1.value = elem_1.value
-        if elem_1.attempts is not None:
-            eb_1.init("attempts").value = elem_1.attempts
+    builder_1 = builder_0.init("optionalBool")
+    builder_1.value = value.pose.optional_bool.value
+    list_2 = capnp_msg.init("samples", len(value.samples))
+    for i_2, elem_2 in enumerate(value.samples):
+        eb_2 = list_2[i_2]
+        eb_2.value = elem_2.value
+        if elem_2.attempts is not None:
+            eb_2.init("attempts").value = elem_2.attempts
     if value.maybe_pose is not None:
-        builder_2 = capnp_msg.init("maybePose")
+        builder_3 = capnp_msg.init("maybePose")
         if value.maybe_pose.yaw is not None:
-            builder_2.init("yaw").value = value.maybe_pose.yaw
+            builder_3.init("yaw").value = value.maybe_pose.yaw
         if value.maybe_pose.armed is not None:
-            builder_2.init("armed").value = value.maybe_pose.armed
+            builder_3.init("armed").value = value.maybe_pose.armed
     if value.maybe_track is not None:
-        builder_3 = capnp_msg.init("maybeTrack")
-        list_4 = builder_3.init("points", len(value.maybe_track.points))
-        for i_4, elem_4 in enumerate(value.maybe_track.points):
-            eb_4 = list_4[i_4]
-            eb_4.xM = elem_4.x_m
-            if elem_4.attempts is not None:
-                eb_4.init("attempts").value = elem_4.attempts
+        builder_4 = capnp_msg.init("maybeTrack")
+        list_5 = builder_4.init("points", len(value.maybe_track.points))
+        for i_5, elem_5 in enumerate(value.maybe_track.points):
+            eb_5 = list_5[i_5]
+            eb_5.xM = elem_5.x_m
+            if elem_5.attempts is not None:
+                eb_5.init("attempts").value = elem_5.attempts
+    builder_6 = capnp_msg.init("optionalFloat64")
+    builder_6.value = value.optional_float64.value
     return capnp_msg.to_bytes()
 
 RequestData = _production.RequestData
@@ -9272,44 +9346,50 @@ def _deserialize_response(payload: bytes) -> _production.Response:
             armed_15 = reader_12.armed.value
         else:
             armed_15 = None
-        pose_16 = _production.ResponsePose(x_m=x_m_13, yaw=yaw_14, armed=armed_15)
-        list_17 = capnp_msg.samples
-        samples_18 = []
-        for elem_19 in list_17:
-            value_20 = elem_19.value
-            if elem_19._has("attempts"):
-                attempts_21 = elem_19.attempts.value
+        reader_16 = reader_12.optionalBool
+        value_17 = reader_16.value
+        optional_bool_18 = _production.ResponsePoseOptionalBool(value=value_17)
+        pose_19 = _production.ResponsePose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
+        list_20 = capnp_msg.samples
+        samples_21 = []
+        for elem_22 in list_20:
+            value_23 = elem_22.value
+            if elem_22._has("attempts"):
+                attempts_24 = elem_22.attempts.value
             else:
-                attempts_21 = None
-            samples_18.append(_production.ResponseSamplesItem(value=value_20, attempts=attempts_21))
+                attempts_24 = None
+            samples_21.append(_production.ResponseSamplesItem(value=value_23, attempts=attempts_24))
         if capnp_msg._has("maybePose"):
-            reader_22 = capnp_msg.maybePose
-            if reader_22._has("yaw"):
-                yaw_23 = reader_22.yaw.value
+            reader_25 = capnp_msg.maybePose
+            if reader_25._has("yaw"):
+                yaw_26 = reader_25.yaw.value
             else:
-                yaw_23 = None
-            if reader_22._has("armed"):
-                armed_24 = reader_22.armed.value
+                yaw_26 = None
+            if reader_25._has("armed"):
+                armed_27 = reader_25.armed.value
             else:
-                armed_24 = None
-            maybe_pose_25 = _production.ResponseMaybePose(yaw=yaw_23, armed=armed_24)
+                armed_27 = None
+            maybe_pose_28 = _production.ResponseMaybePose(yaw=yaw_26, armed=armed_27)
         else:
-            maybe_pose_25 = None
+            maybe_pose_28 = None
         if capnp_msg._has("maybeTrack"):
-            reader_26 = capnp_msg.maybeTrack
-            list_27 = reader_26.points
-            points_28 = []
-            for elem_29 in list_27:
-                x_m_30 = elem_29.xM
-                if elem_29._has("attempts"):
-                    attempts_31 = elem_29.attempts.value
+            reader_29 = capnp_msg.maybeTrack
+            list_30 = reader_29.points
+            points_31 = []
+            for elem_32 in list_30:
+                x_m_33 = elem_32.xM
+                if elem_32._has("attempts"):
+                    attempts_34 = elem_32.attempts.value
                 else:
-                    attempts_31 = None
-                points_28.append(_production.ResponseMaybeTrackPointsItem(x_m=x_m_30, attempts=attempts_31))
-            maybe_track_32 = _production.ResponseMaybeTrack(points=points_28)
+                    attempts_34 = None
+                points_31.append(_production.ResponseMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
+            maybe_track_35 = _production.ResponseMaybeTrack(points=points_31)
         else:
-            maybe_track_32 = None
-        return _production.Response(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_16, samples=samples_18, maybe_pose=maybe_pose_25, maybe_track=maybe_track_32)
+            maybe_track_35 = None
+        reader_36 = capnp_msg.optionalFloat64
+        value_37 = reader_36.value
+        optional_float64_38 = _production.ResponseOptionalFloat64(value=value_37)
+        return _production.Response(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
 
 Response = _production.Response
 
