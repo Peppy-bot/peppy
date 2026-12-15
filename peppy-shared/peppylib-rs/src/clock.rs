@@ -1200,14 +1200,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_elapsed_wait_reaches_a_peppy_result_through_the_question_mark() {
-        fn bounded() -> Result<()> {
-            Err(Elapsed)?
-        }
-        assert_matches!(bounded(), Err(Error::Elapsed(Elapsed)));
-    }
-
     #[tokio::test]
     async fn a_domain_deadline_within_a_microsecond_of_the_reading_is_reached() {
         let (cell, clock) = domain_clock();

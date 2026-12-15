@@ -324,7 +324,6 @@ class Steps:
     """
 
     def __init__(self, period_s: float, steps: _WallSteps | _DomainSteps) -> None:
-        self._period_s = period_s
         self._steps = steps
         self._late_steps = _LateSteps(period_s)
         self._wait = _OneWait(
@@ -332,11 +331,6 @@ class Steps:
             "of its own from clock.steps(period_s)"
         )
         self._blocking_wait = threading.Lock()
-
-    @property
-    def period(self) -> float:
-        """The period the loop steps on, in seconds."""
-        return self._period_s
 
     async def next_step(self) -> Step:
         """Wait for the loop's next step."""

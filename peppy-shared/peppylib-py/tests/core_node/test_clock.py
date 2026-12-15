@@ -680,14 +680,6 @@ async def test_steps_refuse_a_period_that_is_not_finite_and_longer_than_zero(
 
 
 @pytest.mark.asyncio
-async def test_steps_answer_the_period_they_were_made_with_on_every_binding(tmp_path):
-    assert clock.PeppyClock.wall().steps(WALL_PERIOD_S).period == WALL_PERIOD_S
-    async with _domain_node(tmp_path) as domain:
-        node_clock = await clock.for_node(domain.node_runner)
-        assert node_clock.steps(0.5).period == 0.5
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("deadline_s", [math.nan, math.inf, -math.inf])
 async def test_a_sleep_refuses_a_deadline_that_is_not_finite(tmp_path, deadline_s):
     async with _wall_node(tmp_path) as (_node_runner, node_clock):

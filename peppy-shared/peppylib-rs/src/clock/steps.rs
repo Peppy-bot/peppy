@@ -98,11 +98,6 @@ impl Steps {
         })
     }
 
-    /// The period the loop steps on.
-    pub fn period(&self) -> Duration {
-        self.period
-    }
-
     /// Waits for the loop's next step, and logs the loop's late steps when
     /// their report is due.
     pub async fn next_step(&mut self) -> Step {
@@ -277,15 +272,6 @@ mod tests {
                 Steps::new(&source, Duration::ZERO).map(drop),
                 Err(ZeroPeriod)
             );
-        }
-    }
-
-    #[test]
-    fn steps_answer_the_period_they_were_made_with_on_every_binding() {
-        let cell = ClockCell::new();
-        for source in [Source::Wall, Source::Domain(cell.domain_clock())] {
-            let steps = Steps::new(&source, PERIOD).expect("a period longer than zero");
-            assert_eq!(steps.period(), PERIOD);
         }
     }
 
