@@ -474,12 +474,11 @@ impl<'de> Deserialize<'de> for SchemaType {
 
 /// A primitive field in its structured form: a `$type` token plus modifiers.
 ///
-/// `$optional` is accepted on every token, at any depth, except on the items
-/// of an array, which are each present; an optional scalar travels behind a
-/// pointer (see [`SchemaType::optional_scalar`]). `$enum`
-/// is accepted only on `string`: the closed set of values the field holds.
-/// `$marks` names the marks of the field, and `$description` says what the
-/// field holds.
+/// `$optional` is accepted on every token, at any depth, except on the items of
+/// an array, which are each present; an optional scalar travels behind a
+/// pointer (see [`SchemaType::optional_scalar`]). `$enum` is accepted only on
+/// `string`: the closed set of values the field holds. `$marks` names the marks
+/// of the field, and `$description` says what the field holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "RawPrimitiveSchema")]
 pub struct PrimitiveSchema {
@@ -600,8 +599,8 @@ fn deserialize_array_items<'de, D>(deserializer: D) -> Result<Box<SchemaType>, D
 where
     D: Deserializer<'de>,
 {
-    // The items' `$optional` is read before their schema, so an optional
-    // scalar item gets this refusal.
+    // The items' `$optional` is read before their schema, which takes
+    // `$optional` on every type, so an item of any type gets this refusal.
     let WrittenField(items) = WrittenField::deserialize(deserializer)?;
     if items.get("$optional") == Some(&serde_json::Value::Bool(true)) {
         return Err(de::Error::custom(

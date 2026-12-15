@@ -475,10 +475,10 @@ fn expect_type(path: &str, expected: &str, compiled: type_::Reader<'_>) -> Resul
 }
 
 /// The schema spelling of a compiled type, matching [`capnp_type_name`] for
-/// every type a message format produces other than its two file-level
-/// structs, each checked structurally: the `Timestamp` struct of a `time`,
-/// by [`layout_timestamp`], and the wrapper struct of an `$optional` scalar,
-/// by [`layout_optional_scalar`].
+/// every type a message format produces other than its file-level structs,
+/// each checked structurally: the `Timestamp` struct of a `time`, by
+/// [`layout_timestamp`], and the wrapper struct of each scalar type that an
+/// `$optional` field uses, by [`layout_optional_scalar`].
 fn type_name(compiled: &type_::WhichReader<'_>) -> &'static str {
     match compiled {
         type_::Void(()) => "Void",

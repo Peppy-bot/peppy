@@ -13,9 +13,9 @@
 //!
 //! An optional field is present exactly when its pointer is non-null; it is
 //! omitted from the JSON object when absent and never written as `null`, and
-//! encoding refuses a `null` in its place. An
-//! optional scalar points to the wrapper struct that holds its value, so a
-//! present zero and an absent value are different bytes.
+//! encoding refuses a `null` in its place. An optional scalar points to the
+//! wrapper struct that holds its value, so a present zero and an absent value
+//! are different bytes.
 
 use crate::dynamic::{RootBuilder, RootReader, init_struct_list, read_struct_list, struct_size};
 use crate::schema::SchemaError;

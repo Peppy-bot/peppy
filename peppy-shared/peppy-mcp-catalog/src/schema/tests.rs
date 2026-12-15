@@ -226,7 +226,7 @@ fn golden_schemas_judge_canonical_instances() {
         let mut instance = scalars_absent.clone();
         let (parent, key) = field.rsplit_once('/').expect("a pointer with a parent");
         instance
-            .pointer_mut(if parent.is_empty() { "" } else { parent })
+            .pointer_mut(parent)
             .and_then(Value::as_object_mut)
             .expect("the parent is an object")
             .insert(key.to_owned(), wrong.clone());
