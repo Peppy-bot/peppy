@@ -1416,8 +1416,8 @@ async fn start_confirmed_record_clip(
     assert_eq!(created.task.status, TaskStatus::Working);
     assert_eq!(
         created.task.ttl_ms,
-        Some(86_400_000),
-        "a task lives one day, whatever the bound of its goal"
+        Some(600_000 + 3_600_000),
+        "the advertised TTL is the whole-goal deadline plus one hour"
     );
     let task_id = created.task.task_id;
     let parked = poll_task_until(client, WAIT, &task_id, "input_required", |task| {

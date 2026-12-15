@@ -11,7 +11,7 @@
 //! schemas, action-backed tools run as MCP tasks (SEP-2663) for clients
 //! that declare the extension and inside the call for clients that do not,
 //! with confirmation and cooperative cancellation through `tasks/cancel`
-//! (the bridge of a goal bounds it, and a TTL of one day its task), and the
+//! (the bridge of a goal bounds it, and a TTL its task), and the
 //! mapping from bridge failures to MCP errors: the failure kind and the
 //! message a provider gives (see [`ProviderFailure`]) reach the client in
 //! the tool error of the call and in the error of a failed task.

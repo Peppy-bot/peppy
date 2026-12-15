@@ -67,17 +67,15 @@ const UNAVAILABLE_SINCE_JOIN: &str =
 /// clients may cache it for as long as they keep the connection.
 const CATALOG_TTL_MS: u64 = 3_600_000;
 
-/// The TTL a task advertises and the manager enforces, as a hard abort at
-/// `created + ttl`: one day of the machine's clock, the longest a task may
-/// take. The goal's bridge enforces the bound of the goal, on the clock the
-/// goal runs on (see [`TaskHandler`]). The MCP specification asks for a
-/// maximum of a task's life whatever the progress of its goal.
-///
-/// The manager drops the operation at the TTL, and the bridge whose future
-/// is dropped cancels its goal: the task's entry in the call record says so.
-/// The manager keeps the task, terminal state included, for one more TTL
-/// after it ends.
-const TASK_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// What the TTL of a task adds to the whole-goal deadline of its goal: the
+/// machine time a simulation may take beyond that deadline, and how long a
+/// finished result is kept.
+const TASK_TTL_GRACE_MS: u64 = 60 * 60 * 1000;
+
+/// The TTL of a task whose goal is bounded by its progress: one day, the
+/// longest such a goal may run as a task. The MCP specification asks for a
+/// maximum whatever the progress.
+const PROGRESS_TASK_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Capacity of the event channel of an exposure, in events. The channel
 /// drops the oldest events of a subscription that is this far behind;
@@ -990,7 +988,7 @@ impl ExposureServer {
         )?;
 
         let task = Arc::clone(task);
-        let options = TaskOptions::new().with_ttl_ms(TASK_TTL_MS);
+        let options = TaskOptions::new().with_ttl_ms(task_ttl_ms(task.entry.bound));
         let seed = self.state.manager.spawn(options, move |context| {
             Box::pin(run_task_operation(task, call, context, recording))
         });
@@ -1599,6 +1597,19 @@ async fn run_task_operation(
             other.to_string(),
             None,
         ))),
+    }
+}
+
+/// The TTL a task advertises and the manager enforces, as a hard abort at
+/// `created + ttl` on the machine's clock. The goal's bridge enforces the
+/// bound of the goal, on the clock the goal runs on (see [`TaskHandler`]).
+/// The manager drops the operation at the TTL, and the bridge whose future
+/// is dropped cancels its goal. It keeps the task, terminal state included,
+/// for one more TTL after it ends.
+fn task_ttl_ms(bound: GoalBound) -> u64 {
+    match bound {
+        GoalBound::WholeGoal { deadline_ms } => deadline_ms.get().saturating_add(TASK_TTL_GRACE_MS),
+        GoalBound::Progress { .. } => PROGRESS_TASK_TTL_MS,
     }
 }
 
@@ -3166,8 +3177,17 @@ mod tests {
         assert_eq!(result.structured_content, Some(json!({ "resumed": true })));
     }
 
+    #[test]
+    fn a_task_under_a_progress_bound_lives_one_day() {
+        let window_ms = std::num::NonZeroU64::new(2000).expect("not zero");
+        assert_eq!(
+            task_ttl_ms(GoalBound::Progress { window_ms }),
+            24 * 60 * 60 * 1000
+        );
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_task_lives_one_day_and_runs_until_its_bridge_ends_it_whatever_its_deadline() {
+    async fn a_task_past_its_deadline_runs_until_its_bridge_ends_it_or_its_ttl_passes() {
         let started = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new(tokio::sync::Notify::new());
         let server = server_with_gated_resume(Arc::clone(&started), Arc::clone(&gate));
@@ -3197,8 +3217,8 @@ mod tests {
         assert_eq!(result["structuredContent"], json!({ "resumed": true }));
         assert_eq!(
             created.task.ttl_ms,
-            Some(24 * 60 * 60 * 1000),
-            "a task runs for at most one day"
+            Some(2000 + 60 * 60 * 1000),
+            "the TTL is the 2000 ms whole-goal deadline plus one hour"
         );
     }
 

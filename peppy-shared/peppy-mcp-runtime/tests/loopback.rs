@@ -466,8 +466,8 @@ async fn start_record_episode(client: &Client, episode_name: &str) -> String {
     assert_eq!(created.task.status, TaskStatus::Working);
     assert_eq!(
         created.task.ttl_ms,
-        Some(86_400_000),
-        "a task lives one day, whatever the bound of its goal"
+        Some(600_000 + 3_600_000),
+        "the advertised TTL is the whole-goal deadline plus one hour"
     );
     created.task.task_id
 }

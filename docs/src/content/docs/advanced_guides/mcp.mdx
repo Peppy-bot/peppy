@@ -376,7 +376,7 @@ The server is an instance of the stack, with a [clock](/advanced_guides/system_c
 
 In a simulation, a goal thus gets its bound in the time its robot moves in. A paused simulation holds the bound with the robot, and a simulation at half speed takes twice the bound of the machine's time. The client can cancel the goal at any moment, also while the simulation is paused: the cancel reaches the provider, and the goal ends as the provider ends it. A provider that goes away ends the goal as abandoned.
 
-The waits for one answer count on the machine's clock: the admission of a goal, the answer to a cancel, the result of a goal whose feedback ended, the confirmation of a task, and a resource read that waits for the next message. So does the one day a task may take (see [What a client sees](#what-a-client-sees)).
+The waits for one answer count on the machine's clock: the admission of a goal, the answer to a cancel, the result of a goal whose feedback ended, the confirmation of a task, and a resource read that waits for the next message. So does the TTL of a task (see [What a client sees](#what-a-client-sees)).
 
 ### Members that move a robot
 
@@ -705,7 +705,7 @@ For a client that declares the tasks extension (`io.modelcontextprotocol/tasks` 
 
 Task handles outlive connections, and do not outlive the process. A client that disconnects while its goal runs cancels nothing: the goal runs on, and a client that reconnects can continue and observe the same task. Stopping the stack ends every task the endpoint was running (see [Goals and connections](#goals-and-connections)).
 
-A task advertises a TTL of one day (86400000 ms) of the machine's clock, the longest its confirmation and its goal may take together. The bound of the goal fails the task of a goal that takes too long or goes silent. A task whose confirmation does not come within `deadline_ms` fails with `the confirmation did not come within <N> ms: the goal never ran`. When the TTL passes, the task fails with a generic expiry, the endpoint sends the provider a cancel, and the [call record](#the-call-record) keeps the task `failed`. Every task stays readable for one more TTL after it ends.
+The TTL of a task counts on the machine's clock, from the start of the task. A task under `deadline_ms` advertises a TTL of the deadline plus one hour: the hour is the machine time that a simulation may take beyond the deadline. A task under `progress_timeout_ms` advertises a TTL of one day (86400000 ms), the longest a goal that keeps making progress may run as a task. The bound of the goal fails the task of a goal that takes too long or goes silent. A task whose confirmation does not come within `deadline_ms` fails with `the confirmation did not come within <N> ms: the goal never ran`. When the TTL passes, the task fails with a generic expiry, the endpoint sends the provider a cancel, and the [call record](#the-call-record) keeps the task `failed`. Every task stays readable for one more TTL after it ends.
 
 For a client without the extension, the goal runs inside the call:
 
