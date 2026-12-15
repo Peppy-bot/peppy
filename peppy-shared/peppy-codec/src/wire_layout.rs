@@ -436,7 +436,7 @@ fn struct_shape(compiled: node::struct_::Reader<'_>) -> StructShape {
 }
 
 /// The name of the compiled field `field`.
-fn field_name<'a>(field: field::Reader<'a>) -> Result<&'a str> {
+fn field_name(field: field::Reader<'_>) -> Result<&str> {
     field
         .get_name()?
         .to_str()
