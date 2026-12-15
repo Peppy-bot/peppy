@@ -169,7 +169,7 @@ class _WallTime:
         return await asyncio.get_running_loop().create_future()
 
     def steps(self, period_s: float) -> Callable[[], Awaitable[Step]]:
-        return _WallPacer(_step_period(period_s)).next_step
+        return _WallPacer(period_s).next_step
 
 
 class _Domain:
@@ -222,12 +222,20 @@ class Steps:
     ``RuntimeError``.
     """
 
-    def __init__(self, next_step: Callable[[], Awaitable[Step]]) -> None:
+    def __init__(
+        self, period_s: float, next_step: Callable[[], Awaitable[Step]]
+    ) -> None:
+        self._period_s = period_s
         self._next_step = next_step
         self._wait = _OneWait(
             "another task waits on these steps' next_step; each loop takes steps "
             "of its own from clock.steps(period_s)"
         )
+
+    @property
+    def period(self) -> float:
+        """The period the loop steps on, in seconds."""
+        return self._period_s
 
     async def next_step(self) -> Step:
         """Wait for the loop's next step."""
@@ -332,7 +340,8 @@ class PeppyClock:
         """The steps of a loop that runs every ``period_s`` seconds on this
         clock. Raises ``ValueError`` on a period that is not a finite number
         of seconds longer than zero."""
-        return Steps(self._source.steps(period_s))
+        step_period_s = _step_period(period_s)
+        return Steps(step_period_s, self._source.steps(step_period_s))
 
 
 async def for_node(node_runner: NodeRunner) -> PeppyClock:
