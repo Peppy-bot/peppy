@@ -157,11 +157,46 @@ fn golden_schemas_judge_canonical_instances() {
             "optional_label": "y",
             "optional_blob": "aGVsbG8=",
             "optional_stamp": "2026-08-11T00:00:00Z",
-            "optional_extent": {"width": 640, "height": 480, "optional_unit": "px"},
-            "optional_samples": [{"value": 1.0, "optional_stamp": "2026-08-11T00:00:00Z"}],
+            "optional_effort": 0.0,
+            "optional_extent": {
+                "width": 640,
+                "height": 480,
+                "optional_unit": "px",
+                "optional_depth": 0,
+            },
+            "optional_samples": [{
+                "value": 1.0,
+                "optional_stamp": "2026-08-11T00:00:00Z",
+                "optional_valid": false,
+            }],
         })),
-        "optional fields may all be present"
+        "optional fields may all be present, an optional scalar at zero too"
     );
+    for (instance, what) in [
+        (
+            json!({"required_label": "x", "optional_effort": null}),
+            "an optional scalar at the root",
+        ),
+        (
+            json!({
+                "required_label": "x",
+                "optional_extent": {"width": 640, "height": 480, "optional_depth": -1},
+            }),
+            "an optional scalar of a nested object",
+        ),
+        (
+            json!({
+                "required_label": "x",
+                "optional_samples": [{"value": 1.0, "optional_valid": 1}],
+            }),
+            "an optional scalar of array items",
+        ),
+    ] {
+        assert!(
+            !optionals.is_valid(&instance),
+            "{what} that is present takes a value of its type only"
+        );
+    }
     assert!(
         optionals.is_valid(&json!({
             "required_label": "x",

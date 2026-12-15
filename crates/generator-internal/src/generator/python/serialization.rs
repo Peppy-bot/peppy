@@ -55,7 +55,8 @@ fn capnp_assignment_stmt(builder_var: &str, capnp_name: &str, value_expr: &str) 
 }
 
 /// Emits a single pycapnp field assignment. An optional field is only
-/// written when its value is not `None`.
+/// written when its value is not `None`, and an optional scalar is written
+/// into the `value` of the wrapper struct its field points to.
 fn emit_field_assignment(
     builder: &mut PythonCodeBuilder,
     builder_var: &str,
@@ -76,6 +77,13 @@ fn emit_field_assignment(
         return;
     }
     builder.block(&format!("if {value_expr} is not None:"), |builder| {
+        if schema.optional_scalar().is_some() {
+            let capnp_name = sanitize_capnp_field_name(field_name);
+            builder.line(&format!(
+                "{builder_var}.init(\"{capnp_name}\").value = {value_expr}"
+            ));
+            return;
+        }
         emit_field_value_assignment(
             builder,
             builder_var,

@@ -13402,6 +13402,7 @@ pub struct MessagePoseFrame {
 pub struct MessagePose {
     pub x: f64,
     pub frame: MessagePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -13414,6 +13415,7 @@ pub struct MessagePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[allow(clippy::too_many_arguments)]
 pub fn build_message(
@@ -13422,6 +13424,7 @@ pub fn build_message(
     payload: Vec<u8>,
     stamp: std::time::SystemTime,
     note: Option<String>,
+    max_effort: Option<f64>,
     pose: MessagePose,
     calibration: Option<MessageCalibration>,
     digest: [u8; 4],
@@ -13450,68 +13453,77 @@ pub fn build_message(
             if let Some(value_2) = (note).as_ref() {
                 root.set_note(value_2.as_str());
             }
-            let mut builder_3 = root.reborrow().init_pose();
-            builder_3.set_x((pose).x);
-            let mut builder_4 = builder_3.reborrow().init_frame();
-            builder_4.set_id(((pose).frame).id);
-            builder_4.set_name(((pose).frame).name.as_str());
-            if let Some(value_5) = (calibration).as_ref() {
-                let mut builder_6 = root.reborrow().init_calibration();
-                builder_6.set_gain(*&(value_5).gain);
+            if let Some(value_3) = (max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_3);
+            }
+            let mut builder_4 = root.reborrow().init_pose();
+            builder_4.set_x((pose).x);
+            let mut builder_5 = builder_4.reborrow().init_frame();
+            builder_5.set_id(((pose).frame).id);
+            builder_5.set_name(((pose).frame).name.as_str());
+            if let Some(value_6) = ((pose).armed).as_ref() {
+                builder_4.reborrow().init_armed().set_value(*value_6);
+            }
+            if let Some(value_7) = (calibration).as_ref() {
+                let mut builder_8 = root.reborrow().init_calibration();
+                builder_8.set_gain(*&(value_7).gain);
             }
             root.set_digest(digest.as_ref());
             root.set_raw(raw.as_ref());
-            let mut list_7 = root.reborrow().init_gains(3);
-            for (idx_8, value_9) in (gains).iter().enumerate() {
-                list_7.set(idx_8 as u32, *value_9);
+            let mut list_9 = root.reborrow().init_gains(3);
+            for (idx_10, value_11) in (gains).iter().enumerate() {
+                list_9.set(idx_10 as u32, *value_11);
             }
-            let mut list_10 = root
+            let mut list_12 = root
                 .reborrow()
                 .init_readings(
                     u32::try_from((readings).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_11, value_12) in (readings).iter().enumerate() {
-                list_10.set(idx_11 as u32, *value_12);
+            for (idx_13, value_14) in (readings).iter().enumerate() {
+                list_12.set(idx_13 as u32, *value_14);
             }
-            let mut list_13 = root
+            let mut list_15 = root
                 .reborrow()
                 .init_names(
                     u32::try_from((names).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_14, value_15) in (names).iter().enumerate() {
-                list_13.set(idx_14 as u32, value_15.as_str());
+            for (idx_16, value_17) in (names).iter().enumerate() {
+                list_15.set(idx_16 as u32, value_17.as_str());
             }
-            let mut list_16 = root
+            let mut list_18 = root
                 .reborrow()
                 .init_chunks(
                     u32::try_from((chunks).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_17, value_18) in (chunks).iter().enumerate() {
-                list_16.set(idx_17 as u32, value_18.as_ref());
+            for (idx_19, value_20) in (chunks).iter().enumerate() {
+                list_18.set(idx_19 as u32, value_20.as_ref());
             }
-            if let Some(value_19) = (limits).as_ref() {
-                let mut list_20 = root
+            if let Some(value_21) = (limits).as_ref() {
+                let mut list_22 = root
                     .reborrow()
                     .init_limits(
-                        u32::try_from((value_19).len())
+                        u32::try_from((value_21).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_21, value_22) in (value_19).iter().enumerate() {
-                    list_20.set(idx_21 as u32, *value_22);
+                for (idx_23, value_24) in (value_21).iter().enumerate() {
+                    list_22.set(idx_23 as u32, *value_24);
                 }
             }
-            let mut list_23 = root
+            let mut list_25 = root
                 .reborrow()
                 .init_points(
                     u32::try_from((points).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_24, element_25) in (points).iter().enumerate() {
-                let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                builder_26.set_x(element_25.x);
-                builder_26.set_tag(element_25.tag.as_str());
-                if let Some(value_27) = (element_25.note).as_ref() {
-                    builder_26.set_note(value_27.as_str());
+            for (idx_26, element_27) in (points).iter().enumerate() {
+                let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                builder_28.set_x(element_27.x);
+                builder_28.set_tag(element_27.tag.as_str());
+                if let Some(value_29) = (element_27.note).as_ref() {
+                    builder_28.set_note(value_29.as_str());
+                }
+                if let Some(value_30) = (element_27.retries).as_ref() {
+                    builder_28.reborrow().init_retries().set_value(*value_30);
                 }
             }
         }
@@ -13684,6 +13696,7 @@ pub struct ResponsePoseFrame {
 pub struct ResponsePose {
     pub x: f64,
     pub frame: ResponsePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -13696,6 +13709,7 @@ pub struct ResponsePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -13705,6 +13719,7 @@ pub struct Response {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: ResponsePose,
     pub calibration: Option<ResponseCalibration>,
     pub digest: [u8; 4],
@@ -13727,6 +13742,7 @@ pub struct RichServicePoseFrame {
 pub struct RichServicePose {
     pub x: f64,
     pub frame: RichServicePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -13739,6 +13755,7 @@ pub struct RichServicePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -13754,6 +13771,7 @@ impl Response {
         payload: Vec<u8>,
         stamp: std::time::SystemTime,
         note: Option<String>,
+        max_effort: Option<f64>,
         pose: ResponsePose,
         calibration: Option<ResponseCalibration>,
         digest: [u8; 4],
@@ -13771,6 +13789,7 @@ impl Response {
             payload,
             stamp,
             note,
+            max_effort,
             pose,
             calibration,
             digest,
@@ -13792,6 +13811,7 @@ pub struct RequestData {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: RichServicePose,
     pub calibration: Option<RichServiceCalibration>,
     pub digest: [u8; 4],
@@ -13868,71 +13888,80 @@ fn serialize_response(response: Response) -> crate::Result<peppylib::Payload> {
             if let Some(value_2) = (response.note).as_ref() {
                 root.set_note(value_2.as_str());
             }
-            let mut builder_3 = root.reborrow().init_pose();
-            builder_3.set_x((response.pose).x);
-            let mut builder_4 = builder_3.reborrow().init_frame();
-            builder_4.set_id(((response.pose).frame).id);
-            builder_4.set_name(((response.pose).frame).name.as_str());
-            if let Some(value_5) = (response.calibration).as_ref() {
-                let mut builder_6 = root.reborrow().init_calibration();
-                builder_6.set_gain(*&(value_5).gain);
+            if let Some(value_3) = (response.max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_3);
+            }
+            let mut builder_4 = root.reborrow().init_pose();
+            builder_4.set_x((response.pose).x);
+            let mut builder_5 = builder_4.reborrow().init_frame();
+            builder_5.set_id(((response.pose).frame).id);
+            builder_5.set_name(((response.pose).frame).name.as_str());
+            if let Some(value_6) = ((response.pose).armed).as_ref() {
+                builder_4.reborrow().init_armed().set_value(*value_6);
+            }
+            if let Some(value_7) = (response.calibration).as_ref() {
+                let mut builder_8 = root.reborrow().init_calibration();
+                builder_8.set_gain(*&(value_7).gain);
             }
             root.set_digest(response.digest.as_ref());
             root.set_raw(response.raw.as_ref());
-            let mut list_7 = root.reborrow().init_gains(3);
-            for (idx_8, value_9) in (response.gains).iter().enumerate() {
-                list_7.set(idx_8 as u32, *value_9);
+            let mut list_9 = root.reborrow().init_gains(3);
+            for (idx_10, value_11) in (response.gains).iter().enumerate() {
+                list_9.set(idx_10 as u32, *value_11);
             }
-            let mut list_10 = root
+            let mut list_12 = root
                 .reborrow()
                 .init_readings(
                     u32::try_from((response.readings).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_11, value_12) in (response.readings).iter().enumerate() {
-                list_10.set(idx_11 as u32, *value_12);
+            for (idx_13, value_14) in (response.readings).iter().enumerate() {
+                list_12.set(idx_13 as u32, *value_14);
             }
-            let mut list_13 = root
+            let mut list_15 = root
                 .reborrow()
                 .init_names(
                     u32::try_from((response.names).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_14, value_15) in (response.names).iter().enumerate() {
-                list_13.set(idx_14 as u32, value_15.as_str());
+            for (idx_16, value_17) in (response.names).iter().enumerate() {
+                list_15.set(idx_16 as u32, value_17.as_str());
             }
-            let mut list_16 = root
+            let mut list_18 = root
                 .reborrow()
                 .init_chunks(
                     u32::try_from((response.chunks).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_17, value_18) in (response.chunks).iter().enumerate() {
-                list_16.set(idx_17 as u32, value_18.as_ref());
+            for (idx_19, value_20) in (response.chunks).iter().enumerate() {
+                list_18.set(idx_19 as u32, value_20.as_ref());
             }
-            if let Some(value_19) = (response.limits).as_ref() {
-                let mut list_20 = root
+            if let Some(value_21) = (response.limits).as_ref() {
+                let mut list_22 = root
                     .reborrow()
                     .init_limits(
-                        u32::try_from((value_19).len())
+                        u32::try_from((value_21).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_21, value_22) in (value_19).iter().enumerate() {
-                    list_20.set(idx_21 as u32, *value_22);
+                for (idx_23, value_24) in (value_21).iter().enumerate() {
+                    list_22.set(idx_23 as u32, *value_24);
                 }
             }
-            let mut list_23 = root
+            let mut list_25 = root
                 .reborrow()
                 .init_points(
                     u32::try_from((response.points).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_24, element_25) in (response.points).iter().enumerate() {
-                let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                builder_26.set_x(element_25.x);
-                builder_26.set_tag(element_25.tag.as_str());
-                if let Some(value_27) = (element_25.note).as_ref() {
-                    builder_26.set_note(value_27.as_str());
+            for (idx_26, element_27) in (response.points).iter().enumerate() {
+                let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                builder_28.set_x(element_27.x);
+                builder_28.set_tag(element_27.tag.as_str());
+                if let Some(value_29) = (element_27.note).as_ref() {
+                    builder_28.set_note(value_29.as_str());
+                }
+                if let Some(value_30) = (element_27.retries).as_ref() {
+                    builder_28.reborrow().init_retries().set_value(*value_30);
                 }
             }
         }
@@ -14035,7 +14064,23 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -14045,8 +14090,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -14056,8 +14101,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -14067,7 +14112,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -14077,16 +14122,33 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
             )
         })?
         .to_owned();
-    let frame_17 = RichServicePoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = RichServicePoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = RichServicePose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = RichServicePose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -14096,15 +14158,15 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = RichServiceCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = RichServiceCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -14114,8 +14176,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -14125,12 +14187,12 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -14140,8 +14202,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -14151,8 +14213,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -14162,11 +14224,11 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -14176,8 +14238,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -14187,7 +14249,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -14204,7 +14266,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -14214,7 +14276,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -14227,8 +14289,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -14238,12 +14300,12 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -14253,10 +14315,10 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -14266,7 +14328,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -14276,8 +14338,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -14287,7 +14349,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -14297,34 +14359,52 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from(SERVICE_NAME);
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(RichServicePointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(RequestData {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 fn handle_request_payload<F>(
@@ -14380,6 +14460,7 @@ pub struct RichActionFeedbackPoseFrame {
 pub struct RichActionFeedbackPose {
     pub x: f64,
     pub frame: RichActionFeedbackPoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -14392,6 +14473,7 @@ pub struct RichActionFeedbackPointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 /// A failure kind of this member: a kind of peppy, or a kind of its
 /// contract that it lists.
@@ -14621,6 +14703,7 @@ impl GoalContext {
         payload: Vec<u8>,
         stamp: std::time::SystemTime,
         note: Option<String>,
+        max_effort: Option<f64>,
         pose: RichActionFeedbackPose,
         calibration: Option<RichActionFeedbackCalibration>,
         digest: [u8; 4],
@@ -14649,71 +14732,80 @@ impl GoalContext {
                 if let Some(value_2) = (note).as_ref() {
                     root.set_note(value_2.as_str());
                 }
-                let mut builder_3 = root.reborrow().init_pose();
-                builder_3.set_x((pose).x);
-                let mut builder_4 = builder_3.reborrow().init_frame();
-                builder_4.set_id(((pose).frame).id);
-                builder_4.set_name(((pose).frame).name.as_str());
-                if let Some(value_5) = (calibration).as_ref() {
-                    let mut builder_6 = root.reborrow().init_calibration();
-                    builder_6.set_gain(*&(value_5).gain);
+                if let Some(value_3) = (max_effort).as_ref() {
+                    root.reborrow().init_max_effort().set_value(*value_3);
+                }
+                let mut builder_4 = root.reborrow().init_pose();
+                builder_4.set_x((pose).x);
+                let mut builder_5 = builder_4.reborrow().init_frame();
+                builder_5.set_id(((pose).frame).id);
+                builder_5.set_name(((pose).frame).name.as_str());
+                if let Some(value_6) = ((pose).armed).as_ref() {
+                    builder_4.reborrow().init_armed().set_value(*value_6);
+                }
+                if let Some(value_7) = (calibration).as_ref() {
+                    let mut builder_8 = root.reborrow().init_calibration();
+                    builder_8.set_gain(*&(value_7).gain);
                 }
                 root.set_digest(digest.as_ref());
                 root.set_raw(raw.as_ref());
-                let mut list_7 = root.reborrow().init_gains(3);
-                for (idx_8, value_9) in (gains).iter().enumerate() {
-                    list_7.set(idx_8 as u32, *value_9);
+                let mut list_9 = root.reborrow().init_gains(3);
+                for (idx_10, value_11) in (gains).iter().enumerate() {
+                    list_9.set(idx_10 as u32, *value_11);
                 }
-                let mut list_10 = root
+                let mut list_12 = root
                     .reborrow()
                     .init_readings(
                         u32::try_from((readings).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_11, value_12) in (readings).iter().enumerate() {
-                    list_10.set(idx_11 as u32, *value_12);
+                for (idx_13, value_14) in (readings).iter().enumerate() {
+                    list_12.set(idx_13 as u32, *value_14);
                 }
-                let mut list_13 = root
+                let mut list_15 = root
                     .reborrow()
                     .init_names(
                         u32::try_from((names).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_14, value_15) in (names).iter().enumerate() {
-                    list_13.set(idx_14 as u32, value_15.as_str());
+                for (idx_16, value_17) in (names).iter().enumerate() {
+                    list_15.set(idx_16 as u32, value_17.as_str());
                 }
-                let mut list_16 = root
+                let mut list_18 = root
                     .reborrow()
                     .init_chunks(
                         u32::try_from((chunks).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_17, value_18) in (chunks).iter().enumerate() {
-                    list_16.set(idx_17 as u32, value_18.as_ref());
+                for (idx_19, value_20) in (chunks).iter().enumerate() {
+                    list_18.set(idx_19 as u32, value_20.as_ref());
                 }
-                if let Some(value_19) = (limits).as_ref() {
-                    let mut list_20 = root
+                if let Some(value_21) = (limits).as_ref() {
+                    let mut list_22 = root
                         .reborrow()
                         .init_limits(
-                            u32::try_from((value_19).len())
+                            u32::try_from((value_21).len())
                                 .expect("list length exceeds u32::MAX"),
                         );
-                    for (idx_21, value_22) in (value_19).iter().enumerate() {
-                        list_20.set(idx_21 as u32, *value_22);
+                    for (idx_23, value_24) in (value_21).iter().enumerate() {
+                        list_22.set(idx_23 as u32, *value_24);
                     }
                 }
-                let mut list_23 = root
+                let mut list_25 = root
                     .reborrow()
                     .init_points(
                         u32::try_from((points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_24, element_25) in (points).iter().enumerate() {
-                    let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                    builder_26.set_x(element_25.x);
-                    builder_26.set_tag(element_25.tag.as_str());
-                    if let Some(value_27) = (element_25.note).as_ref() {
-                        builder_26.set_note(value_27.as_str());
+                for (idx_26, element_27) in (points).iter().enumerate() {
+                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                    builder_28.set_x(element_27.x);
+                    builder_28.set_tag(element_27.tag.as_str());
+                    if let Some(value_29) = (element_27.note).as_ref() {
+                        builder_28.set_note(value_29.as_str());
+                    }
+                    if let Some(value_30) = (element_27.retries).as_ref() {
+                        builder_28.reborrow().init_retries().set_value(*value_30);
                     }
                 }
             }
@@ -14778,6 +14870,7 @@ pub struct MessagePoseFrame {
 pub struct MessagePose {
     pub x: f64,
     pub frame: MessagePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -14790,6 +14883,7 @@ pub struct MessagePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -14799,6 +14893,7 @@ pub struct Message {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: MessagePose,
     pub calibration: Option<MessageCalibration>,
     pub digest: [u8; 4],
@@ -14971,7 +15066,23 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("Message");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -14981,8 +15092,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -14992,8 +15103,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -15003,7 +15114,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -15013,16 +15124,33 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
             )
         })?
         .to_owned();
-    let frame_17 = MessagePoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = MessagePoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = MessagePose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("Message");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = MessagePose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -15032,15 +15160,15 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = MessageCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = MessageCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -15050,8 +15178,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -15061,12 +15189,12 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -15076,8 +15204,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -15087,8 +15215,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -15098,11 +15226,11 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -15112,8 +15240,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -15123,7 +15251,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -15140,7 +15268,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -15150,7 +15278,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -15163,8 +15291,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -15174,12 +15302,12 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -15189,10 +15317,10 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -15202,7 +15330,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -15212,8 +15340,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -15223,7 +15351,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -15233,34 +15361,52 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("Message");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(MessagePointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(Message {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 
@@ -15407,6 +15553,7 @@ pub struct ResponseDataPoseFrame {
 pub struct ResponseDataPose {
     pub x: f64,
     pub frame: ResponseDataPoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -15419,6 +15566,7 @@ pub struct ResponseDataPointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -15428,6 +15576,7 @@ pub struct ResponseData {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: ResponseDataPose,
     pub calibration: Option<ResponseDataCalibration>,
     pub digest: [u8; 4],
@@ -15450,6 +15599,7 @@ pub struct RichServicePoseFrame {
 pub struct RichServicePose {
     pub x: f64,
     pub frame: RichServicePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -15462,6 +15612,7 @@ pub struct RichServicePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -15471,6 +15622,7 @@ pub struct Request {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: RichServicePose,
     pub calibration: Option<RichServiceCalibration>,
     pub digest: [u8; 4],
@@ -15496,6 +15648,7 @@ impl ResponseData {
         payload: Vec<u8>,
         stamp: std::time::SystemTime,
         note: Option<String>,
+        max_effort: Option<f64>,
         pose: ResponseDataPose,
         calibration: Option<ResponseDataCalibration>,
         digest: [u8; 4],
@@ -15513,6 +15666,7 @@ impl ResponseData {
             payload,
             stamp,
             note,
+            max_effort,
             pose,
             calibration,
             digest,
@@ -15533,6 +15687,7 @@ impl Request {
         payload: Vec<u8>,
         stamp: std::time::SystemTime,
         note: Option<String>,
+        max_effort: Option<f64>,
         pose: RichServicePose,
         calibration: Option<RichServiceCalibration>,
         digest: [u8; 4],
@@ -15550,6 +15705,7 @@ impl Request {
             payload,
             stamp,
             note,
+            max_effort,
             pose,
             calibration,
             digest,
@@ -15590,6 +15746,7 @@ pub async fn poll(
             let payload = request.payload;
             let stamp = request.stamp;
             let note = request.note;
+            let max_effort = request.max_effort;
             let pose = request.pose;
             let calibration = request.calibration;
             let digest = request.digest;
@@ -15614,68 +15771,77 @@ pub async fn poll(
             if let Some(value_2) = (note).as_ref() {
                 root.set_note(value_2.as_str());
             }
-            let mut builder_3 = root.reborrow().init_pose();
-            builder_3.set_x((pose).x);
-            let mut builder_4 = builder_3.reborrow().init_frame();
-            builder_4.set_id(((pose).frame).id);
-            builder_4.set_name(((pose).frame).name.as_str());
-            if let Some(value_5) = (calibration).as_ref() {
-                let mut builder_6 = root.reborrow().init_calibration();
-                builder_6.set_gain(*&(value_5).gain);
+            if let Some(value_3) = (max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_3);
+            }
+            let mut builder_4 = root.reborrow().init_pose();
+            builder_4.set_x((pose).x);
+            let mut builder_5 = builder_4.reborrow().init_frame();
+            builder_5.set_id(((pose).frame).id);
+            builder_5.set_name(((pose).frame).name.as_str());
+            if let Some(value_6) = ((pose).armed).as_ref() {
+                builder_4.reborrow().init_armed().set_value(*value_6);
+            }
+            if let Some(value_7) = (calibration).as_ref() {
+                let mut builder_8 = root.reborrow().init_calibration();
+                builder_8.set_gain(*&(value_7).gain);
             }
             root.set_digest(digest.as_ref());
             root.set_raw(raw.as_ref());
-            let mut list_7 = root.reborrow().init_gains(3);
-            for (idx_8, value_9) in (gains).iter().enumerate() {
-                list_7.set(idx_8 as u32, *value_9);
+            let mut list_9 = root.reborrow().init_gains(3);
+            for (idx_10, value_11) in (gains).iter().enumerate() {
+                list_9.set(idx_10 as u32, *value_11);
             }
-            let mut list_10 = root
+            let mut list_12 = root
                 .reborrow()
                 .init_readings(
                     u32::try_from((readings).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_11, value_12) in (readings).iter().enumerate() {
-                list_10.set(idx_11 as u32, *value_12);
+            for (idx_13, value_14) in (readings).iter().enumerate() {
+                list_12.set(idx_13 as u32, *value_14);
             }
-            let mut list_13 = root
+            let mut list_15 = root
                 .reborrow()
                 .init_names(
                     u32::try_from((names).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_14, value_15) in (names).iter().enumerate() {
-                list_13.set(idx_14 as u32, value_15.as_str());
+            for (idx_16, value_17) in (names).iter().enumerate() {
+                list_15.set(idx_16 as u32, value_17.as_str());
             }
-            let mut list_16 = root
+            let mut list_18 = root
                 .reborrow()
                 .init_chunks(
                     u32::try_from((chunks).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_17, value_18) in (chunks).iter().enumerate() {
-                list_16.set(idx_17 as u32, value_18.as_ref());
+            for (idx_19, value_20) in (chunks).iter().enumerate() {
+                list_18.set(idx_19 as u32, value_20.as_ref());
             }
-            if let Some(value_19) = (limits).as_ref() {
-                let mut list_20 = root
+            if let Some(value_21) = (limits).as_ref() {
+                let mut list_22 = root
                     .reborrow()
                     .init_limits(
-                        u32::try_from((value_19).len())
+                        u32::try_from((value_21).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_21, value_22) in (value_19).iter().enumerate() {
-                    list_20.set(idx_21 as u32, *value_22);
+                for (idx_23, value_24) in (value_21).iter().enumerate() {
+                    list_22.set(idx_23 as u32, *value_24);
                 }
             }
-            let mut list_23 = root
+            let mut list_25 = root
                 .reborrow()
                 .init_points(
                     u32::try_from((points).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_24, element_25) in (points).iter().enumerate() {
-                let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                builder_26.set_x(element_25.x);
-                builder_26.set_tag(element_25.tag.as_str());
-                if let Some(value_27) = (element_25.note).as_ref() {
-                    builder_26.set_note(value_27.as_str());
+            for (idx_26, element_27) in (points).iter().enumerate() {
+                let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                builder_28.set_x(element_27.x);
+                builder_28.set_tag(element_27.tag.as_str());
+                if let Some(value_29) = (element_27.note).as_ref() {
+                    builder_28.set_note(value_29.as_str());
+                }
+                if let Some(value_30) = (element_27.retries).as_ref() {
+                    builder_28.reborrow().init_retries().set_value(*value_30);
                 }
             }
         }
@@ -15797,7 +15963,23 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = context.clone();
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -15807,8 +15989,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -15818,8 +16000,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -15829,7 +16011,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -15839,16 +16021,33 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
             )
         })?
         .to_owned();
-    let frame_17 = ResponseDataPoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = ResponseDataPoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = ResponseDataPose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = context.clone();
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = ResponseDataPose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -15858,15 +16057,15 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = ResponseDataCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = ResponseDataCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -15876,8 +16075,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -15887,12 +16086,12 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -15902,8 +16101,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -15913,8 +16112,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -15924,11 +16123,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -15938,8 +16137,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -15949,7 +16148,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -15966,7 +16165,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -15976,7 +16175,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -15989,8 +16188,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -16000,12 +16199,12 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -16015,10 +16214,10 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -16028,7 +16227,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -16038,8 +16237,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -16049,7 +16248,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -16059,34 +16258,52 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = context.clone();
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(ResponseDataPointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(ResponseData {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 
@@ -16219,6 +16436,7 @@ pub struct RichProducerRichActionActionFeedbackMessagePoseFrame {
 pub struct RichProducerRichActionActionFeedbackMessagePose {
     pub x: f64,
     pub frame: RichProducerRichActionActionFeedbackMessagePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -16231,6 +16449,7 @@ pub struct RichProducerRichActionActionFeedbackMessagePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -16240,6 +16459,7 @@ pub struct FeedbackMessage {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: RichProducerRichActionActionFeedbackMessagePose,
     pub calibration: Option<RichProducerRichActionActionFeedbackMessageCalibration>,
     pub digest: [u8; 4],
@@ -16488,7 +16708,25 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = format!(
+                    "{} {} FeedbackMessage", TARGET_NODE_NAME, TARGET_ACTION_NAME
+                );
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -16500,8 +16738,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -16513,8 +16751,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -16526,7 +16764,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -16538,16 +16776,35 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
             )
         })?
         .to_owned();
-    let frame_17 = RichProducerRichActionActionFeedbackMessagePoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = RichProducerRichActionActionFeedbackMessagePoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = RichProducerRichActionActionFeedbackMessagePose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = format!(
+                    "{} {} FeedbackMessage", TARGET_NODE_NAME, TARGET_ACTION_NAME
+                );
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = RichProducerRichActionActionFeedbackMessagePose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -16559,15 +16816,15 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = RichProducerRichActionActionFeedbackMessageCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = RichProducerRichActionActionFeedbackMessageCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -16579,8 +16836,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -16590,12 +16847,12 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -16607,8 +16864,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -16620,8 +16877,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -16631,11 +16888,11 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -16647,8 +16904,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -16660,7 +16917,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -16679,7 +16936,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -16691,7 +16948,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -16706,8 +16963,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -16719,12 +16976,12 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -16736,10 +16993,10 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -16751,7 +17008,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -16763,8 +17020,8 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -16776,7 +17033,7 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -16788,34 +17045,54 @@ fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = format!(
+                        "{} {} FeedbackMessage", TARGET_NODE_NAME, TARGET_ACTION_NAME
+                    );
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(RichProducerRichActionActionFeedbackMessagePointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(FeedbackMessage {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 #[derive(Debug, Clone)]
@@ -16875,6 +17152,7 @@ pub struct MessagePoseFrame {
 pub struct MessagePose {
     pub x: f64,
     pub frame: MessagePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -16887,6 +17165,7 @@ pub struct MessagePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -16896,6 +17175,7 @@ pub struct Message {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: MessagePose,
     pub calibration: Option<MessageCalibration>,
     pub digest: [u8; 4],
@@ -17042,7 +17322,23 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("Message");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -17052,8 +17348,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -17063,8 +17359,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -17074,7 +17370,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -17084,16 +17380,33 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
             )
         })?
         .to_owned();
-    let frame_17 = MessagePoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = MessagePoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = MessagePose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("Message");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = MessagePose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -17103,15 +17416,15 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = MessageCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = MessageCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -17121,8 +17434,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -17132,12 +17445,12 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -17147,8 +17460,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -17158,8 +17471,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -17169,11 +17482,11 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -17183,8 +17496,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -17194,7 +17507,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -17211,7 +17524,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -17221,7 +17534,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -17234,8 +17547,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -17245,12 +17558,12 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -17260,10 +17573,10 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -17273,7 +17586,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -17283,8 +17596,8 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -17294,7 +17607,7 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -17304,34 +17617,52 @@ fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("Message");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(MessagePointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(Message {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 
@@ -17454,71 +17785,80 @@ pub mod rich_stream {
                 if let Some(value_2) = (value.note).as_ref() {
                     root.set_note(value_2.as_str());
                 }
-                let mut builder_3 = root.reborrow().init_pose();
-                builder_3.set_x((value.pose).x);
-                let mut builder_4 = builder_3.reborrow().init_frame();
-                builder_4.set_id(((value.pose).frame).id);
-                builder_4.set_name(((value.pose).frame).name.as_str());
-                if let Some(value_5) = (value.calibration).as_ref() {
-                    let mut builder_6 = root.reborrow().init_calibration();
-                    builder_6.set_gain(*&(value_5).gain);
+                if let Some(value_3) = (value.max_effort).as_ref() {
+                    root.reborrow().init_max_effort().set_value(*value_3);
+                }
+                let mut builder_4 = root.reborrow().init_pose();
+                builder_4.set_x((value.pose).x);
+                let mut builder_5 = builder_4.reborrow().init_frame();
+                builder_5.set_id(((value.pose).frame).id);
+                builder_5.set_name(((value.pose).frame).name.as_str());
+                if let Some(value_6) = ((value.pose).armed).as_ref() {
+                    builder_4.reborrow().init_armed().set_value(*value_6);
+                }
+                if let Some(value_7) = (value.calibration).as_ref() {
+                    let mut builder_8 = root.reborrow().init_calibration();
+                    builder_8.set_gain(*&(value_7).gain);
                 }
                 root.set_digest(value.digest.as_ref());
                 root.set_raw(value.raw.as_ref());
-                let mut list_7 = root.reborrow().init_gains(3);
-                for (idx_8, value_9) in (value.gains).iter().enumerate() {
-                    list_7.set(idx_8 as u32, *value_9);
+                let mut list_9 = root.reborrow().init_gains(3);
+                for (idx_10, value_11) in (value.gains).iter().enumerate() {
+                    list_9.set(idx_10 as u32, *value_11);
                 }
-                let mut list_10 = root
+                let mut list_12 = root
                     .reborrow()
                     .init_readings(
                         u32::try_from((value.readings).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_11, value_12) in (value.readings).iter().enumerate() {
-                    list_10.set(idx_11 as u32, *value_12);
+                for (idx_13, value_14) in (value.readings).iter().enumerate() {
+                    list_12.set(idx_13 as u32, *value_14);
                 }
-                let mut list_13 = root
+                let mut list_15 = root
                     .reborrow()
                     .init_names(
                         u32::try_from((value.names).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_14, value_15) in (value.names).iter().enumerate() {
-                    list_13.set(idx_14 as u32, value_15.as_str());
+                for (idx_16, value_17) in (value.names).iter().enumerate() {
+                    list_15.set(idx_16 as u32, value_17.as_str());
                 }
-                let mut list_16 = root
+                let mut list_18 = root
                     .reborrow()
                     .init_chunks(
                         u32::try_from((value.chunks).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_17, value_18) in (value.chunks).iter().enumerate() {
-                    list_16.set(idx_17 as u32, value_18.as_ref());
+                for (idx_19, value_20) in (value.chunks).iter().enumerate() {
+                    list_18.set(idx_19 as u32, value_20.as_ref());
                 }
-                if let Some(value_19) = (value.limits).as_ref() {
-                    let mut list_20 = root
+                if let Some(value_21) = (value.limits).as_ref() {
+                    let mut list_22 = root
                         .reborrow()
                         .init_limits(
-                            u32::try_from((value_19).len())
+                            u32::try_from((value_21).len())
                                 .expect("list length exceeds u32::MAX"),
                         );
-                    for (idx_21, value_22) in (value_19).iter().enumerate() {
-                        list_20.set(idx_21 as u32, *value_22);
+                    for (idx_23, value_24) in (value_21).iter().enumerate() {
+                        list_22.set(idx_23 as u32, *value_24);
                     }
                 }
-                let mut list_23 = root
+                let mut list_25 = root
                     .reborrow()
                     .init_points(
                         u32::try_from((value.points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_24, element_25) in (value.points).iter().enumerate() {
-                    let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                    builder_26.set_x(element_25.x);
-                    builder_26.set_tag(element_25.tag.as_str());
-                    if let Some(value_27) = (element_25.note).as_ref() {
-                        builder_26.set_note(value_27.as_str());
+                for (idx_26, element_27) in (value.points).iter().enumerate() {
+                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                    builder_28.set_x(element_27.x);
+                    builder_28.set_tag(element_27.tag.as_str());
+                    if let Some(value_29) = (element_27.note).as_ref() {
+                        builder_28.set_note(value_29.as_str());
+                    }
+                    if let Some(value_30) = (element_27.retries).as_ref() {
+                        builder_28.reborrow().init_retries().set_value(*value_30);
                     }
                 }
             }
@@ -17695,7 +18035,23 @@ pub mod rich_service {
         } else {
             None
         };
-        let reader_11 = root
+        let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+            let wrapper_12 = root
+                .reborrow()
+                .get_max_effort()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock rich_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "max_effort", context, source),
+                    )
+                })?;
+            let max_effort_13 = wrapper_12.get_value();
+            Some(max_effort_13)
+        } else {
+            None
+        };
+        let reader_14 = root
             .reborrow()
             .get_pose()
             .map_err(|source| {
@@ -17705,8 +18061,8 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "pose", context, source),
                 )
             })?;
-        let x_12 = reader_11.reborrow().get_x();
-        let reader_13 = reader_11
+        let x_15 = reader_14.reborrow().get_x();
+        let reader_16 = reader_14
             .reborrow()
             .get_frame()
             .map_err(|source| {
@@ -17716,8 +18072,8 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "frame", context, source),
                 )
             })?;
-        let id_14 = reader_13.reborrow().get_id();
-        let text_16 = reader_13
+        let id_17 = reader_16.reborrow().get_id();
+        let text_19 = reader_16
             .reborrow()
             .get_name()
             .map_err(|source| {
@@ -17727,7 +18083,7 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "name", context, source),
                 )
             })?;
-        let name_15 = text_16
+        let name_18 = text_19
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -17737,16 +18093,33 @@ pub mod rich_service {
                 )
             })?
             .to_owned();
-        let frame_17 = RichServicePoseFrame {
-            id: id_14,
-            name: name_15,
+        let frame_20 = RichServicePoseFrame {
+            id: id_17,
+            name: name_18,
         };
-        let pose_18 = RichServicePose {
-            x: x_12,
-            frame: frame_17,
+        let armed_opt_21 = if reader_14.reborrow().has_armed() {
+            let wrapper_22 = reader_14
+                .reborrow()
+                .get_armed()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock rich_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "armed", context, source),
+                    )
+                })?;
+            let armed_23 = wrapper_22.get_value();
+            Some(armed_23)
+        } else {
+            None
         };
-        let calibration_opt_19 = if root.reborrow().has_calibration() {
-            let reader_20 = root
+        let pose_24 = RichServicePose {
+            x: x_15,
+            frame: frame_20,
+            armed: armed_opt_21,
+        };
+        let calibration_opt_25 = if root.reborrow().has_calibration() {
+            let reader_26 = root
                 .reborrow()
                 .get_calibration()
                 .map_err(|source| {
@@ -17756,15 +18129,15 @@ pub mod rich_service {
                         format!("field '{}' in {}: {}", "calibration", context, source),
                     )
                 })?;
-            let gain_21 = reader_20.reborrow().get_gain();
-            let calibration_22 = RichServiceCalibration {
-                gain: gain_21,
+            let gain_27 = reader_26.reborrow().get_gain();
+            let calibration_28 = RichServiceCalibration {
+                gain: gain_27,
             };
-            Some(calibration_22)
+            Some(calibration_28)
         } else {
             None
         };
-        let data_23 = root
+        let data_29 = root
             .reborrow()
             .get_digest()
             .map_err(|source| {
@@ -17774,8 +18147,8 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "digest", context, source),
                 )
             })?;
-        if data_23.len() as usize != 4 {
-            let actual = data_23.len() as usize;
+        if data_29.len() as usize != 4 {
+            let actual = data_29.len() as usize;
             return Err(
                 crate::Error::Deserialization(
                     format!(
@@ -17785,12 +18158,12 @@ pub mod rich_service {
                 ),
             );
         }
-        let mut bytes_25 = [0u8; 4];
-        for (idx, byte) in data_23.iter().enumerate() {
-            bytes_25[idx] = *byte;
+        let mut bytes_31 = [0u8; 4];
+        for (idx, byte) in data_29.iter().enumerate() {
+            bytes_31[idx] = *byte;
         }
-        let digest_24 = bytes_25;
-        let data_26 = root
+        let digest_30 = bytes_31;
+        let data_32 = root
             .reborrow()
             .get_raw()
             .map_err(|source| {
@@ -17800,8 +18173,8 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "raw", context, source),
                 )
             })?;
-        let raw_27 = data_26.to_vec();
-        let list_28 = root
+        let raw_33 = data_32.to_vec();
+        let list_34 = root
             .reborrow()
             .get_gains()
             .map_err(|source| {
@@ -17811,8 +18184,8 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "gains", context, source),
                 )
             })?;
-        if list_28.len() as usize != 3 {
-            let actual = list_28.len() as usize;
+        if list_34.len() as usize != 3 {
+            let actual = list_34.len() as usize;
             return Err(
                 crate::Error::Deserialization(
                     format!(
@@ -17822,11 +18195,11 @@ pub mod rich_service {
                 ),
             );
         }
-        let mut gains_29: [f32; 3] = [f32::default(); 3];
-        for (idx, element) in list_28.iter().enumerate() {
-            gains_29[idx] = element;
+        let mut gains_35: [f32; 3] = [f32::default(); 3];
+        for (idx, element) in list_34.iter().enumerate() {
+            gains_35[idx] = element;
         }
-        let list_30 = root
+        let list_36 = root
             .reborrow()
             .get_readings()
             .map_err(|source| {
@@ -17836,8 +18209,8 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "readings", context, source),
                 )
             })?;
-        let readings_31 = list_30.iter().collect::<Vec<i16>>();
-        let list_32 = root
+        let readings_37 = list_36.iter().collect::<Vec<i16>>();
+        let list_38 = root
             .reborrow()
             .get_names()
             .map_err(|source| {
@@ -17847,7 +18220,7 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "names", context, source),
                 )
             })?;
-        let names_33 = list_32
+        let names_39 = list_38
             .iter()
             .map(|element| {
                 (element
@@ -17866,7 +18239,7 @@ pub mod rich_service {
                     })
             })
             .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-        let list_34 = root
+        let list_40 = root
             .reborrow()
             .get_chunks()
             .map_err(|source| {
@@ -17876,7 +18249,7 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "chunks", context, source),
                 )
             })?;
-        let chunks_35 = list_34
+        let chunks_41 = list_40
             .iter()
             .map(|element| {
                 (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -17889,8 +18262,8 @@ pub mod rich_service {
                     })
             })
             .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-        let limits_opt_36 = if root.reborrow().has_limits() {
-            let list_37 = root
+        let limits_opt_42 = if root.reborrow().has_limits() {
+            let list_43 = root
                 .reborrow()
                 .get_limits()
                 .map_err(|source| {
@@ -17900,12 +18273,12 @@ pub mod rich_service {
                         format!("field '{}' in {}: {}", "limits", context, source),
                     )
                 })?;
-            let limits_38 = list_37.iter().collect::<Vec<f64>>();
-            Some(limits_38)
+            let limits_44 = list_43.iter().collect::<Vec<f64>>();
+            Some(limits_44)
         } else {
             None
         };
-        let list_39 = root
+        let list_45 = root
             .reborrow()
             .get_points()
             .map_err(|source| {
@@ -17915,10 +18288,10 @@ pub mod rich_service {
                     format!("field '{}' in {}: {}", "points", context, source),
                 )
             })?;
-        let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-        for element_42 in list_39.iter() {
-            let x_43 = element_42.reborrow().get_x();
-            let text_45 = element_42
+        let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+        for element_48 in list_45.iter() {
+            let x_49 = element_48.reborrow().get_x();
+            let text_51 = element_48
                 .reborrow()
                 .get_tag()
                 .map_err(|source| {
@@ -17928,7 +18301,7 @@ pub mod rich_service {
                         format!("field '{}' in {}: {}", "tag", context, source),
                     )
                 })?;
-            let tag_44 = text_45
+            let tag_50 = text_51
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -17938,8 +18311,8 @@ pub mod rich_service {
                     )
                 })?
                 .to_owned();
-            let note_opt_46 = if element_42.reborrow().has_note() {
-                let text_48 = element_42
+            let note_opt_52 = if element_48.reborrow().has_note() {
+                let text_54 = element_48
                     .reborrow()
                     .get_note()
                     .map_err(|source| {
@@ -17949,7 +18322,7 @@ pub mod rich_service {
                             format!("field '{}' in {}: {}", "note", context, source),
                         )
                     })?;
-                let note_47 = text_48
+                let note_53 = text_54
                     .to_str()
                     .map_err(|source| {
                         #[allow(clippy::all)]
@@ -17959,34 +18332,52 @@ pub mod rich_service {
                         )
                     })?
                     .to_owned();
-                Some(note_47)
+                Some(note_53)
             } else {
                 None
             };
-            result_40
+            let retries_opt_55 = if element_48.reborrow().has_retries() {
+                let wrapper_56 = element_48
+                    .reborrow()
+                    .get_retries()
+                    .map_err(|source| {
+                        #[allow(clippy::all)]
+                        let context = String::from("mock rich_service request");
+                        crate::Error::Deserialization(
+                            format!("field '{}' in {}: {}", "retries", context, source),
+                        )
+                    })?;
+                let retries_57 = wrapper_56.get_value();
+                Some(retries_57)
+            } else {
+                None
+            };
+            result_46
                 .push(RichServicePointsItem {
-                    x: x_43,
-                    tag: tag_44,
-                    note: note_opt_46,
+                    x: x_49,
+                    tag: tag_50,
+                    note: note_opt_52,
+                    retries: retries_opt_55,
                 });
         }
-        let points_41 = result_40;
+        let points_47 = result_46;
         Ok(Request {
             max_speed: max_speed_0,
             type_: type_1,
             payload: payload_3,
             stamp: stamp_5,
             note: note_opt_8,
-            pose: pose_18,
-            calibration: calibration_opt_19,
-            digest: digest_24,
-            raw: raw_27,
-            gains: gains_29,
-            readings: readings_31,
-            names: names_33,
-            chunks: chunks_35,
-            limits: limits_opt_36,
-            points: points_41,
+            max_effort: max_effort_opt_11,
+            pose: pose_24,
+            calibration: calibration_opt_25,
+            digest: digest_30,
+            raw: raw_33,
+            gains: gains_35,
+            readings: readings_37,
+            names: names_39,
+            chunks: chunks_41,
+            limits: limits_opt_42,
+            points: points_47,
         })
     }
     fn serialize_response(value: &ResponseData) -> crate::Result<peppylib::Payload> {
@@ -18007,71 +18398,80 @@ pub mod rich_service {
                 if let Some(value_2) = (value.note).as_ref() {
                     root.set_note(value_2.as_str());
                 }
-                let mut builder_3 = root.reborrow().init_pose();
-                builder_3.set_x((value.pose).x);
-                let mut builder_4 = builder_3.reborrow().init_frame();
-                builder_4.set_id(((value.pose).frame).id);
-                builder_4.set_name(((value.pose).frame).name.as_str());
-                if let Some(value_5) = (value.calibration).as_ref() {
-                    let mut builder_6 = root.reborrow().init_calibration();
-                    builder_6.set_gain(*&(value_5).gain);
+                if let Some(value_3) = (value.max_effort).as_ref() {
+                    root.reborrow().init_max_effort().set_value(*value_3);
+                }
+                let mut builder_4 = root.reborrow().init_pose();
+                builder_4.set_x((value.pose).x);
+                let mut builder_5 = builder_4.reborrow().init_frame();
+                builder_5.set_id(((value.pose).frame).id);
+                builder_5.set_name(((value.pose).frame).name.as_str());
+                if let Some(value_6) = ((value.pose).armed).as_ref() {
+                    builder_4.reborrow().init_armed().set_value(*value_6);
+                }
+                if let Some(value_7) = (value.calibration).as_ref() {
+                    let mut builder_8 = root.reborrow().init_calibration();
+                    builder_8.set_gain(*&(value_7).gain);
                 }
                 root.set_digest(value.digest.as_ref());
                 root.set_raw(value.raw.as_ref());
-                let mut list_7 = root.reborrow().init_gains(3);
-                for (idx_8, value_9) in (value.gains).iter().enumerate() {
-                    list_7.set(idx_8 as u32, *value_9);
+                let mut list_9 = root.reborrow().init_gains(3);
+                for (idx_10, value_11) in (value.gains).iter().enumerate() {
+                    list_9.set(idx_10 as u32, *value_11);
                 }
-                let mut list_10 = root
+                let mut list_12 = root
                     .reborrow()
                     .init_readings(
                         u32::try_from((value.readings).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_11, value_12) in (value.readings).iter().enumerate() {
-                    list_10.set(idx_11 as u32, *value_12);
+                for (idx_13, value_14) in (value.readings).iter().enumerate() {
+                    list_12.set(idx_13 as u32, *value_14);
                 }
-                let mut list_13 = root
+                let mut list_15 = root
                     .reborrow()
                     .init_names(
                         u32::try_from((value.names).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_14, value_15) in (value.names).iter().enumerate() {
-                    list_13.set(idx_14 as u32, value_15.as_str());
+                for (idx_16, value_17) in (value.names).iter().enumerate() {
+                    list_15.set(idx_16 as u32, value_17.as_str());
                 }
-                let mut list_16 = root
+                let mut list_18 = root
                     .reborrow()
                     .init_chunks(
                         u32::try_from((value.chunks).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_17, value_18) in (value.chunks).iter().enumerate() {
-                    list_16.set(idx_17 as u32, value_18.as_ref());
+                for (idx_19, value_20) in (value.chunks).iter().enumerate() {
+                    list_18.set(idx_19 as u32, value_20.as_ref());
                 }
-                if let Some(value_19) = (value.limits).as_ref() {
-                    let mut list_20 = root
+                if let Some(value_21) = (value.limits).as_ref() {
+                    let mut list_22 = root
                         .reborrow()
                         .init_limits(
-                            u32::try_from((value_19).len())
+                            u32::try_from((value_21).len())
                                 .expect("list length exceeds u32::MAX"),
                         );
-                    for (idx_21, value_22) in (value_19).iter().enumerate() {
-                        list_20.set(idx_21 as u32, *value_22);
+                    for (idx_23, value_24) in (value_21).iter().enumerate() {
+                        list_22.set(idx_23 as u32, *value_24);
                     }
                 }
-                let mut list_23 = root
+                let mut list_25 = root
                     .reborrow()
                     .init_points(
                         u32::try_from((value.points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_24, element_25) in (value.points).iter().enumerate() {
-                    let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                    builder_26.set_x(element_25.x);
-                    builder_26.set_tag(element_25.tag.as_str());
-                    if let Some(value_27) = (element_25.note).as_ref() {
-                        builder_26.set_note(value_27.as_str());
+                for (idx_26, element_27) in (value.points).iter().enumerate() {
+                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                    builder_28.set_x(element_27.x);
+                    builder_28.set_tag(element_27.tag.as_str());
+                    if let Some(value_29) = (element_27.note).as_ref() {
+                        builder_28.set_note(value_29.as_str());
+                    }
+                    if let Some(value_30) = (element_27.retries).as_ref() {
+                        builder_28.reborrow().init_retries().set_value(*value_30);
                     }
                 }
             }
@@ -18227,71 +18627,80 @@ pub mod rich_action {
                 if let Some(value_2) = (value.note).as_ref() {
                     root.set_note(value_2.as_str());
                 }
-                let mut builder_3 = root.reborrow().init_pose();
-                builder_3.set_x((value.pose).x);
-                let mut builder_4 = builder_3.reborrow().init_frame();
-                builder_4.set_id(((value.pose).frame).id);
-                builder_4.set_name(((value.pose).frame).name.as_str());
-                if let Some(value_5) = (value.calibration).as_ref() {
-                    let mut builder_6 = root.reborrow().init_calibration();
-                    builder_6.set_gain(*&(value_5).gain);
+                if let Some(value_3) = (value.max_effort).as_ref() {
+                    root.reborrow().init_max_effort().set_value(*value_3);
+                }
+                let mut builder_4 = root.reborrow().init_pose();
+                builder_4.set_x((value.pose).x);
+                let mut builder_5 = builder_4.reborrow().init_frame();
+                builder_5.set_id(((value.pose).frame).id);
+                builder_5.set_name(((value.pose).frame).name.as_str());
+                if let Some(value_6) = ((value.pose).armed).as_ref() {
+                    builder_4.reborrow().init_armed().set_value(*value_6);
+                }
+                if let Some(value_7) = (value.calibration).as_ref() {
+                    let mut builder_8 = root.reborrow().init_calibration();
+                    builder_8.set_gain(*&(value_7).gain);
                 }
                 root.set_digest(value.digest.as_ref());
                 root.set_raw(value.raw.as_ref());
-                let mut list_7 = root.reborrow().init_gains(3);
-                for (idx_8, value_9) in (value.gains).iter().enumerate() {
-                    list_7.set(idx_8 as u32, *value_9);
+                let mut list_9 = root.reborrow().init_gains(3);
+                for (idx_10, value_11) in (value.gains).iter().enumerate() {
+                    list_9.set(idx_10 as u32, *value_11);
                 }
-                let mut list_10 = root
+                let mut list_12 = root
                     .reborrow()
                     .init_readings(
                         u32::try_from((value.readings).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_11, value_12) in (value.readings).iter().enumerate() {
-                    list_10.set(idx_11 as u32, *value_12);
+                for (idx_13, value_14) in (value.readings).iter().enumerate() {
+                    list_12.set(idx_13 as u32, *value_14);
                 }
-                let mut list_13 = root
+                let mut list_15 = root
                     .reborrow()
                     .init_names(
                         u32::try_from((value.names).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_14, value_15) in (value.names).iter().enumerate() {
-                    list_13.set(idx_14 as u32, value_15.as_str());
+                for (idx_16, value_17) in (value.names).iter().enumerate() {
+                    list_15.set(idx_16 as u32, value_17.as_str());
                 }
-                let mut list_16 = root
+                let mut list_18 = root
                     .reborrow()
                     .init_chunks(
                         u32::try_from((value.chunks).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_17, value_18) in (value.chunks).iter().enumerate() {
-                    list_16.set(idx_17 as u32, value_18.as_ref());
+                for (idx_19, value_20) in (value.chunks).iter().enumerate() {
+                    list_18.set(idx_19 as u32, value_20.as_ref());
                 }
-                if let Some(value_19) = (value.limits).as_ref() {
-                    let mut list_20 = root
+                if let Some(value_21) = (value.limits).as_ref() {
+                    let mut list_22 = root
                         .reborrow()
                         .init_limits(
-                            u32::try_from((value_19).len())
+                            u32::try_from((value_21).len())
                                 .expect("list length exceeds u32::MAX"),
                         );
-                    for (idx_21, value_22) in (value_19).iter().enumerate() {
-                        list_20.set(idx_21 as u32, *value_22);
+                    for (idx_23, value_24) in (value_21).iter().enumerate() {
+                        list_22.set(idx_23 as u32, *value_24);
                     }
                 }
-                let mut list_23 = root
+                let mut list_25 = root
                     .reborrow()
                     .init_points(
                         u32::try_from((value.points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_24, element_25) in (value.points).iter().enumerate() {
-                    let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                    builder_26.set_x(element_25.x);
-                    builder_26.set_tag(element_25.tag.as_str());
-                    if let Some(value_27) = (element_25.note).as_ref() {
-                        builder_26.set_note(value_27.as_str());
+                for (idx_26, element_27) in (value.points).iter().enumerate() {
+                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                    builder_28.set_x(element_27.x);
+                    builder_28.set_tag(element_27.tag.as_str());
+                    if let Some(value_29) = (element_27.note).as_ref() {
+                        builder_28.set_note(value_29.as_str());
+                    }
+                    if let Some(value_30) = (element_27.retries).as_ref() {
+                        builder_28.reborrow().init_retries().set_value(*value_30);
                     }
                 }
             }
@@ -18441,71 +18850,80 @@ pub mod rich_states {
                 if let Some(value_2) = (value.note).as_ref() {
                     root.set_note(value_2.as_str());
                 }
-                let mut builder_3 = root.reborrow().init_pose();
-                builder_3.set_x((value.pose).x);
-                let mut builder_4 = builder_3.reborrow().init_frame();
-                builder_4.set_id(((value.pose).frame).id);
-                builder_4.set_name(((value.pose).frame).name.as_str());
-                if let Some(value_5) = (value.calibration).as_ref() {
-                    let mut builder_6 = root.reborrow().init_calibration();
-                    builder_6.set_gain(*&(value_5).gain);
+                if let Some(value_3) = (value.max_effort).as_ref() {
+                    root.reborrow().init_max_effort().set_value(*value_3);
+                }
+                let mut builder_4 = root.reborrow().init_pose();
+                builder_4.set_x((value.pose).x);
+                let mut builder_5 = builder_4.reborrow().init_frame();
+                builder_5.set_id(((value.pose).frame).id);
+                builder_5.set_name(((value.pose).frame).name.as_str());
+                if let Some(value_6) = ((value.pose).armed).as_ref() {
+                    builder_4.reborrow().init_armed().set_value(*value_6);
+                }
+                if let Some(value_7) = (value.calibration).as_ref() {
+                    let mut builder_8 = root.reborrow().init_calibration();
+                    builder_8.set_gain(*&(value_7).gain);
                 }
                 root.set_digest(value.digest.as_ref());
                 root.set_raw(value.raw.as_ref());
-                let mut list_7 = root.reborrow().init_gains(3);
-                for (idx_8, value_9) in (value.gains).iter().enumerate() {
-                    list_7.set(idx_8 as u32, *value_9);
+                let mut list_9 = root.reborrow().init_gains(3);
+                for (idx_10, value_11) in (value.gains).iter().enumerate() {
+                    list_9.set(idx_10 as u32, *value_11);
                 }
-                let mut list_10 = root
+                let mut list_12 = root
                     .reborrow()
                     .init_readings(
                         u32::try_from((value.readings).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_11, value_12) in (value.readings).iter().enumerate() {
-                    list_10.set(idx_11 as u32, *value_12);
+                for (idx_13, value_14) in (value.readings).iter().enumerate() {
+                    list_12.set(idx_13 as u32, *value_14);
                 }
-                let mut list_13 = root
+                let mut list_15 = root
                     .reborrow()
                     .init_names(
                         u32::try_from((value.names).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_14, value_15) in (value.names).iter().enumerate() {
-                    list_13.set(idx_14 as u32, value_15.as_str());
+                for (idx_16, value_17) in (value.names).iter().enumerate() {
+                    list_15.set(idx_16 as u32, value_17.as_str());
                 }
-                let mut list_16 = root
+                let mut list_18 = root
                     .reborrow()
                     .init_chunks(
                         u32::try_from((value.chunks).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_17, value_18) in (value.chunks).iter().enumerate() {
-                    list_16.set(idx_17 as u32, value_18.as_ref());
+                for (idx_19, value_20) in (value.chunks).iter().enumerate() {
+                    list_18.set(idx_19 as u32, value_20.as_ref());
                 }
-                if let Some(value_19) = (value.limits).as_ref() {
-                    let mut list_20 = root
+                if let Some(value_21) = (value.limits).as_ref() {
+                    let mut list_22 = root
                         .reborrow()
                         .init_limits(
-                            u32::try_from((value_19).len())
+                            u32::try_from((value_21).len())
                                 .expect("list length exceeds u32::MAX"),
                         );
-                    for (idx_21, value_22) in (value_19).iter().enumerate() {
-                        list_20.set(idx_21 as u32, *value_22);
+                    for (idx_23, value_24) in (value_21).iter().enumerate() {
+                        list_22.set(idx_23 as u32, *value_24);
                     }
                 }
-                let mut list_23 = root
+                let mut list_25 = root
                     .reborrow()
                     .init_points(
                         u32::try_from((value.points).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_24, element_25) in (value.points).iter().enumerate() {
-                    let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                    builder_26.set_x(element_25.x);
-                    builder_26.set_tag(element_25.tag.as_str());
-                    if let Some(value_27) = (element_25.note).as_ref() {
-                        builder_26.set_note(value_27.as_str());
+                for (idx_26, element_27) in (value.points).iter().enumerate() {
+                    let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                    builder_28.set_x(element_27.x);
+                    builder_28.set_tag(element_27.tag.as_str());
+                    if let Some(value_29) = (element_27.note).as_ref() {
+                        builder_28.set_note(value_29.as_str());
+                    }
+                    if let Some(value_30) = (element_27.retries).as_ref() {
+                        builder_28.reborrow().init_retries().set_value(*value_30);
                     }
                 }
             }
@@ -18579,6 +18997,7 @@ pub struct MessagePoseFrame {
 pub struct MessagePose {
     pub x: f64,
     pub frame: MessagePoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -18591,6 +19010,7 @@ pub struct MessagePointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -18600,6 +19020,7 @@ pub struct Message {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: MessagePose,
     pub calibration: Option<MessageCalibration>,
     pub digest: [u8; 4],
@@ -18701,7 +19122,23 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures observe rich_stream");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -18711,8 +19148,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -18722,8 +19159,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -18733,7 +19170,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -18743,16 +19180,33 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
             )
         })?
         .to_owned();
-    let frame_17 = MessagePoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = MessagePoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = MessagePose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures observe rich_stream");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = MessagePose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -18762,15 +19216,15 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = MessageCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = MessageCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -18780,8 +19234,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -18791,12 +19245,12 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -18806,8 +19260,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -18817,8 +19271,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -18828,11 +19282,11 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -18842,8 +19296,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -18853,7 +19307,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -18870,7 +19324,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -18880,7 +19334,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -18893,8 +19347,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -18904,12 +19358,12 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -18919,10 +19373,10 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -18932,7 +19386,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -18942,8 +19396,8 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -18953,7 +19407,7 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -18963,34 +19417,52 @@ fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("fixtures observe rich_stream");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(MessagePointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(Message {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 
@@ -19056,71 +19528,80 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
             if let Some(value_2) = (value.note).as_ref() {
                 root.set_note(value_2.as_str());
             }
-            let mut builder_3 = root.reborrow().init_pose();
-            builder_3.set_x((value.pose).x);
-            let mut builder_4 = builder_3.reborrow().init_frame();
-            builder_4.set_id(((value.pose).frame).id);
-            builder_4.set_name(((value.pose).frame).name.as_str());
-            if let Some(value_5) = (value.calibration).as_ref() {
-                let mut builder_6 = root.reborrow().init_calibration();
-                builder_6.set_gain(*&(value_5).gain);
+            if let Some(value_3) = (value.max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_3);
+            }
+            let mut builder_4 = root.reborrow().init_pose();
+            builder_4.set_x((value.pose).x);
+            let mut builder_5 = builder_4.reborrow().init_frame();
+            builder_5.set_id(((value.pose).frame).id);
+            builder_5.set_name(((value.pose).frame).name.as_str());
+            if let Some(value_6) = ((value.pose).armed).as_ref() {
+                builder_4.reborrow().init_armed().set_value(*value_6);
+            }
+            if let Some(value_7) = (value.calibration).as_ref() {
+                let mut builder_8 = root.reborrow().init_calibration();
+                builder_8.set_gain(*&(value_7).gain);
             }
             root.set_digest(value.digest.as_ref());
             root.set_raw(value.raw.as_ref());
-            let mut list_7 = root.reborrow().init_gains(3);
-            for (idx_8, value_9) in (value.gains).iter().enumerate() {
-                list_7.set(idx_8 as u32, *value_9);
+            let mut list_9 = root.reborrow().init_gains(3);
+            for (idx_10, value_11) in (value.gains).iter().enumerate() {
+                list_9.set(idx_10 as u32, *value_11);
             }
-            let mut list_10 = root
+            let mut list_12 = root
                 .reborrow()
                 .init_readings(
                     u32::try_from((value.readings).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_11, value_12) in (value.readings).iter().enumerate() {
-                list_10.set(idx_11 as u32, *value_12);
+            for (idx_13, value_14) in (value.readings).iter().enumerate() {
+                list_12.set(idx_13 as u32, *value_14);
             }
-            let mut list_13 = root
+            let mut list_15 = root
                 .reborrow()
                 .init_names(
                     u32::try_from((value.names).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_14, value_15) in (value.names).iter().enumerate() {
-                list_13.set(idx_14 as u32, value_15.as_str());
+            for (idx_16, value_17) in (value.names).iter().enumerate() {
+                list_15.set(idx_16 as u32, value_17.as_str());
             }
-            let mut list_16 = root
+            let mut list_18 = root
                 .reborrow()
                 .init_chunks(
                     u32::try_from((value.chunks).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_17, value_18) in (value.chunks).iter().enumerate() {
-                list_16.set(idx_17 as u32, value_18.as_ref());
+            for (idx_19, value_20) in (value.chunks).iter().enumerate() {
+                list_18.set(idx_19 as u32, value_20.as_ref());
             }
-            if let Some(value_19) = (value.limits).as_ref() {
-                let mut list_20 = root
+            if let Some(value_21) = (value.limits).as_ref() {
+                let mut list_22 = root
                     .reborrow()
                     .init_limits(
-                        u32::try_from((value_19).len())
+                        u32::try_from((value_21).len())
                             .expect("list length exceeds u32::MAX"),
                     );
-                for (idx_21, value_22) in (value_19).iter().enumerate() {
-                    list_20.set(idx_21 as u32, *value_22);
+                for (idx_23, value_24) in (value_21).iter().enumerate() {
+                    list_22.set(idx_23 as u32, *value_24);
                 }
             }
-            let mut list_23 = root
+            let mut list_25 = root
                 .reborrow()
                 .init_points(
                     u32::try_from((value.points).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_24, element_25) in (value.points).iter().enumerate() {
-                let mut builder_26 = list_23.reborrow().get(idx_24 as u32);
-                builder_26.set_x(element_25.x);
-                builder_26.set_tag(element_25.tag.as_str());
-                if let Some(value_27) = (element_25.note).as_ref() {
-                    builder_26.set_note(value_27.as_str());
+            for (idx_26, element_27) in (value.points).iter().enumerate() {
+                let mut builder_28 = list_25.reborrow().get(idx_26 as u32);
+                builder_28.set_x(element_27.x);
+                builder_28.set_tag(element_27.tag.as_str());
+                if let Some(value_29) = (element_27.note).as_ref() {
+                    builder_28.set_note(value_29.as_str());
+                }
+                if let Some(value_30) = (element_27.retries).as_ref() {
+                    builder_28.reborrow().init_retries().set_value(*value_30);
                 }
             }
         }
@@ -19223,7 +19704,23 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures poll rich_service response");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -19233,8 +19730,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -19244,8 +19741,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -19255,7 +19752,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -19265,16 +19762,33 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
             )
         })?
         .to_owned();
-    let frame_17 = ResponsePoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = ResponsePoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = ResponsePose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures poll rich_service response");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = ResponsePose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -19284,15 +19798,15 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = ResponseCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = ResponseCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -19302,8 +19816,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -19313,12 +19827,12 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -19328,8 +19842,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -19339,8 +19853,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -19350,11 +19864,11 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -19364,8 +19878,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -19375,7 +19889,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -19392,7 +19906,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -19402,7 +19916,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -19415,8 +19929,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -19426,12 +19940,12 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -19441,10 +19955,10 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -19454,7 +19968,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -19464,8 +19978,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -19475,7 +19989,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -19485,34 +19999,52 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("fixtures poll rich_service response");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(ResponsePointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(Response {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 
@@ -19535,6 +20067,7 @@ pub struct FeedbackPoseFrame {
 pub struct FeedbackPose {
     pub x: f64,
     pub frame: FeedbackPoseFrame,
+    pub armed: Option<bool>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -19547,6 +20080,7 @@ pub struct FeedbackPointsItem {
     pub x: f32,
     pub tag: String,
     pub note: Option<String>,
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -19556,6 +20090,7 @@ pub struct Feedback {
     pub payload: Vec<u8>,
     pub stamp: std::time::SystemTime,
     pub note: Option<String>,
+    pub max_effort: Option<f64>,
     pub pose: FeedbackPose,
     pub calibration: Option<FeedbackCalibration>,
     pub digest: [u8; 4],
@@ -19804,7 +20339,23 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
     } else {
         None
     };
-    let reader_11 = root
+    let max_effort_opt_11 = if root.reborrow().has_max_effort() {
+        let wrapper_12 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures rich_action feedback");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_13 = wrapper_12.get_value();
+        Some(max_effort_13)
+    } else {
+        None
+    };
+    let reader_14 = root
         .reborrow()
         .get_pose()
         .map_err(|source| {
@@ -19814,8 +20365,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let x_12 = reader_11.reborrow().get_x();
-    let reader_13 = reader_11
+    let x_15 = reader_14.reborrow().get_x();
+    let reader_16 = reader_14
         .reborrow()
         .get_frame()
         .map_err(|source| {
@@ -19825,8 +20376,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "frame", context, source),
             )
         })?;
-    let id_14 = reader_13.reborrow().get_id();
-    let text_16 = reader_13
+    let id_17 = reader_16.reborrow().get_id();
+    let text_19 = reader_16
         .reborrow()
         .get_name()
         .map_err(|source| {
@@ -19836,7 +20387,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "name", context, source),
             )
         })?;
-    let name_15 = text_16
+    let name_18 = text_19
         .to_str()
         .map_err(|source| {
             #[allow(clippy::all)]
@@ -19846,16 +20397,33 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
             )
         })?
         .to_owned();
-    let frame_17 = FeedbackPoseFrame {
-        id: id_14,
-        name: name_15,
+    let frame_20 = FeedbackPoseFrame {
+        id: id_17,
+        name: name_18,
     };
-    let pose_18 = FeedbackPose {
-        x: x_12,
-        frame: frame_17,
+    let armed_opt_21 = if reader_14.reborrow().has_armed() {
+        let wrapper_22 = reader_14
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("fixtures rich_action feedback");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_23 = wrapper_22.get_value();
+        Some(armed_23)
+    } else {
+        None
     };
-    let calibration_opt_19 = if root.reborrow().has_calibration() {
-        let reader_20 = root
+    let pose_24 = FeedbackPose {
+        x: x_15,
+        frame: frame_20,
+        armed: armed_opt_21,
+    };
+    let calibration_opt_25 = if root.reborrow().has_calibration() {
+        let reader_26 = root
             .reborrow()
             .get_calibration()
             .map_err(|source| {
@@ -19865,15 +20433,15 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                     format!("field '{}' in {}: {}", "calibration", context, source),
                 )
             })?;
-        let gain_21 = reader_20.reborrow().get_gain();
-        let calibration_22 = FeedbackCalibration {
-            gain: gain_21,
+        let gain_27 = reader_26.reborrow().get_gain();
+        let calibration_28 = FeedbackCalibration {
+            gain: gain_27,
         };
-        Some(calibration_22)
+        Some(calibration_28)
     } else {
         None
     };
-    let data_23 = root
+    let data_29 = root
         .reborrow()
         .get_digest()
         .map_err(|source| {
@@ -19883,8 +20451,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "digest", context, source),
             )
         })?;
-    if data_23.len() as usize != 4 {
-        let actual = data_23.len() as usize;
+    if data_29.len() as usize != 4 {
+        let actual = data_29.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -19894,12 +20462,12 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
             ),
         );
     }
-    let mut bytes_25 = [0u8; 4];
-    for (idx, byte) in data_23.iter().enumerate() {
-        bytes_25[idx] = *byte;
+    let mut bytes_31 = [0u8; 4];
+    for (idx, byte) in data_29.iter().enumerate() {
+        bytes_31[idx] = *byte;
     }
-    let digest_24 = bytes_25;
-    let data_26 = root
+    let digest_30 = bytes_31;
+    let data_32 = root
         .reborrow()
         .get_raw()
         .map_err(|source| {
@@ -19909,8 +20477,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "raw", context, source),
             )
         })?;
-    let raw_27 = data_26.to_vec();
-    let list_28 = root
+    let raw_33 = data_32.to_vec();
+    let list_34 = root
         .reborrow()
         .get_gains()
         .map_err(|source| {
@@ -19920,8 +20488,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "gains", context, source),
             )
         })?;
-    if list_28.len() as usize != 3 {
-        let actual = list_28.len() as usize;
+    if list_34.len() as usize != 3 {
+        let actual = list_34.len() as usize;
         return Err(
             crate::Error::Deserialization(
                 format!(
@@ -19931,11 +20499,11 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
             ),
         );
     }
-    let mut gains_29: [f32; 3] = [f32::default(); 3];
-    for (idx, element) in list_28.iter().enumerate() {
-        gains_29[idx] = element;
+    let mut gains_35: [f32; 3] = [f32::default(); 3];
+    for (idx, element) in list_34.iter().enumerate() {
+        gains_35[idx] = element;
     }
-    let list_30 = root
+    let list_36 = root
         .reborrow()
         .get_readings()
         .map_err(|source| {
@@ -19945,8 +20513,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "readings", context, source),
             )
         })?;
-    let readings_31 = list_30.iter().collect::<Vec<i16>>();
-    let list_32 = root
+    let readings_37 = list_36.iter().collect::<Vec<i16>>();
+    let list_38 = root
         .reborrow()
         .get_names()
         .map_err(|source| {
@@ -19956,7 +20524,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "names", context, source),
             )
         })?;
-    let names_33 = list_32
+    let names_39 = list_38
         .iter()
         .map(|element| {
             (element
@@ -19973,7 +20541,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 })
         })
         .collect::<::std::result::Result<Vec<String>, crate::Error>>()?;
-    let list_34 = root
+    let list_40 = root
         .reborrow()
         .get_chunks()
         .map_err(|source| {
@@ -19983,7 +20551,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "chunks", context, source),
             )
         })?;
-    let chunks_35 = list_34
+    let chunks_41 = list_40
         .iter()
         .map(|element| {
             (element.map(|data| data.to_vec()).map_err(|source| source.to_string()))
@@ -19996,8 +20564,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 })
         })
         .collect::<::std::result::Result<Vec<Vec<u8>>, crate::Error>>()?;
-    let limits_opt_36 = if root.reborrow().has_limits() {
-        let list_37 = root
+    let limits_opt_42 = if root.reborrow().has_limits() {
+        let list_43 = root
             .reborrow()
             .get_limits()
             .map_err(|source| {
@@ -20007,12 +20575,12 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                     format!("field '{}' in {}: {}", "limits", context, source),
                 )
             })?;
-        let limits_38 = list_37.iter().collect::<Vec<f64>>();
-        Some(limits_38)
+        let limits_44 = list_43.iter().collect::<Vec<f64>>();
+        Some(limits_44)
     } else {
         None
     };
-    let list_39 = root
+    let list_45 = root
         .reborrow()
         .get_points()
         .map_err(|source| {
@@ -20022,10 +20590,10 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 format!("field '{}' in {}: {}", "points", context, source),
             )
         })?;
-    let mut result_40 = Vec::with_capacity(list_39.len() as usize);
-    for element_42 in list_39.iter() {
-        let x_43 = element_42.reborrow().get_x();
-        let text_45 = element_42
+    let mut result_46 = Vec::with_capacity(list_45.len() as usize);
+    for element_48 in list_45.iter() {
+        let x_49 = element_48.reborrow().get_x();
+        let text_51 = element_48
             .reborrow()
             .get_tag()
             .map_err(|source| {
@@ -20035,7 +20603,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                     format!("field '{}' in {}: {}", "tag", context, source),
                 )
             })?;
-        let tag_44 = text_45
+        let tag_50 = text_51
             .to_str()
             .map_err(|source| {
                 #[allow(clippy::all)]
@@ -20045,8 +20613,8 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                 )
             })?
             .to_owned();
-        let note_opt_46 = if element_42.reborrow().has_note() {
-            let text_48 = element_42
+        let note_opt_52 = if element_48.reborrow().has_note() {
+            let text_54 = element_48
                 .reborrow()
                 .get_note()
                 .map_err(|source| {
@@ -20056,7 +20624,7 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                         format!("field '{}' in {}: {}", "note", context, source),
                     )
                 })?;
-            let note_47 = text_48
+            let note_53 = text_54
                 .to_str()
                 .map_err(|source| {
                     #[allow(clippy::all)]
@@ -20066,34 +20634,52 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
                     )
                 })?
                 .to_owned();
-            Some(note_47)
+            Some(note_53)
         } else {
             None
         };
-        result_40
+        let retries_opt_55 = if element_48.reborrow().has_retries() {
+            let wrapper_56 = element_48
+                .reborrow()
+                .get_retries()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("fixtures rich_action feedback");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "retries", context, source),
+                    )
+                })?;
+            let retries_57 = wrapper_56.get_value();
+            Some(retries_57)
+        } else {
+            None
+        };
+        result_46
             .push(FeedbackPointsItem {
-                x: x_43,
-                tag: tag_44,
-                note: note_opt_46,
+                x: x_49,
+                tag: tag_50,
+                note: note_opt_52,
+                retries: retries_opt_55,
             });
     }
-    let points_41 = result_40;
+    let points_47 = result_46;
     Ok(Feedback {
         max_speed: max_speed_0,
         type_: type_1,
         payload: payload_3,
         stamp: stamp_5,
         note: note_opt_8,
-        pose: pose_18,
-        calibration: calibration_opt_19,
-        digest: digest_24,
-        raw: raw_27,
-        gains: gains_29,
-        readings: readings_31,
-        names: names_33,
-        chunks: chunks_35,
-        limits: limits_opt_36,
-        points: points_41,
+        max_effort: max_effort_opt_11,
+        pose: pose_24,
+        calibration: calibration_opt_25,
+        digest: digest_30,
+        raw: raw_33,
+        gains: gains_35,
+        readings: readings_37,
+        names: names_39,
+        chunks: chunks_41,
+        limits: limits_opt_42,
+        points: points_47,
     })
 }
 
@@ -20349,7 +20935,7 @@ impl Harness {
 ================================================================
 CapnpSchema :: emit_rich_action_feedback_message (key emit_rich_action_feedback, module rich_action_feedback_message)
 ================================================================
-@0xbb569ae7ae1a8147;
+@0xba35441c567e486b;
 
 struct RichActionFeedbackMessage {
   maxSpeed @0 :Float32;
@@ -20357,20 +20943,22 @@ struct RichActionFeedbackMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20384,6 +20972,7 @@ struct RichActionFeedbackMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20392,11 +20981,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: on_next_rich_link_rich_stream_message (key on_next_rich_link_rich_stream, module rich_link_rich_stream_message)
 ================================================================
-@0x85fe58262ca97fd5;
+@0xfb060cb3d49b4cb9;
 
 struct RichLinkRichStreamMessage {
   maxSpeed @0 :Float32;
@@ -20404,20 +21005,22 @@ struct RichLinkRichStreamMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20431,6 +21034,7 @@ struct RichLinkRichStreamMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20439,11 +21043,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: peer_rich_sensor_bus_rich_states_message (key peer_rich_sensor_bus_rich_states, module peer_rich_sensor_bus_rich_states_message)
 ================================================================
-@0xe40dda0819dfe691;
+@0x9b8cb4da7acef025;
 
 struct PeerRichSensorBusRichStatesMessage {
   maxSpeed @0 :Float32;
@@ -20451,20 +21067,22 @@ struct PeerRichSensorBusRichStatesMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20478,6 +21096,7 @@ struct PeerRichSensorBusRichStatesMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20486,11 +21105,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: poll_rich_producer_rich_service_message (key poll_rich_producer_rich_service, module rich_service_message)
 ================================================================
-@0x9be362a4ea2de1b5;
+@0x8bd5b19d62706e99;
 
 struct RichServiceMessage {
   maxSpeed @0 :Float32;
@@ -20498,20 +21129,22 @@ struct RichServiceMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20525,6 +21158,7 @@ struct RichServiceMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20533,11 +21167,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: poll_rich_producer_rich_service_response_message (key poll_rich_producer_rich_service_response, module rich_service_response_message)
 ================================================================
-@0xab2c661d2306f549;
+@0xc309ea550be9fbcd;
 
 struct RichServiceResponseMessage {
   maxSpeed @0 :Float32;
@@ -20545,20 +21191,22 @@ struct RichServiceResponseMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20572,6 +21220,7 @@ struct RichServiceResponseMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20580,11 +21229,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: rich_producer_rich_action_feedback_message (key rich_producer_rich_action_feedback, module rich_producer_rich_action_action_feedback_message)
 ================================================================
-@0xb6b72ac3b73b1d8f;
+@0xc133b3ed0260a093;
 
 struct RichProducerRichActionActionFeedbackMessage {
   maxSpeed @0 :Float32;
@@ -20592,20 +21253,22 @@ struct RichProducerRichActionActionFeedbackMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20619,6 +21282,7 @@ struct RichProducerRichActionActionFeedbackMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20627,11 +21291,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: rich_service_message (key rich_service, module rich_service_message)
 ================================================================
-@0xb8b9d775cdc841b7;
+@0xa74c3f153a2bcf53;
 
 struct RichServiceMessage {
   maxSpeed @0 :Float32;
@@ -20639,20 +21315,22 @@ struct RichServiceMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20666,6 +21344,7 @@ struct RichServiceMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20674,11 +21353,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: rich_service_response_message (key rich_service_response, module rich_service_response_message)
 ================================================================
-@0xd1fabd3d150cdec7;
+@0x86988d0efc8ac283;
 
 struct RichServiceResponseMessage {
   maxSpeed @0 :Float32;
@@ -20686,20 +21377,22 @@ struct RichServiceResponseMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20713,6 +21406,7 @@ struct RichServiceResponseMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
@@ -20721,11 +21415,23 @@ struct Timestamp {
   nsec @1 :UInt32;
 }
 
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
 
 ================================================================
 CapnpSchema :: rich_stream_message (key rich_stream, module rich_stream_message)
 ================================================================
-@0xd17de1d99ec6bbbd;
+@0xbcb3db98ac881f21;
 
 struct RichStreamMessage {
   maxSpeed @0 :Float32;
@@ -20733,20 +21439,22 @@ struct RichStreamMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :PoseStruct;
-  calibration @6 :CalibrationStruct;
-  digest @7 :Data;
-  raw @8 :Data;
-  gains @9 :List(Float32);
-  readings @10 :List(Int16);
-  names @11 :List(Text);
-  chunks @12 :List(Data);
-  limits @13 :List(Float64);
-  points @14 :List(PointsStruct);
+  maxEffort @5 :OptionalFloat64;
+  pose @6 :PoseStruct;
+  calibration @7 :CalibrationStruct;
+  digest @8 :Data;
+  raw @9 :Data;
+  gains @10 :List(Float32);
+  readings @11 :List(Int16);
+  names @12 :List(Text);
+  chunks @13 :List(Data);
+  limits @14 :List(Float64);
+  points @15 :List(PointsStruct);
 
   struct PoseStruct {
     x @0 :Float64;
     frame @1 :FrameStruct;
+    armed @2 :OptionalBool;
 
     struct FrameStruct {
       id @0 :UInt32;
@@ -20760,12 +21468,25 @@ struct RichStreamMessage {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
+    retries @3 :OptionalUInt32;
   }
 }
 
 struct Timestamp {
   sec @0 :Int64;
   nsec @1 :UInt32;
+}
+
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
 }
 
 

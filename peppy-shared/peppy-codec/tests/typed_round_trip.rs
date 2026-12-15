@@ -116,6 +116,21 @@ fn typed_everything(value: &Value) -> Vec<u8> {
         if let Some(seen_at) = optional("seen_at") {
             set_timestamp(root.reborrow().init_seen_at(), stamp(seen_at));
         }
+        if let Some(max_effort) = optional("max_effort") {
+            root.reborrow()
+                .init_max_effort()
+                .set_value(max_effort.as_f64().unwrap());
+        }
+        if let Some(retries) = optional("retries") {
+            root.reborrow()
+                .init_retries()
+                .set_value(retries.as_u64().unwrap() as u32);
+        }
+        if let Some(armed) = optional("armed") {
+            root.reborrow()
+                .init_armed()
+                .set_value(armed.as_bool().unwrap());
+        }
         root.set_checksum(&base64(field("checksum")));
         root.set_pixels(&base64(field("pixels")));
         {
@@ -186,6 +201,12 @@ fn typed_everything(value: &Value) -> Vec<u8> {
                     list.set(index, component.as_f64().unwrap());
                 }
             }
+            if let Some(yaw) = pose.get("yaw") {
+                builder
+                    .reborrow()
+                    .init_yaw()
+                    .set_value(yaw.as_f64().unwrap());
+            }
         }
         {
             let profile = field("profile");
@@ -214,6 +235,18 @@ fn typed_everything(value: &Value) -> Vec<u8> {
                 }
                 if let Some(checked_at) = sample.get("checked_at") {
                     set_timestamp(element.reborrow().init_checked_at(), stamp(checked_at));
+                }
+                if let Some(attempts) = sample.get("attempts") {
+                    element
+                        .reborrow()
+                        .init_attempts()
+                        .set_value(attempts.as_u64().unwrap() as u32);
+                }
+                if let Some(valid) = sample.get("valid") {
+                    element
+                        .reborrow()
+                        .init_valid()
+                        .set_value(valid.as_bool().unwrap());
                 }
             }
         }
@@ -275,6 +308,30 @@ fn assert_everything_round_trips(value: &Value) {
         root.get_pose().unwrap().has_orientation(),
         value["pose"].get("orientation").is_some()
     );
+    assert_eq!(
+        root.has_max_effort()
+            .then(|| root.get_max_effort().unwrap().get_value()),
+        value
+            .get("max_effort")
+            .map(|max_effort| max_effort.as_f64().unwrap())
+    );
+    assert_eq!(
+        root.has_retries()
+            .then(|| u64::from(root.get_retries().unwrap().get_value())),
+        value
+            .get("retries")
+            .map(|retries| retries.as_u64().unwrap())
+    );
+    assert_eq!(
+        root.has_armed()
+            .then(|| root.get_armed().unwrap().get_value()),
+        value.get("armed").map(|armed| armed.as_bool().unwrap())
+    );
+    let pose = root.get_pose().unwrap();
+    assert_eq!(
+        pose.has_yaw().then(|| pose.get_yaw().unwrap().get_value()),
+        value["pose"].get("yaw").map(|yaw| yaw.as_f64().unwrap())
+    );
     let samples = root.get_samples().unwrap();
     assert_eq!(
         samples.len() as usize,
@@ -297,9 +354,26 @@ fn assert_everything_round_trips(value: &Value) {
             (expected.sec, expected.nsec)
         );
         assert_eq!(element.has_checked_at(), sample.get("checked_at").is_some());
+        assert_eq!(
+            element
+                .has_attempts()
+                .then(|| u64::from(element.get_attempts().unwrap().get_value())),
+            sample
+                .get("attempts")
+                .map(|attempts| attempts.as_u64().unwrap())
+        );
+        assert_eq!(
+            element
+                .has_valid()
+                .then(|| element.get_valid().unwrap().get_value()),
+            sample.get("valid").map(|valid| valid.as_bool().unwrap())
+        );
     }
 }
 
+/// Every optional field is present, the optional scalars among them at zero
+/// (`retries`, `pose.yaw`, and `attempts` and `valid` of the second item of
+/// `samples`) and at other values.
 #[test]
 fn everything_with_every_optional_present_matches_the_typed_builder() {
     let value: Value = serde_json::from_str(&fixture("everything.full.json")).expect("json");

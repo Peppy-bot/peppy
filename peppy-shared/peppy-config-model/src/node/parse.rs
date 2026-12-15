@@ -574,11 +574,11 @@ mod tests {
         assert_matches!(parse_error(json5), ParsingError::CannotParseConfig(_));
     }
 
-    /// The refusal of `$optional` on a scalar below the root names where the
-    /// field sits: the path to the root field of the format, then the field
-    /// inside it.
+    /// The refusal of `$optional` on the items of an array below the root
+    /// names where the array sits: the path to the root field of the format,
+    /// then the field inside it.
     #[test]
-    fn an_optional_scalar_in_a_nested_object_is_refused_with_its_path() {
+    fn optional_array_items_in_a_nested_object_are_refused_with_their_path() {
         let json5 = r#"{
             peppy_schema: "node/v1",
             manifest: { name: "pose_node", tag: "v1", description: ["A test node."] },
@@ -588,7 +588,10 @@ mod tests {
                         name: "pose",
                         description: "A test member.",
                         message_format: {
-                            pose: { $type: "object", capture_index: { $type: "u32", $optional: true } },
+                            pose: {
+                                $type: "object",
+                                capture_indices: { $type: "array", $items: { $type: "u32", $optional: true } },
+                            },
                         },
                     }],
                 },
@@ -598,8 +601,8 @@ mod tests {
         let error = parse_error(json5).to_string();
         assert!(
             error.contains(
-                "interfaces.topics.emits[0].message_format.pose: field `capture_index`: \
-                 `$optional` is not supported on a field of type `u32`"
+                "interfaces.topics.emits[0].message_format.pose: field `capture_indices`: \
+                 `$optional` is not supported on array items"
             ),
             "got: {error}"
         );

@@ -225,10 +225,33 @@ def test_the_codec_round_trips_the_canonical_values(arm):
         MessageCodec("broken", {"a": "f65"})
     with pytest.raises(
         ValueError,
-        match=r"not a message format: pose: field `seq`: `\$optional` is not supported "
-        r"on a field of type `u32`",
+        match=r"not a message format: pose: field `seqs`: `\$optional` is not supported "
+        r"on array items",
     ):
-        MessageCodec("nested", {"pose": {"seq": {"$type": "u32", "$optional": True}}})
+        MessageCodec(
+            "nested",
+            {"pose": {"seqs": {"$type": "array", "$items": {"$type": "u32", "$optional": True}}}},
+        )
+
+
+def test_the_codec_carries_an_optional_scalar_present_at_zero_and_absent():
+    codec = MessageCodec(
+        "limits",
+        {
+            "max_effort": {"$type": "f64", "$optional": True},
+            "pose": {"seq": {"$type": "u32", "$optional": True}},
+            "waypoints": {
+                "$type": "array",
+                "$items": {"armed": {"$type": "bool", "$optional": True}},
+            },
+        },
+    )
+    present = {"max_effort": 2.5, "pose": {"seq": 7}, "waypoints": [{"armed": True}]}
+    zero = {"max_effort": 0.0, "pose": {"seq": 0}, "waypoints": [{"armed": False}]}
+    absent = {"pose": {}, "waypoints": [{}]}
+    for value in (present, zero, absent):
+        assert codec.decode(codec.encode(value)) == value
+    assert codec.encode(zero) != codec.encode(absent)
 
 
 def test_a_client_of_a_member_that_the_contract_does_not_declare_is_refused(arm):

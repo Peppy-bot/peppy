@@ -10,7 +10,7 @@ use quote::quote;
 
 /// Generates the statements that read one field into a local and returns
 /// them with the local's name. An optional field reads into an `Option`,
-/// guarded by the field's presence check when its wire type has one.
+/// guarded by the field's presence check.
 pub(super) fn generate_field_reader_statements(
     reader_expr: &TokenStream,
     field_name: &str,
@@ -31,19 +31,18 @@ pub(super) fn generate_field_reader_statements(
     }
 
     let option_ident = names.next(&format!("{field_name}_opt"));
-    let (inner_statements, value_ident) = generate_required_field_reader_statements(
-        reader_expr,
-        field_name,
-        schema,
-        struct_prefix,
-        context_expr,
-        names,
-    )?;
-    if !schema_supports_presence_check(schema) {
-        let mut statements = inner_statements;
-        statements.push(quote!(let #option_ident = Some(#value_ident);));
-        return Ok((statements, option_ident));
-    }
+    let (inner_statements, value_ident) = if schema.optional_scalar().is_some() {
+        generate_optional_scalar_reader(reader_expr, field_name, context_expr, names)
+    } else {
+        generate_required_field_reader_statements(
+            reader_expr,
+            field_name,
+            schema,
+            struct_prefix,
+            context_expr,
+            names,
+        )?
+    };
 
     let has_method = Ident::new(
         &format!("has_{}", sanitize_component(field_name)),
@@ -248,18 +247,27 @@ fn build_pointer_field_read(
     }
 }
 
-fn schema_supports_presence_check(schema: &SchemaType) -> bool {
-    match schema {
-        SchemaType::Type(token) => matches!(
-            token,
-            TypeToken::String | TypeToken::Bytes | TypeToken::Time
+/// Generates the statements that read a present `$optional` scalar: the
+/// value of the wrapper struct that the field points to.
+fn generate_optional_scalar_reader(
+    reader_expr: &TokenStream,
+    field_name: &str,
+    context_expr: &TokenStream,
+    names: &mut NameGenerator,
+) -> (Vec<TokenStream>, Ident) {
+    let wrapper_ident = names.next("wrapper");
+    let value_ident = names.next(field_name);
+    let statements = vec![
+        build_pointer_field_read(
+            &wrapper_ident,
+            reader_expr,
+            &build_getter_ident(field_name),
+            &Literal::string(field_name),
+            context_expr,
         ),
-        SchemaType::Primitive(primitive) => matches!(
-            primitive.kind,
-            TypeToken::String | TypeToken::Bytes | TypeToken::Time
-        ),
-        SchemaType::Array(_) | SchemaType::Object(_) => true,
-    }
+        quote!(let #value_ident = #wrapper_ident.get_value();),
+    ];
+    (statements, value_ident)
 }
 
 fn generate_primitive_reader(
@@ -676,11 +684,11 @@ mod tests {
         combined.to_string()
     }
 
-    /// The format model refuses `$optional` on a scalar at parse time, but a
-    /// format built in code can still carry one. It has no presence check
-    /// on the wire, so the reader wraps the plain value in `Some`.
+    /// An `$optional` scalar is read only when its field has its wrapper
+    /// struct, and its value is the `value` of that struct; an absent one
+    /// reads as `None`.
     #[test]
-    fn optional_field_without_presence_check_reads_into_some() {
+    fn an_optional_scalar_reads_the_value_of_its_wrapper_when_present() {
         let schema = SchemaType::Primitive(config::node::PrimitiveSchema {
             optional: true,
             ..config::node::PrimitiveSchema::of(TypeToken::U32)
@@ -697,13 +705,28 @@ mod tests {
         )
         .unwrap();
 
-        // The `Option` local takes its name before the value it wraps.
+        // The `Option` local takes its name before the values it reads.
         let code = quote! { #( #statements )* }.to_string();
         assert_eq!(value_ident, "count_opt_0");
-        assert_eq!(
-            code,
-            "let count_1 = root . reborrow () . get_count () ; let count_opt_0 = Some (count_1) ;"
-        );
+        let expected = quote! {
+            let count_opt_0 = if root.reborrow().has_count() {
+                let wrapper_1 = root
+                    .reborrow()
+                    .get_count()
+                    .map_err(|source| {
+                        #[allow(clippy::all)]
+                        let context = "TestMsg";
+                        crate::Error::Deserialization(
+                            format!("field '{}' in {}: {}", "count", context, source)
+                        )
+                    })?;
+                let count_2 = wrapper_1.get_value();
+                Some(count_2)
+            } else {
+                None
+            };
+        };
+        assert_eq!(code, expected.to_string());
     }
 
     #[test]

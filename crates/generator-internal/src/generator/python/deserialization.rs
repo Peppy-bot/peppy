@@ -17,7 +17,8 @@ fn capnp_read_expr(reader_var: &str, capnp_name: &str) -> String {
 }
 
 /// Generates the reader statements of one field, wrapping the read in a
-/// presence check when the field is optional.
+/// presence check when the field is optional. An optional scalar reads the
+/// `value` of the wrapper struct its field points to.
 ///
 /// `reader_var` is the pycapnp reader variable (e.g., `"capnp_msg"` or `"reader_0"`).
 /// Returns the variable name holding the deserialized value.
@@ -48,6 +49,9 @@ fn generate_field_reader_statements(
     let var = builder.block(
         &format!("if {reader_var}._has(\"{capnp_name}\"):"),
         |builder| {
+            if schema.optional_scalar().is_some() {
+                return generate_optional_scalar_reader(builder, reader_var, field_name, counter);
+            }
             read_field_value(
                 builder,
                 reader_var,
@@ -206,6 +210,21 @@ fn read_struct_fields(
     field_bindings
 }
 
+/// Binds `value_expr` to a new local named after the field `field_name`,
+/// and returns the local's name.
+fn bind_field_value(
+    builder: &mut PythonCodeBuilder,
+    field_name: &str,
+    value_expr: &str,
+    counter: &mut u32,
+) -> String {
+    let python_name = sanitize_python_identifier(field_name);
+    let idx = next_temp_index(counter);
+    let var = format!("{python_name}_{idx}");
+    builder.line(&format!("{var} = {value_expr}"));
+    var
+}
+
 fn generate_primitive_reader(
     builder: &mut PythonCodeBuilder,
     reader_var: &str,
@@ -213,14 +232,21 @@ fn generate_primitive_reader(
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
-    let python_name = sanitize_python_identifier(field_name);
-    let idx = next_temp_index(counter);
-    let var = format!("{python_name}_{idx}");
-    builder.line(&format!(
-        "{var} = {}",
-        capnp_read_expr(reader_var, &capnp_name)
-    ));
-    var
+    let value_expr = capnp_read_expr(reader_var, &capnp_name);
+    bind_field_value(builder, field_name, &value_expr, counter)
+}
+
+/// Reads the `value` of the wrapper struct that a present `$optional`
+/// scalar points to.
+fn generate_optional_scalar_reader(
+    builder: &mut PythonCodeBuilder,
+    reader_var: &str,
+    field_name: &str,
+    counter: &mut u32,
+) -> String {
+    let capnp_name = sanitize_capnp_field_name(field_name);
+    let value_expr = format!("{}.value", capnp_read_expr(reader_var, &capnp_name));
+    bind_field_value(builder, field_name, &value_expr, counter)
 }
 
 fn generate_time_reader(
@@ -255,14 +281,8 @@ fn generate_array_reader(
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
-    let python_name = sanitize_python_identifier(field_name);
-    let idx = next_temp_index(counter);
-    let var = format!("{python_name}_{idx}");
-    builder.line(&format!(
-        "{var} = {container}({})",
-        capnp_read_expr(reader_var, &capnp_name)
-    ));
-    var
+    let value_expr = format!("{container}({})", capnp_read_expr(reader_var, &capnp_name));
+    bind_field_value(builder, field_name, &value_expr, counter)
 }
 
 fn generate_object_reader(

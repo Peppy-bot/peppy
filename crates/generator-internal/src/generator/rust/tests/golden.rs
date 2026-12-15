@@ -34,10 +34,11 @@ const GOLDEN: GoldenDocument = GoldenDocument {
 
 /// One field of each shape the codec layer reads and writes differently: a
 /// scalar whose name needs normalizing, a string named by a Rust keyword,
-/// bytes, time, an optional primitive, a nested object holding an object, an
-/// optional object, fixed and dynamic `u8` and scalar arrays, text and data
-/// lists, an optional array, and a dynamic array of objects holding an
-/// optional string. A fixed array holds scalars only.
+/// bytes, time, an optional primitive, an optional scalar, a nested object
+/// holding an object and an optional scalar, an optional object, fixed and
+/// dynamic `u8` and scalar arrays, text and data lists, an optional array,
+/// and a dynamic array of objects holding an optional string and an optional
+/// scalar. A fixed array holds scalars only.
 const RICH_FORMAT: &str = r#"
 {
   "max-speed": "f32",
@@ -45,10 +46,12 @@ const RICH_FORMAT: &str = r#"
   payload: "bytes",
   stamp: "time",
   note: { $type: "string", $optional: true },
+  max_effort: { $type: "f64", $optional: true },
   pose: {
     $type: "object",
     x: "f64",
-    frame: { $type: "object", id: "u32", name: "string" }
+    frame: { $type: "object", id: "u32", name: "string" },
+    armed: { $type: "bool", $optional: true }
   },
   calibration: { $type: "object", $optional: true, gain: "f32" },
   digest: { $type: "array", $items: "u8", $length: 4 },
@@ -64,7 +67,8 @@ const RICH_FORMAT: &str = r#"
       $type: "object",
       x: "f32",
       tag: "string",
-      note: { $type: "string", $optional: true }
+      note: { $type: "string", $optional: true },
+      retries: { $type: "u32", $optional: true }
     }
   }
 }

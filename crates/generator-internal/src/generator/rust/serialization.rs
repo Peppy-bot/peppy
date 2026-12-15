@@ -131,19 +131,37 @@ fn generate_field_assignment_inner(
     }
 
     let binding = names.next("value");
-    let inner = generate_present_field_assignment(
-        builder_expr,
-        field_name,
-        schema,
-        &quote!(#binding),
-        names,
-        true,
-    )?;
+    let inner = if schema.optional_scalar().is_some() {
+        optional_scalar_assignment(builder_expr, field_name, &binding)
+    } else {
+        generate_present_field_assignment(
+            builder_expr,
+            field_name,
+            schema,
+            &quote!(#binding),
+            names,
+            true,
+        )?
+    };
     Ok(quote! {
         if let Some(#binding) = (#value_expr).as_ref() {
             #inner
         }
     })
+}
+
+/// Writes the present `$optional` scalar that `binding` refers to into the
+/// `value` of the wrapper struct its field points to.
+fn optional_scalar_assignment(
+    builder_expr: &TokenStream,
+    field_name: &str,
+    binding: &Ident,
+) -> TokenStream {
+    let init_method = Ident::new(
+        &format!("init_{}", sanitize_component(field_name)),
+        Span::call_site(),
+    );
+    quote!(#builder_expr.reborrow().#init_method().set_value(*#binding);)
 }
 
 /// Assigns a value that is present: `value_expr` holds the field's value
@@ -491,6 +509,33 @@ mod tests {
             .map(|hint| names.next(hint).to_string())
             .collect();
         assert_eq!(named, ["frame_id_0", "box_1", "type_2", "tmp_3"]);
+    }
+
+    /// A present `$optional` scalar is written into the `value` of the
+    /// wrapper struct its field points to, and an absent one writes nothing.
+    #[test]
+    fn an_optional_scalar_writes_the_value_of_its_wrapper_when_present() {
+        let schema = SchemaType::Primitive(config::node::PrimitiveSchema {
+            optional: true,
+            ..config::node::PrimitiveSchema::of(TypeToken::F64)
+        });
+        let mut names = NameGenerator::new();
+
+        let tokens = generate_field_assignment(
+            &quote!(root),
+            "max_effort",
+            &schema,
+            &quote!(max_effort),
+            &mut names,
+        )
+        .unwrap();
+
+        let expected = quote! {
+            if let Some(value_0) = (max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_0);
+            }
+        };
+        assert_eq!(tokens.to_string(), expected.to_string());
     }
 
     /// When `length` is `Some`, the generated code must use the fixed literal

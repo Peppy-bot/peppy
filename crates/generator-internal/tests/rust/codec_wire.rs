@@ -154,6 +154,9 @@ fn echo(data: echo_everything::RequestData) -> echo_everything::Response {
         note: data.note,
         attachment: data.attachment,
         seen_at: data.seen_at,
+        max_effort: data.max_effort,
+        retries: data.retries,
+        armed: data.armed,
         checksum: data.checksum,
         pixels: data.pixels,
         gains: data.gains,
@@ -169,6 +172,7 @@ fn echo(data: echo_everything::RequestData) -> echo_everything::Response {
             y_m: data.pose.y_m,
             frame: data.pose.frame,
             orientation: data.pose.orientation,
+            yaw: data.pose.yaw,
         },
         profile: ResponseProfile {
             gamma: data.profile.gamma,
@@ -187,6 +191,8 @@ fn echo(data: echo_everything::RequestData) -> echo_everything::Response {
                 taken_at: sample.taken_at,
                 history: sample.history,
                 checked_at: sample.checked_at,
+                attempts: sample.attempts,
+                valid: sample.valid,
             })
             .collect(),
         maybe_pose: data.maybe_pose.map(|pose| ResponseMaybePose { x_m: pose.x_m }),
