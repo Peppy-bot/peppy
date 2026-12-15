@@ -248,7 +248,7 @@ A node reads the clock its instance is bound to through the generated clock modu
 
 The module also keeps a free `now()` and `now_ns()` that read the clock the newest `init` bound, for code that stamps messages and holds no handle. Before any `init` they return an error (Rust) or raise `RuntimeError` (Python) that names `init` as the call to add.
 
-Once `init` has returned, every read and wait of the handle succeeds, apart from `now()` and `now_ns()` before a simulated domain's first tick.
+Once `init` has returned, every read and wait of the handle succeeds, with these exceptions: `now()` and `now_ns()` before a simulated domain's first tick return `PeppyError::ClockNotReady` in Rust and raise `RuntimeError` in Python; `steps` with a zero period returns `ZeroPeriod` in Rust, and in Python `steps` raises `ValueError` on a period that is not a finite number of seconds longer than zero; in Python `sleep_until` raises `ValueError` on a deadline that is not finite, and a second task that waits on one handle's `next_tick` or one loop's `next_step` raises `RuntimeError`.
 
 #### Which time a node reads
 
