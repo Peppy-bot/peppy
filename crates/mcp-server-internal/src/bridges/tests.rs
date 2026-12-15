@@ -25,8 +25,9 @@ use peppy_mcp_runtime::{ActionExit, CancelledGoal, ProviderFailure, ToolCallErro
 use peppylib::PeppyError;
 use peppylib::clock::PeppyClock;
 use peppylib::messaging::{
-    CancelState, DEFAULT_FEEDBACK_BOUND, Failure, FeedbackBound, GoalContext, MessengerHandle,
-    NonEmptyPayload, ProducerRef, SenderTarget,
+    ActionMessenger, CancelState, DEFAULT_FEEDBACK_BOUND, Failure, FeedbackBound, GoalContext,
+    GoalOutcome, MessengerHandle, NonEmptyPayload, ProducerRef, SenderTarget, ServiceEndpoint,
+    ServiceResponder, wrap_goal_accepted, wrap_result_outcome,
 };
 use peppylib::testing::{
     EphemeralRouter, MockActionServerCore, MockServiceCore, READINESS_TIMEOUT,
@@ -64,6 +65,23 @@ struct Mesh {
     producer: ProducerRef,
 }
 
+impl Mesh {
+    /// Returns once the bridge's session can reach the provider.
+    async fn provider_reachable(&self) {
+        wait_action_reachable(
+            &self.bridge_messenger,
+            CORE_NODE,
+            BRIDGE_INSTANCE,
+            self.contract.clone(),
+            MEMBER,
+            &self.producer,
+            READINESS_TIMEOUT,
+        )
+        .await
+        .expect("the action becomes reachable");
+    }
+}
+
 /// Starts the mesh and exposes `MEMBER` on it, returning once the bridge's
 /// session can reach the provider.
 async fn mesh(has_feedback: bool) -> (Mesh, MockActionServerCore) {
@@ -83,28 +101,15 @@ async fn mesh(has_feedback: bool) -> (Mesh, MockActionServerCore) {
     )
     .await
     .expect("the provider exposes the action");
-    let producer = ProducerRef::new(CORE_NODE, PROVIDER_INSTANCE);
-    wait_action_reachable(
-        &bridge_messenger,
-        CORE_NODE,
-        BRIDGE_INSTANCE,
-        contract.clone(),
-        MEMBER,
-        &producer,
-        READINESS_TIMEOUT,
-    )
-    .await
-    .expect("the action becomes reachable");
-    (
-        Mesh {
-            bridge_messenger,
-            provider_messenger,
-            router,
-            contract,
-            producer,
-        },
-        provider,
-    )
+    let mesh = Mesh {
+        bridge_messenger,
+        provider_messenger,
+        router,
+        contract,
+        producer: ProducerRef::new(CORE_NODE, PROVIDER_INSTANCE),
+    };
+    mesh.provider_reachable().await;
+    (mesh, provider)
 }
 
 fn codec(label: &str, format: Value) -> MessageCodec {
@@ -556,6 +561,80 @@ async fn a_goal_that_outlasts_its_bound_in_the_simulation_fails_and_gets_a_cance
         cancel_seen(&context).await;
         end_cancelled(&context).await;
     }
+}
+
+/// The responder of the next request that reaches `service`.
+async fn next_request(service: &mut ServiceEndpoint) -> ServiceResponder {
+    let (_, responder) = tokio::time::timeout(READINESS_TIMEOUT, service.recv_next_request())
+        .await
+        .expect("the request arrives")
+        .expect("the request decodes")
+        .expect("the service stays open");
+    responder
+}
+
+/// The bridge follows a goal on one result request, however long the
+/// machine's clock runs on: the provider answers the first request alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_result_request_settles_a_goal_however_long_it_runs() {
+    let (mut mesh, _) = mesh(false).await;
+    mesh.producer = ProducerRef::new(CORE_NODE, "one_answer_inst");
+    let mut provider = ActionMessenger::expose(
+        &mesh.provider_messenger,
+        CORE_NODE,
+        &mesh.producer.instance_id,
+        mesh.contract.clone(),
+        MEMBER,
+    )
+    .await
+    .expect("the provider exposes the action");
+    mesh.provider_reachable().await;
+    let simulation = SimulatedClock::start(&mesh.router).await;
+    let bridge = drive_paused(
+        &mesh,
+        prepared_task(&mesh, None),
+        Arc::new(ScriptedSurface::new()),
+        simulation.clock.clone(),
+    );
+    next_request(&mut provider.goal_service)
+        .await
+        .respond(wrap_goal_accepted(&[]))
+        .await
+        .expect("the provider admits the goal");
+    let first = next_request(&mut provider.result_service).await;
+
+    bridge.advance(10 * WINDOW).await;
+    first
+        .respond(wrap_result_outcome(
+            &GoalOutcome::Completed(reached_width()),
+        ))
+        .await
+        .expect("the provider answers the request");
+
+    assert_eq!(bridge.outcome().await, Ok(completed_result()));
+}
+
+/// A provider that goes while the bridge waits for the result of its goal
+/// ends the goal abandoned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_that_goes_during_its_goal_ends_the_goal_abandoned() {
+    let (mesh, mut provider) = mesh(false).await;
+    let task = prepared_task(&mesh, None);
+    let surface = ScriptedSurface::new();
+
+    let (outcome, _context) = tokio::join!(drive(&mesh, &task, &surface), async {
+        let context = accepted_goal(&mut provider).await;
+        surface.followed().await;
+        provider.stop();
+        context
+    });
+
+    assert_eq!(
+        outcome,
+        Err(ActionExit::Error(
+            "the provider abandoned the goal".to_owned()
+        ))
+    );
 }
 
 /// The runtime drops the future of a bridge whose goal outlasts the TTL of

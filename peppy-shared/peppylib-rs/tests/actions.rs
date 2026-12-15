@@ -884,8 +884,8 @@ async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned
         }
     }
 
-    // get_result resolves to a typed Abandoned outcome via the goal handle's
-    // confirmed-gone fast path (no poll against the dead queryable).
+    // get_result resolves to a typed Abandoned outcome at once: the goal
+    // handle's watcher confirmed the producer gone.
     let result = ActionMessenger::request_result(&client_handle, &goal, Duration::from_secs(2))
         .await
         .expect("dead producer must resolve to a typed outcome, not error");

@@ -1322,20 +1322,21 @@ impl ActionMessenger {
         action_handle: &ActionGoalHandle,
         result_timeout: Duration,
     ) -> Result<ActionResultReply> {
-        // Fast path: the goal handle's liveliness watcher already confirmed
-        // the producer is gone. Its retained results died with the process,
-        // so the goal resolves to a typed `Abandoned` immediately instead of
-        // paying the result poll timeout against a dead queryable.
-        if action_handle.is_producer_gone() {
-            return Ok(abandoned_reply(&action_handle.sender));
-        }
-        Self::request_result_with_sender(
+        let reply = Self::request_result_with_sender(
             messenger_handle,
             &action_handle.sender,
             &action_handle.goal_id,
             result_timeout,
-        )
-        .await
+        );
+        // Once the goal handle's liveliness watcher confirms the producer
+        // gone, its retained results died with the process: the goal resolves
+        // to a typed `Abandoned` at once, however long `result_timeout` is. A
+        // reply that arrived comes first.
+        tokio::select! {
+            biased;
+            reply = reply => reply,
+            () = action_handle.producer_gone.gone() => Ok(abandoned_reply(&action_handle.sender)),
+        }
     }
 
     /// [`request_result`](Self::request_result), reduced to the result of a
@@ -3502,6 +3503,24 @@ mod engine_tests {
             ),
         }
         drop(context);
+    }
+
+    /// A result request asked of a producer that is gone, before the loss is
+    /// confirmed, ends at the confirmation, however long it may wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_result_request_ends_abandoned_once_its_producer_is_confirmed_gone() {
+        let session = mock_session().await;
+        let mut action = expose_on(&process_on(&session)).await;
+        let caller = process_on(&session);
+        let (goal, _context) = send_and_accept(&caller, &mut action).await;
+        drop(action);
+
+        let asked_at = Instant::now();
+        let reply = ActionMessenger::request_result(&caller, &goal, Duration::from_mins(1))
+            .await
+            .unwrap();
+        assert_eq!(reply.outcome, GoalOutcome::Abandoned);
+        assert!(asked_at.elapsed() < CONFIRM_GONE + MARGIN);
     }
 
     #[tokio::test]

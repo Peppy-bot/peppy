@@ -41,8 +41,13 @@ use tokio_util::sync::CancellationToken;
 
 /// How long the server waits for one answer, on the machine's clock: of the
 /// daemon to a move check, or to admit the follow of the changes, and of a
-/// provider to a cancel, or to one request of the end of its goal.
+/// provider to a cancel.
 pub(crate) const ANSWER_BOUND: Duration = Duration::from_secs(10);
+
+/// How long one request of the end of a goal waits, on the machine's clock:
+/// a day. The provider keeps each request until the goal ends, so one request
+/// serves the whole follow of a goal.
+const RESULT_WAIT: Duration = Duration::from_hours(24);
 
 /// How long the server waits before it asks again for the end of a goal,
 /// after a request that reached no provider while the provider still lives.
@@ -441,7 +446,7 @@ impl<S: TaskSurface> TaskSurface for MarkedSurface<'_, S> {
 }
 
 /// How the goal of `handle` ended, once its provider says so. A result
-/// request that gets no answer yet, or that reaches no provider while the
+/// request that gets no answer, or that reaches no provider while the
 /// provider lives, is asked again; a provider that is gone ends the goal
 /// abandoned.
 pub(crate) async fn goal_end(
@@ -449,7 +454,7 @@ pub(crate) async fn goal_end(
     messenger: &MessengerHandle,
 ) -> Result<GoalOutcome, ConsumerError> {
     loop {
-        let end = handle.result(messenger, ANSWER_BOUND).await;
+        let end = handle.result(messenger, RESULT_WAIT).await;
         match end.as_ref().err().and_then(result_miss) {
             Some(ResultMiss::NotEnded) => {}
             Some(ResultMiss::Unreached) => tokio::time::sleep(RESULT_RETRY_PAUSE).await,
