@@ -1,15 +1,21 @@
-//! High-level wrapper around the `CLOCK` service.
+//! The clock of a node and the clocks around it.
 //!
-//! Performs an NTP-style 4-timestamp exchange with the core node and returns
-//! the offset of the local clock relative to the core node's clock plus the
-//! round-trip delay. `synchronize` does not adjust the local clock: it only
-//! measures. Callers that want a "core-node-aligned" timestamp use
-//! `local_now() + sync.offset_ns`.
-//!
-//! Unlike a raw [`crate::core_node::transport::poll`], which returns the
-//! wire response and requires the caller to thread routing parameters and
-//! timestamp stamping through by hand, this layer takes a [`NodeRunner`]
-//! directly and performs the t0/t3 stamping itself.
+//! - [`for_node`] answers the node's [`PeppyClock`]: the time it stamps its
+//!   messages with ([`PeppyClock::now_ns`], [`PeppyClock::now`]), the
+//!   monotonic reading its behavior times itself on
+//!   ([`PeppyClock::monotonic`]), the waits on that reading, and the
+//!   [`Steps`] of a loop that runs every period. Under wall time it reads the
+//!   machine's clocks; bound to a simulated domain it reads the domain's
+//!   ticks, through one feeder per node.
+//! - [`ClockPublisher`] is held by the instance that supplies a simulated
+//!   domain: each `publish` commits an instant to the node's own clock and
+//!   sends it to every instance bound to the domain.
+//! - [`subscribe`] and [`subscribe_domain_stream`] read the raw tick stream
+//!   of a node's clock or of a domain.
+//! - [`synchronize`] measures, with an NTP-style 4-timestamp exchange, the
+//!   offset of the local clock from the core node's and the round trip of
+//!   the exchange; it adjusts no clock. [`handle_clock_request`] answers that
+//!   exchange on the serving side, from a [`ClockSource`].
 
 mod steps;
 
@@ -358,9 +364,10 @@ impl PeppyClock {
     /// nanoseconds, whether or not the tick moved the time. Each handle
     /// keeps its own place in the ticks, as a tokio `watch` receiver does:
     /// a tick that landed since this handle last returned answers at once,
-    /// with the newest tick, and a handle that has not returned yet answers
-    /// at once when its domain has ticked. Pends under wall time, which has
-    /// no ticks.
+    /// with the newest tick. A handle from [`for_node`] starts before the
+    /// domain's first tick, so its first call answers at once when the
+    /// domain has ticked; a clone starts at the place of the handle it was
+    /// cloned from. Pends under wall time, which has no ticks.
     pub async fn next_tick(&mut self) -> u64 {
         match &mut self.source {
             Source::Wall => pending().await,
@@ -1014,6 +1021,11 @@ mod tests {
         assert!(
             second.next_tick().now_or_never().is_some(),
             "a clone sees the tick its original took"
+        );
+        let mut third = first.clone();
+        assert!(
+            third.next_tick().now_or_never().is_none(),
+            "a clone starts at the place of its original"
         );
     }
 
