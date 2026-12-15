@@ -2,7 +2,7 @@ use super::identifiers::{sanitize_rust_identifier, suffixed_rust_identifier};
 use crate::generator::naming::sanitize_component;
 use crate::{error::Error, error::Result};
 use config::node::{MessageFormat, SchemaType, TypeToken};
-use encoding::FunctionParam;
+use encoding::{FunctionParam, OPTIONAL_SCALAR_VALUE_FIELD};
 use indexmap::IndexMap;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
@@ -131,37 +131,19 @@ fn generate_field_assignment_inner(
     }
 
     let binding = names.next("value");
-    let inner = if schema.optional_scalar().is_some() {
-        optional_scalar_assignment(builder_expr, field_name, &binding)
-    } else {
-        generate_present_field_assignment(
-            builder_expr,
-            field_name,
-            schema,
-            &quote!(#binding),
-            names,
-            true,
-        )?
-    };
+    let inner = generate_present_field_assignment(
+        builder_expr,
+        field_name,
+        schema,
+        &quote!(#binding),
+        names,
+        true,
+    )?;
     Ok(quote! {
         if let Some(#binding) = (#value_expr).as_ref() {
             #inner
         }
     })
-}
-
-/// Writes the present `$optional` scalar that `binding` refers to into the
-/// `value` of the wrapper struct its field points to.
-fn optional_scalar_assignment(
-    builder_expr: &TokenStream,
-    field_name: &str,
-    binding: &Ident,
-) -> TokenStream {
-    let init_method = Ident::new(
-        &format!("init_{}", sanitize_component(field_name)),
-        Span::call_site(),
-    );
-    quote!(#builder_expr.reborrow().#init_method().set_value(*#binding);)
 }
 
 /// Assigns a value that is present: `value_expr` holds the field's value
@@ -187,6 +169,7 @@ fn generate_present_field_assignment(
             names,
             value_is_ref,
             token,
+            false,
         )),
         SchemaType::Primitive(primitive) => Ok(primitive_field_assignment(
             builder_expr,
@@ -196,6 +179,7 @@ fn generate_present_field_assignment(
             names,
             value_is_ref,
             &primitive.kind,
+            primitive.optional,
         )),
         SchemaType::Array(array) => {
             if let SchemaType::Object(object) = array.items.as_ref() {
@@ -241,6 +225,12 @@ fn generate_present_field_assignment(
     }
 }
 
+/// Assigns the value of a primitive field. An `optional` scalar is written
+/// into the value of the wrapper struct that its field points to.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one assignment, each read by one of its arms"
+)]
 fn primitive_field_assignment(
     builder_expr: &TokenStream,
     set_method: &Ident,
@@ -249,6 +239,7 @@ fn primitive_field_assignment(
     names: &mut NameGenerator,
     value_is_ref: bool,
     token: &TypeToken,
+    optional: bool,
 ) -> TokenStream {
     match token {
         TypeToken::Bool
@@ -267,6 +258,13 @@ fn primitive_field_assignment(
             } else {
                 quote!(#value_expr)
             };
+            if optional {
+                let set_value = Ident::new(
+                    &format!("set_{OPTIONAL_SCALAR_VALUE_FIELD}"),
+                    Span::call_site(),
+                );
+                return quote!(#builder_expr.reborrow().#init_method().#set_value(#value_tokens););
+            }
             quote!(#builder_expr.#set_method(#value_tokens);)
         }
         TypeToken::String => {

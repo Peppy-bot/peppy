@@ -301,7 +301,8 @@ mod tests {
         )
         .expect("optional string, bytes and scalars parse");
 
-        map_message_format("test", Some(&format)).expect("optional fields of every type generate");
+        map_message_format("test", Some(&format))
+            .expect("an optional string, optional bytes and an optional u32 generate");
     }
 
     #[rstest::rstest]

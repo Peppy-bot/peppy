@@ -22312,7 +22312,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
         })?
         .to_owned();
     let flag_opt_2 = if root.reborrow().has_flag() {
-        let wrapper_3 = root
+        let wrapper_4 = root
             .reborrow()
             .get_flag()
             .map_err(|source| {
@@ -22322,13 +22322,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "flag", context, source),
                 )
             })?;
-        let flag_4 = wrapper_3.get_value();
-        Some(flag_4)
+        let flag_3 = wrapper_4.get_value();
+        Some(flag_3)
     } else {
         None
     };
     let tiny_opt_5 = if root.reborrow().has_tiny() {
-        let wrapper_6 = root
+        let wrapper_7 = root
             .reborrow()
             .get_tiny()
             .map_err(|source| {
@@ -22338,13 +22338,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "tiny", context, source),
                 )
             })?;
-        let tiny_7 = wrapper_6.get_value();
-        Some(tiny_7)
+        let tiny_6 = wrapper_7.get_value();
+        Some(tiny_6)
     } else {
         None
     };
     let small_opt_8 = if root.reborrow().has_small() {
-        let wrapper_9 = root
+        let wrapper_10 = root
             .reborrow()
             .get_small()
             .map_err(|source| {
@@ -22354,13 +22354,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "small", context, source),
                 )
             })?;
-        let small_10 = wrapper_9.get_value();
-        Some(small_10)
+        let small_9 = wrapper_10.get_value();
+        Some(small_9)
     } else {
         None
     };
     let medium_opt_11 = if root.reborrow().has_medium() {
-        let wrapper_12 = root
+        let wrapper_13 = root
             .reborrow()
             .get_medium()
             .map_err(|source| {
@@ -22370,13 +22370,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "medium", context, source),
                 )
             })?;
-        let medium_13 = wrapper_12.get_value();
-        Some(medium_13)
+        let medium_12 = wrapper_13.get_value();
+        Some(medium_12)
     } else {
         None
     };
     let big_opt_14 = if root.reborrow().has_big() {
-        let wrapper_15 = root
+        let wrapper_16 = root
             .reborrow()
             .get_big()
             .map_err(|source| {
@@ -22386,13 +22386,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "big", context, source),
                 )
             })?;
-        let big_16 = wrapper_15.get_value();
-        Some(big_16)
+        let big_15 = wrapper_16.get_value();
+        Some(big_15)
     } else {
         None
     };
     let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-        let wrapper_18 = root
+        let wrapper_19 = root
             .reborrow()
             .get_tiny_signed()
             .map_err(|source| {
@@ -22402,13 +22402,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "tiny_signed", context, source),
                 )
             })?;
-        let tiny_signed_19 = wrapper_18.get_value();
-        Some(tiny_signed_19)
+        let tiny_signed_18 = wrapper_19.get_value();
+        Some(tiny_signed_18)
     } else {
         None
     };
     let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-        let wrapper_21 = root
+        let wrapper_22 = root
             .reborrow()
             .get_small_signed()
             .map_err(|source| {
@@ -22418,13 +22418,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "small_signed", context, source),
                 )
             })?;
-        let small_signed_22 = wrapper_21.get_value();
-        Some(small_signed_22)
+        let small_signed_21 = wrapper_22.get_value();
+        Some(small_signed_21)
     } else {
         None
     };
     let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-        let wrapper_24 = root
+        let wrapper_25 = root
             .reborrow()
             .get_medium_signed()
             .map_err(|source| {
@@ -22434,13 +22434,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "medium_signed", context, source),
                 )
             })?;
-        let medium_signed_25 = wrapper_24.get_value();
-        Some(medium_signed_25)
+        let medium_signed_24 = wrapper_25.get_value();
+        Some(medium_signed_24)
     } else {
         None
     };
     let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-        let wrapper_27 = root
+        let wrapper_28 = root
             .reborrow()
             .get_big_signed()
             .map_err(|source| {
@@ -22450,13 +22450,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "big_signed", context, source),
                 )
             })?;
-        let big_signed_28 = wrapper_27.get_value();
-        Some(big_signed_28)
+        let big_signed_27 = wrapper_28.get_value();
+        Some(big_signed_27)
     } else {
         None
     };
     let ratio_opt_29 = if root.reborrow().has_ratio() {
-        let wrapper_30 = root
+        let wrapper_31 = root
             .reborrow()
             .get_ratio()
             .map_err(|source| {
@@ -22466,13 +22466,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "ratio", context, source),
                 )
             })?;
-        let ratio_31 = wrapper_30.get_value();
-        Some(ratio_31)
+        let ratio_30 = wrapper_31.get_value();
+        Some(ratio_30)
     } else {
         None
     };
     let precise_opt_32 = if root.reborrow().has_precise() {
-        let wrapper_33 = root
+        let wrapper_34 = root
             .reborrow()
             .get_precise()
             .map_err(|source| {
@@ -22482,8 +22482,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "precise", context, source),
                 )
             })?;
-        let precise_34 = wrapper_33.get_value();
-        Some(precise_34)
+        let precise_33 = wrapper_34.get_value();
+        Some(precise_33)
     } else {
         None
     };
@@ -22499,7 +22499,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
         })?;
     let x_m_36 = reader_35.reborrow().get_x_m();
     let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-        let wrapper_38 = reader_35
+        let wrapper_39 = reader_35
             .reborrow()
             .get_yaw()
             .map_err(|source| {
@@ -22509,13 +22509,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "yaw", context, source),
                 )
             })?;
-        let yaw_39 = wrapper_38.get_value();
-        Some(yaw_39)
+        let yaw_38 = wrapper_39.get_value();
+        Some(yaw_38)
     } else {
         None
     };
     let armed_opt_40 = if reader_35.reborrow().has_armed() {
-        let wrapper_41 = reader_35
+        let wrapper_42 = reader_35
             .reborrow()
             .get_armed()
             .map_err(|source| {
@@ -22525,8 +22525,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "armed", context, source),
                 )
             })?;
-        let armed_42 = wrapper_41.get_value();
-        Some(armed_42)
+        let armed_41 = wrapper_42.get_value();
+        Some(armed_41)
     } else {
         None
     };
@@ -22564,7 +22564,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     for element_50 in list_47.iter() {
         let value_51 = element_50.reborrow().get_value();
         let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-            let wrapper_53 = element_50
+            let wrapper_54 = element_50
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -22574,8 +22574,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_54 = wrapper_53.get_value();
-            Some(attempts_54)
+            let attempts_53 = wrapper_54.get_value();
+            Some(attempts_53)
         } else {
             None
         };
@@ -22598,7 +22598,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 )
             })?;
         let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-            let wrapper_58 = reader_56
+            let wrapper_59 = reader_56
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -22608,13 +22608,13 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_59 = wrapper_58.get_value();
-            Some(yaw_59)
+            let yaw_58 = wrapper_59.get_value();
+            Some(yaw_58)
         } else {
             None
         };
         let armed_opt_60 = if reader_56.reborrow().has_armed() {
-            let wrapper_61 = reader_56
+            let wrapper_62 = reader_56
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -22624,8 +22624,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_62 = wrapper_61.get_value();
-            Some(armed_62)
+            let armed_61 = wrapper_62.get_value();
+            Some(armed_61)
         } else {
             None
         };
@@ -22662,7 +22662,7 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
         for element_69 in list_66.iter() {
             let x_m_70 = element_69.reborrow().get_x_m();
             let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                let wrapper_72 = element_69
+                let wrapper_73 = element_69
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -22672,8 +22672,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_73 = wrapper_72.get_value();
-                Some(attempts_73)
+                let attempts_72 = wrapper_73.get_value();
+                Some(attempts_72)
             } else {
                 None
             };
@@ -23295,7 +23295,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         })?
         .to_owned();
     let flag_opt_2 = if root.reborrow().has_flag() {
-        let wrapper_3 = root
+        let wrapper_4 = root
             .reborrow()
             .get_flag()
             .map_err(|source| {
@@ -23305,13 +23305,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "flag", context, source),
                 )
             })?;
-        let flag_4 = wrapper_3.get_value();
-        Some(flag_4)
+        let flag_3 = wrapper_4.get_value();
+        Some(flag_3)
     } else {
         None
     };
     let tiny_opt_5 = if root.reborrow().has_tiny() {
-        let wrapper_6 = root
+        let wrapper_7 = root
             .reborrow()
             .get_tiny()
             .map_err(|source| {
@@ -23321,13 +23321,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "tiny", context, source),
                 )
             })?;
-        let tiny_7 = wrapper_6.get_value();
-        Some(tiny_7)
+        let tiny_6 = wrapper_7.get_value();
+        Some(tiny_6)
     } else {
         None
     };
     let small_opt_8 = if root.reborrow().has_small() {
-        let wrapper_9 = root
+        let wrapper_10 = root
             .reborrow()
             .get_small()
             .map_err(|source| {
@@ -23337,13 +23337,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "small", context, source),
                 )
             })?;
-        let small_10 = wrapper_9.get_value();
-        Some(small_10)
+        let small_9 = wrapper_10.get_value();
+        Some(small_9)
     } else {
         None
     };
     let medium_opt_11 = if root.reborrow().has_medium() {
-        let wrapper_12 = root
+        let wrapper_13 = root
             .reborrow()
             .get_medium()
             .map_err(|source| {
@@ -23353,13 +23353,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "medium", context, source),
                 )
             })?;
-        let medium_13 = wrapper_12.get_value();
-        Some(medium_13)
+        let medium_12 = wrapper_13.get_value();
+        Some(medium_12)
     } else {
         None
     };
     let big_opt_14 = if root.reborrow().has_big() {
-        let wrapper_15 = root
+        let wrapper_16 = root
             .reborrow()
             .get_big()
             .map_err(|source| {
@@ -23369,13 +23369,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "big", context, source),
                 )
             })?;
-        let big_16 = wrapper_15.get_value();
-        Some(big_16)
+        let big_15 = wrapper_16.get_value();
+        Some(big_15)
     } else {
         None
     };
     let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-        let wrapper_18 = root
+        let wrapper_19 = root
             .reborrow()
             .get_tiny_signed()
             .map_err(|source| {
@@ -23385,13 +23385,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "tiny_signed", context, source),
                 )
             })?;
-        let tiny_signed_19 = wrapper_18.get_value();
-        Some(tiny_signed_19)
+        let tiny_signed_18 = wrapper_19.get_value();
+        Some(tiny_signed_18)
     } else {
         None
     };
     let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-        let wrapper_21 = root
+        let wrapper_22 = root
             .reborrow()
             .get_small_signed()
             .map_err(|source| {
@@ -23401,13 +23401,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "small_signed", context, source),
                 )
             })?;
-        let small_signed_22 = wrapper_21.get_value();
-        Some(small_signed_22)
+        let small_signed_21 = wrapper_22.get_value();
+        Some(small_signed_21)
     } else {
         None
     };
     let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-        let wrapper_24 = root
+        let wrapper_25 = root
             .reborrow()
             .get_medium_signed()
             .map_err(|source| {
@@ -23417,13 +23417,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "medium_signed", context, source),
                 )
             })?;
-        let medium_signed_25 = wrapper_24.get_value();
-        Some(medium_signed_25)
+        let medium_signed_24 = wrapper_25.get_value();
+        Some(medium_signed_24)
     } else {
         None
     };
     let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-        let wrapper_27 = root
+        let wrapper_28 = root
             .reborrow()
             .get_big_signed()
             .map_err(|source| {
@@ -23433,13 +23433,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "big_signed", context, source),
                 )
             })?;
-        let big_signed_28 = wrapper_27.get_value();
-        Some(big_signed_28)
+        let big_signed_27 = wrapper_28.get_value();
+        Some(big_signed_27)
     } else {
         None
     };
     let ratio_opt_29 = if root.reborrow().has_ratio() {
-        let wrapper_30 = root
+        let wrapper_31 = root
             .reborrow()
             .get_ratio()
             .map_err(|source| {
@@ -23449,13 +23449,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "ratio", context, source),
                 )
             })?;
-        let ratio_31 = wrapper_30.get_value();
-        Some(ratio_31)
+        let ratio_30 = wrapper_31.get_value();
+        Some(ratio_30)
     } else {
         None
     };
     let precise_opt_32 = if root.reborrow().has_precise() {
-        let wrapper_33 = root
+        let wrapper_34 = root
             .reborrow()
             .get_precise()
             .map_err(|source| {
@@ -23465,8 +23465,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "precise", context, source),
                 )
             })?;
-        let precise_34 = wrapper_33.get_value();
-        Some(precise_34)
+        let precise_33 = wrapper_34.get_value();
+        Some(precise_33)
     } else {
         None
     };
@@ -23482,7 +23482,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         })?;
     let x_m_36 = reader_35.reborrow().get_x_m();
     let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-        let wrapper_38 = reader_35
+        let wrapper_39 = reader_35
             .reborrow()
             .get_yaw()
             .map_err(|source| {
@@ -23492,13 +23492,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "yaw", context, source),
                 )
             })?;
-        let yaw_39 = wrapper_38.get_value();
-        Some(yaw_39)
+        let yaw_38 = wrapper_39.get_value();
+        Some(yaw_38)
     } else {
         None
     };
     let armed_opt_40 = if reader_35.reborrow().has_armed() {
-        let wrapper_41 = reader_35
+        let wrapper_42 = reader_35
             .reborrow()
             .get_armed()
             .map_err(|source| {
@@ -23508,8 +23508,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                     format!("field '{}' in {}: {}", "armed", context, source),
                 )
             })?;
-        let armed_42 = wrapper_41.get_value();
-        Some(armed_42)
+        let armed_41 = wrapper_42.get_value();
+        Some(armed_41)
     } else {
         None
     };
@@ -23547,7 +23547,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     for element_50 in list_47.iter() {
         let value_51 = element_50.reborrow().get_value();
         let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-            let wrapper_53 = element_50
+            let wrapper_54 = element_50
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -23557,8 +23557,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_54 = wrapper_53.get_value();
-            Some(attempts_54)
+            let attempts_53 = wrapper_54.get_value();
+            Some(attempts_53)
         } else {
             None
         };
@@ -23581,7 +23581,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                 )
             })?;
         let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-            let wrapper_58 = reader_56
+            let wrapper_59 = reader_56
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -23591,13 +23591,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_59 = wrapper_58.get_value();
-            Some(yaw_59)
+            let yaw_58 = wrapper_59.get_value();
+            Some(yaw_58)
         } else {
             None
         };
         let armed_opt_60 = if reader_56.reborrow().has_armed() {
-            let wrapper_61 = reader_56
+            let wrapper_62 = reader_56
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -23607,8 +23607,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_62 = wrapper_61.get_value();
-            Some(armed_62)
+            let armed_61 = wrapper_62.get_value();
+            Some(armed_61)
         } else {
             None
         };
@@ -23645,7 +23645,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
         for element_69 in list_66.iter() {
             let x_m_70 = element_69.reborrow().get_x_m();
             let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                let wrapper_72 = element_69
+                let wrapper_73 = element_69
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -23655,8 +23655,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_73 = wrapper_72.get_value();
-                Some(attempts_73)
+                let attempts_72 = wrapper_73.get_value();
+                Some(attempts_72)
             } else {
                 None
             };
@@ -23877,7 +23877,7 @@ pub mod optional_service {
             })?
             .to_owned();
         let flag_opt_2 = if root.reborrow().has_flag() {
-            let wrapper_3 = root
+            let wrapper_4 = root
                 .reborrow()
                 .get_flag()
                 .map_err(|source| {
@@ -23887,13 +23887,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "flag", context, source),
                     )
                 })?;
-            let flag_4 = wrapper_3.get_value();
-            Some(flag_4)
+            let flag_3 = wrapper_4.get_value();
+            Some(flag_3)
         } else {
             None
         };
         let tiny_opt_5 = if root.reborrow().has_tiny() {
-            let wrapper_6 = root
+            let wrapper_7 = root
                 .reborrow()
                 .get_tiny()
                 .map_err(|source| {
@@ -23903,13 +23903,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "tiny", context, source),
                     )
                 })?;
-            let tiny_7 = wrapper_6.get_value();
-            Some(tiny_7)
+            let tiny_6 = wrapper_7.get_value();
+            Some(tiny_6)
         } else {
             None
         };
         let small_opt_8 = if root.reborrow().has_small() {
-            let wrapper_9 = root
+            let wrapper_10 = root
                 .reborrow()
                 .get_small()
                 .map_err(|source| {
@@ -23919,13 +23919,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "small", context, source),
                     )
                 })?;
-            let small_10 = wrapper_9.get_value();
-            Some(small_10)
+            let small_9 = wrapper_10.get_value();
+            Some(small_9)
         } else {
             None
         };
         let medium_opt_11 = if root.reborrow().has_medium() {
-            let wrapper_12 = root
+            let wrapper_13 = root
                 .reborrow()
                 .get_medium()
                 .map_err(|source| {
@@ -23935,13 +23935,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "medium", context, source),
                     )
                 })?;
-            let medium_13 = wrapper_12.get_value();
-            Some(medium_13)
+            let medium_12 = wrapper_13.get_value();
+            Some(medium_12)
         } else {
             None
         };
         let big_opt_14 = if root.reborrow().has_big() {
-            let wrapper_15 = root
+            let wrapper_16 = root
                 .reborrow()
                 .get_big()
                 .map_err(|source| {
@@ -23951,13 +23951,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "big", context, source),
                     )
                 })?;
-            let big_16 = wrapper_15.get_value();
-            Some(big_16)
+            let big_15 = wrapper_16.get_value();
+            Some(big_15)
         } else {
             None
         };
         let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-            let wrapper_18 = root
+            let wrapper_19 = root
                 .reborrow()
                 .get_tiny_signed()
                 .map_err(|source| {
@@ -23967,13 +23967,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "tiny_signed", context, source),
                     )
                 })?;
-            let tiny_signed_19 = wrapper_18.get_value();
-            Some(tiny_signed_19)
+            let tiny_signed_18 = wrapper_19.get_value();
+            Some(tiny_signed_18)
         } else {
             None
         };
         let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-            let wrapper_21 = root
+            let wrapper_22 = root
                 .reborrow()
                 .get_small_signed()
                 .map_err(|source| {
@@ -23983,13 +23983,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "small_signed", context, source),
                     )
                 })?;
-            let small_signed_22 = wrapper_21.get_value();
-            Some(small_signed_22)
+            let small_signed_21 = wrapper_22.get_value();
+            Some(small_signed_21)
         } else {
             None
         };
         let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-            let wrapper_24 = root
+            let wrapper_25 = root
                 .reborrow()
                 .get_medium_signed()
                 .map_err(|source| {
@@ -23999,13 +23999,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "medium_signed", context, source),
                     )
                 })?;
-            let medium_signed_25 = wrapper_24.get_value();
-            Some(medium_signed_25)
+            let medium_signed_24 = wrapper_25.get_value();
+            Some(medium_signed_24)
         } else {
             None
         };
         let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-            let wrapper_27 = root
+            let wrapper_28 = root
                 .reborrow()
                 .get_big_signed()
                 .map_err(|source| {
@@ -24015,13 +24015,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "big_signed", context, source),
                     )
                 })?;
-            let big_signed_28 = wrapper_27.get_value();
-            Some(big_signed_28)
+            let big_signed_27 = wrapper_28.get_value();
+            Some(big_signed_27)
         } else {
             None
         };
         let ratio_opt_29 = if root.reborrow().has_ratio() {
-            let wrapper_30 = root
+            let wrapper_31 = root
                 .reborrow()
                 .get_ratio()
                 .map_err(|source| {
@@ -24031,13 +24031,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "ratio", context, source),
                     )
                 })?;
-            let ratio_31 = wrapper_30.get_value();
-            Some(ratio_31)
+            let ratio_30 = wrapper_31.get_value();
+            Some(ratio_30)
         } else {
             None
         };
         let precise_opt_32 = if root.reborrow().has_precise() {
-            let wrapper_33 = root
+            let wrapper_34 = root
                 .reborrow()
                 .get_precise()
                 .map_err(|source| {
@@ -24047,8 +24047,8 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "precise", context, source),
                     )
                 })?;
-            let precise_34 = wrapper_33.get_value();
-            Some(precise_34)
+            let precise_33 = wrapper_34.get_value();
+            Some(precise_33)
         } else {
             None
         };
@@ -24064,7 +24064,7 @@ pub mod optional_service {
             })?;
         let x_m_36 = reader_35.reborrow().get_x_m();
         let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-            let wrapper_38 = reader_35
+            let wrapper_39 = reader_35
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -24074,13 +24074,13 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_39 = wrapper_38.get_value();
-            Some(yaw_39)
+            let yaw_38 = wrapper_39.get_value();
+            Some(yaw_38)
         } else {
             None
         };
         let armed_opt_40 = if reader_35.reborrow().has_armed() {
-            let wrapper_41 = reader_35
+            let wrapper_42 = reader_35
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -24090,8 +24090,8 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_42 = wrapper_41.get_value();
-            Some(armed_42)
+            let armed_41 = wrapper_42.get_value();
+            Some(armed_41)
         } else {
             None
         };
@@ -24129,7 +24129,7 @@ pub mod optional_service {
         for element_50 in list_47.iter() {
             let value_51 = element_50.reborrow().get_value();
             let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-                let wrapper_53 = element_50
+                let wrapper_54 = element_50
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -24139,8 +24139,8 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_54 = wrapper_53.get_value();
-                Some(attempts_54)
+                let attempts_53 = wrapper_54.get_value();
+                Some(attempts_53)
             } else {
                 None
             };
@@ -24163,7 +24163,7 @@ pub mod optional_service {
                     )
                 })?;
             let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-                let wrapper_58 = reader_56
+                let wrapper_59 = reader_56
                     .reborrow()
                     .get_yaw()
                     .map_err(|source| {
@@ -24173,13 +24173,13 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "yaw", context, source),
                         )
                     })?;
-                let yaw_59 = wrapper_58.get_value();
-                Some(yaw_59)
+                let yaw_58 = wrapper_59.get_value();
+                Some(yaw_58)
             } else {
                 None
             };
             let armed_opt_60 = if reader_56.reborrow().has_armed() {
-                let wrapper_61 = reader_56
+                let wrapper_62 = reader_56
                     .reborrow()
                     .get_armed()
                     .map_err(|source| {
@@ -24189,8 +24189,8 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "armed", context, source),
                         )
                     })?;
-                let armed_62 = wrapper_61.get_value();
-                Some(armed_62)
+                let armed_61 = wrapper_62.get_value();
+                Some(armed_61)
             } else {
                 None
             };
@@ -24227,7 +24227,7 @@ pub mod optional_service {
             for element_69 in list_66.iter() {
                 let x_m_70 = element_69.reborrow().get_x_m();
                 let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                    let wrapper_72 = element_69
+                    let wrapper_73 = element_69
                         .reborrow()
                         .get_attempts()
                         .map_err(|source| {
@@ -24237,8 +24237,8 @@ pub mod optional_service {
                                 format!("field '{}' in {}: {}", "attempts", context, source),
                             )
                         })?;
-                    let attempts_73 = wrapper_72.get_value();
-                    Some(attempts_73)
+                    let attempts_72 = wrapper_73.get_value();
+                    Some(attempts_72)
                 } else {
                     None
                 };
@@ -24579,7 +24579,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
         })?
         .to_owned();
     let flag_opt_2 = if root.reborrow().has_flag() {
-        let wrapper_3 = root
+        let wrapper_4 = root
             .reborrow()
             .get_flag()
             .map_err(|source| {
@@ -24589,13 +24589,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "flag", context, source),
                 )
             })?;
-        let flag_4 = wrapper_3.get_value();
-        Some(flag_4)
+        let flag_3 = wrapper_4.get_value();
+        Some(flag_3)
     } else {
         None
     };
     let tiny_opt_5 = if root.reborrow().has_tiny() {
-        let wrapper_6 = root
+        let wrapper_7 = root
             .reborrow()
             .get_tiny()
             .map_err(|source| {
@@ -24605,13 +24605,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "tiny", context, source),
                 )
             })?;
-        let tiny_7 = wrapper_6.get_value();
-        Some(tiny_7)
+        let tiny_6 = wrapper_7.get_value();
+        Some(tiny_6)
     } else {
         None
     };
     let small_opt_8 = if root.reborrow().has_small() {
-        let wrapper_9 = root
+        let wrapper_10 = root
             .reborrow()
             .get_small()
             .map_err(|source| {
@@ -24621,13 +24621,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "small", context, source),
                 )
             })?;
-        let small_10 = wrapper_9.get_value();
-        Some(small_10)
+        let small_9 = wrapper_10.get_value();
+        Some(small_9)
     } else {
         None
     };
     let medium_opt_11 = if root.reborrow().has_medium() {
-        let wrapper_12 = root
+        let wrapper_13 = root
             .reborrow()
             .get_medium()
             .map_err(|source| {
@@ -24637,13 +24637,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "medium", context, source),
                 )
             })?;
-        let medium_13 = wrapper_12.get_value();
-        Some(medium_13)
+        let medium_12 = wrapper_13.get_value();
+        Some(medium_12)
     } else {
         None
     };
     let big_opt_14 = if root.reborrow().has_big() {
-        let wrapper_15 = root
+        let wrapper_16 = root
             .reborrow()
             .get_big()
             .map_err(|source| {
@@ -24653,13 +24653,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "big", context, source),
                 )
             })?;
-        let big_16 = wrapper_15.get_value();
-        Some(big_16)
+        let big_15 = wrapper_16.get_value();
+        Some(big_15)
     } else {
         None
     };
     let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-        let wrapper_18 = root
+        let wrapper_19 = root
             .reborrow()
             .get_tiny_signed()
             .map_err(|source| {
@@ -24669,13 +24669,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "tiny_signed", context, source),
                 )
             })?;
-        let tiny_signed_19 = wrapper_18.get_value();
-        Some(tiny_signed_19)
+        let tiny_signed_18 = wrapper_19.get_value();
+        Some(tiny_signed_18)
     } else {
         None
     };
     let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-        let wrapper_21 = root
+        let wrapper_22 = root
             .reborrow()
             .get_small_signed()
             .map_err(|source| {
@@ -24685,13 +24685,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "small_signed", context, source),
                 )
             })?;
-        let small_signed_22 = wrapper_21.get_value();
-        Some(small_signed_22)
+        let small_signed_21 = wrapper_22.get_value();
+        Some(small_signed_21)
     } else {
         None
     };
     let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-        let wrapper_24 = root
+        let wrapper_25 = root
             .reborrow()
             .get_medium_signed()
             .map_err(|source| {
@@ -24701,13 +24701,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "medium_signed", context, source),
                 )
             })?;
-        let medium_signed_25 = wrapper_24.get_value();
-        Some(medium_signed_25)
+        let medium_signed_24 = wrapper_25.get_value();
+        Some(medium_signed_24)
     } else {
         None
     };
     let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-        let wrapper_27 = root
+        let wrapper_28 = root
             .reborrow()
             .get_big_signed()
             .map_err(|source| {
@@ -24717,13 +24717,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "big_signed", context, source),
                 )
             })?;
-        let big_signed_28 = wrapper_27.get_value();
-        Some(big_signed_28)
+        let big_signed_27 = wrapper_28.get_value();
+        Some(big_signed_27)
     } else {
         None
     };
     let ratio_opt_29 = if root.reborrow().has_ratio() {
-        let wrapper_30 = root
+        let wrapper_31 = root
             .reborrow()
             .get_ratio()
             .map_err(|source| {
@@ -24733,13 +24733,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "ratio", context, source),
                 )
             })?;
-        let ratio_31 = wrapper_30.get_value();
-        Some(ratio_31)
+        let ratio_30 = wrapper_31.get_value();
+        Some(ratio_30)
     } else {
         None
     };
     let precise_opt_32 = if root.reborrow().has_precise() {
-        let wrapper_33 = root
+        let wrapper_34 = root
             .reborrow()
             .get_precise()
             .map_err(|source| {
@@ -24749,8 +24749,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "precise", context, source),
                 )
             })?;
-        let precise_34 = wrapper_33.get_value();
-        Some(precise_34)
+        let precise_33 = wrapper_34.get_value();
+        Some(precise_33)
     } else {
         None
     };
@@ -24766,7 +24766,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
         })?;
     let x_m_36 = reader_35.reborrow().get_x_m();
     let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-        let wrapper_38 = reader_35
+        let wrapper_39 = reader_35
             .reborrow()
             .get_yaw()
             .map_err(|source| {
@@ -24776,13 +24776,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "yaw", context, source),
                 )
             })?;
-        let yaw_39 = wrapper_38.get_value();
-        Some(yaw_39)
+        let yaw_38 = wrapper_39.get_value();
+        Some(yaw_38)
     } else {
         None
     };
     let armed_opt_40 = if reader_35.reborrow().has_armed() {
-        let wrapper_41 = reader_35
+        let wrapper_42 = reader_35
             .reborrow()
             .get_armed()
             .map_err(|source| {
@@ -24792,8 +24792,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                     format!("field '{}' in {}: {}", "armed", context, source),
                 )
             })?;
-        let armed_42 = wrapper_41.get_value();
-        Some(armed_42)
+        let armed_41 = wrapper_42.get_value();
+        Some(armed_41)
     } else {
         None
     };
@@ -24831,7 +24831,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     for element_50 in list_47.iter() {
         let value_51 = element_50.reborrow().get_value();
         let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-            let wrapper_53 = element_50
+            let wrapper_54 = element_50
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -24843,8 +24843,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_54 = wrapper_53.get_value();
-            Some(attempts_54)
+            let attempts_53 = wrapper_54.get_value();
+            Some(attempts_53)
         } else {
             None
         };
@@ -24867,7 +24867,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                 )
             })?;
         let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-            let wrapper_58 = reader_56
+            let wrapper_59 = reader_56
                 .reborrow()
                 .get_yaw()
                 .map_err(|source| {
@@ -24879,13 +24879,13 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "yaw", context, source),
                     )
                 })?;
-            let yaw_59 = wrapper_58.get_value();
-            Some(yaw_59)
+            let yaw_58 = wrapper_59.get_value();
+            Some(yaw_58)
         } else {
             None
         };
         let armed_opt_60 = if reader_56.reborrow().has_armed() {
-            let wrapper_61 = reader_56
+            let wrapper_62 = reader_56
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -24897,8 +24897,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_62 = wrapper_61.get_value();
-            Some(armed_62)
+            let armed_61 = wrapper_62.get_value();
+            Some(armed_61)
         } else {
             None
         };
@@ -24935,7 +24935,7 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
         for element_69 in list_66.iter() {
             let x_m_70 = element_69.reborrow().get_x_m();
             let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                let wrapper_72 = element_69
+                let wrapper_73 = element_69
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -24947,8 +24947,8 @@ fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_73 = wrapper_72.get_value();
-                Some(attempts_73)
+                let attempts_72 = wrapper_73.get_value();
+                Some(attempts_72)
             } else {
                 None
             };

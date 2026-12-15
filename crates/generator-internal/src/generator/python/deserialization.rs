@@ -6,6 +6,7 @@ use super::identifiers::{is_python_keyword, sanitize_python_identifier};
 use super::topics::capnp_loader_fn_name;
 use crate::generator::naming::{array_item_type_name, nested_type_name, sanitize_capnp_field_name};
 use config::node::{MessageFormat, SchemaType, TypeToken};
+use encoding::OPTIONAL_SCALAR_VALUE_FIELD;
 use indexmap::IndexMap;
 
 fn capnp_read_expr(reader_var: &str, capnp_name: &str) -> String {
@@ -17,8 +18,7 @@ fn capnp_read_expr(reader_var: &str, capnp_name: &str) -> String {
 }
 
 /// Generates the reader statements of one field, wrapping the read in a
-/// presence check when the field is optional. An optional scalar reads the
-/// `value` of the wrapper struct its field points to.
+/// presence check when the field is optional.
 ///
 /// `reader_var` is the pycapnp reader variable (e.g., `"capnp_msg"` or `"reader_0"`).
 /// Returns the variable name holding the deserialized value.
@@ -49,9 +49,6 @@ fn generate_field_reader_statements(
     let var = builder.block(
         &format!("if {reader_var}._has(\"{capnp_name}\"):"),
         |builder| {
-            if schema.optional_scalar().is_some() {
-                return generate_optional_scalar_reader(builder, reader_var, field_name, counter);
-            }
             read_field_value(
                 builder,
                 reader_var,
@@ -67,7 +64,8 @@ fn generate_field_reader_statements(
 }
 
 /// Reads one present field, dispatching on the schema type. Returns the
-/// variable name holding the deserialized value.
+/// variable name holding the deserialized value. A present optional scalar
+/// is the value of the wrapper struct that its field points to.
 fn read_field_value(
     builder: &mut PythonCodeBuilder,
     reader_var: &str,
@@ -83,9 +81,13 @@ fn read_field_value(
         SchemaType::Primitive(prim) if prim.kind == TypeToken::Time => {
             generate_time_reader(builder, reader_var, field_name, counter)
         }
-        SchemaType::Type(_) | SchemaType::Primitive(_) => {
-            generate_primitive_reader(builder, reader_var, field_name, counter)
-        }
+        SchemaType::Type(_) | SchemaType::Primitive(_) => generate_primitive_reader(
+            builder,
+            reader_var,
+            field_name,
+            schema.optional_scalar().is_some(),
+            counter,
+        ),
         SchemaType::Array(array) => {
             let items = array.items.as_ref();
             let var = match items {
@@ -210,43 +212,42 @@ fn read_struct_fields(
     field_bindings
 }
 
-/// Binds `value_expr` to a new local named after the field `field_name`,
-/// and returns the local's name.
-fn bind_field_value(
+/// Binds `value_expr` to a new local, `name` followed by the next number of
+/// `counter`, and returns the local's name.
+fn bind_local(
     builder: &mut PythonCodeBuilder,
-    field_name: &str,
+    name: &str,
     value_expr: &str,
     counter: &mut u32,
 ) -> String {
-    let python_name = sanitize_python_identifier(field_name);
     let idx = next_temp_index(counter);
-    let var = format!("{python_name}_{idx}");
+    let var = format!("{name}_{idx}");
     builder.line(&format!("{var} = {value_expr}"));
     var
 }
 
+/// Reads a present primitive field: an `optional_scalar` is the value of the
+/// wrapper struct that its field points to.
 fn generate_primitive_reader(
     builder: &mut PythonCodeBuilder,
     reader_var: &str,
     field_name: &str,
+    optional_scalar: bool,
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
-    let value_expr = capnp_read_expr(reader_var, &capnp_name);
-    bind_field_value(builder, field_name, &value_expr, counter)
-}
-
-/// Reads the `value` of the wrapper struct that a present `$optional`
-/// scalar points to.
-fn generate_optional_scalar_reader(
-    builder: &mut PythonCodeBuilder,
-    reader_var: &str,
-    field_name: &str,
-    counter: &mut u32,
-) -> String {
-    let capnp_name = sanitize_capnp_field_name(field_name);
-    let value_expr = format!("{}.value", capnp_read_expr(reader_var, &capnp_name));
-    bind_field_value(builder, field_name, &value_expr, counter)
+    let read = capnp_read_expr(reader_var, &capnp_name);
+    let value_expr = if optional_scalar {
+        format!("{read}.{OPTIONAL_SCALAR_VALUE_FIELD}")
+    } else {
+        read
+    };
+    bind_local(
+        builder,
+        &sanitize_python_identifier(field_name),
+        &value_expr,
+        counter,
+    )
 }
 
 fn generate_time_reader(
@@ -256,19 +257,18 @@ fn generate_time_reader(
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
-    let python_name = sanitize_python_identifier(field_name);
-    let ts_idx = next_temp_index(counter);
-    let ts_var = format!("timestamp_{ts_idx}");
-    let result_idx = next_temp_index(counter);
-    let result_var = format!("{python_name}_{result_idx}");
-    builder.line(&format!(
-        "{ts_var} = {}",
-        capnp_read_expr(reader_var, &capnp_name)
-    ));
-    builder.line(&format!(
-        "{result_var} = peppylib.encoding.convert_time_from_capnp({ts_var}.sec, {ts_var}.nsec)"
-    ));
-    result_var
+    let ts_var = bind_local(
+        builder,
+        "timestamp",
+        &capnp_read_expr(reader_var, &capnp_name),
+        counter,
+    );
+    bind_local(
+        builder,
+        &sanitize_python_identifier(field_name),
+        &format!("peppylib.encoding.convert_time_from_capnp({ts_var}.sec, {ts_var}.nsec)"),
+        counter,
+    )
 }
 
 /// Reads an array of primitives into `container`: `bytes` for `u8` items,
@@ -282,7 +282,12 @@ fn generate_array_reader(
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
     let value_expr = format!("{container}({})", capnp_read_expr(reader_var, &capnp_name));
-    bind_field_value(builder, field_name, &value_expr, counter)
+    bind_local(
+        builder,
+        &sanitize_python_identifier(field_name),
+        &value_expr,
+        counter,
+    )
 }
 
 fn generate_object_reader(
@@ -294,23 +299,22 @@ fn generate_object_reader(
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
-    let python_name = sanitize_python_identifier(field_name);
     let nested_prefix = nested_type_name(struct_prefix, field_name);
 
-    let reader_idx = next_temp_index(counter);
-    let sub_reader = format!("reader_{reader_idx}");
-    builder.line(&format!(
-        "{sub_reader} = {}",
-        capnp_read_expr(reader_var, &capnp_name)
-    ));
-
+    let sub_reader = bind_local(
+        builder,
+        "reader",
+        &capnp_read_expr(reader_var, &capnp_name),
+        counter,
+    );
     let nested_bindings = read_struct_fields(builder, &sub_reader, fields, &nested_prefix, counter);
-
-    let result_idx = next_temp_index(counter);
-    let result_var = format!("{python_name}_{result_idx}");
     let kwargs_str = keyword_arguments(&nested_bindings);
-    builder.line(&format!("{result_var} = {nested_prefix}({kwargs_str})"));
-    result_var
+    bind_local(
+        builder,
+        &sanitize_python_identifier(field_name),
+        &format!("{nested_prefix}({kwargs_str})"),
+        counter,
+    )
 }
 
 fn generate_object_array_reader(
@@ -322,20 +326,20 @@ fn generate_object_array_reader(
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
-    let python_name = sanitize_python_identifier(field_name);
-
     let nested_prefix = array_item_type_name(struct_prefix, field_name);
 
-    let list_idx = next_temp_index(counter);
-    let list_var = format!("list_{list_idx}");
-    builder.line(&format!(
-        "{list_var} = {}",
-        capnp_read_expr(reader_var, &capnp_name)
-    ));
-
-    let result_idx = next_temp_index(counter);
-    let result_var = format!("{python_name}_{result_idx}");
-    builder.line(&format!("{result_var} = []"));
+    let list_var = bind_local(
+        builder,
+        "list",
+        &capnp_read_expr(reader_var, &capnp_name),
+        counter,
+    );
+    let result_var = bind_local(
+        builder,
+        &sanitize_python_identifier(field_name),
+        "[]",
+        counter,
+    );
 
     let elem_idx = next_temp_index(counter);
     let elem_var = format!("elem_{elem_idx}");

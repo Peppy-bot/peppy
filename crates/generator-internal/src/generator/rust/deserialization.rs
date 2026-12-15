@@ -4,6 +4,7 @@ use super::type_mapping::primitive_type_token;
 use crate::error::{Error, Result};
 use crate::generator::naming::{array_item_type_name, nested_type_name, sanitize_component};
 use config::node::{ArraySchema, MessageFormat, SchemaType, TypeToken};
+use encoding::OPTIONAL_SCALAR_VALUE_FIELD;
 use indexmap::IndexMap;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
@@ -20,7 +21,7 @@ pub(super) fn generate_field_reader_statements(
     names: &mut NameGenerator,
 ) -> Result<(Vec<TokenStream>, Ident)> {
     if !schema.is_optional() {
-        return generate_required_field_reader_statements(
+        return generate_present_field_reader_statements(
             reader_expr,
             field_name,
             schema,
@@ -31,18 +32,14 @@ pub(super) fn generate_field_reader_statements(
     }
 
     let option_ident = names.next(&format!("{field_name}_opt"));
-    let (inner_statements, value_ident) = if schema.optional_scalar().is_some() {
-        generate_optional_scalar_reader(reader_expr, field_name, context_expr, names)
-    } else {
-        generate_required_field_reader_statements(
-            reader_expr,
-            field_name,
-            schema,
-            struct_prefix,
-            context_expr,
-            names,
-        )?
-    };
+    let (inner_statements, value_ident) = generate_present_field_reader_statements(
+        reader_expr,
+        field_name,
+        schema,
+        struct_prefix,
+        context_expr,
+        names,
+    )?;
 
     let has_method = Ident::new(
         &format!("has_{}", sanitize_component(field_name)),
@@ -161,9 +158,9 @@ fn generate_struct_field_readers(
     Ok((field_statements, field_inits))
 }
 
-/// Generates the statements that read one field as if it were required:
-/// the wire value itself, without a presence check.
-fn generate_required_field_reader_statements(
+/// Generates the statements that read one present field: the wire value
+/// itself, without a presence check.
+fn generate_present_field_reader_statements(
     reader_expr: &TokenStream,
     field_name: &str,
     schema: &SchemaType,
@@ -176,6 +173,7 @@ fn generate_required_field_reader_statements(
             reader_expr,
             field_name,
             token,
+            false,
             context_expr,
             names,
         )),
@@ -183,6 +181,7 @@ fn generate_required_field_reader_statements(
             reader_expr,
             field_name,
             &primitive.kind,
+            primitive.optional,
             context_expr,
             names,
         )),
@@ -247,33 +246,14 @@ fn build_pointer_field_read(
     }
 }
 
-/// Generates the statements that read a present `$optional` scalar: the
-/// value of the wrapper struct that the field points to.
-fn generate_optional_scalar_reader(
-    reader_expr: &TokenStream,
-    field_name: &str,
-    context_expr: &TokenStream,
-    names: &mut NameGenerator,
-) -> (Vec<TokenStream>, Ident) {
-    let wrapper_ident = names.next("wrapper");
-    let value_ident = names.next(field_name);
-    let statements = vec![
-        build_pointer_field_read(
-            &wrapper_ident,
-            reader_expr,
-            &build_getter_ident(field_name),
-            &Literal::string(field_name),
-            context_expr,
-        ),
-        quote!(let #value_ident = #wrapper_ident.get_value();),
-    ];
-    (statements, value_ident)
-}
-
+/// Generates the statements that read a present primitive field. A
+/// present `optional` scalar is the value of the wrapper struct that its
+/// field points to.
 fn generate_primitive_reader(
     reader_expr: &TokenStream,
     field_name: &str,
     token: &TypeToken,
+    optional: bool,
     context_expr: &TokenStream,
     names: &mut NameGenerator,
 ) -> (Vec<TokenStream>, Ident) {
@@ -293,6 +273,24 @@ fn generate_primitive_reader(
         | TypeToken::I64
         | TypeToken::F32
         | TypeToken::F64 => {
+            if optional {
+                let wrapper_ident = names.next("wrapper");
+                let get_value = Ident::new(
+                    &format!("get_{OPTIONAL_SCALAR_VALUE_FIELD}"),
+                    Span::call_site(),
+                );
+                let statements = vec![
+                    build_pointer_field_read(
+                        &wrapper_ident,
+                        reader_expr,
+                        &method_ident,
+                        &field_literal,
+                        context_expr,
+                    ),
+                    quote!(let #value_ident = #wrapper_ident.#get_value();),
+                ];
+                return (statements, value_ident);
+            }
             let statement = quote! {
                 let #value_ident = #reader_expr.reborrow().#method_ident();
             };
@@ -710,7 +708,7 @@ mod tests {
         assert_eq!(value_ident, "count_opt_0");
         let expected = quote! {
             let count_opt_0 = if root.reborrow().has_count() {
-                let wrapper_1 = root
+                let wrapper_2 = root
                     .reborrow()
                     .get_count()
                     .map_err(|source| {
@@ -720,8 +718,8 @@ mod tests {
                             format!("field '{}' in {}: {}", "count", context, source)
                         )
                     })?;
-                let count_2 = wrapper_1.get_value();
-                Some(count_2)
+                let count_1 = wrapper_2.get_value();
+                Some(count_1)
             } else {
                 None
             };

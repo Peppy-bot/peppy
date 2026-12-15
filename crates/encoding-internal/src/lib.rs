@@ -13,6 +13,10 @@ mod types;
 
 pub use types::FunctionParam;
 
+/// The one field of the wrapper struct of an `$optional` scalar, which the
+/// generated readers and writers of such a field go through.
+pub use peppy_codec::schema::OPTIONAL_SCALAR_VALUE_FIELD;
+
 pub(crate) use config::ConfigError as Error;
 /// Crate-wide result type, propagating [`config::ConfigError`] so callers in
 /// `peppy` keep their existing `ConfigError`-based error handling.
