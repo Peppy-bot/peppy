@@ -38,13 +38,14 @@ pub struct Step {
 ///
 /// In a simulated domain the grid lies one period apart from the reading at
 /// creation, and only a tick moves it. Each call takes the next point the
-/// newest tick reached, one per call, in order, with `at` the point and
-/// `late` zero; a point within a microsecond of the reading counts as
-/// reached. Points that an earlier tick reached and the loop did not take
-/// are skipped, and a tick more than a second past the grid re-anchors it
-/// to the tick's reading: the step after a skip carries the simulated span
-/// it skipped as `late`. The first tick that holds more than one step logs
-/// a warning.
+/// newest tick reached, one per call, in order, after one yield to the
+/// runtime, so its other tasks run while the loop runs behind its ticks,
+/// with `at` the point and `late` zero; a point within a microsecond of the
+/// reading counts as reached. Points that an earlier tick reached and the
+/// loop did not take are skipped, and a tick more than a second past the
+/// grid re-anchors it to the tick's reading: the step after a skip carries
+/// the simulated span it skipped as `late`. The first tick that holds more
+/// than one step logs a warning.
 ///
 /// [`next_step`](Self::next_step) is cancel-safe: the grid moves only when
 /// a step is returned.
@@ -142,6 +143,9 @@ async fn next_domain_step(
             .time_seen()
             .and_then(|time| due_step(*last, period, time))
         {
+            // The yield lets the runtime's other tasks run while the loop
+            // runs behind its ticks.
+            tokio::task::yield_now().await;
             if due.tick_holds_more && !*warned_of_a_crowded_tick {
                 *warned_of_a_crowded_tick = true;
                 warn!(
@@ -261,6 +265,19 @@ mod tests {
         assert_matches!(error, crate::error::Error::ZeroPeriod(ZeroPeriod));
     }
 
+    /// Polls a new `next_step` twice. The first poll answers nothing: the
+    /// step waits for its time, or yields to the runtime before a step that
+    /// is due. The second answers the due step, or `None` while it waits.
+    fn poll_past_the_yield(steps: &mut Steps) -> Option<Step> {
+        let mut step = std::pin::pin!(steps.next_step());
+        assert_eq!(
+            step.as_mut().now_or_never(),
+            None,
+            "the first poll answers nothing"
+        );
+        step.now_or_never()
+    }
+
     // Wall: the rule of libs `control_core::pacer::Pacer`, its tests ported.
 
     /// Steps made now on a paused tokio clock, and the instant they were made.
@@ -310,16 +327,8 @@ mod tests {
         let (mut steps, start) = wall_steps();
         let late_finish = start + PERIOD + PERIOD / 2;
         tokio::time::advance(late_finish - start).await;
-        let overrun = {
-            let mut step = std::pin::pin!(steps.next_step());
-            assert_eq!(
-                step.as_mut().now_or_never(),
-                None,
-                "a late step yields once"
-            );
-            step.now_or_never()
-                .expect("a passed deadline steps after one yield")
-        };
+        let overrun =
+            poll_past_the_yield(&mut steps).expect("a passed deadline steps after one yield");
         assert_eq!(overrun, wall_step(late_finish, PERIOD / 2));
         assert_eq!(
             steps.next_step().await,
@@ -466,14 +475,15 @@ mod tests {
         let (cell, clock) = domain_clock();
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         tick_at(&cell, Duration::ZERO);
-        assert!(
-            steps.next_step().now_or_never().is_none(),
+        assert_eq!(
+            poll_past_the_yield(&mut steps),
+            None,
             "the first tick passes no time"
         );
         tick_at(&cell, ms(25));
         let origin = cell.origin;
         assert_eq!(
-            steps.next_step().now_or_never(),
+            poll_past_the_yield(&mut steps),
             Some(Step {
                 at: origin + ms(10),
                 late: Duration::ZERO
@@ -488,7 +498,7 @@ mod tests {
             "the tick holds two steps"
         );
         assert_eq!(
-            steps.next_step().now_or_never(),
+            poll_past_the_yield(&mut steps),
             Some(Step {
                 at: origin + ms(20),
                 late: Duration::ZERO
@@ -497,6 +507,10 @@ mod tests {
         let mut pending_step = Box::pin(steps.next_step());
         assert!((&mut pending_step).now_or_never().is_none());
         tick_at(&cell, ms(31));
+        assert!(
+            (&mut pending_step).now_or_never().is_none(),
+            "the step the tick makes due yields once"
+        );
         assert_eq!(
             pending_step.now_or_never(),
             Some(Step {
@@ -514,7 +528,7 @@ mod tests {
         tick_at(&cell, ms(4));
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         tick_at(&cell, ms(14));
-        let step = steps.next_step().now_or_never().expect("the tick is due");
+        let step = poll_past_the_yield(&mut steps).expect("the tick is due");
         assert_eq!(step.at, cell.origin + ms(14));
     }
 
@@ -524,10 +538,11 @@ mod tests {
         let mut steps = clock
             .steps(Duration::from_nanos(1))
             .expect("a period longer than zero");
-        assert!(steps.next_step().now_or_never().is_none());
+        assert_eq!(poll_past_the_yield(&mut steps), None);
         tick_at(&cell, Duration::ZERO);
-        assert!(
-            steps.next_step().now_or_never().is_none(),
+        assert_eq!(
+            poll_past_the_yield(&mut steps),
+            None,
             "the points within a microsecond belong to no tick after the first"
         );
     }
@@ -539,8 +554,25 @@ mod tests {
         tick_at(&cell, Duration::ZERO);
         assert!(steps.next_step().now_or_never().is_none());
         tick_at(&cell, ms(12));
-        let step = steps.next_step().now_or_never().expect("the tick is due");
+        // A due step dropped at its yield.
+        assert_eq!(steps.next_step().now_or_never(), None);
+        let step = poll_past_the_yield(&mut steps).expect("the tick is due");
         assert_eq!(step.at, cell.origin + ms(10));
+    }
+
+    #[tokio::test]
+    async fn a_domain_loop_behind_its_ticks_lets_the_runtimes_other_tasks_run_first() {
+        let (cell, clock) = domain_clock();
+        let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+        tick_at(&cell, Duration::ZERO);
+        // The ticks run ahead of the loop: each of its steps is due when it
+        // asks.
+        tick_at(&cell, ms(35));
+        for _ in 0..3 {
+            let other_task = tokio::spawn(async {});
+            steps.next_step().await;
+            assert!(other_task.is_finished(), "the other task ran first");
+        }
     }
 
     #[tokio::test]
@@ -548,6 +580,6 @@ mod tests {
         let (cell, clock) = domain_clock();
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         drop(cell);
-        assert!(steps.next_step().now_or_never().is_none());
+        assert_eq!(poll_past_the_yield(&mut steps), None);
     }
 }
