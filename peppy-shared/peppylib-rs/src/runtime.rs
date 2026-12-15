@@ -12,6 +12,7 @@ pub use binding::{
 };
 pub use builder::{NodeBuilder, NodeContext, StandaloneConfig};
 pub use endpoints::{AnnouncedEndpoint, EndpointBinding, bind_preferred};
+pub(crate) use node_runner::NodeFailure;
 pub use node_runner::NodeRunner;
 pub use observation::{
     ObservationSlot, ObservationSlotSet, ObservedTopicSubscription, subscribe_observed,

@@ -36,7 +36,7 @@ use crate::messaging::{
     Failure, SenderTarget, ServiceAnswer, ServiceRequestContext, Subscription, TopicBuffer,
     TopicMessenger, TopicPublisher,
 };
-use crate::runtime::{NodeRunner, TaskHandle, spawn};
+use crate::runtime::{NodeFailure, NodeRunner, TaskHandle, spawn};
 use config::failure_kind::PeppyFailureKind;
 
 pub use steps::{Step, Steps, ZeroPeriod};
@@ -555,10 +555,22 @@ impl ClockCell {
     ) -> Result<()> {
         self.feeder
             .get_or_try_init(async || {
-                let subscription =
+                let mut subscription =
                     subscribe_domain(node_runner, domain, publisher, TopicBuffer::Backpressure)
                         .await?;
-                Ok::<_, Error>(spawn(feed_ticks(subscription, self.time.clone())))
+                let ticks_end = TicksEnd {
+                    domain: domain.to_string(),
+                    publisher: publisher.instance_id.clone(),
+                    node: node_runner.failure().clone(),
+                };
+                Ok::<_, Error>(spawn(feed_ticks(
+                    async move || {
+                        let message = subscription.on_next_message().await?;
+                        Some(ClockTick::decode(message.payload_bytes().as_ref()))
+                    },
+                    self.time.clone(),
+                    ticks_end,
+                )))
             })
             .await?;
         Ok(())
@@ -574,13 +586,27 @@ impl Drop for ClockCell {
     }
 }
 
-/// Writes each tick of `subscription` into the instance's clock as it lands,
-/// until the subscription closes. A tick that does not decode is left out,
-/// with a warning at most every [`UNDECODABLE_TICK_WARN_PERIOD`].
-async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<DomainTime>>) {
+/// The domain whose ticks a feeder writes, and the node their end fails.
+struct TicksEnd {
+    domain: String,
+    publisher: String,
+    node: NodeFailure,
+}
+
+/// Writes each tick that `next_tick` decodes into the instance's clock as it
+/// lands, until the ticks end. A tick that does not decode is left out, with
+/// a warning at most every [`UNDECODABLE_TICK_WARN_PERIOD`]. Ticks that end
+/// while the node runs leave its time standing still for good, so they end
+/// the node with [`Error::ClockTicksEnded`]; an end during the node's
+/// shutdown, which closes the subscription, ends nothing.
+async fn feed_ticks(
+    mut next_tick: impl AsyncFnMut() -> Option<core_node_api::Result<ClockTick>>,
+    time: watch::Sender<Option<DomainTime>>,
+    ticks_end: TicksEnd,
+) {
     let mut undecodable = UndecodableTicks::default();
-    while let Some(message) = subscription.on_next_message().await {
-        match ClockTick::decode(message.payload_bytes().as_ref()) {
+    while let Some(decoded) = next_tick().await {
+        match decoded {
             Ok(tick) => commit_tick(&time, tick.time()),
             Err(error) => {
                 if let Some(left_out) = undecodable.left_out(tokio::time::Instant::now()) {
@@ -593,6 +619,13 @@ async fn feed_ticks(mut subscription: Subscription, time: watch::Sender<Option<D
             }
         }
     }
+    if ticks_end.node.is_shutting_down() {
+        return;
+    }
+    ticks_end.node.raise(Error::ClockTicksEnded {
+        domain: ticks_end.domain,
+        publisher: ticks_end.publisher,
+    });
 }
 
 /// How often the feeder of the instance's clock warns of ticks it leaves out.
@@ -627,8 +660,9 @@ impl UndecodableTicks {
 ///
 /// The node's first call as a consumer of a domain starts its one feeder of
 /// that domain's ticks, so the first `now_ns()` after a tick lands returns
-/// without setup latency. A publisher opens nothing: it reads what its own
-/// [`ClockPublisher::publish`] commits.
+/// without setup latency. Ticks that stop reaching the node while it runs
+/// end it with [`Error::ClockTicksEnded`]. A publisher opens nothing: it
+/// reads what its own [`ClockPublisher::publish`] commits.
 pub async fn for_node(node_runner: &NodeRunner) -> Result<PeppyClock> {
     let cell = node_runner.clock_cell();
     let source = match node_runner.processor().clock() {
@@ -861,6 +895,7 @@ fn compute_sync(t0: u64, t1: u64, t2: u64, t3: u64) -> (i64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::CancellationToken;
     use futures::FutureExt;
     use std::assert_matches;
 
@@ -878,10 +913,11 @@ mod tests {
 
     /// The domain's first tick, in nanoseconds since the Unix epoch.
     const FIRST_TICK_NS: u64 = 1_000_000_000;
+    const SECOND_NS: u64 = 1_000_000_000;
 
     /// Writes the tick `secs` seconds after the domain's first tick.
     fn tick_at(cell: &ClockCell, secs: u64) {
-        commit_tick(&cell.time, FIRST_TICK_NS + secs * 1_000_000_000);
+        commit_tick(&cell.time, FIRST_TICK_NS + secs * SECOND_NS);
     }
 
     #[test]
@@ -987,6 +1023,48 @@ mod tests {
             undecodable.left_out(start + UNDECODABLE_TICK_WARN_PERIOD + SECOND),
             None
         );
+    }
+
+    /// Feeds `cell` the ticks at `secs` after the domain's first, then the
+    /// end of the ticks, for the node that `node` fails.
+    async fn feed_then_end(cell: &ClockCell, secs: &[u64], node: &NodeFailure) {
+        let mut ticks = secs
+            .iter()
+            .map(|secs| Ok(ClockTick::new(FIRST_TICK_NS + secs * SECOND_NS)));
+        let ticks_end = TicksEnd {
+            domain: "robot@machine".to_string(),
+            publisher: "simulator".to_string(),
+            node: node.clone(),
+        };
+        feed_ticks(async || ticks.next(), cell.time.clone(), ticks_end).await;
+    }
+
+    #[tokio::test]
+    async fn ticks_that_end_while_the_node_runs_end_it_with_a_failure() {
+        let (cell, clock) = domain_clock();
+        let node = NodeFailure::new(CancellationToken::new());
+        feed_then_end(&cell, &[0, 1], &node).await;
+        assert_eq!(
+            clock.now_ns().expect("ticked"),
+            FIRST_TICK_NS + SECOND_NS,
+            "the ticks before the end are read"
+        );
+        assert!(node.is_shutting_down(), "the node stops");
+        assert_matches!(
+            node.take(),
+            Some(Error::ClockTicksEnded { domain, publisher })
+                if domain == "robot@machine" && publisher == "simulator"
+        );
+    }
+
+    #[tokio::test]
+    async fn ticks_that_end_as_the_node_shuts_down_end_nothing() {
+        let (cell, _clock) = domain_clock();
+        let stopping = CancellationToken::new();
+        stopping.cancel();
+        let node = NodeFailure::new(stopping);
+        feed_then_end(&cell, &[0], &node).await;
+        assert_matches!(node.take(), None);
     }
 
     #[test]
@@ -1145,10 +1223,7 @@ mod tests {
         let mut next_tick = Box::pin(clock.next_tick());
         assert!((&mut next_tick).now_or_never().is_none());
         tick_at(&cell, 1);
-        assert_eq!(
-            next_tick.now_or_never(),
-            Some(FIRST_TICK_NS + 1_000_000_000)
-        );
+        assert_eq!(next_tick.now_or_never(), Some(FIRST_TICK_NS + SECOND_NS));
         // Two ticks since the last return: the newest answers at once.
         tick_at(&cell, 2);
         tick_at(&cell, 3);
@@ -1192,7 +1267,7 @@ mod tests {
         };
         assert_eq!(
             clock.next_tick().now_or_never(),
-            Some(FIRST_TICK_NS + 1_000_000_000)
+            Some(FIRST_TICK_NS + SECOND_NS)
         );
     }
 

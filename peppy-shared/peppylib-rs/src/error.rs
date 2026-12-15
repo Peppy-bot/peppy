@@ -82,6 +82,16 @@ pub enum Error {
     #[error("clock not ready: this instance's clock domain has published no tick yet")]
     ClockNotReady,
 
+    /// The ticks of the instance's simulated clock stopped reaching the node
+    /// while it ran. The runtime ends the node with this error, so its
+    /// restart policy starts it again with a subscription of its own.
+    #[error(
+        "the ticks of this instance's clock, domain `{domain}` supplied by `{publisher}`, \
+         stopped reaching the node: its time stands still, so the node ends for its restart \
+         policy to start it again"
+    )]
+    ClockTicksEnded { domain: String, publisher: String },
+
     /// A loop asked its clock for the steps of a zero period.
     #[error(transparent)]
     ZeroPeriod(#[from] crate::clock::ZeroPeriod),
