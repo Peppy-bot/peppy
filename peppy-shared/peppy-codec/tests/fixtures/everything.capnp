@@ -1,4 +1,4 @@
-@0xab8139ad06582def;
+@0xa1238ce7a0ffb0a1;
 
 struct Message {
   flag @0 :Bool;
@@ -18,31 +18,27 @@ struct Message {
   note @14 :Text;
   attachment @15 :Data;
   seenAt @16 :Timestamp;
-  maxEffort @17 :OptionalFloat64;
-  retries @18 :OptionalUInt32;
-  armed @19 :OptionalBool;
-  checksum @20 :Data;
-  pixels @21 :Data;
-  gains @22 :List(Float32);
-  offsets @23 :List(Int16);
-  flags @24 :List(Bool);
-  counters @25 :List(UInt64);
-  deltas @26 :List(Int64);
-  weights @27 :List(Float64);
-  tags @28 :List(Text);
-  chunks @29 :List(Data);
-  pose @30 :PoseStruct;
-  profile @31 :ProfileStruct;
-  samples @32 :List(SamplesStruct);
-  maybePose @33 :MaybePoseStruct;
-  maybeTags @34 :List(Text);
+  checksum @17 :Data;
+  pixels @18 :Data;
+  gains @19 :List(Float32);
+  offsets @20 :List(Int16);
+  flags @21 :List(Bool);
+  counters @22 :List(UInt64);
+  deltas @23 :List(Int64);
+  weights @24 :List(Float64);
+  tags @25 :List(Text);
+  chunks @26 :List(Data);
+  pose @27 :PoseStruct;
+  profile @28 :ProfileStruct;
+  samples @29 :List(SamplesStruct);
+  maybePose @30 :MaybePoseStruct;
+  maybeTags @31 :List(Text);
 
   struct PoseStruct {
     xM @0 :Float64;
     yM @1 :Float64;
     frame @2 :Text;
     orientation @3 :List(Float64);
-    yaw @4 :OptionalFloat64;
   }
   struct ProfileStruct {
     gamma @0 :Float64;
@@ -60,8 +56,6 @@ struct Message {
     takenAt @3 :Timestamp;
     history @4 :List(UInt32);
     checkedAt @5 :Timestamp;
-    attempts @6 :OptionalUInt32;
-    valid @7 :OptionalBool;
   }
   struct MaybePoseStruct {
     xM @0 :Float64;
@@ -71,16 +65,4 @@ struct Message {
 struct Timestamp {
   sec @0 :Int64;
   nsec @1 :UInt32;
-}
-
-struct OptionalFloat64 {
-  value @0 :Float64;
-}
-
-struct OptionalUInt32 {
-  value @0 :UInt32;
-}
-
-struct OptionalBool {
-  value @0 :Bool;
 }

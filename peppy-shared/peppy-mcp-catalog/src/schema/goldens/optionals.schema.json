@@ -15,9 +15,6 @@
       "type": "string",
       "format": "date-time"
     },
-    "optional_effort": {
-      "type": "number"
-    },
     "optional_extent": {
       "type": "object",
       "properties": {
@@ -33,11 +30,6 @@
         },
         "optional_unit": {
           "type": "string"
-        },
-        "optional_depth": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4294967295
         }
       },
       "required": [
@@ -57,9 +49,6 @@
           "optional_stamp": {
             "type": "string",
             "format": "date-time"
-          },
-          "optional_valid": {
-            "type": "boolean"
           }
         },
         "required": [

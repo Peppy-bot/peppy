@@ -19,9 +19,10 @@
 use super::*;
 use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
-    CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, GoldenDocument, PEER_TOPIC, arm_control_dependency,
-    assert_matches_golden, full_action_messages, parse, peer, push_artifact_section,
-    register_bodyless_dependency, register_own_emitted_topics, register_own_services_and_actions,
+    CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, EXPOSED_SERVICE_FULL, GoldenDocument,
+    OPTIONAL_SCALARS_FORMAT, PEER_TOPIC, arm_control_dependency, assert_matches_golden,
+    full_action_messages, parse, peer, push_artifact_section, register_bodyless_dependency,
+    register_own_emitted_topics, register_own_services_and_actions,
 };
 use tempfile::TempDir;
 
@@ -169,12 +170,42 @@ fn render_staged_harness(node_dir: &Path) -> Vec<InterfaceArtifact> {
     generator.into_artifacts()
 }
 
+/// [`OPTIONAL_SCALARS_FORMAT`] as the request and the response of an
+/// exposed and of a consumed service: the readers and the writers of each
+/// side, with the `_has` block of each optional scalar at every depth.
+fn render_optional_scalar_formats(node_dir: &Path) -> Vec<InterfaceArtifact> {
+    let mut generator = PythonGenerator::new();
+    generator.set_node_identity("optional_node", "v1");
+    let format = || -> MessageFormat { parse(OPTIONAL_SCALARS_FORMAT) };
+
+    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_FULL);
+    service.name = "optional_service".to_string();
+    service.request_message_format = Some(format());
+    service.response_message_format = Some(format());
+    generator.add_exposed_service(&service, None).unwrap();
+
+    let dependency =
+        DependencyContext::native("optional_producer", "v1", "optional_link", Cardinality::One);
+    let mut service: ConsumedService = parse(CONSUMED_SERVICE);
+    service.link_id = "optional_link".to_string();
+    service.name = "optional_service".to_string();
+    generator
+        .add_consumed_service(&service, &format(), &format(), &dependency)
+        .unwrap();
+
+    let registry = std::mem::take(&mut generator.testgen);
+    mock::render(&mut generator, &registry).unwrap();
+    fixtures::render(&mut generator, &registry, node_dir).unwrap();
+    generator.into_artifacts()
+}
+
 /// Every scenario of this file, in the order the golden document lists them.
 fn render_all_scenarios(node_dir: &Path) -> Vec<InterfaceArtifact> {
     let mut artifacts = render_everything(node_dir);
     artifacts.extend(render_bodyless_surface(node_dir));
     artifacts.extend(render_bare_harness(node_dir));
     artifacts.extend(render_staged_harness(node_dir));
+    artifacts.extend(render_optional_scalar_formats(node_dir));
     artifacts
 }
 

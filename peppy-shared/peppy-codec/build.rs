@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const FIXTURES_DIR: &str = "tests/fixtures";
-const FIXTURES: &[&str] = &["everything", "frame"];
+const FIXTURES: &[&str] = &["everything", "frame", "optional_scalars"];
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");

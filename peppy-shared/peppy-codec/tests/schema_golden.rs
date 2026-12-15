@@ -11,7 +11,7 @@ use config::node::MessageFormat;
 use peppy_codec::schema::MessageSchema;
 use std::path::PathBuf;
 
-const FIXTURES: &[&str] = &["everything", "frame"];
+const FIXTURES: &[&str] = &["everything", "frame", "optional_scalars"];
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

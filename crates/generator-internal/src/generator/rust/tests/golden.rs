@@ -21,9 +21,10 @@ use super::*;
 use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, EMITTED, EXPOSED_ACTION_FEEDBACK_ONLY,
-    EXPOSED_SERVICE_FULL, GoldenDocument, PEER_TOPIC, arm_control_dependency,
-    assert_matches_golden, full_action_messages, parse, peer, push_artifact_section, push_section,
-    register_bodyless_dependency, register_own_emitted_topics, register_own_services_and_actions,
+    EXPOSED_SERVICE_FULL, GoldenDocument, OPTIONAL_SCALARS_FORMAT, PEER_TOPIC,
+    arm_control_dependency, assert_matches_golden, full_action_messages, parse, peer,
+    push_artifact_section, push_section, register_bodyless_dependency, register_own_emitted_topics,
+    register_own_services_and_actions,
 };
 
 const GOLDEN: GoldenDocument = GoldenDocument {
@@ -34,11 +35,10 @@ const GOLDEN: GoldenDocument = GoldenDocument {
 
 /// One field of each shape the codec layer reads and writes differently: a
 /// scalar whose name needs normalizing, a string named by a Rust keyword,
-/// bytes, time, an optional primitive, an optional scalar, a nested object
-/// holding an object and an optional scalar, an optional object, fixed and
-/// dynamic `u8` and scalar arrays, text and data lists, an optional array,
-/// and a dynamic array of objects holding an optional string and an optional
-/// scalar. A fixed array holds scalars only.
+/// bytes, time, an optional string, a nested object holding an object, an
+/// optional object, fixed and dynamic `u8` and scalar arrays, text and data
+/// lists, an optional array, and a dynamic array of objects holding an
+/// optional string. A fixed array holds scalars only.
 const RICH_FORMAT: &str = r#"
 {
   "max-speed": "f32",
@@ -46,12 +46,10 @@ const RICH_FORMAT: &str = r#"
   payload: "bytes",
   stamp: "time",
   note: { $type: "string", $optional: true },
-  max_effort: { $type: "f64", $optional: true },
   pose: {
     $type: "object",
     x: "f64",
-    frame: { $type: "object", id: "u32", name: "string" },
-    armed: { $type: "bool", $optional: true }
+    frame: { $type: "object", id: "u32", name: "string" }
   },
   calibration: { $type: "object", $optional: true, gain: "f32" },
   digest: { $type: "array", $items: "u8", $length: 4 },
@@ -67,8 +65,7 @@ const RICH_FORMAT: &str = r#"
       $type: "object",
       x: "f32",
       tag: "string",
-      note: { $type: "string", $optional: true },
-      retries: { $type: "u32", $optional: true }
+      note: { $type: "string", $optional: true }
     }
   }
 }
@@ -284,6 +281,32 @@ fn render_rich_formats() -> RenderedSurface {
     render_test_surfaces(generator)
 }
 
+/// [`OPTIONAL_SCALARS_FORMAT`] as the request and the response of an
+/// exposed and of a consumed service: the readers and the writers of each
+/// side, with the codecs of the fixture and the mock.
+fn render_optional_scalar_formats() -> RenderedSurface {
+    let mut generator = RustGenerator::new();
+    generator.set_node_identity("optional_node", "v1");
+    let format = || -> MessageFormat { parse(OPTIONAL_SCALARS_FORMAT) };
+
+    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_FULL);
+    service.name = "optional_service".to_string();
+    service.request_message_format = Some(format());
+    service.response_message_format = Some(format());
+    generator.add_exposed_service(&service, None).unwrap();
+
+    let dependency =
+        DependencyContext::native("optional_producer", "v1", "optional_link", Cardinality::One);
+    let mut service: ConsumedService = parse(CONSUMED_SERVICE);
+    service.link_id = "optional_link".to_string();
+    service.name = "optional_service".to_string();
+    generator
+        .add_consumed_service(&service, &format(), &format(), &dependency)
+        .unwrap();
+
+    render_test_surfaces(generator)
+}
+
 /// The surface of the dependency slot of [`register_bodyless_dependency`],
 /// whose service and action declare no message bodies at all.
 fn render_bodyless_surface() -> RenderedSurface {
@@ -307,6 +330,7 @@ fn render_all_scenarios() -> Vec<RenderedSurface> {
         render_rich_formats(),
         render_bodyless_surface(),
         render_bare_harness(),
+        render_optional_scalar_formats(),
     ]
 }
 

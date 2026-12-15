@@ -1,0 +1,22 @@
+// $optional on scalars: an `f64`, a `u64` (a decimal string) and a `bool` at
+// the root, a `u32` on a field of a nested object, and a `bool` on a field of
+// the objects an array holds, each beside a required field.
+{
+  required_label: "string",
+  optional_effort: { $type: "f64", $optional: true },
+  optional_count: { $type: "u64", $optional: true },
+  optional_armed: { $type: "bool", $optional: true },
+  extent: {
+    $type: "object",
+    width: "u32",
+    optional_depth: { $type: "u32", $optional: true },
+  },
+  samples: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      value: "f64",
+      optional_valid: { $type: "bool", $optional: true },
+    },
+  },
+}

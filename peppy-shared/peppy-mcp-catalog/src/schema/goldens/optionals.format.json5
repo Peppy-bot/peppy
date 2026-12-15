@@ -1,4 +1,4 @@
-// $optional on every shape: string, bytes, time, a scalar, object, and
+// $optional on every shape that allows it: string, bytes, time, object, and
 // array, at the root, on a field of a nested object, and on a field of the
 // objects an array holds.
 {
@@ -6,14 +6,12 @@
   optional_label: { $type: "string", $optional: true },
   optional_blob: { $type: "bytes", $optional: true },
   optional_stamp: { $type: "time", $optional: true },
-  optional_effort: { $type: "f64", $optional: true },
   optional_extent: {
     $type: "object",
     $optional: true,
     width: "u32",
     height: "u32",
     optional_unit: { $type: "string", $optional: true },
-    optional_depth: { $type: "u32", $optional: true },
   },
   optional_samples: {
     $type: "array",
@@ -21,7 +19,6 @@
       $type: "object",
       value: "f64",
       optional_stamp: { $type: "time", $optional: true },
-      optional_valid: { $type: "bool", $optional: true },
     },
     $optional: true,
   },

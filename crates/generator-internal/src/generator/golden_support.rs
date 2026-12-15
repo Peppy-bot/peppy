@@ -36,6 +36,13 @@ pub(crate) const EMITTED: &str = r#"
 }
 "#;
 
+/// The optional-scalar fixture of the codec: an optional scalar of each
+/// type at the root, and optional scalars in a nested object, in the object
+/// items of an array, in an optional object, and in the object items of an
+/// array that an optional object holds.
+pub(crate) const OPTIONAL_SCALARS_FORMAT: &str =
+    include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.json5");
+
 pub(crate) const EMITTED_NO_FORMAT: &str = r#"
 {
   name: "heartbeat",
