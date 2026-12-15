@@ -479,6 +479,31 @@ async def test_a_cancelled_wall_step_moves_nothing(monkeypatch):
     assert (step.at, step.late) == (105.0, 4.0)
 
 
+class _OtherTask:
+    """Another task of the event loop that counts the turns it gets while
+    the ``async with`` block runs. A loop under test awaits its steps in the
+    test's own task, so the other task's turns are the steps' own."""
+
+    def __init__(self) -> None:
+        self.turns = 0
+        self._task: asyncio.Future[None] | None = None
+
+    async def _count(self) -> None:
+        while True:
+            self.turns += 1
+            await asyncio.sleep(0)
+
+    async def __aenter__(self) -> "_OtherTask":
+        self._task = asyncio.ensure_future(self._count())
+        return self
+
+    async def __aexit__(self, *_exc_info) -> None:
+        assert self._task is not None
+        self._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._task
+
+
 @pytest.mark.asyncio
 async def test_a_wall_loop_whose_body_overruns_still_lets_other_tasks_run(
     monkeypatch,
@@ -489,28 +514,14 @@ async def test_a_wall_loop_whose_body_overruns_still_lets_other_tasks_run(
     machine_time = _SetMonotonic(100.0)
     monkeypatch.setattr(clock, "time", machine_time)
     steps = clock.PeppyClock.wall().steps(1.0)
-    turns = 0
-
-    async def other_task() -> None:
-        nonlocal turns
-        while True:
-            turns += 1
-            await asyncio.sleep(0)
-
-    other = asyncio.ensure_future(other_task())
     turns_at_each_step = []
-    try:
+    async with _OtherTask() as other:
         for _ in range(3):
             # The body runs for two periods without awaiting.
             machine_time.now_s += 2.0
-            # Awaited in this task: the other task's turns are the steps' own.
             step = await steps.next_step()
             assert step.late > 0.0
-            turns_at_each_step.append(turns)
-    finally:
-        other.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await other
+            turns_at_each_step.append(other.turns)
     assert turns_at_each_step == [1, 2, 3]
 
 
@@ -695,6 +706,28 @@ async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
         assert (step.at, step.late) == (1.5, 0.5)
         assert repr(step) == "Step(at=1.5, late=0.5)"
         assert isinstance(steps, clock.Steps) and isinstance(step, clock.Step)
+
+
+@pytest.mark.asyncio
+async def test_a_domain_loop_behind_its_ticks_still_lets_other_tasks_run(tmp_path):
+    """A domain step comes through the native wait, which answers on a turn
+    of the event loop: a loop whose every step is due when it asks still
+    gives another task a turn at each step."""
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        steps = node_clock.steps(0.1)
+        # One tick reaches the loop's next three points.
+        await domain.tick_at(0.35)
+        turns_at_each_step = []
+        async with _OtherTask() as other:
+            for _ in range(3):
+                await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+                turns_at_each_step.append(other.turns)
+        assert all(
+            before < after
+            for before, after in zip([0, *turns_at_each_step], turns_at_each_step)
+        ), turns_at_each_step
 
 
 def _pending():
