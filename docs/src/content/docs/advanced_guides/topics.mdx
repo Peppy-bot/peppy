@@ -201,6 +201,7 @@ import asyncio
 import time
 
 from peppygen import NodeBuilder, NodeRunner
+from peppygen.clock import PeppyClock
 from peppygen.parameters import Parameters
 from peppygen.emitted_topics import video_stream
 
@@ -208,6 +209,8 @@ from peppygen.emitted_topics import video_stream
 async def emit_frames(node_runner: NodeRunner):
     # Declare the publisher once; every publish below then reuses it.
     publisher = await video_stream.declare_publisher(node_runner)
+    # A camera's frames step on the machine's clock, 10 per second.
+    steps = PeppyClock.wall().steps(0.1)
     capture_index = 0
     while True:
         payload = video_stream.build_message(
@@ -221,7 +224,7 @@ async def emit_frames(node_runner: NodeRunner):
         )
         await publisher.publish(payload)
         capture_index = (capture_index + 1) % (2**32)
-        await asyncio.sleep(0.1)
+        await steps.next_step()
 
 
 async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
@@ -238,6 +241,7 @@ if __name__ == "__main__":
   </TabItem>
   <TabItem label="Rust">
 ```rust
+use peppygen::clock::PeppyClock;
 use peppygen::emitted_topics::video_stream;
 use peppygen::{NodeBuilder, Parameters, Result};
 use std::time::Duration;
@@ -250,6 +254,10 @@ fn main() -> Result<()> {
             let publisher = video_stream::declare_publisher(&node_runner_clone)
                 .await
                 .expect("failed to declare video_stream publisher");
+            // A camera's frames step on the machine's clock, 10 per second.
+            let mut steps = PeppyClock::wall()
+                .steps(Duration::from_millis(100))
+                .expect("a period longer than zero");
             let mut capture_index = 0u32;
             loop {
                 if let Ok(payload) = video_stream::build_message(
@@ -267,7 +275,7 @@ fn main() -> Result<()> {
                 }
 
                 capture_index = capture_index.wrapping_add(1);
-                tokio::time::sleep(Duration::from_secs_f64(0.1)).await;
+                steps.next_step().await;
             }
         });
 

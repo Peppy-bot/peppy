@@ -187,7 +187,7 @@ This command will generate the interfaces to use in our source code. If you'd ra
   </TabItem>
 </Tabs>
 
-As you can see, the topic interface has already been generated. We didn't need to implement serialization, encoding, or communication layers; Peppy handles all of that automatically.
+As you can see, the topic interface has already been generated. We didn't need to implement serialization, encoding, or communication layers; Peppy handles all of that automatically. The loop steps every 3 seconds on the [instance's clock](/advanced_guides/system_clock/#reading-the-clock-in-a-node), which `clock.init` (`peppygen::clock::init` in Rust) returns: seconds of the machine's clock on a robot, and of simulated time in a simulation.
 
 Additionally, the tag and name assigned to your node provide contract isolation. When the node's interfaces change in a way that breaks consumers, you publish under a new tag (e.g. `v2`); dependent nodes that pin the old tag keep working until they are explicitly migrated.
 
