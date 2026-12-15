@@ -393,6 +393,7 @@ async def test_a_wall_clock_reads_the_machine_on_time_monotonic_scale(
         reading = node_clock.monotonic()
         after = time.monotonic()
         assert before - WALL_SCALE_MARGIN_S <= reading <= after + WALL_SCALE_MARGIN_S
+        assert node_clock.origin() is None
         await asyncio.wait_for(node_clock.started(), DELIVERY_TIMEOUT_S)
         assert node_clock.steps_back() == 0
         assert abs(node_clock.now_ns() - time.time_ns()) <= REALTIME_WINDOW_S * 1e9
@@ -738,6 +739,7 @@ async def test_a_domain_reads_nothing_and_stands_at_its_origin_before_its_first_
     async with _domain_node(tmp_path) as domain:
         node_clock = await clock.for_node(domain.node_runner)
         assert node_clock.monotonic() == 0.0
+        assert node_clock.origin() == 0.0
         assert node_clock.steps_back() == 0
         for read in (node_clock.now_ns, node_clock.now):
             with pytest.raises(RuntimeError):
@@ -752,6 +754,7 @@ async def test_a_domain_reads_nothing_and_stands_at_its_origin_before_its_first_
 
         await domain.tick_at(2.5)
         assert node_clock.monotonic() == 2.5
+        assert node_clock.origin() == 0.0, "the origin stays where the reading began"
         assert node_clock.now_ns() == FIRST_TICK_NS + 2_500_000_000
 
 

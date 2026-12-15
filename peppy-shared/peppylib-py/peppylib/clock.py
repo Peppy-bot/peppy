@@ -237,6 +237,9 @@ class _WallTime:
     def monotonic(self) -> float:
         return time.monotonic()
 
+    def origin(self) -> None:
+        return None
+
     async def sleep_until(self, deadline_s: float) -> None:
         if not math.isfinite(deadline_s):
             raise ValueError(
@@ -275,6 +278,10 @@ class _Domain:
 
     def monotonic(self) -> float:
         return self._native.monotonic()
+
+    def origin(self) -> float:
+        # The binding reads a domain's instants as seconds after its origin.
+        return 0.0
 
     async def sleep_until(self, deadline_s: float) -> None:
         await self._native.sleep_until(deadline_s)
@@ -407,6 +414,13 @@ class PeppyClock:
     def monotonic(self) -> float:
         """The monotonic reading in seconds. It never runs backwards."""
         return self._source.monotonic()
+
+    def origin(self) -> float | None:
+        """The ``monotonic()`` reading of a simulated domain before its first
+        tick, which is ``0.0``: a domain's reading counts the simulated
+        seconds after it. ``None`` under wall time, so ``origin() is not
+        None`` tells a handle on a simulated domain from one on wall time."""
+        return self._source.origin()
 
     async def sleep_until(self, deadline_s: float) -> None:
         """Wait until ``monotonic()`` reaches ``deadline_s``; in a domain, at

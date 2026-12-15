@@ -269,6 +269,7 @@ On a physical robot `monotonic()` is the machine's monotonic clock; in a simulat
 | `now()` | the machine's OS wall clock, as the type of a message's [`time` field](/reference/message_format/#primitive-types) | the newest tick, as the same type; `Err(PeppyError::ClockNotReady)` in Rust, `RuntimeError` in Python, before the first |
 | `now_ns()` | the machine's OS wall clock, in nanoseconds since the Unix epoch | the newest tick, in nanoseconds; not ready before the first, as `now()` |
 | `monotonic()` | the machine's monotonic clock | the origin plus the simulated time passed since the first tick; the origin before the first tick |
+| `origin()` | `None` | the reading of `monotonic()` before the first tick: `Some` of an `Instant` in Rust, `0.0` in Python |
 | `sleep_until(deadline)` | resolves at the deadline | resolves at the first tick at which `monotonic()` reaches the deadline, a reading within 1 µs of it counting as reached, and at once for a deadline already reached |
 | `started()` | resolves at once | resolves at the domain's first tick, and at once after it |
 | `steps_back()` | `0` | how many ticks so far were earlier than the tick before them |
