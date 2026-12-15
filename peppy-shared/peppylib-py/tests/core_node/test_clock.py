@@ -466,15 +466,52 @@ class _SetMonotonic:
 
 @pytest.mark.asyncio
 async def test_a_cancelled_wall_step_moves_nothing(monkeypatch):
-    """A wall step whose wait is cancelled moves no deadline: the next step,
-    asked for past the first deadline, is late from that deadline."""
+    """A wall step whose wait is cancelled moves no deadline, on time or
+    late: the next step, asked for past the first deadline, is late from
+    that deadline."""
     machine_time = _SetMonotonic(100.0)
     monkeypatch.setattr(clock, "time", machine_time)
     steps = clock.PeppyClock.wall().steps(1.0)
     await _cancelled(asyncio.ensure_future(steps.next_step()))
     machine_time.now_s = 105.0
+    await _cancelled(asyncio.ensure_future(steps.next_step()))
     step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
     assert (step.at, step.late) == (105.0, 4.0)
+
+
+@pytest.mark.asyncio
+async def test_a_wall_loop_whose_body_overruns_still_lets_other_tasks_run(
+    monkeypatch,
+):
+    """A late wall step comes after one turn of the event loop: a loop whose
+    body holds the event loop past every deadline still gives another task
+    a turn at each step."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    steps = clock.PeppyClock.wall().steps(1.0)
+    turns = 0
+
+    async def other_task() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    other = asyncio.ensure_future(other_task())
+    turns_at_each_step = []
+    try:
+        for _ in range(3):
+            # The body runs for two periods without awaiting.
+            machine_time.now_s += 2.0
+            # Awaited in this task: the other task's turns are the steps' own.
+            step = await steps.next_step()
+            assert step.late > 0.0
+            turns_at_each_step.append(turns)
+    finally:
+        other.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await other
+    assert turns_at_each_step == [1, 2, 3]
 
 
 @pytest.mark.asyncio

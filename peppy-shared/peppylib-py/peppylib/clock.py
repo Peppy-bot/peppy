@@ -119,9 +119,10 @@ class _WallPacer:
     """A wall loop's steps by ``control_core``'s ``Pacer`` rule: deadlines one
     period apart from one period after the pacer was made. A step on time
     comes at its deadline, with ``at`` the deadline and ``late`` zero. A
-    deadline that has passed when the loop asks gives the step at once, with
-    ``at`` now and ``late`` how far past, and the deadlines start again from
-    now. The deadlines move only when a step is returned."""
+    deadline that has passed when the loop asks gives the step after one
+    turn of the event loop, with ``at`` the time the loop asked and ``late``
+    how far past, and the deadlines start again from then. The deadlines
+    move only when a step is returned."""
 
     def __init__(self, period_s: float) -> None:
         self._period_s = period_s
@@ -131,6 +132,9 @@ class _WallPacer:
         deadline_s = self._last_s + self._period_s
         now_s = time.monotonic()
         if deadline_s < now_s:
+            # The turn lets the node's other tasks run while the loop's body
+            # overruns its period.
+            await asyncio.sleep(0)
             self._last_s = now_s
             return Step(now_s, now_s - deadline_s)
         await _sleep_until(deadline_s)
@@ -211,10 +215,11 @@ class Steps:
     Under wall time the deadlines lie one period apart from one period after
     the steps were made, on ``time.monotonic()`` and asyncio's timers. A step
     on time comes at its deadline, with ``at`` the deadline and ``late``
-    zero; a deadline that has passed when the loop asks gives the step at
-    once, with ``at`` now and ``late`` how far past, and the deadlines start
-    again from now. In a simulated domain each call takes the next point of
-    the grid the newest tick reached.
+    zero; a deadline that has passed when the loop asks gives the step after
+    one turn of the event loop, so the node's other tasks run while the loop
+    overruns, with ``at`` the time the loop asked and ``late`` how far past,
+    and the deadlines start again from then. In a simulated domain each call
+    takes the next point of the grid the newest tick reached.
 
     A cancelled ``next_step`` loses no step: under wall time it moves
     nothing, and in a domain the step it took goes to the next call. One
