@@ -466,6 +466,41 @@ async def test_harness_core_shutdown_propagates_setup_error(tmp_path):
             await harness.shutdown()
 
 
+class _NodeThatTheRuntimeEnded:
+    """Stands in for the runner of a node whose clock stopped ticking while it
+    ran: the runtime ends a node, and Python has no call that does."""
+
+    def cancellation_token(self):
+        return types.SimpleNamespace(cancel=lambda: None)
+
+    def shutdown_grace_secs(self):
+        return 5.0
+
+    async def run_shutdown_hooks(self, grace_secs):
+        pass
+
+    def raise_failure(self):
+        raise RuntimeError("the ticks ended")
+
+
+@pytest.mark.asyncio
+async def test_harness_core_shutdown_raises_the_failure_that_ended_the_node():
+    """``shutdown()`` raises what a run of the node raises: the error of its
+    setup first, else the failure that ended the node while it ran, so a test
+    whose clock stopped ticking fails. Mirrors the Rust test."""
+
+    async def setup():
+        pass
+
+    async def failing_setup():
+        raise RuntimeError("setup boom")
+
+    for ran, error in [(setup, "the ticks ended"), (failing_setup, "setup boom")]:
+        harness = HarnessCore(_NodeThatTheRuntimeEnded(), asyncio.create_task(ran()))
+        with pytest.raises(RuntimeError, match=error):
+            await harness.shutdown()
+
+
 @pytest.mark.asyncio
 async def test_each_session_of_a_harness_has_the_harness_drop_wait(tmp_path):
     """Every session of a harness opens with the harness wait of a message

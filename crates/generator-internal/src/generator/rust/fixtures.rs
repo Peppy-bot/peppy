@@ -1047,8 +1047,8 @@ fn render_harness(
 
             /// Tears the fixture down in lifecycle order: node convergence
             /// (cancel → bounded setup await → shutdown hooks, propagating a
-            /// setup error), then the clock stand-in, then the fixture
-            /// session, then the router.
+            /// setup error or the failure that ended the node), then the
+            /// clock stand-in, then the fixture session, then the router.
             pub async fn shutdown(self) -> crate::Result<()> {
                 let Harness {
                     core,

@@ -238,6 +238,13 @@ impl NodeRunner {
         &self.failure
     }
 
+    /// Takes the failure a task of the runtime ended this node with, such as
+    /// the end of its clock's ticks: what `NodeBuilder::run` returns when the
+    /// run itself gave no error. `None` when no task ended the node.
+    pub fn take_failure(&self) -> Option<crate::error::Error> {
+        self.failure.take()
+    }
+
     /// The setup budget of this instance: how long the daemon waits for
     /// `setup_fn` to return once the node answers ready, before it stops the
     /// instance. A setup that waits for something outside the node can give

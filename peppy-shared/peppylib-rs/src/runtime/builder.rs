@@ -797,11 +797,12 @@ where
     }
 }
 
-/// The shutdown step that ends every run, in daemon and in standalone mode.
+/// The shutdown step that ends every run, in daemon mode, in standalone mode
+/// and under the test harness.
 /// Cancels the token (idempotent) so user tasks observe shutdown, awaits the
 /// registered cleanup bounded by the processor's shutdown grace, then answers
 /// what the run ends with: see [`run_outcome`].
-async fn converge_on_shutdown(
+pub(crate) async fn converge_on_shutdown(
     node_runner: &NodeRunner,
     cancellation_token: &CancellationToken,
     run_result: Result<()>,
@@ -810,7 +811,7 @@ async fn converge_on_shutdown(
     node_runner
         .run_shutdown_hooks(node_runner.processor().shutdown_grace())
         .await;
-    run_outcome(run_result, node_runner.failure().take())
+    run_outcome(run_result, node_runner.take_failure())
 }
 
 /// What a run ends with: the run's own error first, else the `failure` a task

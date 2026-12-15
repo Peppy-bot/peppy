@@ -1035,8 +1035,8 @@ def setup_finished(self) -> bool:
 async def shutdown(self) -> None:
     """Tears the fixture down in lifecycle order: node convergence
     (cancel -> bounded setup await -> shutdown hooks, propagating a setup
-    error), then the clock stand-in, the fixture session and the mocks,
-    then the router."""
+    error or the failure that ended the node), then the clock stand-in, the
+    fixture session and the mocks, then the router."""
     try:
         await self._core.shutdown()
     finally:

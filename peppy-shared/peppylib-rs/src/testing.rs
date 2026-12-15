@@ -33,7 +33,8 @@ use crate::messaging::{
     TopicPublisher,
 };
 use crate::runtime::{
-    CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, spawn,
+    CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, converge_on_shutdown,
+    spawn,
 };
 use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
@@ -1325,10 +1326,11 @@ pub struct ServiceReadiness {
 /// message when its queue is full.
 ///
 /// Teardown contract ([`shutdown`](Self::shutdown)): cancel the node's token →
-/// await `setup` bounded by the shutdown grace (propagating its error if it
-/// returned one; a long-running `setup` that parks on the token's subscriptions
-/// is aborted like production drops it) → run the registered shutdown hooks →
-/// release the node session as the harness drops. Dropping without calling
+/// await `setup` bounded by the shutdown grace (a long-running `setup` that
+/// parks on the token's subscriptions is aborted like production drops it) →
+/// run the registered shutdown hooks → fail with the error `setup` returned, or
+/// with the failure that ended the node while it ran → release the node session
+/// as the harness drops. Dropping without calling
 /// `shutdown` still cancels and aborts, but skips the hook run: prefer the
 /// explicit call.
 #[derive(Debug)]
@@ -1453,9 +1455,11 @@ impl HarnessCore {
         self.setup_task.as_ref().is_none_or(TaskHandle::is_finished)
     }
 
-    /// Converge the node: see the type-level teardown contract. Returns the
-    /// `setup` error if it failed: a test whose node errored during setup
-    /// should fail even when its assertions never noticed.
+    /// Converge the node: see the type-level teardown contract. Returns what a
+    /// run of the node returns: the `setup` error if it failed, else the
+    /// failure that ended the node while it ran, such as the end of its
+    /// clock's ticks. A test whose node failed should fail even when its
+    /// assertions never noticed.
     pub async fn shutdown(mut self) -> Result<()> {
         self.cancellation_token.cancel();
         let grace = self.node_runner.processor().shutdown_grace();
@@ -1463,8 +1467,7 @@ impl HarnessCore {
             Some(task) => join_setup_within(task, grace).await,
             None => Ok(()),
         };
-        self.node_runner.run_shutdown_hooks(grace).await;
-        setup_result
+        converge_on_shutdown(&self.node_runner, &self.cancellation_token, setup_result).await
     }
 }
 
@@ -1506,6 +1509,59 @@ impl Drop for HarnessCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
+
+    /// `shutdown()` fails with what a run of the node fails with: the error
+    /// of its setup first, else the failure that ended the node while it ran,
+    /// so a test whose clock stopped ticking fails.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn harness_core_shutdown_fails_with_the_failure_that_ended_the_node() {
+        let router = EphemeralRouter::start().await.expect("start router");
+        let directory = tempfile::tempdir().expect("temp dir");
+        let manifest = directory.path().join("peppy.json5");
+        std::fs::write(
+            &manifest,
+            r#"{
+                peppy_schema: "node/v1",
+                manifest: { name: "test_node", tag: "v1", description: ["A test node."] },
+                execution: { language: "rust", run_cmd: ["./test_node"] },
+            }"#,
+        )
+        .expect("write the manifest");
+        let shutdown_of = async |setup_result: Result<()>| {
+            let (setup_ended, ended) = tokio::sync::oneshot::channel();
+            let harness = HarnessCore::start::<serde_json::Map<String, serde_json::Value>, _, _>(
+                &manifest,
+                StandaloneConfig::new().with_messaging(router.host(), router.port()),
+                &[],
+                &[],
+                async move |_params, node_runner| {
+                    node_runner.failure().raise(Error::ClockTicksEnded {
+                        domain: "robot@machine".to_string(),
+                        publisher: "simulator".to_string(),
+                    });
+                    let _ = setup_ended.send(());
+                    setup_result
+                },
+            )
+            .await
+            .expect("the node starts");
+            ended.await.expect("the setup ran");
+            harness.shutdown().await
+        };
+
+        let setup_error = Error::Io(std::io::Error::other("setup boom"));
+        assert_matches!(
+            shutdown_of(Err(setup_error)).await,
+            Err(Error::Io(error)) if error.to_string() == "setup boom"
+        );
+        assert_matches!(
+            shutdown_of(Ok(())).await,
+            Err(Error::ClockTicksEnded { domain, publisher })
+                if domain == "robot@machine" && publisher == "simulator"
+        );
+        router.shutdown().await.expect("router shutdown");
+    }
 
     /// A tick the instance's clock does not read within the delivery bound is
     /// a wiring bug, reported with the tick it lost. A reader of the domain

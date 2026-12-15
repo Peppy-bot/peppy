@@ -1219,10 +1219,11 @@ class HarnessCore:
     the node is, drops its oldest unread message when its queue is full.
 
     Teardown contract (:meth:`shutdown`): cancel the node's token → await
-    ``setup`` bounded by the shutdown grace (propagating its error if it
-    raised; a long-running ``setup`` that parks on the token's subscriptions
-    is cancelled like production drops it) → run the registered shutdown
-    hooks. Mirrors Rust's ``HarnessCore``.
+    ``setup`` bounded by the shutdown grace (a long-running ``setup`` that
+    parks on the token's subscriptions is cancelled like production drops it)
+    → run the registered shutdown hooks → raise the error ``setup`` raised, or
+    the failure that ended the node while it ran. Mirrors Rust's
+    ``HarnessCore``.
     """
 
     def __init__(self, node_runner: NodeRunner, setup_task: asyncio.Task[None]) -> None:
@@ -1333,8 +1334,10 @@ class HarnessCore:
 
     async def shutdown(self) -> None:
         """Converge the node: see the class-level teardown contract. Raises
-        the ``setup`` error if it failed: a test whose node errored during
-        setup should fail even when its assertions never noticed."""
+        what a run of the node raises: the ``setup`` error if it failed, else
+        the failure that ended the node while it ran, such as the end of its
+        clock's ticks. A test whose node failed should fail even when its
+        assertions never noticed."""
         self._node_runner.cancellation_token().cancel()
         grace = self._node_runner.shutdown_grace_secs()
         setup_error: BaseException | None = None
@@ -1353,3 +1356,4 @@ class HarnessCore:
         await self._node_runner.run_shutdown_hooks(grace)
         if setup_error is not None:
             raise setup_error
+        self._node_runner.raise_failure()
