@@ -8,18 +8,9 @@ stamps messages reads the time with a single call::
     t = peppygen.clock.now()
     steps = clock.steps(period_s)
 
-``init`` must run before any ``now_ns`` or ``now`` call. Each call answers a
-clock of its own on the instance's clock and binds the module to that node,
-so it is safe to call from both top-level setup and the helpers that need a
-clock. Initializing a different node rebinds, which is how consecutive
-test-harness boots in one process each read their own clock; the harness
-serializes boots, so a rebind never races a live node.
-
-``init`` reads whichever clock the instance is bound to. A wall instance
-reads its machine's clock. A consumer of a simulated domain reads the ticks
-its node's one subscription to that domain delivers, so the first
-``now_ns`` after a tick is delivered returns immediately. The instance
-publishing a domain reads back the instant it last committed.
+``init`` must run before any ``now_ns`` or ``now`` call, and each call answers
+a clock of its own. Initializing a different node rebinds the module. The
+rules of the clock: https://docs.peppy.bot/advanced_guides/system_clock/
 """
 
 from typing import Optional
@@ -50,18 +41,11 @@ def _bound() -> PeppyClock:
 
 
 def now_ns() -> int:
-    """Read the current time in nanoseconds since the Unix epoch, on the
-    clock this instance is bound to.
-
-    Raises ``RuntimeError`` when ``init`` has not run, when a consumer has
-    seen no tick of its domain, and when a publisher has committed no
-    instant.
-    """
+    """The current time in nanoseconds since the Unix epoch. Raises
+    ``RuntimeError`` before a simulated domain's first tick."""
     return _bound().now_ns()
 
 
 def now() -> float:
-    """Read the current time in seconds since the Unix epoch, the type a
-    message's ``time`` field carries, on the clock this instance is bound
-    to. Raises as ``now_ns`` does."""
+    """``now_ns`` in seconds, the type of a message's ``time`` field."""
     return _bound().now()

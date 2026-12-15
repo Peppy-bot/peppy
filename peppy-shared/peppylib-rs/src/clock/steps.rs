@@ -29,37 +29,9 @@ pub struct Step {
     pub late: Duration,
 }
 
-/// The steps of a loop that runs every period on a [`PeppyClock`]'s
-/// monotonic reading, from [`PeppyClock::steps`].
-///
-/// Under wall time the deadlines lie one period apart from one period after
-/// the steps were made. A step on time comes at its deadline, with `at` the
-/// deadline and `late` zero. A deadline that has passed when the loop asks
-/// gives the step after one yield to the runtime, so its other tasks run
-/// while the loop overruns, with `at` the instant the loop asked and `late`
-/// how far past, and the deadlines start again from then.
-///
-/// In a simulated domain the grid lies one period apart from the reading at
-/// creation. Each call takes the next point the clock has reached, one per
-/// call, in order, after one yield to the runtime, so its other tasks run
-/// while the loop runs behind its ticks, with `at` the point and `late` zero;
-/// a point within a microsecond of the reading counts as reached. A loop more
-/// than 100 ms of simulated time behind takes one step at the reading, with
-/// `late` the span it skipped, and the grid starts again from there. A tick
-/// that steps back drops the points the loop has yet to take, and the grid
-/// starts again from the reading.
-///
-/// The steps report their late steps themselves: a step with a `late` above
-/// zero counts toward one warning logged at most once a second of the
-/// machine's clock, the first a second after the steps were made, with how
-/// many steps came late since the last warning, the worst lateness among
-/// them and the period.
-///
-/// [`next_step`](Self::next_step) is cancel-safe: the grid moves only when
-/// a step is returned.
-///
-/// [`PeppyClock`]: super::PeppyClock
-/// [`PeppyClock::steps`]: super::PeppyClock::steps
+/// The steps of a loop that runs every period, from
+/// [`PeppyClock::steps`](super::PeppyClock::steps). They log the loop's late
+/// steps, at most once a second of the machine's clock.
 #[derive(Debug)]
 pub struct Steps {
     period: Duration,
@@ -69,11 +41,10 @@ pub struct Steps {
 
 #[derive(Debug)]
 enum Grid {
-    /// `last` is the deadline of the newest step, or the instant an overrun
-    /// re-anchored the deadlines to.
+    /// `last` is the newest step's deadline, or the instant of its overrun.
     Wall { last: tokio::time::Instant },
-    /// `last` is the point of the newest step, or the reading at creation, as
-    /// simulated time passed since the first tick.
+    /// `last` is the newest step's point, or the reading the grid started at,
+    /// as simulated time passed since the first tick.
     Domain { clock: DomainClock, last: Duration },
 }
 
@@ -98,8 +69,8 @@ impl Steps {
         })
     }
 
-    /// Waits for the loop's next step, and logs the loop's late steps when
-    /// their report is due.
+    /// Waits for the loop's next step. Cancel-safe: the grid moves only when a
+    /// step is returned.
     pub async fn next_step(&mut self) -> Step {
         let period = self.period;
         let step = match &mut self.grid {
@@ -135,8 +106,7 @@ struct Tally {
 }
 
 impl LateSteps {
-    /// No late steps yet, the first report due [`LATE_STEPS_REPORT_PERIOD`]
-    /// after `start`.
+    /// No late steps yet, the first report due a report period after `start`.
     fn reporting_from(start: tokio::time::Instant) -> Self {
         Self {
             since_report: Tally::default(),
@@ -144,10 +114,8 @@ impl LateSteps {
         }
     }
 
-    /// Counts a step `late` past its point at `now`, nothing for a step on
-    /// time, and answers the tally to report when a report is due: at least
-    /// one late step and [`LATE_STEPS_REPORT_PERIOD`] since the last report.
-    /// A report starts the tally again.
+    /// Counts a step taken `late` at `now`, and answers the tally, which then
+    /// starts again, when a report is due.
     fn record(&mut self, late: Duration, now: tokio::time::Instant) -> Option<Tally> {
         if !late.is_zero() {
             self.since_report.count += 1;

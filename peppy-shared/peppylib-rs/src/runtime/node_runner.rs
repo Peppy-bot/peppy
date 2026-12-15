@@ -40,11 +40,8 @@ pub struct NodeRunner {
     failure: NodeFailure,
 }
 
-/// The failure a task of the runtime ends its node with, such as the end of
-/// the ticks of the instance's clock. The first one raised is kept, and
-/// `NodeBuilder::run` returns it once the node has shut down, so the process
-/// exits non-zero and the daemon's restart policy counts the exit as a
-/// failure. Clones share one record.
+/// The failure a task of the runtime ends its node with, which
+/// `NodeBuilder::run` returns. Clones share one record.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeFailure {
     raised: Arc<Mutex<Option<crate::error::Error>>>,

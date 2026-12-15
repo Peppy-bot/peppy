@@ -1,21 +1,17 @@
 //! The instance's clock and the clocks around it.
 //!
-//! - [`for_node`] answers the instance's clock, a [`PeppyClock`]: the time
-//!   the node stamps its messages with ([`PeppyClock::now_ns`],
-//!   [`PeppyClock::now`]), the monotonic reading its behavior times itself
-//!   on ([`PeppyClock::monotonic`]), the waits on that reading, and the
-//!   [`Steps`] of a loop that runs every period. Under wall time it reads the
-//!   machine's clock; bound to a simulated domain it reads the domain's
-//!   ticks, through one feeder per node.
+//! - [`for_node`] answers the instance's clock, a [`PeppyClock`].
 //! - [`ClockPublisher`] is held by the instance that supplies a simulated
-//!   domain: each `publish` commits an instant to the instance's clock and
-//!   sends it to every instance bound to the domain.
+//!   domain.
 //! - [`subscribe`] and [`subscribe_domain_stream`] read the raw tick stream
 //!   of the instance's clock or of a domain.
 //! - [`synchronize`] measures, with an NTP-style 4-timestamp exchange, the
 //!   offset of the local clock from the core node's and the round trip of
 //!   the exchange; it adjusts no clock. [`handle_clock_request`] answers that
 //!   exchange on the serving side, from a [`ClockSource`].
+//!
+//! The rules of every read, wait and step under wall time and in a simulated
+//! domain: <https://docs.peppy.bot/advanced_guides/system_clock/>.
 
 mod steps;
 
@@ -254,25 +250,9 @@ impl ClockSubscription {
 /// rounding error short of it does not leave the wait for the next tick.
 const REACHED_WITHIN: Duration = Duration::from_micros(1);
 
-/// The instance's own clock: the time to stamp a message with, the
-/// monotonic reading its behavior times itself on, and the waits on that
-/// reading.
-///
-/// Under wall time `now_ns` is the OS realtime clock and `monotonic` the
-/// machine's monotonic clock, read through tokio, so a test on paused tokio
-/// time drives it. Bound to a simulated domain, `now_ns` is the newest tick
-/// and `monotonic` an origin plus the simulated time passed since the first
-/// tick: a tick before the tick before it passes none and counts one step
-/// back, and before the first tick the reading stays at the origin. A wait
-/// in a domain resolves at a tick, so it stays waiting while the domain's
-/// time stands still.
-///
-/// Build one with [`for_node`]; every handle of a node reads the one clock
-/// of that node, and a clone is a handle of its own. Its waits pend once the
-/// node's feeder of ticks has ended, as when the node shuts down; select on
-/// the node's cancellation token to end a task that waits. The instance that
-/// publishes its domain reads what its [`ClockPublisher`] committed, and its
-/// waits resolve as it commits.
+/// A handle on the instance's clock, from [`for_node`]: the time to stamp a
+/// message with, the monotonic reading behavior times itself on, and the
+/// waits on that reading, which pend once the node shuts down.
 #[derive(Debug, Clone)]
 pub struct PeppyClock {
     source: Source,
@@ -285,20 +265,16 @@ enum Source {
 }
 
 impl PeppyClock {
-    /// A handle on the machine's clock with every method of the instance's
-    /// clock: a node times its transport and compute bounds and steps its
-    /// device and UI loops on it, and its behavior on the instance's clock,
-    /// which [`for_node`] gives it.
+    /// A handle on the machine's clock: for bounds on transport and compute,
+    /// and for the loops of a device or a UI.
     pub fn wall() -> Self {
         Self {
             source: Source::Wall,
         }
     }
 
-    /// Read the current time in nanoseconds since the Unix epoch, on this
-    /// instance's own clock. Wall time is the local OS clock. A simulated
-    /// domain is the last instant its publisher supplied, or
-    /// [`Error::ClockNotReady`] before the first one.
+    /// The current time in nanoseconds since the Unix epoch, or
+    /// [`Error::ClockNotReady`] before a domain's first tick.
     pub fn now_ns(&self) -> Result<u64> {
         match &self.source {
             Source::Wall => wall_now_ns(),
@@ -309,17 +285,13 @@ impl PeppyClock {
         }
     }
 
-    /// [`now_ns`](Self::now_ns) as the type a message's stamp is read and
-    /// aged in: the instant this instance stamps its messages with, and the
-    /// same [`Error::ClockNotReady`] before a domain's first tick.
+    /// [`now_ns`](Self::now_ns) as the type of a message's stamp.
     pub fn now(&self) -> Result<SystemTime> {
         self.now_ns()
             .map(|time_ns| UNIX_EPOCH + Duration::from_nanos(time_ns))
     }
 
-    /// The monotonic reading behavior times itself on: the machine's
-    /// monotonic clock under wall time, the origin plus the simulated time
-    /// passed in a domain. It never runs backwards.
+    /// The reading behavior times itself on. It never runs backwards.
     pub fn monotonic(&self) -> Instant {
         match &self.source {
             Source::Wall => tokio::time::Instant::now().into_std(),
@@ -327,8 +299,8 @@ impl PeppyClock {
         }
     }
 
-    /// The monotonic reading of a simulated domain before its first tick, or
-    /// `None` under wall time.
+    /// The [`monotonic`](Self::monotonic) reading of a simulated domain
+    /// before its first tick, or `None` under wall time.
     pub fn origin(&self) -> Option<Instant> {
         match &self.source {
             Source::Wall => None,
@@ -336,10 +308,7 @@ impl PeppyClock {
         }
     }
 
-    /// Waits until [`monotonic`](Self::monotonic) reaches `deadline`. In a
-    /// domain it resolves at the first tick at which the reading comes
-    /// within a microsecond of the deadline, and at once for a deadline the
-    /// reading has already reached.
+    /// Waits until [`monotonic`](Self::monotonic) reaches `deadline`.
     pub async fn sleep_until(&self, deadline: Instant) {
         match &self.source {
             Source::Wall => tokio::time::sleep_until(deadline.into()).await,
@@ -351,12 +320,9 @@ impl PeppyClock {
         }
     }
 
-    /// Waits for `future`, bounded by `deadline` on
-    /// [`monotonic`](Self::monotonic): the future's output when it completes
-    /// first, [`Elapsed`] once the reading reaches the deadline, as
-    /// [`sleep_until`](Self::sleep_until) reaches it. The future is polled
-    /// first, so a future that completes as the deadline passes wins. It is
-    /// the counterpart of `tokio::time::timeout_at` on the instance's clock.
+    /// `tokio::time::timeout_at` on this clock: the output of `future`, or
+    /// [`Elapsed`] when [`monotonic`](Self::monotonic) reaches `deadline`
+    /// first.
     pub async fn timeout_at<F: Future>(
         &self,
         deadline: Instant,
@@ -369,16 +335,14 @@ impl PeppyClock {
         }
     }
 
-    /// Waits until the clock has time to give: at once under wall time and
-    /// in a domain that has ticked, else at the domain's first tick.
+    /// Waits until the clock has time to give: a domain's first tick.
     pub async fn started(&self) {
         if let Source::Domain(domain) = &self.source {
             domain.wait_until(Option::is_some).await;
         }
     }
 
-    /// How many ticks so far came before the tick before them: `0` under
-    /// wall time.
+    /// How many ticks so far came before the tick before them.
     pub fn steps_back(&self) -> u64 {
         match &self.source {
             Source::Wall => 0,
@@ -386,14 +350,8 @@ impl PeppyClock {
         }
     }
 
-    /// Waits for the domain's next tick and answers its time in
-    /// nanoseconds, whether or not the tick moved the time. Each handle
-    /// keeps its own place in the ticks, as a tokio `watch` receiver does:
-    /// a tick that landed since this handle last returned answers at once,
-    /// with the newest tick. A handle from [`for_node`] starts before the
-    /// domain's first tick, so its first call answers at once when the
-    /// domain has ticked; a clone starts at the place of the handle it was
-    /// cloned from. Pends under wall time, which has no ticks.
+    /// Waits for a tick this handle has not answered and answers the newest
+    /// tick's time in nanoseconds. Pends under wall time, which has no ticks.
     pub async fn next_tick(&mut self) -> u64 {
         match &mut self.source {
             Source::Wall => pending().await,
@@ -401,9 +359,7 @@ impl PeppyClock {
         }
     }
 
-    /// The steps of a loop that runs every `period` on this clock. See
-    /// [`Steps`] for the rule of each binding; a zero period is
-    /// [`ZeroPeriod`].
+    /// The steps of a loop that runs every `period` on this clock.
     pub fn steps(&self, period: Duration) -> std::result::Result<Steps, ZeroPeriod> {
         Steps::new(&self.source, period)
     }
@@ -613,14 +569,9 @@ async fn feed_ticks(
     }
 }
 
-/// Build a [`PeppyClock`] for `node_runner` from the clock its deployment
-/// bound it to.
-///
-/// The node's first call as a consumer of a domain starts its one feeder of
-/// that domain's ticks, so the first `now_ns()` after a tick lands returns
-/// without setup latency. Ticks that stop reaching the node while it runs
-/// end it with [`Error::ClockTicksEnded`]. A publisher opens nothing: it
-/// reads what its own [`ClockPublisher::publish`] commits.
+/// The clock the deployment of `node_runner` bound it to. A consumer's first
+/// call starts the node's one feeder of its domain's ticks; a publisher reads
+/// what its own [`ClockPublisher::publish`] commits.
 pub async fn for_node(node_runner: &NodeRunner) -> Result<PeppyClock> {
     let cell = node_runner.clock_cell();
     let source = match node_runner.processor().clock() {

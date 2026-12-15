@@ -3,7 +3,7 @@
 //!
 //! Mirrors `core_node_api::encoding::clock::{ClockRequest, ClockResponse,
 //! ClockTick}` and `peppylib::clock::{ClockSync, synchronize}`, and the
-//! simulated-domain half of `peppylib::clock::{PeppyClock, Steps, Step}`,
+//! simulated-domain half of `peppylib::clock::{PeppyClock, Steps}`,
 //! which `peppylib/clock.py` completes with wall time.
 
 use std::sync::Arc;
@@ -305,13 +305,8 @@ impl Origin {
     }
 }
 
-/// The clock of an instance bound to a simulated domain, which
-/// `peppylib.clock.PeppyClock` reads and waits on. Mirrors
-/// [`peppylib::clock::PeppyClock`] in a domain, with its monotonic reading in
-/// seconds since the origin. `PeppyClock` holds a cancelled `next_tick` for
-/// its next call, and lets one task at a time wait on it.
-///
-/// Build via [`domain_clock_for_node`].
+/// [`peppylib::clock::PeppyClock`] in a simulated domain, with its monotonic
+/// reading in seconds since the origin. `peppylib.clock.PeppyClock` wraps it.
 #[derive(Debug)]
 #[pyclass(name = "_DomainClock")]
 pub struct PyDomainClock {
@@ -323,13 +318,11 @@ pub struct PyDomainClock {
 
 #[pymethods]
 impl PyDomainClock {
-    /// The newest tick in nanoseconds since the Unix epoch. Raises
-    /// `RuntimeError` before the domain's first tick.
+    /// Raises `RuntimeError` before the domain's first tick, as `now` does.
     fn now_ns(&self) -> PyResult<u64> {
         self.clock.now_ns().map_err(to_py_err)
     }
 
-    /// `now_ns` in seconds since the Unix epoch. Raises as `now_ns` does.
     fn now(&self) -> PyResult<f64> {
         let now = self.clock.now().map_err(to_py_err)?;
         Ok(now
@@ -338,14 +331,11 @@ impl PyDomainClock {
             .as_secs_f64())
     }
 
-    /// The simulated seconds passed since the first tick: `0.0` before it.
     fn monotonic(&self) -> f64 {
         self.origin.secs(self.clock.monotonic())
     }
 
-    /// Wait for the first tick that brings `monotonic()` within a
-    /// microsecond of `deadline_s`. Raises `ValueError` on a deadline beyond
-    /// the clock's range.
+    /// Raises `ValueError` on a deadline beyond the clock's range.
     fn sleep_until<'py>(&self, py: Python<'py>, deadline_s: f64) -> PyResult<Bound<'py, PyAny>> {
         let deadline = self.origin.deadline(deadline_s)?;
         let clock = self.clock.clone();
@@ -355,7 +345,6 @@ impl PyDomainClock {
         })
     }
 
-    /// Wait for the domain's first tick: at once when it has ticked.
     fn started<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let clock = self.clock.clone();
         future_into_py_unit(py, async move {
@@ -364,13 +353,10 @@ impl PyDomainClock {
         })
     }
 
-    /// How many ticks so far came before the tick before them.
     fn steps_back(&self) -> u64 {
         self.clock.steps_back()
     }
 
-    /// Wait for a tick this handle has not answered and answer the newest
-    /// tick's time in nanoseconds.
     fn next_tick<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let ticks = Arc::clone(&self.ticks);
         crate::py_future::future_into_py(py, async move {
@@ -378,8 +364,7 @@ impl PyDomainClock {
         })
     }
 
-    /// The steps of a loop on a grid `period_s` seconds apart. Raises
-    /// `ValueError` on a period that is not a finite number of seconds
+    /// Raises `ValueError` on a period that is not a finite number of seconds
     /// longer than zero.
     fn steps(&self, period_s: f64) -> PyResult<PyDomainSteps> {
         let steps = self
@@ -393,11 +378,8 @@ impl PyDomainClock {
     }
 }
 
-/// The steps of a loop on a [`PyDomainClock`]. Mirrors
-/// [`peppylib::clock::Steps`] in a domain: each call takes the next point
-/// of the grid the clock has reached. A cancel reaches the native wait a
-/// moment after its waiter, so `peppylib.clock.Steps` holds a cancelled
-/// wait for its next call, and lets one task at a time wait on it.
+/// [`peppylib::clock::Steps`] on a [`PyDomainClock`], which
+/// `peppylib.clock.Steps` wraps.
 #[derive(Debug)]
 #[pyclass(name = "_DomainSteps")]
 pub struct PyDomainSteps {

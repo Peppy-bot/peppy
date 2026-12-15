@@ -18,12 +18,9 @@
 //! The clock's types are re-exported here, so a node names them as
 //! `peppygen::clock::PeppyClock` and its siblings.
 //!
-//! `init` must run before any `now_ns` or `now` call. Each call answers a
-//! handle of its own on the instance's clock and binds the module to that
-//! node, so it is safe to call from both top-level setup and the helpers
-//! that need a handle. Initializing a different node rebinds, which is how
-//! consecutive test-harness boots in one process each read their own clock;
-//! the harness serializes boots, so a rebind never races a live node.
+//! `init` must run before any `now_ns` or `now` call, and each call answers a
+//! handle of its own. Initializing a different node rebinds the module. The
+//! rules of the clock: <https://docs.peppy.bot/advanced_guides/system_clock/>.
 
 use std::sync::{PoisonError, RwLock};
 use std::time::SystemTime;
@@ -36,33 +33,20 @@ use peppylib::{PeppyError, PeppyResult};
 /// The clock `now_ns` and `now` read: the one the newest `init` bound.
 static CLOCK: RwLock<Option<PeppyClock>> = RwLock::new(None);
 
-/// Answers the clock of `node_runner`, reading whichever clock the instance
-/// is bound to, and binds `now_ns` and `now` to it.
-///
-/// A wall instance reads its machine's clock. A consumer of a simulated
-/// domain reads the ticks its node's one subscription to that domain
-/// delivers, so the first `now_ns` call after a tick is delivered returns
-/// immediately. The instance publishing a domain reads back the instant it
-/// last committed.
+/// Answers the clock of `node_runner` and binds `now_ns` and `now` to it.
 pub async fn init(node_runner: &NodeRunner) -> PeppyResult<PeppyClock> {
     let bound = clock::for_node(node_runner).await?;
     *CLOCK.write().unwrap_or_else(PoisonError::into_inner) = Some(bound.clone());
     Ok(bound)
 }
 
-/// Read the current time in nanoseconds since the Unix epoch, on the clock
-/// this instance is bound to.
-///
-/// An unbound module names `init` as the call to add. Once bound, a consumer
-/// that has seen no tick of its domain and a publisher that has committed no
-/// instant both return `Err(PeppyError::ClockNotReady)`, which points at the
-/// domain's publisher.
+/// The current time in nanoseconds since the Unix epoch, or
+/// `Err(PeppyError::ClockNotReady)` before a simulated domain's first tick.
 pub fn now_ns() -> PeppyResult<u64> {
     read_bound_clock(PeppyClock::now_ns)
 }
 
-/// [`now_ns`] as the type a message's stamp is read and aged in: the instant
-/// this instance stamps its messages with, with the same errors.
+/// [`now_ns`] as the type of a message's stamp.
 pub fn now() -> PeppyResult<SystemTime> {
     read_bound_clock(PeppyClock::now)
 }
