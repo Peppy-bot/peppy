@@ -836,6 +836,24 @@ async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("standing_still_at", [1.25, 0.0], ids=["repeat", "step back"])
+async def test_a_tick_that_passes_no_time_leaves_the_points_the_loop_has_yet_to_take(
+    tmp_path, standing_still_at
+):
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        steps = node_clock.steps(0.5)
+        # One tick reaches the points at 0.5 and 1.0.
+        await domain.tick_at(1.25)
+        step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert (step.at, step.late) == (0.5, 0.0)
+        await domain.tick_at(standing_still_at)
+        step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
+        assert (step.at, step.late) == (1.0, 0.0)
+
+
+@pytest.mark.asyncio
 async def test_a_domain_loop_logs_the_span_a_step_skips_as_its_lateness(
     tmp_path, monkeypatch, caplog
 ):

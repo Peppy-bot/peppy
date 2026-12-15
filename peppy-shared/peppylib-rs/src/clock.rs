@@ -416,16 +416,16 @@ struct DomainTime {
     newest_ns: u64,
     /// The simulated time passed since the first tick.
     passed: Duration,
-    /// [`Self::passed`] as the tick before the newest one left it.
+    /// [`Self::passed`] before the newest tick that passed time.
     passed_before_newest: Duration,
     /// How many ticks so far came before the tick before them.
     steps_back: u64,
 }
 
 impl DomainTime {
-    /// The time after `time` reads the tick `time_ns`. The first tick
-    /// passes no time, and neither does a tick before the newest one, which
-    /// counts a step back.
+    /// The time after `time` reads the tick `time_ns`. Time passes at a tick
+    /// later than the newest one, and a tick before the newest one counts a
+    /// step back.
     fn after_tick(time: Option<Self>, time_ns: u64) -> Self {
         let Some(time) = time else {
             return Self {
@@ -435,15 +435,19 @@ impl DomainTime {
                 steps_back: 0,
             };
         };
-        let (advance, steps_back) = match time_ns.checked_sub(time.newest_ns) {
-            Some(advance) => (Duration::from_nanos(advance), time.steps_back),
-            None => (Duration::ZERO, time.steps_back + 1),
-        };
+        if time_ns <= time.newest_ns {
+            return Self {
+                newest_ns: time_ns,
+                steps_back: time.steps_back + u64::from(time_ns < time.newest_ns),
+                ..time
+            };
+        }
+        let advance = Duration::from_nanos(time_ns - time.newest_ns);
         Self {
             newest_ns: time_ns,
             passed: time.passed.saturating_add(advance),
             passed_before_newest: time.passed,
-            steps_back,
+            ..time
         }
     }
 }

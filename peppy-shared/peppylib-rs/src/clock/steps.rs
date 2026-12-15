@@ -45,11 +45,13 @@ pub struct Step {
 /// newest tick reached, one per call, in order, after one yield to the
 /// runtime, so its other tasks run while the loop runs behind its ticks,
 /// with `at` the point and `late` zero; a point within a microsecond of the
-/// reading counts as reached. Points that an earlier tick reached and the
-/// loop did not take are skipped, and a tick more than a second past the
-/// grid re-anchors it to the tick's reading: the step after a skip carries
-/// the simulated span it skipped as `late`. The first tick that holds more
-/// than one step logs a warning.
+/// reading counts as reached. A tick that repeats the newest instant or
+/// steps back leaves the points the loop has yet to take. Once time passes
+/// again, points that an earlier tick reached and the loop did not take are
+/// skipped, and a tick more than a second past the grid re-anchors it to the
+/// tick's reading: the step after a skip carries the simulated span it
+/// skipped as `late`. The first tick that holds more than one step logs a
+/// warning.
 ///
 /// The steps report their late steps themselves: a step with a `late` above
 /// zero counts toward one warning logged at most once a second of the
@@ -502,9 +504,9 @@ mod tests {
 
     #[test]
     fn a_tick_that_reaches_no_point_of_its_own_steps_nothing() {
-        // The point at 10 ms belongs to the tick before; the newest tick
-        // stood still, as a tick that steps back or repeats does.
-        assert_eq!(due_step(ms(0), PERIOD, time(ms(15), ms(15))), None);
+        // The point at 10 ms belongs to the tick to 15 ms, and the newest
+        // tick, to 18 ms, falls short of 20 ms.
+        assert_eq!(due_step(ms(0), PERIOD, time(ms(18), ms(15))), None);
     }
 
     #[test]
@@ -591,6 +593,27 @@ mod tests {
             }),
             "the tick wakes the waiting step"
         );
+    }
+
+    #[tokio::test]
+    async fn a_tick_that_passes_no_time_leaves_the_points_the_loop_has_yet_to_take() {
+        // The tick to 25 ms reaches the points at 10 and 20 ms. The tick after
+        // it repeats its instant, or steps back to the domain's first.
+        for standing_still in [ms(25), Duration::ZERO] {
+            let (cell, clock) = domain_clock();
+            let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+            tick_at(&cell, Duration::ZERO);
+            tick_at(&cell, ms(25));
+            let on_time_at = |point| {
+                Some(Step {
+                    at: cell.origin + point,
+                    late: Duration::ZERO,
+                })
+            };
+            assert_eq!(poll_past_the_yield(&mut steps), on_time_at(ms(10)));
+            tick_at(&cell, standing_still);
+            assert_eq!(poll_past_the_yield(&mut steps), on_time_at(ms(20)));
+        }
     }
 
     #[tokio::test]
