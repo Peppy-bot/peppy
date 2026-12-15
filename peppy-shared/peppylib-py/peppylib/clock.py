@@ -287,6 +287,28 @@ class PeppyClock:
         ``ValueError`` on a deadline that is not finite."""
         await self._source.sleep_until(deadline_s)
 
+    async def timeout_at(self, deadline_s: float, awaitable: Awaitable[_T]) -> _T:
+        """Await ``awaitable`` until ``monotonic()`` reaches ``deadline_s``, as
+        ``sleep_until`` reaches it. Answers its result when it completes
+        first, a result already there when the deadline comes included;
+        else cancels it and raises ``TimeoutError``. Raises ``ValueError`` on
+        a deadline that is not finite."""
+        work = asyncio.ensure_future(awaitable)
+        deadline = asyncio.ensure_future(self.sleep_until(deadline_s))
+        try:
+            await asyncio.wait((work, deadline), return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():
+                # Raises the ValueError of a deadline that is not finite.
+                deadline.result()
+                work.cancel()
+                await asyncio.wait((work,))
+        finally:
+            deadline.cancel()
+            work.cancel()
+        if work.cancelled():
+            raise TimeoutError(f"monotonic() reached the deadline {deadline_s} first")
+        return work.result()
+
     async def started(self) -> None:
         """Wait until the clock has time to give: at once under wall time and
         in a domain that has ticked, else at the domain's first tick."""

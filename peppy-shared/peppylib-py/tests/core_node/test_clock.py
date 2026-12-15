@@ -651,6 +651,81 @@ async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
         assert isinstance(steps, clock.Steps) and isinstance(step, clock.Step)
 
 
+def _pending():
+    """A future of the running loop that nothing resolves but the test."""
+    return asyncio.get_running_loop().create_future()
+
+
+def _done(result):
+    """A future of the running loop, done with ``result``."""
+    future = _pending()
+    future.set_result(result)
+    return future
+
+
+@pytest.mark.asyncio
+async def test_a_wall_timeout_at_answers_what_comes_first(monkeypatch):
+    """On a ``monotonic()`` the test sets: work that completes before the
+    deadline answers its result; a deadline that comes first cancels the
+    work and raises ``TimeoutError``; a result already there when the
+    deadline comes wins."""
+    machine_time = _SetMonotonic(100.0)
+    monkeypatch.setattr(clock, "time", machine_time)
+    wall = clock.PeppyClock.wall()
+
+    pending = _pending()
+    first = asyncio.ensure_future(wall.timeout_at(200.0, pending))
+    await asyncio.sleep(0)
+    pending.set_result(7)
+    assert await asyncio.wait_for(first, DELIVERY_TIMEOUT_S) == 7
+
+    never = _pending()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(wall.timeout_at(100.0, never), DELIVERY_TIMEOUT_S)
+    assert never.cancelled()
+
+    async def done_as_the_deadline_comes():
+        # Completes in the turn of the event loop that the deadline does.
+        await asyncio.sleep(0)
+        return 9
+
+    assert await wall.timeout_at(100.0, done_as_the_deadline_comes()) == 9
+
+    never = _pending()
+    with pytest.raises(ValueError, match="deadline_s"):
+        await wall.timeout_at(math.nan, never)
+    assert never.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_a_domain_timeout_at_answers_what_comes_first(tmp_path):
+    """On a domain's ticks: work that completes before the deadline answers
+    its result; the tick that reaches the deadline first cancels the work
+    and raises ``TimeoutError``; a result already there when the deadline
+    comes wins."""
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+
+        pending = _pending()
+        first = asyncio.ensure_future(node_clock.timeout_at(1.0, pending))
+        await asyncio.sleep(0)
+        pending.set_result(3)
+        assert await asyncio.wait_for(first, DELIVERY_TIMEOUT_S) == 3
+
+        never = _pending()
+        timing_out = asyncio.ensure_future(node_clock.timeout_at(1.0, never))
+        await asyncio.sleep(0)
+        await domain.tick_at(1.0)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(timing_out, DELIVERY_TIMEOUT_S)
+        assert never.cancelled()
+
+        assert await asyncio.wait_for(
+            node_clock.timeout_at(1.0, _done(9)), DELIVERY_TIMEOUT_S
+        ) == 9
+
+
 async def _cancel_then_take(waiter, take_again):
     """Cancel ``waiter`` and answer what it took: its own result when it had
     returned it already, else what the next call takes."""
