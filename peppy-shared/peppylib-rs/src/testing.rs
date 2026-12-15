@@ -1118,14 +1118,6 @@ impl MockClock {
         })
     }
 
-    /// Override how long [`tick`](Self::tick) waits for the node's clock to
-    /// read a tick before failing (default [`READINESS_TIMEOUT`]).
-    #[must_use]
-    pub fn with_delivery_timeout(mut self, timeout: Duration) -> Self {
-        self.delivery_timeout = timeout;
-        self
-    }
-
     /// Attaches the node under test once it is built: from here on its
     /// clock reads the ticks of a consumer's domain, and
     /// [`tick`](Self::tick) resolves once it has read each one.
@@ -1198,11 +1190,10 @@ impl MockClock {
     /// [`HarnessClock::Consumer`] and [attached](Self::attach). `0` is the
     /// wire's not-ready sentinel and is clamped to `1`.
     ///
-    /// The node's clock not reading the tick within [`READINESS_TIMEOUT`],
-    /// or the bound [`with_delivery_timeout`](Self::with_delivery_timeout)
-    /// set, is a wiring bug surfaced as a loud error. Errors in the other modes: a
-    /// wall-mode clock ticks itself, and a node publishing its own domain is
-    /// the only thing that may advance it.
+    /// The instance's clock not reading the tick within
+    /// [`READINESS_TIMEOUT`] is a wiring bug surfaced as a loud error. Errors
+    /// in the other modes: a wall-mode clock ticks itself, and a node
+    /// publishing its own domain is the only thing that may advance it.
     pub async fn tick(&self, time_ns: u64) -> Result<()> {
         let MockClockDriver::Domain { publisher } = &self.driver else {
             return Err(Error::Io(std::io::Error::other(format!(
@@ -1508,5 +1499,55 @@ impl Drop for HarnessCore {
                  not run; call `shutdown().await` for a clean teardown"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tick the instance's clock does not read within the delivery bound is
+    /// a wiring bug, reported with the tick it lost. A reader of the domain
+    /// routes the publish; the clock attached in the instance's place runs on
+    /// wall time, so it reads no tick.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mock_clock_tick_fails_loudly_when_the_node_never_reads_it() {
+        let router = EphemeralRouter::start().await.expect("start router");
+        let clock_handle = router.connect().await.expect("clock session");
+        let reader_handle = router.connect().await.expect("reader session");
+
+        let mut clock = MockClock::start(
+            &clock_handle,
+            STANDALONE_CORE_NODE,
+            MOCK_CLOCK_INSTANCE_ID,
+            HarnessClock::Consumer,
+        )
+        .await
+        .expect("start a consumer-mode mock clock");
+        clock.delivery_timeout = Duration::from_millis(10);
+        let domain = MockClock::domain_of(STANDALONE_CORE_NODE).expect("the harness domain");
+        let reader = crate::clock::subscribe_domain_stream(
+            &reader_handle,
+            STANDALONE_CORE_NODE,
+            "domain_reader",
+            &domain,
+            &clock.producer_ref(),
+        )
+        .await
+        .expect("a reader subscribes to the domain");
+        clock.node_clock = Some(tokio::sync::Mutex::new(PeppyClock::wall()));
+
+        let err = clock
+            .tick(7)
+            .await
+            .expect_err("the attached clock reads no tick");
+        assert!(
+            err.to_string()
+                .contains("the clock of the node under test did not read the tick 7"),
+            "unexpected error: {err}"
+        );
+
+        drop(reader);
+        router.shutdown().await.expect("router shutdown");
     }
 }

@@ -996,50 +996,6 @@ async fn mock_clock_consumer_drives_the_nodes_own_clock() {
     router.shutdown().await.expect("router shutdown");
 }
 
-/// A tick the node's clock does not read within the delivery bound is a
-/// wiring bug, reported with the tick it lost. A reader of the domain routes
-/// the publish; the node the clock is attached to runs on wall time, so its
-/// clock reads no tick.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mock_clock_tick_fails_loudly_when_the_node_never_reads_it() {
-    let router = EphemeralRouter::start().await.expect("start router");
-    let clock_handle = router.connect().await.expect("clock session");
-    let temp_dir = TempDir::new().expect("temp dir");
-
-    let mut clock = MockClock::start(
-        &clock_handle,
-        STANDALONE_CORE_NODE,
-        MOCK_CLOCK_INSTANCE_ID,
-        HarnessClock::Consumer,
-    )
-    .await
-    .expect("start a consumer-mode mock clock")
-    .with_delivery_timeout(Duration::from_millis(10));
-    let binding = clock.binding().expect("the harness binding");
-    let reader = standalone_node_runner(&router, &temp_dir, binding).await;
-    let reader_clock = peppylib::clock::for_node(&reader)
-        .await
-        .expect("the reader's clock subscribes to the domain");
-    let wall_node =
-        standalone_node_runner(&router, &temp_dir, config::runtime::ClockBinding::Wall).await;
-    clock.attach(&wall_node).await.expect("attach the node");
-
-    let err = clock
-        .tick(7)
-        .await
-        .expect_err("the attached node's clock reads no tick");
-    assert!(
-        err.to_string()
-            .contains("the clock of the node under test did not read the tick 7"),
-        "unexpected error: {err}"
-    );
-
-    drop(reader_clock);
-    drop(reader);
-    drop(wall_node);
-    router.shutdown().await.expect("router shutdown");
-}
-
 /// A node booted as its domain's publisher supplies the time itself: the
 /// harness publishes nothing, and driving the domain from the test is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
