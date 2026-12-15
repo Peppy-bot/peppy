@@ -822,7 +822,8 @@ mod tests {
 
     /// The wrapper struct an optional scalar points to holds one field,
     /// `value`, a slot of the type of the scalar: a wrapper that the schema
-    /// shapes any other way is refused, naming the field.
+    /// shapes any other way, or a field that the schema declares in place
+    /// with no wrapper, is refused, naming the field.
     #[test]
     fn a_wrapper_struct_of_another_shape_is_refused() {
         let format = r#"{ effort: { $type: "f64", $optional: true } }"#;
@@ -851,6 +852,15 @@ mod tests {
             );
             assert_eq!(refusal_against(&schema, format), refusal, "for `{wrapper}`");
         }
+        assert_eq!(
+            refusal_against(
+                "@0xd1238ce7a0ffb0a5;\nstruct Message {\n  effort @0 :Float64;\n}\n",
+                format
+            ),
+            "field `effort` compiled as Float64 but the message format declares an optional \
+             scalar",
+            "an optional scalar compiled in place, with no wrapper struct"
+        );
     }
 
     #[test]

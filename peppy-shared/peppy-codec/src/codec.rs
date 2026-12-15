@@ -882,21 +882,21 @@ mod tests {
         assert_eq!(optional.encode(&effort).expect("encodes").len(), 32);
     }
 
-    /// An object field named like the wrapper struct of an optional scalar
-    /// beside an optional scalar of that type, at the root and in a nested
-    /// object, round-trips with the optional scalar present and absent: the
-    /// struct nested for the object and the wrapper struct have different
-    /// names.
+    /// An object field named like the wrapper struct of an optional scalar,
+    /// and of another shape, beside an optional scalar of that type, at the
+    /// root and in a nested object, round-trips with the optional scalar
+    /// present and absent: the struct nested for the object and the wrapper
+    /// struct have different names.
     #[test]
     fn an_object_named_like_an_optional_scalar_wrapper_round_trips_beside_it() {
         let codec = codec(
             r#"{
                 max_effort: { $type: "f64", $optional: true },
-                optional_float64: { $type: "object", value: "f64" },
+                optional_float64: { $type: "object", gain: "f32" },
                 pose: {
                     $type: "object",
                     armed: { $type: "bool", $optional: true },
-                    optional_bool: { $type: "object", value: "bool" },
+                    optional_bool: { $type: "object", gain: "f32" },
                 },
             }"#,
         );
@@ -904,15 +904,15 @@ mod tests {
             &codec,
             json!({
                 "max_effort": 0.0,
-                "optional_float64": { "value": 1.5 },
-                "pose": { "armed": false, "optional_bool": { "value": true } },
+                "optional_float64": { "gain": 1.5 },
+                "pose": { "armed": false, "optional_bool": { "gain": 2.5 } },
             }),
         );
         round_trip(
             &codec,
             json!({
-                "optional_float64": { "value": 1.5 },
-                "pose": { "optional_bool": { "value": true } },
+                "optional_float64": { "gain": 1.5 },
+                "pose": { "optional_bool": { "gain": 2.5 } },
             }),
         );
     }
