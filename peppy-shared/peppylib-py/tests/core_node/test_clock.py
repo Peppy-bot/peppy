@@ -420,8 +420,8 @@ async def test_wall_steps_keep_the_pacers_rule(tmp_path, handle):
     """Real waits of a few periods: a wall step happens on the machine's
     clock. Each deadline lies one period after the step before it; a step
     on time stands at its deadline, and a deadline the loop missed gives the
-    step at once, as late as it missed by, and the deadlines start again
-    from then. The checks hold whether or not a slow host makes a step
+    step after one turn of the event loop, as late as it missed by, and the
+    deadlines start again from then. The checks hold whether or not a slow host makes a step
     late."""
     async with _wall_clock(tmp_path, handle) as node_clock:
         before_made = node_clock.monotonic()
