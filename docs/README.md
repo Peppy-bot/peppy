@@ -45,9 +45,33 @@ All commands are run from the root of the project, from a terminal:
 | `npm run check`                               | Type-checks the site and its components          |
 | `npm test`                                    | Runs the unit tests of `src/lib`                 |
 | `npm run test:browser`                        | Runs the browser tests of `tests/browser` against the build (run `npm run build` and `npx playwright install` first) |
-| `npm run test:browser -- --update-snapshots`  | Rewrites the visual baselines after an intended change of look |
 | `npm run astro ...`                           | Run CLI commands like `astro add`, `astro check` |
 | `npm run astro -- --help`                     | Get help using the Astro CLI                     |
+
+## Visual baselines
+
+The `docs-site` job compares screenshots in Chromium on Linux. If a comparison
+fails, download the `docs-site-playwright` artifact from the Tests run. Open
+`playwright-report/index.html` and review the expected, actual and diff images
+in `test-results/` before accepting a visual change.
+
+To record an intentional change, run this command from `docs/` with Docker.
+It uses the same Node 26, browsers and fonts as CI and keeps the container's
+dependencies separate from your local `node_modules`.
+
+```sh
+docker run --rm --platform linux/amd64 --shm-size=1g \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI=true \
+  -v "$PWD:/docs" -w /docs --tmpfs /docs/node_modules:exec,mode=1777 \
+  mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe \
+  sh -ec 'npm ci && npm run build && npm run test:browser -- --project=chromium --update-snapshots=all visual'
+```
+
+Review the changes under `tests/browser/visual.spec.ts-snapshots/` and commit
+only the intended screenshots. To check the baselines, omit
+`--update-snapshots=all`. When upgrading `@playwright/test` in
+`package-lock.json`, use the matching image tag and digest here and in
+`../.github/workflows/tests.yml`.
 
 ## 👀 Want to learn more?
 

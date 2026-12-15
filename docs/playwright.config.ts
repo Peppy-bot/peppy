@@ -14,7 +14,7 @@ export default defineConfig({
 	testDir: './tests/browser',
 	fullyParallel: true,
 	forbidOnly: !!process.env.CI,
-	reporter: 'list',
+	reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
 	expect: {
 		toHaveScreenshot: { animations: 'disabled', caret: 'hide', scale: 'css' },
 	},

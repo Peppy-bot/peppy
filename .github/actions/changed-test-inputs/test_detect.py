@@ -138,20 +138,18 @@ class Detection(unittest.TestCase):
             select(detect.PEPPY_SHARED + "/Cargo.lock")
         )
 
-    def test_the_ci_plumbing_runs_every_suite_but_the_install_tests(self):
-        # The install tests start for install.sh alone.
-        for path in (
-            ".github/workflows/tests.yml",
-            ".github/actions/rust-build-env/action.yml",
+    def test_the_ci_plumbing_runs_the_suites_that_use_it(self):
+        # The install tests start for install.sh alone. The docs site runs
+        # in the Playwright image independently of the Rust environment.
+        suites = detect.select_everything().keys() - {detect.INSTALL_SCRIPT_SUITE}
+        for path, expected in (
+            (".github/workflows/tests.yml", suites),
+            (".github/actions/rust-build-env/action.yml", suites - {"docs_site"}),
         ):
             with self.subTest(path=path):
                 selection = select(path)
                 self.assert_every_peppy_shared_package_runs(selection)
-                everything = detect.select_everything()
-                self.assertEqual(
-                    selected(selection).keys(),
-                    everything.keys() - {detect.INSTALL_SCRIPT_SUITE},
-                )
+                self.assertEqual(selected(selection).keys(), expected)
 
     def test_a_change_to_the_cargo_plumbing_runs_the_cargo_suites(self):
         for path in (
@@ -300,6 +298,27 @@ class Detection(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(select(path)["scripts"], "true")
+
+    def test_the_docs_site_excludes_the_video_and_rust_projects(self):
+        for path in (
+            "docs/package-lock.json",
+            "docs/astro.config.mjs",
+            "docs/src/content/docs/quickstart.mdx",
+            "docs/src/content/docs/guides/snippets/python/standalone/params.json",
+            "docs/tests/browser/visual.spec.ts",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(select(path)["docs_site"], "true")
+
+        video = "docs/concepts_video/transcript.toml"
+        integration = "docs/tests/integration/tests/rust_snippets.rs"
+        separate_projects = select(video, integration)
+        self.assertEqual(separate_projects["docs_site"], "false")
+        self.assertEqual(separate_projects["concepts_video"], "true")
+        self.assertEqual(separate_projects["docs_integration"], "true")
+        self.assertEqual(
+            select(video, integration, "docs/README.md")["docs_site"], "true"
+        )
 
     def test_the_concepts_video_checks_run_for_the_video_project(self):
         for path in (

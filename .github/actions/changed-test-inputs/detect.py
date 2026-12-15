@@ -72,9 +72,22 @@ LINT_INPUTS = [
     ".github/actions/cargo-lint/**",
 ]
 
-# Suites with no cargo package: each one's whole world is a few trees,
-# toolchain included.
-#
+# The workflow defines the commands of each suite, including the Playwright
+# image of the docs site. The other tree and cargo suites use rust-build-env.
+TESTS_WORKFLOW = ".github/workflows/tests.yml"
+CI_INPUTS = [
+    TESTS_WORKFLOW,
+    ".github/actions/rust-build-env/**",
+]
+
+
+class TreeSuite(NamedTuple):
+    """Inputs of a suite with no cargo package, minus any independent projects."""
+
+    globs: list[str]
+    excluded_prefixes: tuple[str, ...] = ()
+
+
 # The mocked half of the release scripts runs the whole tree in about a
 # second, and the tests of the base images in Docker add seconds, so it is
 # gated on the whole tree, and on the two files outside it
@@ -84,17 +97,24 @@ LINT_INPUTS = [
 # (scripts/functions/concepts_video.py).
 TREE_SUITES = {
     # pixi run test-fast
-    "scripts": [
-        "scripts/**",
-        ".github/actions/hub-ci-peppy/resolve.py",
-        "docs/concepts_video/pixi.toml",
-    ],
+    "scripts": TreeSuite(
+        [
+            *CI_INPUTS,
+            "scripts/**",
+            ".github/actions/hub-ci-peppy/resolve.py",
+            "docs/concepts_video/pixi.toml",
+        ]
+    ),
+    "docs_site": TreeSuite(
+        [TESTS_WORKFLOW, "docs/**"],
+        excluded_prefixes=("docs/concepts_video/", "docs/tests/integration/"),
+    ),
     # pixi run test and pixi run lint in docs/concepts_video. Both read the
     # files of the video project alone. The check of its transcript against
     # the docs content is not in this suite: the docs gate of a release runs
     # it (scripts/functions/release_docs_gate.py), so a change of the docs
     # content starts nothing here.
-    "concepts_video": ["docs/concepts_video/**"],
+    "concepts_video": TreeSuite([*CI_INPUTS, "docs/concepts_video/**"]),
 }
 
 # The install half of the release scripts: the install-script jobs, the
@@ -131,27 +151,13 @@ JOBS = {
     "cross-check": ["cross_check"],
     "lint": [LINT_SUITE],
     "release-scripts": ["scripts"],
+    "docs-site": ["docs_site"],
     "concepts-video": ["concepts_video"],
     "install-archive-aarch64": ["install_script"],
     "install-script": ["install_script"],
     "install-script-aarch64": ["install_script"],
     "peppy-shared": ["peppy_shared_packages", "peppy_shared_peppylib_py"],
 }
-
-# CI plumbing every suite runs through: the workflow and the one action every
-# job of it starts with. An action is
-# an input of the jobs that use it and of no other, which is why the rest of
-# `.github/actions` is not here: the cargo plumbing is listed below for the
-# suites that build with it, the detection itself is tested by the changes job
-# before it is trusted and changes what runs rather than how a suite runs,
-# release-host-env belongs to the release workflow, install-test belongs to
-# the install suite, which starts for install.sh alone, and hub-ci-peppy is
-# the action of the hubs' CI, whose cases the changes job runs on every change
-# (its resolve.py is an input of the release scripts, listed with them).
-CI_INPUTS = [
-    ".github/workflows/tests.yml",
-    ".github/actions/rust-build-env/**",
-]
 
 # The plumbing the cargo suites build and run through, on top of CI_INPUTS:
 # the sticky-disk-report action is a step of the cargo-cache action. The
@@ -320,7 +326,7 @@ def gate(selected: bool) -> str:
     return "true" if selected else "false"
 
 
-def touches(files: Sequence[str], globs: Sequence[str], dirs: Collection[str]) -> bool:
+def touches(files: Iterable[str], globs: Sequence[str], dirs: Collection[str]) -> bool:
     for path in files:
         if any(path == glob or fnmatch(path, glob) for glob in globs):
             return True
@@ -369,8 +375,11 @@ def select(files: Sequence[str]) -> dict[str, str]:
     }
     for suite, (package, extra) in SUITES.items():
         selection[suite] = gate(crate_touched(manifests[package], extra + peppy_inputs))
-    for suite, globs in TREE_SUITES.items():
-        selection[suite] = gate(touches(files, globs + CI_INPUTS, ()))
+    for suite, inputs in TREE_SUITES.items():
+        included = (
+            path for path in files if not path.startswith(inputs.excluded_prefixes)
+        )
+        selection[suite] = gate(touches(included, inputs.globs, ()))
     selection[INSTALL_SCRIPT_SUITE] = gate(INSTALL_SCRIPT in files)
     selection[LINT_SUITE] = gate(
         touches(
