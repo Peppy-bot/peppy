@@ -86,6 +86,10 @@ pub enum Error {
     #[error(transparent)]
     ZeroPeriod(#[from] crate::clock::ZeroPeriod),
 
+    /// A wait bounded on the instance's clock reached its deadline first.
+    #[error(transparent)]
+    Elapsed(#[from] crate::clock::Elapsed),
+
     #[error("internal encoding error for '{identifier}': {reason}")]
     InternalEncodingError { identifier: String, reason: String },
 

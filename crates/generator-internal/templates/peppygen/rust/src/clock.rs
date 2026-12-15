@@ -29,7 +29,7 @@ use std::sync::{PoisonError, RwLock};
 use std::time::SystemTime;
 
 use peppylib::clock;
-pub use peppylib::clock::{PeppyClock, Step, Steps, ZeroPeriod};
+pub use peppylib::clock::{Elapsed, PeppyClock, Step, Steps, ZeroPeriod};
 use peppylib::runtime::NodeRunner;
 use peppylib::{PeppyError, PeppyResult};
 

@@ -41,6 +41,12 @@ use config::failure_kind::PeppyFailureKind;
 
 pub use steps::{Step, Steps, ZeroPeriod};
 
+/// The deadline of [`PeppyClock::timeout_at`] passed on the instance's clock
+/// before its future completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the deadline passed on the instance's clock before the wait completed")]
+pub struct Elapsed;
+
 /// Failures observable from a [`ClockSource`]. Wall mode propagates a system
 /// clock error; sim mode reports a missing first tick.
 #[derive(Debug, thiserror::Error)]
@@ -341,6 +347,24 @@ impl PeppyClock {
                     .wait_until(|time| reached(deadline, domain.reading(*time)))
                     .await;
             }
+        }
+    }
+
+    /// Waits for `future`, bounded by `deadline` on
+    /// [`monotonic`](Self::monotonic): the future's output when it completes
+    /// first, [`Elapsed`] once the reading reaches the deadline, as
+    /// [`sleep_until`](Self::sleep_until) reaches it. The future is polled
+    /// first, so a future that completes as the deadline passes wins. It is
+    /// the instance clock's counterpart of `tokio::time::timeout_at`.
+    pub async fn timeout_at<F: Future>(
+        &self,
+        deadline: Instant,
+        future: F,
+    ) -> std::result::Result<F::Output, Elapsed> {
+        tokio::select! {
+            biased;
+            output = future => Ok(output),
+            () = self.sleep_until(deadline) => Err(Elapsed),
         }
     }
 
@@ -1032,6 +1056,74 @@ mod tests {
         assert!((&mut sleep).now_or_never().is_none());
         tick_at(&cell, 2);
         sleep.now_or_never().expect("the tick reached the deadline");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wall_timeout_answers_the_future_that_completes_first() {
+        let clock = PeppyClock::wall();
+        let deadline = clock.monotonic() + SECOND;
+        let early = async {
+            tokio::time::sleep(SECOND / 2).await;
+            7
+        };
+        assert_eq!(clock.timeout_at(deadline, early).await, Ok(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wall_timeout_elapses_at_its_deadline() {
+        let clock = PeppyClock::wall();
+        let deadline = clock.monotonic() + SECOND;
+        assert_eq!(
+            clock.timeout_at(deadline, pending::<()>()).await,
+            Err(Elapsed)
+        );
+        assert_eq!(clock.monotonic(), deadline);
+    }
+
+    #[tokio::test]
+    async fn a_domain_timeout_elapses_at_the_tick_that_passes_its_deadline() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 0);
+        let deadline = clock.monotonic() + 2 * SECOND;
+        let mut timeout = Box::pin(clock.timeout_at(deadline, pending::<()>()));
+        assert!((&mut timeout).now_or_never().is_none());
+        tick_at(&cell, 1);
+        assert!((&mut timeout).now_or_never().is_none());
+        tick_at(&cell, 3);
+        assert_eq!(timeout.now_or_never(), Some(Err(Elapsed)));
+    }
+
+    #[tokio::test]
+    async fn a_domain_timeout_answers_a_future_that_completes_before_the_deadline() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 0);
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let mut timeout = Box::pin(clock.timeout_at(clock.monotonic() + SECOND, answered));
+        assert!((&mut timeout).now_or_never().is_none());
+        answer.send(7).expect("the wait listens");
+        assert_eq!(timeout.now_or_never(), Some(Ok(Ok(7))));
+    }
+
+    #[tokio::test]
+    async fn a_future_complete_when_the_deadline_passes_wins() {
+        let (cell, clock) = domain_clock();
+        tick_at(&cell, 0);
+        let deadline = clock.monotonic() + SECOND;
+        tick_at(&cell, 2);
+        assert_eq!(
+            clock
+                .timeout_at(deadline, std::future::ready(7))
+                .now_or_never(),
+            Some(Ok(7))
+        );
+    }
+
+    #[test]
+    fn an_elapsed_wait_reaches_a_peppy_result_through_the_question_mark() {
+        fn bounded() -> Result<()> {
+            Err(Elapsed)?
+        }
+        assert_matches!(bounded(), Err(Error::Elapsed(Elapsed)));
     }
 
     #[tokio::test]

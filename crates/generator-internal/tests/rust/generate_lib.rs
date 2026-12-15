@@ -301,7 +301,8 @@ fn generate_peppygen_lib_emits_clock_module() {
         "clock.rs must expose `now`"
     );
     assert!(
-        clock_contents.contains("pub use peppylib::clock::{PeppyClock, Step, Steps, ZeroPeriod};"),
+        clock_contents
+            .contains("pub use peppylib::clock::{Elapsed, PeppyClock, Step, Steps, ZeroPeriod};"),
         "clock.rs must re-export the clock's types"
     );
 

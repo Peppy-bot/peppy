@@ -463,7 +463,9 @@ The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-ro
 
 #### A bound on a motion
 
-A bound on how long a motion may take is behavior time, and a wait for the motion's result is a transport wait. The caller races one wait for the result against `sleep_until` at a deadline of `monotonic()` plus the bound. When the deadline comes first, the motion has timed out and the caller cancels the goal. The result wait keeps its own timeout on the machine's clock, which bounds a server that does not answer; when that timeout runs out first, the deadline has not passed, and the caller waits for the result again. A paused simulation holds the bound with it, and a simulation that runs slower than real time stretches the bound as much as it stretches the motion. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
+A bound on how long a motion may take is behavior time, and a wait for the motion's result is a transport wait. The caller sets a deadline of `monotonic()` plus the bound and loops over waits for the result, each raced against the deadline. When the deadline comes first, the motion has timed out and the caller cancels the goal. Each result wait keeps its own timeout on the machine's clock, the transport bound, which bounds a server that does not answer; when that timeout runs out first, the deadline has not passed, and the caller waits for the result again. A paused simulation holds the bound with it, and a simulation that runs slower than real time stretches the bound as much as it stretches the motion.
+
+In Rust, `clock.timeout_at(deadline, future)` runs that race: it is the instance clock's counterpart of `tokio::time::timeout_at`, and answers the future's output when the future completes first and `Err(Elapsed)` once `monotonic()` reaches the deadline, as `sleep_until` reaches it. It polls the future first, so a result that is ready as the deadline passes wins. `Elapsed` comes from `peppygen::clock`, and `?` turns it into the node's `Error`. In Python the caller races the result wait against `sleep_until` on the deadline. The goal is the `move_arm` of the [actions guide](/advanced_guides/actions/#consuming-an-action):
 
 <Tabs>
   <TabItem label="Python">
@@ -520,7 +522,7 @@ A bound on how long a motion may take is behavior time, and a wait for the motio
     ```rust
     use std::time::Duration;
 
-    use peppygen::clock::PeppyClock;
+    use peppygen::clock::{Elapsed, PeppyClock};
     use peppygen::consumed_actions::brain::move_arm;
     use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
 
@@ -549,25 +551,22 @@ A bound on how long a motion may take is behavior time, and a wait for the motio
             println!("goal refused: {}", refusal.message);
             return Ok(());
         }
-        let motion_deadline = clock.sleep_until(clock.monotonic() + MOVE_BOUND);
-        tokio::pin!(motion_deadline);
+        let motion_deadline = clock.monotonic() + MOVE_BOUND;
         loop {
-            tokio::select! {
-                biased;
-                () = &mut motion_deadline => {
+            let result_wait = action_handle.get_result(RESULT_WAIT);
+            match clock.timeout_at(motion_deadline, result_wait).await {
+                Err(Elapsed) => {
                     action_handle.cancel_goal(REQUEST_TIMEOUT).await?;
                     println!("the move outlasted its bound and was cancelled");
                     return Ok(());
                 }
-                result = action_handle.get_result(RESULT_WAIT) => match result {
-                    Ok(result) => {
-                        println!("the move ended: {:?}", result.outcome);
-                        return Ok(());
-                    }
-                    // The server has not answered yet, and the move is within its bound.
-                    Err(Error::ActionResultTimeout { .. }) => {}
-                    Err(error) => return Err(error),
-                },
+                Ok(Ok(result)) => {
+                    println!("the move ended: {:?}", result.outcome);
+                    return Ok(());
+                }
+                // The server has not answered yet, and the move is within its bound.
+                Ok(Err(Error::ActionResultTimeout { .. })) => {}
+                Ok(Err(error)) => return Err(error),
             }
         }
     }
