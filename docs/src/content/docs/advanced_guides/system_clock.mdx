@@ -299,7 +299,7 @@ In Rust `now()` returns a `std::time::SystemTime`, `monotonic()` a `std::time::I
 
 #### A control loop
 
-The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-robot-arm-control-loop) commands its arm on a 100 Hz loop of steps. It waits for its clock to start, notes on `monotonic()` when each joint state arrives, and commands nothing from a state older than 100 ms, so its arm holds still when the states stop.
+The `arm_controller` of the [pairing guide](/advanced_guides/pairing/#example-robot-arm-control-loop) commands its arm once for each joint state it receives. The one below, on the same pairing, commands its arm on a 100 Hz loop of steps. It waits for its clock to start, notes on `monotonic()` when each joint state arrives, and commands nothing from a state older than 100 ms, so its arm holds still when the states stop.
 
 <Tabs>
   <TabItem label="Python">

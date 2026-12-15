@@ -9,6 +9,7 @@ use peppygen::{NodeBuilder, Parameters, Result};
 // and publishes go nowhere; the code does not change either way.
 fn main() -> Result<()> {
     NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let clock = peppygen::clock::init(&node_runner).await?;
         tokio::spawn(async move {
             // Declare the publisher once; every publish below is then lock-free.
             let publisher = match joint_states::declare_publisher(&node_runner).await {
@@ -41,6 +42,8 @@ fn main() -> Result<()> {
                 }
             }
 
+            // At once on a wall binding; at the first tick on a simulated domain.
+            clock.started().await;
             loop {
                 let (peer, command) = match subscription.next().await {
                     Ok(Some(received)) => received,
@@ -62,11 +65,10 @@ fn main() -> Result<()> {
 
                 // Drive the joints, then report the resulting state back to
                 // the paired controller.
-                match joint_states::build_message(
-                    command.target_positions,
-                    [0.0, 0.0, 0.0],
-                    std::time::SystemTime::now(),
-                ) {
+                let state = clock.now().and_then(|stamp| {
+                    joint_states::build_message(command.target_positions, [0.0, 0.0, 0.0], stamp)
+                });
+                match state {
                     Ok(payload) => {
                         if let Err(e) = publisher.publish(payload).await {
                             eprintln!("Failed to publish joint state: {e}");

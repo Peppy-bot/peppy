@@ -1,8 +1,7 @@
 import asyncio
 import logging
-import time
 
-from peppygen import NodeBuilder, NodeRunner
+from peppygen import NodeBuilder, NodeRunner, clock
 from peppygen.paired_topics.controller import joint_commands, joint_states
 from peppygen.parameters import Parameters
 
@@ -16,7 +15,7 @@ logger = logging.getLogger(__name__)
 # publishes go nowhere; the code does not change either way.
 
 
-async def handle_commands(node_runner: NodeRunner):
+async def handle_commands(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
     # Declare the publisher once, then publish each state on it.
     try:
         publisher = await joint_states.declare_publisher(node_runner)
@@ -42,6 +41,8 @@ async def handle_commands(node_runner: NodeRunner):
         logger.exception("Failed to wait for a paired controller")
         return
 
+    # At once on a wall binding; at the first tick on a simulated domain.
+    await instance_clock.started()
     while True:
         try:
             received = await subscription.next()
@@ -69,7 +70,7 @@ async def handle_commands(node_runner: NodeRunner):
                 joint_states.build_message(
                     command.target_positions,
                     [0.0, 0.0, 0.0],
-                    time.time(),
+                    instance_clock.now(),
                 )
             )
         except Exception:
@@ -77,7 +78,8 @@ async def handle_commands(node_runner: NodeRunner):
 
 
 async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
-    return [asyncio.create_task(handle_commands(node_runner))]
+    instance_clock = await clock.init(node_runner)
+    return [asyncio.create_task(handle_commands(node_runner, instance_clock))]
 
 
 def main():

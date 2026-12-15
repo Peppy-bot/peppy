@@ -198,24 +198,27 @@ Declare the publisher once, then publish each message on it:
   <TabItem label="Python">
 ```python
 import asyncio
-import time
 
-from peppygen import NodeBuilder, NodeRunner
-from peppygen.clock import PeppyClock
+from peppygen import NodeBuilder, NodeRunner, clock
 from peppygen.parameters import Parameters
 from peppygen.emitted_topics import video_stream
 
 
-async def emit_frames(node_runner: NodeRunner):
+async def emit_frames(node_runner: NodeRunner, instance_clock: clock.PeppyClock):
     # Declare the publisher once; every publish below then reuses it.
     publisher = await video_stream.declare_publisher(node_runner)
-    # A camera's frames step on the machine's clock, 10 per second.
-    steps = PeppyClock.wall().steps(0.1)
+    # At once on a wall binding; at the first tick on a simulated domain.
+    await instance_clock.started()
+    # A camera's frames step on the machine's clock, 10 per second, and carry
+    # the time of the instance's clock.
+    steps = clock.PeppyClock.wall().steps(0.1)
     capture_index = 0
     while True:
         payload = video_stream.build_message(
             video_stream.MessageHeader(
-                frame="camera_link", timestamp=time.time(), capture_index=capture_index
+                frame="camera_link",
+                timestamp=instance_clock.now(),
+                capture_index=capture_index,
             ),
             "rgb8",
             640,
@@ -228,7 +231,8 @@ async def emit_frames(node_runner: NodeRunner):
 
 
 async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
-    return [asyncio.create_task(emit_frames(node_runner))]
+    instance_clock = await clock.init(node_runner)
+    return [asyncio.create_task(emit_frames(node_runner, instance_clock))]
 
 
 def main():
@@ -248,13 +252,17 @@ use std::time::Duration;
 
 fn main() -> Result<()> {
     NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        let clock = peppygen::clock::init(&node_runner).await?;
         let node_runner_clone = node_runner.clone();
         tokio::spawn(async move {
             // Declare the publisher once; every publish below is then lock-free.
             let publisher = video_stream::declare_publisher(&node_runner_clone)
                 .await
                 .expect("failed to declare video_stream publisher");
-            // A camera's frames step on the machine's clock, 10 per second.
+            // At once on a wall binding; at the first tick on a simulated domain.
+            clock.started().await;
+            // A camera's frames step on the machine's clock, 10 per second, and
+            // carry the time of the instance's clock.
             let mut steps = PeppyClock::wall()
                 .steps(Duration::from_millis(100))
                 .expect("a period longer than zero");
@@ -263,7 +271,7 @@ fn main() -> Result<()> {
                 if let Ok(payload) = video_stream::build_message(
                     video_stream::MessageHeader {
                         frame: "camera_link".to_owned(),
-                        timestamp: std::time::SystemTime::now(),
+                        timestamp: clock.now().expect("the clock started"),
                         capture_index,
                     },
                     "rgb8".to_owned(),
