@@ -294,8 +294,9 @@ impl TopicConsumer {
 }
 
 /// A client for a service member. A side without a message format carries
-/// no payload: the request is empty on the wire and the response reads as
-/// an empty JSON object.
+/// no payload: the client takes the empty object `{}` alone as its request,
+/// sends nothing on the wire, and reads the response as an empty JSON
+/// object.
 #[derive(Debug, Clone)]
 pub struct ServiceClient {
     request: Option<MessageCodec>,
@@ -385,7 +386,9 @@ impl ServiceClient {
     }
 }
 
-/// A client for an action member.
+/// A client for an action member. A side without a message format carries
+/// no payload: the client takes the empty object `{}` alone as its goal,
+/// and reads the feedback and the result as empty JSON objects.
 #[derive(Debug, Clone)]
 pub struct ActionClient {
     goal: Option<MessageCodec>,
@@ -708,8 +711,20 @@ fn encode_optional(
 ) -> Result<Payload, ConversionError> {
     match codec {
         Some(codec) => Ok(Payload::from(codec.encode(value)?)),
-        None => Ok(Payload::new()),
+        None => no_message_payload(value),
     }
+}
+
+/// The payload of a side with no message format, which is empty: `value`
+/// is the empty object, and any other value is refused.
+fn no_message_payload(value: &Value) -> Result<Payload, ConversionError> {
+    let is_empty_object = value.as_object().is_some_and(Map::is_empty);
+    if !is_empty_object {
+        return Err(ConversionError::from(
+            "the member takes no message: write it as the empty object `{}`".to_owned(),
+        ));
+    }
+    Ok(Payload::new())
 }
 
 fn decode_optional(codec: Option<&MessageCodec>, bytes: &[u8]) -> Result<Value, ConversionError> {
@@ -723,6 +738,11 @@ fn decode_optional(codec: Option<&MessageCodec>, bytes: &[u8]) -> Result<Value, 
 mod tests {
     use super::*;
     use crate::contract::PeppyContractParser;
+    use peppylib::messaging::DEFAULT_FEEDBACK_BOUND;
+    use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     const ARM: &str = r#"{
         peppy_schema: "contract/v1",
@@ -732,6 +752,7 @@ mod tests {
             topics: [{ name: "state", description: "A test topic.", message_format: { angle: "f64" } }, { name: "tick", description: "A test topic." }],
             services: [
                 { name: "home", description: "A test service.", request_message_format: { speed: "f32" }, failure_kinds: ["unreachable"] },
+                { name: "stop", description: "A test service." },
             ],
             actions: [
                 {
@@ -814,5 +835,83 @@ mod tests {
             SenderTarget::contract("arm", "v1").expect("a target")
         );
         assert_eq!(binding.member, "home");
+    }
+
+    /// A session of the in-process mock messaging, on which no provider
+    /// serves anything.
+    async fn mock_messenger() -> MessengerHandle {
+        let mut messenger = Messenger::new(MessengerAdapter::Mock(MockAdapter::default()));
+        messenger
+            .start_session()
+            .await
+            .expect("the mock session starts");
+        MessengerHandle::from_shared(Arc::new(Mutex::new(messenger)))
+    }
+
+    /// The conversion error that the client of `member` of [`ARM`] gives
+    /// for `message`, the request of a service or the goal of an action.
+    /// The client refuses the message before it sends it: sent, it would
+    /// reach no provider and fail as a messaging error.
+    async fn refused_message(member: &str, message: &Value) -> String {
+        let contract = arm();
+        let messenger = mock_messenger().await;
+        let identity = ConsumerIdentity {
+            core_node: "arm_core".to_owned(),
+            instance_id: "arm_caller".to_owned(),
+        };
+        let binding = MemberBinding::of_contract(&contract, member).expect("a binding");
+        let producer = ProducerRef::new("arm_core", "arm_backbone");
+        let deadline = Duration::from_secs(1);
+        let error = match ServiceClient::of_contract(&contract, member) {
+            Ok(client) => client
+                .call(
+                    &messenger, &identity, &binding, &producer, message, deadline,
+                )
+                .await
+                .expect_err("the request is refused"),
+            Err(_) => ActionClient::of_contract(&contract, member)
+                .expect("the member is an action")
+                .fire_goal(
+                    &messenger,
+                    &identity,
+                    &binding,
+                    &producer,
+                    message,
+                    DEFAULT_FEEDBACK_BOUND,
+                    deadline,
+                )
+                .await
+                .expect_err("the goal is refused"),
+        };
+        let ConsumerError::Conversion(error) = error else {
+            panic!("the message is refused before it is sent; the client gave {error:?}");
+        };
+        error.to_string()
+    }
+
+    #[tokio::test]
+    async fn a_client_refuses_a_key_that_its_format_lacks() {
+        assert_eq!(
+            refused_message("home", &json!({ "speed": 1.0, "sped": 2.0 })).await,
+            "the message has no field `sped`; the fields there: speed"
+        );
+        assert_eq!(
+            refused_message("move", &json!({ "x": 1.0, "y": 2.0 })).await,
+            "the message has no field `y`; the fields there: x"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_refuses_a_message_for_a_member_that_takes_none() {
+        let no_message = "the member takes no message: write it as the empty object `{}`";
+        for message in [json!({ "speed": 1.0 }), Value::Null, json!([])] {
+            assert_eq!(refused_message("stop", &message).await, no_message);
+            assert_eq!(refused_message("wave", &message).await, no_message);
+        }
+        let empty = no_message_payload(&json!({})).expect("the empty object is the message");
+        assert!(
+            empty.is_empty(),
+            "a member with no message sends no payload"
+        );
     }
 }
