@@ -117,16 +117,14 @@ pub enum TypeToken {
 }
 
 impl TypeToken {
-    /// Whether this token encodes as a Cap'n Proto scalar, meaning a field
-    /// that lives in the struct's fixed data section rather than behind a
-    /// pointer. `string`, `bytes`, and `time` are pointer-backed (`Text`,
-    /// `Data`, and a `Timestamp` struct); every other token is a scalar.
+    /// Whether this token is a Cap'n Proto scalar type: a required field of
+    /// it sits in the data section of its struct, and an `$optional` one in
+    /// the wrapper struct that its pointer points to (see
+    /// [`SchemaType::optional_scalar`]). `string`, `bytes`, and `time` are
+    /// pointer-backed (`Text`, `Data`, and a `Timestamp` struct); every
+    /// other token is a scalar.
     ///
-    /// The distinction decides how a field is laid out. A pointer field is
-    /// null when unset, which is the presence information `$optional` needs,
-    /// so an optional scalar travels behind a pointer of its own (see
-    /// [`SchemaType::optional_scalar`]). A scalar field has a fixed width
-    /// and no pointer indirection, which is what a `$length` array needs, so
+    /// A scalar has a fixed width, which is what a `$length` array needs, so
     /// only scalars are valid fixed-length array items.
     pub const fn is_scalar(&self) -> bool {
         matches!(
@@ -476,8 +474,9 @@ impl<'de> Deserialize<'de> for SchemaType {
 
 /// A primitive field in its structured form: a `$type` token plus modifiers.
 ///
-/// `$optional` is accepted on every token, at any depth; an optional scalar
-/// travels behind a pointer (see [`SchemaType::optional_scalar`]). `$enum`
+/// `$optional` is accepted on every token, at any depth, except on the items
+/// of an array, which are each present; an optional scalar travels behind a
+/// pointer (see [`SchemaType::optional_scalar`]). `$enum`
 /// is accepted only on `string`: the closed set of values the field holds.
 /// `$marks` names the marks of the field, and `$description` says what the
 /// field holds.
@@ -3178,18 +3177,17 @@ mod tests {
     /// the items, scalar or not, names the places that take it.
     #[test]
     fn optional_array_items_error_names_where_optional_goes() {
-        for items in [
-            r#"{ $type: "string", $optional: true }"#,
-            r#"{ $type: "f64", $optional: true }"#,
+        for array in [
+            r#"{ $type: "array", $items: { $type: "string", $optional: true } }"#,
+            r#"{ $type: "array", $items: { $type: "f64", $optional: true } }"#,
+            r#"{ $type: "array", $items: { $type: "f64", $optional: true }, $length: 3 }"#,
         ] {
-            let message = serde_json5::from_str::<MessageFormat>(&format!(
-                "{{ values: {{ $type: \"array\", $items: {items} }} }}"
-            ))
-            .expect_err("`$optional` on array items is refused")
-            .to_string();
+            let message = serde_json5::from_str::<MessageFormat>(&format!("{{ values: {array} }}"))
+                .expect_err("`$optional` on array items is refused")
+                .to_string();
             assert!(
                 message.contains("Put `$optional` on the array, or on a field of its object items"),
-                "for items `{items}`, got: {message}"
+                "for `{array}`, got: {message}"
             );
         }
     }

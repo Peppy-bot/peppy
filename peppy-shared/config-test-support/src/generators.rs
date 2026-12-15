@@ -84,15 +84,14 @@ pub fn fields<N: FieldNames>(tc: &TestCase, names: N, nesting: usize) -> Value {
 }
 
 /// A field of one token: the token alone, or a `$type` with an `$optional`
-/// that a token behind a pointer can set.
+/// that any token can set.
 #[hegel::composite]
 fn token_fields(tc: &TestCase) -> Value {
     let token = tc.draw(gs::sampled_from(&TYPE_TOKENS[..]));
     if tc.draw(gs::booleans()) {
         return json!(token);
     }
-    let optional = !token.is_scalar() && tc.draw(gs::booleans());
-    json!({ "$type": token, "$optional": optional })
+    json!({ "$type": token, "$optional": tc.draw(gs::booleans()) })
 }
 
 /// An array of objects or of any token but `time`: the codec lays out no
