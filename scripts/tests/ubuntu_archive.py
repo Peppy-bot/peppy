@@ -45,13 +45,14 @@ PHASE_PATH = "phase"
 
 def _tar_gz(files: Mapping[str, bytes]) -> bytes:
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name, content in files.items():
             member = tarfile.TarInfo(name)
             member.size = len(content)
             member.mode = 0o644
             tar.addfile(member, io.BytesIO(content))
-    return buffer.getvalue()
+    # The snapshot and mirror build the same package independently.
+    return gzip.compress(buffer.getvalue(), mtime=0)
 
 
 def _ar_member(name: str, content: bytes) -> bytes:
