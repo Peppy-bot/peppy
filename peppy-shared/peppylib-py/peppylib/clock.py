@@ -215,8 +215,7 @@ class _LateSteps:
             return
         self._reported_at_s = now_s
         _log.warning(
-            "%d control-loop overrun(s) since last report "
-            "(period %gms, worst %gms late)",
+            "%d late step(s) of a %gms loop since the last report (worst %gms late)",
             self._count,
             self._period_s * 1e3,
             self._worst_s * 1e3,

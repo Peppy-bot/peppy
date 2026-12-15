@@ -560,7 +560,7 @@ async def test_late_wall_steps_are_logged_once_a_second_of_the_machines_clock(
     machine_time.now_s = 101.0
     assert (await steps.next_step()).late == 0.0625
     assert _late_step_lines(caplog) == [
-        "3 control-loop overrun(s) since last report (period 250ms, worst 125ms late)"
+        "3 late step(s) of a 250ms loop since the last report (worst 125ms late)"
     ]
 
     # The tally starts again: a late step, then steps on time, log a second
@@ -573,7 +573,7 @@ async def test_late_wall_steps_are_logged_once_a_second_of_the_machines_clock(
     machine_time.now_s = 102.0
     assert (await steps.next_step()).late == 0.0
     assert _late_step_lines(caplog)[1:] == [
-        "1 control-loop overrun(s) since last report (period 250ms, worst 250ms late)"
+        "1 late step(s) of a 250ms loop since the last report (worst 250ms late)"
     ]
 
 
@@ -612,7 +612,7 @@ def test_a_blocking_wall_step_keeps_the_wall_rule_and_logs_its_late_steps(
     step = steps.next_step_blocking()
     assert (step.at, machine_time.now_s) == (101.125, 101.125)
     assert _late_step_lines(caplog) == [
-        "1 control-loop overrun(s) since last report (period 250ms, worst 125ms late)"
+        "1 late step(s) of a 250ms loop since the last report (worst 125ms late)"
     ]
 
 
@@ -856,7 +856,7 @@ async def test_a_domain_loop_logs_the_span_a_step_skips_as_its_lateness(
         step = await asyncio.wait_for(steps.next_step(), DELIVERY_TIMEOUT_S)
         assert (step.at, step.late) == (1.5, 0.0)
         assert _late_step_lines(caplog) == [
-            "1 control-loop overrun(s) since last report (period 500ms, worst 500ms late)"
+            "1 late step(s) of a 500ms loop since the last report (worst 500ms late)"
         ]
 
 

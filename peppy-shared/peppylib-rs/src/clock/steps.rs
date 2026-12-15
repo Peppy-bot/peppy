@@ -127,7 +127,7 @@ impl Steps {
             .record(step.late, tokio::time::Instant::now())
         {
             warn!(
-                "{count} control-loop overrun(s) since last report (period {period:?}, worst \
+                "{count} late step(s) of a {period:?} loop since the last report (worst \
                  {worst:?} late)"
             );
         }
@@ -754,7 +754,7 @@ mod tests {
         }
         assert_eq!(
             logged.lines(),
-            ["3 control-loop overrun(s) since last report (period 10ms, worst 4ms late)"]
+            ["3 late step(s) of a 10ms loop since the last report (worst 4ms late)"]
         );
     }
 
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(on_time.late, Duration::ZERO);
         assert_eq!(
             logged.lines(),
-            ["1 control-loop overrun(s) since last report (period 10ms, worst 20ms late)"]
+            ["1 late step(s) of a 10ms loop since the last report (worst 20ms late)"]
         );
     }
 
