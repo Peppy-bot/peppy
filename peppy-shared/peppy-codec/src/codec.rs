@@ -169,24 +169,23 @@ fn encode_struct(
             FieldKind::Data(slot) => {
                 encode_data(&builder, *slot, name, value::require(value, name)?)?;
             }
+            FieldKind::OptionalScalar { index, wrapper } => {
+                let Some(field_value) = present_value(value, name, true)? else {
+                    continue;
+                };
+                let wrapper_builder = builder
+                    .reborrow()
+                    .get_pointer_field(*index as usize)
+                    .init_struct(struct_size(wrapper.shape));
+                encode_data(&wrapper_builder, wrapper.value, name, field_value)?;
+            }
             FieldKind::Pointer {
                 index,
                 target,
                 optional,
             } => {
-                let field_value = if *optional {
-                    match value::optional(value, name) {
-                        None => continue,
-                        Some(Value::Null) => {
-                            return Err(ConversionError(format!(
-                                "`{name}` is null: leave `{name}` out of the object when it is \
-                                 absent"
-                            )));
-                        }
-                        Some(field_value) => field_value,
-                    }
-                } else {
-                    value::require(value, name)?
+                let Some(field_value) = present_value(value, name, *optional)? else {
+                    continue;
                 };
                 let pointer = builder.reborrow().get_pointer_field(*index as usize);
                 encode_pointer(pointer, target, name, field_value)?;
@@ -194,6 +193,25 @@ fn encode_struct(
         }
     }
     Ok(())
+}
+
+/// The value of the field `name` of `value` to encode, or `None` for an
+/// `optional` field that is absent. A required field that is absent and an
+/// optional field that is `null` are refused.
+fn present_value<'a>(
+    value: &'a Value,
+    name: &str,
+    optional: bool,
+) -> Result<Option<&'a Value>, ConversionError> {
+    if !optional {
+        return Ok(Some(value::require(value, name)?));
+    }
+    match value::optional(value, name) {
+        Some(Value::Null) => Err(ConversionError(format!(
+            "`{name}` is null: leave `{name}` out of the object when it is absent"
+        ))),
+        field_value => Ok(field_value),
+    }
 }
 
 fn encode_data(
@@ -283,10 +301,6 @@ fn encode_pointer(
             let builder = pointer.init_struct(struct_size(timestamp.shape));
             builder.set_data_field::<i64>(timestamp.sec as usize, time.sec);
             builder.set_data_field::<u32>(timestamp.nsec as usize, time.nsec);
-        }
-        PointerTarget::OptionalScalar(wrapper) => {
-            let builder = pointer.init_struct(struct_size(wrapper.shape));
-            encode_data(&builder, wrapper.value, name, value)?;
         }
         PointerTarget::Struct(layout) => {
             let builder = pointer.init_struct(struct_size(layout.shape));
@@ -452,6 +466,16 @@ fn decode_struct(
     for field in &layout.fields {
         let value = match &field.kind {
             FieldKind::Data(slot) => decode_data(&reader, *slot)?,
+            FieldKind::OptionalScalar { index, wrapper } => {
+                let index = *index as usize;
+                if reader.is_pointer_field_null(index) {
+                    continue;
+                }
+                decode_data(
+                    &reader.get_pointer_field(index).get_struct(None)?,
+                    wrapper.value,
+                )?
+            }
             FieldKind::Pointer {
                 index,
                 target,
@@ -519,9 +543,6 @@ fn decode_pointer(
         PointerTarget::Time(timestamp) => {
             let time = decode_time(pointer, timestamp, name)?;
             Ok(Value::String(value::time_to_rfc3339(time)))
-        }
-        PointerTarget::OptionalScalar(wrapper) => {
-            decode_data(&pointer.get_struct(None)?, wrapper.value)
         }
         PointerTarget::Struct(layout) => decode_struct(pointer.get_struct(None)?, layout, budget),
         PointerTarget::List { items, length } => {

@@ -105,12 +105,21 @@ pub enum DataSlot {
 
 /// Where a field lives inside its struct and what it holds there. The
 /// compiler places a field by its type, so the two are one fact: a required
-/// scalar is in the data section, everything else a pointer. Only a pointer
-/// can be absent, so only a pointer field carries `$optional`.
+/// scalar is in the data section, an optional scalar a pointer to its
+/// wrapper struct, everything else a pointer. Only a pointer can be absent,
+/// so only a pointer field carries `$optional`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldKind {
     /// A required scalar, in the data section.
     Data(DataSlot),
+    /// An `$optional` scalar, behind the pointer at this index into the
+    /// pointer section, in its wrapper struct: the pointer is null when the
+    /// value is absent, so a present zero and an absent value are different
+    /// bytes.
+    OptionalScalar {
+        index: u16,
+        wrapper: OptionalScalarLayout,
+    },
     /// A pointer at this index into the pointer section, to `target`. An
     /// `optional` pointer is null when the field is absent.
     Pointer {
@@ -130,10 +139,6 @@ pub enum PointerTarget {
         length: Option<usize>,
     },
     Time(TimestampLayout),
-    /// An `$optional` scalar, held in its wrapper struct: the pointer is
-    /// null when the value is absent, so a present zero and an absent value
-    /// are different bytes.
-    OptionalScalar(OptionalScalarLayout),
     Struct(StructLayout),
     /// A `List`. A fixed array pins the element count; the wire carries no
     /// length of its own.
@@ -226,59 +231,49 @@ fn layout_field(
     offset: u32,
     compiled: type_::Reader<'_>,
 ) -> Result<FieldKind> {
-    let target = if let Some(scalar) = schema.optional_scalar() {
-        PointerTarget::OptionalScalar(layout_optional_scalar(nodes, path, scalar, compiled)?)
-    } else {
-        match schema {
-            SchemaType::Type(token)
-            | SchemaType::Primitive(PrimitiveSchema { kind: token, .. })
-                if token.is_scalar() =>
-            {
-                expect_type(path, capnp_type_name(token), compiled)?;
-                return Ok(FieldKind::Data(data_slot(path, token, offset)?));
-            }
-            SchemaType::Type(token)
-            | SchemaType::Primitive(PrimitiveSchema { kind: token, .. }) => {
-                layout_pointer_token(nodes, path, token, compiled)?
-            }
-            SchemaType::Array(array) => layout_array(nodes, path, array, compiled)?,
-            SchemaType::Object(object) => {
-                let nested = expect_struct(nodes, path, "a nested object", compiled)?;
-                PointerTarget::Struct(layout_struct(nodes, nested, &object.fields, path)?)
-            }
-        }
-    };
+    if let Some(token) = schema
+        .as_type_token()
+        .filter(|token| token.is_scalar() && !schema.is_optional())
+    {
+        expect_type(path, capnp_type_name(token), compiled)?;
+        return Ok(FieldKind::Data(data_slot(path, token, offset)?));
+    }
     let index = u16::try_from(offset).map_err(|_| {
         SchemaError::Layout(format!("pointer index {offset} of `{path}` exceeds u16"))
     })?;
+    let target = match schema {
+        SchemaType::Type(token) | SchemaType::Primitive(PrimitiveSchema { kind: token, .. }) => {
+            match token {
+                TypeToken::Time => PointerTarget::Time(layout_timestamp(nodes, path, compiled)?),
+                TypeToken::String => {
+                    expect_type(path, capnp_type_name(token), compiled)?;
+                    PointerTarget::Text
+                }
+                TypeToken::Bytes => {
+                    expect_type(path, capnp_type_name(token), compiled)?;
+                    PointerTarget::Bytes { length: None }
+                }
+                // The required scalars are laid out above, so this scalar is
+                // optional.
+                scalar => {
+                    return Ok(FieldKind::OptionalScalar {
+                        index,
+                        wrapper: layout_optional_scalar(nodes, path, scalar, compiled)?,
+                    });
+                }
+            }
+        }
+        SchemaType::Array(array) => layout_array(nodes, path, array, compiled)?,
+        SchemaType::Object(object) => {
+            let nested = expect_struct(nodes, path, "a nested object", compiled)?;
+            PointerTarget::Struct(layout_struct(nodes, nested, &object.fields, path)?)
+        }
+    };
     Ok(FieldKind::Pointer {
         index,
         target,
         optional: schema.is_optional(),
     })
-}
-
-/// What a pointer-backed `token` (`string`, `bytes`, `time`) points to.
-fn layout_pointer_token(
-    nodes: &SchemaNodes<'_>,
-    path: &str,
-    token: &TypeToken,
-    compiled: type_::Reader<'_>,
-) -> Result<PointerTarget> {
-    if *token == TypeToken::Time {
-        return Ok(PointerTarget::Time(layout_timestamp(
-            nodes, path, compiled,
-        )?));
-    }
-    expect_type(path, capnp_type_name(token), compiled)?;
-    match token {
-        TypeToken::String => Ok(PointerTarget::Text),
-        TypeToken::Bytes => Ok(PointerTarget::Bytes { length: None }),
-        scalar => Err(SchemaError::Layout(format!(
-            "field `{path}` of `{}` is a scalar, laid out in the data section",
-            capnp_type_name(scalar)
-        ))),
-    }
 }
 
 /// The data slot of the scalar `token` at the compiled `offset`.
@@ -738,24 +733,25 @@ mod tests {
                 },
             }"#,
         );
-        let wrapper = |value: DataSlot| {
-            PointerTarget::OptionalScalar(OptionalScalarLayout {
+        let optional_scalar = |index: u16, value: DataSlot| FieldKind::OptionalScalar {
+            index,
+            wrapper: OptionalScalarLayout {
                 shape: StructShape {
                     data_words: 1,
                     pointer_count: 0,
                 },
                 value,
-            })
+            },
         };
 
         assert_eq!(
             field(&layout, "max_effort").kind,
-            optional_pointer(
+            optional_scalar(
                 0,
-                wrapper(DataSlot::Scalar {
+                DataSlot::Scalar {
                     offset: 0,
                     scalar: Scalar::F64
-                })
+                }
             )
         );
         assert_eq!(field(&layout, "speed").kind, data(0, Scalar::F32));
@@ -776,7 +772,7 @@ mod tests {
         };
         assert_eq!(
             field(pose, "armed").kind,
-            optional_pointer(0, wrapper(DataSlot::Bit(0)))
+            optional_scalar(0, DataSlot::Bit(0))
         );
 
         let FieldKind::Pointer {
@@ -792,12 +788,12 @@ mod tests {
         };
         assert_eq!(
             field(sample, "retries").kind,
-            optional_pointer(
+            optional_scalar(
                 0,
-                wrapper(DataSlot::Scalar {
+                DataSlot::Scalar {
                     offset: 0,
                     scalar: Scalar::U32
-                })
+                }
             )
         );
     }
