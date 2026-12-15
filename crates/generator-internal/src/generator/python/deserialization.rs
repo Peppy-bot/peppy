@@ -81,13 +81,9 @@ fn read_field_value(
         SchemaType::Primitive(prim) if prim.kind == TypeToken::Time => {
             generate_time_reader(builder, reader_var, field_name, counter)
         }
-        SchemaType::Type(_) | SchemaType::Primitive(_) => generate_primitive_reader(
-            builder,
-            reader_var,
-            field_name,
-            schema.optional_scalar().is_some(),
-            counter,
-        ),
+        SchemaType::Type(_) | SchemaType::Primitive(_) => {
+            generate_primitive_reader(builder, reader_var, field_name, schema, counter)
+        }
         SchemaType::Array(array) => {
             let items = array.items.as_ref();
             let var = match items {
@@ -226,18 +222,18 @@ fn bind_local(
     var
 }
 
-/// Reads a present primitive field: an `optional_scalar` is the value of the
-/// wrapper struct that its field points to.
+/// Reads the present primitive field `schema`: an optional scalar is the
+/// value of the wrapper struct that its field points to.
 fn generate_primitive_reader(
     builder: &mut PythonCodeBuilder,
     reader_var: &str,
     field_name: &str,
-    optional_scalar: bool,
+    schema: &SchemaType,
     counter: &mut u32,
 ) -> String {
     let capnp_name = sanitize_capnp_field_name(field_name);
     let read = capnp_read_expr(reader_var, &capnp_name);
-    let value_expr = if optional_scalar {
+    let value_expr = if schema.optional_scalar().is_some() {
         format!("{read}.{OPTIONAL_SCALAR_VALUE_FIELD}")
     } else {
         read

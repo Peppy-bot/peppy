@@ -161,26 +161,15 @@ fn generate_present_field_assignment(
     let init_method = Ident::new(&format!("init_{method_component}"), Span::call_site());
 
     match schema {
-        SchemaType::Type(token) => Ok(primitive_field_assignment(
+        SchemaType::Type(_) | SchemaType::Primitive(_) => primitive_field_assignment(
             builder_expr,
             &set_method,
             &init_method,
             value_expr,
             names,
             value_is_ref,
-            token,
-            false,
-        )),
-        SchemaType::Primitive(primitive) => Ok(primitive_field_assignment(
-            builder_expr,
-            &set_method,
-            &init_method,
-            value_expr,
-            names,
-            value_is_ref,
-            &primitive.kind,
-            primitive.optional,
-        )),
+            schema,
+        ),
         SchemaType::Array(array) => {
             if let SchemaType::Object(object) = array.items.as_ref() {
                 let length_expr = make_length_expr(array.length, value_expr, field_name)?;
@@ -225,12 +214,8 @@ fn generate_present_field_assignment(
     }
 }
 
-/// Assigns the value of a primitive field. An `optional` scalar is written
-/// into the value of the wrapper struct that its field points to.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the parts of one assignment, each read by one of its arms"
-)]
+/// Assigns the value of the primitive field `schema`. An optional scalar is
+/// written into the value of the wrapper struct that its field points to.
 fn primitive_field_assignment(
     builder_expr: &TokenStream,
     set_method: &Ident,
@@ -238,10 +223,14 @@ fn primitive_field_assignment(
     value_expr: &TokenStream,
     names: &mut NameGenerator,
     value_is_ref: bool,
-    token: &TypeToken,
-    optional: bool,
-) -> TokenStream {
-    match token {
+    schema: &SchemaType,
+) -> Result<TokenStream> {
+    let Some(token) = schema.as_type_token() else {
+        return Err(Error::InvariantViolation {
+            context: format!("`{init_method}` assigns a primitive field, which has a type token"),
+        });
+    };
+    let assignment = match token {
         TypeToken::Bool
         | TypeToken::U8
         | TypeToken::U16
@@ -258,14 +247,15 @@ fn primitive_field_assignment(
             } else {
                 quote!(#value_expr)
             };
-            if optional {
+            if schema.optional_scalar().is_some() {
                 let set_value = Ident::new(
                     &format!("set_{OPTIONAL_SCALAR_VALUE_FIELD}"),
                     Span::call_site(),
                 );
-                return quote!(#builder_expr.reborrow().#init_method().#set_value(#value_tokens););
+                quote!(#builder_expr.reborrow().#init_method().#set_value(#value_tokens);)
+            } else {
+                quote!(#builder_expr.#set_method(#value_tokens);)
             }
-            quote!(#builder_expr.#set_method(#value_tokens);)
         }
         TypeToken::String => {
             quote!(#builder_expr.#set_method(#value_expr.as_str());)
@@ -281,7 +271,8 @@ fn primitive_field_assignment(
             };
             generate_time_assignment(builder_expr, init_method, &time_expr, names)
         }
-    }
+    };
+    Ok(assignment)
 }
 
 fn generate_time_assignment(

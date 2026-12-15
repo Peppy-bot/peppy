@@ -169,22 +169,9 @@ fn generate_present_field_reader_statements(
     names: &mut NameGenerator,
 ) -> Result<(Vec<TokenStream>, Ident)> {
     match schema {
-        SchemaType::Type(token) => Ok(generate_primitive_reader(
-            reader_expr,
-            field_name,
-            token,
-            false,
-            context_expr,
-            names,
-        )),
-        SchemaType::Primitive(primitive) => Ok(generate_primitive_reader(
-            reader_expr,
-            field_name,
-            &primitive.kind,
-            primitive.optional,
-            context_expr,
-            names,
-        )),
+        SchemaType::Type(_) | SchemaType::Primitive(_) => {
+            generate_primitive_reader(reader_expr, field_name, schema, context_expr, names)
+        }
         SchemaType::Array(array) => generate_array_reader(
             reader_expr,
             field_name,
@@ -252,16 +239,20 @@ fn build_pointer_field_read(
 fn generate_primitive_reader(
     reader_expr: &TokenStream,
     field_name: &str,
-    token: &TypeToken,
-    optional: bool,
+    schema: &SchemaType,
     context_expr: &TokenStream,
     names: &mut NameGenerator,
-) -> (Vec<TokenStream>, Ident) {
+) -> Result<(Vec<TokenStream>, Ident)> {
+    let Some(token) = schema.as_type_token() else {
+        return Err(Error::InvariantViolation {
+            context: format!("`{field_name}` is read as a primitive field, which has a type token"),
+        });
+    };
     let method_ident = build_getter_ident(field_name);
     let value_ident = names.next(field_name);
     let field_literal = Literal::string(field_name);
 
-    match token {
+    let read = match token {
         TypeToken::Bool
         | TypeToken::U8
         | TypeToken::U16
@@ -273,7 +264,7 @@ fn generate_primitive_reader(
         | TypeToken::I64
         | TypeToken::F32
         | TypeToken::F64 => {
-            if optional {
+            if schema.optional_scalar().is_some() {
                 let wrapper_ident = names.next("wrapper");
                 let get_value = Ident::new(
                     &format!("get_{OPTIONAL_SCALAR_VALUE_FIELD}"),
@@ -289,7 +280,7 @@ fn generate_primitive_reader(
                     ),
                     quote!(let #value_ident = #wrapper_ident.#get_value();),
                 ];
-                return (statements, value_ident);
+                return Ok((statements, value_ident));
             }
             let statement = quote! {
                 let #value_ident = #reader_expr.reborrow().#method_ident();
@@ -353,7 +344,8 @@ fn generate_primitive_reader(
             ];
             (statements, value_ident)
         }
-    }
+    };
+    Ok(read)
 }
 
 fn generate_array_reader(
