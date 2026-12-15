@@ -354,6 +354,8 @@ class PeppyClock:
 async def for_node(node_runner: NodeRunner) -> PeppyClock:
     """The clock of ``node_runner``'s instance, reading whichever clock its
     deployment bound it to. A consumer's first call starts the node's one
-    feed of its domain's ticks."""
+    feed of its domain's ticks; ticks that stop reaching the running node
+    end it with a failure, which ``NodeBuilder.run`` raises as a
+    ``RuntimeError``."""
     domain = await _domain_clock_for_node(node_runner)
     return PeppyClock.wall() if domain is None else PeppyClock(_Domain(domain))
