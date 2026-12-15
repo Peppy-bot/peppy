@@ -400,7 +400,7 @@ impl PyDomainClock {
 
 /// The steps of a loop on a [`PyDomainClock`]. Mirrors
 /// [`peppylib::clock::Steps`] in a domain: each call takes the next point
-/// of the grid the newest tick reached. A cancel reaches the native wait a
+/// of the grid the clock has reached. A cancel reaches the native wait a
 /// moment after its waiter, so `peppylib.clock.Steps` holds a cancelled
 /// wait for its next call, and lets one task at a time wait on it.
 #[derive(Debug)]

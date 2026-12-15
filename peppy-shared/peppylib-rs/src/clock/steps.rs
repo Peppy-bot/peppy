@@ -6,16 +6,15 @@ use std::time::{Duration, Instant};
 
 use tracing::warn;
 
-use super::{DomainClock, DomainTime, REACHED_WITHIN, Source, reached};
+use super::{DomainClock, DomainTime, Source, reached};
 
 /// A loop steps on a period longer than zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a step period must be longer than zero, such as 10 ms")]
 pub struct ZeroPeriod;
 
-/// How far a domain's monotonic reading may run past the next point of a
-/// grid before the grid re-anchors to the reading.
-const REANCHOR_PAST: Duration = Duration::from_secs(1);
+/// The most simulated time a loop catches up.
+const MAX_CATCH_UP: Duration = Duration::from_millis(100);
 
 /// How often, on the machine's clock, a loop's late steps are reported.
 const LATE_STEPS_REPORT_PERIOD: Duration = Duration::from_secs(1);
@@ -41,17 +40,14 @@ pub struct Step {
 /// how far past, and the deadlines start again from then.
 ///
 /// In a simulated domain the grid lies one period apart from the reading at
-/// creation, and only a tick moves it. Each call takes the next point the
-/// newest tick reached, one per call, in order, after one yield to the
-/// runtime, so its other tasks run while the loop runs behind its ticks,
-/// with `at` the point and `late` zero; a point within a microsecond of the
-/// reading counts as reached. A tick that repeats the newest instant or
-/// steps back leaves the points the loop has yet to take. Once time passes
-/// again, points that an earlier tick reached and the loop did not take are
-/// skipped, and a tick more than a second past the grid re-anchors it to the
-/// tick's reading: the step after a skip carries the simulated span it
-/// skipped as `late`. The first tick that holds more than one step logs a
-/// warning.
+/// creation. Each call takes the next point the clock has reached, one per
+/// call, in order, after one yield to the runtime, so its other tasks run
+/// while the loop runs behind its ticks, with `at` the point and `late` zero;
+/// a point within a microsecond of the reading counts as reached. A loop more
+/// than 100 ms of simulated time behind takes one step at the reading, with
+/// `late` the span it skipped, and the grid starts again from there. A tick
+/// that steps back drops the points the loop has yet to take, and the grid
+/// starts again from the reading.
 ///
 /// The steps report their late steps themselves: a step with a `late` above
 /// zero counts toward one warning logged at most once a second of the
@@ -76,13 +72,9 @@ enum Grid {
     /// `last` is the deadline of the newest step, or the instant an overrun
     /// re-anchored the deadlines to.
     Wall { last: tokio::time::Instant },
-    /// `last` is the point of the newest step, or the reading the grid
-    /// anchored to, as simulated time passed since the first tick.
-    Domain {
-        clock: DomainClock,
-        last: Duration,
-        warned_of_a_crowded_tick: bool,
-    },
+    /// `last` is the point of the newest step, or the reading at creation, as
+    /// simulated time passed since the first tick.
+    Domain { clock: DomainClock, last: Duration },
 }
 
 impl Steps {
@@ -97,7 +89,6 @@ impl Steps {
             Source::Domain(clock) => Grid::Domain {
                 clock: clock.clone(),
                 last: clock.time().map_or(Duration::ZERO, |time| time.passed),
-                warned_of_a_crowded_tick: false,
             },
         };
         Ok(Self {
@@ -118,11 +109,7 @@ impl Steps {
         let period = self.period;
         let step = match &mut self.grid {
             Grid::Wall { last } => next_wall_step(last, period).await,
-            Grid::Domain {
-                clock,
-                last,
-                warned_of_a_crowded_tick,
-            } => next_domain_step(clock, last, period, warned_of_a_crowded_tick).await,
+            Grid::Domain { clock, last } => next_domain_step(clock, last, period).await,
         };
         if let Some(Tally { count, worst }) = self
             .late_report
@@ -204,28 +191,16 @@ async fn next_wall_step(last: &mut tokio::time::Instant, period: Duration) -> St
     }
 }
 
-async fn next_domain_step(
-    clock: &mut DomainClock,
-    last: &mut Duration,
-    period: Duration,
-    warned_of_a_crowded_tick: &mut bool,
-) -> Step {
+async fn next_domain_step(clock: &mut DomainClock, last: &mut Duration, period: Duration) -> Step {
     loop {
+        // The yield lets the runtime's other tasks run while the loop runs
+        // behind its ticks. The clock is read after it, so a step back in the
+        // meantime drops the step.
+        tokio::task::yield_now().await;
         if let Some(due) = clock
             .time_seen()
             .and_then(|time| due_step(*last, period, time))
         {
-            // The yield lets the runtime's other tasks run while the loop
-            // runs behind its ticks.
-            tokio::task::yield_now().await;
-            if due.tick_holds_more && !*warned_of_a_crowded_tick {
-                *warned_of_a_crowded_tick = true;
-                warn!(
-                    ?period,
-                    "one tick of the clock holds more than one step of this loop: its period is \
-                     shorter than the clock's tick, and the steps of a tick read the same deliveries"
-                );
-            }
             *last = due.point;
             return Step {
                 at: clock.origin + due.point,
@@ -242,39 +217,26 @@ struct DueStep {
     /// Simulated time passed since the first tick.
     point: Duration,
     late: Duration,
-    /// Whether the newest tick also reached the point after this one.
-    tick_holds_more: bool,
 }
 
 /// The step after `last` on a grid of `period` at `time`, or `None` when the
-/// newest tick reached no point the loop may take.
+/// clock has not reached it.
 fn due_step(last: Duration, period: Duration, time: DomainTime) -> Option<DueStep> {
-    let next = last.saturating_add(period);
+    let next = last.max(time.passed_at_step_back).saturating_add(period);
     if !reached(next, time.passed) {
         return None;
     }
-    let past_grid = time.passed.saturating_sub(next);
-    if past_grid > REANCHOR_PAST {
+    let behind = time.passed.saturating_sub(next);
+    if behind > MAX_CATCH_UP {
         return Some(DueStep {
             point: time.passed,
-            late: past_grid,
-            tick_holds_more: false,
+            late: behind,
         });
     }
-    let point = first_point_unreached(last, period, time.passed_before_newest);
-    reached(point, time.passed).then(|| DueStep {
-        point,
-        late: point.saturating_sub(next),
-        tick_holds_more: reached(point.saturating_add(period), time.passed),
+    Some(DueStep {
+        point: next,
+        late: Duration::ZERO,
     })
-}
-
-/// The first point after `last` on a grid of `period` that `reading` has not
-/// reached.
-fn first_point_unreached(last: Duration, period: Duration, reading: Duration) -> Duration {
-    let behind = (reading + REACHED_WITHIN).saturating_sub(last);
-    let periods = behind.as_nanos() / period.as_nanos() + 1;
-    last.saturating_add(Duration::from_nanos_u128(periods * period.as_nanos()))
 }
 
 #[cfg(test)]
@@ -291,12 +253,12 @@ mod tests {
         Duration::from_millis(millis)
     }
 
-    fn time(passed: Duration, passed_before_newest: Duration) -> DomainTime {
+    fn time(passed: Duration) -> DomainTime {
         DomainTime {
             newest_ns: 1,
             passed,
-            passed_before_newest,
             steps_back: 0,
+            passed_at_step_back: Duration::ZERO,
         }
     }
 
@@ -304,7 +266,6 @@ mod tests {
         DueStep {
             point,
             late: Duration::ZERO,
-            tick_holds_more: false,
         }
     }
 
@@ -457,74 +418,36 @@ mod tests {
 
     #[test]
     fn a_point_the_reading_has_not_reached_is_not_due() {
-        assert_eq!(due_step(ms(0), PERIOD, time(ms(9), ms(0))), None);
-    }
-
-    #[test]
-    fn the_newest_tick_gives_its_points_one_per_call_in_order() {
-        // One tick from 0 to 25 ms reaches the points at 10 and 20 ms.
-        let tick = time(ms(25), ms(0));
-        assert_eq!(
-            due_step(ms(0), PERIOD, tick),
-            Some(DueStep {
-                point: ms(10),
-                late: Duration::ZERO,
-                tick_holds_more: true,
-            })
-        );
-        assert_eq!(due_step(ms(10), PERIOD, tick), Some(on_time(ms(20))));
-        assert_eq!(due_step(ms(20), PERIOD, tick), None);
+        assert_eq!(due_step(ms(0), PERIOD, time(ms(9))), None);
     }
 
     #[test]
     fn a_point_within_a_microsecond_of_the_reading_is_reached() {
         let just_short = Duration::from_micros(9_999);
         assert_eq!(
-            due_step(ms(0), PERIOD, time(just_short, ms(0))),
+            due_step(ms(0), PERIOD, time(just_short)),
             Some(on_time(ms(10)))
         );
         let further_short = Duration::from_nanos(9_998_999);
-        assert_eq!(due_step(ms(0), PERIOD, time(further_short, ms(0))), None);
+        assert_eq!(due_step(ms(0), PERIOD, time(further_short)), None);
     }
 
     #[test]
-    fn points_an_earlier_tick_reached_are_skipped_and_the_next_step_counts_the_span() {
-        // The ticks to 25 ms and then to 35 ms landed while the loop took
-        // nothing past 0: the points at 10 and 20 ms belong to the earlier
-        // tick, and the newest reaches 30 ms.
+    fn a_loop_up_to_100_ms_behind_takes_the_next_point_on_time() {
         assert_eq!(
-            due_step(ms(0), PERIOD, time(ms(35), ms(25))),
-            Some(DueStep {
-                point: ms(30),
-                late: ms(20),
-                tick_holds_more: false,
-            })
+            due_step(ms(0), PERIOD, time(ms(10) + MAX_CATCH_UP)),
+            Some(on_time(ms(10)))
         );
     }
 
     #[test]
-    fn a_tick_that_reaches_no_point_of_its_own_steps_nothing() {
-        // The point at 10 ms belongs to the tick to 15 ms, and the newest
-        // tick, to 18 ms, falls short of 20 ms.
-        assert_eq!(due_step(ms(0), PERIOD, time(ms(18), ms(15))), None);
-    }
-
-    #[test]
-    fn a_tick_more_than_a_second_past_the_grid_reanchors_it_at_its_reading() {
-        let jump = ms(10) + REANCHOR_PAST + ms(5);
+    fn a_loop_further_behind_steps_once_at_the_reading_with_the_span_it_skipped() {
         assert_eq!(
-            due_step(ms(0), PERIOD, time(jump, ms(0))),
+            due_step(ms(0), PERIOD, time(ms(1_000))),
             Some(DueStep {
-                point: jump,
-                late: REANCHOR_PAST + ms(5),
-                tick_holds_more: false,
+                point: ms(1_000),
+                late: ms(990),
             })
-        );
-        // Exactly a second past the grid keeps it.
-        let second_past = ms(10) + REANCHOR_PAST;
-        assert_eq!(
-            due_step(ms(0), PERIOD, time(second_past, ms(0))).map(|due| due.point),
-            Some(ms(10))
         );
     }
 
@@ -542,6 +465,66 @@ mod tests {
     fn tick_at(cell: &ClockCell, offset: Duration) {
         let offset_ns = u64::try_from(offset.as_nanos()).expect("a test offset fits in u64");
         commit_tick(&cell.time, FIRST_TICK_NS + offset_ns);
+    }
+
+    /// Every step the loop takes before it waits for a tick, as how long
+    /// after `origin` it stands and how late it is.
+    fn steps_due(steps: &mut Steps, origin: Instant) -> Vec<(Duration, Duration)> {
+        std::iter::from_fn(|| poll_past_the_yield(steps))
+            .map(|step| (step.at - origin, step.late))
+            .collect()
+    }
+
+    /// The points of the grid from `first` to `last`, each on time.
+    fn points(first: u64, last: u64) -> Vec<(Duration, Duration)> {
+        (first..=last)
+            .map(|index| (ms(10 * index), Duration::ZERO))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_loop_that_runs_once_per_two_ticks_takes_every_step() {
+        let (cell, clock) = domain_clock();
+        let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+        tick_at(&cell, Duration::ZERO);
+        let mut taken = Vec::new();
+        // A second of a 60 Hz clock.
+        for pair in 1..=30 {
+            for tick in [2 * pair - 1, 2 * pair] {
+                tick_at(&cell, Duration::from_nanos(tick * 1_000_000_000 / 60));
+            }
+            taken.extend(steps_due(&mut steps, cell.origin));
+        }
+        assert_eq!(taken, points(1, 100));
+    }
+
+    #[tokio::test]
+    async fn a_tick_of_100_ms_gives_every_point_it_reaches() {
+        let (cell, clock) = domain_clock();
+        let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+        tick_at(&cell, Duration::ZERO);
+        tick_at(&cell, ms(100));
+        assert_eq!(steps_due(&mut steps, cell.origin), points(1, 10));
+    }
+
+    #[tokio::test]
+    async fn a_longer_tick_gives_one_step_late_by_the_span_it_skipped() {
+        for jump in [900, 1_000] {
+            let (cell, clock) = domain_clock();
+            let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+            tick_at(&cell, Duration::ZERO);
+            tick_at(&cell, ms(jump));
+            assert_eq!(
+                steps_due(&mut steps, cell.origin),
+                [(ms(jump), ms(jump - 10))]
+            );
+            // The grid starts again from the reading.
+            tick_at(&cell, ms(jump + 10));
+            assert_eq!(
+                steps_due(&mut steps, cell.origin),
+                [(ms(jump + 10), Duration::ZERO)]
+            );
+        }
     }
 
     #[tokio::test]
@@ -563,14 +546,6 @@ mod tests {
                 late: Duration::ZERO
             })
         );
-        assert_matches!(
-            steps.grid,
-            Grid::Domain {
-                warned_of_a_crowded_tick: true,
-                ..
-            },
-            "the tick holds two steps"
-        );
         assert_eq!(
             poll_past_the_yield(&mut steps),
             Some(Step {
@@ -579,10 +554,16 @@ mod tests {
             })
         );
         let mut pending_step = Box::pin(steps.next_step());
-        assert!((&mut pending_step).now_or_never().is_none());
+        assert_eq!((&mut pending_step).now_or_never(), None, "the yield");
+        assert_eq!(
+            (&mut pending_step).now_or_never(),
+            None,
+            "the clock has not reached 30 ms"
+        );
         tick_at(&cell, ms(31));
-        assert!(
-            (&mut pending_step).now_or_never().is_none(),
+        assert_eq!(
+            (&mut pending_step).now_or_never(),
+            None,
             "the step the tick makes due yields once"
         );
         assert_eq!(
@@ -595,25 +576,56 @@ mod tests {
         );
     }
 
+    /// Steps after a tick to 25 ms, which reaches the points at 10 and 20 ms,
+    /// with the point at 10 ms taken.
+    fn steps_with_a_point_untaken() -> (ClockCell, Steps) {
+        let (cell, clock) = domain_clock();
+        let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
+        tick_at(&cell, Duration::ZERO);
+        tick_at(&cell, ms(25));
+        let step = poll_past_the_yield(&mut steps).expect("the tick is due");
+        assert_eq!(step.at, cell.origin + ms(10));
+        (cell, steps)
+    }
+
     #[tokio::test]
-    async fn a_tick_that_passes_no_time_leaves_the_points_the_loop_has_yet_to_take() {
-        // The tick to 25 ms reaches the points at 10 and 20 ms. The tick after
-        // it repeats its instant, or steps back to the domain's first.
-        for standing_still in [ms(25), Duration::ZERO] {
-            let (cell, clock) = domain_clock();
-            let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
-            tick_at(&cell, Duration::ZERO);
-            tick_at(&cell, ms(25));
-            let on_time_at = |point| {
-                Some(Step {
-                    at: cell.origin + point,
-                    late: Duration::ZERO,
-                })
-            };
-            assert_eq!(poll_past_the_yield(&mut steps), on_time_at(ms(10)));
-            tick_at(&cell, standing_still);
-            assert_eq!(poll_past_the_yield(&mut steps), on_time_at(ms(20)));
-        }
+    async fn a_tick_that_repeats_the_newest_instant_leaves_the_points_untaken() {
+        let (cell, mut steps) = steps_with_a_point_untaken();
+        tick_at(&cell, ms(25));
+        assert_eq!(steps_due(&mut steps, cell.origin), points(2, 2));
+    }
+
+    #[tokio::test]
+    async fn a_step_back_drops_the_points_untaken_and_starts_the_grid_again() {
+        let (cell, mut steps) = steps_with_a_point_untaken();
+        tick_at(&cell, Duration::ZERO);
+        assert_eq!(steps_due(&mut steps, cell.origin), []);
+        // The reading holds at 25 ms over the step back and counts on.
+        tick_at(&cell, ms(9));
+        assert_eq!(steps_due(&mut steps, cell.origin), []);
+        tick_at(&cell, ms(10));
+        assert_eq!(
+            steps_due(&mut steps, cell.origin),
+            [(ms(35), Duration::ZERO)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_step_back_during_the_yield_drops_the_step() {
+        let (cell, mut steps) = steps_with_a_point_untaken();
+        let mut step = Box::pin(steps.next_step());
+        assert_eq!((&mut step).now_or_never(), None, "the due step yields");
+        tick_at(&cell, Duration::ZERO);
+        assert_eq!((&mut step).now_or_never(), None, "the step back drops it");
+        tick_at(&cell, ms(10));
+        assert_eq!((&mut step).now_or_never(), None, "the tick's step yields");
+        assert_eq!(
+            step.now_or_never(),
+            Some(Step {
+                at: cell.origin + ms(35),
+                late: Duration::ZERO
+            })
+        );
     }
 
     #[tokio::test]
@@ -629,17 +641,11 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_steps_before_the_first_tick_however_short_the_period() {
-        let (cell, clock) = domain_clock();
+        let (_cell, clock) = domain_clock();
         let mut steps = clock
             .steps(Duration::from_nanos(1))
             .expect("a period longer than zero");
         assert_eq!(poll_past_the_yield(&mut steps), None);
-        tick_at(&cell, Duration::ZERO);
-        assert_eq!(
-            poll_past_the_yield(&mut steps),
-            None,
-            "the points within a microsecond belong to no tick after the first"
-        );
     }
 
     #[tokio::test]
@@ -787,20 +793,17 @@ mod tests {
         let (cell, clock) = domain_clock();
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         tick_at(&cell, Duration::ZERO);
-        // The ticks to 25 and 35 ms land while the loop takes no step: its
-        // step at 30 ms skips 20 ms.
-        tick_at(&cell, ms(25));
-        tick_at(&cell, ms(35));
+        tick_at(&cell, ms(150));
         let skipping = poll_past_the_yield(&mut steps).expect("the tick is due");
-        assert_eq!(skipping.late, ms(20));
+        assert_eq!(skipping.late, ms(140));
         assert_eq!(logged.lines(), Vec::<String>::new());
         tokio::time::advance(LATE_STEPS_REPORT_PERIOD).await;
-        tick_at(&cell, ms(45));
+        tick_at(&cell, ms(160));
         let on_time = poll_past_the_yield(&mut steps).expect("the tick is due");
         assert_eq!(on_time.late, Duration::ZERO);
         assert_eq!(
             logged.lines(),
-            ["1 late step(s) of a 10ms loop since the last report (worst 20ms late)"]
+            ["1 late step(s) of a 10ms loop since the last report (worst 140ms late)"]
         );
     }
 

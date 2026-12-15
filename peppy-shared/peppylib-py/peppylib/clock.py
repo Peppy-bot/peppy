@@ -173,7 +173,7 @@ class _WallSteps:
 
 class _DomainSteps:
     """A domain loop's steps, through the native steps: each call takes the
-    next point of the grid the newest tick reached, and the step a
+    next point of the grid the clock has reached, and the step a
     cancelled call took goes to the next call."""
 
     def __init__(self, native_next_step: Callable[[], Awaitable[Step]]) -> None:
@@ -308,7 +308,7 @@ class Steps:
     one turn of the event loop, so the node's other tasks run while the loop
     overruns, with ``at`` the time the loop asked and ``late`` how far past,
     and the deadlines start again from then. In a simulated domain each call
-    takes the next point of the grid the newest tick reached, and a loop
+    takes the next point of the grid the clock has reached, and a loop
     that runs behind its ticks still lets the node's other tasks run.
 
     A cancelled ``next_step`` loses no step: under wall time it moves
