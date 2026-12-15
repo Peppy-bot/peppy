@@ -1718,6 +1718,13 @@ pub(crate) const CONSUMED_SERVICE_NO_REQUEST_RESPONSE_FORMAT_EXAMPLE: &str = r#"
 }
 "#;
 
+/// The optional-scalar fixture of the codec: an optional scalar of each
+/// type at the root, and optional scalars in a nested object, in the object
+/// items of an array, in an optional object, and in the object items of an
+/// array that an optional object holds.
+pub(crate) const OPTIONAL_SCALARS_FORMAT: &str =
+    include_str!("../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.json5");
+
 /// The instance ids of the consumer and the exposer of the single-exposer
 /// service tests.
 pub(crate) const SOLE_CONSUMER_INSTANCE_ID: &str = "the_consumer";
@@ -1742,6 +1749,27 @@ impl ServicePair {
             response_format: serde_json5::from_str(CONSUMED_SERVICE_RESPONSE_FORMAT_EXAMPLE)
                 .unwrap(),
             exposed: serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap(),
+        }
+    }
+
+    /// `echo_optional_scalars`, whose request and response are both the
+    /// optional-scalar fixture of the codec, consumed through the
+    /// `uvc_camera` slot.
+    pub(crate) fn echo_optional_scalars() -> Self {
+        let format: MessageFormat = serde_json5::from_str(OPTIONAL_SCALARS_FORMAT).unwrap();
+        let mut exposed: config::node::NativeExposedService =
+            serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+        exposed.name = "echo_optional_scalars".to_string();
+        exposed.request_message_format = Some(format.clone());
+        exposed.response_message_format = Some(format.clone());
+        let mut consumed: config::node::ConsumedService =
+            serde_json5::from_str(CONSUMED_SERVICE_EXAMPLE).unwrap();
+        consumed.name = "echo_optional_scalars".to_string();
+        Self {
+            consumed,
+            request_format: format.clone(),
+            response_format: format,
+            exposed,
         }
     }
 

@@ -267,6 +267,165 @@ if __name__ == "__main__":
     );
 }
 
+/// The optional scalars of the codec fixture cross the wire between a
+/// generated Python consumer and a generated Python exposer that echoes
+/// them, at the root, in a nested object, in the object items of an array,
+/// in an optional object and in the object items of an array that an
+/// optional object holds: a present value comes back as itself, a present
+/// zero as `0`, `0.0` or `False`, and an absent one as `None`, each of the
+/// type it was sent as. Runs the peer topology only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn services_communication_carries_optional_scalars_present_zero_and_absent() {
+    let consumer_main = r#"
+import asyncio
+from peppygen import NodeBuilder
+from peppygen.consumed_services.uvc_camera import echo_optional_scalars as echo
+
+SCALARS = {
+    "present": dict(
+        flag=True, tiny=255, small=65535, medium=4294967295, big=18446744073709551615,
+        tiny_signed=-128, small_signed=-32768, medium_signed=-2147483648,
+        big_signed=-9223372036854775808, ratio=1.5, precise=-2.25,
+    ),
+    "zero": dict(
+        flag=False, tiny=0, small=0, medium=0, big=0, tiny_signed=0, small_signed=0,
+        medium_signed=0, big_signed=0, ratio=0.0, precise=0.0,
+    ),
+    "absent": dict(
+        flag=None, tiny=None, small=None, medium=None, big=None, tiny_signed=None,
+        small_signed=None, medium_signed=None, big_signed=None, ratio=None, precise=None,
+    ),
+}
+NESTED = {"present": (0.5, True, 3), "zero": (0.0, False, 0), "absent": (None, None, None)}
+
+
+def request(case):
+    yaw, armed, attempts = NESTED[case]
+    return echo.Request(
+        label=case,
+        **SCALARS[case],
+        pose=echo.RequestPose(
+            x_m=1.0, yaw=yaw, armed=armed,
+            optional_bool=echo.RequestPoseOptionalBool(value=True),
+        ),
+        samples=[echo.RequestSamplesItem(value=0.5, attempts=attempts)],
+        maybe_pose=echo.RequestMaybePose(yaw=yaw, armed=armed),
+        maybe_track=echo.RequestMaybeTrack(
+            points=[echo.RequestMaybeTrackPointsItem(x_m=0.0, attempts=attempts)]
+        ),
+        optional_float64=echo.RequestOptionalFloat64(value=1.5),
+    )
+
+
+def same(got, sent, where):
+    if sent is None or isinstance(sent, bool):
+        assert got is sent, (where, got, sent)
+    else:
+        assert got == sent and type(got) is type(sent), (where, got, sent)
+
+
+def check(case, data):
+    for name, sent in SCALARS[case].items():
+        same(getattr(data, name), sent, name)
+    yaw, armed, attempts = NESTED[case]
+    same(data.pose.yaw, yaw, "pose.yaw")
+    same(data.pose.armed, armed, "pose.armed")
+    same(data.samples[0].attempts, attempts, "samples[0].attempts")
+    same(data.maybe_pose.yaw, yaw, "maybe_pose.yaw")
+    same(data.maybe_pose.armed, armed, "maybe_pose.armed")
+    same(data.maybe_track.points[0].attempts, attempts, "maybe_track.points[0].attempts")
+
+
+async def poll_service(node_runner):
+    camera = echo.bound_producer(node_runner)
+    for case in ("present", "zero", "absent"):
+        response = await echo.poll(node_runner, camera, request(case), 5.0)
+        check(case, response.data)
+        print(f"optional scalars {case}: ok", flush=True)
+
+
+async def setup(parameters, node_runner) -> list[asyncio.Task]:
+    return [asyncio.create_task(poll_service(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+"#;
+    let exposer_main = r#"
+import asyncio
+from peppygen import NodeBuilder
+from peppygen.exposed_services import echo_optional_scalars as echo
+
+SCALARS = (
+    "flag", "tiny", "small", "medium", "big", "tiny_signed", "small_signed",
+    "medium_signed", "big_signed", "ratio", "precise",
+)
+
+
+def respond(data):
+    return echo.Response(
+        label=data.label,
+        **{name: getattr(data, name) for name in SCALARS},
+        pose=echo.ResponsePose(
+            x_m=data.pose.x_m, yaw=data.pose.yaw, armed=data.pose.armed,
+            optional_bool=echo.ResponsePoseOptionalBool(value=data.pose.optional_bool.value),
+        ),
+        samples=[
+            echo.ResponseSamplesItem(value=sample.value, attempts=sample.attempts)
+            for sample in data.samples
+        ],
+        maybe_pose=None if data.maybe_pose is None else echo.ResponseMaybePose(
+            yaw=data.maybe_pose.yaw, armed=data.maybe_pose.armed,
+        ),
+        maybe_track=None if data.maybe_track is None else echo.ResponseMaybeTrack(
+            points=[
+                echo.ResponseMaybeTrackPointsItem(x_m=point.x_m, attempts=point.attempts)
+                for point in data.maybe_track.points
+            ]
+        ),
+        optional_float64=echo.ResponseOptionalFloat64(value=data.optional_float64.value),
+    )
+
+
+async def serve_requests(node_runner):
+    await echo.handle_requests(node_runner, lambda request: respond(request.data))
+
+
+async def setup(parameters, node_runner) -> list[asyncio.Task]:
+    return [asyncio.create_task(serve_requests(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+"#;
+    let ConsumerExposerOutput {
+        consumer_stdout,
+        consumer_stderr,
+        ..
+    } = run_single_exposer_service_flow(
+        crate::helpers::LocalNodesTopology::Peer,
+        ServicePair::echo_optional_scalars(),
+        consumer_main,
+        exposer_main,
+        "optional scalars absent: ok",
+    )
+    .await;
+    for case in ["present", "zero", "absent"] {
+        assert!(
+            consumer_stdout.contains(&format!("optional scalars {case}: ok")),
+            "the consumer did not check the `{case}` echo.\nstdout:\n{consumer_stdout}\nstderr:\n{consumer_stderr}"
+        );
+    }
+}
+
 /// A handler gives an error reply by raising or returning a failure: the
 /// caller's `poll` raises the typed `Failure` of its own member, a
 /// `peppylib.FailureError`, with the kind and the message. The requests get,

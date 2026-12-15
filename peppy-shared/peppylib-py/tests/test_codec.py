@@ -252,6 +252,17 @@ def test_the_codec_carries_an_optional_scalar_present_at_zero_and_absent():
     for value in (present, zero, absent):
         assert codec.decode(codec.encode(value)) == value
     assert codec.encode(zero) != codec.encode(absent)
+    # `False == 0 == 0.0` in Python: each value keeps its type too.
+    decoded = codec.decode(codec.encode(present))
+    assert decoded["waypoints"][0]["armed"] is True
+    decoded = codec.decode(codec.encode(zero))
+    assert type(decoded["max_effort"]) is float and decoded["max_effort"] == 0.0
+    assert type(decoded["pose"]["seq"]) is int and decoded["pose"]["seq"] == 0
+    assert decoded["waypoints"][0]["armed"] is False
+    decoded = codec.decode(codec.encode(absent))
+    assert "max_effort" not in decoded
+    assert "seq" not in decoded["pose"]
+    assert "armed" not in decoded["waypoints"][0]
     with pytest.raises(
         ConversionError,
         match="`max_effort` is null: leave `max_effort` out of the object when it is absent",
