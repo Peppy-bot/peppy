@@ -546,26 +546,64 @@ impl Drop for ClockCell {
 }
 
 /// Writes each tick that `next_tick` decodes into the instance's clock as it
-/// lands, until the ticks end. A tick that does not decode is left out with a
-/// warning. Ticks that end while the node runs leave its time standing still
-/// for good, so they end `node` with `ticks_ended`; an end during the node's
-/// shutdown, which closes the subscription, ends nothing.
+/// lands, until the ticks end. A tick that does not decode is left out, with a
+/// warning at once and then at most once a [`REPORT_PERIOD`]. Ticks that end
+/// while the node runs leave its time standing still for good, so they end
+/// `node` with `ticks_ended`; an end during the node's shutdown, which closes
+/// the subscription, ends nothing.
 async fn feed_ticks(
     mut next_tick: impl AsyncFnMut() -> Option<core_node_api::Result<ClockTick>>,
     time: watch::Sender<Option<DomainTime>>,
     node: NodeFailure,
     ticks_ended: Error,
 ) {
+    let mut undecodable = ThrottledCount::due_from(tokio::time::Instant::now());
     while let Some(decoded) = next_tick().await {
         match decoded {
             Ok(tick) => commit_tick(&time, tick.time()),
             Err(error) => {
-                warn!(%error, "a tick of the instance's clock did not decode and is left out");
+                if let Some(count) = undecodable.add(1, tokio::time::Instant::now()) {
+                    warn!(
+                        "{count} tick(s) of the instance's clock did not decode and are left \
+                         out: {error}"
+                    );
+                }
             }
         }
     }
     if !node.is_shutting_down() {
         node.raise(ticks_ended);
+    }
+}
+
+/// How often, on the machine's clock, a [`ThrottledCount`] is reported.
+const REPORT_PERIOD: Duration = Duration::from_secs(1);
+
+/// A count of events, reported at most once a [`REPORT_PERIOD`].
+#[derive(Debug)]
+struct ThrottledCount {
+    since_report: u64,
+    due_at: tokio::time::Instant,
+}
+
+impl ThrottledCount {
+    /// No event yet, the first report due from `due_at` on.
+    fn due_from(due_at: tokio::time::Instant) -> Self {
+        Self {
+            since_report: 0,
+            due_at,
+        }
+    }
+
+    /// Adds `events` at `now`, and answers the count, which then starts again,
+    /// when there is one and its report is due.
+    fn add(&mut self, events: u64, now: tokio::time::Instant) -> Option<u64> {
+        self.since_report += events;
+        if self.since_report == 0 || now < self.due_at {
+            return None;
+        }
+        self.due_at = now + REPORT_PERIOD;
+        Some(std::mem::take(&mut self.since_report))
     }
 }
 
@@ -803,6 +841,7 @@ fn compute_sync(t0: u64, t1: u64, t2: u64, t3: u64) -> (i64, u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::steps::tests::LoggedLines;
     use super::*;
     use crate::runtime::CancellationToken;
     use futures::FutureExt;
@@ -918,8 +957,10 @@ mod tests {
 
     /// Feeds `cell` the ticks at `secs` after the domain's first, a tick that
     /// does not decode before each, then the end of the ticks, for the node
-    /// that `node` fails.
-    async fn feed_then_end(cell: &ClockCell, secs: &[u64], node: &NodeFailure) {
+    /// that `node` fails. Each tick takes an eighth of a [`REPORT_PERIOD`] of
+    /// the paused clock. Answers the lines logged.
+    async fn feed_then_end(cell: &ClockCell, secs: &[u64], node: &NodeFailure) -> Vec<String> {
+        let (logged, _capture) = LoggedLines::capture();
         let mut ticks = secs.iter().flat_map(|secs| {
             [
                 ClockTick::decode(b"not a tick"),
@@ -931,15 +972,19 @@ mod tests {
             publisher: "simulator".to_string(),
         };
         feed_ticks(
-            async || ticks.next(),
+            async || {
+                tokio::time::advance(REPORT_PERIOD / 8).await;
+                ticks.next()
+            },
             cell.time.clone(),
             node.clone(),
             ticks_ended,
         )
         .await;
+        logged.lines()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ticks_that_end_while_the_node_runs_end_it_with_a_failure() {
         let (cell, clock) = domain_clock();
         let node = NodeFailure::new(CancellationToken::new());
@@ -957,7 +1002,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ticks_that_end_as_the_node_shuts_down_end_nothing() {
         let (cell, _clock) = domain_clock();
         let stopping = CancellationToken::new();
@@ -965,6 +1010,20 @@ mod tests {
         let node = NodeFailure::new(stopping);
         feed_then_end(&cell, &[0], &node).await;
         assert_matches!(node.take(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticks_that_do_not_decode_warn_at_once_then_once_a_period_with_their_count() {
+        let (cell, _clock) = domain_clock();
+        let stopping = CancellationToken::new();
+        stopping.cancel();
+        let error = ClockTick::decode(b"not a tick").expect_err("not a tick");
+        assert_eq!(
+            feed_then_end(&cell, &[0, 1, 2, 3, 4], &NodeFailure::new(stopping)).await,
+            [1, 4].map(|count| format!(
+                "{count} tick(s) of the instance's clock did not decode and are left out: {error}"
+            ))
+        );
     }
 
     #[test]
