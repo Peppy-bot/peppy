@@ -115,14 +115,13 @@ class _Held(Generic[_T]):
         return result
 
 
-class _WallPacer:
-    """A wall loop's steps by ``control_core``'s ``Pacer`` rule: deadlines one
-    period apart from one period after the pacer was made. A step on time
-    comes at its deadline, with ``at`` the deadline and ``late`` zero. A
-    deadline that has passed when the loop asks gives the step after one
-    turn of the event loop, with ``at`` the time the loop asked and ``late``
-    how far past, and the deadlines start again from then. The deadlines
-    move only when a step is returned."""
+class _WallSteps:
+    """A wall loop's steps: deadlines one period apart from one period after
+    the steps were made. A step on time comes at its deadline, with ``at``
+    the deadline and ``late`` zero. A deadline that has passed when the loop
+    asks gives the step after one turn of the event loop, with ``at`` the
+    time the loop asked and ``late`` how far past, and the deadlines start
+    again from then. The deadlines move only when a step is returned."""
 
     def __init__(self, period_s: float) -> None:
         self._period_s = period_s
@@ -173,7 +172,7 @@ class _WallTime:
         return await asyncio.get_running_loop().create_future()
 
     def steps(self, period_s: float) -> Callable[[], Awaitable[Step]]:
-        return _WallPacer(period_s).next_step
+        return _WallSteps(period_s).next_step
 
 
 class _Domain:

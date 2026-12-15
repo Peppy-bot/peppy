@@ -278,7 +278,8 @@ mod tests {
         step.now_or_never()
     }
 
-    // Wall: the rule of libs `control_core::pacer::Pacer`, its tests ported.
+    // Wall: a step on time comes at its deadline, and a deadline passed gives
+    // the step with its lateness and starts the deadlines again from then.
 
     /// Steps made now on a paused tokio clock, and the instant they were made.
     fn wall_steps() -> (Steps, tokio::time::Instant) {

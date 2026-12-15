@@ -416,7 +416,7 @@ async def test_a_wall_sleep_resolves_once_the_reading_reaches_its_deadline(
 
 @pytest.mark.asyncio
 @WALL_HANDLES
-async def test_wall_steps_keep_the_pacers_rule(tmp_path, handle):
+async def test_wall_steps_keep_their_rule(tmp_path, handle):
     """Real waits of a few periods: a wall step happens on the machine's
     clock. Each deadline lies one period after the step before it; a step
     on time stands at its deadline, and a deadline the loop missed gives the
