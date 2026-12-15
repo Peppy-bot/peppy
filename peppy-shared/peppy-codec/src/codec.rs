@@ -32,6 +32,16 @@ use serde_json::{Map, Value};
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
+/// The words a decode may read whatever the size of its message. An item of
+/// a list of objects with no field takes no space on the wire and counts as
+/// one word read, so a message of any size decodes this many such items.
+const MIN_READ_LIMIT_WORDS: usize = 65_536;
+
+/// The words a decode may read per word of its message, when that bound is
+/// above `MIN_READ_LIMIT_WORDS`. A decode reads each word of its message
+/// once, and the rest bounds the items of lists of objects with no field.
+const READ_WORDS_PER_MESSAGE_WORD: usize = 8;
+
 /// Building a codec failed: the message format could not be laid out.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot lay out `{schema_name}` on the wire: {source}")]
@@ -114,9 +124,28 @@ impl MessageCodec {
     /// Decodes a framed message into a JSON object, reading it in place:
     /// nothing is copied out of `bytes` before its values are converted.
     pub fn decode(&self, mut bytes: &[u8]) -> Result<Value, ConversionError> {
-        let message = serialize::read_message_from_flat_slice(&mut bytes, ReaderOptions::new())?;
+        let mut budget = ObjectBudget::of_message(bytes);
+        let options = reader_options(bytes);
+        let message = serialize::read_message_from_flat_slice(&mut bytes, options)?;
         let root = message.get_root::<RootReader<'_>>()?.0.get_struct(None)?;
-        decode_struct(root, &self.layout)
+        decode_struct(root, &self.layout, &mut budget)
+    }
+}
+
+/// The most words that decoding a message of `message_words` words reads,
+/// each item of a list whose items take no space counted as one word.
+fn read_limit_words(message_words: usize) -> usize {
+    message_words
+        .saturating_mul(READ_WORDS_PER_MESSAGE_WORD)
+        .max(MIN_READ_LIMIT_WORDS)
+}
+
+/// The options of the reader of the framed message `bytes`: the read limit
+/// of [`read_limit_words`] for its words, and the default nesting limit.
+fn reader_options(bytes: &[u8]) -> ReaderOptions {
+    ReaderOptions {
+        traversal_limit_in_words: Some(read_limit_words(message_words(bytes))),
+        ..ReaderOptions::new()
     }
 }
 
@@ -342,16 +371,67 @@ where
     Ok(())
 }
 
+/// The words of the framed message `bytes`.
+fn message_words(bytes: &[u8]) -> usize {
+    bytes.len() / size_of::<capnp::Word>()
+}
+
+/// The objects with fields that the lists of a message may still hand to a
+/// decode: as many as the message has words. An encoder writes each object
+/// with a field in at least one word of its own, so a message of one encoder
+/// holds no more. A list whose items take no space claims millions of items
+/// in a few bytes, and pointers that share one list multiply its count, and
+/// decoding renders each item as an object.
+struct ObjectBudget {
+    message_words: usize,
+    remaining: usize,
+}
+
+impl ObjectBudget {
+    /// The budget of the framed message `bytes`: one object per word.
+    fn of_message(bytes: &[u8]) -> Self {
+        let words = message_words(bytes);
+        Self {
+            message_words: words,
+            remaining: words,
+        }
+    }
+
+    /// Takes the `count` items of the list of `name` from the budget, when
+    /// the objects of `layout` have fields. A list of objects with no field
+    /// holds only its count, and takes nothing.
+    fn take(
+        &mut self,
+        count: u32,
+        layout: &StructLayout,
+        name: &str,
+    ) -> Result<(), ConversionError> {
+        if layout.fields.is_empty() {
+            return Ok(());
+        }
+        let Some(remaining) = self.remaining.checked_sub(count as usize) else {
+            return Err(ConversionError(format!(
+                "invalid list for field '{name}': with its {count} objects, the lists of the \
+                 message hold more objects than its {} words",
+                self.message_words
+            )));
+        };
+        self.remaining = remaining;
+        Ok(())
+    }
+}
+
 fn decode_struct(
     reader: StructReader<'_>,
     layout: &StructLayout,
+    budget: &mut ObjectBudget,
 ) -> Result<Value, ConversionError> {
     let mut object = Map::new();
     for field in &layout.fields {
         if field.optional && is_absent(&reader, &field.kind) {
             continue;
         }
-        object.insert(field.name.clone(), decode_field(&reader, field)?);
+        object.insert(field.name.clone(), decode_field(&reader, field, budget)?);
     }
     Ok(Value::Object(object))
 }
@@ -362,7 +442,11 @@ fn is_absent(reader: &StructReader<'_>, kind: &FieldKind) -> bool {
     matches!(kind, FieldKind::Pointer { index, .. } if reader.is_pointer_field_null(*index as usize))
 }
 
-fn decode_field(reader: &StructReader<'_>, field: &FieldLayout) -> Result<Value, ConversionError> {
+fn decode_field(
+    reader: &StructReader<'_>,
+    field: &FieldLayout,
+    budget: &mut ObjectBudget,
+) -> Result<Value, ConversionError> {
     match &field.kind {
         FieldKind::Bit(bit) => Ok(Value::from(reader.get_bool_field(*bit as usize))),
         FieldKind::Data { offset, scalar } => decode_scalar(reader, *offset as usize, *scalar),
@@ -370,6 +454,7 @@ fn decode_field(reader: &StructReader<'_>, field: &FieldLayout) -> Result<Value,
             reader.get_pointer_field(*index as usize),
             target,
             &field.name,
+            budget,
         ),
     }
 }
@@ -398,6 +483,7 @@ fn decode_pointer(
     pointer: PointerReader<'_>,
     target: &PointerTarget,
     name: &str,
+    budget: &mut ObjectBudget,
 ) -> Result<Value, ConversionError> {
     match target {
         PointerTarget::Text => Ok(Value::String(decode_text(pointer.get_text(None)?, name)?)),
@@ -417,9 +503,9 @@ fn decode_pointer(
             let time = decode_time(pointer, timestamp, name)?;
             Ok(Value::String(value::time_to_rfc3339(time)))
         }
-        PointerTarget::Struct(layout) => decode_struct(pointer.get_struct(None)?, layout),
+        PointerTarget::Struct(layout) => decode_struct(pointer.get_struct(None)?, layout, budget),
         PointerTarget::List { items, length } => {
-            let elements = decode_list(pointer, items, name)?;
+            let elements = decode_list(pointer, items, name, budget)?;
             if let Some(length) = length
                 && elements.len() != *length
             {
@@ -461,6 +547,7 @@ fn decode_list(
     pointer: PointerReader<'_>,
     items: &ListItems,
     name: &str,
+    budget: &mut ObjectBudget,
 ) -> Result<Vec<Value>, ConversionError> {
     match items {
         ListItems::Bool => decode_scalar_list::<bool>(pointer, Value::from),
@@ -502,8 +589,9 @@ fn decode_list(
         }
         ListItems::Struct(layout) => {
             let list = read_struct_list(pointer)?;
+            budget.take(list.len(), layout, name)?;
             (0..list.len())
-                .map(|index| decode_struct(list.get(index).0, layout))
+                .map(|index| decode_struct(list.get(index).0, layout, budget))
                 .collect()
         }
     }
@@ -519,6 +607,9 @@ where
     let list = primitive_list::Reader::<T>::get_from_pointer(&pointer, None)?;
     Ok(list.iter().map(render).collect())
 }
+
+#[cfg(test)]
+mod properties;
 
 #[cfg(test)]
 mod tests {
@@ -887,6 +978,139 @@ mod tests {
             long.decode(&bytes).expect("decodes"),
             json!({ "count": 3, "label": "", "tags": [] })
         );
+    }
+
+    /// A message of 3 words (24 bytes) whose root holds one list pointer, to
+    /// `count` items that take no space.
+    fn list_of_empty_items(count: u32) -> Vec<u8> {
+        [
+            // Segment table: one segment of 2 words.
+            &[0, 0, 0, 0, 2, 0, 0, 0][..],
+            // Root pointer: struct at offset 0, 0 data words, 1 pointer.
+            &[0, 0, 0, 0, 0, 0, 1, 0],
+            // List pointer: offset 0, then items of no size and their count.
+            &[1, 0, 0, 0],
+            &(count << 3).to_le_bytes(),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn decoding_refuses_a_list_of_objects_longer_than_the_message() {
+        let with_fields =
+            codec(r#"{ items: { $type: "array", $items: { $type: "object", value: "u8" } } }"#);
+        assert_eq!(
+            with_fields
+                .decode(&list_of_empty_items(3))
+                .expect("3 objects fit in 3 words"),
+            json!({ "items": [{ "value": 0 }, { "value": 0 }, { "value": 0 }] })
+        );
+        let error = with_fields
+            .decode(&list_of_empty_items(4))
+            .expect_err("4 objects do not fit in 3 words");
+        assert_eq!(
+            error.0,
+            "invalid list for field 'items': with its 4 objects, the lists of the message hold \
+             more objects than its 3 words"
+        );
+
+        let without_fields = codec(r#"{ items: { $type: "array", $items: { $type: "object" } } }"#);
+        let decoded = without_fields
+            .decode(&list_of_empty_items(1000))
+            .expect("a list of objects with no field holds its count");
+        assert_eq!(decoded["items"].as_array().map(Vec::len), Some(1000));
+    }
+
+    /// One word of a message, from its low and its high 32 bits.
+    fn word(low: u32, high: u32) -> [u8; 8] {
+        (u64::from(high) << 32 | u64::from(low)).to_le_bytes()
+    }
+
+    /// A message whose root holds a list of `outer` objects of one pointer
+    /// each, all of which point at one list of `inner` objects of
+    /// `inner_words` data words: `4 + outer + inner × inner_words` words in
+    /// its one segment.
+    fn lists_sharing_one_list(outer: u32, inner: u32, inner_words: u16) -> Vec<u8> {
+        let inner_list_words = inner * u32::from(inner_words);
+        let segment_words = 4 + outer + inner_list_words;
+        [
+            // Segment table: one segment.
+            word(0, segment_words),
+            // Root pointer: a struct at offset 0, of 0 data words and 1 pointer.
+            word(0, 1 << 16),
+            // The pointer of the root: an inline composite list at offset 0.
+            word(1, (outer << 3) | 7),
+            // Tag of the outer list: `outer` objects of 1 pointer each.
+            word(outer << 2, 1 << 16),
+        ]
+        .into_iter()
+        // The pointer of each outer object, to the inner list after them.
+        .chain(
+            (0..outer)
+                .map(|index| word(((outer - 1 - index) << 2) | 1, (inner_list_words << 3) | 7)),
+        )
+        // Tag of the inner list, then its objects.
+        .chain([word(inner << 2, u32::from(inner_words))])
+        .chain((0..inner_list_words).map(|_| word(0, 0)))
+        .flatten()
+        .collect()
+    }
+
+    /// Two objects whose lists both point at one list of `inner` objects
+    /// hand the decode `2 + 2 × inner` objects in `7 + inner` words.
+    #[test]
+    fn decoding_counts_a_shared_list_once_for_each_pointer_to_it() {
+        let codec = codec(
+            r#"{ outer: { $type: "array", $items: { inner: { $type: "array", $items: { value: "u8" } } } } }"#,
+        );
+        let decoded = codec
+            .decode(&lists_sharing_one_list(2, 5, 1))
+            .expect("12 objects fit in 12 words");
+        assert_eq!(
+            decoded["outer"][1]["inner"].as_array().map(Vec::len),
+            Some(5)
+        );
+        let error = codec
+            .decode(&lists_sharing_one_list(2, 6, 1))
+            .expect_err("14 objects do not fit in 13 words");
+        assert_eq!(
+            error.0,
+            "invalid list for field 'inner': with its 6 objects, the lists of the message hold \
+             more objects than its 13 words"
+        );
+    }
+
+    /// The most items of no size that the default reader of capnp allows
+    /// in a message of 3 words: its traversal limit, less the root pointer
+    /// and the root struct.
+    #[test]
+    fn decoding_refuses_the_most_items_of_no_size_the_default_reader_allows() {
+        let default_limit = ReaderOptions::new()
+            .traversal_limit_in_words
+            .expect("the default reader has a limit");
+        let count = u32::try_from(default_limit - 2).expect("the limit fits a list count");
+        let without_fields = codec(r#"{ items: { $type: "array", $items: { $type: "object" } } }"#);
+        let error = without_fields
+            .decode(&list_of_empty_items(count))
+            .expect_err("the read limit of a decode refuses the list before any item");
+        assert_eq!(error.0, "Read limit exceeded");
+    }
+
+    /// The 1,000 objects of a message of 1,005 words (8,040 bytes), each
+    /// pointing at one list of 1,005 objects with no field, hand the decode
+    /// 1,005,000 items: the object budget takes none of them, and the read
+    /// limit refuses them.
+    #[test]
+    fn decoding_refuses_lists_of_objects_with_no_field_that_share_their_items() {
+        let codec = codec(
+            r#"{ outer: { $type: "array", $items: { inner: { $type: "array", $items: { $type: "object" } } } } }"#,
+        );
+        let message = lists_sharing_one_list(1000, 1005, 0);
+        assert_eq!(message.len(), 8040);
+        let error = codec
+            .decode(&message)
+            .expect_err("1,005,000 items pass the read limit");
+        assert_eq!(error.0, "Read limit exceeded");
     }
 
     #[test]

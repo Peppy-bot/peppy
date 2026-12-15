@@ -3,7 +3,7 @@ use super::types::{
 };
 use crate::{
     common::ParameterSchema,
-    consts::normalize_tag,
+    consts::{normalize_tag, wire_segment_reserved_char},
     error::{ParsingError, Result},
     internal::fingerprint::ManifestFingerprint,
     parsing::read_non_empty_file,
@@ -26,9 +26,13 @@ use std::path::Path;
 ///   the one scope of that interface that the instance has.
 /// - Rejects pairing `link_ids` that are not wire-safe segments. A participant
 ///   slot `link_id` is stamped verbatim into the producer-side `link_id` segment
-///   of every publish keyexpr, so it must be wire-safe. An observer `link_id` is
-///   a local resolution name only (never stamped on the wire), but it is held
-///   to the same rule so both pairing forms share one parser.
+///   of every publish keyexpr, so it holds no character that a wire segment
+///   refuses ([`wire_segment_reserved_char`], the rule `pmi::wire::Segment`
+///   applies too). The field deserializer refuses a `link_id` with no ASCII
+///   letter or digit before this check, which covers the wire sentinels `*`,
+///   `**` and `_`. An observer `link_id` is a local resolution name only (never
+///   stamped on the wire), but it is held to the same rule so both pairing
+///   forms share one parser.
 /// - Rejects duplicate `(name, tag)` pairs in `manifest.implements`
 ///   (including tag-sanitization collisions like `v1` vs `v-1`): wire keys
 ///   embed only `contract/{name}/{tag}` plus the `_` sentinel link slot, so
@@ -45,8 +49,12 @@ fn validate_manifest_links(manifest: &Manifest) -> Result<()> {
 
     if let Some(depends_on) = &manifest.depends_on {
         for link_id in depends_on.pairing_link_ids() {
-            if !is_wire_safe_link_id(link_id) {
-                return Err(ParsingError::PairingSentinelLinkId(link_id.to_owned()).into());
+            if let Some(reserved) = wire_segment_reserved_char(link_id) {
+                return Err(ParsingError::PairingLinkIdReservedChar {
+                    link_id: link_id.to_owned(),
+                    reserved,
+                }
+                .into());
             }
         }
         validate_daemon_targets(depends_on)?;
@@ -364,18 +372,6 @@ fn disallowed_produced_link_id(
             link_id: link_id.to_owned(),
         },
     }
-}
-
-/// A pairing slot `link_id` travels the wire as a keyexpr segment, so it must
-/// obey the segment rules from `pmi::wire::Segment` (which this crate cannot
-/// name, because pmi depends on this crate): no `/`, no `@`, and not one of the reserved
-/// sentinels (`*`, `**`, and the default-link_id sentinel `_`). Emptiness and
-/// all-punctuation values are already rejected by the field deserializer.
-fn is_wire_safe_link_id(link_id: &str) -> bool {
-    !link_id.contains('/')
-        && !link_id.contains('@')
-        && !matches!(link_id, "*" | "**")
-        && link_id != crate::consts::DEFAULT_LINK_ID_SENTINEL
 }
 
 /// Validates execution constraints.
@@ -1004,23 +1000,17 @@ mod tests {
         }"#;
         let error = parse_error(json5);
         assert_matches!(
-                &error,
-                ParsingError::PairingSentinelLinkId(id) if id == "ctrl@home",
-            "expected PairingSentinelLinkId(\"ctrl@home\"), got: {error:?}"
+            &error,
+            ParsingError::PairingLinkIdReservedChar { link_id, reserved: '@' }
+                if link_id == "ctrl@home",
+            "expected PairingLinkIdReservedChar for \"ctrl@home\", got: {error:?}"
         );
-    }
-
-    #[test]
-    fn is_wire_safe_link_id_rejects_each_reserved_shape() {
-        // Direct coverage of every branch: separator, addressing marker,
-        // reserved keyexpr sentinels, default-link_id sentinel.
-        for unsafe_id in ["a/b", "ctrl@home", "*", "**", "_"] {
-            assert!(
-                !is_wire_safe_link_id(unsafe_id),
-                "{unsafe_id:?} must be rejected as wire-unsafe"
-            );
-        }
-        assert!(is_wire_safe_link_id("controller"));
+        assert_eq!(
+            error.to_string(),
+            "Pairing link_id `ctrl@home` in manifest.depends_on.pairings or \
+             manifest.depends_on.pairing_observers holds `@`, which the producer-side link_id \
+             segment on the wire cannot hold: write the link_id without any of `/@*$#?`"
+        );
     }
 
     #[test]
@@ -2450,6 +2440,84 @@ mod tests {
         );
     }
 
+    /// A message format that writes a field name twice, at its root or in a
+    /// nested object, is refused with the path to the object that does.
+    #[test]
+    fn a_format_field_written_twice_is_refused_where_it_is() {
+        for (format, location) in [
+            (r#"{ x: "u8", x: "string" }"#, "message_format"),
+            (
+                r#"{ pose: { x: "u8", x: "string" } }"#,
+                "message_format.pose",
+            ),
+        ] {
+            let json5 = node_with(
+                "",
+                &format!(
+                    r#"{{ topics: {{ emits: [{{ name: "pose", description: "A test member.", message_format: {format} }}] }} }}"#
+                ),
+            );
+            assert_eq!(
+                parse_error(&json5).to_string(),
+                format!(
+                    "Cannot parse configuration: interfaces.topics.emits[0].{location}: \
+                     duplicate object field `x`: write each field name once"
+                )
+            );
+        }
+    }
+
+    /// A format field name that the generators cannot name is refused when
+    /// the node config parses, saying what to write: the generators write a
+    /// leading digit as `_1`, which Cap'n Proto refuses.
+    #[test]
+    fn a_format_field_name_with_no_letter_first_is_refused() {
+        for (format, refusal) in [
+            (
+                r#"{ "1": "u8" }"#,
+                "message_format: field name `1` holds no ASCII letter: start it with a \
+                 lowercase ASCII letter, such as `f1`",
+            ),
+            (
+                r#"{ pose: { "2d": "u8" } }"#,
+                "message_format.pose: field name `2d` has a digit before its first ASCII letter: \
+                 start it with a lowercase ASCII letter, such as `f2d`",
+            ),
+        ] {
+            let json5 = node_with(
+                "",
+                &format!(
+                    r#"{{ topics: {{ emits: [{{ name: "pose", description: "A test member.", message_format: {format} }}] }} }}"#
+                ),
+            );
+            assert_eq!(
+                parse_error(&json5).to_string(),
+                format!("Cannot parse configuration: interfaces.topics.emits[0].{refusal}")
+            );
+        }
+    }
+
+    /// A produced entry whose `name` holds no ASCII letter or digit gets a refusal
+    /// that says so and what to write.
+    #[test]
+    fn an_interface_name_with_no_letter_or_digit_is_refused_by_name() {
+        let json5 = node_with(
+            "",
+            r#"{ topics: { emits: [{ name: "_", description: "A test member.", message_format: { x: "f64" } }] } }"#,
+        );
+        let error = parse_error(&json5);
+        assert_matches!(
+            &error,
+            ParsingError::InterfaceNameWithoutLetterOrDigit { section, name }
+                if section == "topics.emits" && name == "_"
+        );
+        assert_eq!(
+            error.to_string(),
+            "The `name` `_` of an entry in `topics.emits` holds no ASCII letter or digit: \
+             write a `name` with at least one ASCII letter or digit"
+        );
+    }
+
     #[test]
     fn test_empty_interface_name_rejected_via_structured_error() {
         let json5 = node_with(
@@ -2610,27 +2678,13 @@ mod tests {
         );
     }
 
-    /// Serialization keeps the refinements, and normalization sorts their
-    /// keys, so two manifests that pin the same arrays in a different order
-    /// compare equal.
+    /// Serialization keeps the refinements.
     #[test]
-    fn refine_round_trips_and_normalizes() {
+    fn refine_round_trips() {
         let config = NodeConfigParser::from_content(&node_with_refinements()).unwrap();
         let serialized = serde_json5::to_string(&config).expect("serializes");
         let reparsed: NodeConfig = serde_json5::from_str(&serialized).expect("re-parses");
         assert_eq!(config.interfaces, reparsed.interfaces);
-
-        let reordered = node_with_refinements().replace(
-            "goal_service: { request_message_format: { joint_positions: { $length: 7 } } },\n                                result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },",
-            "result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },\n                                goal_service: { request_message_format: { joint_positions: { $length: 7 } } },",
-        );
-        assert_ne!(
-            reordered,
-            node_with_refinements(),
-            "the replacement must apply"
-        );
-        let reordered = NodeConfigParser::from_content(&reordered).unwrap();
-        assert!(config.interfaces.matches_unordered(&reordered.interfaces));
     }
 
     #[test]

@@ -303,7 +303,10 @@ fn a_pairing_emission_checks_its_target_then_each_segment_in_order() {
     );
     assert_matches!(
         build("core/a", pairing("arm_link", "v1"), "*"),
-        Err(Error::InvalidSegment(SegmentError::ContainsSlash(_)))
+        Err(Error::InvalidSegment(SegmentError::ReservedChar {
+            reserved: '/',
+            ..
+        }))
     );
     assert_matches!(
         build("core_a", pairing("arm_link", "v1"), "*"),

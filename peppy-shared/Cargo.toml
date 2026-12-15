@@ -38,6 +38,10 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 parking_lot = "0.13"
+# Property tests (`#[hegel::test]`): drawn inputs, shrunk to a minimal
+# counterexample on failure. Test-only. The static engine links the engine
+# into each test binary.
+hegeltest = { version = "0.51", features = ["static-engine"] }
 
 # The Rust practices that the code keeps to. Every member inherits these tables.
 [workspace.lints.rust]

@@ -11,30 +11,14 @@
 //! which can reach both the docs and this crate. This sealed workspace never
 //! reaches outside `peppy-shared/`, so those files are not parsed here.
 
-use peppy_config_model::consts::NODE_CONFIG_FILE;
-use peppy_config_model::node::NodeConfigParser;
-use std::path::{Path, PathBuf};
+mod support;
 
-/// Walk `root` recursively and collect every file named `peppy.json5`.
-fn find_node_configs(root: &Path) -> Vec<PathBuf> {
-    walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|name| name == NODE_CONFIG_FILE)
-        })
-        .map(walkdir::DirEntry::into_path)
-        .collect()
-}
+use peppy_config_model::node::NodeConfigParser;
+use support::{examples_root, find_node_configs};
 
 #[test]
 fn test_example_node_configs_parse() {
-    let examples_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("examples")
-        .join("nodes_example_1");
+    let examples_root = examples_root();
 
     assert!(
         examples_root.is_dir(),

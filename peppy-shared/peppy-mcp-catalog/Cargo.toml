@@ -36,3 +36,6 @@ serde_json5 = "0.2"
 # The derived schemas are checked as real JSON Schemas against instances.
 # Default features are dropped so no HTTP resolver or TLS stack rides along.
 jsonschema = { version = "0.61", default-features = false }
+# The property tests (`tests/properties.rs`) of the limits and coherence rules
+# of the policies, and of the members a validated bundle holds.
+hegeltest = { workspace = true }

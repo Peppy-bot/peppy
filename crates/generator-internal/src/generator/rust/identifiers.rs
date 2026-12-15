@@ -45,6 +45,7 @@ fn is_rust_keyword(ident: &str) -> bool {
             | "box"
             | "do"
             | "final"
+            | "gen"
             | "macro"
             | "override"
             | "priv"
@@ -125,6 +126,7 @@ mod tests {
         assert_eq!(sanitize_rust_identifier("type"), "type_");
         assert_eq!(sanitize_rust_identifier("match"), "match_");
         assert_eq!(sanitize_rust_identifier("mod"), "mod_");
+        assert_eq!(sanitize_rust_identifier("gen"), "gen_");
     }
 
     #[test]

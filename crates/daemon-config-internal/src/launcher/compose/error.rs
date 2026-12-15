@@ -330,7 +330,7 @@ pub enum CompositionError {
         "copy `{name}` releases the vacant slot `{instance}.links.{slot}` and pairs nothing into \
          it; link into it as `{instance}/{slot}` from the copy's own instance `links`"
     )]
-    JoinReleasesUnpairedVacancy {
+    CopyReleasesUnpairedVacancy {
         name: String,
         instance: String,
         slot: String,

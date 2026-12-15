@@ -358,9 +358,10 @@ pub enum ParsingError {
         second: String,
     },
     #[error(
-        "Pairing link_id `{0}` in manifest.depends_on.pairings or manifest.depends_on.pairing_observers is not a valid wire segment (must not contain '/' or '@', and must not collide with a reserved sentinel): pairing slot link_ids appear on the wire as the producer-side link_id segment"
+        "Pairing link_id `{link_id}` in manifest.depends_on.pairings or manifest.depends_on.pairing_observers holds `{reserved}`, which the producer-side link_id segment on the wire cannot hold: write the link_id without any of `{reserved_chars}`",
+        reserved_chars = crate::consts::WIRE_SEGMENT_RESERVED_CHARS
     )]
-    PairingSentinelLinkId(String),
+    PairingLinkIdReservedChar { link_id: String, reserved: char },
     #[error(
         "Duplicate producer `{instance_id}@{core_node}` in a slot's bound set: a producer is a member of a slot once"
     )]
@@ -504,6 +505,10 @@ pub enum ParsingError {
     #[error("Entries in `{section}` require a non-empty `name`")]
     EmptyInterfaceName { section: String },
     #[error(
+        "The `name` `{name}` of an entry in `{section}` holds no ASCII letter or digit: write a `name` with at least one ASCII letter or digit"
+    )]
+    InterfaceNameWithoutLetterOrDigit { section: String, name: String },
+    #[error(
         "Duplicate contract `{name}:{tag}` in manifest.implements — a node implements each contract at most once; multiplicity is the job of node instances/pairings"
     )]
     DuplicateImplementsContract { name: String, tag: String },
@@ -592,6 +597,10 @@ pub enum StructuredError {
     EmptyInterfaceName {
         section: String,
     },
+    InterfaceNameWithoutLetterOrDigit {
+        section: String,
+        name: String,
+    },
     OptionalOnPairingSlot {
         link_id: String,
         section: String,
@@ -648,6 +657,9 @@ impl From<StructuredError> for ParsingError {
                 Self::NativeEntryWithoutDescription { section, name }
             }
             StructuredError::EmptyInterfaceName { section } => Self::EmptyInterfaceName { section },
+            StructuredError::InterfaceNameWithoutLetterOrDigit { section, name } => {
+                Self::InterfaceNameWithoutLetterOrDigit { section, name }
+            }
             StructuredError::OptionalOnPairingSlot { link_id, section } => {
                 Self::OptionalOnPairingSlot { link_id, section }
             }

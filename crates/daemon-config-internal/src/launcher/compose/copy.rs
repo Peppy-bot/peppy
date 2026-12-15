@@ -652,7 +652,8 @@ enum Claim {
 
 /// The stack with its copies folded in: each copy's writes to a stack
 /// instance must agree with every other copy's, appended links are the
-/// union, and its deployments merge in after the stack's own.
+/// union, a vacant slot is released only by a copy that pairs into it, and
+/// its deployments merge in after the stack's own.
 pub(super) fn combine(
     launcher: &PeppyLauncher,
     bare: &Expanded,
@@ -696,6 +697,9 @@ pub(super) fn combine(
                 (Some(Claim::Appended { copy: first }), _) => {
                     return Err(conflict(first, String::from("appended producers")));
                 }
+            }
+            if let AppliedChange::LinkRemoved { slot, .. } = &entry.write {
+                refuse_unpaired_release(copy, &bare.deployments, &entry.instance, slot)?;
             }
             let instance = instance_named_mut(&mut flat.deployments, &entry.instance)
                 .expect("a copy writes only instances of the stack it composed over");
@@ -771,11 +775,12 @@ fn apply_write(
 }
 
 /// The running stack with one more copy: every field the copy writes on
-/// a stack instance already holds that value, except a slot the instance
-/// declares vacant, which the copy's relays pair into, and a set slot the
-/// copy's own instances join.
+/// a stack instance already holds that value, except a slot `bare`, the
+/// stack the launch composed, declares vacant, which the copy releases to
+/// pair into it, and a set slot the copy's own instances join.
 pub(super) fn attach(
     existing: &PeppyLauncher,
+    bare: &Expanded,
     copy: &ComposedCopy,
 ) -> Result<PeppyLauncher, CompositionError> {
     let mut flat = existing.clone();
@@ -816,22 +821,18 @@ pub(super) fn attach(
                     }));
                 }
             }
-            AppliedChange::LinkRemoved { slot, .. } => match running.links.get(slot) {
-                None => {}
-                Some(LinkValue::Vacant(_)) => {
-                    if !pairs_into(copy, &entry.instance, slot) {
-                        return Err(CompositionError::JoinReleasesUnpairedVacancy {
-                            name: copy.name.to_string(),
-                            instance: entry.instance.clone(),
-                            slot: slot.clone(),
-                        });
+            AppliedChange::LinkRemoved { slot, .. } => {
+                refuse_unpaired_release(copy, &bare.deployments, &entry.instance, slot)?;
+                match running.links.get(slot) {
+                    None => {}
+                    Some(LinkValue::Vacant(_)) => {
+                        running.links.remove(slot);
                     }
-                    running.links.remove(slot);
+                    Some(bound) => {
+                        return Err(refusal(format!("{field}: {} -> (absent)", render(bound))));
+                    }
                 }
-                Some(bound) => {
-                    return Err(refusal(format!("{field}: {} -> (absent)", render(bound))));
-                }
-            },
+            }
             AppliedChange::LinkAdded { slot, target } => {
                 if !copy.owns(target) {
                     return Err(CompositionError::JoinAddsStackMember {
@@ -1013,6 +1014,33 @@ pub(super) fn released_vacancies(copy: &ComposedCopy) -> impl Iterator<Item = (S
             AppliedChange::LinkRemoved { slot, .. } => Some((entry.instance.clone(), slot.clone())),
             _ => None,
         })
+}
+
+/// Refuses the release of `slot` on the stack instance `instance` by
+/// `copy` when `stack`, the stack the launch composed, declares the slot
+/// vacant and no instance of the copy pairs into it: each copy releases a
+/// vacancy to pair into it, whether the file lists it or a join adds it,
+/// and whatever the copies before it released.
+fn refuse_unpaired_release(
+    copy: &ComposedCopy,
+    stack: &[Deployment],
+    instance: &str,
+    slot: &str,
+) -> Result<(), CompositionError> {
+    let declared_vacant = stack
+        .iter()
+        .flat_map(|deployment| &deployment.instances)
+        .find(|declared| declared.instance_id.as_str() == instance)
+        .and_then(|declared| declared.links.get(slot))
+        .is_some_and(|value| value.vacancy().is_some());
+    if declared_vacant && !pairs_into(copy, instance, slot) {
+        return Err(CompositionError::CopyReleasesUnpairedVacancy {
+            name: copy.name.to_string(),
+            instance: instance.to_owned(),
+            slot: slot.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Whether one of the copy's instances links into `slot` of `instance`,

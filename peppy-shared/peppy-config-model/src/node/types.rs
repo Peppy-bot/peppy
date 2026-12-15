@@ -1,7 +1,4 @@
-use super::refine::{
-    ActionRefinement, FieldRefinement, FormatRefinement, ResultServiceRefinement,
-    ServiceRefinement, TopicRefinement,
-};
+use super::refine::{ActionRefinement, ServiceRefinement, TopicRefinement};
 use super::restart::RestartDeclaration;
 use super::retention::TopicRetention;
 use super::setup_timeout::SetupTimeout;
@@ -163,7 +160,7 @@ impl<'de> Deserialize<'de> for MessageFormat {
     where
         D: Deserializer<'de>,
     {
-        let fields = IndexMap::<String, SchemaType>::deserialize(deserializer)?;
+        let fields = deserializer.deserialize_map(MessageFormatVisitor)?;
         if fields.is_empty() {
             return Err(de::Error::custom(
                 "a message format cannot be empty; omit the key entirely when the payload \
@@ -171,6 +168,152 @@ carries no fields",
             ));
         }
         Ok(Self(fields))
+    }
+}
+
+/// Reads the fields of a message format in the order they are written, and
+/// refuses a field name written twice.
+struct MessageFormatVisitor;
+
+impl<'de> Visitor<'de> for MessageFormatVisitor {
+    type Value = IndexMap<String, SchemaType>;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a message format: field names, each with its field")
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut fields = IndexMap::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if let Some(problem) = field_name_problem(&name) {
+                return Err(de::Error::custom(problem));
+            }
+            if fields.contains_key(&name) {
+                return Err(duplicate_field(&name));
+            }
+            let field: SchemaType = map.next_value()?;
+            fields.insert(name, field);
+        }
+        Ok(fields)
+    }
+}
+
+/// Why the generated code cannot name a field `name`, or `None` when it can.
+/// The generators name a field by the ASCII letters and digits of its name,
+/// and its field in the Cap'n Proto schema by their camel case, which Cap'n
+/// Proto holds to begin with a lowercase letter: so the first ASCII letter or
+/// digit of a field name is an ASCII letter.
+fn field_name_problem(name: &str) -> Option<String> {
+    let problem = match name.chars().find(char::is_ascii_alphanumeric) {
+        Some(first) if first.is_ascii_alphabetic() => return None,
+        Some(_) if name.chars().any(|c| c.is_ascii_alphabetic()) => {
+            "has a digit before its first ASCII letter"
+        }
+        _ => "holds no ASCII letter",
+    };
+    Some(format!(
+        "field name `{name}` {problem}: start it with a lowercase ASCII letter, such as `f{name}`"
+    ))
+}
+
+/// The refusal of an object of a message format that writes the field
+/// `name` twice.
+fn duplicate_field<E: de::Error>(name: &str) -> E {
+    E::custom(format!(
+        "duplicate object field `{name}`: write each field name once"
+    ))
+}
+
+/// A field as it is written, read before its form is known: a JSON value
+/// whose objects each write a key once. A key written twice is refused while
+/// the field is read, so the refusal carries the path to the object that
+/// writes it.
+struct WrittenField(serde_json::Value);
+
+impl<'de> Deserialize<'de> for WrittenField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(WrittenFieldVisitor)
+    }
+}
+
+struct WrittenFieldVisitor;
+
+impl<'de> Visitor<'de> for WrittenFieldVisitor {
+    type Value = WrittenField;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a field: a type name, or an object with a `$type`")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<WrittenField, E> {
+        Ok(WrittenField(value.into()))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<WrittenField, E> {
+        Ok(WrittenField(serde_json::Value::Null))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<WrittenField, E> {
+        Ok(WrittenField(serde_json::Value::Null))
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<WrittenField, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        WrittenField::deserialize(deserializer)
+    }
+
+    fn visit_seq<S>(self, mut seq: S) -> Result<WrittenField, S::Error>
+    where
+        S: de::SeqAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(WrittenField(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(WrittenField(serde_json::Value::Array(items)))
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<WrittenField, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut entries = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if entries.contains_key(&key) {
+                return Err(duplicate_field(&key));
+            }
+            let WrittenField(value) = map.next_value()?;
+            entries.insert(key, value);
+        }
+        Ok(WrittenField(serde_json::Value::Object(entries)))
     }
 }
 
@@ -300,7 +443,7 @@ impl<'de> Deserialize<'de> for SchemaType {
     where
         D: Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let WrittenField(value) = WrittenField::deserialize(deserializer)?;
         let form = match &value {
             serde_json::Value::String(_) => "type",
             serde_json::Value::Object(fields) => match fields.get("$type") {
@@ -467,7 +610,7 @@ where
 {
     // The items' `$optional` is read before their schema, so an optional
     // scalar item gets this refusal.
-    let items = serde_json::Value::deserialize(deserializer)?;
+    let WrittenField(items) = WrittenField::deserialize(deserializer)?;
     if items.get("$optional") == Some(&serde_json::Value::Bool(true)) {
         return Err(de::Error::custom(
             "`$optional` is not supported on array items: each item of an array is present. \
@@ -542,12 +685,16 @@ impl<'de> Visitor<'de> for ObjectSchemaVisitor {
                     )));
                 }
                 _ => {
+                    if let Some(problem) = field_name_problem(&key) {
+                        return Err(de::Error::custom(problem));
+                    }
+                    if fields.contains_key(&key) {
+                        return Err(duplicate_field(&key));
+                    }
                     let value: SchemaType = map
                         .next_value()
                         .map_err(|error| de::Error::custom(format!("field `{key}`: {error}")))?;
-                    if fields.insert(key.clone(), value).is_some() {
-                        return Err(de::Error::custom(format!("duplicate object field `{key}`")));
-                    }
+                    fields.insert(key, value);
                 }
             }
         }
@@ -1040,20 +1187,29 @@ fn require_native_description<E: de::Error>(
     })
 }
 
-/// Validates the (required, non-empty) `name` of a produced-interface entry,
-/// surfacing a `StructuredError::EmptyInterfaceName` through the serde
-/// bridge on failure.
+/// Validates the (required) `name` of a produced-interface entry, surfacing
+/// its refusal through the serde bridge: `StructuredError::EmptyInterfaceName`
+/// for a missing or blank name, and
+/// `StructuredError::InterfaceNameWithoutLetterOrDigit` for a name that holds
+/// no ASCII letter or digit.
 fn require_interface_name<E: de::Error>(
     name: Option<&str>,
     section: &'static str,
 ) -> Result<String, E> {
-    validate_non_empty_identifier(name.unwrap_or_default(), section).map_err(|_| {
-        E::custom(
-            crate::error::StructuredError::EmptyInterfaceName {
+    let written = name.unwrap_or_default();
+    validate_non_empty_identifier(written, section).map_err(|refusal| {
+        let refusal = match refusal {
+            IdentifierRefusal::Empty(_) => crate::error::StructuredError::EmptyInterfaceName {
                 section: section.to_owned(),
+            },
+            IdentifierRefusal::NoAlphanumeric(_) => {
+                crate::error::StructuredError::InterfaceNameWithoutLetterOrDigit {
+                    section: section.to_owned(),
+                    name: written.trim().to_owned(),
+                }
             }
-            .json5_message(),
-        )
+        };
+        E::custom(refusal.json5_message())
     })
 }
 
@@ -1272,15 +1428,28 @@ where
     validate_non_empty_identifier(&raw, label).map_err(de::Error::custom)
 }
 
-fn validate_non_empty_identifier(raw: &str, label: &'static str) -> Result<String, String> {
+/// Why a written identifier is not one. Each refusal names the field by its
+/// label.
+#[derive(Debug, thiserror::Error)]
+enum IdentifierRefusal {
+    #[error("{0} cannot be empty")]
+    Empty(&'static str),
+    #[error("{0} must contain at least one alphanumeric character")]
+    NoAlphanumeric(&'static str),
+}
+
+/// The identifier `raw` writes, trimmed: refused when it is blank or holds
+/// no ASCII letter or digit.
+fn validate_non_empty_identifier(
+    raw: &str,
+    label: &'static str,
+) -> Result<String, IdentifierRefusal> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(format!("{label} cannot be empty"));
+        return Err(IdentifierRefusal::Empty(label));
     }
     if !trimmed.chars().any(|ch| ch.is_ascii_alphanumeric()) {
-        return Err(format!(
-            "{label} must contain at least one alphanumeric character"
-        ));
+        return Err(IdentifierRefusal::NoAlphanumeric(label));
     }
     Ok(trimmed.to_string())
 }
@@ -2425,265 +2594,6 @@ impl Interfaces {
             .as_ref()
             .and_then(|actions| actions.consumes.as_deref())
             .unwrap_or_default()
-    }
-}
-
-/// Puts a value into canonical form so that derived `PartialEq` becomes
-/// order-independent: vecs are sorted by name, `IndexMap` keys are sorted
-/// recursively, and `Some(default)` is collapsed to `None`.
-trait Normalize {
-    fn normalize(&mut self);
-
-    fn normalized(mut self) -> Self
-    where
-        Self: Sized,
-    {
-        self.normalize();
-        self
-    }
-}
-
-fn normalize_schema_map(map: &mut IndexMap<String, SchemaType>) {
-    for value in map.values_mut() {
-        value.normalize();
-    }
-    map.sort_keys();
-}
-
-fn normalize_opt<T: Normalize>(opt: &mut Option<T>) {
-    if let Some(inner) = opt.as_mut() {
-        inner.normalize();
-    }
-}
-
-fn normalize_opt_default<T: Normalize + Default + PartialEq>(opt: &mut Option<T>) {
-    if let Some(inner) = opt.as_mut() {
-        inner.normalize();
-        let mut def = T::default();
-        def.normalize();
-        if *inner == def {
-            *opt = None;
-        }
-    }
-}
-
-fn normalize_opt_vec<T: Normalize>(
-    opt: &mut Option<Vec<T>>,
-    cmp: impl Fn(&T, &T) -> std::cmp::Ordering,
-) {
-    if let Some(items) = opt.as_mut() {
-        for item in items.iter_mut() {
-            item.normalize();
-        }
-        items.sort_by(|a, b| cmp(a, b));
-        if items.is_empty() {
-            *opt = None;
-        }
-    }
-}
-
-impl Normalize for SchemaType {
-    fn normalize(&mut self) {
-        match self {
-            Self::Type(_) | Self::Primitive(_) => {}
-            Self::Array(arr) => arr.items.normalize(),
-            Self::Object(obj) => normalize_schema_map(&mut obj.fields),
-        }
-    }
-}
-
-impl Normalize for MessageFormat {
-    fn normalize(&mut self) {
-        normalize_schema_map(&mut self.0);
-    }
-}
-
-impl Normalize for FieldRefinement {
-    fn normalize(&mut self) {
-        match self {
-            Self::Length(_) => {}
-            Self::Items(nested) | Self::Object(nested) => nested.normalize(),
-        }
-    }
-}
-
-impl Normalize for FormatRefinement {
-    fn normalize(&mut self) {
-        for value in self.0.values_mut() {
-            value.normalize();
-        }
-        self.0.sort_keys();
-    }
-}
-
-impl Normalize for TopicRefinement {
-    fn normalize(&mut self) {
-        self.message_format.normalize();
-    }
-}
-
-impl Normalize for ServiceRefinement {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.request_message_format);
-        normalize_opt(&mut self.response_message_format);
-    }
-}
-
-impl Normalize for ResultServiceRefinement {
-    fn normalize(&mut self) {
-        self.response_message_format.normalize();
-    }
-}
-
-impl Normalize for ActionRefinement {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.goal_service);
-        normalize_opt(&mut self.feedback_topic);
-        normalize_opt(&mut self.result_service);
-    }
-}
-
-impl<T: Normalize> Normalize for Box<T> {
-    fn normalize(&mut self) {
-        (**self).normalize();
-    }
-}
-
-impl<R: Normalize> Normalize for LinkedEntry<R> {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.refine);
-    }
-}
-
-impl Normalize for LinkedTopic {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.refine);
-    }
-}
-
-impl Normalize for EmittedTopic {
-    fn normalize(&mut self) {
-        match self {
-            Self::Linked(linked) => linked.normalize(),
-            Self::Native(native) => normalize_opt(&mut native.message_format),
-        }
-    }
-}
-
-impl Normalize for ConsumedTopic {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.refine);
-    }
-}
-
-impl Normalize for ExposedService {
-    fn normalize(&mut self) {
-        match self {
-            Self::Linked(linked) => linked.normalize(),
-            Self::Native(native) => {
-                normalize_opt(&mut native.request_message_format);
-                normalize_opt(&mut native.response_message_format);
-            }
-        }
-    }
-}
-
-impl Normalize for ConsumedService {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.refine);
-    }
-}
-
-impl Normalize for ConsumedAction {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.refine);
-    }
-}
-
-impl Normalize for GoalServiceEndpoint {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.request_message_format);
-        normalize_opt(&mut self.response_message_format);
-    }
-}
-
-impl Normalize for ResultServiceEndpoint {
-    fn normalize(&mut self) {
-        normalize_opt(&mut self.response_message_format);
-    }
-}
-
-impl Normalize for ActionTopicEndpoint {
-    fn normalize(&mut self) {
-        self.message_format.normalize();
-    }
-}
-
-impl Normalize for ExposedAction {
-    fn normalize(&mut self) {
-        match self {
-            Self::Linked(linked) => linked.normalize(),
-            Self::Native(native) => {
-                normalize_opt(&mut native.goal_service);
-                normalize_opt(&mut native.feedback_topic);
-                normalize_opt(&mut native.result_service);
-            }
-        }
-    }
-}
-
-impl Normalize for TopicInterfaces {
-    fn normalize(&mut self) {
-        normalize_opt_vec(&mut self.emits, |a, b| {
-            a.name()
-                .cmp(b.name())
-                .then_with(|| format!("{a:?}").cmp(&format!("{b:?}")))
-        });
-        normalize_opt_vec(&mut self.consumes, |a, b| {
-            a.name.cmp(&b.name).then_with(|| a.link_id.cmp(&b.link_id))
-        });
-    }
-}
-
-impl Normalize for ServiceInterfaces {
-    fn normalize(&mut self) {
-        normalize_opt_vec(&mut self.exposes, |a, b| {
-            a.name()
-                .cmp(b.name())
-                .then_with(|| format!("{a:?}").cmp(&format!("{b:?}")))
-        });
-        normalize_opt_vec(&mut self.consumes, |a, b| {
-            a.name.cmp(&b.name).then_with(|| a.link_id.cmp(&b.link_id))
-        });
-    }
-}
-
-impl Normalize for ActionInterfaces {
-    fn normalize(&mut self) {
-        normalize_opt_vec(&mut self.exposes, |a, b| {
-            a.name()
-                .cmp(b.name())
-                .then_with(|| format!("{a:?}").cmp(&format!("{b:?}")))
-        });
-        normalize_opt_vec(&mut self.consumes, |a, b| {
-            a.name.cmp(&b.name).then_with(|| a.link_id.cmp(&b.link_id))
-        });
-    }
-}
-
-impl Normalize for Interfaces {
-    fn normalize(&mut self) {
-        normalize_opt_default(&mut self.topics);
-        normalize_opt_default(&mut self.services);
-        normalize_opt_default(&mut self.actions);
-    }
-}
-
-impl Interfaces {
-    /// Compares two `Interfaces` for equivalence, ignoring the order of items
-    /// within each list and the order of fields within message formats.
-    pub fn matches_unordered(&self, other: &Self) -> bool {
-        self.clone().normalized() == other.clone().normalized()
     }
 }
 
@@ -4627,124 +4537,6 @@ mod tests {
     }
 
     #[test]
-    fn consume_normalization_sorts_by_name_and_link_id() {
-        // TopicInterfaces: two linked consumed topics with same name, different link_id
-        let mut topics_a = TopicInterfaces {
-            emits: None,
-            consumes: Some(vec![
-                ConsumedTopic {
-                    link_id: "node_b".into(),
-                    name: "topic".into(),
-                    refine: None,
-                },
-                ConsumedTopic {
-                    link_id: "node_a".into(),
-                    name: "topic".into(),
-                    refine: None,
-                },
-            ]),
-        };
-        let mut topics_b = TopicInterfaces {
-            emits: None,
-            consumes: Some(vec![
-                ConsumedTopic {
-                    link_id: "node_a".into(),
-                    name: "topic".into(),
-                    refine: None,
-                },
-                ConsumedTopic {
-                    link_id: "node_b".into(),
-                    name: "topic".into(),
-                    refine: None,
-                },
-            ]),
-        };
-        topics_a.normalize();
-        topics_b.normalize();
-        assert_eq!(topics_a, topics_b);
-        // Verify sorted order: node_a before node_b
-        let consumes = topics_a.consumes.unwrap();
-        assert_eq!(consumes[0].link_id, "node_a");
-        assert_eq!(consumes[1].link_id, "node_b");
-
-        // ServiceInterfaces: same name, different link_id
-        let mut services_a = ServiceInterfaces {
-            exposes: None,
-            consumes: Some(vec![
-                ConsumedService {
-                    link_id: "node_b".into(),
-                    name: "svc".into(),
-                    refine: None,
-                },
-                ConsumedService {
-                    link_id: "node_a".into(),
-                    name: "svc".into(),
-                    refine: None,
-                },
-            ]),
-        };
-        let mut services_b = ServiceInterfaces {
-            exposes: None,
-            consumes: Some(vec![
-                ConsumedService {
-                    link_id: "node_a".into(),
-                    name: "svc".into(),
-                    refine: None,
-                },
-                ConsumedService {
-                    link_id: "node_b".into(),
-                    name: "svc".into(),
-                    refine: None,
-                },
-            ]),
-        };
-        services_a.normalize();
-        services_b.normalize();
-        assert_eq!(services_a, services_b);
-        let consumes = services_a.consumes.unwrap();
-        assert_eq!(consumes[0].link_id, "node_a");
-        assert_eq!(consumes[1].link_id, "node_b");
-
-        // ActionInterfaces: same name, different link_id
-        let mut actions_a = ActionInterfaces {
-            exposes: None,
-            consumes: Some(vec![
-                ConsumedAction {
-                    link_id: "node_b".into(),
-                    name: "act".into(),
-                    refine: None,
-                },
-                ConsumedAction {
-                    link_id: "node_a".into(),
-                    name: "act".into(),
-                    refine: None,
-                },
-            ]),
-        };
-        let mut actions_b = ActionInterfaces {
-            exposes: None,
-            consumes: Some(vec![
-                ConsumedAction {
-                    link_id: "node_a".into(),
-                    name: "act".into(),
-                    refine: None,
-                },
-                ConsumedAction {
-                    link_id: "node_b".into(),
-                    name: "act".into(),
-                    refine: None,
-                },
-            ]),
-        };
-        actions_a.normalize();
-        actions_b.normalize();
-        assert_eq!(actions_a, actions_b);
-        let consumes = actions_a.consumes.unwrap();
-        assert_eq!(consumes[0].link_id, "node_a");
-        assert_eq!(consumes[1].link_id, "node_b");
-    }
-
-    #[test]
     fn manifest_framework_restart_round_trips() {
         let json5 = r#"{
             peppy_schema: "node/v1",
@@ -4777,5 +4569,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown field `clock`"), "{err}");
+    }
+
+    /// An object schema and an array schema read on their own refuse a field
+    /// written twice, as a message format does.
+    #[test]
+    fn an_object_or_array_schema_read_alone_refuses_a_field_written_twice() {
+        let object = r#"{ $type: "object", x: "u8", x: "string" }"#;
+        let array = r#"{ $type: "array", $items: { $type: "object", x: "u8", x: "string" } }"#;
+        for error in [
+            serde_json5::from_str::<ObjectSchema>(object)
+                .unwrap_err()
+                .to_string(),
+            serde_json5::from_str::<ArraySchema>(array)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(
+                error.contains("duplicate object field `x`: write each field name once"),
+                "{error}"
+            );
+        }
     }
 }

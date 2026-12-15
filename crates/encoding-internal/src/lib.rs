@@ -111,7 +111,8 @@ impl MessageFormatMapper {
     /// generator request. Expect filesystem I/O and a subprocess, not just
     /// in-memory work.
     pub fn map_message_format_to_capnpn(&self) -> Result<CapnpSchemaArtifacts> {
-        let schema = MessageSchema::render(&self.schema_name, &self.message_format);
+        let schema =
+            MessageSchema::render(&self.schema_name, &self.message_format).map_err(schema_error)?;
         let type_mapping = self.compute_rust_type_mapping(&schema)?;
         Ok(CapnpSchemaArtifacts::new(
             self.message_format.clone(),
@@ -453,7 +454,7 @@ mod tests {
             param_map
                 .get("header")
                 .expect("header entry missing")
-                .ends_with("header::Reader<'a>"),
+                .ends_with("header_struct::Reader<'a>"),
             "header should resolve to the generated header reader type"
         );
 
@@ -497,12 +498,12 @@ mod tests {
         );
         for expected in [
             "struct Message {",
-            "  header @0 :Header;",
+            "  header @0 :HeaderStruct;",
             "  encoding @1 :Text;",
             "  width @2 :UInt32;",
             "  height @3 :UInt32;",
             "  image @4 :Data;",
-            "  struct Header {",
+            "  struct HeaderStruct {",
             "    stamp @0 :Timestamp;",
             "    frameId @1 :UInt32;",
             "struct Timestamp {",

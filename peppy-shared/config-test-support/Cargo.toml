@@ -15,13 +15,18 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-# Public API only: `consts::{NODE_CONFIG_FILE, PEPPY_HOME_ENV}`. No dependency
-# cycle — `config`'s own tests do not use these fixtures.
+# Public API only: `consts::{NODE_CONFIG_FILE, PEPPY_HOME_ENV}` for the
+# fixtures, and the message format types for the generators. The property
+# tests of `config` dev-depend on this crate for the generators.
 config = { package = "peppy-config-model", path = "../peppy-config-model" }
 # git2 (→ libgit2) and askama back the git-repo + node-config-template fixtures;
 # gated so the always-on `assert_contains_all`/`test_tmp_root` helpers stay pure-std.
 git2 = { version = "0.21", optional = true }
 askama = { version = "0.16", optional = true }
+# hegeltest and serde_json back the generators of message formats, which
+# draw the JSON of a format in the order its fields are drawn.
+hegeltest = { workspace = true, optional = true }
+serde_json = { version = "1", features = ["preserve_order"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -29,3 +34,4 @@ tempfile = "3"
 [features]
 default = []
 git_fixtures = ["dep:git2", "dep:askama"]
+generators = ["dep:hegeltest", "dep:serde_json"]

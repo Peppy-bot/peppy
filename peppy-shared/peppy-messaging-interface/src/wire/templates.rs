@@ -15,8 +15,9 @@
 //! `HonezWireFormat` builder by the tests below.
 //!
 //! All slots are inserted verbatim: any string that is a valid keyexpr
-//! segment (which the `{curly}` AsyncAPI parameters are: no `/`, `@`, and
-//! not a reserved `*`/`_` sentinel) renders unchanged.
+//! segment (which the `{curly}` AsyncAPI parameters are: no character of
+//! `config::consts::WIRE_SEGMENT_RESERVED_CHARS`, and not a reserved `*`/`_`
+//! sentinel) renders unchanged.
 
 use super::honez_format::{SINGLE_CHUNK_WILDCARD, action_root, service_root};
 use super::{SenderTarget, ServiceKind};

@@ -29,7 +29,10 @@ fn fixture_schemas_are_what_the_renderer_emits() {
             &std::fs::read_to_string(&format_path).expect("the fixture format is readable"),
         )
         .expect("the fixture format parses");
-        let rendered = MessageSchema::render(name, &format).text().to_string();
+        let rendered = MessageSchema::render(name, &format)
+            .expect("the fixture format renders")
+            .text()
+            .to_string();
         if update {
             std::fs::write(&schema_path, &rendered).expect("the golden is writable");
             continue;

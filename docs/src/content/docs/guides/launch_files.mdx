@@ -988,9 +988,10 @@ peppy stack join openarm:bravo        # [alpha_backbone_inst, bravo_backbone_ins
 peppy stack remove alpha              # [bravo_backbone_inst]
 ```
 
-Rules for how joined copies interact with existing stack instances:
+Rules for how copies interact with stack instances, the ones the file lists and the ones a join adds:
 
 - **What a join may change on a running stack instance**: Only (1) appending its own instances to a `one_or_more` / `zero_or_more` producer or observer slot, or (2) pairing into a `zero_or_one` pairing slot declared vacant (releasing the vacancy with `unset_links`; `stack remove` restores the vacancy). Any other modification to a running stack instance (such as changing an argument or restart policy) is refused.
+- **Releasing a vacancy**: A copy releases a vacant stack slot with `unset_links` only when one of its own instances pairs into it (`<instance>/<slot>`, or `<instance>` alone), and so does each further copy that releases the slot. A release that pairs nothing is refused before the copy starts.
 - **Daemon scopes in copies**: Copy entries and copy adjustments cannot declare or modify `daemon_scopes`. An instance of a copy declares its own in the fragment that deploys it, and a node of a copy reads the fleet with no scope ([`daemon_scopes`](#daemon_scopes-optional)).
 - **Snapshot and pins**: A launch snapshots its launcher/fragment files and resolved node pins. Later joins compose against that snapshot, reusing existing nodes on machines where they already run. (Relaunch to pick up edits to launcher files; a restarted coordinator requires a fresh launch before accepting joins.)
 

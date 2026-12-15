@@ -12911,12 +12911,12 @@ CapnpSchema :: camera_feed_v1_video_stream_message (key camera_feed_v1_video_str
 @0x83c3076e70806afd;
 
 struct VideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   encoding @1 :Text;
   width @2 :UInt32;
   frame @3 :Data;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -12934,12 +12934,12 @@ CapnpSchema :: camera_state_message (key camera_state, module camera_state_messa
 @0xff8379edc16aa5ab;
 
 struct CameraStateMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   encoding @1 :Text;
   width @2 :UInt32;
   frame @3 :Data;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -13049,10 +13049,10 @@ CapnpSchema :: on_next_camera_one_or_more_video_stream_message (key on_next_came
 @0x82beed9c590be633;
 
 struct CameraOneOrMoreVideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   width @1 :UInt32;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -13070,10 +13070,10 @@ CapnpSchema :: on_next_camera_one_video_stream_message (key on_next_camera_one_v
 @0xe0b7f669d662812b;
 
 struct CameraOneVideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   width @1 :UInt32;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -13091,10 +13091,10 @@ CapnpSchema :: on_next_camera_zero_or_more_video_stream_message (key on_next_cam
 @0xfbbdb290d2113037;
 
 struct CameraZeroOrMoreVideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   width @1 :UInt32;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -13112,10 +13112,10 @@ CapnpSchema :: on_next_camera_zero_or_one_video_stream_message (key on_next_came
 @0x9cb30f4a47dc3537;
 
 struct CameraZeroOrOneVideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   width @1 :UInt32;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -13133,10 +13133,10 @@ CapnpSchema :: on_next_left_arm_video_stream_message (key on_next_left_arm_video
 @0xad626edb961bfeb7;
 
 struct LeftArmVideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   width @1 :UInt32;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -13371,12 +13371,12 @@ CapnpSchema :: video_stream_message (key video_stream, module video_stream_messa
 @0x85d0995aeafe5a49;
 
 struct VideoStreamMessage {
-  header @0 :Header;
+  header @0 :HeaderStruct;
   encoding @1 :Text;
   width @2 :UInt32;
   frame @3 :Data;
 
-  struct Header {
+  struct HeaderStruct {
     stamp @0 :Timestamp;
     frameId @1 :UInt32;
   }
@@ -20357,8 +20357,8 @@ struct RichActionFeedbackMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20366,21 +20366,21 @@ struct RichActionFeedbackMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20404,8 +20404,8 @@ struct RichLinkRichStreamMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20413,21 +20413,21 @@ struct RichLinkRichStreamMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20451,8 +20451,8 @@ struct PeerRichSensorBusRichStatesMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20460,21 +20460,21 @@ struct PeerRichSensorBusRichStatesMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20498,8 +20498,8 @@ struct RichServiceMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20507,21 +20507,21 @@ struct RichServiceMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20545,8 +20545,8 @@ struct RichServiceResponseMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20554,21 +20554,21 @@ struct RichServiceResponseMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20592,8 +20592,8 @@ struct RichProducerRichActionActionFeedbackMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20601,21 +20601,21 @@ struct RichProducerRichActionActionFeedbackMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20639,8 +20639,8 @@ struct RichServiceMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20648,21 +20648,21 @@ struct RichServiceMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20686,8 +20686,8 @@ struct RichServiceResponseMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20695,21 +20695,21 @@ struct RichServiceResponseMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;
@@ -20733,8 +20733,8 @@ struct RichStreamMessage {
   payload @2 :Data;
   stamp @3 :Timestamp;
   note @4 :Text;
-  pose @5 :Pose;
-  calibration @6 :Calibration;
+  pose @5 :PoseStruct;
+  calibration @6 :CalibrationStruct;
   digest @7 :Data;
   raw @8 :Data;
   gains @9 :List(Float32);
@@ -20742,21 +20742,21 @@ struct RichStreamMessage {
   names @11 :List(Text);
   chunks @12 :List(Data);
   limits @13 :List(Float64);
-  points @14 :List(PointsItem);
+  points @14 :List(PointsStruct);
 
-  struct Pose {
+  struct PoseStruct {
     x @0 :Float64;
-    frame @1 :Frame;
+    frame @1 :FrameStruct;
 
-    struct Frame {
+    struct FrameStruct {
       id @0 :UInt32;
       name @1 :Text;
     }
   }
-  struct Calibration {
+  struct CalibrationStruct {
     gain @0 :Float32;
   }
-  struct PointsItem {
+  struct PointsStruct {
     x @0 :Float32;
     tag @1 :Text;
     note @2 :Text;

@@ -31,6 +31,25 @@ pub const ALLOWED_CONFIG_CHARS: &str =
 /// config layer share one source of truth.
 pub const DEFAULT_LINK_ID_SENTINEL: &str = "_";
 
+/// The characters that a wire segment cannot hold. A wire segment is one
+/// chunk of the honez key expressions peppy builds: a pairing slot `link_id`,
+/// and each segment that `pmi::wire::Segment` joins. `/` joins the segments,
+/// `@` splits the `KEY@TARGET` of `peppy node run --link` and the
+/// `NAME@CORE_NODE` of `peppy stack launch --place`, honez refuses `#` and `?`
+/// in a key expression, and honez refuses `*` and `$` inside a chunk or reads
+/// them as a wildcard.
+pub const WIRE_SEGMENT_RESERVED_CHARS: &str = "/@*$#?";
+
+/// The first character of `segment` that a wire segment cannot hold
+/// ([`WIRE_SEGMENT_RESERVED_CHARS`]). The wire layer (`pmi::wire::Segment`)
+/// and the parse-time check of pairing `link_id`s both call this one
+/// definition, so the two cannot disagree on what reaches the wire.
+pub fn wire_segment_reserved_char(segment: &str) -> Option<char> {
+    segment
+        .chars()
+        .find(|c| WIRE_SEGMENT_RESERVED_CHARS.contains(*c))
+}
+
 /// Hyphen-to-underscore normalization applied to tag segments by the
 /// generator (module paths) and the wire format (keyexpr segments). The
 /// wire layer (`pmi::wire`) and the parse-time implements-collision check

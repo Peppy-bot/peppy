@@ -100,10 +100,28 @@ pub fn extract_tar(
     destination: &Path,
     origin: ArchiveOrigin,
 ) -> Result<(), String> {
+    extract_bounded_tar(
+        tar_stream,
+        archive_name,
+        destination,
+        origin,
+        origin.max_unpacked_bytes(),
+    )
+}
+
+/// Extracts `tar_stream` as [`extract_tar`] does, under the bound
+/// `max_unpacked_bytes` on the bytes that the stream gives.
+fn extract_bounded_tar(
+    tar_stream: impl Read,
+    archive_name: &str,
+    destination: &Path,
+    origin: ArchiveOrigin,
+    max_unpacked_bytes: u64,
+) -> Result<(), String> {
     let mut archive = Archive::new(BoundedReader {
         inner: tar_stream,
         read_bytes: 0,
-        max_bytes: origin.max_unpacked_bytes(),
+        max_bytes: max_unpacked_bytes,
     });
 
     let entries = archive
@@ -256,31 +274,47 @@ fn unsafe_path_error(archive_name: &str, entry_path: &Path) -> String {
     )
 }
 
+/// The raw USTAR encoder of the archive tests of this module and of its
+/// properties.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use zstd::stream::write::Encoder;
-
+pub(crate) mod test_support {
     /// Writes a NUL-terminated octal field (the USTAR numeric encoding).
     fn write_octal(field: &mut [u8], value: u64) {
         let digits = format!("{:0width$o}", value, width = field.len() - 1);
         field[..digits.len()].copy_from_slice(digits.as_bytes());
     }
 
-    /// Encodes a single regular-file USTAR entry, writing `name` straight into
-    /// the raw 100-byte name field. This bypasses `tar::Builder`, whose
-    /// `set_path` refuses a `..` component, so the extractor's own traversal
-    /// guard is what gets exercised. Returns the uncompressed tar bytes.
-    fn raw_tar(name: &str, data: &[u8]) -> Vec<u8> {
+    /// The length of the raw name and link name fields of a USTAR header.
+    pub(crate) const NAME_FIELD_BYTES: usize = 100;
+
+    /// The two zero blocks that mark the end of a tar stream.
+    pub(crate) const END_OF_ARCHIVE: [u8; 1024] = [0; 1024];
+
+    /// Encodes one USTAR entry of type `typeflag` and permission bits `mode`
+    /// with `data` padded to whole blocks, writing `name` and `link_name`
+    /// straight into their raw 100-byte fields. This bypasses `tar::Builder`,
+    /// whose `set_path` refuses a `..` component, so the extractor's own
+    /// traversal guard is what gets exercised.
+    pub(crate) fn raw_entry(
+        name: &str,
+        typeflag: u8,
+        mode: u32,
+        link_name: &str,
+        data: &[u8],
+    ) -> Vec<u8> {
+        assert!(
+            name.len() <= NAME_FIELD_BYTES && link_name.len() <= NAME_FIELD_BYTES,
+            "`{name}` and `{link_name}` fit the raw name fields"
+        );
         let mut header = [0u8; 512];
         header[..name.len()].copy_from_slice(name.as_bytes());
-        write_octal(&mut header[100..108], 0o644); // mode
+        write_octal(&mut header[100..108], u64::from(mode));
         write_octal(&mut header[108..116], 0); // uid
         write_octal(&mut header[116..124], 0); // gid
         write_octal(&mut header[124..136], data.len() as u64); // size
         write_octal(&mut header[136..148], 0); // mtime
-        header[156] = b'0'; // typeflag: regular file
+        header[156] = typeflag;
+        header[157..157 + link_name.len()].copy_from_slice(link_name.as_bytes());
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         // Checksum is computed with the checksum field read as ASCII spaces.
@@ -294,9 +328,28 @@ mod tests {
         if rem != 0 {
             out.resize(out.len() + (512 - rem), 0);
         }
-        // Two zero blocks mark end-of-archive.
-        out.resize(out.len() + 1024, 0);
         out
+    }
+}
+
+#[cfg(test)]
+mod properties;
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{END_OF_ARCHIVE, raw_entry};
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use zstd::stream::write::Encoder;
+
+    /// The uncompressed tar bytes of a single regular-file entry at `name`,
+    /// written by [`raw_entry`].
+    fn raw_tar(name: &str, data: &[u8]) -> Vec<u8> {
+        [
+            raw_entry(name, b'0', 0o644, "", data),
+            END_OF_ARCHIVE.to_vec(),
+        ]
+        .concat()
     }
 
     /// Compresses `tar_bytes` to a `.tar.zst` file at `archive_path`.
@@ -631,6 +684,55 @@ mod tests {
         let mut read = Vec::new();
         exact.read_to_end(&mut read).expect("the bound itself");
         assert_eq!(read.len(), 64);
+    }
+
+    /// A directory entry whose data reaches the bound of its origin: the
+    /// reader takes that data to reach the next header, so a node source and
+    /// the release archive of peppy refuse the stream, and the archive built
+    /// here extracts it.
+    #[test]
+    fn a_stream_past_the_bound_of_its_origin_is_refused() {
+        for (origin, size, refused) in [
+            (
+                ArchiveOrigin::NodeSource,
+                MAX_NODE_SOURCE_UNPACKED_BYTES,
+                true,
+            ),
+            (
+                ArchiveOrigin::PeppyRelease,
+                MAX_PEPPY_RELEASE_UNPACKED_BYTES,
+                true,
+            ),
+            (
+                ArchiveOrigin::BuiltHere,
+                MAX_NODE_SOURCE_UNPACKED_BYTES,
+                false,
+            ),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(EntryType::Directory);
+            header
+                .set_path("bin/")
+                .expect("a directory path for each origin");
+            header.set_mode(0o755);
+            header.set_size(size);
+            header.set_cksum();
+            let stream = header.as_bytes().as_slice().chain(std::io::repeat(0));
+            let tmp = tempfile::tempdir().expect("tempdir");
+
+            let extracted = extract_tar(stream, "huge.tar", tmp.path(), origin);
+
+            if refused {
+                let error = extracted.expect_err("the stream passes the bound");
+                assert!(
+                    error.contains(&format!("the archive unpacks to more than {size} bytes")),
+                    "{origin:?}: {error}"
+                );
+            } else {
+                extracted.unwrap_or_else(|error| panic!("{origin:?}: {error}"));
+                assert!(tmp.path().join("bin").is_dir(), "{origin:?}");
+            }
+        }
     }
 
     #[test]

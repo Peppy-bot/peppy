@@ -71,6 +71,8 @@ daemon-config = { workspace = true, features = ["test-support"] }
 log-export = { workspace = true, features = ["test-support"] }
 # The `test-support` items below for the crate's own integration tests.
 node-stack = { path = ".", features = ["test-support"] }
+# The property tests of the archive extraction and the dependency graph.
+hegeltest = { workspace = true }
 
 [features]
 # For tests, this crate's and downstream crates': `action_log::test_support`,

@@ -527,7 +527,7 @@ impl PreparedLauncher {
             },
             &stack.launcher.core_nodes,
         )?;
-        let launcher = copy::attach(stack.launcher, &copy)?;
+        let launcher = copy::attach(stack.launcher, &bare, &copy)?;
         let record = copy.record();
         let mut report = CompositionReport {
             selection: stack.selection.clone(),
