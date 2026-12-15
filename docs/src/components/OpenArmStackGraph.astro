@@ -28,221 +28,218 @@
  */
 ---
 
-<svg
-	class="stack-graph"
-	viewBox="0 -12 660 518"
-	role="img"
-	aria-label="Node graph of the openarm_simulation launcher with the mujoco option, drawn as a bimanual robot. alpha_commander_inst, the browser control panel, sits at the top and streams commands down to alpha_backbone_inst, the coordinator. The backbone holds four limb pairs with simulation_inst, the MuJoCo simulation at the base: an arm pair and a gripper pair per side, drawn as the arms running out along the shoulders and down into the simulation. alpha_init_inst on the spine joins the robot into the simulation and reports it ready up to the backbone. Each pair streams measured state back the other way, and the panel observes the four pairs on the backbone."
->
-	<defs>
-		<radialGradient id="sgHaloViolet" cx="50%" cy="50%" r="50%">
-			<stop offset="0%" style="stop-color: var(--graph-violet); stop-opacity: 0.32"></stop>
-			<stop offset="100%" style="stop-color: var(--graph-violet); stop-opacity: 0"></stop>
-		</radialGradient>
-		<radialGradient id="sgHaloOrange" cx="50%" cy="50%" r="50%">
-			<stop offset="0%" style="stop-color: var(--graph-orange); stop-opacity: 0.32"></stop>
-			<stop offset="100%" style="stop-color: var(--graph-orange); stop-opacity: 0"></stop>
-		</radialGradient>
-		<radialGradient id="sgHaloGreen" cx="50%" cy="50%" r="50%">
-			<stop offset="0%" style="stop-color: var(--graph-green); stop-opacity: 0.32"></stop>
-			<stop offset="100%" style="stop-color: var(--graph-green); stop-opacity: 0"></stop>
-		</radialGradient>
-		<radialGradient id="sgHaloBlue" cx="50%" cy="50%" r="50%">
-			<stop offset="0%" style="stop-color: var(--graph-blue); stop-opacity: 0.32"></stop>
-			<stop offset="100%" style="stop-color: var(--graph-blue); stop-opacity: 0"></stop>
-		</radialGradient>
-
-		<marker id="sgArrowCommand" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-			<polygon points="0 0, 10 3.5, 0 7" style="fill: var(--graph-orange-soft)"></polygon>
-		</marker>
-		<marker id="sgArrowReady" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-			<polygon points="0 0, 10 3.5, 0 7" style="fill: var(--graph-green-soft)"></polygon>
-		</marker>
-		<marker id="sgArrowEngine" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-			<polygon points="0 0, 10 3.5, 0 7" style="fill: var(--graph-blue-soft)"></polygon>
-		</marker>
-	</defs>
-
-	<!-- Faint chassis behind the nodes: head housing, spine, torso plate,
-	     shoulder beam, and a forearm on each side between its two pairs. The
-	     limbs stand wide enough for alpha_init_inst's label to clear the inner
-	     pair on its side. -->
-	<g class="stack-graph__chassis" fill="none">
-		<rect x="276" y="2" width="108" height="108" rx="26" stroke-width="2"></rect>
-		<line x1="330" y1="112" x2="330" y2="424" stroke-width="14" stroke-linecap="round"></line>
-		<line x1="156" y1="250" x2="504" y2="250" stroke-width="16" stroke-linecap="round"></line>
-		<line x1="172" y1="250" x2="172" y2="352" stroke-width="13" stroke-linecap="round"></line>
-		<line x1="488" y1="250" x2="488" y2="352" stroke-width="13" stroke-linecap="round"></line>
-		<rect x="294" y="124" width="72" height="72" rx="16" stroke-width="2"></rect>
-	</g>
-
-	<!-- Command path: the panel's targets down to the backbone. -->
-	<g class="stack-graph__links stack-graph__links--command">
-		<line x1="330" y1="88" x2="330" y2="124"></line>
-	</g>
-
-	<!-- Readiness: the initializer reports the robot ready up to the backbone. -->
-	<g class="stack-graph__links stack-graph__links--ready">
-		<line x1="330" y1="268" x2="330" y2="196"></line>
-	</g>
-
-	<!-- Engine links: the initializer's join straight down the spine, and the
-	     backbone's four limb pairs out along the shoulders and down into the
-	     engine, the arm pair outside its side's gripper pair. -->
-	<g class="stack-graph__links stack-graph__links--engine">
-		<line x1="330" y1="332" x2="330" y2="392"></line>
-		<path d="M306,175 C248,195 162,205 162,250 L162,352 C162,396 232,418 302,419"></path>
-		<path d="M314,184 C266,204 182,212 182,256 L182,346 C182,380 262,382 314,401"></path>
-		<path d="M354,175 C412,195 498,205 498,250 L498,352 C498,396 428,418 358,419"></path>
-		<path d="M346,184 C394,204 478,212 478,256 L478,346 C478,380 398,382 346,401"></path>
-	</g>
-
-	<!-- alpha_commander_inst: the browser control panel -->
-	<g class="stack-graph__node stack-graph__node--violet" transform="translate(330 56)">
-		<g class="stack-graph__float" style="--bob-dur: 2.9s">
-			<circle class="stack-graph__halo" r="36" fill="url(#sgHaloViolet)"></circle>
-			<circle class="stack-graph__disc" r="28"></circle>
-			<g class="stack-graph__icon">
-				<rect x="-12" y="-10" width="24" height="20" rx="2.5"></rect>
-				<path d="M-12,-4.5 H12"></path>
-				<circle class="stack-graph__icon-fill" cx="-9" cy="-7.3" r="1"></circle>
-				<path class="stack-graph__icon-dim" d="M-8,1 H8 M-8,6 H8"></path>
-				<circle class="stack-graph__icon-fill stack-graph__slider" cx="-3" cy="1" r="2"></circle>
-				<circle
-					class="stack-graph__icon-fill stack-graph__slider stack-graph__slider--b"
-					cx="4"
-					cy="6"
-					r="2"></circle>
-			</g>
-		</g>
-		<text class="stack-graph__label" y="-46" text-anchor="middle">alpha_commander_inst</text>
-	</g>
-
-	<!-- alpha_backbone_inst: the coordinator running the self-collision governor -->
-	<g class="stack-graph__node stack-graph__node--orange" transform="translate(330 160)">
-		<g class="stack-graph__float" style="--bob-dur: 2.5s; --bob-delay: 0.4s">
-			<circle class="stack-graph__halo" r="36" fill="url(#sgHaloOrange)" style="--halo-delay: 0.5s"
-			></circle>
-			<circle class="stack-graph__disc" r="28"></circle>
-			<g class="stack-graph__icon">
-				<rect x="-8" y="-10" width="16" height="20" rx="1.5"></rect>
-				<path d="M-12,-6 H-8 M-12,-2 H-8 M-12,2 H-8 M-12,6 H-8"></path>
-				<path d="M8,-6 H12 M8,-2 H12 M8,2 H12 M8,6 H12"></path>
-				<circle cx="0" cy="-5.5" r="2"></circle>
-				<circle class="stack-graph__icon-fill stack-graph__blink" cx="0" cy="3.5" r="1.6"></circle>
-			</g>
-		</g>
-		<text class="stack-graph__label" x="42" y="4" text-anchor="start">alpha_backbone_inst</text>
-	</g>
-
-	<!-- alpha_init_inst: joins the robot into the simulation, ready once every limb stands -->
-	<g class="stack-graph__node stack-graph__node--green" transform="translate(330 300)">
-		<g class="stack-graph__float" style="--bob-dur: 3.1s; --bob-delay: 0.8s">
-			<circle class="stack-graph__halo" r="36" fill="url(#sgHaloGreen)" style="--halo-delay: 1.4s"
-			></circle>
-			<circle class="stack-graph__disc" r="28"></circle>
-			<g class="stack-graph__icon">
-				<circle cx="0" cy="0" r="9"></circle>
-				<path d="M-4.4,0.2 L-1.4,3.4 L4.8,-3.6" stroke-width="1.8" stroke-linejoin="round"></path>
-				<circle class="stack-graph__icon-fill stack-graph__tick" cx="0" cy="-13" r="1.7"></circle>
-				<circle
-					class="stack-graph__icon-fill stack-graph__tick"
-					cx="13"
-					cy="0"
-					r="1.7"
-					style="--tick-delay: 0.35s"></circle>
-				<circle
-					class="stack-graph__icon-fill stack-graph__tick"
-					cx="0"
-					cy="13"
-					r="1.7"
-					style="--tick-delay: 0.7s"></circle>
-				<circle
-					class="stack-graph__icon-fill stack-graph__tick"
-					cx="-13"
-					cy="0"
-					r="1.7"
-					style="--tick-delay: 1.05s"></circle>
-			</g>
-		</g>
-		<text class="stack-graph__label" x="42" y="4" text-anchor="start">alpha_init_inst</text>
-	</g>
-
-	<!-- simulation_inst: the MuJoCo simulation the robot stands in -->
-	<g class="stack-graph__node stack-graph__node--blue" transform="translate(330 424)">
-		<g class="stack-graph__float" style="--bob-dur: 3.4s; --bob-delay: 0.3s">
-			<circle class="stack-graph__halo" r="36" fill="url(#sgHaloBlue)" style="--halo-delay: 0.2s"
-			></circle>
-			<circle class="stack-graph__disc" r="28"></circle>
-			<g class="stack-graph__icon">
-				<path d="M0,-11.5 L10,-5.8 L10,5.8 L0,11.5 L-10,5.8 L-10,-5.8 Z" stroke-linejoin="round"
-				></path>
-				<path d="M0,0 V-11.5 M0,0 L10,5.8 M0,0 L-10,5.8" stroke-width="1.2"></path>
-				<circle class="stack-graph__icon-fill stack-graph__particle" cx="0" cy="-6.5" r="1.5"
-				></circle>
-			</g>
-		</g>
-		<text class="stack-graph__label" y="48" text-anchor="middle">simulation_inst</text>
-	</g>
-
-	<!-- Legend. Each class carries its own dash pattern as well as its own color,
-	     so the three link kinds stay apart without relying on hue. -->
-	<g class="stack-graph__legend">
-		<g class="stack-graph__links stack-graph__links--command">
-			<line x1="18" y1="22" x2="44" y2="22"></line>
-		</g>
-		<text x="52" y="26">commands</text>
-		<g class="stack-graph__links stack-graph__links--ready">
-			<line x1="18" y1="44" x2="44" y2="44"></line>
-		</g>
-		<text x="52" y="48">readiness</text>
-		<g class="stack-graph__links stack-graph__links--engine">
-			<line x1="18" y1="66" x2="44" y2="66"></line>
-		</g>
-		<text x="52" y="70">engine links</text>
-	</g>
-
-	<text class="stack-graph__caption" x="330" y="492" text-anchor="middle"
-		>Each limb pair streams measured state back the other way; the panel observes the four
-		pairs on the backbone.</text
+<div class="stack-graph-frame">
+	<svg
+		class="stack-graph"
+		viewBox="0 -12 660 518"
+		role="img"
+		aria-label="Node graph of the openarm_simulation launcher with the mujoco option, drawn as a bimanual robot. alpha_commander_inst, the browser control panel, sits at the top and streams commands down to alpha_backbone_inst, the coordinator. The backbone holds four limb pairs with simulation_inst, the MuJoCo simulation at the base: an arm pair and a gripper pair per side, drawn as the arms running out along the shoulders and down into the simulation. alpha_init_inst on the spine joins the robot into the simulation and reports it ready up to the backbone. Each pair streams measured state back the other way, and the panel observes the four pairs on the backbone."
 	>
-</svg>
+		<defs>
+			<radialGradient id="sgHaloViolet" cx="50%" cy="50%" r="50%">
+				<stop offset="0%" style="stop-color: var(--graph-violet); stop-opacity: 0.32"></stop>
+				<stop offset="100%" style="stop-color: var(--graph-violet); stop-opacity: 0"></stop>
+			</radialGradient>
+			<radialGradient id="sgHaloOrange" cx="50%" cy="50%" r="50%">
+				<stop offset="0%" style="stop-color: var(--graph-orange); stop-opacity: 0.32"></stop>
+				<stop offset="100%" style="stop-color: var(--graph-orange); stop-opacity: 0"></stop>
+			</radialGradient>
+			<radialGradient id="sgHaloGreen" cx="50%" cy="50%" r="50%">
+				<stop offset="0%" style="stop-color: var(--graph-green); stop-opacity: 0.32"></stop>
+				<stop offset="100%" style="stop-color: var(--graph-green); stop-opacity: 0"></stop>
+			</radialGradient>
+			<radialGradient id="sgHaloBlue" cx="50%" cy="50%" r="50%">
+				<stop offset="0%" style="stop-color: var(--graph-blue); stop-opacity: 0.32"></stop>
+				<stop offset="100%" style="stop-color: var(--graph-blue); stop-opacity: 0"></stop>
+			</radialGradient>
+
+			<marker id="sgArrowCommand" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+				<polygon points="0 0, 10 3.5, 0 7" style="fill: var(--graph-orange-soft)"></polygon>
+			</marker>
+			<marker id="sgArrowReady" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+				<polygon points="0 0, 10 3.5, 0 7" style="fill: var(--graph-green-soft)"></polygon>
+			</marker>
+			<marker id="sgArrowEngine" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+				<polygon points="0 0, 10 3.5, 0 7" style="fill: var(--graph-blue-soft)"></polygon>
+			</marker>
+		</defs>
+
+		<!-- Faint chassis behind the nodes: head housing, spine, torso plate,
+		     shoulder beam, and a forearm on each side between its two pairs. The
+		     limbs stand wide enough for alpha_init_inst's label to clear the inner
+		     pair on its side. -->
+		<g class="stack-graph__chassis" fill="none">
+			<rect x="276" y="2" width="108" height="108" rx="26" stroke-width="2"></rect>
+			<line x1="330" y1="112" x2="330" y2="424" stroke-width="14" stroke-linecap="round"></line>
+			<line x1="156" y1="250" x2="504" y2="250" stroke-width="16" stroke-linecap="round"></line>
+			<line x1="172" y1="250" x2="172" y2="352" stroke-width="13" stroke-linecap="round"></line>
+			<line x1="488" y1="250" x2="488" y2="352" stroke-width="13" stroke-linecap="round"></line>
+			<rect x="294" y="124" width="72" height="72" rx="16" stroke-width="2"></rect>
+		</g>
+
+		<!-- Command path: the panel's targets down to the backbone. -->
+		<g class="stack-graph__links stack-graph__links--command">
+			<line x1="330" y1="88" x2="330" y2="124"></line>
+		</g>
+
+		<!-- Readiness: the initializer reports the robot ready up to the backbone. -->
+		<g class="stack-graph__links stack-graph__links--ready">
+			<line x1="330" y1="268" x2="330" y2="196"></line>
+		</g>
+
+		<!-- Engine links: the initializer's join straight down the spine, and the
+		     backbone's four limb pairs out along the shoulders and down into the
+		     engine, the arm pair outside its side's gripper pair. -->
+		<g class="stack-graph__links stack-graph__links--engine">
+			<line x1="330" y1="332" x2="330" y2="392"></line>
+			<path d="M306,175 C248,195 162,205 162,250 L162,352 C162,396 232,418 302,419"></path>
+			<path d="M314,184 C266,204 182,212 182,256 L182,346 C182,380 262,382 314,401"></path>
+			<path d="M354,175 C412,195 498,205 498,250 L498,352 C498,396 428,418 358,419"></path>
+			<path d="M346,184 C394,204 478,212 478,256 L478,346 C478,380 398,382 346,401"></path>
+		</g>
+
+		<!-- alpha_commander_inst: the browser control panel -->
+		<g class="stack-graph__node stack-graph__node--violet" transform="translate(330 56)">
+			<g class="stack-graph__float" style="--bob-dur: 2.9s">
+				<circle class="stack-graph__halo" r="36" fill="url(#sgHaloViolet)"></circle>
+				<circle class="stack-graph__disc" r="28"></circle>
+				<g class="stack-graph__icon">
+					<rect x="-12" y="-10" width="24" height="20" rx="2.5"></rect>
+					<path d="M-12,-4.5 H12"></path>
+					<circle class="stack-graph__icon-fill" cx="-9" cy="-7.3" r="1"></circle>
+					<path class="stack-graph__icon-dim" d="M-8,1 H8 M-8,6 H8"></path>
+					<circle class="stack-graph__icon-fill stack-graph__slider" cx="-3" cy="1" r="2"></circle>
+					<circle
+						class="stack-graph__icon-fill stack-graph__slider stack-graph__slider--b"
+						cx="4"
+						cy="6"
+						r="2"></circle>
+				</g>
+			</g>
+			<text class="stack-graph__label" y="-46" text-anchor="middle">alpha_commander_inst</text>
+		</g>
+
+		<!-- alpha_backbone_inst: the coordinator running the self-collision governor -->
+		<g class="stack-graph__node stack-graph__node--orange" transform="translate(330 160)">
+			<g class="stack-graph__float" style="--bob-dur: 2.5s; --bob-delay: 0.4s">
+				<circle class="stack-graph__halo" r="36" fill="url(#sgHaloOrange)" style="--halo-delay: 0.5s"
+				></circle>
+				<circle class="stack-graph__disc" r="28"></circle>
+				<g class="stack-graph__icon">
+					<rect x="-8" y="-10" width="16" height="20" rx="1.5"></rect>
+					<path d="M-12,-6 H-8 M-12,-2 H-8 M-12,2 H-8 M-12,6 H-8"></path>
+					<path d="M8,-6 H12 M8,-2 H12 M8,2 H12 M8,6 H12"></path>
+					<circle cx="0" cy="-5.5" r="2"></circle>
+					<circle class="stack-graph__icon-fill stack-graph__blink" cx="0" cy="3.5" r="1.6"></circle>
+				</g>
+			</g>
+			<text class="stack-graph__label" x="42" y="4" text-anchor="start">alpha_backbone_inst</text>
+		</g>
+
+		<!-- alpha_init_inst: joins the robot into the simulation, ready once every limb stands -->
+		<g class="stack-graph__node stack-graph__node--green" transform="translate(330 300)">
+			<g class="stack-graph__float" style="--bob-dur: 3.1s; --bob-delay: 0.8s">
+				<circle class="stack-graph__halo" r="36" fill="url(#sgHaloGreen)" style="--halo-delay: 1.4s"
+				></circle>
+				<circle class="stack-graph__disc" r="28"></circle>
+				<g class="stack-graph__icon">
+					<circle cx="0" cy="0" r="9"></circle>
+					<path d="M-4.4,0.2 L-1.4,3.4 L4.8,-3.6" stroke-width="1.8" stroke-linejoin="round"></path>
+					<circle class="stack-graph__icon-fill stack-graph__tick" cx="0" cy="-13" r="1.7"></circle>
+					<circle
+						class="stack-graph__icon-fill stack-graph__tick"
+						cx="13"
+						cy="0"
+						r="1.7"
+						style="--tick-delay: 0.35s"></circle>
+					<circle
+						class="stack-graph__icon-fill stack-graph__tick"
+						cx="0"
+						cy="13"
+						r="1.7"
+						style="--tick-delay: 0.7s"></circle>
+					<circle
+						class="stack-graph__icon-fill stack-graph__tick"
+						cx="-13"
+						cy="0"
+						r="1.7"
+						style="--tick-delay: 1.05s"></circle>
+				</g>
+			</g>
+			<text class="stack-graph__label" x="42" y="4" text-anchor="start">alpha_init_inst</text>
+		</g>
+
+		<!-- simulation_inst: the MuJoCo simulation the robot stands in -->
+		<g class="stack-graph__node stack-graph__node--blue" transform="translate(330 424)">
+			<g class="stack-graph__float" style="--bob-dur: 3.4s; --bob-delay: 0.3s">
+				<circle class="stack-graph__halo" r="36" fill="url(#sgHaloBlue)" style="--halo-delay: 0.2s"
+				></circle>
+				<circle class="stack-graph__disc" r="28"></circle>
+				<g class="stack-graph__icon">
+					<path d="M0,-11.5 L10,-5.8 L10,5.8 L0,11.5 L-10,5.8 L-10,-5.8 Z" stroke-linejoin="round"
+					></path>
+					<path d="M0,0 V-11.5 M0,0 L10,5.8 M0,0 L-10,5.8" stroke-width="1.2"></path>
+					<circle class="stack-graph__icon-fill stack-graph__particle" cx="0" cy="-6.5" r="1.5"
+					></circle>
+				</g>
+			</g>
+			<text class="stack-graph__label" y="48" text-anchor="middle">simulation_inst</text>
+		</g>
+
+		<!-- Legend. Each class carries its own dash pattern as well as its own color,
+		     so the three link kinds stay apart without relying on hue. -->
+		<g class="stack-graph__legend">
+			<g class="stack-graph__links stack-graph__links--command">
+				<line x1="18" y1="22" x2="44" y2="22"></line>
+			</g>
+			<text x="52" y="26">commands</text>
+			<g class="stack-graph__links stack-graph__links--ready">
+				<line x1="18" y1="44" x2="44" y2="44"></line>
+			</g>
+			<text x="52" y="48">readiness</text>
+			<g class="stack-graph__links stack-graph__links--engine">
+				<line x1="18" y1="66" x2="44" y2="66"></line>
+			</g>
+			<text x="52" y="70">engine links</text>
+		</g>
+
+		<text class="stack-graph__caption" x="330" y="492" text-anchor="middle"
+			>Each limb pair streams measured state back the other way; the panel observes the four
+			pairs on the backbone.</text
+		>
+	</svg>
+	<label class="stack-graph__pause" data-pagefind-ignore>
+		<input type="checkbox" class="stack-graph__pause-input" />
+		Pause animation
+	</label>
+</div>
 
 <style>
+	.stack-graph-frame {
+		display: grid;
+		gap: 0.5rem;
+	}
+
 	.stack-graph {
 		display: block;
 		width: 100%;
 		height: auto;
 
-		--graph-surface: #111a2e;
-		--graph-chassis: #5c6a86;
-		--graph-label: #94a2bd;
-		--graph-violet: #8b5cf6;
-		--graph-violet-soft: #a78bfa;
-		--graph-orange: #f97316;
-		--graph-orange-soft: #fb923c;
-		--graph-green: #22c55e;
-		--graph-green-soft: #4ade80;
-		--graph-blue: #3b82f6;
-		--graph-blue-soft: #60a5fa;
-	}
-
-	/* Light mode needs the darker end of each ramp to stay readable on the pale
-	   page background, and a light disc fill so the icons keep their contrast. */
-	:global([data-theme='light']) .stack-graph {
-		/* White, not the page background: the graph also sits inside a note aside,
-		   whose tint would otherwise show the disc as a muddy gray. */
-		--graph-surface: #ffffff;
-		--graph-chassis: #94a2bd;
-		--graph-label: #5c6a86;
-		--graph-violet: #7c3aed;
-		--graph-violet-soft: #6d28d9;
-		--graph-orange: #ea580c;
-		--graph-orange-soft: #c2410c;
-		--graph-green: #16a34a;
-		--graph-green-soft: #15803d;
-		--graph-blue: #2563eb;
-		--graph-blue-soft: #1d4ed8;
+		/* The node discs use the Assembly panel colour, not the page: the graph
+		   sits inside a note aside, whose tint would show the disc as a muddy gray.
+		   Each hue takes the darker end of its ramp in light mode to stay readable
+		   on the pale surface. */
+		--graph-surface: light-dark(#fcfdfa, #1b1e1b);
+		--graph-chassis: light-dark(#8a9087, #7d837a);
+		--graph-label: light-dark(#565c55, #b6bcb3);
+		--graph-violet: light-dark(#7c3aed, #8b5cf6);
+		--graph-violet-soft: light-dark(#6d28d9, #a78bfa);
+		--graph-orange: light-dark(#ea580c, #f97316);
+		--graph-orange-soft: light-dark(#c2410c, #fb923c);
+		--graph-green: light-dark(#16a34a, #22c55e);
+		--graph-green-soft: light-dark(#15803d, #4ade80);
+		--graph-blue: light-dark(#2563eb, #3b82f6);
+		--graph-blue-soft: light-dark(#1d4ed8, #60a5fa);
 	}
 
 	.stack-graph__chassis {
@@ -255,7 +252,6 @@
 		fill: none;
 		stroke-width: 2;
 		stroke-linecap: round;
-		animation: sg-flow var(--flow-dur, 1.1s) linear infinite;
 	}
 
 	@keyframes sg-flow {
@@ -353,7 +349,7 @@
 
 	.stack-graph__label {
 		fill: var(--graph-label);
-		font-family: var(--font-mono, ui-monospace, monospace);
+		font-family: var(--__sl-font-mono);
 		font-size: 11px;
 	}
 
@@ -373,13 +369,6 @@
 		fill-opacity: 0.8;
 	}
 
-	/* Nodes drift, halos breathe, and a few icon details tick over, all on
-	   staggered timings so the graph never pulses in lockstep. */
-	.stack-graph__float {
-		animation: sg-bob var(--bob-dur, 2.6s) ease-in-out infinite;
-		animation-delay: var(--bob-delay, 0s);
-	}
-
 	@keyframes sg-bob {
 		0%,
 		100% {
@@ -388,11 +377,6 @@
 		50% {
 			transform: translateY(-3px);
 		}
-	}
-
-	.stack-graph__halo {
-		animation: sg-halo 3.2s ease-in-out infinite;
-		animation-delay: var(--halo-delay, 0s);
 	}
 
 	@keyframes sg-halo {
@@ -405,15 +389,6 @@
 		}
 	}
 
-	.stack-graph__slider {
-		animation: sg-slide 3.6s ease-in-out infinite;
-	}
-
-	.stack-graph__slider--b {
-		animation-duration: 4.4s;
-		animation-direction: reverse;
-	}
-
 	@keyframes sg-slide {
 		0%,
 		100% {
@@ -424,10 +399,6 @@
 		}
 	}
 
-	.stack-graph__blink {
-		animation: sg-blink 1.4s ease-in-out infinite;
-	}
-
 	@keyframes sg-blink {
 		0%,
 		100% {
@@ -436,12 +407,6 @@
 		50% {
 			opacity: 0.25;
 		}
-	}
-
-	/* One tick per limb, lighting up in turn: the initializer waiting on the simulation to stand all four. */
-	.stack-graph__tick {
-		animation: sg-tick 1.4s ease-in-out infinite;
-		animation-delay: var(--tick-delay, 0s);
 	}
 
 	@keyframes sg-tick {
@@ -455,10 +420,6 @@
 		}
 	}
 
-	.stack-graph__particle {
-		animation: sg-drift 2.8s ease-in-out infinite;
-	}
-
 	@keyframes sg-drift {
 		0%,
 		100% {
@@ -469,11 +430,72 @@
 		}
 	}
 
+	/* Motion is opt-in: nodes drift, halos breathe, links flow and a few icon
+	   details tick over, all on staggered timings so the graph never pulses in
+	   lockstep. The animation loops, so the checkbox under the graph pauses it
+	   (WCAG 2.2.2); with reduced motion there is nothing to pause. */
+	@media (prefers-reduced-motion: no-preference) {
+		.stack-graph__links line,
+		.stack-graph__links path {
+			animation: sg-flow var(--flow-dur, 1.1s) linear infinite;
+		}
+		.stack-graph__float {
+			animation: sg-bob var(--bob-dur, 2.6s) ease-in-out infinite;
+			animation-delay: var(--bob-delay, 0s);
+		}
+		.stack-graph__halo {
+			animation: sg-halo 3.2s ease-in-out infinite;
+			animation-delay: var(--halo-delay, 0s);
+		}
+		.stack-graph__slider {
+			animation: sg-slide 3.6s ease-in-out infinite;
+		}
+		.stack-graph__slider--b {
+			animation-duration: 4.4s;
+			animation-direction: reverse;
+		}
+		.stack-graph__blink {
+			animation: sg-blink 1.4s ease-in-out infinite;
+		}
+		/* One tick per limb, lighting up in turn: the initializer waiting on
+		   the simulation to stand all four. */
+		.stack-graph__tick {
+			animation: sg-tick 1.4s ease-in-out infinite;
+			animation-delay: var(--tick-delay, 0s);
+		}
+		.stack-graph__particle {
+			animation: sg-drift 2.8s ease-in-out infinite;
+		}
+		.stack-graph-frame:has(.stack-graph__pause-input:checked) .stack-graph * {
+			animation-play-state: paused;
+		}
+	}
+
+	.stack-graph__pause {
+		display: inline-flex;
+		justify-self: end;
+		align-items: center;
+		gap: 0.5rem;
+		min-block-size: 1.5rem;
+		color: var(--sl-color-gray-3);
+		font-family: var(--__sl-font-mono);
+		font-size: var(--sl-text-xs);
+		cursor: pointer;
+	}
+
+	.stack-graph__pause-input {
+		inline-size: 1rem;
+		block-size: 1rem;
+		margin: 0;
+	}
+
+	.stack-graph__pause-input:focus-visible {
+		outline-offset: 2px;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.stack-graph *,
-		.stack-graph *::before,
-		.stack-graph *::after {
-			animation: none !important;
+		.stack-graph__pause {
+			display: none;
 		}
 	}
 </style>

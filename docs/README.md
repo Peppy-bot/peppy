@@ -42,6 +42,10 @@ All commands are run from the root of the project, from a terminal:
 | `npx astro dev --host 0.0.0.0 --port 4321`    | Starts dev server on LAN                         |
 | `npm run build`                               | Build your production site to `./dist/`          |
 | `npm run preview`                             | Preview your build locally, before deploying     |
+| `npm run check`                               | Type-checks the site and its components          |
+| `npm test`                                    | Runs the unit tests of `src/lib`                 |
+| `npm run test:browser`                        | Runs the browser tests of `tests/browser` against the build (run `npm run build` and `npx playwright install` first) |
+| `npm run test:browser -- --update-snapshots`  | Rewrites the visual baselines after an intended change of look |
 | `npm run astro ...`                           | Run CLI commands like `astro add`, `astro check` |
 | `npm run astro -- --help`                     | Get help using the Astro CLI                     |
 

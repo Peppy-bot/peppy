@@ -1,0 +1,367 @@
+/* Assembly content: Markdown elements, Starlight content components and
+   Expressive Code frames. */
+
+/* Section headings sit under a thin rule, like the sections of a sheet. The
+   rule goes on the anchor-link wrapper when there is one, because the heading
+   inside it is inline. */
+.sl-markdown-content
+	:is(.sl-heading-wrapper.level-h2, h2:not(.sl-heading-wrapper > h2)):not(
+		:where(.not-content *, .starlight-aside *, .sl-steps *)
+	) {
+	padding-block-start: 0.75rem;
+	border-block-start: 1px solid var(--peppy-border);
+}
+
+/* Inline code and keys. font-size-adjust gives inline code the x-height of
+   IBM Plex Sans (0.516 of the em), so a mono word sits level with the prose
+   around it; without support, a smaller size approximates it. */
+.sl-markdown-content code:not(:where(.not-content *)) {
+	border-radius: 0;
+	font-size: 1em;
+	font-size-adjust: 0.516;
+}
+@supports not (font-size-adjust: 0.516) {
+	.sl-markdown-content code:not(:where(.not-content *)) {
+		font-size: 0.9375em;
+	}
+}
+.sl-markdown-content pre code:not(:where(.not-content *)) {
+	border: 0;
+}
+.sl-markdown-content kbd:not(:where(.not-content *)) {
+	padding: 0.0625rem 0.375rem;
+	border: 1px solid var(--peppy-control-border);
+	border-block-end-width: 2px;
+	background-color: var(--peppy-panel);
+	font-family: var(--__sl-font-mono);
+	font-size: 0.875em;
+}
+
+.sl-markdown-content blockquote:not(:where(.not-content *)) {
+	border-inline-start: 3px solid var(--peppy-border);
+	color: var(--peppy-text-secondary);
+}
+
+.sl-markdown-content img:not(:where(.not-content *)) {
+	border: 1px solid var(--peppy-border);
+}
+
+/* Tables. Each Markdown table sits in a focusable, labelled scroll region
+   (see src/lib/rehypeScrollableTables.mjs), so a wide table scrolls on its own
+   instead of widening the page, and keyboard users can scroll it. */
+.sl-markdown-content .table-scroll:not(:where(.not-content *)) {
+	overflow-x: auto;
+	max-inline-size: 100%;
+	border: 1px solid var(--peppy-border);
+	background-color: var(--peppy-panel);
+}
+.sl-markdown-content .table-scroll:focus-visible {
+	outline-offset: 2px;
+}
+.sl-markdown-content .table-scroll table:not(:where(.not-content *)) {
+	display: table;
+	inline-size: 100%;
+	overflow: visible;
+	border-collapse: collapse;
+}
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+	border-block-end: 1px solid var(--peppy-border);
+	padding: 0.5rem 0.75rem;
+}
+.sl-markdown-content :is(th:first-child, td:first-child):not(:where(.not-content *)) {
+	padding-inline-start: 0.75rem;
+}
+.sl-markdown-content :is(th:last-child, td:last-child):not(:where(.not-content *)) {
+	padding-inline-end: 0.75rem;
+}
+.sl-markdown-content tbody tr:last-child td:not(:where(.not-content *)) {
+	border-block-end: 0;
+}
+.sl-markdown-content th:not(:where(.not-content *)) {
+	background-color: var(--peppy-inset);
+	color: var(--peppy-text);
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	white-space: nowrap;
+}
+/* Identifiers in a header keep their case: field names, platform strings
+   and values are case-sensitive. */
+.sl-markdown-content th code:not(:where(.not-content *)) {
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+/* Asides: square, a status rule on the start edge, a title set as a label.
+   Tips are green, the colour readers associate with a hint. */
+.sl-markdown-content .starlight-aside {
+	border: 1px solid color-mix(in srgb, var(--sl-color-asides-border) 35%, transparent);
+	border-inline-start: 4px solid var(--sl-color-asides-border);
+	border-radius: 0;
+}
+.starlight-aside--tip {
+	--sl-color-asides-text-accent: var(--sl-color-green-high);
+	--sl-color-asides-border: var(--sl-color-green);
+	background-color: var(--sl-color-green-low);
+}
+.starlight-aside__title {
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-sm);
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.starlight-aside__icon {
+	font-size: 1.25em;
+}
+
+/* Disclosure blocks (`<details>`). */
+.sl-markdown-content details:not(:where(.not-content *)) {
+	border: 1px solid var(--peppy-border);
+	padding: 0 1rem;
+	background-color: var(--peppy-panel);
+}
+.sl-markdown-content details:not([open]):hover:not(:where(.not-content *)),
+.sl-markdown-content details:has(> summary:hover):not(:where(.not-content *)) {
+	border-color: var(--peppy-control-border);
+}
+.sl-markdown-content summary:not(:where(.not-content *)) {
+	margin-inline: -1rem;
+	padding: 0.75rem 1rem;
+}
+.sl-markdown-content summary:not(:where(.not-content *)):focus-visible {
+	outline-offset: -2px;
+}
+.sl-markdown-content details[open] > summary:not(:where(.not-content *)) {
+	margin-block-end: 1rem;
+	border-block-end: 1px solid var(--peppy-border);
+}
+.sl-markdown-content details:not(:where(.not-content *)) > :last-child:not(summary) {
+	margin-block-end: 1rem;
+}
+.sl-markdown-content .starlight-aside details:not(:where(.not-content *)) {
+	background-color: transparent;
+}
+
+/* Tabs. The selected tab is marked by a border underline (kept in forced
+   colours, unlike a box-shadow), its weight and aria-selected. */
+starlight-tabs [role='tablist'] {
+	border-block-end: 1px solid var(--peppy-border);
+}
+starlight-tabs .tab > [role='tab'] {
+	position: relative;
+	box-shadow: none;
+	color: var(--peppy-text-secondary);
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-sm);
+}
+starlight-tabs .tab > [role='tab']:hover {
+	color: var(--peppy-text);
+}
+starlight-tabs .tab [role='tab'][aria-selected='true'] {
+	color: var(--peppy-text);
+	font-weight: 700;
+}
+starlight-tabs .tab [role='tab'][aria-selected='true']::after {
+	content: '';
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: -1px;
+	border-block-end: 3px solid var(--peppy-action);
+}
+@media (forced-colors: active) {
+	starlight-tabs .tab [role='tab'][aria-selected='true']::after {
+		border-block-end-color: Highlight;
+	}
+}
+starlight-tabs [role='tabpanel']:focus-visible {
+	outline-offset: 4px;
+}
+
+/* Steps: square numbered markers in the mono face. */
+.sl-steps > li::before {
+	border-radius: 0;
+	background-color: var(--peppy-panel);
+	box-shadow: inset 0 0 0 1px var(--peppy-control-border);
+	color: var(--peppy-text);
+	font-family: var(--__sl-font-mono);
+	font-weight: 700;
+}
+.sl-steps > li::after {
+	background-color: var(--peppy-border);
+}
+@media (forced-colors: active) {
+	.sl-steps > li::before {
+		border: 1px solid CanvasText;
+	}
+}
+
+/* Expressive Code frames. Square corners and colours come from ec.config.mjs;
+   bare terminal frames drop their empty title bar, which only reserves space.
+   The bar is collapsed rather than removed so its screen-reader label stays. */
+.expressive-code .frame.is-terminal:not(.has-title) .header {
+	height: 0;
+	padding: 0;
+	border: none;
+}
+.expressive-code .frame.is-terminal:not(.has-title) .header::before,
+.expressive-code .frame.is-terminal:not(.has-title) .header::after {
+	display: none;
+}
+.expressive-code .frame.is-terminal:not(.has-title) pre {
+	border-block-start: var(--ec-brdWd) solid var(--ec-brdCol);
+}
+.expressive-code pre:focus-visible {
+	outline-offset: -2px;
+}
+
+/* Copy button (src/lib/expressiveCodeCopyButton.mjs). On devices with hover
+   it overlays the top end corner and appears on hover or focus; on touch
+   devices it stays visible in a column beside the code so it covers nothing.
+   It is hidden with opacity only, so it stays in the tab order and the
+   accessibility tree. */
+.peppy-copy {
+	position: relative;
+	direction: ltr;
+	unicode-bidi: isolate;
+}
+/* Shown once the client script runs, so it never shows a dead button. */
+:root:not([data-copy-ready]) .peppy-copy {
+	display: none;
+}
+.peppy-copy__button {
+	display: grid;
+	place-items: center;
+	min-inline-size: 2.75rem;
+	min-block-size: 2.75rem;
+	padding: 0;
+	border: 1px solid var(--peppy-control-border);
+	border-radius: 0;
+	background-color: color-mix(in srgb, var(--peppy-panel) 92%, transparent);
+	color: var(--peppy-text-secondary);
+	cursor: pointer;
+}
+.peppy-copy__button:hover {
+	border-color: var(--peppy-text);
+	color: var(--peppy-text);
+}
+.peppy-copy__button:focus-visible {
+	outline-offset: 2px;
+}
+.peppy-copy__button svg {
+	grid-area: 1 / 1;
+	inline-size: 1.125rem;
+	block-size: 1.125rem;
+}
+/* One icon at a time: copy at rest, a check after a copy, a cross after a
+   failure. The bubble text carries the same message for both outcomes. */
+.peppy-copy__button :is(.peppy-copy__done, .peppy-copy__failed),
+.peppy-copy__button[data-copied] :is(.peppy-copy__idle, .peppy-copy__failed),
+.peppy-copy__button[data-failed] :is(.peppy-copy__idle, .peppy-copy__done) {
+	visibility: hidden;
+}
+.peppy-copy__button[data-copied] .peppy-copy__done,
+.peppy-copy__button[data-failed] .peppy-copy__failed {
+	visibility: visible;
+}
+.peppy-copy__button[data-copied] {
+	border-color: var(--sl-color-green);
+	color: var(--sl-color-green-high);
+}
+.peppy-copy__button[data-failed] {
+	border-color: var(--sl-color-red);
+	color: var(--sl-color-red-high);
+}
+.peppy-copy__tip {
+	position: absolute;
+	z-index: 1;
+	inset-block-start: 50%;
+	inset-inline-end: calc(100% + 0.375rem);
+	translate: 0 -50%;
+	padding: 0.25rem 0.5rem;
+	border: 1px solid var(--peppy-text);
+	background-color: var(--peppy-text);
+	color: var(--peppy-page);
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-xs);
+	white-space: nowrap;
+	pointer-events: none;
+	opacity: 0;
+}
+.peppy-copy__tip:not(:empty) {
+	opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.peppy-copy__button {
+		transition:
+			opacity 0.15s,
+			border-color 0.15s,
+			color 0.15s;
+	}
+	.peppy-copy__tip {
+		transition: opacity 0.15s;
+	}
+}
+
+@media (hover: hover) {
+	.expressive-code .frame {
+		position: relative;
+	}
+	.expressive-code .peppy-copy {
+		position: absolute;
+		inset-block-start: calc(var(--ec-brdWd) + 0.375rem);
+		inset-inline-end: calc(var(--ec-brdWd) + 0.375rem);
+	}
+	/* Frames with a title bar keep the button inside the code area, below the
+	   bar (2.25rem high). */
+	.expressive-code .frame.has-title .peppy-copy,
+	.expressive-code .frame:not(.is-terminal) .header:not(:empty) ~ .peppy-copy {
+		inset-block-start: calc(var(--ec-brdWd) + 0.375rem + 2.25rem);
+	}
+	.expressive-code .peppy-copy__button {
+		opacity: 0;
+	}
+	.expressive-code .frame:hover .peppy-copy__button,
+	.expressive-code .frame:focus-within .peppy-copy__button,
+	.expressive-code .peppy-copy__button:focus-visible,
+	.expressive-code .peppy-copy__button:is([data-copied], [data-failed]) {
+		opacity: 1;
+	}
+}
+
+@media (hover: none) {
+	.expressive-code .frame {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: stretch;
+	}
+	.expressive-code .frame > .header {
+		grid-column: 1 / -1;
+	}
+	.expressive-code .frame > pre {
+		grid-column: 1;
+	}
+	.expressive-code .peppy-copy {
+		grid-column: 2;
+		display: flex;
+		align-items: flex-start;
+		border: var(--ec-brdWd) solid var(--ec-brdCol);
+		border-inline-start: 0;
+		background-color: var(--ec-frm-edBg);
+	}
+	.expressive-code .frame.is-terminal .peppy-copy {
+		background-color: var(--ec-frm-trmBg);
+	}
+	.expressive-code .frame:has(> .header:not(:empty)):not(.is-terminal:not(.has-title)) .peppy-copy {
+		border-block-start: 0;
+	}
+	.expressive-code .peppy-copy__button {
+		border-color: transparent;
+		background-color: transparent;
+	}
+	.expressive-code .peppy-copy__tip {
+		inset-block-start: 1.375rem;
+	}
+}

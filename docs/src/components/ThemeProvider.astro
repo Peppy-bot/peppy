@@ -1,0 +1,32 @@
+---
+/**
+ * Overrides Starlight's ThemeProvider. The colour scheme follows the system
+ * unless the reader pinned one with the theme toggle (ThemeSelect.astro),
+ * which stores `light` or `dark` under the `starlight-theme` key.
+ *
+ * The `<meta name="color-scheme">` drives the CSS colour scheme (theme.css
+ * maps it onto `color-scheme`, and every colour is a light-dark() pair). It
+ * stays `light dark` without JavaScript, so the page still follows the system.
+ * `data-theme` mirrors the resolved scheme for Starlight's own light and dark
+ * variants. The server renders it as `dark`, so the styles that must follow
+ * the system without JavaScript (code blocks in ec.config.mjs, the logo in
+ * SiteTitle.astro) read the meta instead.
+ *
+ * The script is inline and blocking so the first paint already has the right
+ * scheme.
+ */
+---
+
+<meta name="color-scheme" content="light dark" />
+<script is:inline>
+	(() => {
+		let stored = null;
+		try {
+			stored = localStorage.getItem('starlight-theme');
+		} catch {}
+		const pinned = stored === 'light' || stored === 'dark' ? stored : null;
+		const system = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+		document.querySelector('meta[name="color-scheme"]').content = pinned ?? 'light dark';
+		document.documentElement.dataset.theme = pinned ?? system;
+	})();
+</script>

@@ -1,0 +1,36 @@
+/* JetBrains Mono is served from `public/fonts/` rather than a font CDN, whose
+   subsets ship no glyphs for the box-drawing block (U+2500-257F). Those
+   characters would then fall out of the family to `ui-monospace`, whose cell is
+   0.6182em against JetBrains Mono's 0.6000em, so every CLI table in the docs
+   would render with its rules about 2.4 cells longer than the rows they
+   bracket. The upstream font carries the block at the same 0.6000em advance as
+   its Latin glyphs, so serving it whole is what keeps the art aligned.
+
+   Files are the official woff2 webfonts from the JetBrains Mono 2.304 release,
+   verbatim, under the OFL-1.1 in `public/fonts/OFL.txt`. Italics are absent, so
+   code italics stay synthetic and their metrics match the upright cells.
+
+   IBM Plex Sans and IBM Plex Sans Condensed come from the Astro Fonts API (see
+   `fonts` in astro.config.mjs), which self-hosts them with metric-matched
+   fallbacks. */
+@font-face {
+	font-family: 'JetBrains Mono';
+	src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'JetBrains Mono';
+	src: url('/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+	font-weight: 500;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'JetBrains Mono';
+	src: url('/fonts/JetBrainsMono-Bold.woff2') format('woff2');
+	font-weight: 700;
+	font-style: normal;
+	font-display: swap;
+}

@@ -21,3 +21,7 @@ pnpm-debug.log*
 
 # macOS-specific files
 .DS_Store
+
+# Playwright run output (the screenshot baselines under tests/browser stay)
+test-results/
+playwright-report/

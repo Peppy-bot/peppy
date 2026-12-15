@@ -1,80 +1,173 @@
 ---
+/**
+ * Two-state colour scheme toggle for the header and the mobile menu.
+ *
+ * The icon shows the scheme on screen (sun for light, moon for dark) and the
+ * accessible name is the action ("Switch to dark theme"). Both options are in
+ * the markup and CSS hides the inactive one, so the control stays current when
+ * the system scheme changes.
+ *
+ * Toggling targets the opposite of the scheme on screen. When the target is
+ * also the system scheme, the reader is undoing their override, so the stored
+ * value is removed and the page follows the system again; otherwise the target
+ * is stored. A stored value is never removed because the system later matches
+ * it. The page does not reload, so its scroll position and fragment stay.
+ * ThemeProvider.astro applies the stored value before the first paint.
+ */
 ---
 
-<button class="theme-toggle" type="button" aria-label="Toggle theme">
-	<svg class="theme-toggle__icon theme-toggle__icon--dark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-		<circle cx="12" cy="12" r="5"></circle>
-		<line x1="12" y1="1" x2="12" y2="3"></line>
-		<line x1="12" y1="21" x2="12" y2="23"></line>
-		<line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-		<line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-		<line x1="1" y1="12" x2="3" y2="12"></line>
-		<line x1="21" y1="12" x2="23" y2="12"></line>
-		<line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-		<line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-	</svg>
-	<svg class="theme-toggle__icon theme-toggle__icon--light" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-		<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-	</svg>
+<button type="button" class="theme-toggle" data-theme-toggle>
+	<span class="theme-toggle__option theme-toggle__option--light">
+		<svg
+			aria-hidden="true"
+			width="18"
+			height="18"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="square"
+		>
+			<circle cx="12" cy="12" r="4.5"></circle>
+			<path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"
+			></path>
+		</svg>
+		<span class="sr-only">Switch to dark theme</span>
+	</span>
+	<span class="theme-toggle__option theme-toggle__option--dark">
+		<svg
+			aria-hidden="true"
+			width="18"
+			height="18"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linejoin="round"
+		>
+			<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11Z"></path>
+		</svg>
+		<span class="sr-only">Switch to light theme</span>
+	</span>
 </button>
 
 <style>
 	.theme-toggle {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		padding: 0.5rem;
-		border-radius: 0.5rem;
-		border: 1px solid var(--sl-color-hairline-light);
+		display: inline-grid;
+		place-items: center;
+		min-inline-size: 2.25rem;
+		min-block-size: 2.25rem;
+		padding: 0;
+		border: 1px solid var(--peppy-control-border);
+		border-radius: 0;
 		background: transparent;
-		color: var(--sl-color-text);
+		color: var(--peppy-text);
 		cursor: pointer;
-		transition: background 0.15s ease, border-color 0.15s ease;
 	}
 
 	.theme-toggle:hover {
-		background: var(--sl-color-gray-5);
-		border-color: var(--sl-color-gray-4);
+		border-color: var(--peppy-text);
+		background-color: var(--peppy-inset);
 	}
 
-	:global([data-theme='light']) .theme-toggle:hover {
-		background: var(--sl-color-gray-6);
-		border-color: var(--sl-color-gray-5);
+	.theme-toggle:focus-visible {
+		outline-offset: 2px;
 	}
 
-	.theme-toggle__icon {
+	@media (pointer: coarse) {
+		.theme-toggle {
+			min-inline-size: 2.75rem;
+			min-block-size: 2.75rem;
+		}
+	}
+
+	/* The toggle needs the script below. Without JavaScript it takes no room;
+	   while the script loads it keeps its room, hidden, so nothing shifts when
+	   it appears. */
+	@media (scripting: none) {
+		.theme-toggle {
+			display: none;
+		}
+	}
+	/* A pinned scheme reaches the page through :has() (theme.css). Without
+	   :has() the page follows the system and the toggle could only flip its own
+	   icon, so it is not offered. */
+	@supports not selector(:has(*)) {
+		.theme-toggle {
+			display: none;
+		}
+	}
+	:global(:root:not([data-theme-toggle-ready])) .theme-toggle {
+		visibility: hidden;
+	}
+
+	.theme-toggle__option {
+		display: grid;
+		grid-area: 1 / 1;
+	}
+
+	:global(:root[data-theme='light']) .theme-toggle__option--dark,
+	:global(:root[data-theme='dark']) .theme-toggle__option--light {
 		display: none;
-	}
-
-	.theme-toggle__icon--dark {
-		display: block;
-	}
-
-	:global([data-theme='light']) .theme-toggle__icon--dark {
-		display: none;
-	}
-
-	:global([data-theme='light']) .theme-toggle__icon--light {
-		display: block;
 	}
 </style>
 
 <script>
-	function initThemeToggle() {
-		const toggles = document.querySelectorAll('.theme-toggle');
+	const storageKey = 'starlight-theme';
+	type Scheme = 'light' | 'dark';
 
-		toggles.forEach(toggle => {
-			toggle.addEventListener('click', () => {
-				const html = document.documentElement;
-				const currentTheme = html.getAttribute('data-theme') || 'dark';
-				const newTheme = currentTheme === 'light' ? 'dark' : 'light';
+	const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+	const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
 
-				html.setAttribute('data-theme', newTheme);
-				localStorage.setItem('starlight-theme', newTheme);
-			});
-		});
+	function systemScheme(): Scheme {
+		return systemDark.matches ? 'dark' : 'light';
 	}
 
-	initThemeToggle();
-	document.addEventListener('astro:after-swap', initThemeToggle);
+	function parseScheme(value: string | null): Scheme | null {
+		return value === 'light' || value === 'dark' ? value : null;
+	}
+
+	function readStored(): Scheme | null {
+		try {
+			return parseScheme(localStorage.getItem(storageKey));
+		} catch {
+			return null;
+		}
+	}
+
+	function writeStored(scheme: Scheme | null) {
+		try {
+			if (scheme) localStorage.setItem(storageKey, scheme);
+			else localStorage.removeItem(storageKey);
+		} catch {
+			// Storage can be blocked; the choice still applies to this page.
+		}
+	}
+
+	/** The pinned scheme, kept in memory so it applies even when storage is blocked. */
+	let pinned = readStored();
+
+	function apply() {
+		if (meta) meta.content = pinned ?? 'light dark';
+		document.documentElement.dataset.theme = pinned ?? systemScheme();
+	}
+
+	function toggle() {
+		const rendered = parseScheme(document.documentElement.dataset.theme ?? null) ?? systemScheme();
+		const target: Scheme = rendered === 'dark' ? 'light' : 'dark';
+		pinned = target === systemScheme() ? null : target;
+		writeStored(pinned);
+		apply();
+	}
+
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-theme-toggle]')) {
+		button.addEventListener('click', toggle);
+	}
+	systemDark.addEventListener('change', apply);
+	window.addEventListener('storage', (event) => {
+		if (event.key !== storageKey && event.key !== null) return;
+		pinned = readStored();
+		apply();
+	});
+	document.documentElement.dataset.themeToggleReady = '';
 </script>
