@@ -1,0 +1,306 @@
+/* Assembly chrome: header, search dialog, sidebar and mobile drawer, table of
+   contents, pagination and the splash hero. Square corners and thin rules
+   throughout; orange marks only actions and the current selection. */
+
+/* Header. */
+header.header {
+	border-bottom: 1px solid var(--peppy-border);
+	background-color: var(--peppy-panel);
+}
+
+/* Search trigger. */
+site-search button[data-open-modal] {
+	border-radius: 0;
+	color: var(--sl-color-gray-1);
+}
+@media (pointer: coarse) {
+	site-search button[data-open-modal] {
+		min-inline-size: 2.75rem;
+		min-block-size: 2.75rem;
+		justify-content: center;
+	}
+}
+@media (min-width: 50rem) {
+	site-search button[data-open-modal] {
+		border-color: var(--peppy-control-border);
+		background-color: var(--peppy-page);
+		color: var(--peppy-text-secondary);
+	}
+	site-search button[data-open-modal]:hover {
+		border-color: var(--peppy-text);
+		color: var(--peppy-text);
+	}
+}
+site-search button[data-open-modal] > kbd {
+	border: 1px solid var(--peppy-border);
+	border-radius: 0;
+	background-color: var(--peppy-inset);
+	color: var(--peppy-text-secondary);
+}
+site-search kbd {
+	font-family: var(--__sl-font-mono);
+}
+
+/* Search dialog. The page underneath is held by overscroll containment on the
+   dialog and its backdrop rather than by locking the root's overflow, which
+   would remove the page scrollbar and shift the layout. */
+body[data-search-modal-open] {
+	overflow: visible;
+}
+site-search dialog {
+	border-color: var(--peppy-border);
+	background-color: var(--peppy-panel);
+}
+site-search dialog:modal,
+site-search .dialog-frame {
+	overscroll-behavior: contain;
+}
+site-search dialog::backdrop {
+	overflow: hidden;
+	overscroll-behavior: contain;
+	backdrop-filter: none;
+}
+@media (min-width: 50rem) {
+	site-search dialog {
+		border-radius: 0;
+	}
+}
+
+/* The dialog keeps a visible Cancel button at every width, not only on small
+   screens, so it can always be dismissed without the keyboard. */
+site-search button[data-close-modal] {
+	display: flex;
+	min-block-size: 2.75rem;
+	padding-inline: 0.5rem;
+	color: var(--peppy-accent-text);
+	font-weight: 600;
+}
+site-search button[data-close-modal]:hover {
+	text-decoration: underline;
+}
+#starlight__search {
+	--sl-search-cancel-space: 5rem;
+	--sl-search-corners: 0;
+	--pagefind-ui-border-radius: 0;
+	--pagefind-ui-border: var(--peppy-control-border);
+	--pagefind-ui-tag: var(--peppy-inset);
+	--pagefind-ui-background: var(--peppy-page);
+	--pagefind-ui-primary: var(--peppy-text);
+	--pagefind-ui-text: var(--sl-color-gray-2);
+}
+#starlight__search input:focus {
+	--pagefind-ui-border: var(--peppy-accent-text);
+}
+#starlight__search .pagefind-ui__search-input {
+	border-radius: 0;
+}
+#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)),
+#starlight__search .pagefind-ui__result-nested {
+	background-color: var(--peppy-page);
+}
+#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):hover,
+#starlight__search .pagefind-ui__result-nested:hover {
+	outline: 1px solid var(--peppy-control-border);
+}
+#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):focus-within,
+#starlight__search .pagefind-ui__result-nested:focus-within {
+	outline: 2px solid var(--peppy-accent-text);
+	background-color: var(--peppy-selected);
+}
+#starlight__search .pagefind-ui__result-link {
+	color: var(--peppy-accent-text);
+}
+#starlight__search mark {
+	background-color: var(--peppy-selected);
+	color: var(--peppy-text);
+}
+#starlight__search .pagefind-ui__message {
+	color: var(--peppy-text-secondary);
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-sm);
+}
+#starlight__search .pagefind-ui__button {
+	border-radius: 0;
+	border-color: var(--peppy-control-border);
+	background-color: var(--peppy-panel);
+	color: var(--peppy-text);
+}
+
+/* Sidebar tree. */
+.sidebar-content a {
+	border-radius: 0;
+	color: var(--sl-color-gray-2);
+}
+.sidebar-content a:hover {
+	background-color: var(--peppy-inset);
+	color: var(--peppy-text);
+}
+/* The current page: selected surface, orange bar on the start edge and
+   aria-current from Starlight, so the state does not rely on colour. */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+	position: relative;
+	background-color: var(--peppy-selected);
+	color: var(--peppy-text);
+	font-weight: 600;
+}
+.sidebar-content a[aria-current='page']::before {
+	content: '';
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: 0;
+	inline-size: 3px;
+	background-color: var(--peppy-action);
+}
+@media (forced-colors: active) {
+	.sidebar-content a[aria-current='page']::before {
+		forced-color-adjust: none;
+		background-color: Highlight;
+	}
+}
+.sidebar-content a:focus-visible {
+	outline-offset: -2px;
+}
+/* Group labels read as technical labels. */
+.sidebar-content summary .group-label .large {
+	color: var(--peppy-text-secondary);
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.sidebar-content summary:hover .group-label .large {
+	color: var(--peppy-text);
+}
+.sidebar-content .caret {
+	transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.sidebar-content .caret {
+		transition: transform 0.15s ease-out;
+	}
+}
+
+/* Mobile drawer: the menu toggle is a square control and the pane keeps its
+   own scroll. */
+.sl-menu-button {
+	border: 1px solid var(--peppy-control-border);
+	border-radius: 0;
+	background-color: var(--peppy-panel);
+	color: var(--peppy-text);
+}
+.sl-menu-button:has(~ :popover-open) {
+	border-color: var(--peppy-action);
+	background-color: var(--peppy-selected);
+	color: var(--peppy-text);
+}
+.sidebar-pane {
+	overscroll-behavior: contain;
+}
+.mobile-preferences {
+	border-top-color: var(--peppy-border);
+}
+
+/* Table of contents. */
+starlight-toc h2,
+mobile-starlight-toc .toggle {
+	font-family: var(--__sl-font-mono);
+}
+starlight-toc h2 {
+	color: var(--peppy-text-secondary);
+	font-size: var(--sl-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+starlight-toc a {
+	border-inline-start: 2px solid transparent;
+	border-radius: 0;
+	color: var(--peppy-text-secondary);
+}
+starlight-toc a:hover {
+	color: var(--peppy-text);
+}
+starlight-toc a[aria-current='true'] {
+	border-inline-start-color: var(--peppy-action);
+	color: var(--peppy-text);
+	font-weight: 600;
+}
+mobile-starlight-toc nav {
+	border-top-color: var(--peppy-border);
+}
+mobile-starlight-toc summary {
+	border-bottom-color: var(--peppy-border);
+}
+mobile-starlight-toc .toggle {
+	border-color: var(--peppy-control-border);
+	border-radius: 0;
+	background-color: var(--peppy-page);
+	font-size: var(--sl-text-xs);
+}
+mobile-starlight-toc details[open] .toggle {
+	border-color: var(--peppy-action);
+}
+mobile-starlight-toc .dropdown {
+	border-color: var(--peppy-border);
+	background-color: var(--peppy-panel);
+}
+mobile-starlight-toc a[aria-current='true'] {
+	font-weight: 600;
+}
+
+/* Previous and next links. */
+.pagination-links a {
+	border-color: var(--peppy-border);
+	border-radius: 0;
+	background-color: var(--peppy-panel);
+	box-shadow: none;
+	color: var(--peppy-text-secondary);
+	font-family: var(--__sl-font-mono);
+	font-size: var(--sl-text-xs);
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+.pagination-links a:hover {
+	border-color: var(--peppy-action);
+	color: var(--peppy-text);
+}
+.pagination-links .link-title {
+	color: var(--peppy-text);
+	font-family: var(--peppy-font-heading);
+	font-size: var(--sl-text-2xl);
+	font-weight: 700;
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+/* Skip link. */
+.sl-skip-link:focus {
+	border-radius: 0;
+	background-color: var(--peppy-action);
+	color: var(--peppy-on-action);
+}
+
+/* Buttons from Starlight's LinkButton and the splash hero (the 404 page). */
+.sl-link-button {
+	border-radius: 0;
+	font-weight: 600;
+}
+.sl-link-button.primary {
+	border-color: var(--peppy-action);
+	background-color: var(--peppy-action);
+	color: var(--peppy-on-action);
+}
+.sl-link-button.primary:hover {
+	border-color: var(--peppy-action-hover);
+	background-color: var(--peppy-action-hover);
+	color: var(--peppy-on-action);
+}
+.sl-link-button.secondary {
+	border-color: var(--peppy-control-border);
+}
+.hero .tagline {
+	color: var(--peppy-text-secondary);
+}

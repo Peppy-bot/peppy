@@ -1,0 +1,16 @@
+---
+/**
+ * Overrides Starlight's Head to add the self-hosted IBM Plex faces from the
+ * Astro Fonts API (see `fonts` in astro.config.mjs). Only the faces that paint
+ * above the fold are preloaded: body text and the page title.
+ */
+import Default from '@astrojs/starlight/components/Head.astro';
+import { Font } from 'astro:assets';
+---
+
+<Default />
+<Font cssVariable="--font-plex-sans" preload={[{ weight: '400', style: 'normal' }]} />
+<Font
+	cssVariable="--font-plex-condensed"
+	preload={[{ weight: '700', style: 'normal' }]}
+/>

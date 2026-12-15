@@ -1,11 +1,9 @@
 ---
 /**
- * Overrides Starlight's SiteTitle to match the landing page header: the logo
- * mark plus the all-caps "PEPPY" wordmark whose E is drawn as three stripes
- * with a cyan middle bar. The mark swaps by theme via data-theme. Markup,
- * assets, and proportions are ported 1:1 from
- * landing-page/src/components/Header.astro (which uses astro:assets Image for
- * optimized, responsive output).
+ * Overrides Starlight's SiteTitle with the logo mark plus the all-caps "PEPPY"
+ * wordmark whose E is drawn as three stripes, the middle one in the Assembly
+ * accent. The mark swaps with the colour scheme. Markup, assets, and
+ * proportions follow landing-page/src/components/Header.astro.
  */
 import { Image } from 'astro:assets';
 import logoDark from '../assets/logo-dark-512.webp';
@@ -59,18 +57,24 @@ const { siteTitleHref } = Astro.locals.starlightRoute;
 		width: 30px;
 		height: 30px;
 	}
-	/* Swap the mark by theme, mirroring the landing page header. Dark is the
-	   default (no data-theme attribute), so the dark mark shows unless light. */
-	.peppy-mark--dark {
-		display: block;
-	}
+	/* Show the mark of the rendered scheme, resolved as in theme.css: the
+	   scheme the `<meta name="color-scheme">` pins, or the system preference
+	   when it pins none (always the case without JavaScript). */
 	.peppy-mark--light {
 		display: none;
 	}
-	:global([data-theme='light']) .peppy-mark--dark {
+	@media (prefers-color-scheme: light) {
+		:global(:root:not(:has(> head > meta[name='color-scheme'][content='dark']))) .peppy-mark--dark {
+			display: none;
+		}
+		:global(:root:not(:has(> head > meta[name='color-scheme'][content='dark']))) .peppy-mark--light {
+			display: block;
+		}
+	}
+	:global(:root:has(> head > meta[name='color-scheme'][content='light'])) .peppy-mark--dark {
 		display: none;
 	}
-	:global([data-theme='light']) .peppy-mark--light {
+	:global(:root:has(> head > meta[name='color-scheme'][content='light'])) .peppy-mark--light {
 		display: block;
 	}
 	.peppy-wm {
@@ -88,6 +92,6 @@ const { siteTitleHref } = Astro.locals.starlightRoute;
 		margin: 0 1.5px;
 	}
 	.peppy-e-mid {
-		fill: var(--peppy-cy);
+		fill: var(--peppy-action);
 	}
 </style>

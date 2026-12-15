@@ -1,0 +1,180 @@
+/* Assembly theme: colour tokens, colour scheme, typography and the global
+   interaction styles (focus, selection, scrollbars, links).
+
+   Every colour is a light-dark() pair, so the page follows the CSS
+   `color-scheme` of the root. That scheme is `light dark` (the system
+   preference) unless the `<meta name="color-scheme">` written by
+   ThemeProvider.astro pins it to `light` or `dark`. Without JavaScript the meta
+   keeps `light dark` and the site follows the system.
+
+   The Assembly tokens are mapped onto Starlight's `--sl-color-*` variables so
+   every built-in component picks them up. This file is unlayered, so it wins
+   over Starlight's cascade layers regardless of selector specificity. */
+
+:root {
+	color-scheme: light dark;
+
+	&:has(> head > meta[name='color-scheme'][content='light']) {
+		color-scheme: light;
+	}
+	&:has(> head > meta[name='color-scheme'][content='dark']) {
+		color-scheme: dark;
+	}
+}
+
+:root,
+::backdrop {
+	/* Assembly palette. */
+	--peppy-page: light-dark(#f5f6f2, #141614);
+	--peppy-panel: light-dark(#fcfdfa, #1b1e1b);
+	--peppy-text: light-dark(#151714, #f3f5ef);
+	--peppy-text-secondary: light-dark(#565c55, #b6bcb3);
+	--peppy-border: light-dark(#c2c7be, #3d413c);
+	--peppy-inset: light-dark(#e7eae3, #262925);
+	--peppy-action: light-dark(#ff641f, #ff7434);
+	--peppy-action-hover: light-dark(#ff7e45, #ff8a52);
+	--peppy-accent-text: light-dark(#ad3803, #ff884c);
+	--peppy-selected: light-dark(#ffe2ce, #4b3022);
+	/* Dark text on the bright orange fill, in both schemes. */
+	--peppy-on-action: #151714;
+	/* Boundary of interactive controls: at least 3:1 against page and panel. */
+	--peppy-control-border: light-dark(#8a9087, #7d837a);
+
+	--peppy-font-heading: var(--font-plex-condensed);
+
+	/* Starlight's ramp, from the strongest text (white) to the page (black). */
+	--sl-color-white: var(--peppy-text);
+	--sl-color-gray-1: light-dark(#262a25, #e2e6dd);
+	--sl-color-gray-2: light-dark(#3a3f39, #cfd4ca);
+	--sl-color-gray-3: var(--peppy-text-secondary);
+	--sl-color-gray-4: var(--peppy-control-border);
+	--sl-color-gray-5: var(--peppy-border);
+	--sl-color-gray-6: var(--peppy-inset);
+	--sl-color-gray-7: var(--peppy-panel);
+	--sl-color-black: var(--peppy-page);
+
+	--sl-color-accent-low: var(--peppy-selected);
+	--sl-color-accent: var(--peppy-action);
+	--sl-color-accent-high: var(--peppy-accent-text);
+
+	--sl-color-text: var(--peppy-text);
+	--sl-color-text-accent: var(--peppy-accent-text);
+	--sl-color-text-invert: var(--peppy-on-action);
+	--sl-color-bg: var(--peppy-page);
+	--sl-color-bg-nav: var(--peppy-panel);
+	--sl-color-bg-sidebar: var(--peppy-panel);
+	--sl-color-bg-inline-code: var(--peppy-inset);
+	--sl-color-bg-accent: var(--peppy-action);
+	--sl-color-hairline-light: var(--peppy-border);
+	--sl-color-hairline: var(--peppy-border);
+	--sl-color-hairline-shade: var(--peppy-border);
+	--sl-color-backdrop-overlay: light-dark(rgb(21 23 20 / 0.45), rgb(0 0 0 / 0.6));
+
+	/* Status colours for asides. Each "-high" reads at 4.5:1 or more on its "-low"
+	   surface, and the icon and title name the status, so colour is never the
+	   only cue. Caution is amber, distinct from the orange of actions. */
+	--sl-color-blue-low: light-dark(#e4edf7, #1a2633);
+	--sl-color-blue: light-dark(#2f6fb3, #6ea8e6);
+	--sl-color-blue-high: light-dark(#1d4f86, #a9cdf3);
+	--sl-color-green-low: light-dark(#e2f1e6, #1a2b1f);
+	--sl-color-green: light-dark(#2f8a4c, #63c07f);
+	--sl-color-green-high: light-dark(#1e6b3a, #a6dcb4);
+	--sl-color-orange-low: light-dark(#fbf0cf, #332a14);
+	--sl-color-orange: light-dark(#a87700, #ddb23f);
+	--sl-color-orange-high: light-dark(#6e4c00, #f0d389);
+	--sl-color-red-low: light-dark(#fbe3e0, #3a1d1a);
+	--sl-color-red: light-dark(#c0362c, #ee7568);
+	--sl-color-red-high: light-dark(#8c1d15, #f6b1a9);
+
+	/* Flat surfaces: rules separate panels, not shadows. */
+	--sl-shadow-sm: none;
+	--sl-shadow-md: none;
+	--sl-shadow-lg: none;
+
+	--sl-font: var(--font-plex-sans);
+	--sl-font-mono: 'JetBrains Mono';
+}
+
+/* Native controls, such as checkboxes, take the action colour. */
+:root {
+	accent-color: var(--peppy-action);
+}
+
+/* Coarse pointers get 44px targets for the header controls. */
+@media (pointer: coarse) {
+	:root {
+		--sl-menu-button-size: 2.75rem;
+	}
+}
+
+/* Typography. Headings use the condensed cut; the page title is set in
+   capitals like the Assembly mockup. Text content is unchanged: the capitals
+   come from text-transform only. */
+:is(h1, h2, h3, h4, h5, h6) {
+	text-wrap: balance;
+}
+h1#_top,
+.sl-markdown-content :is(h1, h2, h3, h4, h5, h6):not(:where(.not-content *)),
+.hero h1 {
+	font-family: var(--peppy-font-heading);
+	font-weight: 700;
+	letter-spacing: 0;
+}
+h1#_top,
+.hero h1 {
+	text-transform: uppercase;
+	letter-spacing: 0.01em;
+}
+.sl-markdown-content :is(p, li, dd, blockquote):not(:where(.not-content *)) {
+	text-wrap: pretty;
+}
+
+/* Interaction states shared by every control. The outline colour reaches
+   at least 3:1 against page, panel and inset in both schemes. */
+:focus-visible {
+	outline: 2px solid var(--peppy-accent-text);
+}
+::selection {
+	background-color: var(--peppy-selected);
+	color: var(--peppy-text);
+}
+
+/* Scrollbars: thumb at 3:1 or more against the page, standard properties
+   first, WebKit pseudo-elements only where scrollbar-color is missing. Under a
+   contrast preference the platform scrollbar is used as is. */
+:root {
+	scrollbar-color: var(--peppy-control-border) transparent;
+}
+@supports not (scrollbar-color: auto) {
+	::-webkit-scrollbar {
+		width: 0.625rem;
+		height: 0.625rem;
+	}
+	::-webkit-scrollbar-thumb {
+		background-color: var(--peppy-control-border);
+	}
+	::-webkit-scrollbar-track {
+		background-color: transparent;
+	}
+}
+@media (prefers-contrast: more) {
+	:root {
+		scrollbar-color: auto;
+	}
+}
+
+/* Inline content links: accent text with a thin underline that thickens on
+   hover, so the state never depends on colour alone. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+	color: var(--peppy-accent-text);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+	text-decoration-thickness: 2px;
+}
+/* Inside an aside, links take the aside's status colour, which reads at
+   4.5:1 or more on its tinted surface. */
+.sl-markdown-content .starlight-aside a:not(:where(.not-content *)) {
+	color: var(--sl-color-asides-text-accent);
+}
