@@ -18,6 +18,7 @@ import contextlib
 import math
 import time
 from collections.abc import Awaitable, Callable, Iterator
+from typing import Generic, TypeVar
 
 from ._peppylib.core_node import (  # type: ignore[import-not-found]
     ClockBinding,
@@ -35,6 +36,8 @@ from ._peppylib.core_node import domain_clock_for_node as _domain_clock_for_node
 from ._peppylib.core_node import step_period as _step_period
 from ._peppylib.core_node import subscribe_clock as subscribe
 from .runtime import NodeRunner
+
+_T = TypeVar("_T")
 
 __all__ = [
     "ClockBinding",
@@ -80,6 +83,36 @@ async def _sleep_until(deadline_s: float) -> None:
     ``deadline_s``."""
     while (remaining_s := deadline_s - time.monotonic()) > 0.0:
         await asyncio.sleep(remaining_s)
+
+
+class _Held(Generic[_T]):
+    """A native wait that moves a place in time: the next tick of a handle,
+    the next step of a loop. A cancel reaches the native wait a moment after
+    its waiter is cancelled, and a tick in that moment moves the place, so a
+    cancelled waiter leaves the wait in flight and the next call takes its
+    result."""
+
+    def __init__(self, start: Callable[[], Awaitable[_T]]) -> None:
+        self._start = start
+        self._pending: asyncio.Future[_T] | None = None
+
+    async def __call__(self) -> _T:
+        pending = self._pending
+        if pending is None:
+            pending = self._pending = asyncio.ensure_future(self._start())
+        try:
+            result = await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            # A cancelled waiter leaves the wait in flight; a wait cancelled
+            # itself is over.
+            if pending.cancelled():
+                self._pending = None
+            raise
+        except BaseException:
+            self._pending = None
+            raise
+        self._pending = None
+        return result
 
 
 class _WallPacer:
@@ -135,8 +168,39 @@ class _WallTime:
         # Wall time has no ticks: this future never resolves.
         return await asyncio.get_running_loop().create_future()
 
-    def steps(self, period_s: float) -> _WallPacer:
-        return _WallPacer(_step_period(period_s))
+    def steps(self, period_s: float) -> Callable[[], Awaitable[Step]]:
+        return _WallPacer(_step_period(period_s)).next_step
+
+
+class _Domain:
+    """A simulated domain's clock, read and waited on through the native
+    ``_DomainClock``; its next tick and its loops' next steps are
+    :class:`_Held`."""
+
+    def __init__(self, native: _DomainClock) -> None:
+        self._native = native
+        self.next_tick: Callable[[], Awaitable[int]] = _Held(native.next_tick)
+
+    def now_ns(self) -> int:
+        return self._native.now_ns()
+
+    def now(self) -> float:
+        return self._native.now()
+
+    def monotonic(self) -> float:
+        return self._native.monotonic()
+
+    async def sleep_until(self, deadline_s: float) -> None:
+        await self._native.sleep_until(deadline_s)
+
+    async def started(self) -> None:
+        await self._native.started()
+
+    def steps_back(self) -> int:
+        return self._native.steps_back()
+
+    def steps(self, period_s: float) -> Callable[[], Awaitable[Step]]:
+        return _Held(self._native.steps(period_s).next_step)
 
 
 class Steps:
@@ -152,9 +216,10 @@ class Steps:
     again from now. In a simulated domain each call takes the next point of
     the grid the newest tick reached.
 
-    ``next_step`` is cancel-safe: the grid moves only when a step is
-    returned. One task at a time waits on it; a second task that waits
-    raises ``RuntimeError``.
+    A cancelled ``next_step`` loses no step: under wall time it moves
+    nothing, and in a domain the step it took goes to the next call. One
+    task at a time waits on it; a second task that waits raises
+    ``RuntimeError``.
     """
 
     def __init__(self, next_step: Callable[[], Awaitable[Step]]) -> None:
@@ -189,7 +254,7 @@ class PeppyClock:
     ``peppygen.clock.init``.
     """
 
-    def __init__(self, source: _WallTime | _DomainClock) -> None:
+    def __init__(self, source: _WallTime | _Domain) -> None:
         self._source = source
         self._next_tick_wait = _OneWait(
             "another task waits on this clock's next_tick; each task takes a clock "
@@ -236,7 +301,8 @@ class PeppyClock:
         """Wait for the domain's next tick and answer its time in
         nanoseconds, whether or not it moved the time. A tick that landed
         since this handle last answered answers at once, with the newest
-        tick. Pends under wall time, which has no ticks."""
+        tick, and the tick a cancelled call took goes to the next call. Pends
+        under wall time, which has no ticks."""
         with self._next_tick_wait.waiting():
             return await self._source.next_tick()
 
@@ -244,7 +310,7 @@ class PeppyClock:
         """The steps of a loop that runs every ``period_s`` seconds on this
         clock. Raises ``ValueError`` on a period that is not a finite number
         of seconds longer than zero."""
-        return Steps(self._source.steps(period_s).next_step)
+        return Steps(self._source.steps(period_s))
 
 
 async def for_node(node_runner: NodeRunner) -> PeppyClock:
@@ -252,4 +318,4 @@ async def for_node(node_runner: NodeRunner) -> PeppyClock:
     deployment bound it to. A consumer's first call starts the node's one
     feed of its domain's ticks."""
     domain = await _domain_clock_for_node(node_runner)
-    return PeppyClock.wall() if domain is None else PeppyClock(domain)
+    return PeppyClock.wall() if domain is None else PeppyClock(_Domain(domain))

@@ -313,8 +313,8 @@ impl Origin {
 /// The clock of an instance bound to a simulated domain, which
 /// `peppylib.clock.PeppyClock` reads and waits on. Mirrors
 /// [`peppylib::clock::PeppyClock`] in a domain, with its monotonic reading in
-/// seconds since the origin. One task at a time waits on `next_tick`, which
-/// `PeppyClock` enforces.
+/// seconds since the origin. `PeppyClock` holds a cancelled `next_tick` for
+/// its next call, and lets one task at a time wait on it.
 ///
 /// Build via [`domain_clock_for_node`].
 #[derive(Debug)]
@@ -400,9 +400,9 @@ impl PyDomainClock {
 
 /// The steps of a loop on a [`PyDomainClock`]. Mirrors
 /// [`peppylib::clock::Steps`] in a domain: each call takes the next point
-/// of the grid the newest tick reached, and a cancelled `next_step` moves
-/// nothing. One task at a time waits on it, which `peppylib.clock.Steps`
-/// enforces.
+/// of the grid the newest tick reached. A cancel reaches the native wait a
+/// moment after its waiter, so `peppylib.clock.Steps` holds a cancelled
+/// wait for its next call, and lets one task at a time wait on it.
 #[derive(Debug)]
 #[pyclass(name = "_DomainSteps")]
 pub struct PyDomainSteps {

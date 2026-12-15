@@ -637,6 +637,50 @@ async def test_domain_steps_take_the_grid_points_the_ticks_reach(tmp_path):
         assert isinstance(steps, clock.Steps) and isinstance(step, clock.Step)
 
 
+async def _cancel_then_take(waiter, take_again):
+    """Cancel ``waiter`` and answer what it took: its own result when it had
+    returned it already, else what the next call takes."""
+    if not waiter.cancel():
+        return waiter.result()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    return await asyncio.wait_for(take_again(), DELIVERY_TIMEOUT_S)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_domain_step_goes_to_the_next_call(tmp_path):
+    """A cancel reaches the native wait a moment after its waiter, and the
+    tick that lands in that moment moves the grid: the step it gives goes to
+    the next call."""
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        steps = node_clock.steps(0.5)
+        waiter = asyncio.ensure_future(steps.next_step())
+        await asyncio.sleep(0)
+        await domain.tick_at(0.5)
+        step = await _cancel_then_take(waiter, steps.next_step)
+        assert (step.at, step.late) == (0.5, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_domain_next_tick_goes_to_the_next_call(tmp_path):
+    """A cancel reaches the native wait a moment after its waiter, and the
+    tick that lands in that moment moves the handle's place: the tick goes
+    to the next call."""
+    async with _domain_node(tmp_path) as domain:
+        node_clock = await clock.for_node(domain.node_runner)
+        await domain.tick_at(0.0)
+        assert await asyncio.wait_for(node_clock.next_tick(), DELIVERY_TIMEOUT_S) == (
+            FIRST_TICK_NS
+        )
+        waiter = asyncio.ensure_future(node_clock.next_tick())
+        await asyncio.sleep(0)
+        await domain.tick_at(1.0)
+        tick = await _cancel_then_take(waiter, node_clock.next_tick)
+        assert tick == FIRST_TICK_NS + SECOND_NS
+
+
 @pytest.mark.asyncio
 async def test_a_publishers_waits_resolve_as_it_commits(tmp_path):
     """The instance that supplies its domain reads what it committed: its
