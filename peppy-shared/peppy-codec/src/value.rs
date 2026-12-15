@@ -11,11 +11,13 @@
 //!
 //! Errors are plain strings naming the offending field; callers surface
 //! them as conversion errors, tool errors, or drop the message they belong
-//! to.
+//! to. Each conversion takes the name of its field, or its path in the
+//! message, and renders it only for an error.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value};
+use std::fmt::Display;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,36 +27,40 @@ pub fn optional<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Va
     object.get(name)
 }
 
-/// The field, or an error naming it.
-pub fn require<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a Value, String> {
-    optional(object, name).ok_or_else(|| format!("`{name}` is missing"))
+/// The field `name`, or an error naming it by `path`.
+pub fn require<'a>(
+    object: &'a Map<String, Value>,
+    name: &str,
+    path: impl Display,
+) -> Result<&'a Value, String> {
+    optional(object, name).ok_or_else(|| format!("`{path}` is missing"))
 }
 
-pub fn value_bool(value: &Value, name: &str) -> Result<bool, String> {
+pub fn value_bool(value: &Value, name: impl Display) -> Result<bool, String> {
     value
         .as_bool()
         .ok_or_else(|| format!("`{name}` is not a boolean"))
 }
 
-pub fn value_string(value: &Value, name: &str) -> Result<String, String> {
+pub fn value_string(value: &Value, name: impl Display) -> Result<String, String> {
     value_str(value, name).map(str::to_string)
 }
 
 /// The string a field holds, borrowed: for a writer that copies it onto the
 /// wire itself and has no use for an owned copy in between.
-pub fn value_str<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
+pub fn value_str<'a>(value: &'a Value, name: impl Display) -> Result<&'a str, String> {
     value
         .as_str()
         .ok_or_else(|| format!("`{name}` is not a string"))
 }
 
-pub fn value_f64(value: &Value, name: &str) -> Result<f64, String> {
+pub fn value_f64(value: &Value, name: impl Display) -> Result<f64, String> {
     value
         .as_f64()
         .ok_or_else(|| format!("`{name}` is not a number"))
 }
 
-pub fn value_array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
+pub fn value_array<'a>(value: &'a Value, name: impl Display) -> Result<&'a Vec<Value>, String> {
     value
         .as_array()
         .ok_or_else(|| format!("`{name}` is not an array"))
@@ -87,7 +93,7 @@ fn fields_there(fields: &[&str]) -> String {
 /// and that fits `$ty`.
 macro_rules! ranged_integer_accessor {
     ($fn_name:ident, $ty:ty, $as_wide:ident) => {
-        pub fn $fn_name(value: &Value, name: &str) -> Result<$ty, String> {
+        pub fn $fn_name(value: &Value, name: impl Display) -> Result<$ty, String> {
             value
                 .$as_wide()
                 .and_then(|wide| <$ty>::try_from(wide).ok())
@@ -113,7 +119,7 @@ ranged_integer_accessor!(value_i32, i32, as_i64);
 /// precision above 2^53. Canonical form is the catalog's
 /// [`U64_DECIMAL_PATTERN`](peppy_mcp_catalog::U64_DECIMAL_PATTERN), the same
 /// pattern the published input schemas carry.
-pub fn value_u64_decimal(value: &Value, name: &str) -> Result<u64, String> {
+pub fn value_u64_decimal(value: &Value, name: impl Display) -> Result<u64, String> {
     let text = value
         .as_str()
         .ok_or_else(|| format!("`{name}` is not a decimal string"))?;
@@ -125,7 +131,7 @@ pub fn value_u64_decimal(value: &Value, name: &str) -> Result<u64, String> {
 }
 
 /// An `i64` carried as a canonical decimal string.
-pub fn value_i64_decimal(value: &Value, name: &str) -> Result<i64, String> {
+pub fn value_i64_decimal(value: &Value, name: impl Display) -> Result<i64, String> {
     let text = value
         .as_str()
         .ok_or_else(|| format!("`{name}` is not a decimal string"))?;
@@ -137,7 +143,7 @@ pub fn value_i64_decimal(value: &Value, name: &str) -> Result<i64, String> {
 }
 
 /// Base64-carried bytes.
-pub fn value_bytes(value: &Value, name: &str) -> Result<Vec<u8>, String> {
+pub fn value_bytes(value: &Value, name: impl Display) -> Result<Vec<u8>, String> {
     let text = value
         .as_str()
         .ok_or_else(|| format!("`{name}` is not a base64 string"))?;
@@ -183,7 +189,7 @@ pub fn time_to_rfc3339(time: SystemTime) -> String {
 
 /// Parses the canonical time rendering: `YYYY-MM-DDThh:mm:ss[.fraction]Z`.
 /// Only UTC is accepted; offsets other than `Z` are refused.
-pub fn value_time(value: &Value, name: &str) -> Result<SystemTime, String> {
+pub fn value_time(value: &Value, name: impl Display) -> Result<SystemTime, String> {
     value.as_str().and_then(parse_rfc3339_utc).ok_or_else(|| {
         format!(
             "`{name}` is not an RFC 3339 UTC time: write it as a string such as \
@@ -435,7 +441,7 @@ mod tests {
         assert!(optional(object, "there").is_some());
         assert!(optional(object, "missing").is_none());
         assert!(
-            require(object, "missing")
+            require(object, "missing", "missing")
                 .unwrap_err()
                 .contains("`missing` is missing")
         );

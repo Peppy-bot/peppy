@@ -13,8 +13,9 @@
 //!
 //! Encoding takes the fields of the format alone. It refuses a key that
 //! names no field of its object, at any depth, and a value other than an
-//! object for an object field or for an item of an array of objects, and
-//! names the field by its path from the root, such as `poses[2].heading`.
+//! object for an object field or for an item of an array of objects. Each
+//! of its errors names the value by its path from the root, such as
+//! `poses[2].heading`.
 //!
 //! An optional field is present exactly when its pointer is non-null; it is
 //! omitted from the JSON object when absent and never written as `null`, and
@@ -176,7 +177,12 @@ fn encode_struct(
         let field_path = path.field(name);
         match &field.kind {
             FieldKind::Data(slot) => {
-                encode_data(&builder, *slot, name, value::require(object, name)?)?;
+                encode_data(
+                    &builder,
+                    *slot,
+                    field_path,
+                    value::require(object, name, field_path)?,
+                )?;
             }
             FieldKind::OptionalScalar { index, wrapper } => {
                 let Some(field_value) = present_value(object, name, field_path, true)? else {
@@ -186,7 +192,7 @@ fn encode_struct(
                     .reborrow()
                     .get_pointer_field(*index as usize)
                     .init_struct(struct_size(wrapper.shape));
-                encode_data(&wrapper_builder, wrapper.value, name, field_value)?;
+                encode_data(&wrapper_builder, wrapper.value, field_path, field_value)?;
             }
             FieldKind::Pointer {
                 index,
@@ -197,7 +203,7 @@ fn encode_struct(
                     continue;
                 };
                 let pointer = builder.reborrow().get_pointer_field(*index as usize);
-                encode_pointer(pointer, target, name, field_value, field_path)?;
+                encode_pointer(pointer, target, field_path, field_value)?;
             }
         }
     }
@@ -214,7 +220,7 @@ fn present_value<'a>(
     optional: bool,
 ) -> Result<Option<&'a Value>, ConversionError> {
     if !optional {
-        return Ok(Some(value::require(object, name)?));
+        return Ok(Some(value::require(object, name, path)?));
     }
     match value::optional(object, name) {
         Some(Value::Null) => Err(ConversionError(format!(
@@ -227,16 +233,16 @@ fn present_value<'a>(
 fn encode_data(
     builder: &StructBuilder<'_>,
     slot: DataSlot,
-    name: &str,
+    path: ValuePath<'_>,
     value: &Value,
 ) -> Result<(), ConversionError> {
     match slot {
         DataSlot::Bit(bit) => {
-            builder.set_bool_field(bit as usize, value::value_bool(value, name)?);
+            builder.set_bool_field(bit as usize, value::value_bool(value, path)?);
             Ok(())
         }
         DataSlot::Scalar { offset, scalar } => {
-            encode_scalar(builder, offset as usize, scalar, name, value)
+            encode_scalar(builder, offset as usize, scalar, path, value)
         }
     }
 }
@@ -245,24 +251,24 @@ fn encode_scalar(
     builder: &StructBuilder<'_>,
     offset: usize,
     scalar: Scalar,
-    name: &str,
+    path: ValuePath<'_>,
     value: &Value,
 ) -> Result<(), ConversionError> {
     match scalar {
-        Scalar::U8 => builder.set_data_field::<u8>(offset, value::value_u8(value, name)?),
-        Scalar::U16 => builder.set_data_field::<u16>(offset, value::value_u16(value, name)?),
-        Scalar::U32 => builder.set_data_field::<u32>(offset, value::value_u32(value, name)?),
+        Scalar::U8 => builder.set_data_field::<u8>(offset, value::value_u8(value, path)?),
+        Scalar::U16 => builder.set_data_field::<u16>(offset, value::value_u16(value, path)?),
+        Scalar::U32 => builder.set_data_field::<u32>(offset, value::value_u32(value, path)?),
         Scalar::U64 => {
-            builder.set_data_field::<u64>(offset, value::value_u64_decimal(value, name)?);
+            builder.set_data_field::<u64>(offset, value::value_u64_decimal(value, path)?);
         }
-        Scalar::I8 => builder.set_data_field::<i8>(offset, value::value_i8(value, name)?),
-        Scalar::I16 => builder.set_data_field::<i16>(offset, value::value_i16(value, name)?),
-        Scalar::I32 => builder.set_data_field::<i32>(offset, value::value_i32(value, name)?),
+        Scalar::I8 => builder.set_data_field::<i8>(offset, value::value_i8(value, path)?),
+        Scalar::I16 => builder.set_data_field::<i16>(offset, value::value_i16(value, path)?),
+        Scalar::I32 => builder.set_data_field::<i32>(offset, value::value_i32(value, path)?),
         Scalar::I64 => {
-            builder.set_data_field::<i64>(offset, value::value_i64_decimal(value, name)?);
+            builder.set_data_field::<i64>(offset, value::value_i64_decimal(value, path)?);
         }
-        Scalar::F32 => builder.set_data_field::<f32>(offset, value_f32(value, name)?),
-        Scalar::F64 => builder.set_data_field::<f64>(offset, value::value_f64(value, name)?),
+        Scalar::F32 => builder.set_data_field::<f32>(offset, value_f32(value, path)?),
+        Scalar::F64 => builder.set_data_field::<f64>(offset, value::value_f64(value, path)?),
     }
     Ok(())
 }
@@ -271,11 +277,11 @@ fn encode_scalar(
 /// narrowed here. `as` saturates to an infinity, which the schema's
 /// `{"type": "number"}` cannot exclude, so the range is checked instead of
 /// letting an out-of-range value become `inf` on the wire.
-fn value_f32(value: &Value, name: &str) -> Result<f32, ConversionError> {
-    let wide = value::value_f64(value, name)?;
+fn value_f32(value: &Value, path: ValuePath<'_>) -> Result<f32, ConversionError> {
+    let wide = value::value_f64(value, path)?;
     if !wide.is_finite() || wide < f64::from(f32::MIN) || wide > f64::from(f32::MAX) {
         return Err(ConversionError(format!(
-            "`{name}` is outside the range of a 32-bit float"
+            "`{path}` is outside the range of a 32-bit float"
         )));
     }
     #[expect(
@@ -285,31 +291,30 @@ fn value_f32(value: &Value, name: &str) -> Result<f32, ConversionError> {
     Ok(wide as f32)
 }
 
-/// Encodes `value`, the value of the field `name` at `path`, into `pointer`.
+/// Encodes `value`, the value at `path`, into `pointer`.
 fn encode_pointer(
     mut pointer: PointerBuilder<'_>,
     target: &PointerTarget,
-    name: &str,
-    value: &Value,
     path: ValuePath<'_>,
+    value: &Value,
 ) -> Result<(), ConversionError> {
     match target {
         PointerTarget::Text => {
-            pointer.set_text(text::Reader::from(value::value_str(value, name)?));
+            pointer.set_text(text::Reader::from(value::value_str(value, path)?));
         }
         PointerTarget::Bytes { length } => {
-            let bytes = value::value_bytes(value, name)?;
+            let bytes = value::value_bytes(value, path)?;
             if let Some(length) = length
                 && bytes.len() != *length
             {
                 return Err(ConversionError(format!(
-                    "`{name}` must decode to exactly {length} bytes"
+                    "`{path}` must decode to exactly {length} bytes"
                 )));
             }
             pointer.set_data(&bytes);
         }
         PointerTarget::Time(timestamp) => {
-            let time = convert_time(value::value_time(value, name)?);
+            let time = convert_time(value::value_time(value, path)?);
             let builder = pointer.init_struct(struct_size(timestamp.shape));
             builder.set_data_field::<i64>(timestamp.sec as usize, time.sec);
             builder.set_data_field::<u32>(timestamp.nsec as usize, time.nsec);
@@ -319,78 +324,74 @@ fn encode_pointer(
             encode_struct(builder, layout, value, path)?;
         }
         PointerTarget::List { items, length } => {
-            let elements = value::value_array(value, name)?;
+            let elements = value::value_array(value, path)?;
             if let Some(length) = length
                 && elements.len() != *length
             {
                 return Err(ConversionError(format!(
-                    "`{name}` must have exactly {length} items"
+                    "`{path}` must have exactly {length} items"
                 )));
             }
             let count = u32::try_from(elements.len()).map_err(|_| {
-                ConversionError(format!("`{name}` has more items than a list holds"))
+                ConversionError(format!("`{path}` has more items than a list holds"))
             })?;
-            encode_list(pointer, items, name, elements, count, path)?;
+            encode_list(pointer, items, path, elements, count)?;
         }
     }
     Ok(())
 }
 
-/// Encodes `elements`, the items of the array field `name` at `path`, into
-/// `pointer`.
+/// Encodes `elements`, the items of the array at `path`, into `pointer`.
 fn encode_list(
     pointer: PointerBuilder<'_>,
     items: &ListItems,
-    name: &str,
+    path: ValuePath<'_>,
     elements: &[Value],
     count: u32,
-    path: ValuePath<'_>,
 ) -> Result<(), ConversionError> {
     match items {
-        ListItems::Bool => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_bool(item, name)
-        }),
+        ListItems::Bool => encode_scalar_list(pointer, &path, elements, count, value::value_bool),
         ListItems::Scalar(Scalar::U8) => {
-            encode_scalar_list(pointer, count, elements, |item| value::value_u8(item, name))
+            encode_scalar_list(pointer, &path, elements, count, value::value_u8)
         }
-        ListItems::Scalar(Scalar::U16) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_u16(item, name)
-        }),
-        ListItems::Scalar(Scalar::U32) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_u32(item, name)
-        }),
-        ListItems::Scalar(Scalar::U64) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_u64_decimal(item, name)
-        }),
+        ListItems::Scalar(Scalar::U16) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_u16)
+        }
+        ListItems::Scalar(Scalar::U32) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_u32)
+        }
+        ListItems::Scalar(Scalar::U64) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_u64_decimal)
+        }
         ListItems::Scalar(Scalar::I8) => {
-            encode_scalar_list(pointer, count, elements, |item| value::value_i8(item, name))
+            encode_scalar_list(pointer, &path, elements, count, value::value_i8)
         }
-        ListItems::Scalar(Scalar::I16) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_i16(item, name)
-        }),
-        ListItems::Scalar(Scalar::I32) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_i32(item, name)
-        }),
-        ListItems::Scalar(Scalar::I64) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_i64_decimal(item, name)
-        }),
+        ListItems::Scalar(Scalar::I16) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_i16)
+        }
+        ListItems::Scalar(Scalar::I32) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_i32)
+        }
+        ListItems::Scalar(Scalar::I64) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_i64_decimal)
+        }
         ListItems::Scalar(Scalar::F32) => {
-            encode_scalar_list(pointer, count, elements, |item| value_f32(item, name))
+            encode_scalar_list(pointer, &path, elements, count, value_f32)
         }
-        ListItems::Scalar(Scalar::F64) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_f64(item, name)
-        }),
+        ListItems::Scalar(Scalar::F64) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_f64)
+        }
         ListItems::Text => {
             let mut list = text_list::Builder::init_pointer(pointer, count);
             for (index, item) in (0_u32..).zip(elements.iter()) {
-                list.set(index, value::value_str(item, name)?);
+                list.set(index, value::value_str(item, path.item(index))?);
             }
             Ok(())
         }
         ListItems::Bytes => {
             let mut list = data_list::Builder::init_pointer(pointer, count);
             for (index, item) in (0_u32..).zip(elements.iter()) {
-                list.set(index, &value::value_bytes(item, name)?);
+                list.set(index, &value::value_bytes(item, path.item(index))?);
             }
             Ok(())
         }
@@ -405,11 +406,14 @@ fn encode_list(
     }
 }
 
-fn encode_scalar_list<T, E>(
+/// Encodes `elements`, the items of the array at `path`, into `pointer`,
+/// each as `convert` reads it.
+fn encode_scalar_list<'p, T, E>(
     pointer: PointerBuilder<'_>,
-    count: u32,
+    path: &'p ValuePath<'p>,
     elements: &[Value],
-    convert: impl Fn(&Value) -> Result<T, E>,
+    count: u32,
+    convert: impl Fn(&Value, ValuePath<'p>) -> Result<T, E>,
 ) -> Result<(), ConversionError>
 where
     T: PrimitiveElement,
@@ -417,7 +421,7 @@ where
 {
     let mut list = primitive_list::Builder::<T>::init_pointer(pointer, count);
     for (index, item) in (0_u32..).zip(elements.iter()) {
-        list.set(index, convert(item)?);
+        list.set(index, convert(item, path.item(index))?);
     }
     Ok(())
 }
@@ -1558,6 +1562,108 @@ mod tests {
             refusal(&codec, json!({ "x": 1.0, "poses": [{ "target": null }] })),
             "`poses[0].target` is null: leave `target` out of the object when it is absent"
         );
+    }
+
+    #[test]
+    fn an_encode_error_at_depth_names_its_field_by_its_path() {
+        let codec = codec(
+            r#"{
+                arms: {
+                    $type: "array",
+                    $items: {
+                        name: "string",
+                        armed: { $type: "bool", $optional: true },
+                        gain: { $type: "u16", $optional: true },
+                        count: { $type: "u64", $optional: true },
+                        offset: { $type: "i64", $optional: true },
+                        ratio: { $type: "f32", $optional: true },
+                        effort: { $type: "f64", $optional: true },
+                        label: { $type: "string", $optional: true },
+                        stamp: { $type: "time", $optional: true },
+                        blob: { $type: "bytes", $optional: true },
+                        checksum: { $type: "array", $items: "u8", $length: 4, $optional: true },
+                        gains: { $type: "array", $items: "f32", $length: 3, $optional: true },
+                    },
+                },
+            }"#,
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "arms": [{ "name": "left" }, {}] })),
+            "`arms[1].name` is missing"
+        );
+        for (field, value, problem) in [
+            ("armed", json!(1), "is not a boolean"),
+            ("gain", json!(-1), "is not an integer between 0 and 65535"),
+            ("count", json!(5), "is not a decimal string"),
+            ("count", json!("05"), "is not a canonical decimal string"),
+            (
+                "count",
+                json!("18446744073709551616"),
+                "is not a decimal string in u64 range",
+            ),
+            ("offset", json!(5), "is not a decimal string"),
+            ("offset", json!("-0"), "is not a canonical decimal string"),
+            (
+                "offset",
+                json!("9223372036854775808"),
+                "is not a decimal string in i64 range",
+            ),
+            (
+                "ratio",
+                json!(1e40),
+                "is outside the range of a 32-bit float",
+            ),
+            ("effort", json!("high"), "is not a number"),
+            ("label", json!(5), "is not a string"),
+            (
+                "stamp",
+                json!(5),
+                "is not an RFC 3339 UTC time: write it as a string such as \
+                 \"2026-10-25T10:00:00Z\", with up to nine digits of a second after a `.`",
+            ),
+            ("blob", json!(5), "is not a base64 string"),
+            ("blob", json!("not base64!"), "is not valid base64"),
+            ("checksum", json!("AQID"), "must decode to exactly 4 bytes"),
+            ("gains", json!(5), "is not an array"),
+            ("gains", json!([1.0, 2.0]), "must have exactly 3 items"),
+        ] {
+            let message =
+                json!({ "arms": [{ "name": "left" }, { "name": "right", (field): value }] });
+            assert_eq!(
+                refusal(&codec, message),
+                format!("`arms[1].{field}` {problem}")
+            );
+        }
+    }
+
+    #[test]
+    fn an_encode_error_names_the_item_of_an_array_by_its_index() {
+        let codec = codec(
+            r#"{
+                arm: {
+                    $type: "object",
+                    flags: { $type: "array", $items: "bool", $optional: true },
+                    gains: { $type: "array", $items: "f32", $optional: true },
+                    names: { $type: "array", $items: "string", $optional: true },
+                    blobs: { $type: "array", $items: "bytes", $optional: true },
+                },
+            }"#,
+        );
+        for (field, items, problem) in [
+            ("flags", json!([true, 1]), "is not a boolean"),
+            (
+                "gains",
+                json!([1.0, 1e40]),
+                "is outside the range of a 32-bit float",
+            ),
+            ("names", json!(["left", 5]), "is not a string"),
+            ("blobs", json!(["AQ==", 5]), "is not a base64 string"),
+        ] {
+            assert_eq!(
+                refusal(&codec, json!({ "arm": { (field): items } })),
+                format!("`arm.{field}[1]` {problem}")
+            );
+        }
     }
 
     #[test]
