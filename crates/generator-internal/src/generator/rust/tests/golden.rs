@@ -21,9 +21,9 @@ use super::*;
 use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, EMITTED, EXPOSED_ACTION_FEEDBACK_ONLY,
-    EXPOSED_SERVICE_FULL, GoldenDocument, OPTIONAL_SCALARS_FORMAT, PEER_TOPIC,
-    arm_control_dependency, assert_matches_golden, full_action_messages, parse, peer,
-    push_artifact_section, push_section, register_bodyless_dependency, register_own_emitted_topics,
+    EXPOSED_SERVICE_FULL, GoldenDocument, PEER_TOPIC, arm_control_dependency,
+    assert_matches_golden, full_action_messages, parse, peer, push_artifact_section, push_section,
+    register_bodyless_dependency, register_optional_scalar_services, register_own_emitted_topics,
     register_own_services_and_actions,
 };
 
@@ -281,29 +281,12 @@ fn render_rich_formats() -> RenderedSurface {
     render_test_surfaces(generator)
 }
 
-/// [`OPTIONAL_SCALARS_FORMAT`] as the request and the response of an
-/// exposed and of a consumed service: the readers and the writers of each
-/// side, with the codecs of the fixture and the mock.
+/// The services of [`register_optional_scalar_services`]: the readers and the
+/// writers of each side, with the codecs of the fixture and the mock.
 fn render_optional_scalar_formats() -> RenderedSurface {
     let mut generator = RustGenerator::new();
     generator.set_node_identity("optional_node", "v1");
-    let format = || -> MessageFormat { parse(OPTIONAL_SCALARS_FORMAT) };
-
-    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_FULL);
-    service.name = "optional_service".to_string();
-    service.request_message_format = Some(format());
-    service.response_message_format = Some(format());
-    generator.add_exposed_service(&service, None).unwrap();
-
-    let dependency =
-        DependencyContext::native("optional_producer", "v1", "optional_link", Cardinality::One);
-    let mut service: ConsumedService = parse(CONSUMED_SERVICE);
-    service.link_id = "optional_link".to_string();
-    service.name = "optional_service".to_string();
-    generator
-        .add_consumed_service(&service, &format(), &format(), &dependency)
-        .unwrap();
-
+    register_optional_scalar_services(&mut generator);
     render_test_surfaces(generator)
 }
 

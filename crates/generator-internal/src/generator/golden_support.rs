@@ -389,6 +389,29 @@ pub(crate) fn register_bodyless_dependency(generator: &mut impl LanguageGenerato
         .unwrap();
 }
 
+/// Registers [`OPTIONAL_SCALARS_FORMAT`] as the request and the response of
+/// an exposed service and of a consumed service, `optional_service`: the
+/// readers and the writers of each side read and write every optional
+/// scalar of the fixture.
+pub(crate) fn register_optional_scalar_services(generator: &mut impl LanguageGenerator) {
+    let format = || -> MessageFormat { parse(OPTIONAL_SCALARS_FORMAT) };
+
+    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_FULL);
+    service.name = "optional_service".to_string();
+    service.request_message_format = Some(format());
+    service.response_message_format = Some(format());
+    generator.add_exposed_service(&service, None).unwrap();
+
+    let dependency =
+        DependencyContext::native("optional_producer", "v1", "optional_link", Cardinality::One);
+    let mut service: ConsumedService = parse(CONSUMED_SERVICE);
+    service.link_id = "optional_link".to_string();
+    service.name = "optional_service".to_string();
+    generator
+        .add_consumed_service(&service, &format(), &format(), &dependency)
+        .unwrap();
+}
+
 // --- Golden documents --------------------------------------------------------
 
 const SECTION_RULE: &str = "================================================================";
