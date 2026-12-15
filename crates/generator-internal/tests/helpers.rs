@@ -1725,6 +1725,14 @@ pub(crate) const CONSUMED_SERVICE_NO_REQUEST_RESPONSE_FORMAT_EXAMPLE: &str = r#"
 pub(crate) const OPTIONAL_SCALARS_FORMAT: &str =
     include_str!("../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.json5");
 
+/// The values of [`OPTIONAL_SCALARS_FORMAT`] in canonical JSON: every
+/// optional scalar present, present at zero, and absent.
+pub(crate) const OPTIONAL_SCALARS_VALUES: [&str; 3] = [
+    include_str!("../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.present.json"),
+    include_str!("../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.zero.json"),
+    include_str!("../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.absent.json"),
+];
+
 /// The instance ids of the consumer and the exposer of the single-exposer
 /// service tests.
 pub(crate) const SOLE_CONSUMER_INSTANCE_ID: &str = "the_consumer";

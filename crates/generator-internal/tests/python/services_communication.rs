@@ -325,15 +325,21 @@ def same(got, sent, where):
 
 
 def check(case, data):
+    same(data.label, case, "label")
     for name, sent in SCALARS[case].items():
         same(getattr(data, name), sent, name)
     yaw, armed, attempts = NESTED[case]
+    same(data.pose.x_m, 1.0, "pose.x_m")
+    same(data.pose.optional_bool.value, True, "pose.optional_bool.value")
     same(data.pose.yaw, yaw, "pose.yaw")
     same(data.pose.armed, armed, "pose.armed")
+    same(data.samples[0].value, 0.5, "samples[0].value")
     same(data.samples[0].attempts, attempts, "samples[0].attempts")
     same(data.maybe_pose.yaw, yaw, "maybe_pose.yaw")
     same(data.maybe_pose.armed, armed, "maybe_pose.armed")
+    same(data.maybe_track.points[0].x_m, 0.0, "maybe_track.points[0].x_m")
     same(data.maybe_track.points[0].attempts, attempts, "maybe_track.points[0].attempts")
+    same(data.optional_float64.value, 1.5, "optional_float64.value")
 
 
 async def poll_service(node_runner):

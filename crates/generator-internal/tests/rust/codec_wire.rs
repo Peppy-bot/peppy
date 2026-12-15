@@ -5,26 +5,26 @@
 //! type-erased topic, service and action clients of `peppy-codec`, each
 //! converting with a codec laid out from the contract's message formats.
 //!
-//! Every shape a message format can take crosses the wire in both
-//! directions through `echo_everything`, and every optional scalar through
+//! Every shape a message format can take crosses the wire in both directions
+//! through `echo_everything`, and every optional scalar through
 //! `echo_optional_scalars`, present, present at zero and absent: the runtime
-//! encodes the fixture JSON into the request, the generated handler decodes
-//! it into its typed structs and encodes them back as the response. The
-//! response bytes must be the request bytes, so the generated accessors and
-//! the runtime codec write the same bytes for the same values, and decode
-//! the bytes of each other to the same values. A generated publisher then drives a
-//! camera-sized frame to the runtime's subscription, and the runtime walks
-//! the `count` action through admission, feedback, completion, cancellation
-//! with its reason, a refusal and a failure with a kind of the contract.
-//! The `busy` service answers with an error reply of a kind of the
-//! contract, and the `ping` service answers two calls with no deadline, the
-//! second sent right after the first reply.
+//! encodes the fixture JSON into the request, the generated handler decodes it
+//! into its typed structs and encodes them back as the response. The response
+//! bytes must be the request bytes, so the generated accessors and the runtime
+//! codec write the same bytes for the same values, and decode the bytes of each
+//! other to the same values. A generated publisher then drives a camera-sized
+//! frame to the runtime's subscription, and the runtime walks the `count`
+//! action through admission, feedback, completion, cancellation with its
+//! reason, a refusal and a failure with a kind of the contract. The `busy`
+//! service answers with an error reply of a kind of the contract, and the
+//! `ping` service answers two calls with no deadline, the second sent right
+//! after the first reply.
 
 use crate::helpers::{
-    DEFAULT_WAIT_TIMEOUT, OPTIONAL_SCALARS_FORMAT, SHUTDOWN_SENDER_INSTANCE_ID, STUB_NODE_CONFIG,
-    TEST_CORE_NODE, assert_exited_successfully, compile_project, generate_node_project,
-    init_cargo_user_node, save_runtime_config, send_shutdown, spawn_cargo_run,
-    test_node_runtime_config, test_wait_context, wait_for_child,
+    DEFAULT_WAIT_TIMEOUT, OPTIONAL_SCALARS_FORMAT, OPTIONAL_SCALARS_VALUES,
+    SHUTDOWN_SENDER_INSTANCE_ID, STUB_NODE_CONFIG, TEST_CORE_NODE, assert_exited_successfully,
+    compile_project, generate_node_project, init_cargo_user_node, save_runtime_config,
+    send_shutdown, spawn_cargo_run, test_node_runtime_config, test_wait_context, wait_for_child,
     wait_for_health_service_reachable_or_exit,
 };
 use config::consts::RUNTIME_CONFIG_VAR_NAME;
@@ -74,17 +74,6 @@ const EVERYTHING_FULL: &str =
     include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/everything.full.json");
 const EVERYTHING_MINIMAL: &str =
     include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/everything.minimal.json");
-/// The values of [`OPTIONAL_SCALARS_FORMAT`]: every optional scalar present,
-/// present at zero, and absent.
-const OPTIONAL_SCALARS_VALUES: [&str; 3] = [
-    include_str!(
-        "../../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.present.json"
-    ),
-    include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.zero.json"),
-    include_str!(
-        "../../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.absent.json"
-    ),
-];
 
 const GOAL_FORMAT: &str =
     r#"{ steps: "u32", label: "string", options: { $type: "object", uppercase: "bool" } }"#;
@@ -136,14 +125,14 @@ fn fixture_contract() -> String {
     )
 }
 
-/// The generated provider. `echo_everything` and `echo_optional_scalars`
-/// move every field of the decoded request into the response; `busy` answers every request with an
-/// error reply of the kind `busy`; `count` walks `steps` feedback messages
-/// to completion (noting the label, upper-cased when the goal's nested
-/// `options` ask for it), parks goals of 100000 or more steps on the cancel
-/// signal and ends them cancelled with the reason of its cause, refuses a
-/// goal of zero steps with the kind `no_steps`, and fails a goal of 13
-/// steps with the kind `unlucky`; `frame` publishes one camera-sized rgb8
+/// The generated provider. `echo_everything` and `echo_optional_scalars` move
+/// every field of the decoded request into the response; `busy` answers every
+/// request with an error reply of the kind `busy`; `count` walks `steps`
+/// feedback messages to completion (noting the label, upper-cased when the
+/// goal's nested `options` ask for it), parks goals of 100000 or more steps on
+/// the cancel signal and ends them cancelled with the reason of its cause,
+/// refuses a goal of zero steps with the kind `no_steps`, and fails a goal of
+/// 13 steps with the kind `unlucky`; `frame` publishes one camera-sized rgb8
 /// frame every 100 ms.
 const STUB_MAIN: &str = r#"
 use peppygen::emitted_topics::codec_impl::frame;
