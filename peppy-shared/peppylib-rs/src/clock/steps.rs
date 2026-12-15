@@ -32,8 +32,9 @@ pub struct Step {
 /// Under wall time the deadlines lie one period apart from one period after
 /// the steps were made. A step on time comes at its deadline, with `at` the
 /// deadline and `late` zero. A deadline that has passed when the loop asks
-/// gives the step at once, with `at` now and `late` how far past, and the
-/// deadlines start again from now.
+/// gives the step after one yield to the runtime, so its other tasks run
+/// while the loop overruns, with `at` the instant the loop asked and `late`
+/// how far past, and the deadlines start again from then.
 ///
 /// In a simulated domain the grid lies one period apart from the reading at
 /// creation, and only a tick moves it. Each call takes the next point the
@@ -113,6 +114,9 @@ async fn next_wall_step(last: &mut tokio::time::Instant, period: Duration) -> St
     };
     let now = tokio::time::Instant::now();
     if deadline < now {
+        // The yield lets the runtime's other tasks run while the loop's body
+        // overruns its period.
+        tokio::task::yield_now().await;
         *last = now;
         return Step {
             at: now.into_std(),
@@ -302,14 +306,20 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_wall_overrun_steps_at_once_with_its_lateness_and_reanchors() {
+    async fn a_wall_overrun_steps_after_one_yield_with_its_lateness_and_reanchors() {
         let (mut steps, start) = wall_steps();
         let late_finish = start + PERIOD + PERIOD / 2;
         tokio::time::advance(late_finish - start).await;
-        let overrun = steps
-            .next_step()
-            .now_or_never()
-            .expect("a passed deadline steps at once");
+        let overrun = {
+            let mut step = std::pin::pin!(steps.next_step());
+            assert_eq!(
+                step.as_mut().now_or_never(),
+                None,
+                "a late step yields once"
+            );
+            step.now_or_never()
+                .expect("a passed deadline steps after one yield")
+        };
         assert_eq!(overrun, wall_step(late_finish, PERIOD / 2));
         assert_eq!(
             steps.next_step().await,
@@ -339,6 +349,25 @@ mod tests {
             steps.next_step().await,
             wall_step(start + PERIOD, Duration::ZERO)
         );
+        // A late step dropped at its yield.
+        tokio::time::advance(2 * PERIOD).await;
+        assert_eq!(steps.next_step().now_or_never(), None);
+        assert_eq!(
+            steps.next_step().await,
+            wall_step(start + 3 * PERIOD, PERIOD)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_wall_step_lets_the_runtimes_other_tasks_run_first() {
+        let (mut steps, _) = wall_steps();
+        for _ in 0..3 {
+            // The body runs past the next deadline.
+            tokio::time::advance(2 * PERIOD).await;
+            let other_task = tokio::spawn(async {});
+            assert!(!steps.next_step().await.late.is_zero());
+            assert!(other_task.is_finished(), "the other task ran first");
+        }
     }
 
     // Simulated domain: the rule as a function of the clock's time.
