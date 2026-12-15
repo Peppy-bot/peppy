@@ -16,6 +16,7 @@
 //! ordinary flat document the rest of the pipeline consumes; this module is
 //! the grammar and the checks that need no I/O and no selection.
 
+use super::argument_variables::ArgumentVariables;
 use super::compose::COPY_PLACEMENT;
 use super::launch_variables::LaunchVariables;
 use super::types::{
@@ -393,6 +394,8 @@ impl<'de> Deserialize<'de> for LauncherFragment {
             #[serde(deserialize_with = "deserialize_launcher_fragment_v1_schema")]
             peppy_schema: PeppySchema,
             #[serde(default)]
+            variables: ArgumentVariables,
+            #[serde(default)]
             deployments: DeploymentEntries,
             #[serde(default)]
             components: Vec<ComponentAxis>,
@@ -406,8 +409,16 @@ impl<'de> Deserialize<'de> for LauncherFragment {
             framework: LauncherFramework,
         }
 
-        let raw = RawLauncherFragment::deserialize(deserializer)?;
-        let adjustments = named_entries(raw.adjustments).map_err(de::Error::custom)?;
+        let mut raw = RawLauncherFragment::deserialize(deserializer)?;
+        let mut adjustments = named_entries(raw.adjustments).map_err(de::Error::custom)?;
+        raw.variables
+            .resolve(
+                &mut raw.deployments.nodes,
+                &mut raw.deployments.options,
+                &mut raw.components,
+                &mut adjustments,
+            )
+            .map_err(de::Error::custom)?;
         Ok(Self {
             peppy_schema: raw.peppy_schema,
             body: Fragment::from_raw(
