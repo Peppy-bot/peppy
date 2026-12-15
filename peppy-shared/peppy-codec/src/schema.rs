@@ -13,7 +13,7 @@ use capnp::message::{Reader, ReaderOptions};
 use capnp::schema_capnp::{code_generator_request, node};
 use capnp::serialize::{self, OwnedSegments};
 use config::node::{MessageFormat, PrimitiveSchema, SchemaType, TypeToken};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
@@ -78,7 +78,7 @@ impl MessageSchema {
         for scalar in &renderer.optional_scalars_used {
             let _ = write!(
                 text,
-                "\nstruct {} {{\n  value @0 :{scalar};\n}}\n",
+                "\nstruct {} {{\n  {OPTIONAL_SCALAR_VALUE_FIELD} @0 :{scalar};\n}}\n",
                 optional_scalar_struct_name(scalar)
             );
         }
@@ -88,6 +88,15 @@ impl MessageSchema {
     /// The schema text.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// A schema of `text` as written, which the layout tests hold a format
+    /// against.
+    #[cfg(test)]
+    pub(crate) fn from_text(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+        }
     }
 
     /// Writes the schema to a temporary directory, runs the Cap'n Proto
@@ -218,10 +227,15 @@ pub fn join_path(path: &str, name: &str) -> String {
     }
 }
 
+/// The one field of the wrapper struct of an `$optional` scalar, which holds
+/// its value.
+pub const OPTIONAL_SCALAR_VALUE_FIELD: &str = "value";
+
 /// The file-level struct an `$optional` scalar of the Cap'n Proto type
 /// `capnp_scalar` points to (`OptionalFloat64` for `Float64`): it holds the
-/// value in its one field, `value`. The renderer appends one such struct
-/// for each scalar type that an optional field of the format uses.
+/// value in its one field, [`OPTIONAL_SCALAR_VALUE_FIELD`]. The renderer
+/// appends one such struct for each scalar type that an optional field of
+/// the format uses.
 pub(crate) fn optional_scalar_struct_name(capnp_scalar: &str) -> String {
     format!("Optional{capnp_scalar}")
 }
@@ -368,8 +382,8 @@ fn schema_id_token(token: &TypeToken) -> &'static str {
 struct SchemaRenderer {
     timestamp_struct_needed: bool,
     /// The Cap'n Proto type of each scalar that an `$optional` field uses,
-    /// in the order of first use, each once.
-    optional_scalars_used: Vec<&'static str>,
+    /// in the order of first use.
+    optional_scalars_used: IndexSet<&'static str>,
 }
 
 struct TypeResolution {
@@ -492,9 +506,7 @@ impl SchemaRenderer {
     /// renderer appends to the schema.
     fn optional_scalar_type(&mut self, token: &TypeToken) -> String {
         let scalar = capnp_type_name(token);
-        if !self.optional_scalars_used.contains(&scalar) {
-            self.optional_scalars_used.push(scalar);
-        }
+        self.optional_scalars_used.insert(scalar);
         optional_scalar_struct_name(scalar)
     }
 }

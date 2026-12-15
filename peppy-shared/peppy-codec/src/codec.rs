@@ -14,14 +14,13 @@
 //! An optional field is present exactly when its pointer is non-null; it is
 //! omitted from the JSON object when absent and never written as `null`. An
 //! optional scalar points to the wrapper struct that holds its value, so a
-//! present zero is present.
+//! present zero and an absent value are different bytes.
 
 use crate::dynamic::{RootBuilder, RootReader, init_struct_list, read_struct_list, struct_size};
 use crate::schema::SchemaError;
 use crate::value;
 use crate::wire_layout::{
-    DataSlot, FieldKind, FieldLayout, ListItems, PointerTarget, Scalar, StructLayout,
-    TimestampLayout,
+    DataSlot, FieldKind, ListItems, PointerTarget, Scalar, StructLayout, TimestampLayout,
 };
 use capnp::message::{Builder, HeapAllocator, ReaderOptions};
 use capnp::private::layout::{
@@ -164,32 +163,30 @@ fn encode_struct(
     value: &Value,
 ) -> Result<(), ConversionError> {
     for field in &layout.fields {
-        let field_value = if field.optional {
-            match value::optional(value, &field.name) {
-                Some(field_value) => field_value,
-                None => continue,
+        let name = field.name.as_str();
+        match &field.kind {
+            FieldKind::Data(slot) => {
+                encode_data(&builder, *slot, name, value::require(value, name)?)?;
             }
-        } else {
-            value::require(value, &field.name)?
-        };
-        encode_field(builder.reborrow(), field, field_value)?;
-    }
-    Ok(())
-}
-
-fn encode_field(
-    builder: StructBuilder<'_>,
-    field: &FieldLayout,
-    value: &Value,
-) -> Result<(), ConversionError> {
-    let name = field.name.as_str();
-    match &field.kind {
-        FieldKind::Data(slot) => encode_data(&builder, *slot, name, value),
-        FieldKind::Pointer { index, target } => {
-            let pointer = builder.get_pointer_field(*index as usize);
-            encode_pointer(pointer, target, name, value)
+            FieldKind::Pointer {
+                index,
+                target,
+                optional,
+            } => {
+                let field_value = if *optional {
+                    match value::optional(value, name) {
+                        Some(field_value) => field_value,
+                        None => continue,
+                    }
+                } else {
+                    value::require(value, name)?
+                };
+                let pointer = builder.reborrow().get_pointer_field(*index as usize);
+                encode_pointer(pointer, target, name, field_value)?;
+            }
         }
     }
+    Ok(())
 }
 
 fn encode_data(
@@ -446,35 +443,23 @@ fn decode_struct(
 ) -> Result<Value, ConversionError> {
     let mut object = Map::new();
     for field in &layout.fields {
-        if field.optional && is_absent(&reader, &field.kind) {
-            continue;
-        }
-        object.insert(field.name.clone(), decode_field(&reader, field, budget)?);
+        let value = match &field.kind {
+            FieldKind::Data(slot) => decode_data(&reader, *slot)?,
+            FieldKind::Pointer {
+                index,
+                target,
+                optional,
+            } => {
+                let index = *index as usize;
+                if *optional && reader.is_pointer_field_null(index) {
+                    continue;
+                }
+                decode_pointer(reader.get_pointer_field(index), target, &field.name, budget)?
+            }
+        };
+        object.insert(field.name.clone(), value);
     }
     Ok(Value::Object(object))
-}
-
-/// An optional field is absent when its pointer is null. Every optional
-/// field is a pointer, an optional scalar included, so any other kind reads
-/// as present.
-fn is_absent(reader: &StructReader<'_>, kind: &FieldKind) -> bool {
-    matches!(kind, FieldKind::Pointer { index, .. } if reader.is_pointer_field_null(*index as usize))
-}
-
-fn decode_field(
-    reader: &StructReader<'_>,
-    field: &FieldLayout,
-    budget: &mut ObjectBudget,
-) -> Result<Value, ConversionError> {
-    match &field.kind {
-        FieldKind::Data(slot) => decode_data(reader, *slot),
-        FieldKind::Pointer { index, target } => decode_pointer(
-            reader.get_pointer_field(*index as usize),
-            target,
-            &field.name,
-            budget,
-        ),
-    }
 }
 
 fn decode_data(reader: &StructReader<'_>, slot: DataSlot) -> Result<Value, ConversionError> {
@@ -662,6 +647,20 @@ mod tests {
         bytes
     }
 
+    /// A value of each of the eleven scalar fields `flag`, `tiny`, `small`,
+    /// `medium`, `big`, `tiny_signed`, `small_signed`, `medium_signed`,
+    /// `big_signed`, `ratio` and `precise`, each integer at an end of its
+    /// range, in canonical JSON.
+    fn every_scalar_at_its_extreme() -> Value {
+        json!({
+            "flag": true, "tiny": 255, "small": 65535, "medium": 4_294_967_295_u32,
+            "big": "18446744073709551615",
+            "tiny_signed": -128, "small_signed": -32768, "medium_signed": -2_147_483_648_i32,
+            "big_signed": "-9223372036854775808",
+            "ratio": 1.5, "precise": -2.25,
+        })
+    }
+
     #[test]
     fn every_scalar_round_trips_with_its_canonical_rendering() {
         let codec = codec(
@@ -671,16 +670,7 @@ mod tests {
                 ratio: "f32", precise: "f64",
             }"#,
         );
-        round_trip(
-            &codec,
-            json!({
-                "flag": true, "tiny": 255, "small": 65535, "medium": 4_294_967_295_u32,
-                "big": "18446744073709551615",
-                "tiny_signed": -128, "small_signed": -32768, "medium_signed": -2_147_483_648_i32,
-                "big_signed": "-9223372036854775808",
-                "ratio": 1.5, "precise": -2.25,
-            }),
-        );
+        round_trip(&codec, every_scalar_at_its_extreme());
     }
 
     #[test]
@@ -787,14 +777,15 @@ mod tests {
         );
     }
 
-    /// An optional scalar of every type, at the root, in a nested object and
-    /// in the object items of an array, round-trips present, present at
-    /// zero and absent. A present zero allocates the wrapper struct that an
-    /// absent value leaves out, so the two are different bytes and decode
-    /// to different values.
+    /// An optional scalar of every type, at the root, and optional scalars in
+    /// a nested object, in the object items of an array, in an optional
+    /// object and in the object items of an array that an optional object
+    /// holds, round-trip present, present at zero and absent. A present zero
+    /// allocates the wrapper struct that an absent value leaves out, so the
+    /// two are different bytes.
     #[test]
     fn optional_scalars_round_trip_present_zero_and_absent_at_every_depth() {
-        let codec = codec(
+        let scalars = codec(
             r#"{
                 flag: { $type: "bool", $optional: true },
                 tiny: { $type: "u8", $optional: true },
@@ -816,39 +807,72 @@ mod tests {
                         armed: { $type: "bool", $optional: true },
                     },
                 },
+                maybe_pose: {
+                    $type: "object",
+                    $optional: true,
+                    heading: { $type: "f64", $optional: true },
+                },
+                maybe_track: {
+                    $type: "object",
+                    $optional: true,
+                    points: {
+                        $type: "array",
+                        $items: { $type: "object", attempts: { $type: "u32", $optional: true } },
+                    },
+                },
             }"#,
         );
-        let present = round_trip(
-            &codec,
+        let mut present = every_scalar_at_its_extreme();
+        present.as_object_mut().expect("an object").extend(
             json!({
-                "flag": true, "tiny": 255, "small": 65535, "medium": 4_294_967_295_u32,
-                "big": "18446744073709551615",
-                "tiny_signed": -128, "small_signed": -32768, "medium_signed": -2_147_483_648_i32,
-                "big_signed": "-9223372036854775808",
-                "ratio": 1.5, "precise": -2.25,
                 "pose": { "heading": 0.5 },
                 "samples": [{ "retries": 3, "armed": true }, { "retries": 1 }],
+                "maybe_pose": { "heading": -0.5 },
+                "maybe_track": { "points": [{ "attempts": 2 }] },
+            })
+            .as_object()
+            .expect("an object")
+            .clone(),
+        );
+        let present = round_trip(&scalars, present);
+        let zero = round_trip(
+            &scalars,
+            json!({
+                "flag": false, "tiny": 0, "small": 0, "medium": 0, "big": "0",
+                "tiny_signed": 0, "small_signed": 0, "medium_signed": 0, "big_signed": "0",
+                "ratio": 0.0, "precise": 0.0,
+                "pose": { "heading": 0.0 },
+                "samples": [{ "retries": 0, "armed": false }, { "retries": 0 }],
+                "maybe_pose": { "heading": 0.0 },
+                "maybe_track": { "points": [{ "attempts": 0 }] },
             }),
         );
-        let zero_value = json!({
-            "flag": false, "tiny": 0, "small": 0, "medium": 0, "big": "0",
-            "tiny_signed": 0, "small_signed": 0, "medium_signed": 0, "big_signed": "0",
-            "ratio": 0.0, "precise": 0.0,
-            "pose": { "heading": 0.0 },
-            "samples": [{ "retries": 0, "armed": false }, { "retries": 0 }],
-        });
-        let absent_value = json!({ "pose": {}, "samples": [{}, {}] });
-        let zero = round_trip(&codec, zero_value.clone());
-        let absent = round_trip(&codec, absent_value.clone());
-
+        let absent = round_trip(
+            &scalars,
+            json!({
+                "pose": {},
+                "samples": [{}, {}],
+                "maybe_pose": {},
+                "maybe_track": { "points": [{}] },
+            }),
+        );
         assert_eq!(present.len(), zero.len(), "a present value has one size");
         assert_ne!(zero, absent, "a present zero is not an absent value");
         assert!(
             absent.len() < zero.len(),
             "an absent optional scalar leaves its pointer null and allocates nothing"
         );
-        assert_eq!(codec.decode(&zero).expect("decodes"), zero_value);
-        assert_eq!(codec.decode(&absent).expect("decodes"), absent_value);
+
+        // A message of one required `f64` is the segment table, the root
+        // pointer and the word of the `f64`. An optional `f64` takes the word
+        // of its pointer in its place, and the word of its wrapper struct
+        // when present.
+        let required = codec(r#"{ effort: "f64" }"#);
+        let optional = codec(r#"{ effort: { $type: "f64", $optional: true } }"#);
+        let effort = json!({ "effort": 0.0 });
+        assert_eq!(required.encode(&effort).expect("encodes").len(), 24);
+        assert_eq!(optional.encode(&json!({})).expect("encodes").len(), 24);
+        assert_eq!(optional.encode(&effort).expect("encodes").len(), 32);
     }
 
     /// An object field named like the wrapper struct of an optional scalar
