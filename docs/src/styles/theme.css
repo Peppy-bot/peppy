@@ -109,7 +109,8 @@
 
 /* Typography. Headings use the condensed cut; the page title is set in
    capitals like the Assembly mockup. Text content is unchanged: the capitals
-   come from text-transform only. */
+   come from text-transform only. Release titles are version identifiers
+   (v0.13.0) and keep their case. */
 :is(h1, h2, h3, h4, h5, h6) {
 	text-wrap: balance;
 }
@@ -124,6 +125,9 @@ h1#_top,
 .hero h1 {
 	text-transform: uppercase;
 	letter-spacing: 0.01em;
+}
+main:has(article[data-release]) h1#_top {
+	text-transform: none;
 }
 .sl-markdown-content :is(p, li, dd, blockquote):not(:where(.not-content *)) {
 	text-wrap: pretty;

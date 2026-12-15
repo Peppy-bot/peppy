@@ -147,3 +147,17 @@ test('before the scripts arrive the page reads and only working controls show', 
 	await expect(page.locator(':root[data-copy-ready]')).toBeAttached();
 	await expect(page.locator('header [data-theme-toggle]')).toBeVisible();
 });
+
+test('identifiers keep their case in table headers and release titles', async ({ page }) => {
+	await page.goto('/advanced_guides/publishing/');
+	const headerCode = page.locator('.sl-markdown-content th code', { hasText: 'linux/arm64' });
+	await expect(headerCode).toHaveCSS('text-transform', 'none');
+	await expect(headerCode.locator('xpath=ancestor::th')).toHaveCSS('text-transform', 'uppercase');
+
+	await page.goto('/releases/v0-13-0/');
+	await expect(page.locator('h1#_top')).toHaveText('v0.13.0');
+	await expect(page.locator('h1#_top')).toHaveCSS('text-transform', 'none');
+
+	await page.goto(quickstart);
+	await expect(page.locator('h1#_top')).toHaveCSS('text-transform', 'uppercase');
+});

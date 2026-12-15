@@ -87,6 +87,12 @@
 	text-transform: uppercase;
 	white-space: nowrap;
 }
+/* Identifiers in a header keep their case: field names, platform strings
+   and values are case-sensitive. */
+.sl-markdown-content th code:not(:where(.not-content *)) {
+	letter-spacing: 0;
+	text-transform: none;
+}
 
 /* Asides: square, a status rule on the start edge, a title set as a label.
    Tips are green, the colour readers associate with a hint. */

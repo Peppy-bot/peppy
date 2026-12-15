@@ -89,6 +89,14 @@
 			display: none;
 		}
 	}
+	/* A pinned scheme reaches the page through :has() (theme.css). Without
+	   :has() the page follows the system and the toggle could only flip its own
+	   icon, so it is not offered. */
+	@supports not selector(:has(*)) {
+		.theme-toggle {
+			display: none;
+		}
+	}
 	:global(:root:not([data-theme-toggle-ready])) .theme-toggle {
 		visibility: hidden;
 	}
