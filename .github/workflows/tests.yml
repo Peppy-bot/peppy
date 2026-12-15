@@ -442,6 +442,10 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run test:browser
+        env:
+          # Firefox requires a home owned by the container user. The runner
+          # mounts /github/home with the host user's ownership.
+          HOME: /root
 
       - name: Upload Playwright report and test results
         if: failure()
