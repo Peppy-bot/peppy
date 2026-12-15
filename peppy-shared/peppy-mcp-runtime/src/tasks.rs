@@ -2,13 +2,12 @@
 //! and the context the runtime hands it while a goal runs.
 //!
 //! The runtime owns the whole MCP side of an action (the task or the call
-//! it runs in, confirmation, feedback delivery, the client's cancel, a
-//! whole-goal deadline, terminal mapping); the bridge owns the
-//! whole Peppy side (firing the goal, draining feedback, forwarding the
-//! cancel, awaiting the result, and the progress window of a
-//! progress-bound goal, which only the bridge sees the signs of).
-//! [`ActionContext`] is the seam between the two, and it hides which of the
-//! two MCP surfaces the goal runs on.
+//! it runs in, confirmation, feedback delivery, the client's cancel,
+//! terminal mapping); the bridge owns the whole Peppy side (firing the goal,
+//! draining feedback, forwarding the cancel, awaiting the result, and the
+//! goal's bound, a whole-goal deadline or a progress window, on the clock
+//! the goal runs on). [`ActionContext`] is the seam between the two, and it
+//! hides which of the two MCP surfaces the goal runs on.
 //!
 //! A client cancels a task with `tasks/cancel`, and a task outlives the
 //! connection that started it. A client cancels a call by closing it, which
@@ -49,8 +48,9 @@ pub enum ActionExit {
     /// The goal ended in no completion, refusal, failure or cancel that
     /// the provider gave: the goal could not be sent, its feedback
     /// overflowed, its provider abandoned it or gave a failure kind that
-    /// the member does not declare, its result expired, or a progress
-    /// window went by without a sign of progress. The message says which.
+    /// the member does not declare, its result expired, its deadline passed,
+    /// or a progress window went by without a sign of progress. The message
+    /// says which.
     /// A call answers with a tool error of this text; a task ends `failed`
     /// with it.
     Error(String),
@@ -219,10 +219,10 @@ impl ActionContext {
 /// `Fn(ToolCall, ActionContext) -> impl Future` with those shapes implements
 /// it.
 ///
-/// The runtime drops the future of a bridge whose goal outlasts its
-/// whole-goal deadline or the TTL of its task, and the futures of every
-/// bridge when the endpoint stops. A bridge whose future is dropped before
-/// its goal ended stops following the goal and sends its provider a
+/// The bridge enforces the bound of its entry. The runtime drops the future
+/// of a bridge whose goal outlasts the TTL of its task, and the futures of
+/// every bridge when the endpoint stops. A bridge whose future is dropped
+/// before its goal ended stops following the goal and sends its provider a
 /// cancel, so no goal runs on with no one following it.
 pub trait TaskHandler: Send + Sync + 'static {
     fn start(

@@ -151,7 +151,8 @@ async fn run(
         node_runner.daemon_scopes(),
     )?;
 
-    let clock = policy_clock(peppylib::clock::for_node(&node_runner).await?);
+    let instance_clock = peppylib::clock::for_node(&node_runner).await?;
+    let clock = policy_clock(instance_clock.clone());
     let identity = ConsumerIdentity {
         core_node: node_runner.processor().bound_core_node().to_owned(),
         instance_id: node_runner.processor().bound_instance_id().to_owned(),
@@ -164,7 +165,7 @@ async fn run(
             .sole_bound_producer(&fleet_slot)
             .clone(),
     )?;
-    let route = Route::of_node(&node_runner, identity, rules);
+    let route = Route::of_node(&node_runner, identity, rules, instance_clock);
 
     let mut servers = Vec::with_capacity(prepared.len());
     let mut pumps = Vec::new();

@@ -1,12 +1,15 @@
 //! What the tests of the bridges share: the runtime surface of a task,
-//! scripted, a runtime whose clock moves only when the test advances it, an
-//! exposure served on a loopback port, and the reader of a call's event
+//! scripted, a runtime whose clock moves only when the test advances it, a
+//! simulation that the test ticks, an exposure served on a loopback port, and the reader of a call's event
 //! stream.
 
 use crate::bridges::TaskSurface;
+use config::runtime::{ClockBinding, ClockDomainId, ClockIncarnation, CoreNodeName, Name};
 use peppy_mcp_runtime::{ExposureServer, ExposureSet};
+use peppylib::clock::{ClockPublisher, PeppyClock};
 use peppylib::messaging::MessengerHandle;
-use peppylib::testing::READINESS_TIMEOUT;
+use peppylib::runtime::{NodeRunner, Processor, StandaloneConfig};
+use peppylib::testing::{EphemeralRouter, READINESS_TIMEOUT, STANDALONE_CORE_NODE};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -116,6 +119,14 @@ impl tracing::Subscriber for ModuleWarnings {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
+/// What a test does to the clock of a [`PausedRuntime`].
+enum ClockChange {
+    /// Moves it forward at once.
+    Advance(Duration),
+    /// Lets it run with the machine's, for the rest of the work.
+    Resume,
+}
+
 /// A bridge's work on a runtime of its own, whose clock moves only when the
 /// test advances it. The mesh and the provider keep real time, so between
 /// two advances every step is one of the peers acting, and the bridge's
@@ -125,7 +136,7 @@ impl tracing::Subscriber for ModuleWarnings {
 /// runs the tasks the work spawned until the test drops this handle, also
 /// after the work gave its output.
 pub(crate) struct PausedRuntime<T> {
-    advances: mpsc::UnboundedSender<(Duration, oneshot::Sender<()>)>,
+    clock: mpsc::UnboundedSender<(ClockChange, oneshot::Sender<()>)>,
     /// How many warnings the module under test has logged.
     warnings: watch::Receiver<usize>,
     output: oneshot::Receiver<T>,
@@ -142,8 +153,8 @@ impl<T: Send + 'static> PausedRuntime<T> {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
-        let (advances, mut advance_requests) =
-            mpsc::unbounded_channel::<(Duration, oneshot::Sender<()>)>();
+        let (clock, mut clock_changes) =
+            mpsc::unbounded_channel::<(ClockChange, oneshot::Sender<()>)>();
         let (logged, warnings) = watch::channel(0);
         let (output_sender, output) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
@@ -171,12 +182,15 @@ impl<T: Send + 'static> PausedRuntime<T> {
                                 let _ = sender.send(output);
                             }
                         }
-                        request = advance_requests.recv() => {
+                        change = clock_changes.recv() => {
                             // The test dropped its end: the runtime's work is
                             // over.
-                            let Some((by, advanced)) = request else { break };
-                            tokio::time::advance(by).await;
-                            let _ = advanced.send(());
+                            let Some((change, changed)) = change else { break };
+                            match change {
+                                ClockChange::Advance(by) => tokio::time::advance(by).await,
+                                ClockChange::Resume => tokio::time::resume(),
+                            }
+                            let _ = changed.send(());
                         }
                     }
                 }
@@ -187,7 +201,7 @@ impl<T: Send + 'static> PausedRuntime<T> {
             drop(session);
         });
         Self {
-            advances,
+            clock,
             warnings,
             output,
         }
@@ -196,11 +210,21 @@ impl<T: Send + 'static> PausedRuntime<T> {
     /// Moves the runtime's clock forward by `by`, firing every timer due by
     /// then.
     pub(crate) async fn advance(&self, by: Duration) {
-        let (advanced, done) = oneshot::channel();
-        self.advances
-            .send((by, advanced))
+        self.change_clock(ClockChange::Advance(by)).await;
+    }
+
+    /// Lets the runtime's clock run with the machine's from here on, so the
+    /// work's own pauses end.
+    pub(crate) async fn resume(&self) {
+        self.change_clock(ClockChange::Resume).await;
+    }
+
+    async fn change_clock(&self, change: ClockChange) {
+        let (changed, done) = oneshot::channel();
+        self.clock
+            .send((change, changed))
             .expect("the paused runtime still runs");
-        done.await.expect("the runtime's clock advanced");
+        done.await.expect("the runtime's clock changed");
     }
 
     /// Returns once the module under test has logged `count` warnings.
@@ -227,6 +251,67 @@ impl<T: Send + 'static> PausedRuntime<T> {
     /// The output of the work; the runtime stops after it.
     pub(crate) async fn outcome(mut self) -> T {
         self.ended().await
+    }
+}
+
+/// A simulation whose time moves only when the test advances it, with the
+/// clock of an instance in it.
+pub(crate) struct SimulatedClock {
+    pub(crate) clock: PeppyClock,
+    publisher: ClockPublisher,
+    /// The instance, which publishes the time of the simulation.
+    _instance: NodeRunner,
+}
+
+impl SimulatedClock {
+    /// A simulation on `router` that ticked once.
+    pub(crate) async fn start(router: &EphemeralRouter) -> Self {
+        let domain = ClockDomainId::new(
+            Name::new("simulation").expect("a valid domain name"),
+            CoreNodeName::new(STANDALONE_CORE_NODE).expect("a valid core node name"),
+            ClockIncarnation::try_from(1).expect("one is not zero"),
+        );
+        let standalone = StandaloneConfig::new()
+            .with_messaging(router.host(), router.port())
+            .with_clock(ClockBinding::publisher(domain));
+        let directory = tempfile::tempdir().expect("a directory for the manifest");
+        let manifest = directory.path().join("peppy.json5");
+        std::fs::write(
+            &manifest,
+            r#"{
+                peppy_schema: "node/v1",
+                manifest: { name: "simulator", tag: "v1", description: ["A simulator."] },
+                execution: { language: "rust", run_cmd: ["./simulator"] },
+            }"#,
+        )
+        .expect("the manifest is written");
+        let processor =
+            Processor::new_standalone(&manifest, &standalone).expect("the instance is configured");
+        let instance = NodeRunner::new(processor)
+            .await
+            .expect("the instance starts");
+        let publisher = ClockPublisher::for_node(&instance)
+            .await
+            .expect("the clock's topic is declared")
+            .expect("the instance publishes the simulation's time");
+        publisher.publish(1).await.expect("the simulation ticks");
+        let clock = peppylib::clock::for_node(&instance)
+            .await
+            .expect("the instance has a clock");
+        Self {
+            clock,
+            publisher,
+            _instance: instance,
+        }
+    }
+
+    /// Ticks the simulation once, `by` after its newest tick.
+    pub(crate) async fn advance(&self, by: Duration) {
+        let newest_ns = self.clock.now_ns().expect("the simulation ticked");
+        self.publisher
+            .publish(newest_ns + config::duration::saturating_nanos(by))
+            .await
+            .expect("the simulation ticks");
     }
 }
 

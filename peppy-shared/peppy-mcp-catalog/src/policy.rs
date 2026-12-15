@@ -506,7 +506,7 @@ pub enum ActionOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GoalBound {
     /// `deadline_ms`: the goal reaches its terminal result within this many
-    /// milliseconds of the call, whatever it reports on the way.
+    /// milliseconds of its start, whatever it reports on the way.
     WholeGoal { deadline_ms: NonZeroU64 },
     /// `progress_timeout_ms`: the goal goes at most this many milliseconds
     /// without a sign of progress. The signs are the goal's admission, each

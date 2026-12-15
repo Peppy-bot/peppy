@@ -3,14 +3,15 @@
 //! bridge settling on each outcome a provider can reach. Every step waits
 //! on the peer's action, never on the clock: the deadline only bounds the
 //! failure path. The bound of a goal is tested on a bridge whose clock
-//! moves only when the test advances it (see [`PausedBridge`]), and the
-//! bridge behind a real endpoint over HTTP in [`loopback`].
+//! moves only when the test advances it (see [`PausedBridge`]), with the
+//! goal in a simulation that the test ticks (see [`SimulatedClock`]), and
+//! the bridge behind a real endpoint over HTTP in [`loopback`].
 
 use super::{
     AfterCancel, Binding, FeedbackStep, GoalFollow, PreparedTask, PreparedTool, Silence, Turn,
     after_cancel, call_service, drive_goal, next_turn, service_call_error, went_silent,
 };
-use crate::test_support::{PausedRuntime, ScriptedSurface};
+use crate::test_support::{PausedRuntime, ScriptedSurface, SimulatedClock};
 use config::failure_kind::{
     ContractFailureKinds, FailureKindName, MemberFailureKinds, PeppyFailureKind,
 };
@@ -22,6 +23,7 @@ use peppy_codec::consumer::{
 use peppy_mcp_catalog::GoalBound;
 use peppy_mcp_runtime::{ActionExit, CancelledGoal, ProviderFailure, ToolCallError};
 use peppylib::PeppyError;
+use peppylib::clock::PeppyClock;
 use peppylib::messaging::{
     CancelState, DEFAULT_FEEDBACK_BOUND, Failure, FeedbackBound, GoalContext, MessengerHandle,
     NonEmptyPayload, ProducerRef, SenderTarget,
@@ -32,7 +34,6 @@ use peppylib::testing::{
 };
 use peppylib::types::Payload;
 use serde_json::{Value, json};
-use std::assert_matches;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,7 +59,7 @@ const WITHIN_THE_WINDOW: Duration = WINDOW.saturating_sub(Duration::from_millis(
 struct Mesh {
     bridge_messenger: MessengerHandle,
     provider_messenger: MessengerHandle,
-    _router: EphemeralRouter,
+    router: EphemeralRouter,
     contract: SenderTarget,
     producer: ProducerRef,
 }
@@ -98,7 +99,7 @@ async fn mesh(has_feedback: bool) -> (Mesh, MockActionServerCore) {
         Mesh {
             bridge_messenger,
             provider_messenger,
-            _router: router,
+            router,
             contract,
             producer,
         },
@@ -166,6 +167,7 @@ fn prepared_task(mesh: &Mesh, feedback: Option<MessageCodec>) -> PreparedTask {
             Some(result_codec()),
             gripper_failure_kinds(),
         ),
+        on_the_daemon: false,
         feedback_bound: DEFAULT_FEEDBACK_BOUND,
         moves_robot: false,
     }
@@ -200,6 +202,7 @@ async fn drive(
         &mesh.producer,
         json!({}),
         surface,
+        &PeppyClock::wall(),
         None,
     )
     .await
@@ -209,10 +212,15 @@ async fn drive(
 /// test advances it (see [`PausedRuntime`]).
 type PausedBridge = PausedRuntime<Result<Value, ActionExit>>;
 
-/// Starts driving the goal of `task` on a [`PausedBridge`], reporting
-/// through `surface`. The bridge's warnings are those of the module these
-/// tests sit in.
-fn drive_paused(mesh: &Mesh, task: PreparedTask, surface: Arc<ScriptedSurface>) -> PausedBridge {
+/// Starts driving the goal of `task` on a [`PausedBridge`], bounded on
+/// `clock` and reporting through `surface`. The bridge's warnings are those
+/// of the module these tests sit in.
+fn drive_paused(
+    mesh: &Mesh,
+    task: PreparedTask,
+    surface: Arc<ScriptedSurface>,
+    clock: PeppyClock,
+) -> PausedBridge {
     let bridge_module = module_path!()
         .strip_suffix("::tests")
         .expect("the tests sit in the bridge's module");
@@ -231,6 +239,7 @@ fn drive_paused(mesh: &Mesh, task: PreparedTask, surface: Arc<ScriptedSurface>) 
                 &producer,
                 json!({}),
                 surface.as_ref(),
+                &clock,
                 None,
             )
             .await
@@ -303,6 +312,21 @@ fn ended_cancelled() -> Result<Value, ActionExit> {
         result: cancelled_result(),
         reason: PROVIDER_REASON.to_owned(),
     }))
+}
+
+/// The failure of a goal that did not end within a deadline of [`WINDOW`].
+fn past_the_deadline() -> ActionExit {
+    ActionExit::Error(
+        "deadline exceeded: the goal did not reach a terminal state within 60000 ms".to_owned(),
+    )
+}
+
+/// The failure of a goal that showed no sign of progress for [`WINDOW`].
+fn silent_for_a_window() -> ActionExit {
+    ActionExit::Error(
+        "no progress within 60000 ms; the endpoint stopped following the goal and cancelled it"
+            .to_owned(),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -412,7 +436,12 @@ impl ProgressGoal {
     /// the bridge follows it: its first window runs from here.
     async fn accepted(mesh: &Mesh, provider: &mut MockActionServerCore) -> Self {
         let surface = Arc::new(ScriptedSurface::new());
-        let bridge = drive_paused(mesh, progress_task(mesh), Arc::clone(&surface));
+        let bridge = drive_paused(
+            mesh,
+            progress_task(mesh),
+            Arc::clone(&surface),
+            PeppyClock::wall(),
+        );
         let context = accepted_goal(provider).await;
         surface.followed().await;
         Self {
@@ -449,6 +478,7 @@ async fn a_whole_goal_deadline_is_not_pushed_back_by_feedback_and_cancels_the_go
         &mesh,
         task_with_feedback(&mesh, whole_goal),
         Arc::clone(&surface),
+        PeppyClock::wall(),
     );
     let context = accepted_goal(&mut provider).await;
 
@@ -460,19 +490,77 @@ async fn a_whole_goal_deadline_is_not_pushed_back_by_feedback_and_cancels_the_go
         bridge.advance(WITHIN_THE_WINDOW).await;
     }
 
-    let outcome = bridge.ended().await;
-    assert_matches!(
-        outcome,
-        Err(ActionExit::Error(_)),
-        "the deadline fails the goal: {outcome:?}"
-    );
+    assert_eq!(bridge.ended().await, Err(past_the_deadline()));
     // The bridge stopped following the goal, so the provider gets a cancel.
     cancel_seen(&context).await;
 }
 
-/// The runtime drops the future of a bridge whose goal outlasts its
-/// whole-goal deadline or the TTL of its task: the provider then gets a
-/// cancel, so the goal does not run on with no one following it.
+/// A goal under each bound the bridge puts on one, all [`WINDOW`] long, with
+/// the failure of a goal that outlasts it.
+fn goals_under_each_bound(mesh: &Mesh) -> [(PreparedTask, ActionExit); 3] {
+    let whole_goal = |reports_feedback| GoalFollow::WholeGoal {
+        deadline: WINDOW,
+        reports_feedback,
+    };
+    let without_feedback = PreparedTask {
+        follow: whole_goal(false),
+        ..prepared_task(mesh, None)
+    };
+    [
+        (without_feedback, past_the_deadline()),
+        (
+            task_with_feedback(mesh, whole_goal(true)),
+            past_the_deadline(),
+        ),
+        (progress_task(mesh), silent_for_a_window()),
+    ]
+}
+
+/// A paused simulation holds the bound of a goal, however long the machine's
+/// clock runs on, and the client's cancel still reaches the provider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_simulation_holds_the_bound_of_a_goal_that_its_client_can_still_cancel() {
+    let (mesh, mut provider) = mesh(true).await;
+    let simulation = SimulatedClock::start(&mesh.router).await;
+    for (task, _) in goals_under_each_bound(&mesh) {
+        let surface = Arc::new(ScriptedSurface::new());
+        let bridge = drive_paused(&mesh, task, Arc::clone(&surface), simulation.clock.clone());
+        let context = accepted_goal(&mut provider).await;
+        surface.followed().await;
+
+        bridge.advance(10 * WINDOW).await;
+        bridge.resume().await;
+        surface.cancel.cancel();
+        cancel_seen(&context).await;
+        end_cancelled(&context).await;
+
+        assert_eq!(bridge.outcome().await, ended_cancelled());
+    }
+}
+
+/// A simulation that passes the bound of a goal fails the goal, however
+/// little of the machine's time went by, and the provider gets a cancel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_that_outlasts_its_bound_in_the_simulation_fails_and_gets_a_cancel() {
+    let (mesh, mut provider) = mesh(true).await;
+    let simulation = SimulatedClock::start(&mesh.router).await;
+    for (task, failure) in goals_under_each_bound(&mesh) {
+        let surface = Arc::new(ScriptedSurface::new());
+        let mut bridge = drive_paused(&mesh, task, Arc::clone(&surface), simulation.clock.clone());
+        let context = accepted_goal(&mut provider).await;
+        surface.followed().await;
+
+        simulation.advance(WINDOW).await;
+
+        assert_eq!(bridge.ended().await, Err(failure));
+        cancel_seen(&context).await;
+        end_cancelled(&context).await;
+    }
+}
+
+/// The runtime drops the future of a bridge whose goal outlasts the TTL of
+/// its task: the provider then gets a cancel, so the goal does not run on
+/// with no one following it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bridge_dropped_while_it_follows_its_goal_cancels_the_goal() {
     let (mesh, mut provider) = mesh(true).await;
@@ -603,14 +691,7 @@ async fn a_goal_silent_for_one_window_fails_the_call_and_gets_a_cancel() {
 
     goal.bridge.advance(WINDOW).await;
 
-    assert_eq!(
-        goal.bridge.ended().await,
-        Err(ActionExit::Error(
-            "no progress within 60000 ms; the endpoint stopped following the goal and \
-             cancelled it"
-                .to_owned()
-        ))
-    );
+    assert_eq!(goal.bridge.ended().await, Err(silent_for_a_window()));
     cancel_seen(&goal.context).await;
 }
 
@@ -860,6 +941,7 @@ async fn a_slow_client_makes_the_goal_overflow_and_the_call_fail_with_the_loss()
                 &producer,
                 json!({}),
                 surface.as_ref(),
+                &PeppyClock::wall(),
                 None,
             )
             .await
@@ -1045,37 +1127,37 @@ const TURN_ROUNDS: usize = 64;
 
 #[tokio::test(start_paused = true)]
 async fn a_message_already_delivered_wins_over_a_window_that_ran_out() {
-    let surface = ScriptedSurface::new();
+    let (surface, clock) = (ScriptedSurface::new(), PeppyClock::wall());
     for round in 0..TURN_ROUNDS {
         // The window runs out while a message waits to be taken: the goal
         // showed progress, and is not cancelled for a silence.
-        let mut silence = Silence::new(WINDOW);
+        let silence = Silence::new(&clock, WINDOW);
         tokio::time::advance(WINDOW).await;
-        let turn = next_turn(&mut silence, &surface, true, std::future::ready(shown())).await;
+        let turn = next_turn(&silence, &surface, true, std::future::ready(shown())).await;
         assert_eq!(turn, Turn::Feedback(shown()), "round {round}");
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_client_s_cancel_comes_first_and_the_silence_last() {
-    let surface = ScriptedSurface::new();
+    let (surface, clock) = (ScriptedSurface::new(), PeppyClock::wall());
     surface.cancel.cancel();
     for round in 0..TURN_ROUNDS {
-        let mut silence = Silence::new(WINDOW);
+        let silence = Silence::new(&clock, WINDOW);
         tokio::time::advance(WINDOW).await;
         let delivered = || std::future::ready(shown());
         assert_eq!(
-            next_turn(&mut silence, &surface, true, delivered()).await,
+            next_turn(&silence, &surface, true, delivered()).await,
             Turn::CancelRequested,
             "round {round}: the client's cancel is taken before anything else"
         );
         assert_eq!(
-            next_turn(&mut silence, &surface, false, delivered()).await,
+            next_turn(&silence, &surface, false, delivered()).await,
             Turn::Feedback(shown()),
             "round {round}: once the cancel is sent, a message comes before the silence"
         );
         assert_eq!(
-            next_turn(&mut silence, &surface, false, std::future::pending()).await,
+            next_turn(&silence, &surface, false, std::future::pending()).await,
             Turn::Silence,
             "round {round}: without a message, the window that ran out ends the turn"
         );

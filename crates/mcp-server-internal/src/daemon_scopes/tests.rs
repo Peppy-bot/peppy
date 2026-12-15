@@ -2,16 +2,17 @@
 //! and the entries of these targets behind a real endpoint.
 
 use super::DaemonScopes;
-use crate::bridges::{Route, prepare};
+use crate::bridges::{PreparedExposure, PreparedTask, Route, prepare};
 use crate::moves::MoveRules;
 use crate::serve::{ServeError, register_tasks, register_tools};
-use crate::test_support::LoopbackEndpoint;
+use crate::test_support::{LoopbackEndpoint, SimulatedClock};
 use config::failure_kind::PeppyFailureKind;
 use daemon_config::daemon_interface::DaemonInterface;
 use daemon_config::mcp_exposure::PeppyMcpExposureParser;
 use peppy_codec::consumer::ConsumerIdentity;
 use peppy_mcp_catalog::build_exposure_bundle;
 use peppy_mcp_runtime::ExposureServer;
+use peppylib::clock::PeppyClock;
 use peppylib::messaging::{Failure, MessengerHandle, ProducerRef, SenderTarget};
 use peppylib::testing::{
     EphemeralRouter, MockServiceCore, READINESS_TIMEOUT, wait_service_reachable,
@@ -137,6 +138,20 @@ async fn framework_controls_endpoint(
     server: &MessengerHandle,
     scopes: &BTreeMap<String, Value>,
 ) -> LoopbackEndpoint {
+    let mut exposure = prepared_framework_controls();
+    DaemonScopes::parse(SERVER_INSTANCE, &targets(), scopes)
+        .expect("the scopes parse")
+        .narrow(&mut exposure.bundle);
+    exposure.drop_unpublished_entries();
+    let route = server_route(server, PeppyClock::wall());
+    let builder = ExposureServer::builder(exposure.bundle);
+    let builder = register_tools(builder, exposure.tools, &route);
+    let builder = register_tasks(builder, exposure.tasks, &route);
+    LoopbackEndpoint::serve(builder.build().expect("the catalog and the handlers agree")).await
+}
+
+/// `framework_controls:v1`, validated against the interfaces and prepared.
+fn prepared_framework_controls() -> PreparedExposure {
     let document =
         PeppyMcpExposureParser::from_content(FRAMEWORK_CONTROLS).expect("the fixture parses");
     let validated = build_exposure_bundle(
@@ -148,19 +163,20 @@ async fn framework_controls_endpoint(
         ],
     )
     .expect("the fixture validates against the interfaces");
-    let mut exposure = prepare(vec![validated])
+    prepare(vec![validated])
         .expect("the exposure prepares")
-        .remove(0);
-    DaemonScopes::parse(SERVER_INSTANCE, &targets(), scopes)
-        .expect("the scopes parse")
-        .narrow(&mut exposure.bundle);
-    exposure.drop_unpublished_entries();
+        .remove(0)
+}
+
+/// How the server's handlers reach the daemon, on the session `server`, with
+/// `clock` the clock of the server's instance.
+fn server_route(server: &MessengerHandle, clock: PeppyClock) -> Route {
     let identity = ConsumerIdentity {
         core_node: CORE_NODE.to_owned(),
         instance_id: SERVER_INSTANCE.to_owned(),
     };
     let daemon = ProducerRef::new(CORE_NODE, DAEMON);
-    let route = Route {
+    Route {
         messenger: server.clone(),
         identity: identity.clone(),
         bound_producer: {
@@ -168,11 +184,36 @@ async fn framework_controls_endpoint(
             Arc::new(move |_target| daemon.clone())
         },
         rules: MoveRules::new(server.clone(), identity, daemon).expect("the rules lay out"),
-    };
-    let builder = ExposureServer::builder(exposure.bundle);
-    let builder = register_tools(builder, exposure.tools, &route);
-    let builder = register_tasks(builder, exposure.tasks, &route);
-    LoopbackEndpoint::serve(builder.build().expect("the catalog and the handlers agree")).await
+        clock,
+    }
+}
+
+/// The work of the daemon, such as a robot that joins the stack, takes the
+/// machine's time: its goals count their bounds on the machine's clock, also
+/// on a server in a simulation, whose other goals count theirs on the
+/// simulation's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_on_the_daemon_counts_its_bound_on_the_machines_clock_in_a_simulation() {
+    let router = EphemeralRouter::start()
+        .await
+        .expect("the ephemeral router starts");
+    let server = router.connect().await.expect("the server connects");
+    let simulation = SimulatedClock::start(&router).await;
+    let route = server_route(&server, simulation.clock.clone());
+
+    let tasks = prepared_framework_controls().tasks;
+    assert!(!tasks.is_empty(), "the exposure has goals on the daemon");
+    for task in tasks {
+        assert_eq!(route.clock_of(&task).origin(), None, "{}", task.name);
+        let on_a_contract = PreparedTask {
+            on_the_daemon: false,
+            ..task
+        };
+        assert_eq!(
+            route.clock_of(&on_a_contract).origin(),
+            simulation.clock.origin()
+        );
+    }
 }
 
 /// The scope narrows the input of each entry of a daemon target, so the

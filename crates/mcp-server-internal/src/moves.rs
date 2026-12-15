@@ -26,7 +26,8 @@ use daemon_config::daemon_interface::robot_leases::{
     CheckMoveRequest, CheckMoveResponse, FleetChange, RobotLeasesMember,
 };
 use peppy_codec::consumer::{
-    ActionClient, ConsumerError, ConsumerIdentity, GoalHandle, MemberBinding, ServiceClient,
+    ActionClient, ConsumerError, ConsumerIdentity, GoalHandle, GoalOutcome, MemberBinding,
+    ServiceClient,
 };
 use peppy_mcp_runtime::ProviderFailure;
 use peppylib::PeppyError;
@@ -38,14 +39,13 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// How long the server waits for the daemon to answer a move check, to
-/// admit the follow of the changes, and for one result request of a goal
-/// that it follows to its end.
-const DAEMON_ANSWER_BOUND: Duration = Duration::from_secs(10);
+/// How long the server waits for one answer, on the machine's clock: of the
+/// daemon to a move check, or to admit the follow of the changes, and of a
+/// provider to a cancel, or to one request of the end of its goal.
+pub(crate) const ANSWER_BOUND: Duration = Duration::from_secs(10);
 
-/// How long the server waits before it asks again for the end of a goal
-/// that it follows to its end, after a request that reached no provider
-/// while the provider still lives.
+/// How long the server waits before it asks again for the end of a goal,
+/// after a request that reached no provider while the provider still lives.
 const RESULT_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why the server does not make a call of a member that moves a robot.
@@ -219,7 +219,7 @@ impl MoveRules {
                 &inner.check_move_binding,
                 &inner.fleet,
                 &request,
-                DAEMON_ANSWER_BOUND,
+                ANSWER_BOUND,
             )
             .await
             .map_err(|error| unanswered(error.to_string()))?;
@@ -308,7 +308,7 @@ async fn follow_changes(inner: Arc<Inner>, generation: u64, stop: CancellationTo
             &inner.fleet,
             &goal,
             DEFAULT_FEEDBACK_BOUND,
-            DAEMON_ANSWER_BOUND,
+            ANSWER_BOUND,
         ) => fired,
     };
     let mut handle = match fired {
@@ -440,45 +440,48 @@ impl<S: TaskSurface> TaskSurface for MarkedSurface<'_, S> {
     }
 }
 
+/// How the goal of `handle` ended, once its provider says so. A result
+/// request that gets no answer yet, or that reaches no provider while the
+/// provider lives, is asked again; a provider that is gone ends the goal
+/// abandoned.
+pub(crate) async fn goal_end(
+    handle: &GoalHandle,
+    messenger: &MessengerHandle,
+) -> Result<GoalOutcome, ConsumerError> {
+    loop {
+        let end = handle.result(messenger, ANSWER_BOUND).await;
+        match end.as_ref().err().and_then(result_miss) {
+            Some(ResultMiss::NotEnded) => {}
+            Some(ResultMiss::Unreached) => tokio::time::sleep(RESULT_RETRY_PAUSE).await,
+            None => return end,
+        }
+    }
+}
+
 /// Follows `handle`, a goal on a member that moves a robot whose client
-/// stopped waiting for it before it ended, until it ends: the goal runs on,
-/// and the server cancels it ([`MarkedGoal::must_stop`]) unless it got its
-/// cancel (`cancel_sent`). A result request that gets no answer yet, or that
-/// reaches no provider while the provider lives, is asked again; a provider
-/// that is gone ends the goal abandoned.
+/// stopped waiting for it before it ended, until it ends (see
+/// [`goal_end`]): the goal runs on, and the server cancels it
+/// ([`MarkedGoal::must_stop`]) unless it got its cancel (`cancel_sent`).
 pub(crate) async fn follow_unwaited_goal(
     handle: GoalHandle,
     messenger: MessengerHandle,
     marked: MarkedGoal,
     mut cancel_sent: bool,
 ) {
-    let mut pause = false;
+    let mut end = std::pin::pin!(goal_end(&handle, &messenger));
     loop {
-        let request = async {
-            if pause {
-                tokio::time::sleep(RESULT_RETRY_PAUSE).await;
-            }
-            handle.result(&messenger, DAEMON_ANSWER_BOUND).await
-        };
         tokio::select! {
-            outcome = request => match outcome {
-                Ok(outcome) => {
-                    tracing::debug!(goal_id = handle.goal_id(), ?outcome, "a goal that its client stopped waiting for ended");
-                    return;
+            end = &mut end => {
+                match end {
+                    Ok(outcome) => tracing::debug!(goal_id = handle.goal_id(), ?outcome, "a goal that its client stopped waiting for ended"),
+                    Err(error) => tracing::warn!(%error, goal_id = handle.goal_id(), "the end of a goal that its client stopped waiting for is unknown"),
                 }
-                Err(error) => match result_miss(&error) {
-                    Some(ResultMiss::NotEnded) => pause = false,
-                    Some(ResultMiss::Unreached) => pause = true,
-                    None => {
-                        tracing::warn!(%error, goal_id = handle.goal_id(), "the end of a goal that its client stopped waiting for is unknown");
-                        return;
-                    }
-                },
-            },
+                return;
+            }
             stop = marked.must_stop(), if !cancel_sent => {
                 cancel_sent = true;
                 tracing::warn!(%stop, goal_id = handle.goal_id(), "the server cancels a goal that moves a robot");
-                if let Err(error) = handle.cancel(&messenger, DAEMON_ANSWER_BOUND).await {
+                if let Err(error) = handle.cancel(&messenger, ANSWER_BOUND).await {
                     tracing::warn!(%error, goal_id = handle.goal_id(), "the cancel of a goal failed; the provider may still run it");
                 }
             }
