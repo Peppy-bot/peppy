@@ -21954,106 +21954,13 @@ impl std::fmt::Display for Failure {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
-pub struct ResponsePoseOptionalBool {
-    pub value: bool,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponsePose {
-    pub x_m: f64,
-    pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-    pub optional_bool: ResponsePoseOptionalBool,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseSamplesItem {
-    pub value: f64,
-    pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseMaybePose {
-    pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseMaybeTrackPointsItem {
-    pub x_m: f64,
-    pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseMaybeTrack {
-    pub points: Vec<ResponseMaybeTrackPointsItem>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseOptionalFloat64 {
-    pub value: f64,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct Response {
-    pub label: String,
-    pub flag: Option<bool>,
-    pub tiny: Option<u8>,
-    pub small: Option<u16>,
-    pub medium: Option<u32>,
-    pub big: Option<u64>,
-    pub tiny_signed: Option<i8>,
-    pub small_signed: Option<i16>,
-    pub medium_signed: Option<i32>,
-    pub big_signed: Option<i64>,
-    pub ratio: Option<f32>,
-    pub precise: Option<f64>,
-    pub pose: ResponsePose,
-    pub samples: Vec<ResponseSamplesItem>,
-    pub maybe_pose: Option<ResponseMaybePose>,
-    pub maybe_track: Option<ResponseMaybeTrack>,
-    pub optional_float64: ResponseOptionalFloat64,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServicePoseOptionalBool {
-    pub value: bool,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct OptionalServicePose {
-    pub x_m: f64,
     pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-    pub optional_bool: OptionalServicePoseOptionalBool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct OptionalServiceSamplesItem {
-    pub value: f64,
     pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceMaybePose {
-    pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceMaybeTrackPointsItem {
-    pub x_m: f64,
-    pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceMaybeTrack {
-    pub points: Vec<OptionalServiceMaybeTrackPointsItem>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceOptionalFloat64 {
-    pub value: f64,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -22062,67 +21969,13 @@ pub struct Request {
     pub core_node: String,
     pub data: RequestData,
 }
-impl Response {
-    pub fn new(
-        label: String,
-        flag: Option<bool>,
-        tiny: Option<u8>,
-        small: Option<u16>,
-        medium: Option<u32>,
-        big: Option<u64>,
-        tiny_signed: Option<i8>,
-        small_signed: Option<i16>,
-        medium_signed: Option<i32>,
-        big_signed: Option<i64>,
-        ratio: Option<f32>,
-        precise: Option<f64>,
-        pose: ResponsePose,
-        samples: Vec<ResponseSamplesItem>,
-        maybe_pose: Option<ResponseMaybePose>,
-        maybe_track: Option<ResponseMaybeTrack>,
-        optional_float64: ResponseOptionalFloat64,
-    ) -> Self {
-        Self {
-            label,
-            flag,
-            tiny,
-            small,
-            medium,
-            big,
-            tiny_signed,
-            small_signed,
-            medium_signed,
-            big_signed,
-            ratio,
-            precise,
-            pose,
-            samples,
-            maybe_pose,
-            maybe_track,
-            optional_float64,
-        }
-    }
-}
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct RequestData {
-    pub label: String,
-    pub flag: Option<bool>,
-    pub tiny: Option<u8>,
-    pub small: Option<u16>,
-    pub medium: Option<u32>,
-    pub big: Option<u64>,
-    pub tiny_signed: Option<i8>,
-    pub small_signed: Option<i16>,
-    pub medium_signed: Option<i32>,
-    pub big_signed: Option<i64>,
-    pub ratio: Option<f32>,
-    pub precise: Option<f64>,
+    pub armed: Option<bool>,
+    pub max_effort: Option<f64>,
     pub pose: OptionalServicePose,
     pub samples: Vec<OptionalServiceSamplesItem>,
-    pub maybe_pose: Option<OptionalServiceMaybePose>,
-    pub maybe_track: Option<OptionalServiceMaybeTrack>,
-    pub optional_float64: OptionalServiceOptionalFloat64,
 }
 /// Answers each request of this service with `handler` until the
 /// request stream of the service ends. The service listens once,
@@ -22140,7 +21993,7 @@ pub async fn handle_requests<F>(
     handler: F,
 ) -> crate::Result<()>
 where
-    F: Fn(Request) -> std::result::Result<Response, Failure>,
+    F: Fn(Request) -> std::result::Result<(), Failure>,
 {
     let mut service = peppylib::ServiceMessenger::listen(
             node_runner.messenger(),
@@ -22171,108 +22024,6 @@ where
         .await?;
     Ok(())
 }
-fn serialize_response(response: Response) -> crate::Result<peppylib::Payload> {
-    Ok({
-        let mut capnp_msg = capnp::message::Builder::new_default();
-        {
-            let mut root = capnp_msg
-                .init_root::<
-                    crate::capnp::optional_service_response_message_capnp::optional_service_response_message::Builder,
-                >();
-            root.set_label(response.label.as_str());
-            if let Some(value_0) = (response.flag).as_ref() {
-                root.reborrow().init_flag().set_value(*value_0);
-            }
-            if let Some(value_1) = (response.tiny).as_ref() {
-                root.reborrow().init_tiny().set_value(*value_1);
-            }
-            if let Some(value_2) = (response.small).as_ref() {
-                root.reborrow().init_small().set_value(*value_2);
-            }
-            if let Some(value_3) = (response.medium).as_ref() {
-                root.reborrow().init_medium().set_value(*value_3);
-            }
-            if let Some(value_4) = (response.big).as_ref() {
-                root.reborrow().init_big().set_value(*value_4);
-            }
-            if let Some(value_5) = (response.tiny_signed).as_ref() {
-                root.reborrow().init_tiny_signed().set_value(*value_5);
-            }
-            if let Some(value_6) = (response.small_signed).as_ref() {
-                root.reborrow().init_small_signed().set_value(*value_6);
-            }
-            if let Some(value_7) = (response.medium_signed).as_ref() {
-                root.reborrow().init_medium_signed().set_value(*value_7);
-            }
-            if let Some(value_8) = (response.big_signed).as_ref() {
-                root.reborrow().init_big_signed().set_value(*value_8);
-            }
-            if let Some(value_9) = (response.ratio).as_ref() {
-                root.reborrow().init_ratio().set_value(*value_9);
-            }
-            if let Some(value_10) = (response.precise).as_ref() {
-                root.reborrow().init_precise().set_value(*value_10);
-            }
-            let mut builder_11 = root.reborrow().init_pose();
-            builder_11.set_x_m((response.pose).x_m);
-            if let Some(value_12) = ((response.pose).yaw).as_ref() {
-                builder_11.reborrow().init_yaw().set_value(*value_12);
-            }
-            if let Some(value_13) = ((response.pose).armed).as_ref() {
-                builder_11.reborrow().init_armed().set_value(*value_13);
-            }
-            let mut builder_14 = builder_11.reborrow().init_optional_bool();
-            builder_14.set_value(((response.pose).optional_bool).value);
-            let mut list_15 = root
-                .reborrow()
-                .init_samples(
-                    u32::try_from((response.samples).len())
-                        .expect("list length exceeds u32::MAX"),
-                );
-            for (idx_16, element_17) in (response.samples).iter().enumerate() {
-                let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
-                builder_18.set_value(element_17.value);
-                if let Some(value_19) = (element_17.attempts).as_ref() {
-                    builder_18.reborrow().init_attempts().set_value(*value_19);
-                }
-            }
-            if let Some(value_20) = (response.maybe_pose).as_ref() {
-                let mut builder_21 = root.reborrow().init_maybe_pose();
-                if let Some(value_22) = (&(value_20).yaw).as_ref() {
-                    builder_21.reborrow().init_yaw().set_value(*value_22);
-                }
-                if let Some(value_23) = (&(value_20).armed).as_ref() {
-                    builder_21.reborrow().init_armed().set_value(*value_23);
-                }
-            }
-            if let Some(value_24) = (response.maybe_track).as_ref() {
-                let mut builder_25 = root.reborrow().init_maybe_track();
-                let mut list_26 = builder_25
-                    .reborrow()
-                    .init_points(
-                        u32::try_from((&(value_24).points).len())
-                            .expect("list length exceeds u32::MAX"),
-                    );
-                for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
-                    let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
-                    builder_29.set_x_m(*&element_28.x_m);
-                    if let Some(value_30) = (&element_28.attempts).as_ref() {
-                        builder_29.reborrow().init_attempts().set_value(*value_30);
-                    }
-                }
-            }
-            let mut builder_31 = root.reborrow().init_optional_float64();
-            builder_31.set_value((response.optional_float64).value);
-        }
-        let mut buffer = Vec::new();
-        capnp::serialize::write_message(&mut buffer, &capnp_msg)
-            .map_err(|source| {
-                let context = format!("handle_request_payload {SERVICE_NAME}");
-                crate::Error::Serialization(format!("{}: {}", context, source))
-            })?;
-        peppylib::Payload::from(buffer)
-    })
-}
 fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     #[allow(clippy::all)]
     let context = String::from(SERVICE_NAME);
@@ -22291,231 +22042,8 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
         ))?;
-    let text_1 = root
-        .reborrow()
-        .get_label()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from(SERVICE_NAME);
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "label", context, source),
-            )
-        })?;
-    let label_0 = text_1
-        .to_str()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from(SERVICE_NAME);
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "label", context, source),
-            )
-        })?
-        .to_owned();
-    let flag_opt_2 = if root.reborrow().has_flag() {
-        let wrapper_4 = root
-            .reborrow()
-            .get_flag()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "flag", context, source),
-                )
-            })?;
-        let flag_3 = wrapper_4.get_value();
-        Some(flag_3)
-    } else {
-        None
-    };
-    let tiny_opt_5 = if root.reborrow().has_tiny() {
-        let wrapper_7 = root
-            .reborrow()
-            .get_tiny()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "tiny", context, source),
-                )
-            })?;
-        let tiny_6 = wrapper_7.get_value();
-        Some(tiny_6)
-    } else {
-        None
-    };
-    let small_opt_8 = if root.reborrow().has_small() {
-        let wrapper_10 = root
-            .reborrow()
-            .get_small()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "small", context, source),
-                )
-            })?;
-        let small_9 = wrapper_10.get_value();
-        Some(small_9)
-    } else {
-        None
-    };
-    let medium_opt_11 = if root.reborrow().has_medium() {
-        let wrapper_13 = root
-            .reborrow()
-            .get_medium()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "medium", context, source),
-                )
-            })?;
-        let medium_12 = wrapper_13.get_value();
-        Some(medium_12)
-    } else {
-        None
-    };
-    let big_opt_14 = if root.reborrow().has_big() {
-        let wrapper_16 = root
-            .reborrow()
-            .get_big()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "big", context, source),
-                )
-            })?;
-        let big_15 = wrapper_16.get_value();
-        Some(big_15)
-    } else {
-        None
-    };
-    let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-        let wrapper_19 = root
-            .reborrow()
-            .get_tiny_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "tiny_signed", context, source),
-                )
-            })?;
-        let tiny_signed_18 = wrapper_19.get_value();
-        Some(tiny_signed_18)
-    } else {
-        None
-    };
-    let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-        let wrapper_22 = root
-            .reborrow()
-            .get_small_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "small_signed", context, source),
-                )
-            })?;
-        let small_signed_21 = wrapper_22.get_value();
-        Some(small_signed_21)
-    } else {
-        None
-    };
-    let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-        let wrapper_25 = root
-            .reborrow()
-            .get_medium_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "medium_signed", context, source),
-                )
-            })?;
-        let medium_signed_24 = wrapper_25.get_value();
-        Some(medium_signed_24)
-    } else {
-        None
-    };
-    let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-        let wrapper_28 = root
-            .reborrow()
-            .get_big_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "big_signed", context, source),
-                )
-            })?;
-        let big_signed_27 = wrapper_28.get_value();
-        Some(big_signed_27)
-    } else {
-        None
-    };
-    let ratio_opt_29 = if root.reborrow().has_ratio() {
-        let wrapper_31 = root
-            .reborrow()
-            .get_ratio()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "ratio", context, source),
-                )
-            })?;
-        let ratio_30 = wrapper_31.get_value();
-        Some(ratio_30)
-    } else {
-        None
-    };
-    let precise_opt_32 = if root.reborrow().has_precise() {
-        let wrapper_34 = root
-            .reborrow()
-            .get_precise()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "precise", context, source),
-                )
-            })?;
-        let precise_33 = wrapper_34.get_value();
-        Some(precise_33)
-    } else {
-        None
-    };
-    let reader_35 = root
-        .reborrow()
-        .get_pose()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from(SERVICE_NAME);
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "pose", context, source),
-            )
-        })?;
-    let x_m_36 = reader_35.reborrow().get_x_m();
-    let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-        let wrapper_39 = reader_35
-            .reborrow()
-            .get_yaw()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "yaw", context, source),
-                )
-            })?;
-        let yaw_38 = wrapper_39.get_value();
-        Some(yaw_38)
-    } else {
-        None
-    };
-    let armed_opt_40 = if reader_35.reborrow().has_armed() {
-        let wrapper_42 = reader_35
+    let armed_opt_0 = if root.reborrow().has_armed() {
+        let wrapper_2 = root
             .reborrow()
             .get_armed()
             .map_err(|source| {
@@ -22525,32 +22053,57 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                     format!("field '{}' in {}: {}", "armed", context, source),
                 )
             })?;
-        let armed_41 = wrapper_42.get_value();
-        Some(armed_41)
+        let armed_1 = wrapper_2.get_value();
+        Some(armed_1)
     } else {
         None
     };
-    let reader_43 = reader_35
+    let max_effort_opt_3 = if root.reborrow().has_max_effort() {
+        let wrapper_5 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_4 = wrapper_5.get_value();
+        Some(max_effort_4)
+    } else {
+        None
+    };
+    let reader_6 = root
         .reborrow()
-        .get_optional_bool()
+        .get_pose()
         .map_err(|source| {
             #[allow(clippy::all)]
             let context = String::from(SERVICE_NAME);
             crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "optional_bool", context, source),
+                format!("field '{}' in {}: {}", "pose", context, source),
             )
         })?;
-    let value_44 = reader_43.reborrow().get_value();
-    let optional_bool_45 = OptionalServicePoseOptionalBool {
-        value: value_44,
+    let yaw_opt_7 = if reader_6.reborrow().has_yaw() {
+        let wrapper_9 = reader_6
+            .reborrow()
+            .get_yaw()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "yaw", context, source),
+                )
+            })?;
+        let yaw_8 = wrapper_9.get_value();
+        Some(yaw_8)
+    } else {
+        None
     };
-    let pose_46 = OptionalServicePose {
-        x_m: x_m_36,
-        yaw: yaw_opt_37,
-        armed: armed_opt_40,
-        optional_bool: optional_bool_45,
+    let pose_10 = OptionalServicePose {
+        yaw: yaw_opt_7,
     };
-    let list_47 = root
+    let list_11 = root
         .reborrow()
         .get_samples()
         .map_err(|source| {
@@ -22560,11 +22113,10 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                 format!("field '{}' in {}: {}", "samples", context, source),
             )
         })?;
-    let mut result_48 = Vec::with_capacity(list_47.len() as usize);
-    for element_50 in list_47.iter() {
-        let value_51 = element_50.reborrow().get_value();
-        let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-            let wrapper_54 = element_50
+    let mut result_12 = Vec::with_capacity(list_11.len() as usize);
+    for element_14 in list_11.iter() {
+        let attempts_opt_15 = if element_14.reborrow().has_attempts() {
+            let wrapper_17 = element_14
                 .reborrow()
                 .get_attempts()
                 .map_err(|source| {
@@ -22574,155 +22126,22 @@ fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
                         format!("field '{}' in {}: {}", "attempts", context, source),
                     )
                 })?;
-            let attempts_53 = wrapper_54.get_value();
-            Some(attempts_53)
+            let attempts_16 = wrapper_17.get_value();
+            Some(attempts_16)
         } else {
             None
         };
-        result_48
+        result_12
             .push(OptionalServiceSamplesItem {
-                value: value_51,
-                attempts: attempts_opt_52,
+                attempts: attempts_opt_15,
             });
     }
-    let samples_49 = result_48;
-    let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
-        let reader_56 = root
-            .reborrow()
-            .get_maybe_pose()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "maybe_pose", context, source),
-                )
-            })?;
-        let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-            let wrapper_59 = reader_56
-                .reborrow()
-                .get_yaw()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from(SERVICE_NAME);
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "yaw", context, source),
-                    )
-                })?;
-            let yaw_58 = wrapper_59.get_value();
-            Some(yaw_58)
-        } else {
-            None
-        };
-        let armed_opt_60 = if reader_56.reborrow().has_armed() {
-            let wrapper_62 = reader_56
-                .reborrow()
-                .get_armed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from(SERVICE_NAME);
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "armed", context, source),
-                    )
-                })?;
-            let armed_61 = wrapper_62.get_value();
-            Some(armed_61)
-        } else {
-            None
-        };
-        let maybe_pose_63 = OptionalServiceMaybePose {
-            yaw: yaw_opt_57,
-            armed: armed_opt_60,
-        };
-        Some(maybe_pose_63)
-    } else {
-        None
-    };
-    let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
-        let reader_65 = root
-            .reborrow()
-            .get_maybe_track()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "maybe_track", context, source),
-                )
-            })?;
-        let list_66 = reader_65
-            .reborrow()
-            .get_points()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from(SERVICE_NAME);
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "points", context, source),
-                )
-            })?;
-        let mut result_67 = Vec::with_capacity(list_66.len() as usize);
-        for element_69 in list_66.iter() {
-            let x_m_70 = element_69.reborrow().get_x_m();
-            let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                let wrapper_73 = element_69
-                    .reborrow()
-                    .get_attempts()
-                    .map_err(|source| {
-                        #[allow(clippy::all)]
-                        let context = String::from(SERVICE_NAME);
-                        crate::Error::Deserialization(
-                            format!("field '{}' in {}: {}", "attempts", context, source),
-                        )
-                    })?;
-                let attempts_72 = wrapper_73.get_value();
-                Some(attempts_72)
-            } else {
-                None
-            };
-            result_67
-                .push(OptionalServiceMaybeTrackPointsItem {
-                    x_m: x_m_70,
-                    attempts: attempts_opt_71,
-                });
-        }
-        let points_68 = result_67;
-        let maybe_track_74 = OptionalServiceMaybeTrack {
-            points: points_68,
-        };
-        Some(maybe_track_74)
-    } else {
-        None
-    };
-    let reader_75 = root
-        .reborrow()
-        .get_optional_float64()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from(SERVICE_NAME);
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "optional_float64", context, source),
-            )
-        })?;
-    let value_76 = reader_75.reborrow().get_value();
-    let optional_float64_77 = OptionalServiceOptionalFloat64 {
-        value: value_76,
-    };
+    let samples_13 = result_12;
     Ok(RequestData {
-        label: label_0,
-        flag: flag_opt_2,
-        tiny: tiny_opt_5,
-        small: small_opt_8,
-        medium: medium_opt_11,
-        big: big_opt_14,
-        tiny_signed: tiny_signed_opt_17,
-        small_signed: small_signed_opt_20,
-        medium_signed: medium_signed_opt_23,
-        big_signed: big_signed_opt_26,
-        ratio: ratio_opt_29,
-        precise: precise_opt_32,
-        pose: pose_46,
-        samples: samples_49,
-        maybe_pose: maybe_pose_opt_55,
-        maybe_track: maybe_track_opt_64,
-        optional_float64: optional_float64_77,
+        armed: armed_opt_0,
+        max_effort: max_effort_opt_3,
+        pose: pose_10,
+        samples: samples_13,
     })
 }
 fn handle_request_payload<F>(
@@ -22732,7 +22151,7 @@ fn handle_request_payload<F>(
     instance_id: String,
 ) -> std::result::Result<peppylib::Payload, Failure>
 where
-    F: Fn(Request) -> std::result::Result<Response, Failure>,
+    F: Fn(Request) -> std::result::Result<(), Failure>,
 {
     let request_data = deserialize_request(payload)
         .map_err(|error| {
@@ -22746,14 +22165,8 @@ where
         core_node,
         data: request_data,
     };
-    let response = handler(request)?;
-    serialize_response(response)
-        .map_err(|error| {
-            Failure::new(
-                FailureKind::AttemptFailed,
-                format!("response does not serialize: {error}"),
-            )
-        })
+    handler(request)?;
+    Ok(peppylib::Payload::new())
 }
 
 
@@ -22890,214 +22303,34 @@ impl std::fmt::Display for Failure {
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
-pub struct ResponseDataPoseOptionalBool {
-    pub value: bool,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseDataPose {
-    pub x_m: f64,
-    pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-    pub optional_bool: ResponseDataPoseOptionalBool,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseDataSamplesItem {
-    pub value: f64,
-    pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseDataMaybePose {
-    pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseDataMaybeTrackPointsItem {
-    pub x_m: f64,
-    pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseDataMaybeTrack {
-    pub points: Vec<ResponseDataMaybeTrackPointsItem>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseDataOptionalFloat64 {
-    pub value: f64,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct ResponseData {
-    pub label: String,
-    pub flag: Option<bool>,
-    pub tiny: Option<u8>,
-    pub small: Option<u16>,
-    pub medium: Option<u32>,
-    pub big: Option<u64>,
-    pub tiny_signed: Option<i8>,
-    pub small_signed: Option<i16>,
-    pub medium_signed: Option<i32>,
-    pub big_signed: Option<i64>,
-    pub ratio: Option<f32>,
-    pub precise: Option<f64>,
-    pub pose: ResponseDataPose,
-    pub samples: Vec<ResponseDataSamplesItem>,
-    pub maybe_pose: Option<ResponseDataMaybePose>,
-    pub maybe_track: Option<ResponseDataMaybeTrack>,
-    pub optional_float64: ResponseDataOptionalFloat64,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServicePoseOptionalBool {
-    pub value: bool,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct OptionalServicePose {
-    pub x_m: f64,
     pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-    pub optional_bool: OptionalServicePoseOptionalBool,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct OptionalServiceSamplesItem {
-    pub value: f64,
     pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceMaybePose {
-    pub yaw: Option<f64>,
-    pub armed: Option<bool>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceMaybeTrackPointsItem {
-    pub x_m: f64,
-    pub attempts: Option<u32>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceMaybeTrack {
-    pub points: Vec<OptionalServiceMaybeTrackPointsItem>,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct OptionalServiceOptionalFloat64 {
-    pub value: f64,
 }
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct Request {
-    pub label: String,
-    pub flag: Option<bool>,
-    pub tiny: Option<u8>,
-    pub small: Option<u16>,
-    pub medium: Option<u32>,
-    pub big: Option<u64>,
-    pub tiny_signed: Option<i8>,
-    pub small_signed: Option<i16>,
-    pub medium_signed: Option<i32>,
-    pub big_signed: Option<i64>,
-    pub ratio: Option<f32>,
-    pub precise: Option<f64>,
+    pub armed: Option<bool>,
+    pub max_effort: Option<f64>,
     pub pose: OptionalServicePose,
     pub samples: Vec<OptionalServiceSamplesItem>,
-    pub maybe_pose: Option<OptionalServiceMaybePose>,
-    pub maybe_track: Option<OptionalServiceMaybeTrack>,
-    pub optional_float64: OptionalServiceOptionalFloat64,
-}
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct Response {
-    pub instance_id: String,
-    pub core_node: String,
-    pub data: ResponseData,
-}
-impl ResponseData {
-    pub fn new(
-        label: String,
-        flag: Option<bool>,
-        tiny: Option<u8>,
-        small: Option<u16>,
-        medium: Option<u32>,
-        big: Option<u64>,
-        tiny_signed: Option<i8>,
-        small_signed: Option<i16>,
-        medium_signed: Option<i32>,
-        big_signed: Option<i64>,
-        ratio: Option<f32>,
-        precise: Option<f64>,
-        pose: ResponseDataPose,
-        samples: Vec<ResponseDataSamplesItem>,
-        maybe_pose: Option<ResponseDataMaybePose>,
-        maybe_track: Option<ResponseDataMaybeTrack>,
-        optional_float64: ResponseDataOptionalFloat64,
-    ) -> Self {
-        Self {
-            label,
-            flag,
-            tiny,
-            small,
-            medium,
-            big,
-            tiny_signed,
-            small_signed,
-            medium_signed,
-            big_signed,
-            ratio,
-            precise,
-            pose,
-            samples,
-            maybe_pose,
-            maybe_track,
-            optional_float64,
-        }
-    }
 }
 impl Request {
     pub fn new(
-        label: String,
-        flag: Option<bool>,
-        tiny: Option<u8>,
-        small: Option<u16>,
-        medium: Option<u32>,
-        big: Option<u64>,
-        tiny_signed: Option<i8>,
-        small_signed: Option<i16>,
-        medium_signed: Option<i32>,
-        big_signed: Option<i64>,
-        ratio: Option<f32>,
-        precise: Option<f64>,
+        armed: Option<bool>,
+        max_effort: Option<f64>,
         pose: OptionalServicePose,
         samples: Vec<OptionalServiceSamplesItem>,
-        maybe_pose: Option<OptionalServiceMaybePose>,
-        maybe_track: Option<OptionalServiceMaybeTrack>,
-        optional_float64: OptionalServiceOptionalFloat64,
     ) -> Self {
         Self {
-            label,
-            flag,
-            tiny,
-            small,
-            medium,
-            big,
-            tiny_signed,
-            small_signed,
-            medium_signed,
-            big_signed,
-            ratio,
-            precise,
+            armed,
+            max_effort,
             pose,
             samples,
-            maybe_pose,
-            maybe_track,
-            optional_float64,
         }
     }
 }
@@ -23118,115 +22351,40 @@ pub async fn poll(
     target: &peppylib::messaging::ProducerRef,
     timeout: std::time::Duration,
     request: Request,
-) -> crate::Result<Response> {
+) -> crate::Result<()> {
     node_runner.processor().ensure_target_bound(LINK_ID, target)?;
     let request_payload = {
         let mut capnp_msg = capnp::message::Builder::new_default();
         {
-            let label = request.label;
-            let flag = request.flag;
-            let tiny = request.tiny;
-            let small = request.small;
-            let medium = request.medium;
-            let big = request.big;
-            let tiny_signed = request.tiny_signed;
-            let small_signed = request.small_signed;
-            let medium_signed = request.medium_signed;
-            let big_signed = request.big_signed;
-            let ratio = request.ratio;
-            let precise = request.precise;
+            let armed = request.armed;
+            let max_effort = request.max_effort;
             let pose = request.pose;
             let samples = request.samples;
-            let maybe_pose = request.maybe_pose;
-            let maybe_track = request.maybe_track;
-            let optional_float64 = request.optional_float64;
             let mut root = capnp_msg
                 .init_root::<
                     crate::capnp::poll_optional_producer_optional_service_message_capnp::optional_service_message::Builder,
                 >();
-            root.set_label(label.as_str());
-            if let Some(value_0) = (flag).as_ref() {
-                root.reborrow().init_flag().set_value(*value_0);
+            if let Some(value_0) = (armed).as_ref() {
+                root.reborrow().init_armed().set_value(*value_0);
             }
-            if let Some(value_1) = (tiny).as_ref() {
-                root.reborrow().init_tiny().set_value(*value_1);
+            if let Some(value_1) = (max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_1);
             }
-            if let Some(value_2) = (small).as_ref() {
-                root.reborrow().init_small().set_value(*value_2);
+            let mut builder_2 = root.reborrow().init_pose();
+            if let Some(value_3) = ((pose).yaw).as_ref() {
+                builder_2.reborrow().init_yaw().set_value(*value_3);
             }
-            if let Some(value_3) = (medium).as_ref() {
-                root.reborrow().init_medium().set_value(*value_3);
-            }
-            if let Some(value_4) = (big).as_ref() {
-                root.reborrow().init_big().set_value(*value_4);
-            }
-            if let Some(value_5) = (tiny_signed).as_ref() {
-                root.reborrow().init_tiny_signed().set_value(*value_5);
-            }
-            if let Some(value_6) = (small_signed).as_ref() {
-                root.reborrow().init_small_signed().set_value(*value_6);
-            }
-            if let Some(value_7) = (medium_signed).as_ref() {
-                root.reborrow().init_medium_signed().set_value(*value_7);
-            }
-            if let Some(value_8) = (big_signed).as_ref() {
-                root.reborrow().init_big_signed().set_value(*value_8);
-            }
-            if let Some(value_9) = (ratio).as_ref() {
-                root.reborrow().init_ratio().set_value(*value_9);
-            }
-            if let Some(value_10) = (precise).as_ref() {
-                root.reborrow().init_precise().set_value(*value_10);
-            }
-            let mut builder_11 = root.reborrow().init_pose();
-            builder_11.set_x_m((pose).x_m);
-            if let Some(value_12) = ((pose).yaw).as_ref() {
-                builder_11.reborrow().init_yaw().set_value(*value_12);
-            }
-            if let Some(value_13) = ((pose).armed).as_ref() {
-                builder_11.reborrow().init_armed().set_value(*value_13);
-            }
-            let mut builder_14 = builder_11.reborrow().init_optional_bool();
-            builder_14.set_value(((pose).optional_bool).value);
-            let mut list_15 = root
+            let mut list_4 = root
                 .reborrow()
                 .init_samples(
                     u32::try_from((samples).len()).expect("list length exceeds u32::MAX"),
                 );
-            for (idx_16, element_17) in (samples).iter().enumerate() {
-                let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
-                builder_18.set_value(element_17.value);
-                if let Some(value_19) = (element_17.attempts).as_ref() {
-                    builder_18.reborrow().init_attempts().set_value(*value_19);
+            for (idx_5, element_6) in (samples).iter().enumerate() {
+                let mut builder_7 = list_4.reborrow().get(idx_5 as u32);
+                if let Some(value_8) = (element_6.attempts).as_ref() {
+                    builder_7.reborrow().init_attempts().set_value(*value_8);
                 }
             }
-            if let Some(value_20) = (maybe_pose).as_ref() {
-                let mut builder_21 = root.reborrow().init_maybe_pose();
-                if let Some(value_22) = (&(value_20).yaw).as_ref() {
-                    builder_21.reborrow().init_yaw().set_value(*value_22);
-                }
-                if let Some(value_23) = (&(value_20).armed).as_ref() {
-                    builder_21.reborrow().init_armed().set_value(*value_23);
-                }
-            }
-            if let Some(value_24) = (maybe_track).as_ref() {
-                let mut builder_25 = root.reborrow().init_maybe_track();
-                let mut list_26 = builder_25
-                    .reborrow()
-                    .init_points(
-                        u32::try_from((&(value_24).points).len())
-                            .expect("list length exceeds u32::MAX"),
-                    );
-                for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
-                    let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
-                    builder_29.set_x_m(*&element_28.x_m);
-                    if let Some(value_30) = (&element_28.attempts).as_ref() {
-                        builder_29.reborrow().init_attempts().set_value(*value_30);
-                    }
-                }
-            }
-            let mut builder_31 = root.reborrow().init_optional_float64();
-            builder_31.set_value((optional_float64).value);
         }
         let mut buffer = Vec::new();
         capnp::serialize::write_message(&mut buffer, &capnp_msg)
@@ -23236,7 +22394,7 @@ pub async fn poll(
             })?;
         peppylib::Payload::from(buffer)
     };
-    let response_message = peppylib::ServiceMessenger::poll(
+    let _ = peppylib::ServiceMessenger::poll(
             node_runner.messenger(),
             node_runner.processor().bound_core_node(),
             node_runner.processor().bound_instance_id(),
@@ -23248,465 +22406,7 @@ pub async fn poll(
         )
         .await
         .map_err(Failure::reject_undeclared_kind)?;
-    let payload = response_message.payload_bytes();
-    let response_data = deserialize_response(payload.as_ref())?;
-    Ok(Response {
-        instance_id: response_message.instance_id().to_string(),
-        core_node: response_message.core_node().to_string(),
-        data: response_data,
-    })
-}
-fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
-    #[allow(clippy::all)]
-    let context = format!("{} {} response", NODE_NAME, SERVICE_NAME);
-    let mut payload = payload;
-    let message_reader = capnp::serialize::read_message_from_flat_slice(
-            &mut payload,
-            capnp::message::ReaderOptions::new(),
-        )
-        .map_err(|source| crate::Error::Deserialization(
-            format!("{}: {}", context, source),
-        ))?;
-    let root = message_reader
-        .get_root::<
-            crate::capnp::poll_optional_producer_optional_service_response_message_capnp::optional_service_response_message::Reader,
-        >()
-        .map_err(|source| crate::Error::Deserialization(
-            format!("{}: {}", context, source),
-        ))?;
-    let text_1 = root
-        .reborrow()
-        .get_label()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = context.clone();
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "label", context, source),
-            )
-        })?;
-    let label_0 = text_1
-        .to_str()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = context.clone();
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "label", context, source),
-            )
-        })?
-        .to_owned();
-    let flag_opt_2 = if root.reborrow().has_flag() {
-        let wrapper_4 = root
-            .reborrow()
-            .get_flag()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "flag", context, source),
-                )
-            })?;
-        let flag_3 = wrapper_4.get_value();
-        Some(flag_3)
-    } else {
-        None
-    };
-    let tiny_opt_5 = if root.reborrow().has_tiny() {
-        let wrapper_7 = root
-            .reborrow()
-            .get_tiny()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "tiny", context, source),
-                )
-            })?;
-        let tiny_6 = wrapper_7.get_value();
-        Some(tiny_6)
-    } else {
-        None
-    };
-    let small_opt_8 = if root.reborrow().has_small() {
-        let wrapper_10 = root
-            .reborrow()
-            .get_small()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "small", context, source),
-                )
-            })?;
-        let small_9 = wrapper_10.get_value();
-        Some(small_9)
-    } else {
-        None
-    };
-    let medium_opt_11 = if root.reborrow().has_medium() {
-        let wrapper_13 = root
-            .reborrow()
-            .get_medium()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "medium", context, source),
-                )
-            })?;
-        let medium_12 = wrapper_13.get_value();
-        Some(medium_12)
-    } else {
-        None
-    };
-    let big_opt_14 = if root.reborrow().has_big() {
-        let wrapper_16 = root
-            .reborrow()
-            .get_big()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "big", context, source),
-                )
-            })?;
-        let big_15 = wrapper_16.get_value();
-        Some(big_15)
-    } else {
-        None
-    };
-    let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-        let wrapper_19 = root
-            .reborrow()
-            .get_tiny_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "tiny_signed", context, source),
-                )
-            })?;
-        let tiny_signed_18 = wrapper_19.get_value();
-        Some(tiny_signed_18)
-    } else {
-        None
-    };
-    let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-        let wrapper_22 = root
-            .reborrow()
-            .get_small_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "small_signed", context, source),
-                )
-            })?;
-        let small_signed_21 = wrapper_22.get_value();
-        Some(small_signed_21)
-    } else {
-        None
-    };
-    let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-        let wrapper_25 = root
-            .reborrow()
-            .get_medium_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "medium_signed", context, source),
-                )
-            })?;
-        let medium_signed_24 = wrapper_25.get_value();
-        Some(medium_signed_24)
-    } else {
-        None
-    };
-    let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-        let wrapper_28 = root
-            .reborrow()
-            .get_big_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "big_signed", context, source),
-                )
-            })?;
-        let big_signed_27 = wrapper_28.get_value();
-        Some(big_signed_27)
-    } else {
-        None
-    };
-    let ratio_opt_29 = if root.reborrow().has_ratio() {
-        let wrapper_31 = root
-            .reborrow()
-            .get_ratio()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "ratio", context, source),
-                )
-            })?;
-        let ratio_30 = wrapper_31.get_value();
-        Some(ratio_30)
-    } else {
-        None
-    };
-    let precise_opt_32 = if root.reborrow().has_precise() {
-        let wrapper_34 = root
-            .reborrow()
-            .get_precise()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "precise", context, source),
-                )
-            })?;
-        let precise_33 = wrapper_34.get_value();
-        Some(precise_33)
-    } else {
-        None
-    };
-    let reader_35 = root
-        .reborrow()
-        .get_pose()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = context.clone();
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "pose", context, source),
-            )
-        })?;
-    let x_m_36 = reader_35.reborrow().get_x_m();
-    let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-        let wrapper_39 = reader_35
-            .reborrow()
-            .get_yaw()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "yaw", context, source),
-                )
-            })?;
-        let yaw_38 = wrapper_39.get_value();
-        Some(yaw_38)
-    } else {
-        None
-    };
-    let armed_opt_40 = if reader_35.reborrow().has_armed() {
-        let wrapper_42 = reader_35
-            .reborrow()
-            .get_armed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "armed", context, source),
-                )
-            })?;
-        let armed_41 = wrapper_42.get_value();
-        Some(armed_41)
-    } else {
-        None
-    };
-    let reader_43 = reader_35
-        .reborrow()
-        .get_optional_bool()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = context.clone();
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "optional_bool", context, source),
-            )
-        })?;
-    let value_44 = reader_43.reborrow().get_value();
-    let optional_bool_45 = ResponseDataPoseOptionalBool {
-        value: value_44,
-    };
-    let pose_46 = ResponseDataPose {
-        x_m: x_m_36,
-        yaw: yaw_opt_37,
-        armed: armed_opt_40,
-        optional_bool: optional_bool_45,
-    };
-    let list_47 = root
-        .reborrow()
-        .get_samples()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = context.clone();
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "samples", context, source),
-            )
-        })?;
-    let mut result_48 = Vec::with_capacity(list_47.len() as usize);
-    for element_50 in list_47.iter() {
-        let value_51 = element_50.reborrow().get_value();
-        let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-            let wrapper_54 = element_50
-                .reborrow()
-                .get_attempts()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = context.clone();
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "attempts", context, source),
-                    )
-                })?;
-            let attempts_53 = wrapper_54.get_value();
-            Some(attempts_53)
-        } else {
-            None
-        };
-        result_48
-            .push(ResponseDataSamplesItem {
-                value: value_51,
-                attempts: attempts_opt_52,
-            });
-    }
-    let samples_49 = result_48;
-    let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
-        let reader_56 = root
-            .reborrow()
-            .get_maybe_pose()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "maybe_pose", context, source),
-                )
-            })?;
-        let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-            let wrapper_59 = reader_56
-                .reborrow()
-                .get_yaw()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = context.clone();
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "yaw", context, source),
-                    )
-                })?;
-            let yaw_58 = wrapper_59.get_value();
-            Some(yaw_58)
-        } else {
-            None
-        };
-        let armed_opt_60 = if reader_56.reborrow().has_armed() {
-            let wrapper_62 = reader_56
-                .reborrow()
-                .get_armed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = context.clone();
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "armed", context, source),
-                    )
-                })?;
-            let armed_61 = wrapper_62.get_value();
-            Some(armed_61)
-        } else {
-            None
-        };
-        let maybe_pose_63 = ResponseDataMaybePose {
-            yaw: yaw_opt_57,
-            armed: armed_opt_60,
-        };
-        Some(maybe_pose_63)
-    } else {
-        None
-    };
-    let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
-        let reader_65 = root
-            .reborrow()
-            .get_maybe_track()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "maybe_track", context, source),
-                )
-            })?;
-        let list_66 = reader_65
-            .reborrow()
-            .get_points()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = context.clone();
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "points", context, source),
-                )
-            })?;
-        let mut result_67 = Vec::with_capacity(list_66.len() as usize);
-        for element_69 in list_66.iter() {
-            let x_m_70 = element_69.reborrow().get_x_m();
-            let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                let wrapper_73 = element_69
-                    .reborrow()
-                    .get_attempts()
-                    .map_err(|source| {
-                        #[allow(clippy::all)]
-                        let context = context.clone();
-                        crate::Error::Deserialization(
-                            format!("field '{}' in {}: {}", "attempts", context, source),
-                        )
-                    })?;
-                let attempts_72 = wrapper_73.get_value();
-                Some(attempts_72)
-            } else {
-                None
-            };
-            result_67
-                .push(ResponseDataMaybeTrackPointsItem {
-                    x_m: x_m_70,
-                    attempts: attempts_opt_71,
-                });
-        }
-        let points_68 = result_67;
-        let maybe_track_74 = ResponseDataMaybeTrack {
-            points: points_68,
-        };
-        Some(maybe_track_74)
-    } else {
-        None
-    };
-    let reader_75 = root
-        .reborrow()
-        .get_optional_float64()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = context.clone();
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "optional_float64", context, source),
-            )
-        })?;
-    let value_76 = reader_75.reborrow().get_value();
-    let optional_float64_77 = ResponseDataOptionalFloat64 {
-        value: value_76,
-    };
-    Ok(ResponseData {
-        label: label_0,
-        flag: flag_opt_2,
-        tiny: tiny_opt_5,
-        small: small_opt_8,
-        medium: medium_opt_11,
-        big: big_opt_14,
-        tiny_signed: tiny_signed_opt_17,
-        small_signed: small_signed_opt_20,
-        medium_signed: medium_signed_opt_23,
-        big_signed: big_signed_opt_26,
-        ratio: ratio_opt_29,
-        precise: precise_opt_32,
-        pose: pose_46,
-        samples: samples_49,
-        maybe_pose: maybe_pose_opt_55,
-        maybe_track: maybe_track_opt_64,
-        optional_float64: optional_float64_77,
-    })
+    Ok(())
 }
 
 
@@ -23766,7 +22466,6 @@ impl Mock {
 ///Typed mock server for the consumed service `optional_service`: a background pump captures every request; scripted responses serve automatically, unscripted requests park for `next_request`.
 pub mod optional_service {
     pub use crate::consumed_services::optional_link::optional_service::Request;
-    pub use crate::consumed_services::optional_link::optional_service::ResponseData;
     pub use crate::consumed_services::optional_link::optional_service::{
         Failure, FailureKind,
     };
@@ -23807,8 +22506,8 @@ pub mod optional_service {
             Ok((request, Responder { inner: responder }))
         }
         ///Enqueues one response to be served automatically to the next inbound request (FIFO across repeated calls); only unscripted requests park for `next_request`.
-        pub fn enqueue_response(&self, response: ResponseData) -> crate::Result<()> {
-            self.core.enqueue_response(serialize_response(&response)?);
+        pub fn enqueue_response(&self) -> crate::Result<()> {
+            self.core.enqueue_response(peppylib::Payload::new());
             Ok(())
         }
         /// Every request received so far (scripted and manual alike),
@@ -23825,8 +22524,8 @@ pub mod optional_service {
     }
     impl Responder {
         /// Sends the typed response for the parked request.
-        pub async fn respond(self, response: ResponseData) -> crate::Result<()> {
-            self.inner.respond(serialize_response(&response)?).await
+        pub async fn respond(self) -> crate::Result<()> {
+            self.inner.respond(peppylib::Payload::new()).await
         }
         /// Answers the parked request with an error reply: a failure
         /// kind that this member declares and a message.
@@ -23856,231 +22555,8 @@ pub mod optional_service {
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
             ))?;
-        let text_1 = root
-            .reborrow()
-            .get_label()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("mock optional_service request");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "label", context, source),
-                )
-            })?;
-        let label_0 = text_1
-            .to_str()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("mock optional_service request");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "label", context, source),
-                )
-            })?
-            .to_owned();
-        let flag_opt_2 = if root.reborrow().has_flag() {
-            let wrapper_4 = root
-                .reborrow()
-                .get_flag()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "flag", context, source),
-                    )
-                })?;
-            let flag_3 = wrapper_4.get_value();
-            Some(flag_3)
-        } else {
-            None
-        };
-        let tiny_opt_5 = if root.reborrow().has_tiny() {
-            let wrapper_7 = root
-                .reborrow()
-                .get_tiny()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "tiny", context, source),
-                    )
-                })?;
-            let tiny_6 = wrapper_7.get_value();
-            Some(tiny_6)
-        } else {
-            None
-        };
-        let small_opt_8 = if root.reborrow().has_small() {
-            let wrapper_10 = root
-                .reborrow()
-                .get_small()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "small", context, source),
-                    )
-                })?;
-            let small_9 = wrapper_10.get_value();
-            Some(small_9)
-        } else {
-            None
-        };
-        let medium_opt_11 = if root.reborrow().has_medium() {
-            let wrapper_13 = root
-                .reborrow()
-                .get_medium()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "medium", context, source),
-                    )
-                })?;
-            let medium_12 = wrapper_13.get_value();
-            Some(medium_12)
-        } else {
-            None
-        };
-        let big_opt_14 = if root.reborrow().has_big() {
-            let wrapper_16 = root
-                .reborrow()
-                .get_big()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "big", context, source),
-                    )
-                })?;
-            let big_15 = wrapper_16.get_value();
-            Some(big_15)
-        } else {
-            None
-        };
-        let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-            let wrapper_19 = root
-                .reborrow()
-                .get_tiny_signed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "tiny_signed", context, source),
-                    )
-                })?;
-            let tiny_signed_18 = wrapper_19.get_value();
-            Some(tiny_signed_18)
-        } else {
-            None
-        };
-        let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-            let wrapper_22 = root
-                .reborrow()
-                .get_small_signed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "small_signed", context, source),
-                    )
-                })?;
-            let small_signed_21 = wrapper_22.get_value();
-            Some(small_signed_21)
-        } else {
-            None
-        };
-        let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-            let wrapper_25 = root
-                .reborrow()
-                .get_medium_signed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "medium_signed", context, source),
-                    )
-                })?;
-            let medium_signed_24 = wrapper_25.get_value();
-            Some(medium_signed_24)
-        } else {
-            None
-        };
-        let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-            let wrapper_28 = root
-                .reborrow()
-                .get_big_signed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "big_signed", context, source),
-                    )
-                })?;
-            let big_signed_27 = wrapper_28.get_value();
-            Some(big_signed_27)
-        } else {
-            None
-        };
-        let ratio_opt_29 = if root.reborrow().has_ratio() {
-            let wrapper_31 = root
-                .reborrow()
-                .get_ratio()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "ratio", context, source),
-                    )
-                })?;
-            let ratio_30 = wrapper_31.get_value();
-            Some(ratio_30)
-        } else {
-            None
-        };
-        let precise_opt_32 = if root.reborrow().has_precise() {
-            let wrapper_34 = root
-                .reborrow()
-                .get_precise()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "precise", context, source),
-                    )
-                })?;
-            let precise_33 = wrapper_34.get_value();
-            Some(precise_33)
-        } else {
-            None
-        };
-        let reader_35 = root
-            .reborrow()
-            .get_pose()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("mock optional_service request");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "pose", context, source),
-                )
-            })?;
-        let x_m_36 = reader_35.reborrow().get_x_m();
-        let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-            let wrapper_39 = reader_35
-                .reborrow()
-                .get_yaw()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "yaw", context, source),
-                    )
-                })?;
-            let yaw_38 = wrapper_39.get_value();
-            Some(yaw_38)
-        } else {
-            None
-        };
-        let armed_opt_40 = if reader_35.reborrow().has_armed() {
-            let wrapper_42 = reader_35
+        let armed_opt_0 = if root.reborrow().has_armed() {
+            let wrapper_2 = root
                 .reborrow()
                 .get_armed()
                 .map_err(|source| {
@@ -24090,32 +22566,57 @@ pub mod optional_service {
                         format!("field '{}' in {}: {}", "armed", context, source),
                     )
                 })?;
-            let armed_41 = wrapper_42.get_value();
-            Some(armed_41)
+            let armed_1 = wrapper_2.get_value();
+            Some(armed_1)
         } else {
             None
         };
-        let reader_43 = reader_35
+        let max_effort_opt_3 = if root.reborrow().has_max_effort() {
+            let wrapper_5 = root
+                .reborrow()
+                .get_max_effort()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock optional_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "max_effort", context, source),
+                    )
+                })?;
+            let max_effort_4 = wrapper_5.get_value();
+            Some(max_effort_4)
+        } else {
+            None
+        };
+        let reader_6 = root
             .reborrow()
-            .get_optional_bool()
+            .get_pose()
             .map_err(|source| {
                 #[allow(clippy::all)]
                 let context = String::from("mock optional_service request");
                 crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "optional_bool", context, source),
+                    format!("field '{}' in {}: {}", "pose", context, source),
                 )
             })?;
-        let value_44 = reader_43.reborrow().get_value();
-        let optional_bool_45 = OptionalServicePoseOptionalBool {
-            value: value_44,
+        let yaw_opt_7 = if reader_6.reborrow().has_yaw() {
+            let wrapper_9 = reader_6
+                .reborrow()
+                .get_yaw()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock optional_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "yaw", context, source),
+                    )
+                })?;
+            let yaw_8 = wrapper_9.get_value();
+            Some(yaw_8)
+        } else {
+            None
         };
-        let pose_46 = OptionalServicePose {
-            x_m: x_m_36,
-            yaw: yaw_opt_37,
-            armed: armed_opt_40,
-            optional_bool: optional_bool_45,
+        let pose_10 = OptionalServicePose {
+            yaw: yaw_opt_7,
         };
-        let list_47 = root
+        let list_11 = root
             .reborrow()
             .get_samples()
             .map_err(|source| {
@@ -24125,11 +22626,10 @@ pub mod optional_service {
                     format!("field '{}' in {}: {}", "samples", context, source),
                 )
             })?;
-        let mut result_48 = Vec::with_capacity(list_47.len() as usize);
-        for element_50 in list_47.iter() {
-            let value_51 = element_50.reborrow().get_value();
-            let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-                let wrapper_54 = element_50
+        let mut result_12 = Vec::with_capacity(list_11.len() as usize);
+        for element_14 in list_11.iter() {
+            let attempts_opt_15 = if element_14.reborrow().has_attempts() {
+                let wrapper_17 = element_14
                     .reborrow()
                     .get_attempts()
                     .map_err(|source| {
@@ -24139,257 +22639,22 @@ pub mod optional_service {
                             format!("field '{}' in {}: {}", "attempts", context, source),
                         )
                     })?;
-                let attempts_53 = wrapper_54.get_value();
-                Some(attempts_53)
+                let attempts_16 = wrapper_17.get_value();
+                Some(attempts_16)
             } else {
                 None
             };
-            result_48
+            result_12
                 .push(OptionalServiceSamplesItem {
-                    value: value_51,
-                    attempts: attempts_opt_52,
+                    attempts: attempts_opt_15,
                 });
         }
-        let samples_49 = result_48;
-        let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
-            let reader_56 = root
-                .reborrow()
-                .get_maybe_pose()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "maybe_pose", context, source),
-                    )
-                })?;
-            let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-                let wrapper_59 = reader_56
-                    .reborrow()
-                    .get_yaw()
-                    .map_err(|source| {
-                        #[allow(clippy::all)]
-                        let context = String::from("mock optional_service request");
-                        crate::Error::Deserialization(
-                            format!("field '{}' in {}: {}", "yaw", context, source),
-                        )
-                    })?;
-                let yaw_58 = wrapper_59.get_value();
-                Some(yaw_58)
-            } else {
-                None
-            };
-            let armed_opt_60 = if reader_56.reborrow().has_armed() {
-                let wrapper_62 = reader_56
-                    .reborrow()
-                    .get_armed()
-                    .map_err(|source| {
-                        #[allow(clippy::all)]
-                        let context = String::from("mock optional_service request");
-                        crate::Error::Deserialization(
-                            format!("field '{}' in {}: {}", "armed", context, source),
-                        )
-                    })?;
-                let armed_61 = wrapper_62.get_value();
-                Some(armed_61)
-            } else {
-                None
-            };
-            let maybe_pose_63 = OptionalServiceMaybePose {
-                yaw: yaw_opt_57,
-                armed: armed_opt_60,
-            };
-            Some(maybe_pose_63)
-        } else {
-            None
-        };
-        let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
-            let reader_65 = root
-                .reborrow()
-                .get_maybe_track()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "maybe_track", context, source),
-                    )
-                })?;
-            let list_66 = reader_65
-                .reborrow()
-                .get_points()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from("mock optional_service request");
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "points", context, source),
-                    )
-                })?;
-            let mut result_67 = Vec::with_capacity(list_66.len() as usize);
-            for element_69 in list_66.iter() {
-                let x_m_70 = element_69.reborrow().get_x_m();
-                let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                    let wrapper_73 = element_69
-                        .reborrow()
-                        .get_attempts()
-                        .map_err(|source| {
-                            #[allow(clippy::all)]
-                            let context = String::from("mock optional_service request");
-                            crate::Error::Deserialization(
-                                format!("field '{}' in {}: {}", "attempts", context, source),
-                            )
-                        })?;
-                    let attempts_72 = wrapper_73.get_value();
-                    Some(attempts_72)
-                } else {
-                    None
-                };
-                result_67
-                    .push(OptionalServiceMaybeTrackPointsItem {
-                        x_m: x_m_70,
-                        attempts: attempts_opt_71,
-                    });
-            }
-            let points_68 = result_67;
-            let maybe_track_74 = OptionalServiceMaybeTrack {
-                points: points_68,
-            };
-            Some(maybe_track_74)
-        } else {
-            None
-        };
-        let reader_75 = root
-            .reborrow()
-            .get_optional_float64()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("mock optional_service request");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "optional_float64", context, source),
-                )
-            })?;
-        let value_76 = reader_75.reborrow().get_value();
-        let optional_float64_77 = OptionalServiceOptionalFloat64 {
-            value: value_76,
-        };
+        let samples_13 = result_12;
         Ok(Request {
-            label: label_0,
-            flag: flag_opt_2,
-            tiny: tiny_opt_5,
-            small: small_opt_8,
-            medium: medium_opt_11,
-            big: big_opt_14,
-            tiny_signed: tiny_signed_opt_17,
-            small_signed: small_signed_opt_20,
-            medium_signed: medium_signed_opt_23,
-            big_signed: big_signed_opt_26,
-            ratio: ratio_opt_29,
-            precise: precise_opt_32,
-            pose: pose_46,
-            samples: samples_49,
-            maybe_pose: maybe_pose_opt_55,
-            maybe_track: maybe_track_opt_64,
-            optional_float64: optional_float64_77,
-        })
-    }
-    fn serialize_response(value: &ResponseData) -> crate::Result<peppylib::Payload> {
-        Ok({
-            let mut capnp_msg = capnp::message::Builder::new_default();
-            {
-                let mut root = capnp_msg
-                    .init_root::<
-                        crate::capnp::poll_optional_producer_optional_service_response_message_capnp::optional_service_response_message::Builder,
-                    >();
-                root.set_label(value.label.as_str());
-                if let Some(value_0) = (value.flag).as_ref() {
-                    root.reborrow().init_flag().set_value(*value_0);
-                }
-                if let Some(value_1) = (value.tiny).as_ref() {
-                    root.reborrow().init_tiny().set_value(*value_1);
-                }
-                if let Some(value_2) = (value.small).as_ref() {
-                    root.reborrow().init_small().set_value(*value_2);
-                }
-                if let Some(value_3) = (value.medium).as_ref() {
-                    root.reborrow().init_medium().set_value(*value_3);
-                }
-                if let Some(value_4) = (value.big).as_ref() {
-                    root.reborrow().init_big().set_value(*value_4);
-                }
-                if let Some(value_5) = (value.tiny_signed).as_ref() {
-                    root.reborrow().init_tiny_signed().set_value(*value_5);
-                }
-                if let Some(value_6) = (value.small_signed).as_ref() {
-                    root.reborrow().init_small_signed().set_value(*value_6);
-                }
-                if let Some(value_7) = (value.medium_signed).as_ref() {
-                    root.reborrow().init_medium_signed().set_value(*value_7);
-                }
-                if let Some(value_8) = (value.big_signed).as_ref() {
-                    root.reborrow().init_big_signed().set_value(*value_8);
-                }
-                if let Some(value_9) = (value.ratio).as_ref() {
-                    root.reborrow().init_ratio().set_value(*value_9);
-                }
-                if let Some(value_10) = (value.precise).as_ref() {
-                    root.reborrow().init_precise().set_value(*value_10);
-                }
-                let mut builder_11 = root.reborrow().init_pose();
-                builder_11.set_x_m((value.pose).x_m);
-                if let Some(value_12) = ((value.pose).yaw).as_ref() {
-                    builder_11.reborrow().init_yaw().set_value(*value_12);
-                }
-                if let Some(value_13) = ((value.pose).armed).as_ref() {
-                    builder_11.reborrow().init_armed().set_value(*value_13);
-                }
-                let mut builder_14 = builder_11.reborrow().init_optional_bool();
-                builder_14.set_value(((value.pose).optional_bool).value);
-                let mut list_15 = root
-                    .reborrow()
-                    .init_samples(
-                        u32::try_from((value.samples).len())
-                            .expect("list length exceeds u32::MAX"),
-                    );
-                for (idx_16, element_17) in (value.samples).iter().enumerate() {
-                    let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
-                    builder_18.set_value(element_17.value);
-                    if let Some(value_19) = (element_17.attempts).as_ref() {
-                        builder_18.reborrow().init_attempts().set_value(*value_19);
-                    }
-                }
-                if let Some(value_20) = (value.maybe_pose).as_ref() {
-                    let mut builder_21 = root.reborrow().init_maybe_pose();
-                    if let Some(value_22) = (&(value_20).yaw).as_ref() {
-                        builder_21.reborrow().init_yaw().set_value(*value_22);
-                    }
-                    if let Some(value_23) = (&(value_20).armed).as_ref() {
-                        builder_21.reborrow().init_armed().set_value(*value_23);
-                    }
-                }
-                if let Some(value_24) = (value.maybe_track).as_ref() {
-                    let mut builder_25 = root.reborrow().init_maybe_track();
-                    let mut list_26 = builder_25
-                        .reborrow()
-                        .init_points(
-                            u32::try_from((&(value_24).points).len())
-                                .expect("list length exceeds u32::MAX"),
-                        );
-                    for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
-                        let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
-                        builder_29.set_x_m(*&element_28.x_m);
-                        if let Some(value_30) = (&element_28.attempts).as_ref() {
-                            builder_29.reborrow().init_attempts().set_value(*value_30);
-                        }
-                    }
-                }
-                let mut builder_31 = root.reborrow().init_optional_float64();
-                builder_31.set_value((value.optional_float64).value);
-            }
-            let mut buffer = Vec::new();
-            capnp::serialize::write_message(&mut buffer, &capnp_msg)
-                .map_err(|source| {
-                    let context = String::from("mock optional_service response");
-                    crate::Error::Serialization(format!("{}: {}", context, source))
-                })?;
-            peppylib::Payload::from(buffer)
+            armed: armed_opt_0,
+            max_effort: max_effort_opt_3,
+            pose: pose_10,
+            samples: samples_13,
         })
     }
 }
@@ -24400,7 +22665,6 @@ Fixture :: exposed_services/optional_service
 ================================================================
 //!Identity-explicit caller for the node's exposed service `optional_service`: polls from the fixture session, pinned to the node under test, gating on reachability first (the fixture session is a fresh caller).
 pub use crate::exposed_services::optional_service::RequestData;
-pub use crate::exposed_services::optional_service::Response;
 pub use crate::exposed_services::optional_service::{Failure, FailureKind};
 #[allow(unused_imports)]
 use crate::exposed_services::optional_service::*;
@@ -24412,7 +22676,7 @@ pub async fn poll(
     harness: &crate::fixtures::harness::Harness,
     request: &RequestData,
     timeout: std::time::Duration,
-) -> crate::Result<Response> {
+) -> crate::Result<()> {
     let producer = harness.node_producer_ref();
     peppylib::testing::wait_service_reachable(
             harness.session(),
@@ -24436,7 +22700,10 @@ pub async fn poll(
         )
         .await
         .map_err(Failure::reject_undeclared_kind)?;
-    deserialize_response(response_message.payload_bytes().as_ref())
+    {
+        let _ = response_message;
+        Ok(())
+    }
 }
 fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
     Ok({
@@ -24446,90 +22713,28 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
                 .init_root::<
                     crate::capnp::optional_service_message_capnp::optional_service_message::Builder,
                 >();
-            root.set_label(value.label.as_str());
-            if let Some(value_0) = (value.flag).as_ref() {
-                root.reborrow().init_flag().set_value(*value_0);
+            if let Some(value_0) = (value.armed).as_ref() {
+                root.reborrow().init_armed().set_value(*value_0);
             }
-            if let Some(value_1) = (value.tiny).as_ref() {
-                root.reborrow().init_tiny().set_value(*value_1);
+            if let Some(value_1) = (value.max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_1);
             }
-            if let Some(value_2) = (value.small).as_ref() {
-                root.reborrow().init_small().set_value(*value_2);
+            let mut builder_2 = root.reborrow().init_pose();
+            if let Some(value_3) = ((value.pose).yaw).as_ref() {
+                builder_2.reborrow().init_yaw().set_value(*value_3);
             }
-            if let Some(value_3) = (value.medium).as_ref() {
-                root.reborrow().init_medium().set_value(*value_3);
-            }
-            if let Some(value_4) = (value.big).as_ref() {
-                root.reborrow().init_big().set_value(*value_4);
-            }
-            if let Some(value_5) = (value.tiny_signed).as_ref() {
-                root.reborrow().init_tiny_signed().set_value(*value_5);
-            }
-            if let Some(value_6) = (value.small_signed).as_ref() {
-                root.reborrow().init_small_signed().set_value(*value_6);
-            }
-            if let Some(value_7) = (value.medium_signed).as_ref() {
-                root.reborrow().init_medium_signed().set_value(*value_7);
-            }
-            if let Some(value_8) = (value.big_signed).as_ref() {
-                root.reborrow().init_big_signed().set_value(*value_8);
-            }
-            if let Some(value_9) = (value.ratio).as_ref() {
-                root.reborrow().init_ratio().set_value(*value_9);
-            }
-            if let Some(value_10) = (value.precise).as_ref() {
-                root.reborrow().init_precise().set_value(*value_10);
-            }
-            let mut builder_11 = root.reborrow().init_pose();
-            builder_11.set_x_m((value.pose).x_m);
-            if let Some(value_12) = ((value.pose).yaw).as_ref() {
-                builder_11.reborrow().init_yaw().set_value(*value_12);
-            }
-            if let Some(value_13) = ((value.pose).armed).as_ref() {
-                builder_11.reborrow().init_armed().set_value(*value_13);
-            }
-            let mut builder_14 = builder_11.reborrow().init_optional_bool();
-            builder_14.set_value(((value.pose).optional_bool).value);
-            let mut list_15 = root
+            let mut list_4 = root
                 .reborrow()
                 .init_samples(
                     u32::try_from((value.samples).len())
                         .expect("list length exceeds u32::MAX"),
                 );
-            for (idx_16, element_17) in (value.samples).iter().enumerate() {
-                let mut builder_18 = list_15.reborrow().get(idx_16 as u32);
-                builder_18.set_value(element_17.value);
-                if let Some(value_19) = (element_17.attempts).as_ref() {
-                    builder_18.reborrow().init_attempts().set_value(*value_19);
+            for (idx_5, element_6) in (value.samples).iter().enumerate() {
+                let mut builder_7 = list_4.reborrow().get(idx_5 as u32);
+                if let Some(value_8) = (element_6.attempts).as_ref() {
+                    builder_7.reborrow().init_attempts().set_value(*value_8);
                 }
             }
-            if let Some(value_20) = (value.maybe_pose).as_ref() {
-                let mut builder_21 = root.reborrow().init_maybe_pose();
-                if let Some(value_22) = (&(value_20).yaw).as_ref() {
-                    builder_21.reborrow().init_yaw().set_value(*value_22);
-                }
-                if let Some(value_23) = (&(value_20).armed).as_ref() {
-                    builder_21.reborrow().init_armed().set_value(*value_23);
-                }
-            }
-            if let Some(value_24) = (value.maybe_track).as_ref() {
-                let mut builder_25 = root.reborrow().init_maybe_track();
-                let mut list_26 = builder_25
-                    .reborrow()
-                    .init_points(
-                        u32::try_from((&(value_24).points).len())
-                            .expect("list length exceeds u32::MAX"),
-                    );
-                for (idx_27, element_28) in (&(value_24).points).iter().enumerate() {
-                    let mut builder_29 = list_26.reborrow().get(idx_27 as u32);
-                    builder_29.set_x_m(*&element_28.x_m);
-                    if let Some(value_30) = (&element_28.attempts).as_ref() {
-                        builder_29.reborrow().init_attempts().set_value(*value_30);
-                    }
-                }
-            }
-            let mut builder_31 = root.reborrow().init_optional_float64();
-            builder_31.set_value((value.optional_float64).value);
         }
         let mut buffer = Vec::new();
         capnp::serialize::write_message(&mut buffer, &capnp_msg)
@@ -24538,466 +22743,6 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
                 crate::Error::Serialization(format!("{}: {}", context, source))
             })?;
         peppylib::Payload::from(buffer)
-    })
-}
-fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
-    #[allow(clippy::all)]
-    let context = String::from("fixtures poll optional_service response");
-    let mut payload = payload;
-    let message_reader = capnp::serialize::read_message_from_flat_slice(
-            &mut payload,
-            capnp::message::ReaderOptions::new(),
-        )
-        .map_err(|source| crate::Error::Deserialization(
-            format!("{}: {}", context, source),
-        ))?;
-    let root = message_reader
-        .get_root::<
-            crate::capnp::optional_service_response_message_capnp::optional_service_response_message::Reader,
-        >()
-        .map_err(|source| crate::Error::Deserialization(
-            format!("{}: {}", context, source),
-        ))?;
-    let text_1 = root
-        .reborrow()
-        .get_label()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from("fixtures poll optional_service response");
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "label", context, source),
-            )
-        })?;
-    let label_0 = text_1
-        .to_str()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from("fixtures poll optional_service response");
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "label", context, source),
-            )
-        })?
-        .to_owned();
-    let flag_opt_2 = if root.reborrow().has_flag() {
-        let wrapper_4 = root
-            .reborrow()
-            .get_flag()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "flag", context, source),
-                )
-            })?;
-        let flag_3 = wrapper_4.get_value();
-        Some(flag_3)
-    } else {
-        None
-    };
-    let tiny_opt_5 = if root.reborrow().has_tiny() {
-        let wrapper_7 = root
-            .reborrow()
-            .get_tiny()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "tiny", context, source),
-                )
-            })?;
-        let tiny_6 = wrapper_7.get_value();
-        Some(tiny_6)
-    } else {
-        None
-    };
-    let small_opt_8 = if root.reborrow().has_small() {
-        let wrapper_10 = root
-            .reborrow()
-            .get_small()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "small", context, source),
-                )
-            })?;
-        let small_9 = wrapper_10.get_value();
-        Some(small_9)
-    } else {
-        None
-    };
-    let medium_opt_11 = if root.reborrow().has_medium() {
-        let wrapper_13 = root
-            .reborrow()
-            .get_medium()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "medium", context, source),
-                )
-            })?;
-        let medium_12 = wrapper_13.get_value();
-        Some(medium_12)
-    } else {
-        None
-    };
-    let big_opt_14 = if root.reborrow().has_big() {
-        let wrapper_16 = root
-            .reborrow()
-            .get_big()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "big", context, source),
-                )
-            })?;
-        let big_15 = wrapper_16.get_value();
-        Some(big_15)
-    } else {
-        None
-    };
-    let tiny_signed_opt_17 = if root.reborrow().has_tiny_signed() {
-        let wrapper_19 = root
-            .reborrow()
-            .get_tiny_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "tiny_signed", context, source),
-                )
-            })?;
-        let tiny_signed_18 = wrapper_19.get_value();
-        Some(tiny_signed_18)
-    } else {
-        None
-    };
-    let small_signed_opt_20 = if root.reborrow().has_small_signed() {
-        let wrapper_22 = root
-            .reborrow()
-            .get_small_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "small_signed", context, source),
-                )
-            })?;
-        let small_signed_21 = wrapper_22.get_value();
-        Some(small_signed_21)
-    } else {
-        None
-    };
-    let medium_signed_opt_23 = if root.reborrow().has_medium_signed() {
-        let wrapper_25 = root
-            .reborrow()
-            .get_medium_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "medium_signed", context, source),
-                )
-            })?;
-        let medium_signed_24 = wrapper_25.get_value();
-        Some(medium_signed_24)
-    } else {
-        None
-    };
-    let big_signed_opt_26 = if root.reborrow().has_big_signed() {
-        let wrapper_28 = root
-            .reborrow()
-            .get_big_signed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "big_signed", context, source),
-                )
-            })?;
-        let big_signed_27 = wrapper_28.get_value();
-        Some(big_signed_27)
-    } else {
-        None
-    };
-    let ratio_opt_29 = if root.reborrow().has_ratio() {
-        let wrapper_31 = root
-            .reborrow()
-            .get_ratio()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "ratio", context, source),
-                )
-            })?;
-        let ratio_30 = wrapper_31.get_value();
-        Some(ratio_30)
-    } else {
-        None
-    };
-    let precise_opt_32 = if root.reborrow().has_precise() {
-        let wrapper_34 = root
-            .reborrow()
-            .get_precise()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "precise", context, source),
-                )
-            })?;
-        let precise_33 = wrapper_34.get_value();
-        Some(precise_33)
-    } else {
-        None
-    };
-    let reader_35 = root
-        .reborrow()
-        .get_pose()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from("fixtures poll optional_service response");
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "pose", context, source),
-            )
-        })?;
-    let x_m_36 = reader_35.reborrow().get_x_m();
-    let yaw_opt_37 = if reader_35.reborrow().has_yaw() {
-        let wrapper_39 = reader_35
-            .reborrow()
-            .get_yaw()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "yaw", context, source),
-                )
-            })?;
-        let yaw_38 = wrapper_39.get_value();
-        Some(yaw_38)
-    } else {
-        None
-    };
-    let armed_opt_40 = if reader_35.reborrow().has_armed() {
-        let wrapper_42 = reader_35
-            .reborrow()
-            .get_armed()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "armed", context, source),
-                )
-            })?;
-        let armed_41 = wrapper_42.get_value();
-        Some(armed_41)
-    } else {
-        None
-    };
-    let reader_43 = reader_35
-        .reborrow()
-        .get_optional_bool()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from("fixtures poll optional_service response");
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "optional_bool", context, source),
-            )
-        })?;
-    let value_44 = reader_43.reborrow().get_value();
-    let optional_bool_45 = ResponsePoseOptionalBool {
-        value: value_44,
-    };
-    let pose_46 = ResponsePose {
-        x_m: x_m_36,
-        yaw: yaw_opt_37,
-        armed: armed_opt_40,
-        optional_bool: optional_bool_45,
-    };
-    let list_47 = root
-        .reborrow()
-        .get_samples()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from("fixtures poll optional_service response");
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "samples", context, source),
-            )
-        })?;
-    let mut result_48 = Vec::with_capacity(list_47.len() as usize);
-    for element_50 in list_47.iter() {
-        let value_51 = element_50.reborrow().get_value();
-        let attempts_opt_52 = if element_50.reborrow().has_attempts() {
-            let wrapper_54 = element_50
-                .reborrow()
-                .get_attempts()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from(
-                        "fixtures poll optional_service response",
-                    );
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "attempts", context, source),
-                    )
-                })?;
-            let attempts_53 = wrapper_54.get_value();
-            Some(attempts_53)
-        } else {
-            None
-        };
-        result_48
-            .push(ResponseSamplesItem {
-                value: value_51,
-                attempts: attempts_opt_52,
-            });
-    }
-    let samples_49 = result_48;
-    let maybe_pose_opt_55 = if root.reborrow().has_maybe_pose() {
-        let reader_56 = root
-            .reborrow()
-            .get_maybe_pose()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "maybe_pose", context, source),
-                )
-            })?;
-        let yaw_opt_57 = if reader_56.reborrow().has_yaw() {
-            let wrapper_59 = reader_56
-                .reborrow()
-                .get_yaw()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from(
-                        "fixtures poll optional_service response",
-                    );
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "yaw", context, source),
-                    )
-                })?;
-            let yaw_58 = wrapper_59.get_value();
-            Some(yaw_58)
-        } else {
-            None
-        };
-        let armed_opt_60 = if reader_56.reborrow().has_armed() {
-            let wrapper_62 = reader_56
-                .reborrow()
-                .get_armed()
-                .map_err(|source| {
-                    #[allow(clippy::all)]
-                    let context = String::from(
-                        "fixtures poll optional_service response",
-                    );
-                    crate::Error::Deserialization(
-                        format!("field '{}' in {}: {}", "armed", context, source),
-                    )
-                })?;
-            let armed_61 = wrapper_62.get_value();
-            Some(armed_61)
-        } else {
-            None
-        };
-        let maybe_pose_63 = ResponseMaybePose {
-            yaw: yaw_opt_57,
-            armed: armed_opt_60,
-        };
-        Some(maybe_pose_63)
-    } else {
-        None
-    };
-    let maybe_track_opt_64 = if root.reborrow().has_maybe_track() {
-        let reader_65 = root
-            .reborrow()
-            .get_maybe_track()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "maybe_track", context, source),
-                )
-            })?;
-        let list_66 = reader_65
-            .reborrow()
-            .get_points()
-            .map_err(|source| {
-                #[allow(clippy::all)]
-                let context = String::from("fixtures poll optional_service response");
-                crate::Error::Deserialization(
-                    format!("field '{}' in {}: {}", "points", context, source),
-                )
-            })?;
-        let mut result_67 = Vec::with_capacity(list_66.len() as usize);
-        for element_69 in list_66.iter() {
-            let x_m_70 = element_69.reborrow().get_x_m();
-            let attempts_opt_71 = if element_69.reborrow().has_attempts() {
-                let wrapper_73 = element_69
-                    .reborrow()
-                    .get_attempts()
-                    .map_err(|source| {
-                        #[allow(clippy::all)]
-                        let context = String::from(
-                            "fixtures poll optional_service response",
-                        );
-                        crate::Error::Deserialization(
-                            format!("field '{}' in {}: {}", "attempts", context, source),
-                        )
-                    })?;
-                let attempts_72 = wrapper_73.get_value();
-                Some(attempts_72)
-            } else {
-                None
-            };
-            result_67
-                .push(ResponseMaybeTrackPointsItem {
-                    x_m: x_m_70,
-                    attempts: attempts_opt_71,
-                });
-        }
-        let points_68 = result_67;
-        let maybe_track_74 = ResponseMaybeTrack {
-            points: points_68,
-        };
-        Some(maybe_track_74)
-    } else {
-        None
-    };
-    let reader_75 = root
-        .reborrow()
-        .get_optional_float64()
-        .map_err(|source| {
-            #[allow(clippy::all)]
-            let context = String::from("fixtures poll optional_service response");
-            crate::Error::Deserialization(
-                format!("field '{}' in {}: {}", "optional_float64", context, source),
-            )
-        })?;
-    let value_76 = reader_75.reborrow().get_value();
-    let optional_float64_77 = ResponseOptionalFloat64 {
-        value: value_76,
-    };
-    Ok(Response {
-        label: label_0,
-        flag: flag_opt_2,
-        tiny: tiny_opt_5,
-        small: small_opt_8,
-        medium: medium_opt_11,
-        big: big_opt_14,
-        tiny_signed: tiny_signed_opt_17,
-        small_signed: small_signed_opt_20,
-        medium_signed: medium_signed_opt_23,
-        big_signed: big_signed_opt_26,
-        ratio: ratio_opt_29,
-        precise: precise_opt_32,
-        pose: pose_46,
-        samples: samples_49,
-        maybe_pose: maybe_pose_opt_55,
-        maybe_track: maybe_track_opt_64,
-        optional_float64: optional_float64_77,
     })
 }
 
@@ -25219,55 +22964,19 @@ impl Harness {
 ================================================================
 CapnpSchema :: optional_service_message (key optional_service, module optional_service_message)
 ================================================================
-@0xf9f34c78226de2f9;
+@0x98849218fef51bf1;
 
 struct OptionalServiceMessage {
-  label @0 :Text;
-  flag @1 :OptionalBool;
-  tiny @2 :OptionalUInt8;
-  small @3 :OptionalUInt16;
-  medium @4 :OptionalUInt32;
-  big @5 :OptionalUInt64;
-  tinySigned @6 :OptionalInt8;
-  smallSigned @7 :OptionalInt16;
-  mediumSigned @8 :OptionalInt32;
-  bigSigned @9 :OptionalInt64;
-  ratio @10 :OptionalFloat32;
-  precise @11 :OptionalFloat64;
-  pose @12 :PoseStruct;
-  samples @13 :List(SamplesStruct);
-  maybePose @14 :MaybePoseStruct;
-  maybeTrack @15 :MaybeTrackStruct;
-  optionalFloat64 @16 :OptionalFloat64Struct;
+  armed @0 :OptionalBool;
+  maxEffort @1 :OptionalFloat64;
+  pose @2 :PoseStruct;
+  samples @3 :List(SamplesStruct);
 
   struct PoseStruct {
-    xM @0 :Float64;
-    yaw @1 :OptionalFloat64;
-    armed @2 :OptionalBool;
-    optionalBool @3 :OptionalBoolStruct;
-
-    struct OptionalBoolStruct {
-      value @0 :Bool;
-    }
+    yaw @0 :OptionalFloat64;
   }
   struct SamplesStruct {
-    value @0 :Float64;
-    attempts @1 :OptionalUInt32;
-  }
-  struct MaybePoseStruct {
-    yaw @0 :OptionalFloat64;
-    armed @1 :OptionalBool;
-  }
-  struct MaybeTrackStruct {
-    points @0 :List(PointsStruct);
-
-    struct PointsStruct {
-      xM @0 :Float64;
-      attempts @1 :OptionalUInt32;
-    }
-  }
-  struct OptionalFloat64Struct {
-    value @0 :Float64;
+    attempts @0 :OptionalUInt32;
   }
 }
 
@@ -25275,199 +22984,31 @@ struct OptionalBool {
   value @0 :Bool;
 }
 
-struct OptionalUInt8 {
-  value @0 :UInt8;
-}
-
-struct OptionalUInt16 {
-  value @0 :UInt16;
-}
-
-struct OptionalUInt32 {
-  value @0 :UInt32;
-}
-
-struct OptionalUInt64 {
-  value @0 :UInt64;
-}
-
-struct OptionalInt8 {
-  value @0 :Int8;
-}
-
-struct OptionalInt16 {
-  value @0 :Int16;
-}
-
-struct OptionalInt32 {
-  value @0 :Int32;
-}
-
-struct OptionalInt64 {
-  value @0 :Int64;
-}
-
-struct OptionalFloat32 {
-  value @0 :Float32;
-}
-
 struct OptionalFloat64 {
   value @0 :Float64;
 }
 
-
-================================================================
-CapnpSchema :: optional_service_response_message (key optional_service_response, module optional_service_response_message)
-================================================================
-@0xc2f1e9833450b745;
-
-struct OptionalServiceResponseMessage {
-  label @0 :Text;
-  flag @1 :OptionalBool;
-  tiny @2 :OptionalUInt8;
-  small @3 :OptionalUInt16;
-  medium @4 :OptionalUInt32;
-  big @5 :OptionalUInt64;
-  tinySigned @6 :OptionalInt8;
-  smallSigned @7 :OptionalInt16;
-  mediumSigned @8 :OptionalInt32;
-  bigSigned @9 :OptionalInt64;
-  ratio @10 :OptionalFloat32;
-  precise @11 :OptionalFloat64;
-  pose @12 :PoseStruct;
-  samples @13 :List(SamplesStruct);
-  maybePose @14 :MaybePoseStruct;
-  maybeTrack @15 :MaybeTrackStruct;
-  optionalFloat64 @16 :OptionalFloat64Struct;
-
-  struct PoseStruct {
-    xM @0 :Float64;
-    yaw @1 :OptionalFloat64;
-    armed @2 :OptionalBool;
-    optionalBool @3 :OptionalBoolStruct;
-
-    struct OptionalBoolStruct {
-      value @0 :Bool;
-    }
-  }
-  struct SamplesStruct {
-    value @0 :Float64;
-    attempts @1 :OptionalUInt32;
-  }
-  struct MaybePoseStruct {
-    yaw @0 :OptionalFloat64;
-    armed @1 :OptionalBool;
-  }
-  struct MaybeTrackStruct {
-    points @0 :List(PointsStruct);
-
-    struct PointsStruct {
-      xM @0 :Float64;
-      attempts @1 :OptionalUInt32;
-    }
-  }
-  struct OptionalFloat64Struct {
-    value @0 :Float64;
-  }
-}
-
-struct OptionalBool {
-  value @0 :Bool;
-}
-
-struct OptionalUInt8 {
-  value @0 :UInt8;
-}
-
-struct OptionalUInt16 {
-  value @0 :UInt16;
-}
-
 struct OptionalUInt32 {
   value @0 :UInt32;
-}
-
-struct OptionalUInt64 {
-  value @0 :UInt64;
-}
-
-struct OptionalInt8 {
-  value @0 :Int8;
-}
-
-struct OptionalInt16 {
-  value @0 :Int16;
-}
-
-struct OptionalInt32 {
-  value @0 :Int32;
-}
-
-struct OptionalInt64 {
-  value @0 :Int64;
-}
-
-struct OptionalFloat32 {
-  value @0 :Float32;
-}
-
-struct OptionalFloat64 {
-  value @0 :Float64;
 }
 
 
 ================================================================
 CapnpSchema :: poll_optional_producer_optional_service_message (key poll_optional_producer_optional_service, module optional_service_message)
 ================================================================
-@0xc8d7cdb59a0d9c5d;
+@0xe8b828564af4b3a5;
 
 struct OptionalServiceMessage {
-  label @0 :Text;
-  flag @1 :OptionalBool;
-  tiny @2 :OptionalUInt8;
-  small @3 :OptionalUInt16;
-  medium @4 :OptionalUInt32;
-  big @5 :OptionalUInt64;
-  tinySigned @6 :OptionalInt8;
-  smallSigned @7 :OptionalInt16;
-  mediumSigned @8 :OptionalInt32;
-  bigSigned @9 :OptionalInt64;
-  ratio @10 :OptionalFloat32;
-  precise @11 :OptionalFloat64;
-  pose @12 :PoseStruct;
-  samples @13 :List(SamplesStruct);
-  maybePose @14 :MaybePoseStruct;
-  maybeTrack @15 :MaybeTrackStruct;
-  optionalFloat64 @16 :OptionalFloat64Struct;
+  armed @0 :OptionalBool;
+  maxEffort @1 :OptionalFloat64;
+  pose @2 :PoseStruct;
+  samples @3 :List(SamplesStruct);
 
   struct PoseStruct {
-    xM @0 :Float64;
-    yaw @1 :OptionalFloat64;
-    armed @2 :OptionalBool;
-    optionalBool @3 :OptionalBoolStruct;
-
-    struct OptionalBoolStruct {
-      value @0 :Bool;
-    }
+    yaw @0 :OptionalFloat64;
   }
   struct SamplesStruct {
-    value @0 :Float64;
-    attempts @1 :OptionalUInt32;
-  }
-  struct MaybePoseStruct {
-    yaw @0 :OptionalFloat64;
-    armed @1 :OptionalBool;
-  }
-  struct MaybeTrackStruct {
-    points @0 :List(PointsStruct);
-
-    struct PointsStruct {
-      xM @0 :Float64;
-      attempts @1 :OptionalUInt32;
-    }
-  }
-  struct OptionalFloat64Struct {
-    value @0 :Float64;
+    attempts @0 :OptionalUInt32;
   }
 }
 
@@ -25475,144 +23016,12 @@ struct OptionalBool {
   value @0 :Bool;
 }
 
-struct OptionalUInt8 {
-  value @0 :UInt8;
-}
-
-struct OptionalUInt16 {
-  value @0 :UInt16;
-}
-
-struct OptionalUInt32 {
-  value @0 :UInt32;
-}
-
-struct OptionalUInt64 {
-  value @0 :UInt64;
-}
-
-struct OptionalInt8 {
-  value @0 :Int8;
-}
-
-struct OptionalInt16 {
-  value @0 :Int16;
-}
-
-struct OptionalInt32 {
-  value @0 :Int32;
-}
-
-struct OptionalInt64 {
-  value @0 :Int64;
-}
-
-struct OptionalFloat32 {
-  value @0 :Float32;
-}
-
 struct OptionalFloat64 {
   value @0 :Float64;
 }
 
-
-================================================================
-CapnpSchema :: poll_optional_producer_optional_service_response_message (key poll_optional_producer_optional_service_response, module optional_service_response_message)
-================================================================
-@0x9f5a8f9c911450b9;
-
-struct OptionalServiceResponseMessage {
-  label @0 :Text;
-  flag @1 :OptionalBool;
-  tiny @2 :OptionalUInt8;
-  small @3 :OptionalUInt16;
-  medium @4 :OptionalUInt32;
-  big @5 :OptionalUInt64;
-  tinySigned @6 :OptionalInt8;
-  smallSigned @7 :OptionalInt16;
-  mediumSigned @8 :OptionalInt32;
-  bigSigned @9 :OptionalInt64;
-  ratio @10 :OptionalFloat32;
-  precise @11 :OptionalFloat64;
-  pose @12 :PoseStruct;
-  samples @13 :List(SamplesStruct);
-  maybePose @14 :MaybePoseStruct;
-  maybeTrack @15 :MaybeTrackStruct;
-  optionalFloat64 @16 :OptionalFloat64Struct;
-
-  struct PoseStruct {
-    xM @0 :Float64;
-    yaw @1 :OptionalFloat64;
-    armed @2 :OptionalBool;
-    optionalBool @3 :OptionalBoolStruct;
-
-    struct OptionalBoolStruct {
-      value @0 :Bool;
-    }
-  }
-  struct SamplesStruct {
-    value @0 :Float64;
-    attempts @1 :OptionalUInt32;
-  }
-  struct MaybePoseStruct {
-    yaw @0 :OptionalFloat64;
-    armed @1 :OptionalBool;
-  }
-  struct MaybeTrackStruct {
-    points @0 :List(PointsStruct);
-
-    struct PointsStruct {
-      xM @0 :Float64;
-      attempts @1 :OptionalUInt32;
-    }
-  }
-  struct OptionalFloat64Struct {
-    value @0 :Float64;
-  }
-}
-
-struct OptionalBool {
-  value @0 :Bool;
-}
-
-struct OptionalUInt8 {
-  value @0 :UInt8;
-}
-
-struct OptionalUInt16 {
-  value @0 :UInt16;
-}
-
 struct OptionalUInt32 {
   value @0 :UInt32;
-}
-
-struct OptionalUInt64 {
-  value @0 :UInt64;
-}
-
-struct OptionalInt8 {
-  value @0 :Int8;
-}
-
-struct OptionalInt16 {
-  value @0 :Int16;
-}
-
-struct OptionalInt32 {
-  value @0 :Int32;
-}
-
-struct OptionalInt64 {
-  value @0 :Int64;
-}
-
-struct OptionalFloat32 {
-  value @0 :Float32;
-}
-
-struct OptionalFloat64 {
-  value @0 :Float64;
 }
 
 

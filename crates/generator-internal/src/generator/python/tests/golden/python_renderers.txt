@@ -8152,117 +8152,20 @@ import types
 def _optional_service_request_message_capnp() -> types.ModuleType:
     return capnp.load(str(files("peppygen") / "capnp" / "optional_service_request_message.capnp"))
 
-@lru_cache(maxsize=1)
-def _optional_service_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "optional_service_response_message.capnp"))
-
-@dataclass
-class ResponsePoseOptionalBool:
-    value: bool
-
-@dataclass
-class ResponsePose:
-    x_m: float
-    yaw: Optional[float]
-    armed: Optional[bool]
-    optional_bool: ResponsePoseOptionalBool
-
-@dataclass
-class ResponseSamplesItem:
-    value: float
-    attempts: Optional[int]
-
-@dataclass
-class ResponseMaybePose:
-    yaw: Optional[float]
-    armed: Optional[bool]
-
-@dataclass
-class ResponseMaybeTrackPointsItem:
-    x_m: float
-    attempts: Optional[int]
-
-@dataclass
-class ResponseMaybeTrack:
-    points: list[ResponseMaybeTrackPointsItem]
-
-@dataclass
-class ResponseOptionalFloat64:
-    value: float
-
-@dataclass
-class Response:
-    label: str
-    flag: Optional[bool]
-    tiny: Optional[int]
-    small: Optional[int]
-    medium: Optional[int]
-    big: Optional[int]
-    tiny_signed: Optional[int]
-    small_signed: Optional[int]
-    medium_signed: Optional[int]
-    big_signed: Optional[int]
-    ratio: Optional[float]
-    precise: Optional[float]
-    pose: ResponsePose
-    samples: list[ResponseSamplesItem]
-    maybe_pose: Optional[ResponseMaybePose]
-    maybe_track: Optional[ResponseMaybeTrack]
-    optional_float64: ResponseOptionalFloat64
-
-@dataclass
-class RequestDataPoseOptionalBool:
-    value: bool
-
 @dataclass
 class RequestDataPose:
-    x_m: float
     yaw: Optional[float]
-    armed: Optional[bool]
-    optional_bool: RequestDataPoseOptionalBool
 
 @dataclass
 class RequestDataSamplesItem:
-    value: float
     attempts: Optional[int]
-
-@dataclass
-class RequestDataMaybePose:
-    yaw: Optional[float]
-    armed: Optional[bool]
-
-@dataclass
-class RequestDataMaybeTrackPointsItem:
-    x_m: float
-    attempts: Optional[int]
-
-@dataclass
-class RequestDataMaybeTrack:
-    points: list[RequestDataMaybeTrackPointsItem]
-
-@dataclass
-class RequestDataOptionalFloat64:
-    value: float
 
 @dataclass
 class RequestData:
-    label: str
-    flag: Optional[bool]
-    tiny: Optional[int]
-    small: Optional[int]
-    medium: Optional[int]
-    big: Optional[int]
-    tiny_signed: Optional[int]
-    small_signed: Optional[int]
-    medium_signed: Optional[int]
-    big_signed: Optional[int]
-    ratio: Optional[float]
-    precise: Optional[float]
+    armed: Optional[bool]
+    max_effort: Optional[float]
     pose: RequestDataPose
     samples: list[RequestDataSamplesItem]
-    maybe_pose: Optional[RequestDataMaybePose]
-    maybe_track: Optional[RequestDataMaybeTrack]
-    optional_float64: RequestDataOptionalFloat64
 
 @dataclass
 class Request:
@@ -8327,107 +8230,31 @@ class Failure(peppylib.FailureError):
 
 def _deserialize_request(payload: bytes) -> RequestData:
     with _optional_service_request_message_capnp().OptionalServiceRequestMessage.from_bytes(payload) as capnp_msg:
-        label_0 = capnp_msg.label
-        if capnp_msg._has("flag"):
-            flag_1 = capnp_msg.flag.value
+        if capnp_msg._has("armed"):
+            armed_0 = capnp_msg.armed.value
         else:
-            flag_1 = None
-        if capnp_msg._has("tiny"):
-            tiny_2 = capnp_msg.tiny.value
+            armed_0 = None
+        if capnp_msg._has("maxEffort"):
+            max_effort_1 = capnp_msg.maxEffort.value
         else:
-            tiny_2 = None
-        if capnp_msg._has("small"):
-            small_3 = capnp_msg.small.value
+            max_effort_1 = None
+        reader_2 = capnp_msg.pose
+        if reader_2._has("yaw"):
+            yaw_3 = reader_2.yaw.value
         else:
-            small_3 = None
-        if capnp_msg._has("medium"):
-            medium_4 = capnp_msg.medium.value
-        else:
-            medium_4 = None
-        if capnp_msg._has("big"):
-            big_5 = capnp_msg.big.value
-        else:
-            big_5 = None
-        if capnp_msg._has("tinySigned"):
-            tiny_signed_6 = capnp_msg.tinySigned.value
-        else:
-            tiny_signed_6 = None
-        if capnp_msg._has("smallSigned"):
-            small_signed_7 = capnp_msg.smallSigned.value
-        else:
-            small_signed_7 = None
-        if capnp_msg._has("mediumSigned"):
-            medium_signed_8 = capnp_msg.mediumSigned.value
-        else:
-            medium_signed_8 = None
-        if capnp_msg._has("bigSigned"):
-            big_signed_9 = capnp_msg.bigSigned.value
-        else:
-            big_signed_9 = None
-        if capnp_msg._has("ratio"):
-            ratio_10 = capnp_msg.ratio.value
-        else:
-            ratio_10 = None
-        if capnp_msg._has("precise"):
-            precise_11 = capnp_msg.precise.value
-        else:
-            precise_11 = None
-        reader_12 = capnp_msg.pose
-        x_m_13 = reader_12.xM
-        if reader_12._has("yaw"):
-            yaw_14 = reader_12.yaw.value
-        else:
-            yaw_14 = None
-        if reader_12._has("armed"):
-            armed_15 = reader_12.armed.value
-        else:
-            armed_15 = None
-        reader_16 = reader_12.optionalBool
-        value_17 = reader_16.value
-        optional_bool_18 = RequestDataPoseOptionalBool(value=value_17)
-        pose_19 = RequestDataPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
-        list_20 = capnp_msg.samples
-        samples_21 = []
-        for elem_22 in list_20:
-            value_23 = elem_22.value
-            if elem_22._has("attempts"):
-                attempts_24 = elem_22.attempts.value
+            yaw_3 = None
+        pose_4 = RequestDataPose(yaw=yaw_3)
+        list_5 = capnp_msg.samples
+        samples_6 = []
+        for elem_7 in list_5:
+            if elem_7._has("attempts"):
+                attempts_8 = elem_7.attempts.value
             else:
-                attempts_24 = None
-            samples_21.append(RequestDataSamplesItem(value=value_23, attempts=attempts_24))
-        if capnp_msg._has("maybePose"):
-            reader_25 = capnp_msg.maybePose
-            if reader_25._has("yaw"):
-                yaw_26 = reader_25.yaw.value
-            else:
-                yaw_26 = None
-            if reader_25._has("armed"):
-                armed_27 = reader_25.armed.value
-            else:
-                armed_27 = None
-            maybe_pose_28 = RequestDataMaybePose(yaw=yaw_26, armed=armed_27)
-        else:
-            maybe_pose_28 = None
-        if capnp_msg._has("maybeTrack"):
-            reader_29 = capnp_msg.maybeTrack
-            list_30 = reader_29.points
-            points_31 = []
-            for elem_32 in list_30:
-                x_m_33 = elem_32.xM
-                if elem_32._has("attempts"):
-                    attempts_34 = elem_32.attempts.value
-                else:
-                    attempts_34 = None
-                points_31.append(RequestDataMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
-            maybe_track_35 = RequestDataMaybeTrack(points=points_31)
-        else:
-            maybe_track_35 = None
-        reader_36 = capnp_msg.optionalFloat64
-        value_37 = reader_36.value
-        optional_float64_38 = RequestDataOptionalFloat64(value=value_37)
-        return RequestData(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
+                attempts_8 = None
+            samples_6.append(RequestDataSamplesItem(attempts=attempts_8))
+        return RequestData(armed=armed_0, max_effort=max_effort_1, pose=pose_4, samples=samples_6)
 
-async def _handle_request_payload(payload: bytes, handler: Callable[[Request], Response | Failure], core_node: str, instance_id: str) -> bytes:
+async def _handle_request_payload(payload: bytes, handler: Callable[[Request], Failure | None], core_node: str, instance_id: str) -> bytes:
     try:
         request_data = _deserialize_request(payload)
     except (ValueError, capnp.KjException) as error:
@@ -8441,63 +8268,9 @@ async def _handle_request_payload(payload: bytes, handler: Callable[[Request], R
         raise Failure(*error.args) from error
     if isinstance(response, peppylib.FailureError):
         raise Failure(*response.args) from None
-    capnp_msg = _optional_service_response_message_capnp().OptionalServiceResponseMessage.new_message()
-    capnp_msg.label = response.label
-    if response.flag is not None:
-        capnp_msg.init("flag").value = response.flag
-    if response.tiny is not None:
-        capnp_msg.init("tiny").value = response.tiny
-    if response.small is not None:
-        capnp_msg.init("small").value = response.small
-    if response.medium is not None:
-        capnp_msg.init("medium").value = response.medium
-    if response.big is not None:
-        capnp_msg.init("big").value = response.big
-    if response.tiny_signed is not None:
-        capnp_msg.init("tinySigned").value = response.tiny_signed
-    if response.small_signed is not None:
-        capnp_msg.init("smallSigned").value = response.small_signed
-    if response.medium_signed is not None:
-        capnp_msg.init("mediumSigned").value = response.medium_signed
-    if response.big_signed is not None:
-        capnp_msg.init("bigSigned").value = response.big_signed
-    if response.ratio is not None:
-        capnp_msg.init("ratio").value = response.ratio
-    if response.precise is not None:
-        capnp_msg.init("precise").value = response.precise
-    builder_0 = capnp_msg.init("pose")
-    builder_0.xM = response.pose.x_m
-    if response.pose.yaw is not None:
-        builder_0.init("yaw").value = response.pose.yaw
-    if response.pose.armed is not None:
-        builder_0.init("armed").value = response.pose.armed
-    builder_1 = builder_0.init("optionalBool")
-    builder_1.value = response.pose.optional_bool.value
-    list_2 = capnp_msg.init("samples", len(response.samples))
-    for i_2, elem_2 in enumerate(response.samples):
-        eb_2 = list_2[i_2]
-        eb_2.value = elem_2.value
-        if elem_2.attempts is not None:
-            eb_2.init("attempts").value = elem_2.attempts
-    if response.maybe_pose is not None:
-        builder_3 = capnp_msg.init("maybePose")
-        if response.maybe_pose.yaw is not None:
-            builder_3.init("yaw").value = response.maybe_pose.yaw
-        if response.maybe_pose.armed is not None:
-            builder_3.init("armed").value = response.maybe_pose.armed
-    if response.maybe_track is not None:
-        builder_4 = capnp_msg.init("maybeTrack")
-        list_5 = builder_4.init("points", len(response.maybe_track.points))
-        for i_5, elem_5 in enumerate(response.maybe_track.points):
-            eb_5 = list_5[i_5]
-            eb_5.xM = elem_5.x_m
-            if elem_5.attempts is not None:
-                eb_5.init("attempts").value = elem_5.attempts
-    builder_6 = capnp_msg.init("optionalFloat64")
-    builder_6.value = response.optional_float64.value
-    return capnp_msg.to_bytes()
+    return b""
 
-async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[Request], Response | Failure]) -> None:
+async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[Request], Failure | None]) -> None:
     """Answers each request of this service with `handler`.
 
     The service listens once and serves until its request stream ends, so it
@@ -8541,10 +8314,6 @@ import types
 @lru_cache(maxsize=1)
 def _poll_optional_producer_optional_service_message_capnp() -> types.ModuleType:
     return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_message.capnp"))
-
-@lru_cache(maxsize=1)
-def _poll_optional_producer_optional_service_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_response_message.capnp"))
 
 NODE_NAME = "optional_producer"
 SERVICE_NAME = "optional_service"
@@ -8603,221 +8372,20 @@ class Failure(peppylib.FailureError):
         return f"{self.kind.value}: {self.message}"
 
 @dataclass
-class RequestPoseOptionalBool:
-    value: bool
-
-@dataclass
 class RequestPose:
-    x_m: float
     yaw: Optional[float]
-    armed: Optional[bool]
-    optional_bool: RequestPoseOptionalBool
 
 @dataclass
 class RequestSamplesItem:
-    value: float
     attempts: Optional[int]
-
-@dataclass
-class RequestMaybePose:
-    yaw: Optional[float]
-    armed: Optional[bool]
-
-@dataclass
-class RequestMaybeTrackPointsItem:
-    x_m: float
-    attempts: Optional[int]
-
-@dataclass
-class RequestMaybeTrack:
-    points: list[RequestMaybeTrackPointsItem]
-
-@dataclass
-class RequestOptionalFloat64:
-    value: float
 
 @dataclass
 class Request:
-    label: str
-    flag: Optional[bool]
-    tiny: Optional[int]
-    small: Optional[int]
-    medium: Optional[int]
-    big: Optional[int]
-    tiny_signed: Optional[int]
-    small_signed: Optional[int]
-    medium_signed: Optional[int]
-    big_signed: Optional[int]
-    ratio: Optional[float]
-    precise: Optional[float]
+    armed: Optional[bool]
+    max_effort: Optional[float]
     pose: RequestPose
     samples: list[RequestSamplesItem]
-    maybe_pose: Optional[RequestMaybePose]
-    maybe_track: Optional[RequestMaybeTrack]
-    optional_float64: RequestOptionalFloat64
 
-@dataclass
-class ResponseDataPoseOptionalBool:
-    value: bool
-
-@dataclass
-class ResponseDataPose:
-    x_m: float
-    yaw: Optional[float]
-    armed: Optional[bool]
-    optional_bool: ResponseDataPoseOptionalBool
-
-@dataclass
-class ResponseDataSamplesItem:
-    value: float
-    attempts: Optional[int]
-
-@dataclass
-class ResponseDataMaybePose:
-    yaw: Optional[float]
-    armed: Optional[bool]
-
-@dataclass
-class ResponseDataMaybeTrackPointsItem:
-    x_m: float
-    attempts: Optional[int]
-
-@dataclass
-class ResponseDataMaybeTrack:
-    points: list[ResponseDataMaybeTrackPointsItem]
-
-@dataclass
-class ResponseDataOptionalFloat64:
-    value: float
-
-@dataclass
-class ResponseData:
-    label: str
-    flag: Optional[bool]
-    tiny: Optional[int]
-    small: Optional[int]
-    medium: Optional[int]
-    big: Optional[int]
-    tiny_signed: Optional[int]
-    small_signed: Optional[int]
-    medium_signed: Optional[int]
-    big_signed: Optional[int]
-    ratio: Optional[float]
-    precise: Optional[float]
-    pose: ResponseDataPose
-    samples: list[ResponseDataSamplesItem]
-    maybe_pose: Optional[ResponseDataMaybePose]
-    maybe_track: Optional[ResponseDataMaybeTrack]
-    optional_float64: ResponseDataOptionalFloat64
-
-@dataclass
-class Response:
-    core_node: str
-    instance_id: str
-    data: ResponseData
-
-
-def _deserialize_response(payload: bytes) -> ResponseData:
-    with _poll_optional_producer_optional_service_response_message_capnp().PollOptionalProducerOptionalServiceResponseMessage.from_bytes(payload) as capnp_msg:
-        label_0 = capnp_msg.label
-        if capnp_msg._has("flag"):
-            flag_1 = capnp_msg.flag.value
-        else:
-            flag_1 = None
-        if capnp_msg._has("tiny"):
-            tiny_2 = capnp_msg.tiny.value
-        else:
-            tiny_2 = None
-        if capnp_msg._has("small"):
-            small_3 = capnp_msg.small.value
-        else:
-            small_3 = None
-        if capnp_msg._has("medium"):
-            medium_4 = capnp_msg.medium.value
-        else:
-            medium_4 = None
-        if capnp_msg._has("big"):
-            big_5 = capnp_msg.big.value
-        else:
-            big_5 = None
-        if capnp_msg._has("tinySigned"):
-            tiny_signed_6 = capnp_msg.tinySigned.value
-        else:
-            tiny_signed_6 = None
-        if capnp_msg._has("smallSigned"):
-            small_signed_7 = capnp_msg.smallSigned.value
-        else:
-            small_signed_7 = None
-        if capnp_msg._has("mediumSigned"):
-            medium_signed_8 = capnp_msg.mediumSigned.value
-        else:
-            medium_signed_8 = None
-        if capnp_msg._has("bigSigned"):
-            big_signed_9 = capnp_msg.bigSigned.value
-        else:
-            big_signed_9 = None
-        if capnp_msg._has("ratio"):
-            ratio_10 = capnp_msg.ratio.value
-        else:
-            ratio_10 = None
-        if capnp_msg._has("precise"):
-            precise_11 = capnp_msg.precise.value
-        else:
-            precise_11 = None
-        reader_12 = capnp_msg.pose
-        x_m_13 = reader_12.xM
-        if reader_12._has("yaw"):
-            yaw_14 = reader_12.yaw.value
-        else:
-            yaw_14 = None
-        if reader_12._has("armed"):
-            armed_15 = reader_12.armed.value
-        else:
-            armed_15 = None
-        reader_16 = reader_12.optionalBool
-        value_17 = reader_16.value
-        optional_bool_18 = ResponseDataPoseOptionalBool(value=value_17)
-        pose_19 = ResponseDataPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
-        list_20 = capnp_msg.samples
-        samples_21 = []
-        for elem_22 in list_20:
-            value_23 = elem_22.value
-            if elem_22._has("attempts"):
-                attempts_24 = elem_22.attempts.value
-            else:
-                attempts_24 = None
-            samples_21.append(ResponseDataSamplesItem(value=value_23, attempts=attempts_24))
-        if capnp_msg._has("maybePose"):
-            reader_25 = capnp_msg.maybePose
-            if reader_25._has("yaw"):
-                yaw_26 = reader_25.yaw.value
-            else:
-                yaw_26 = None
-            if reader_25._has("armed"):
-                armed_27 = reader_25.armed.value
-            else:
-                armed_27 = None
-            maybe_pose_28 = ResponseDataMaybePose(yaw=yaw_26, armed=armed_27)
-        else:
-            maybe_pose_28 = None
-        if capnp_msg._has("maybeTrack"):
-            reader_29 = capnp_msg.maybeTrack
-            list_30 = reader_29.points
-            points_31 = []
-            for elem_32 in list_30:
-                x_m_33 = elem_32.xM
-                if elem_32._has("attempts"):
-                    attempts_34 = elem_32.attempts.value
-                else:
-                    attempts_34 = None
-                points_31.append(ResponseDataMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
-            maybe_track_35 = ResponseDataMaybeTrack(points=points_31)
-        else:
-            maybe_track_35 = None
-        reader_36 = capnp_msg.optionalFloat64
-        value_37 = reader_36.value
-        optional_float64_38 = ResponseDataOptionalFloat64(value=value_37)
-        return ResponseData(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
 
 
 def bound_producer(node_runner: peppylib.NodeRunner) -> peppylib.ProducerRef:
@@ -8831,7 +8399,7 @@ def bound_producer(node_runner: peppylib.NodeRunner) -> peppylib.ProducerRef:
     """
     return node_runner.bound_producer("optional_link")
 
-async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, request: Request, timeout: float) -> Response:
+async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, request: Request, timeout: float) -> None:
     """Polls this service on `target`, a member of the slot's bound set.
 
     A target outside the set fails before anything reaches the wire. An
@@ -8844,62 +8412,21 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
     """
     node_runner.ensure_target_bound(LINK_ID, target)
     capnp_msg = _poll_optional_producer_optional_service_message_capnp().PollOptionalProducerOptionalServiceMessage.new_message()
-    capnp_msg.label = request.label
-    if request.flag is not None:
-        capnp_msg.init("flag").value = request.flag
-    if request.tiny is not None:
-        capnp_msg.init("tiny").value = request.tiny
-    if request.small is not None:
-        capnp_msg.init("small").value = request.small
-    if request.medium is not None:
-        capnp_msg.init("medium").value = request.medium
-    if request.big is not None:
-        capnp_msg.init("big").value = request.big
-    if request.tiny_signed is not None:
-        capnp_msg.init("tinySigned").value = request.tiny_signed
-    if request.small_signed is not None:
-        capnp_msg.init("smallSigned").value = request.small_signed
-    if request.medium_signed is not None:
-        capnp_msg.init("mediumSigned").value = request.medium_signed
-    if request.big_signed is not None:
-        capnp_msg.init("bigSigned").value = request.big_signed
-    if request.ratio is not None:
-        capnp_msg.init("ratio").value = request.ratio
-    if request.precise is not None:
-        capnp_msg.init("precise").value = request.precise
+    if request.armed is not None:
+        capnp_msg.init("armed").value = request.armed
+    if request.max_effort is not None:
+        capnp_msg.init("maxEffort").value = request.max_effort
     builder_0 = capnp_msg.init("pose")
-    builder_0.xM = request.pose.x_m
     if request.pose.yaw is not None:
         builder_0.init("yaw").value = request.pose.yaw
-    if request.pose.armed is not None:
-        builder_0.init("armed").value = request.pose.armed
-    builder_1 = builder_0.init("optionalBool")
-    builder_1.value = request.pose.optional_bool.value
-    list_2 = capnp_msg.init("samples", len(request.samples))
-    for i_2, elem_2 in enumerate(request.samples):
-        eb_2 = list_2[i_2]
-        eb_2.value = elem_2.value
-        if elem_2.attempts is not None:
-            eb_2.init("attempts").value = elem_2.attempts
-    if request.maybe_pose is not None:
-        builder_3 = capnp_msg.init("maybePose")
-        if request.maybe_pose.yaw is not None:
-            builder_3.init("yaw").value = request.maybe_pose.yaw
-        if request.maybe_pose.armed is not None:
-            builder_3.init("armed").value = request.maybe_pose.armed
-    if request.maybe_track is not None:
-        builder_4 = capnp_msg.init("maybeTrack")
-        list_5 = builder_4.init("points", len(request.maybe_track.points))
-        for i_5, elem_5 in enumerate(request.maybe_track.points):
-            eb_5 = list_5[i_5]
-            eb_5.xM = elem_5.x_m
-            if elem_5.attempts is not None:
-                eb_5.init("attempts").value = elem_5.attempts
-    builder_6 = capnp_msg.init("optionalFloat64")
-    builder_6.value = request.optional_float64.value
+    list_1 = capnp_msg.init("samples", len(request.samples))
+    for i_1, elem_1 in enumerate(request.samples):
+        eb_1 = list_1[i_1]
+        if elem_1.attempts is not None:
+            eb_1.init("attempts").value = elem_1.attempts
     request_payload = capnp_msg.to_bytes()
     try:
-        response_message = await peppylib.ServiceMessenger.poll(
+        await peppylib.ServiceMessenger.poll(
             node_runner.messenger(),
             node_runner.bound_core_node(),
             node_runner.bound_instance_id(),
@@ -8911,9 +8438,6 @@ async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, r
         )
     except peppylib.FailureError as error:
         raise Failure(*error.args) from None
-    payload = response_message.payload
-    response_data = _deserialize_response(payload)
-    return Response(core_node=response_message.core_node, instance_id=response_message.instance_id, data=response_data)
 
 ================================================================
 Mock :: deps/optional_link
@@ -8953,170 +8477,31 @@ def _poll_optional_producer_optional_service_message_capnp() -> types.ModuleType
 
 def _deserialize_optional_service_request(payload: bytes) -> _optional_service.Request:
     with _poll_optional_producer_optional_service_message_capnp().PollOptionalProducerOptionalServiceMessage.from_bytes(payload) as capnp_msg:
-        label_0 = capnp_msg.label
-        if capnp_msg._has("flag"):
-            flag_1 = capnp_msg.flag.value
+        if capnp_msg._has("armed"):
+            armed_0 = capnp_msg.armed.value
         else:
-            flag_1 = None
-        if capnp_msg._has("tiny"):
-            tiny_2 = capnp_msg.tiny.value
+            armed_0 = None
+        if capnp_msg._has("maxEffort"):
+            max_effort_1 = capnp_msg.maxEffort.value
         else:
-            tiny_2 = None
-        if capnp_msg._has("small"):
-            small_3 = capnp_msg.small.value
+            max_effort_1 = None
+        reader_2 = capnp_msg.pose
+        if reader_2._has("yaw"):
+            yaw_3 = reader_2.yaw.value
         else:
-            small_3 = None
-        if capnp_msg._has("medium"):
-            medium_4 = capnp_msg.medium.value
-        else:
-            medium_4 = None
-        if capnp_msg._has("big"):
-            big_5 = capnp_msg.big.value
-        else:
-            big_5 = None
-        if capnp_msg._has("tinySigned"):
-            tiny_signed_6 = capnp_msg.tinySigned.value
-        else:
-            tiny_signed_6 = None
-        if capnp_msg._has("smallSigned"):
-            small_signed_7 = capnp_msg.smallSigned.value
-        else:
-            small_signed_7 = None
-        if capnp_msg._has("mediumSigned"):
-            medium_signed_8 = capnp_msg.mediumSigned.value
-        else:
-            medium_signed_8 = None
-        if capnp_msg._has("bigSigned"):
-            big_signed_9 = capnp_msg.bigSigned.value
-        else:
-            big_signed_9 = None
-        if capnp_msg._has("ratio"):
-            ratio_10 = capnp_msg.ratio.value
-        else:
-            ratio_10 = None
-        if capnp_msg._has("precise"):
-            precise_11 = capnp_msg.precise.value
-        else:
-            precise_11 = None
-        reader_12 = capnp_msg.pose
-        x_m_13 = reader_12.xM
-        if reader_12._has("yaw"):
-            yaw_14 = reader_12.yaw.value
-        else:
-            yaw_14 = None
-        if reader_12._has("armed"):
-            armed_15 = reader_12.armed.value
-        else:
-            armed_15 = None
-        reader_16 = reader_12.optionalBool
-        value_17 = reader_16.value
-        optional_bool_18 = _optional_service.RequestPoseOptionalBool(value=value_17)
-        pose_19 = _optional_service.RequestPose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
-        list_20 = capnp_msg.samples
-        samples_21 = []
-        for elem_22 in list_20:
-            value_23 = elem_22.value
-            if elem_22._has("attempts"):
-                attempts_24 = elem_22.attempts.value
+            yaw_3 = None
+        pose_4 = _optional_service.RequestPose(yaw=yaw_3)
+        list_5 = capnp_msg.samples
+        samples_6 = []
+        for elem_7 in list_5:
+            if elem_7._has("attempts"):
+                attempts_8 = elem_7.attempts.value
             else:
-                attempts_24 = None
-            samples_21.append(_optional_service.RequestSamplesItem(value=value_23, attempts=attempts_24))
-        if capnp_msg._has("maybePose"):
-            reader_25 = capnp_msg.maybePose
-            if reader_25._has("yaw"):
-                yaw_26 = reader_25.yaw.value
-            else:
-                yaw_26 = None
-            if reader_25._has("armed"):
-                armed_27 = reader_25.armed.value
-            else:
-                armed_27 = None
-            maybe_pose_28 = _optional_service.RequestMaybePose(yaw=yaw_26, armed=armed_27)
-        else:
-            maybe_pose_28 = None
-        if capnp_msg._has("maybeTrack"):
-            reader_29 = capnp_msg.maybeTrack
-            list_30 = reader_29.points
-            points_31 = []
-            for elem_32 in list_30:
-                x_m_33 = elem_32.xM
-                if elem_32._has("attempts"):
-                    attempts_34 = elem_32.attempts.value
-                else:
-                    attempts_34 = None
-                points_31.append(_optional_service.RequestMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
-            maybe_track_35 = _optional_service.RequestMaybeTrack(points=points_31)
-        else:
-            maybe_track_35 = None
-        reader_36 = capnp_msg.optionalFloat64
-        value_37 = reader_36.value
-        optional_float64_38 = _optional_service.RequestOptionalFloat64(value=value_37)
-        return _optional_service.Request(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
+                attempts_8 = None
+            samples_6.append(_optional_service.RequestSamplesItem(attempts=attempts_8))
+        return _optional_service.Request(armed=armed_0, max_effort=max_effort_1, pose=pose_4, samples=samples_6)
 
 OptionalServiceRequest = _optional_service.Request
-
-@lru_cache(maxsize=1)
-def _poll_optional_producer_optional_service_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_response_message.capnp"))
-
-def _serialize_optional_service_response(value: _optional_service.ResponseData) -> bytes:
-    capnp_msg = _poll_optional_producer_optional_service_response_message_capnp().PollOptionalProducerOptionalServiceResponseMessage.new_message()
-    capnp_msg.label = value.label
-    if value.flag is not None:
-        capnp_msg.init("flag").value = value.flag
-    if value.tiny is not None:
-        capnp_msg.init("tiny").value = value.tiny
-    if value.small is not None:
-        capnp_msg.init("small").value = value.small
-    if value.medium is not None:
-        capnp_msg.init("medium").value = value.medium
-    if value.big is not None:
-        capnp_msg.init("big").value = value.big
-    if value.tiny_signed is not None:
-        capnp_msg.init("tinySigned").value = value.tiny_signed
-    if value.small_signed is not None:
-        capnp_msg.init("smallSigned").value = value.small_signed
-    if value.medium_signed is not None:
-        capnp_msg.init("mediumSigned").value = value.medium_signed
-    if value.big_signed is not None:
-        capnp_msg.init("bigSigned").value = value.big_signed
-    if value.ratio is not None:
-        capnp_msg.init("ratio").value = value.ratio
-    if value.precise is not None:
-        capnp_msg.init("precise").value = value.precise
-    builder_0 = capnp_msg.init("pose")
-    builder_0.xM = value.pose.x_m
-    if value.pose.yaw is not None:
-        builder_0.init("yaw").value = value.pose.yaw
-    if value.pose.armed is not None:
-        builder_0.init("armed").value = value.pose.armed
-    builder_1 = builder_0.init("optionalBool")
-    builder_1.value = value.pose.optional_bool.value
-    list_2 = capnp_msg.init("samples", len(value.samples))
-    for i_2, elem_2 in enumerate(value.samples):
-        eb_2 = list_2[i_2]
-        eb_2.value = elem_2.value
-        if elem_2.attempts is not None:
-            eb_2.init("attempts").value = elem_2.attempts
-    if value.maybe_pose is not None:
-        builder_3 = capnp_msg.init("maybePose")
-        if value.maybe_pose.yaw is not None:
-            builder_3.init("yaw").value = value.maybe_pose.yaw
-        if value.maybe_pose.armed is not None:
-            builder_3.init("armed").value = value.maybe_pose.armed
-    if value.maybe_track is not None:
-        builder_4 = capnp_msg.init("maybeTrack")
-        list_5 = builder_4.init("points", len(value.maybe_track.points))
-        for i_5, elem_5 in enumerate(value.maybe_track.points):
-            eb_5 = list_5[i_5]
-            eb_5.xM = elem_5.x_m
-            if elem_5.attempts is not None:
-                eb_5.init("attempts").value = elem_5.attempts
-    builder_6 = capnp_msg.init("optionalFloat64")
-    builder_6.value = value.optional_float64.value
-    return capnp_msg.to_bytes()
-
-OptionalServiceResponseData = _optional_service.ResponseData
 
 class OptionalServiceResponder:
     """Answers exactly one parked request; consumed by use."""
@@ -9124,9 +8509,9 @@ class OptionalServiceResponder:
     def __init__(self, inner) -> None:
         self._inner = inner
 
-    async def respond(self, response: _optional_service.ResponseData) -> None:
+    async def respond(self) -> None:
         """Sends the typed response for the parked request."""
-        await self._inner.respond(_serialize_optional_service_response(response))
+        await self._inner.respond(b"")
 
     async def respond_failure(self, kind: _optional_service.FailureKind, message: str) -> None:
         """Answers the parked request with an error reply.
@@ -9160,9 +8545,9 @@ class OptionalServiceService:
         request = _deserialize_optional_service_request(context.payload)
         return request, OptionalServiceResponder(responder)
 
-    def enqueue_response(self, response: _optional_service.ResponseData) -> None:
+    def enqueue_response(self) -> None:
         """Enqueues one response to be served automatically to the next inbound request (FIFO across repeated calls); only unscripted requests park for `next_request`."""
-        self._core.enqueue_response(_serialize_optional_service_response(response))
+        self._core.enqueue_response(b"")
 
     def captured(self) -> List[_optional_service.Request]:
         """Every request received so far (scripted and manual alike), decoded, in arrival order."""
@@ -9227,173 +8612,23 @@ def _optional_service_request_message_capnp() -> types.ModuleType:
 
 def _serialize_request(value: _production.RequestData) -> bytes:
     capnp_msg = _optional_service_request_message_capnp().OptionalServiceRequestMessage.new_message()
-    capnp_msg.label = value.label
-    if value.flag is not None:
-        capnp_msg.init("flag").value = value.flag
-    if value.tiny is not None:
-        capnp_msg.init("tiny").value = value.tiny
-    if value.small is not None:
-        capnp_msg.init("small").value = value.small
-    if value.medium is not None:
-        capnp_msg.init("medium").value = value.medium
-    if value.big is not None:
-        capnp_msg.init("big").value = value.big
-    if value.tiny_signed is not None:
-        capnp_msg.init("tinySigned").value = value.tiny_signed
-    if value.small_signed is not None:
-        capnp_msg.init("smallSigned").value = value.small_signed
-    if value.medium_signed is not None:
-        capnp_msg.init("mediumSigned").value = value.medium_signed
-    if value.big_signed is not None:
-        capnp_msg.init("bigSigned").value = value.big_signed
-    if value.ratio is not None:
-        capnp_msg.init("ratio").value = value.ratio
-    if value.precise is not None:
-        capnp_msg.init("precise").value = value.precise
+    if value.armed is not None:
+        capnp_msg.init("armed").value = value.armed
+    if value.max_effort is not None:
+        capnp_msg.init("maxEffort").value = value.max_effort
     builder_0 = capnp_msg.init("pose")
-    builder_0.xM = value.pose.x_m
     if value.pose.yaw is not None:
         builder_0.init("yaw").value = value.pose.yaw
-    if value.pose.armed is not None:
-        builder_0.init("armed").value = value.pose.armed
-    builder_1 = builder_0.init("optionalBool")
-    builder_1.value = value.pose.optional_bool.value
-    list_2 = capnp_msg.init("samples", len(value.samples))
-    for i_2, elem_2 in enumerate(value.samples):
-        eb_2 = list_2[i_2]
-        eb_2.value = elem_2.value
-        if elem_2.attempts is not None:
-            eb_2.init("attempts").value = elem_2.attempts
-    if value.maybe_pose is not None:
-        builder_3 = capnp_msg.init("maybePose")
-        if value.maybe_pose.yaw is not None:
-            builder_3.init("yaw").value = value.maybe_pose.yaw
-        if value.maybe_pose.armed is not None:
-            builder_3.init("armed").value = value.maybe_pose.armed
-    if value.maybe_track is not None:
-        builder_4 = capnp_msg.init("maybeTrack")
-        list_5 = builder_4.init("points", len(value.maybe_track.points))
-        for i_5, elem_5 in enumerate(value.maybe_track.points):
-            eb_5 = list_5[i_5]
-            eb_5.xM = elem_5.x_m
-            if elem_5.attempts is not None:
-                eb_5.init("attempts").value = elem_5.attempts
-    builder_6 = capnp_msg.init("optionalFloat64")
-    builder_6.value = value.optional_float64.value
+    list_1 = capnp_msg.init("samples", len(value.samples))
+    for i_1, elem_1 in enumerate(value.samples):
+        eb_1 = list_1[i_1]
+        if elem_1.attempts is not None:
+            eb_1.init("attempts").value = elem_1.attempts
     return capnp_msg.to_bytes()
 
 RequestData = _production.RequestData
 
-@lru_cache(maxsize=1)
-def _optional_service_response_message_capnp() -> types.ModuleType:
-    return capnp.load(str(files("peppygen") / "capnp" / "optional_service_response_message.capnp"))
-
-
-def _deserialize_response(payload: bytes) -> _production.Response:
-    with _optional_service_response_message_capnp().OptionalServiceResponseMessage.from_bytes(payload) as capnp_msg:
-        label_0 = capnp_msg.label
-        if capnp_msg._has("flag"):
-            flag_1 = capnp_msg.flag.value
-        else:
-            flag_1 = None
-        if capnp_msg._has("tiny"):
-            tiny_2 = capnp_msg.tiny.value
-        else:
-            tiny_2 = None
-        if capnp_msg._has("small"):
-            small_3 = capnp_msg.small.value
-        else:
-            small_3 = None
-        if capnp_msg._has("medium"):
-            medium_4 = capnp_msg.medium.value
-        else:
-            medium_4 = None
-        if capnp_msg._has("big"):
-            big_5 = capnp_msg.big.value
-        else:
-            big_5 = None
-        if capnp_msg._has("tinySigned"):
-            tiny_signed_6 = capnp_msg.tinySigned.value
-        else:
-            tiny_signed_6 = None
-        if capnp_msg._has("smallSigned"):
-            small_signed_7 = capnp_msg.smallSigned.value
-        else:
-            small_signed_7 = None
-        if capnp_msg._has("mediumSigned"):
-            medium_signed_8 = capnp_msg.mediumSigned.value
-        else:
-            medium_signed_8 = None
-        if capnp_msg._has("bigSigned"):
-            big_signed_9 = capnp_msg.bigSigned.value
-        else:
-            big_signed_9 = None
-        if capnp_msg._has("ratio"):
-            ratio_10 = capnp_msg.ratio.value
-        else:
-            ratio_10 = None
-        if capnp_msg._has("precise"):
-            precise_11 = capnp_msg.precise.value
-        else:
-            precise_11 = None
-        reader_12 = capnp_msg.pose
-        x_m_13 = reader_12.xM
-        if reader_12._has("yaw"):
-            yaw_14 = reader_12.yaw.value
-        else:
-            yaw_14 = None
-        if reader_12._has("armed"):
-            armed_15 = reader_12.armed.value
-        else:
-            armed_15 = None
-        reader_16 = reader_12.optionalBool
-        value_17 = reader_16.value
-        optional_bool_18 = _production.ResponsePoseOptionalBool(value=value_17)
-        pose_19 = _production.ResponsePose(x_m=x_m_13, yaw=yaw_14, armed=armed_15, optional_bool=optional_bool_18)
-        list_20 = capnp_msg.samples
-        samples_21 = []
-        for elem_22 in list_20:
-            value_23 = elem_22.value
-            if elem_22._has("attempts"):
-                attempts_24 = elem_22.attempts.value
-            else:
-                attempts_24 = None
-            samples_21.append(_production.ResponseSamplesItem(value=value_23, attempts=attempts_24))
-        if capnp_msg._has("maybePose"):
-            reader_25 = capnp_msg.maybePose
-            if reader_25._has("yaw"):
-                yaw_26 = reader_25.yaw.value
-            else:
-                yaw_26 = None
-            if reader_25._has("armed"):
-                armed_27 = reader_25.armed.value
-            else:
-                armed_27 = None
-            maybe_pose_28 = _production.ResponseMaybePose(yaw=yaw_26, armed=armed_27)
-        else:
-            maybe_pose_28 = None
-        if capnp_msg._has("maybeTrack"):
-            reader_29 = capnp_msg.maybeTrack
-            list_30 = reader_29.points
-            points_31 = []
-            for elem_32 in list_30:
-                x_m_33 = elem_32.xM
-                if elem_32._has("attempts"):
-                    attempts_34 = elem_32.attempts.value
-                else:
-                    attempts_34 = None
-                points_31.append(_production.ResponseMaybeTrackPointsItem(x_m=x_m_33, attempts=attempts_34))
-            maybe_track_35 = _production.ResponseMaybeTrack(points=points_31)
-        else:
-            maybe_track_35 = None
-        reader_36 = capnp_msg.optionalFloat64
-        value_37 = reader_36.value
-        optional_float64_38 = _production.ResponseOptionalFloat64(value=value_37)
-        return _production.Response(label=label_0, flag=flag_1, tiny=tiny_2, small=small_3, medium=medium_4, big=big_5, tiny_signed=tiny_signed_6, small_signed=small_signed_7, medium_signed=medium_signed_8, big_signed=big_signed_9, ratio=ratio_10, precise=precise_11, pose=pose_19, samples=samples_21, maybe_pose=maybe_pose_28, maybe_track=maybe_track_35, optional_float64=optional_float64_38)
-
-Response = _production.Response
-
-async def poll(harness, request: _production.RequestData, timeout: float) -> _production.Response:
+async def poll(harness, request: _production.RequestData, timeout: float) -> None:
     """Polls the node's exposed service `optional_service` once from the fixture session (a fresh, identity-explicit caller pinned to the node under test), gating on reachability first. `timeout` bounds the reachability gate and the poll individually. An error reply of the node raises the member's `Failure`."""
     producer = harness.node_producer_ref()
     await peppylib.testing.wait_service_reachable(
@@ -9406,7 +8641,7 @@ async def poll(harness, request: _production.RequestData, timeout: float) -> _pr
         timeout,
     )
     try:
-        response_message = await peppylib.ServiceMessenger.poll(
+        await peppylib.ServiceMessenger.poll(
             harness.session,
             FIXTURE_CORE_NODE,
             FIXTURE_INSTANCE_ID,
@@ -9418,7 +8653,7 @@ async def poll(harness, request: _production.RequestData, timeout: float) -> _pr
         )
     except peppylib.FailureError as error:
         raise Failure(*error.args) from None
-    return _deserialize_response(response_message.payload)
+    return None
 
 ================================================================
 Fixture :: harness

@@ -36,12 +36,21 @@ pub(crate) const EMITTED: &str = r#"
 }
 "#;
 
-/// The optional-scalar fixture of the codec: an optional scalar of each
-/// type at the root, and optional scalars in a nested object, in the object
-/// items of an array, in an optional object, and in the object items of an
-/// array that an optional object holds.
-pub(crate) const OPTIONAL_SCALARS_FORMAT: &str =
-    include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/optional_scalars.json5");
+/// An optional scalar at each depth a renderer reads and writes: a boolean
+/// and a number at the root, and a number in a nested object and in the object
+/// items of an array. The codec's fixture holds every scalar type, and the
+/// wire tests of both languages carry it.
+pub(crate) const OPTIONAL_SCALARS_REQUEST: &str = r#"
+{
+  armed: { $type: "bool", $optional: true },
+  max_effort: { $type: "f64", $optional: true },
+  pose: { $type: "object", yaw: { $type: "f64", $optional: true } },
+  samples: {
+    $type: "array",
+    $items: { $type: "object", attempts: { $type: "u32", $optional: true } }
+  }
+}
+"#;
 
 pub(crate) const EMITTED_NO_FORMAT: &str = r#"
 {
@@ -389,17 +398,14 @@ pub(crate) fn register_bodyless_dependency(generator: &mut impl LanguageGenerato
         .unwrap();
 }
 
-/// Registers [`OPTIONAL_SCALARS_FORMAT`] as the request and the response of
-/// an exposed service and of a consumed service, `optional_service`: the
-/// readers and the writers of each side read and write every optional
-/// scalar of the fixture.
+/// Registers a service whose request is [`OPTIONAL_SCALARS_REQUEST`], exposed
+/// and consumed: the one side reads the request and the other writes it.
 pub(crate) fn register_optional_scalar_services(generator: &mut impl LanguageGenerator) {
-    let format = || -> MessageFormat { parse(OPTIONAL_SCALARS_FORMAT) };
+    let request = || -> MessageFormat { parse(OPTIONAL_SCALARS_REQUEST) };
 
-    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_FULL);
+    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_REQUEST_ONLY);
     service.name = "optional_service".to_string();
-    service.request_message_format = Some(format());
-    service.response_message_format = Some(format());
+    service.request_message_format = Some(request());
     generator.add_exposed_service(&service, None).unwrap();
 
     let dependency =
@@ -408,7 +414,7 @@ pub(crate) fn register_optional_scalar_services(generator: &mut impl LanguageGen
     service.link_id = "optional_link".to_string();
     service.name = "optional_service".to_string();
     generator
-        .add_consumed_service(&service, &format(), &format(), &dependency)
+        .add_consumed_service(&service, &request(), &MessageFormat::default(), &dependency)
         .unwrap();
 }
 
