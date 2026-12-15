@@ -174,6 +174,13 @@ async fn publish_domain_tick(
 /// the bound prices the failure path, never the happy path.
 const DELIVERY: Duration = Duration::from_secs(5);
 
+/// The next step of `steps`, which the ticks read so far make due.
+async fn next_step(steps: &mut clock::Steps) -> clock::Step {
+    tokio::time::timeout(DELIVERY, steps.next_step())
+        .await
+        .expect("the ticks read so far make the step due")
+}
+
 /// Publishes the tick `time_ns` as the domain's source and waits until
 /// `clock` has read it.
 async fn publish_and_read(observer: &MessengerHandle, clock: &mut clock::PeppyClock, time_ns: u64) {
@@ -235,7 +242,10 @@ async fn a_consumers_waits_resume_across_a_publisher_that_restarts_and_resets_it
         .steps(Duration::from_secs(1))
         .expect("a period longer than zero");
     publish_and_read(&observer, &mut clock, BEFORE_RESTART_NS + SECOND_NS).await;
-    assert_eq!(steps.next_step().await.at, start + Duration::from_secs(1));
+    assert_eq!(
+        next_step(&mut steps).await.at,
+        start + Duration::from_secs(1)
+    );
 
     // The publisher's session ends; its restart publishes from a reset time.
     drop(observer);
@@ -249,7 +259,7 @@ async fn a_consumers_waits_resume_across_a_publisher_that_restarts_and_resets_it
 
     publish_and_read(&restarted, &mut clock, AFTER_RESTART_NS + SECOND_NS).await;
     assert_eq!(
-        steps.next_step().await,
+        next_step(&mut steps).await,
         clock::Step {
             at: start + Duration::from_secs(2),
             late: Duration::ZERO,
@@ -265,7 +275,7 @@ async fn a_consumers_waits_resume_across_a_publisher_that_restarts_and_resets_it
     sleep
         .now_or_never()
         .expect("the third second passed after the restart");
-    assert_eq!(steps.next_step().await.at, deadline);
+    assert_eq!(next_step(&mut steps).await.at, deadline);
 }
 
 /// Reusing a domain name mints a new lifetime, and a consumer left on the old

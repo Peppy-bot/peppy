@@ -9,7 +9,7 @@ use super::{DomainClock, DomainTime, REACHED_WITHIN, Source, reached};
 
 /// A loop steps on a period longer than zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a step period must be longer than zero")]
+#[error("a step period must be longer than zero, such as 10 ms")]
 pub struct ZeroPeriod;
 
 /// How far a domain's monotonic reading may run past the next point of a
@@ -455,11 +455,12 @@ mod tests {
         assert!((&mut pending_step).now_or_never().is_none());
         tick_at(&cell, ms(31));
         assert_eq!(
-            pending_step.await,
-            Step {
+            pending_step.now_or_never(),
+            Some(Step {
                 at: origin + ms(30),
                 late: Duration::ZERO
-            }
+            }),
+            "the tick wakes the waiting step"
         );
     }
 
@@ -470,7 +471,8 @@ mod tests {
         tick_at(&cell, ms(4));
         let mut steps = clock.steps(PERIOD).expect("a period longer than zero");
         tick_at(&cell, ms(14));
-        assert_eq!(steps.next_step().await.at, cell.origin + ms(14));
+        let step = steps.next_step().now_or_never().expect("the tick is due");
+        assert_eq!(step.at, cell.origin + ms(14));
     }
 
     #[tokio::test]
@@ -494,7 +496,8 @@ mod tests {
         tick_at(&cell, Duration::ZERO);
         assert!(steps.next_step().now_or_never().is_none());
         tick_at(&cell, ms(12));
-        assert_eq!(steps.next_step().await.at, cell.origin + ms(10));
+        let step = steps.next_step().now_or_never().expect("the tick is due");
+        assert_eq!(step.at, cell.origin + ms(10));
     }
 
     #[tokio::test]

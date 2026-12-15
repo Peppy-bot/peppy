@@ -967,11 +967,16 @@ mod tests {
 
     #[test]
     fn the_wall_now_is_the_os_realtime_clock() {
-        let before = SystemTime::now();
+        let reference = SystemTime::now();
         let now = PeppyClock::wall()
             .now()
             .expect("wall should always succeed");
-        assert!(now >= before, "{now:?} is before {before:?}");
+        // The realtime clock may step between the two reads; a second covers
+        // any read pair on a working machine.
+        let gap = now
+            .duration_since(reference)
+            .unwrap_or_else(|before| before.duration());
+        assert!(gap < SECOND, "{now:?} is {gap:?} from {reference:?}");
     }
 
     #[test]
