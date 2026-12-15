@@ -138,20 +138,18 @@ class Detection(unittest.TestCase):
             select(detect.PEPPY_SHARED + "/Cargo.lock")
         )
 
-    def test_the_ci_plumbing_runs_the_suites_using_the_build_environment(self):
-        # The install tests and the docs site each watch their own files alone.
-        for path in (
-            ".github/workflows/tests.yml",
-            ".github/actions/rust-build-env/action.yml",
+    def test_the_ci_plumbing_runs_the_suites_that_use_it(self):
+        # The install tests start for install.sh alone. The docs site runs
+        # in the Playwright image independently of the Rust environment.
+        suites = detect.select_everything().keys() - {detect.INSTALL_SCRIPT_SUITE}
+        for path, expected in (
+            (".github/workflows/tests.yml", suites),
+            (".github/actions/rust-build-env/action.yml", suites - {"docs_site"}),
         ):
             with self.subTest(path=path):
                 selection = select(path)
                 self.assert_every_peppy_shared_package_runs(selection)
-                everything = detect.select_everything()
-                self.assertEqual(
-                    selected(selection).keys(),
-                    everything.keys() - {detect.INSTALL_SCRIPT_SUITE, "docs_site"},
-                )
+                self.assertEqual(selected(selection).keys(), expected)
 
     def test_a_change_to_the_cargo_plumbing_runs_the_cargo_suites(self):
         for path in (
@@ -301,7 +299,7 @@ class Detection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(select(path)["scripts"], "true")
 
-    def test_the_docs_site_runs_for_site_files_only(self):
+    def test_the_docs_site_excludes_the_video_and_rust_projects(self):
         for path in (
             "docs/package-lock.json",
             "docs/astro.config.mjs",

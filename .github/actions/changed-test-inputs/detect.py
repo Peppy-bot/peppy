@@ -72,10 +72,11 @@ LINT_INPUTS = [
     ".github/actions/cargo-lint/**",
 ]
 
-# The workflow and build environment shared by the suites that use
-# rust-build-env. The docs site runs entirely in the Playwright image.
+# The workflow defines the commands of each suite, including the Playwright
+# image of the docs site. The other tree and cargo suites use rust-build-env.
+TESTS_WORKFLOW = ".github/workflows/tests.yml"
 CI_INPUTS = [
-    ".github/workflows/tests.yml",
+    TESTS_WORKFLOW,
     ".github/actions/rust-build-env/**",
 ]
 
@@ -105,7 +106,7 @@ TREE_SUITES = {
         ]
     ),
     "docs_site": TreeSuite(
-        ["docs/**"],
+        [TESTS_WORKFLOW, "docs/**"],
         excluded_prefixes=("docs/concepts_video/", "docs/tests/integration/"),
     ),
     # pixi run test and pixi run lint in docs/concepts_video. Both read the
