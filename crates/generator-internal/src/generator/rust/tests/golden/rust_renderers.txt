@@ -12169,8 +12169,9 @@ pub struct Harness {
     /// `clock::synchronize` and the `clock` topic, in the shape
     /// `Config::clock` asked for. The service answers wall time in
     /// every mode (skewable via `set_offset_ns`); `tick` drives the
-    /// simulated domain and is only accepted under
-    /// `HarnessClock::Consumer`.
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the node's clock
+    /// has read the tick.
     pub clock: peppylib::testing::MockClock,
     session: peppylib::MessengerHandle,
     router: Option<peppylib::testing::EphemeralRouter>,
@@ -12416,7 +12417,7 @@ impl Harness {
                 &instance_id,
             )
             .await?;
-        let clock = peppylib::testing::MockClock::start(
+        let mut clock = peppylib::testing::MockClock::start(
                 &session,
                 peppylib::testing::STANDALONE_CORE_NODE,
                 peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
@@ -12722,6 +12723,7 @@ impl Harness {
             _,
         >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
             .await?;
+        clock.attach(core.node_runner()).await?;
         let harness = Harness {
             core,
             emitted: Emitted {
@@ -20183,8 +20185,9 @@ pub struct Harness {
     /// `clock::synchronize` and the `clock` topic, in the shape
     /// `Config::clock` asked for. The service answers wall time in
     /// every mode (skewable via `set_offset_ns`); `tick` drives the
-    /// simulated domain and is only accepted under
-    /// `HarnessClock::Consumer`.
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the node's clock
+    /// has read the tick.
     pub clock: peppylib::testing::MockClock,
     session: peppylib::MessengerHandle,
     router: Option<peppylib::testing::EphemeralRouter>,
@@ -20229,7 +20232,7 @@ impl Harness {
                 &instance_id,
             )
             .await?;
-        let clock = peppylib::testing::MockClock::start(
+        let mut clock = peppylib::testing::MockClock::start(
                 &session,
                 peppylib::testing::STANDALONE_CORE_NODE,
                 peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
@@ -20290,6 +20293,7 @@ impl Harness {
             _,
         >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
             .await?;
+        clock.attach(core.node_runner()).await?;
         let harness = Harness {
             core,
             emitted: Emitted { rich_stream },
@@ -21504,8 +21508,9 @@ pub struct Harness {
     /// `clock::synchronize` and the `clock` topic, in the shape
     /// `Config::clock` asked for. The service answers wall time in
     /// every mode (skewable via `set_offset_ns`); `tick` drives the
-    /// simulated domain and is only accepted under
-    /// `HarnessClock::Consumer`.
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the node's clock
+    /// has read the tick.
     pub clock: peppylib::testing::MockClock,
     session: peppylib::MessengerHandle,
     router: Option<peppylib::testing::EphemeralRouter>,
@@ -21540,7 +21545,7 @@ impl Harness {
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
         let bare_link = crate::mock::deps::bare_link::Mock::start(&router).await?;
         let session = router.connect().await?;
-        let clock = peppylib::testing::MockClock::start(
+        let mut clock = peppylib::testing::MockClock::start(
                 &session,
                 peppylib::testing::STANDALONE_CORE_NODE,
                 peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
@@ -21587,6 +21592,7 @@ impl Harness {
             _,
         >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
             .await?;
+        clock.attach(core.node_runner()).await?;
         let harness = Harness {
             core,
             emitted: Emitted {},
@@ -21721,8 +21727,9 @@ pub struct Harness {
     /// `clock::synchronize` and the `clock` topic, in the shape
     /// `Config::clock` asked for. The service answers wall time in
     /// every mode (skewable via `set_offset_ns`); `tick` drives the
-    /// simulated domain and is only accepted under
-    /// `HarnessClock::Consumer`.
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the node's clock
+    /// has read the tick.
     pub clock: peppylib::testing::MockClock,
     session: peppylib::MessengerHandle,
     router: Option<peppylib::testing::EphemeralRouter>,
@@ -21756,7 +21763,7 @@ impl Harness {
             .clone()
             .unwrap_or_else(peppylib::testing::unique_test_instance_id);
         let session = router.connect().await?;
-        let clock = peppylib::testing::MockClock::start(
+        let mut clock = peppylib::testing::MockClock::start(
                 &session,
                 peppylib::testing::STANDALONE_CORE_NODE,
                 peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
@@ -21779,6 +21786,7 @@ impl Harness {
             _,
         >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
             .await?;
+        clock.attach(core.node_runner()).await?;
         let harness = Harness {
             core,
             emitted: Emitted {},
