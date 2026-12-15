@@ -121,7 +121,7 @@ The codec converts the canonical JSON values of a format, the values of the [MCP
 | `u64`, `i64` | A decimal string, such as `"18446744073709551615"` |
 | `time` | An RFC 3339 UTC string with nanoseconds, such as `"2026-10-25T10:00:00.000000000Z"` |
 | `bytes`, an array of `u8` | A base64 string |
-| An `$optional` field that is absent | No key in the object |
+| An `$optional` field that is absent | No key in the object; a `null` is refused |
 
 <Tabs>
 <TabItem label="Rust">
