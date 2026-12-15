@@ -1018,6 +1018,8 @@ pub struct MockClock {
     /// a consumer's [`tick`](Self::tick) resolves once it reads the tick.
     /// One tick at a time holds it, so each tick waits for its own delivery.
     node_clock: Option<tokio::sync::Mutex<PeppyClock>>,
+    /// How long a tick waits for the node's clock to read it.
+    delivery_timeout: Duration,
 }
 
 impl MockClock {
@@ -1112,7 +1114,16 @@ impl MockClock {
             clock,
             driver,
             node_clock: None,
+            delivery_timeout: READINESS_TIMEOUT,
         })
+    }
+
+    /// Override how long [`tick`](Self::tick) waits for the node's clock to
+    /// read a tick before failing (default [`READINESS_TIMEOUT`]).
+    #[must_use]
+    pub fn with_delivery_timeout(mut self, timeout: Duration) -> Self {
+        self.delivery_timeout = timeout;
+        self
     }
 
     /// Attaches the node under test once it is built: from here on its
@@ -1187,8 +1198,9 @@ impl MockClock {
     /// [`HarnessClock::Consumer`] and [attached](Self::attach). `0` is the
     /// wire's not-ready sentinel and is clamped to `1`.
     ///
-    /// The node's clock not reading the tick within [`READINESS_TIMEOUT`] is
-    /// a wiring bug surfaced as a loud error. Errors in the other modes: a
+    /// The node's clock not reading the tick within [`READINESS_TIMEOUT`],
+    /// or the bound [`with_delivery_timeout`](Self::with_delivery_timeout)
+    /// set, is a wiring bug surfaced as a loud error. Errors in the other modes: a
     /// wall-mode clock ticks itself, and a node publishing its own domain is
     /// the only thing that may advance it.
     pub async fn tick(&self, time_ns: u64) -> Result<()> {
@@ -1210,13 +1222,13 @@ impl MockClock {
         let tick = ClockTick::new(time_ns);
         publisher.publish(tick.encode()?).await?;
         let read = async { while node_clock.next_tick().await != tick.time() {} };
-        tokio::time::timeout(READINESS_TIMEOUT, read)
+        tokio::time::timeout(self.delivery_timeout, read)
             .await
             .map_err(|_| {
                 Error::Io(std::io::Error::other(format!(
-                    "the clock of the node under test did not read the tick {} within \
-                     {READINESS_TIMEOUT:?}",
-                    tick.time()
+                    "the clock of the node under test did not read the tick {} within {:?}",
+                    tick.time(),
+                    self.delivery_timeout
                 )))
             })
     }
