@@ -123,7 +123,7 @@ The codec converts the canonical JSON values of a format, the values of the [MCP
 | `bytes`, an array of `u8` | A base64 string |
 | An `$optional` field that is absent | No key in the object; a `null` is refused |
 
-An object holds the fields of its format alone. Encoding refuses a key that names no field of its object, at any depth, and a value other than an object for an object field or for an item of an array of objects. The error lists the fields that the object takes. Each encoding error names its field by its path from the root of the message, such as `poses[2].heading`.
+The codec accepts only the fields declared for each object. Every object field and every item in an array of objects must be a JSON object, even when all its fields are optional. The codec rejects unknown keys at any depth and lists the valid fields. The error gives the full path of the key, such as `poses[1].heding` for a misspelling of `heading`.
 
 <Tabs>
 <TabItem label="Rust">
@@ -229,7 +229,7 @@ producer, state = await states.next_message()
 
 The clients keep the rules of the generated clients:
 
-- A request, a goal and each message are canonical values, and a response, each feedback message and a result too. A message side with no format carries no payload: its request or its goal is the empty object `{}`, the clients refuse any other value, and its response, feedback and result read as an empty object.
+- Requests, goals, responses, feedback and results use canonical JSON values. A message with no format carries no payload. The clients accept only `{}` for such a request or goal and return `{}` for such a response, feedback message or result.
 - An error reply of a service, and a refusal or a failure of a goal, give a [failure kind](/advanced_guides/actions/#how-a-goal-ends) and a message. A kind that is neither a kind of peppy nor a kind of the contract that the member lists is an error of the provider: the Rust clients give `ConsumerError::UndeclaredFailureKind`, and the Python clients raise `codec.UndeclaredFailureKindError`.
 - A goal ends as `completed`, `cancelled`, `failed`, `abandoned` (the producer dropped the goal) or `expired` (the producer no longer keeps its result). A cancel gives what the producer acknowledges: the goal received the cancel signal, the goal had ended, or the producer knows no such goal.
 - The handle of a goal keeps a bounded number of unread feedback messages. A caller that reads the feedback and falls behind by more loses the stream: the handle cancels the goal, and the next read gives the loss as an error. A caller that never reads the feedback keeps its goal.

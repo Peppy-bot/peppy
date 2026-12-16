@@ -104,15 +104,27 @@ ARM = """// A note for the maintainers, which no reader gets.
 """
 
 
-QUIET = """{
-    peppy_schema: "contract/v1",
-    manifest: { name: "quiet", tag: "v1", description: ["Members that take no message."] },
-    interfaces: {
-        services: [{ name: "stop", description: "Stops the arm." }],
-        actions: [{ name: "wave", description: "Waves the arm." }],
-    },
-}
-"""
+POSE = {"heading": {"$type": "f64", "$optional": True}}
+POSES = {"pose": POSE, "poses": {"$type": "array", "$items": POSE}}
+INVALID_POSES = [
+    (
+        {"pose": {}, "poses": [], "pos": {}},
+        "the message has no field `pos`; the fields there: pose, poses",
+    ),
+    (
+        {"pose": {"heding": 0.5}, "poses": []},
+        "the message has no field `pose.heding`; the fields there: heading",
+    ),
+    (
+        {"pose": {}, "poses": [{}, {"heding": 0.5}]},
+        "the message has no field `poses[1].heding`; the fields there: heading",
+    ),
+    ({"pose": 5, "poses": []}, "`pose` is not an object; the fields there: heading"),
+    (
+        {"pose": {}, "poses": [None]},
+        "`poses[0]` is not an object; the fields there: heading",
+    ),
+]
 
 
 def _bundled_compiler() -> Path:
@@ -437,77 +449,46 @@ async def test_the_topic_consumer_reads_the_retained_message_of_a_topic(arm):
         assert message == (producer, state)
 
 
-def test_the_codec_refuses_a_key_that_names_no_field_and_a_non_object_for_an_object():
-    codec = MessageCodec(
-        "poses",
-        {
-            "x": "f64",
-            "pose": {
-                "$type": "object",
-                "$optional": True,
-                "heading": {"$type": "f64", "$optional": True},
-            },
-            "poses": {
-                "$type": "array",
-                "$optional": True,
-                "$items": {"heading": {"$type": "f64", "$optional": True}},
-            },
-        },
-    )
-    refusals = [
-        (
-            {"x": 1.0, "nte": "typo"},
-            "the message has no field `nte`; the fields there: x, pose, poses",
-        ),
-        (
-            {"x": 1.0, "pose": {"heding": 0.5}},
-            "the message has no field `pose.heding`; the fields there: heading",
-        ),
-        (
-            {"x": 1.0, "poses": [{}, {"heding": 0.5}]},
-            "the message has no field `poses[1].heding`; the fields there: heading",
-        ),
-        ({"x": 1.0, "pose": 5}, "`pose` is not an object; the fields there: heading"),
-        (
-            {"x": 1.0, "poses": ["north"]},
-            "`poses[0]` is not an object; the fields there: heading",
-        ),
-    ]
-    for value, message in refusals:
+def test_the_codec_refuses_unknown_fields_and_non_objects():
+    codec = MessageCodec("poses", POSES)
+    for value, message in INVALID_POSES:
         with pytest.raises(ConversionError, match=f"^{re.escape(message)}$"):
             codec.encode(value)
 
 
 @pytest.mark.asyncio
-async def test_the_clients_refuse_a_message_that_does_not_fit_before_they_send(arm):
-    quiet = Contract.parse(QUIET)
-    no_message = re.escape("the member takes no message: write it as the empty object `{}`")
+async def test_the_clients_refuse_invalid_requests_and_goals_before_sending():
+    document = {
+        "peppy_schema": "contract/v1",
+        "manifest": {"name": "arm", "tag": "v1", "description": ["An arm."]},
+        "interfaces": {
+            "services": [
+                {"name": "check", "description": "Checks poses.", "request_message_format": POSES},
+                {"name": "stop", "description": "Stops the arm."},
+            ],
+            "actions": [
+                {
+                    "name": "move",
+                    "description": "Moves the arm.",
+                    "goal_service": {"request_message_format": POSES},
+                },
+                {"name": "wave", "description": "Waves the arm."},
+            ],
+        },
+    }
+    arm = Contract.parse(json.dumps(document))
+    no_message = "the member takes no message, so pass the empty object `{}`"
     async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
         client = await MessengerHandle.from_host_port(router.host, router.port)
-        with pytest.raises(
-            ConversionError,
-            match=re.escape("the message has no field `sped`; the fields there: speed, since"),
-        ):
-            await ServiceClient(arm, "home").call(
-                client,
-                CORE_NODE,
-                CLIENT_ID,
-                PROVIDER,
-                {"speed": 1.0, "since": "1970-01-01T00:00:00Z", "sped": 2.0},
-            )
-        with pytest.raises(
-            ConversionError,
-            match=re.escape("the message has no field `y`; the fields there: x"),
-        ):
-            await ActionClient(arm, "move").send_goal(
-                client, CORE_NODE, CLIENT_ID, PROVIDER, {"x": 1.0, "y": 2.0}
-            )
-        for message in ({"speed": 1.0}, None):
-            with pytest.raises(ConversionError, match=no_message):
-                await ServiceClient(quiet, "stop").call(
-                    client, CORE_NODE, CLIENT_ID, PROVIDER, message
-                )
-            with pytest.raises(ConversionError, match=no_message):
-                await ActionClient(quiet, "wave").send_goal(
-                    client, CORE_NODE, CLIENT_ID, PROVIDER, message
-                )
+        for service, action, cases in [
+            ("check", "move", INVALID_POSES),
+            ("stop", "wave", [({"speed": 1.0}, no_message), (None, no_message)]),
+        ]:
+            request = ServiceClient(arm, service)
+            goal = ActionClient(arm, action)
+            for value, message in cases:
+                expected = f"^{re.escape(message)}$"
+                with pytest.raises(ConversionError, match=expected):
+                    await request.call(client, CORE_NODE, CLIENT_ID, PROVIDER, value)
+                with pytest.raises(ConversionError, match=expected):
+                    await goal.send_goal(client, CORE_NODE, CLIENT_ID, PROVIDER, value)

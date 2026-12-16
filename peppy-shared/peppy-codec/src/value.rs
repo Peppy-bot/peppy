@@ -16,25 +16,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::fmt::Display;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// The field when present; `None` when absent. Canonical JSON omits
-/// optional fields instead of writing `null`.
-pub fn optional<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
-    object.get(name)
-}
-
-/// The field `name`, or an error naming it by `path`.
-pub fn require<'a>(
-    object: &'a Map<String, Value>,
-    name: &str,
-    path: impl Display,
-) -> Result<&'a Value, String> {
-    optional(object, name).ok_or_else(|| format!("`{path}` is missing"))
-}
 
 pub fn value_bool(value: &Value, name: impl Display) -> Result<bool, String> {
     value
@@ -62,8 +47,7 @@ pub fn value_array<'a>(value: &'a Value, name: impl Display) -> Result<&'a Vec<V
         .ok_or_else(|| format!("`{name}` is not an array"))
 }
 
-/// The error of the key at `field`, a path from the root of the message,
-/// that names none of `fields`, the fields of the object the key sits in.
+/// Describes an unknown field by its full path and lists its siblings.
 pub fn unknown_field(field: &str, fields: &[&str]) -> String {
     format!(
         "the message has no field `{field}`; {}",
@@ -71,13 +55,10 @@ pub fn unknown_field(field: &str, fields: &[&str]) -> String {
     )
 }
 
-/// The error of a value that is not an object, given for `subject`, an
-/// object of `fields`.
 pub(crate) fn not_an_object(subject: &str, fields: &[&str]) -> String {
     format!("{subject} is not an object; {}", fields_there(fields))
 }
 
-/// The fields an object takes, for an error that says what to write there.
 fn fields_there(fields: &[&str]) -> String {
     if fields.is_empty() {
         return "the fields there: none, so write `{}`".to_owned();
@@ -428,18 +409,5 @@ mod tests {
         assert_eq!(float_to_json(1.5).expect("finite"), json!(1.5));
         float_to_json(f64::NAN).unwrap_err();
         float_to_json(f64::INFINITY).unwrap_err();
-    }
-
-    #[test]
-    fn optional_distinguishes_absent_from_present() {
-        let input = json!({ "there": 1 });
-        let object = input.as_object().expect("an object");
-        assert!(optional(object, "there").is_some());
-        assert!(optional(object, "missing").is_none());
-        assert!(
-            require(object, "missing", "missing")
-                .unwrap_err()
-                .contains("`missing` is missing")
-        );
     }
 }

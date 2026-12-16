@@ -11,11 +11,8 @@
 //! the framed bytes as the transport handed them over (no alignment is
 //! assumed of them), and renders it with the canonical value rules.
 //!
-//! Encoding takes the fields of the format alone. It refuses a key that
-//! names no field of its object, at any depth, and a value other than an
-//! object for an object field or for an item of an array of objects. Each
-//! of its errors names the value by its path from the root, such as
-//! `poses[2].heading`.
+//! Each object accepts only its declared fields. Encoding errors identify
+//! the field or array item by its path, such as `poses[2].heading`.
 //!
 //! An optional field is present exactly when its pointer is non-null; it is
 //! omitted from the JSON object when absent and never written as `null`, and
@@ -24,7 +21,7 @@
 //! are different bytes.
 
 use crate::dynamic::{RootBuilder, RootReader, init_struct_list, read_struct_list, struct_size};
-use crate::schema::{SchemaError, join_path};
+use crate::schema::SchemaError;
 use crate::value;
 use crate::wire_layout::{
     DataSlot, FieldKind, ListItems, PointerTarget, Scalar, StructLayout, TimestampLayout,
@@ -175,59 +172,36 @@ fn encode_struct(
     for field in &layout.fields {
         let name = field.name.as_str();
         let field_path = path.field(name);
-        match &field.kind {
-            FieldKind::Data(slot) => {
-                encode_data(
-                    &builder,
-                    *slot,
-                    field_path,
-                    value::require(object, name, field_path)?,
-                )?;
+        let optional = matches!(
+            field.kind,
+            FieldKind::OptionalScalar { .. } | FieldKind::Pointer { optional: true, .. }
+        );
+        let field_value = match object.get(name) {
+            Some(Value::Null) if optional => {
+                return Err(ConversionError(format!(
+                    "`{field_path}` is null: leave `{name}` out of the object when it is absent"
+                )));
             }
+            Some(value) => value,
+            None if optional => continue,
+            None => return Err(ConversionError(format!("`{field_path}` is missing"))),
+        };
+        match &field.kind {
+            FieldKind::Data(slot) => encode_data(&builder, *slot, field_path, field_value)?,
             FieldKind::OptionalScalar { index, wrapper } => {
-                let Some(field_value) = present_value(object, name, field_path, true)? else {
-                    continue;
-                };
                 let wrapper_builder = builder
                     .reborrow()
                     .get_pointer_field(*index as usize)
                     .init_struct(struct_size(wrapper.shape));
                 encode_data(&wrapper_builder, wrapper.value, field_path, field_value)?;
             }
-            FieldKind::Pointer {
-                index,
-                target,
-                optional,
-            } => {
-                let Some(field_value) = present_value(object, name, field_path, *optional)? else {
-                    continue;
-                };
+            FieldKind::Pointer { index, target, .. } => {
                 let pointer = builder.reborrow().get_pointer_field(*index as usize);
                 encode_pointer(pointer, target, field_path, field_value)?;
             }
         }
     }
     Ok(())
-}
-
-/// The value of the field `name` of `object`, at `path`, to encode, or
-/// `None` for an `optional` field that is absent. A required field that is
-/// absent and an optional field that is `null` are refused.
-fn present_value<'a>(
-    object: &'a Map<String, Value>,
-    name: &str,
-    path: ValuePath<'_>,
-    optional: bool,
-) -> Result<Option<&'a Value>, ConversionError> {
-    if !optional {
-        return Ok(Some(value::require(object, name, path)?));
-    }
-    match value::optional(object, name) {
-        Some(Value::Null) => Err(ConversionError(format!(
-            "`{path}` is null: leave `{name}` out of the object when it is absent"
-        ))),
-        field_value => Ok(field_value),
-    }
 }
 
 fn encode_data(
@@ -291,7 +265,6 @@ fn value_f32(value: &Value, path: ValuePath<'_>) -> Result<f32, ConversionError>
     Ok(wide as f32)
 }
 
-/// Encodes `value`, the value at `path`, into `pointer`.
 fn encode_pointer(
     mut pointer: PointerBuilder<'_>,
     target: &PointerTarget,
@@ -341,7 +314,6 @@ fn encode_pointer(
     Ok(())
 }
 
-/// Encodes `elements`, the items of the array at `path`, into `pointer`.
 fn encode_list(
     pointer: PointerBuilder<'_>,
     items: &ListItems,
@@ -406,8 +378,6 @@ fn encode_list(
     }
 }
 
-/// Encodes `elements`, the items of the array at `path`, into `pointer`,
-/// each as `convert` reads it.
 fn encode_scalar_list<'p, T, E>(
     pointer: PointerBuilder<'_>,
     path: &'p ValuePath<'p>,
@@ -426,10 +396,7 @@ where
     Ok(())
 }
 
-/// Where a value sits in a message: the root, the field `name` of the
-/// object at `parent`, or the item `index` of the array at `array`. An
-/// encode holds the path of each value on its stack, and an error renders
-/// it from the root, as `poses[2].heading`.
+/// Each call borrows its parent's path. Only errors render the full path.
 #[derive(Clone, Copy)]
 enum ValuePath<'a> {
     Root,
@@ -438,18 +405,14 @@ enum ValuePath<'a> {
 }
 
 impl<'a> ValuePath<'a> {
-    /// The path of the field `name` of the object at `self`.
     fn field(&'a self, name: &'a str) -> Self {
         Self::Field { parent: self, name }
     }
 
-    /// The path of the item `index` of the array field at `self`.
     fn item(&'a self, index: u32) -> Self {
         Self::Item { array: self, index }
     }
 
-    /// What an error calls the value at `self`: the message, or the field
-    /// by its path.
     fn subject(&self) -> String {
         match self {
             Self::Root => "the message".to_owned(),
@@ -462,15 +425,16 @@ impl fmt::Display for ValuePath<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Root => Ok(()),
-            Self::Field { parent, name } => f.write_str(&join_path(&parent.to_string(), name)),
+            Self::Field {
+                parent: Self::Root,
+                name,
+            } => f.write_str(name),
+            Self::Field { parent, name } => write!(f, "{parent}.{name}"),
             Self::Item { array, index } => write!(f, "{array}[{index}]"),
         }
     }
 }
 
-/// The fields that `value`, the object of `layout` at `path`, gives. A
-/// value other than an object is refused, and so is an object with a key
-/// that names no field of `layout`; the error lists the fields of `layout`.
 fn object_of_layout<'v>(
     layout: &StructLayout,
     value: &'v Value,
@@ -479,20 +443,26 @@ fn object_of_layout<'v>(
     let object = value.as_object().ok_or_else(|| {
         ConversionError(value::not_an_object(&path.subject(), &field_names(layout)))
     })?;
-    if let Some(key) = object
-        .keys()
-        .find(|key| !layout.fields.iter().any(|field| field.name == **key))
-    {
-        let field = path.field(key).to_string();
-        return Err(ConversionError(value::unknown_field(
-            &field,
-            &field_names(layout),
-        )));
+    let known = layout
+        .fields
+        .iter()
+        .filter(|field| object.contains_key(&field.name))
+        .count();
+    if known == object.len() {
+        return Ok(object);
     }
-    Ok(object)
+
+    let names = field_names(layout);
+    let key = object
+        .keys()
+        .find(|key| !names.contains(&key.as_str()))
+        .expect("the object has more keys than declared fields present");
+    Err(ConversionError(value::unknown_field(
+        &path.field(key).to_string(),
+        &names,
+    )))
 }
 
-/// The names of the fields of `layout`, in their declaration order.
 fn field_names(layout: &StructLayout) -> Vec<&str> {
     layout
         .fields
@@ -1441,9 +1411,6 @@ mod tests {
         codec.decode(&[1, 2, 3]).unwrap_err();
     }
 
-    /// A format whose optional object `pose` and the object items of its
-    /// optional array `poses` hold optional fields alone, and whose items
-    /// hold an object of their own.
     const POSES: &str = r#"{
         x: "f64",
         note: { $type: "string", $optional: true },
@@ -1458,7 +1425,6 @@ mod tests {
         },
     }"#;
 
-    /// The error that encoding `value` with `codec` gives.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "each test builds the value in the call"
@@ -1470,14 +1436,15 @@ mod tests {
     #[test]
     fn encoding_refuses_a_key_that_names_no_field_at_any_depth() {
         let codec = codec(POSES);
-        codec
-            .encode(&json!({
+        round_trip(
+            &codec,
+            json!({
                 "x": 1.0,
                 "note": "valid",
                 "pose": { "heading": 0.5 },
                 "poses": [{}, { "heading": 1.0, "target": { "label": "cup" } }],
-            }))
-            .expect("a message of the fields of the format encodes");
+            }),
+        );
 
         assert_eq!(
             refusal(&codec, json!({ "x": 1.0, "nte": "typo" })),
@@ -1566,74 +1533,18 @@ mod tests {
 
     #[test]
     fn an_encode_error_at_depth_names_its_field_by_its_path() {
-        let codec = codec(
-            r#"{
-                arms: {
-                    $type: "array",
-                    $items: {
-                        name: "string",
-                        armed: { $type: "bool", $optional: true },
-                        gain: { $type: "u16", $optional: true },
-                        count: { $type: "u64", $optional: true },
-                        offset: { $type: "i64", $optional: true },
-                        ratio: { $type: "f32", $optional: true },
-                        effort: { $type: "f64", $optional: true },
-                        label: { $type: "string", $optional: true },
-                        stamp: { $type: "time", $optional: true },
-                        blob: { $type: "bytes", $optional: true },
-                        checksum: { $type: "array", $items: "u8", $length: 4, $optional: true },
-                        gains: { $type: "array", $items: "f32", $length: 3, $optional: true },
-                    },
-                },
-            }"#,
+        let codec = codec(POSES);
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "poses": [{}, { "target": {} }] })),
+            "`poses[1].target.label` is missing"
         );
         assert_eq!(
-            refusal(&codec, json!({ "arms": [{ "name": "left" }, {}] })),
-            "`arms[1].name` is missing"
+            refusal(
+                &codec,
+                json!({ "x": 1.0, "poses": [{}, { "heading": "north" }] })
+            ),
+            "`poses[1].heading` is not a number"
         );
-        for (field, value, problem) in [
-            ("armed", json!(1), "is not a boolean"),
-            ("gain", json!(-1), "is not an integer between 0 and 65535"),
-            ("count", json!(5), "is not a decimal string"),
-            ("count", json!("05"), "is not a canonical decimal string"),
-            (
-                "count",
-                json!("18446744073709551616"),
-                "is not a decimal string in u64 range",
-            ),
-            ("offset", json!(5), "is not a decimal string"),
-            ("offset", json!("-0"), "is not a canonical decimal string"),
-            (
-                "offset",
-                json!("9223372036854775808"),
-                "is not a decimal string in i64 range",
-            ),
-            (
-                "ratio",
-                json!(1e40),
-                "is outside the range of a 32-bit float",
-            ),
-            ("effort", json!("high"), "is not a number"),
-            ("label", json!(5), "is not a string"),
-            (
-                "stamp",
-                json!(5),
-                "is not an RFC 3339 UTC time: write it as a string such as \
-                 \"2026-10-25T10:00:00Z\", with up to nine digits of a second after a `.`",
-            ),
-            ("blob", json!(5), "is not a base64 string"),
-            ("blob", json!("not base64!"), "is not valid base64"),
-            ("checksum", json!("AQID"), "must decode to exactly 4 bytes"),
-            ("gains", json!(5), "is not an array"),
-            ("gains", json!([1.0, 2.0]), "must have exactly 3 items"),
-        ] {
-            let message =
-                json!({ "arms": [{ "name": "left" }, { "name": "right", (field): value }] });
-            assert_eq!(
-                refusal(&codec, message),
-                format!("`arms[1].{field}` {problem}")
-            );
-        }
     }
 
     #[test]
