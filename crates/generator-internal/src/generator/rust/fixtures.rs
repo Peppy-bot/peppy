@@ -911,8 +911,9 @@ fn render_harness(
             /// `clock::synchronize` and the `clock` topic, in the shape
             /// `Config::clock` asked for. The service answers wall time in
             /// every mode (skewable via `set_offset_ns`); `tick` drives the
-            /// simulated domain and is only accepted under
-            /// `HarnessClock::Consumer`.
+            /// simulated domain, is only accepted under
+            /// `HarnessClock::Consumer`, and resolves once the instance's
+            /// clock has read the tick.
             pub clock: peppylib::testing::MockClock,
             session: peppylib::MessengerHandle,
             router: Option<peppylib::testing::EphemeralRouter>,
@@ -959,7 +960,7 @@ fn render_harness(
                 // The daemon-clock stand-in lives on the fixture session
                 // under the standalone core-node identity, where the node's
                 // `synchronize` polls and its clock subscription listens.
-                let clock = peppylib::testing::MockClock::start(
+                let mut clock = peppylib::testing::MockClock::start(
                     &session,
                     peppylib::testing::STANDALONE_CORE_NODE,
                     peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
@@ -990,6 +991,7 @@ fn render_harness(
                     setup,
                 )
                 .await?;
+                clock.attach(core.node_runner()).await?;
 
                 let harness = Harness {
                     core,
@@ -1045,8 +1047,8 @@ fn render_harness(
 
             /// Tears the fixture down in lifecycle order: node convergence
             /// (cancel → bounded setup await → shutdown hooks, propagating a
-            /// setup error), then the clock stand-in, then the fixture
-            /// session, then the router.
+            /// setup error or the failure that ended the node), then the
+            /// clock stand-in, then the fixture session, then the router.
             pub async fn shutdown(self) -> crate::Result<()> {
                 let Harness {
                     core,

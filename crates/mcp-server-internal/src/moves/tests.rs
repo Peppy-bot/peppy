@@ -19,6 +19,7 @@ use peppy_codec::consumer::{ActionClient, ConsumerIdentity, MemberBinding, Servi
 use peppy_mcp_runtime::{
     ActionExit, CancelledGoal, ProviderFailure, Recipient, ToolCall, ToolCallError,
 };
+use peppylib::clock::PeppyClock;
 use peppylib::messaging::{
     DEFAULT_FEEDBACK_BOUND, Failure, GoalContext, MessengerHandle, NonEmptyPayload, ProducerRef,
     SenderTarget,
@@ -290,6 +291,7 @@ fn move_arm() -> PreparedTask {
             deadline: DEADLINE,
             reports_feedback: false,
         },
+        on_the_daemon: false,
         feedback_bound: DEFAULT_FEEDBACK_BOUND,
         moves_robot: true,
     }
@@ -403,11 +405,12 @@ async fn a_halt_cancels_a_running_marked_goal() {
         client: &client,
         marked: &marked,
     };
-    let (server, identity, binding, arm) = (
+    let (server, identity, binding, arm, clock) = (
         mesh.server.clone(),
         identity(),
         move_arm_binding(),
         arm_producer(),
+        PeppyClock::wall(),
     );
     let drive = drive_goal(
         &task,
@@ -417,6 +420,7 @@ async fn a_halt_cancels_a_running_marked_goal() {
         &arm,
         json!({}),
         &surface,
+        &clock,
         Some(marked.clone()),
     );
     let provider = async {
@@ -471,6 +475,7 @@ async fn a_marked_goal_that_its_client_stops_waiting_for_is_followed_until_it_en
                 &arm_producer(),
                 json!({}),
                 &surface,
+                &PeppyClock::wall(),
                 Some(marked.clone()),
             )
             .await
@@ -529,6 +534,7 @@ async fn a_marked_tool_that_the_daemon_refuses_never_reaches_its_provider() {
         identity: identity(),
         bound_producer: Arc::new(|_target| arm_producer()),
         rules: rules(&mesh),
+        clock: PeppyClock::wall(),
     };
     let tool = PreparedTool {
         name: "arm.stop".to_owned(),

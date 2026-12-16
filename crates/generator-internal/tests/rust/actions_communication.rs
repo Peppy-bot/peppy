@@ -1489,8 +1489,8 @@ fn main() -> Result<()> {
 /// consumer's feedback drain must fail over to the typed
 /// `Error::ActionFeedbackProducerGone` (driven by the producer's liveliness
 /// token disappearing) instead of hanging forever or reporting a clean
-/// close. `get_result` must then resolve to `ResultOutcome::Abandoned` via
-/// the goal handle's confirmed-gone fast path.
+/// close. `get_result` must then resolve to `ResultOutcome::Abandoned`, as
+/// the goal handle's liveliness watch has confirmed the producer gone.
 ///
 /// End-to-end flow exercised here:
 ///   1. Client `fire_goal`, server accepts and publishes feedback in an
@@ -1564,8 +1564,8 @@ async fn consume_action(node_runner: &peppygen::NodeRunner) -> Result<()> {
         }
     }
 
-    // The confirmed-gone latch resolves this without polling the dead
-    // producer; the generous timeout only covers scheduler hiccups.
+    // The confirmed loss of the producer resolves this at once; the generous
+    // timeout only covers scheduler hiccups.
     let result = action_handle.get_result(Duration::from_secs(15)).await?;
     match result.outcome {
         brain_move_arm::ResultOutcome::Abandoned => println!("result outcome=Abandoned"),

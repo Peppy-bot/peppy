@@ -1099,6 +1099,17 @@ impl PyNodeRunner {
         })
     }
 
+    /// Raise the failure a task of the runtime ended this node with, such as
+    /// the end of its clock's ticks, as the `RuntimeError` that
+    /// `NodeBuilder().run(...)` raises for it. A caller that owns the runner's
+    /// lifecycle directly (the `peppylib.testing` harness) calls it once the
+    /// shutdown hooks ran. Takes the failure, so a second call raises nothing.
+    fn raise_failure(&self) -> PyResult<()> {
+        self.inner.take_failure().map_or(Ok(()), |failure| {
+            Err(PyRuntimeError::new_err(failure.to_string()))
+        })
+    }
+
     /// Get the core node this instance is bound to.
     fn bound_core_node(&self) -> &str {
         self.inner.processor().bound_core_node()

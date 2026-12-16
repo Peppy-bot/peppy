@@ -1,5 +1,6 @@
 use super::CancellationToken;
 
+use crate::clock::ClockCell;
 use crate::error::Result;
 use crate::{MessengerHandle, SessionScope};
 use pmi::ClientCredential;
@@ -8,7 +9,7 @@ use futures::FutureExt;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tracing::{error, info, warn};
 
@@ -33,6 +34,52 @@ pub struct NodeRunner {
     cancellation_token: CancellationToken,
     shutdown_hooks: Mutex<Vec<ShutdownHook>>,
     endpoints: Mutex<AnnouncedEndpoints>,
+    /// The instance's clock, read by every handle `clock::for_node` builds.
+    clock: ClockCell,
+    /// The failure a task of the runtime ends the node with.
+    failure: NodeFailure,
+}
+
+/// The failure a task of the runtime ends its node with, which
+/// `NodeBuilder::run` returns. Clones share one record.
+#[derive(Clone, Debug)]
+pub(crate) struct NodeFailure {
+    raised: Arc<Mutex<Option<crate::error::Error>>>,
+    stopping: CancellationToken,
+}
+
+impl NodeFailure {
+    /// No failure yet, for the node that `stopping` shuts down.
+    pub(crate) fn new(stopping: CancellationToken) -> Self {
+        Self {
+            raised: Arc::default(),
+            stopping,
+        }
+    }
+
+    /// Whether the node is shutting down: its cancellation token has fired.
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.stopping.is_cancelled()
+    }
+
+    /// Ends the node with `failure`: logs it at error level, keeps it unless
+    /// a failure came first, and cancels the node's token.
+    pub(crate) fn raise(&self, failure: crate::error::Error) {
+        error!("{failure}");
+        self.raised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(failure);
+        self.stopping.cancel();
+    }
+
+    /// The failure raised first, taken: `None` when none was raised.
+    pub(crate) fn take(&self) -> Option<crate::error::Error> {
+        self.raised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
 }
 
 impl fmt::Debug for NodeRunner {
@@ -43,6 +90,7 @@ impl fmt::Debug for NodeRunner {
             .field("processor", &self.processor)
             .field("cancellation_token", &self.cancellation_token)
             .field("endpoints", &self.endpoints)
+            .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
 }
@@ -113,12 +161,15 @@ impl NodeRunner {
         cancellation_token: CancellationToken,
     ) -> Self {
         let endpoints = AnnouncedEndpoints::new(processor.declared_endpoints().clone());
+        let failure = NodeFailure::new(cancellation_token.clone());
         Self {
             messenger,
             processor,
             cancellation_token,
             shutdown_hooks: Mutex::new(Vec::new()),
             endpoints: Mutex::new(endpoints),
+            clock: ClockCell::new(),
+            failure,
         }
     }
 
@@ -171,6 +222,24 @@ impl NodeRunner {
     /// Get reference to the runtime processor
     pub fn processor(&self) -> &Processor {
         &self.processor
+    }
+
+    /// The instance's clock, which `clock::for_node` and
+    /// `clock::ClockPublisher::for_node` hand out.
+    pub(crate) fn clock_cell(&self) -> &ClockCell {
+        &self.clock
+    }
+
+    /// The failure a task of the runtime ends this node with.
+    pub(crate) fn failure(&self) -> &NodeFailure {
+        &self.failure
+    }
+
+    /// Takes the failure a task of the runtime ended this node with, such as
+    /// the end of its clock's ticks: what `NodeBuilder::run` returns when the
+    /// run itself gave no error. `None` when no task ended the node.
+    pub fn take_failure(&self) -> Option<crate::error::Error> {
+        self.failure.take()
     }
 
     /// The setup budget of this instance: how long the daemon waits for

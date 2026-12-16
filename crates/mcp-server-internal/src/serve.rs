@@ -12,13 +12,19 @@ use daemon_config::mcp_deployment::{
 };
 use peppy_codec::consumer::ConsumerIdentity;
 use peppy_mcp_catalog::BundleSurface;
-use peppy_mcp_runtime::{Clock, ExposureServer, ExposureServerBuilder, ExposureSet, FleetHandle};
+use peppy_mcp_runtime::{
+    Clock, ExposureServer, ExposureServerBuilder, ExposureSet, FleetHandle, Reading,
+};
+use peppylib::clock::PeppyClock;
 use peppylib::runtime::{EndpointBinding, NodeBuilder, NodeRunner, bind_preferred};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -115,6 +121,21 @@ pub fn serve() -> Result<(), ServeError> {
     Ok(())
 }
 
+/// The clock the freshness and update-rate policies read: the instance's
+/// monotonic reading, simulated time included, in nanoseconds since this
+/// call, and how often its time stepped back.
+fn policy_clock(peppy_clock: PeppyClock) -> Clock {
+    let start = peppy_clock.monotonic();
+    Clock::from_fn(move || {
+        let steps_back = peppy_clock.steps_back();
+        let passed = peppy_clock.monotonic().saturating_duration_since(start);
+        Reading {
+            nanos: config::duration::saturating_nanos(passed),
+            steps_back,
+        }
+    })
+}
+
 /// The node's setup: the scope of each daemon target, the fleet rules, the
 /// bridges to the producers of each target, one server per exposure, the
 /// listener, and the pumps that feed the resources. `daemon_targets` are
@@ -137,13 +158,8 @@ async fn run(
         node_runner.daemon_scopes(),
     )?;
 
-    // The daemon's clock, sim time included, governs freshness and rate
-    // gating; `0` while a sim clock has not ticked yet reads as "stale".
-    let peppy_clock = Arc::new(peppylib::clock::for_node(&node_runner).await?);
-    let clock = Clock::from_nanos_fn({
-        let peppy_clock = Arc::clone(&peppy_clock);
-        move || peppy_clock.now_ns().unwrap_or_default()
-    });
+    let instance_clock = peppylib::clock::for_node(&node_runner).await?;
+    let clock = policy_clock(instance_clock.clone());
     let identity = ConsumerIdentity {
         core_node: node_runner.processor().bound_core_node().to_owned(),
         instance_id: node_runner.processor().bound_instance_id().to_owned(),
@@ -156,7 +172,7 @@ async fn run(
             .sole_bound_producer(&fleet_slot)
             .clone(),
     )?;
-    let route = Route::of_node(&node_runner, identity, rules);
+    let route = Route::of_node(&node_runner, identity, rules, instance_clock);
 
     let mut servers = Vec::with_capacity(prepared.len());
     let mut pumps = Vec::new();

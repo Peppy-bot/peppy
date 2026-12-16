@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once, PoisonError, Weak};
 use std::time::Duration;
 
-use crate::clock::{ClockSource, ClockSourceError, WallClockSource};
+use crate::clock::{ClockSource, ClockSourceError, PeppyClock, WallClockSource};
 use crate::error::{Error, Result};
 use crate::messaging::{
     ConcurrentAction, GoalContext, MessengerHandle, PendingGoal, SenderTarget, ServiceEndpoint,
@@ -33,7 +33,8 @@ use crate::messaging::{
     TopicPublisher,
 };
 use crate::runtime::{
-    CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, spawn,
+    CancellationToken, NodeBuilder, NodeRunner, StandaloneConfig, TaskHandle, converge_on_shutdown,
+    spawn,
 };
 use crate::types::{Message, Payload};
 use config::node::{QoSProfile, TopicRetention};
@@ -49,9 +50,10 @@ pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
 
 /// How long readiness waits (subscriber matching, service/action reachability)
-/// may take before failing loudly. Generous on purpose: every wait returns the
-/// moment its condition is observed, so the bound only prices the failure
-/// path, never the happy path.
+/// and a tick's delivery to the instance's clock may take before failing
+/// loudly.
+/// Generous on purpose: every wait returns the moment its condition is
+/// observed, so the bound only prices the failure path, never the happy path.
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Retry budget for opening a session against a router that just reported
@@ -997,8 +999,9 @@ enum MockClockDriver {
 /// ticks are published automatically at [`MOCK_CLOCK_TICK_INTERVAL`].
 /// [`HarnessClock::Consumer`] mirrors one bound to a simulated domain, with
 /// the test playing the simulator: nothing ticks until it calls
-/// [`tick`](Self::tick). [`HarnessClock::Publisher`] mirrors the instance a
-/// domain declaration names, and the harness publishes nothing at all.
+/// [`tick`](Self::tick), which resolves once the instance's clock has read
+/// the tick. [`HarnessClock::Publisher`] mirrors the instance a domain
+/// declaration names, and the harness publishes nothing at all.
 ///
 /// The `clock` service answers from OS wall time in every mode, skewable via
 /// [`set_offset_ns`](Self::set_offset_ns), because that is what a daemon
@@ -1013,6 +1016,12 @@ pub struct MockClock {
     offset_ns: Arc<AtomicI64>,
     clock: HarnessClock,
     driver: MockClockDriver,
+    /// The clock of the node under test, which [`Self::attach`] hands over:
+    /// a consumer's [`tick`](Self::tick) resolves once it reads the tick.
+    /// One tick at a time holds it, so each tick waits for its own delivery.
+    node_clock: Option<tokio::sync::Mutex<PeppyClock>>,
+    /// How long a tick waits for the instance's clock to read it.
+    delivery_timeout: Duration,
 }
 
 impl MockClock {
@@ -1106,7 +1115,18 @@ impl MockClock {
             offset_ns,
             clock,
             driver,
+            node_clock: None,
+            delivery_timeout: READINESS_TIMEOUT,
         })
+    }
+
+    /// Attaches the node under test once it is built: from here on its
+    /// clock reads the ticks of a consumer's domain, and
+    /// [`tick`](Self::tick) resolves once it has read each one.
+    pub async fn attach(&mut self, node_runner: &NodeRunner) -> Result<()> {
+        let node_clock = crate::clock::for_node(node_runner).await?;
+        self.node_clock = Some(tokio::sync::Mutex::new(node_clock));
+        Ok(())
     }
 
     /// The harness's simulated domain on `core_node`. One incarnation, since a
@@ -1167,15 +1187,14 @@ impl MockClock {
         }))
     }
 
-    /// Advance the harness domain to `time_ns` and publish it, for a node
-    /// booted [`HarnessClock::Consumer`].
-    ///
-    /// The first publish waits until the node's clock subscription is visible
-    /// ([`TestTopicPublisher`] semantics): ticking a domain no node reads is a
-    /// wiring bug surfaced as a loud error, not a silent drop. `0` is the
+    /// Advance the harness domain to `time_ns`, publish it, and wait until
+    /// the clock of the node under test has read it, for a node booted
+    /// [`HarnessClock::Consumer`] and [attached](Self::attach). `0` is the
     /// wire's not-ready sentinel and is clamped to `1`.
     ///
-    /// Errors in the other modes: a wall-mode clock ticks itself, and a node
+    /// The instance's clock not reading the tick within
+    /// [`READINESS_TIMEOUT`] is a wiring bug surfaced as a loud error. Errors
+    /// in the other modes: a wall-mode clock ticks itself, and a node
     /// publishing its own domain is the only thing that may advance it.
     pub async fn tick(&self, time_ns: u64) -> Result<()> {
         let MockClockDriver::Domain { publisher } = &self.driver else {
@@ -1186,9 +1205,25 @@ impl MockClock {
                 self.clock
             ))));
         };
-        publisher
-            .publish(ClockTick::new(time_ns.max(1)).encode()?)
+        let Some(node_clock) = &self.node_clock else {
+            return Err(Error::Io(std::io::Error::other(
+                "tick() resolves once the node under test reads the tick: call \
+                 `MockClock::attach(&node_runner)` once the node is built",
+            )));
+        };
+        let mut node_clock = node_clock.lock().await;
+        let tick = ClockTick::new(time_ns);
+        publisher.publish(tick.encode()?).await?;
+        let read = async { while node_clock.next_tick().await != tick.time() {} };
+        tokio::time::timeout(self.delivery_timeout, read)
             .await
+            .map_err(|_| {
+                Error::Io(std::io::Error::other(format!(
+                    "the clock of the node under test did not read the tick {} within {:?}",
+                    tick.time(),
+                    self.delivery_timeout
+                )))
+            })
     }
 
     /// Skew every timestamp the `clock` service answers with, by a signed
@@ -1291,10 +1326,11 @@ pub struct ServiceReadiness {
 /// message when its queue is full.
 ///
 /// Teardown contract ([`shutdown`](Self::shutdown)): cancel the node's token →
-/// await `setup` bounded by the shutdown grace (propagating its error if it
-/// returned one; a long-running `setup` that parks on the token's subscriptions
-/// is aborted like production drops it) → run the registered shutdown hooks →
-/// release the node session as the harness drops. Dropping without calling
+/// await `setup` bounded by the shutdown grace (a long-running `setup` that
+/// parks on the token's subscriptions is aborted like production drops it) →
+/// run the registered shutdown hooks → fail with the error `setup` returned, or
+/// with the failure that ended the node while it ran → release the node session
+/// as the harness drops. Dropping without calling
 /// `shutdown` still cancels and aborts, but skips the hook run: prefer the
 /// explicit call.
 #[derive(Debug)]
@@ -1419,9 +1455,11 @@ impl HarnessCore {
         self.setup_task.as_ref().is_none_or(TaskHandle::is_finished)
     }
 
-    /// Converge the node: see the type-level teardown contract. Returns the
-    /// `setup` error if it failed: a test whose node errored during setup
-    /// should fail even when its assertions never noticed.
+    /// Converge the node: see the type-level teardown contract. Returns what a
+    /// run of the node returns: the `setup` error if it failed, else the
+    /// failure that ended the node while it ran, such as the end of its
+    /// clock's ticks. A test whose node failed should fail even when its
+    /// assertions never noticed.
     pub async fn shutdown(mut self) -> Result<()> {
         self.cancellation_token.cancel();
         let grace = self.node_runner.processor().shutdown_grace();
@@ -1429,8 +1467,7 @@ impl HarnessCore {
             Some(task) => join_setup_within(task, grace).await,
             None => Ok(()),
         };
-        self.node_runner.run_shutdown_hooks(grace).await;
-        setup_result
+        converge_on_shutdown(&self.node_runner, &self.cancellation_token, setup_result).await
     }
 }
 
@@ -1466,5 +1503,108 @@ impl Drop for HarnessCore {
                  not run; call `shutdown().await` for a clean teardown"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::assert_matches;
+
+    /// `shutdown()` fails with what a run of the node fails with: the error
+    /// of its setup first, else the failure that ended the node while it ran,
+    /// so a test whose clock stopped ticking fails.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn harness_core_shutdown_fails_with_the_failure_that_ended_the_node() {
+        let router = EphemeralRouter::start().await.expect("start router");
+        let directory = tempfile::tempdir().expect("temp dir");
+        let manifest = directory.path().join("peppy.json5");
+        std::fs::write(
+            &manifest,
+            r#"{
+                peppy_schema: "node/v1",
+                manifest: { name: "test_node", tag: "v1", description: ["A test node."] },
+                execution: { language: "rust", run_cmd: ["./test_node"] },
+            }"#,
+        )
+        .expect("write the manifest");
+        let shutdown_of = async |setup_result: Result<()>| {
+            let (setup_ended, ended) = tokio::sync::oneshot::channel();
+            let harness = HarnessCore::start::<serde_json::Map<String, serde_json::Value>, _, _>(
+                &manifest,
+                StandaloneConfig::new().with_messaging(router.host(), router.port()),
+                &[],
+                &[],
+                async move |_params, node_runner| {
+                    node_runner.failure().raise(Error::ClockTicksEnded {
+                        domain: "robot@machine".to_string(),
+                        publisher: "simulator".to_string(),
+                    });
+                    let _ = setup_ended.send(());
+                    setup_result
+                },
+            )
+            .await
+            .expect("the node starts");
+            ended.await.expect("the setup ran");
+            harness.shutdown().await
+        };
+
+        let setup_error = Error::Io(std::io::Error::other("setup boom"));
+        assert_matches!(
+            shutdown_of(Err(setup_error)).await,
+            Err(Error::Io(error)) if error.to_string() == "setup boom"
+        );
+        assert_matches!(
+            shutdown_of(Ok(())).await,
+            Err(Error::ClockTicksEnded { domain, publisher })
+                if domain == "robot@machine" && publisher == "simulator"
+        );
+        router.shutdown().await.expect("router shutdown");
+    }
+
+    /// A tick the instance's clock does not read within the delivery bound is
+    /// a wiring bug, reported with the tick it lost. A reader of the domain
+    /// routes the publish; the clock attached in the instance's place runs on
+    /// wall time, so it reads no tick.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mock_clock_tick_fails_loudly_when_the_node_never_reads_it() {
+        let router = EphemeralRouter::start().await.expect("start router");
+        let clock_handle = router.connect().await.expect("clock session");
+        let reader_handle = router.connect().await.expect("reader session");
+
+        let mut clock = MockClock::start(
+            &clock_handle,
+            STANDALONE_CORE_NODE,
+            MOCK_CLOCK_INSTANCE_ID,
+            HarnessClock::Consumer,
+        )
+        .await
+        .expect("start a consumer-mode mock clock");
+        clock.delivery_timeout = Duration::from_millis(10);
+        let domain = MockClock::domain_of(STANDALONE_CORE_NODE).expect("the harness domain");
+        let reader = crate::clock::subscribe_domain_stream(
+            &reader_handle,
+            STANDALONE_CORE_NODE,
+            "domain_reader",
+            &domain,
+            &clock.producer_ref(),
+        )
+        .await
+        .expect("a reader subscribes to the domain");
+        clock.node_clock = Some(tokio::sync::Mutex::new(PeppyClock::wall()));
+
+        let err = clock
+            .tick(7)
+            .await
+            .expect_err("the attached clock reads no tick");
+        assert!(
+            err.to_string()
+                .contains("the clock of the node under test did not read the tick 7"),
+            "unexpected error: {err}"
+        );
+
+        drop(reader);
+        router.shutdown().await.expect("router shutdown");
     }
 }

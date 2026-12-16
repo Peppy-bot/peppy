@@ -7,7 +7,9 @@
 //! target is a call of that interface as any other. Each call of a member
 //! with the mark `moves_robot` keeps the fleet rules (see [`crate::moves`]).
 
-use crate::moves::{MarkedGoal, MarkedSurface, MoveRefused, MoveRules, follow_unwaited_goal};
+use crate::moves::{
+    ANSWER_BOUND, MarkedGoal, MarkedSurface, MoveRefused, MoveRules, follow_unwaited_goal, goal_end,
+};
 use crate::serve::ServeError;
 use config::node::MessageFormat;
 use daemon_config::daemon_interface::DaemonInterface;
@@ -25,6 +27,7 @@ use peppy_mcp_runtime::{
     ToolCallError,
 };
 use peppylib::PeppyError;
+use peppylib::clock::{Elapsed, PeppyClock};
 use peppylib::config::{QoSProfile, TopicRetention};
 use peppylib::messaging::{
     CancelOnDrop, CancelState, DEFAULT_FEEDBACK_BOUND, Failure, FeedbackBound, MessengerHandle,
@@ -33,10 +36,8 @@ use peppylib::messaging::{
 use peppylib::runtime::NodeRunner;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time::{Instant, Sleep};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
@@ -107,6 +108,9 @@ pub(crate) struct PreparedTask {
     pub client: ActionClient,
     /// How the bridge follows the goal to its end (see [`drive_goal`]).
     pub follow: GoalFollow,
+    /// Whether the goal goes to a daemon interface (see
+    /// [`Route::clock_of`]).
+    pub on_the_daemon: bool,
     /// How many feedback messages of a goal may wait unread before the
     /// goal's handle cancels it: peppylib's default.
     pub feedback_bound: FeedbackBound,
@@ -374,6 +378,7 @@ pub(crate) fn prepare(
                     bound.failure_kinds.clone(),
                 ),
                 follow,
+                on_the_daemon: matches!(bound.source, MemberSource::Daemon(_)),
                 feedback_bound: DEFAULT_FEEDBACK_BOUND,
                 moves_robot: bound.marks.moves_robot(),
             });
@@ -461,8 +466,8 @@ fn feed<E: std::fmt::Display>(
 }
 
 /// How the handlers of a server reach the producers: its session, the
-/// identity it calls as, the producer bound to each target, and its fleet
-/// rules.
+/// identity it calls as, the producer bound to each target, its fleet
+/// rules, and the instance's clock.
 #[derive(Clone)]
 pub(crate) struct Route {
     pub messenger: MessengerHandle,
@@ -470,6 +475,7 @@ pub(crate) struct Route {
     /// The producer bound to the fixed target that names it.
     pub bound_producer: Arc<dyn Fn(&str) -> ProducerRef + Send + Sync>,
     pub rules: MoveRules,
+    pub clock: PeppyClock,
 }
 
 impl Route {
@@ -478,6 +484,7 @@ impl Route {
         node_runner: &Arc<NodeRunner>,
         identity: ConsumerIdentity,
         rules: MoveRules,
+        clock: PeppyClock,
     ) -> Self {
         let node_runner = Arc::clone(node_runner);
         Self {
@@ -487,6 +494,7 @@ impl Route {
                 node_runner.processor().sole_bound_producer(target).clone()
             }),
             rules,
+            clock,
         }
     }
 
@@ -497,6 +505,17 @@ impl Route {
             Recipient::Member(member) => ProducerRef::new(member.core_node, member.instance_id),
             Recipient::BoundProducer => (self.bound_producer)(target),
         }
+    }
+
+    /// The clock the bound of a goal of `task` counts on: the instance's,
+    /// which a simulation paces with the motion of its robots, or the
+    /// machine's for work of the daemon, such as a robot that joins the
+    /// stack.
+    pub(crate) fn clock_of(&self, task: &PreparedTask) -> PeppyClock {
+        if task.on_the_daemon {
+            return PeppyClock::wall();
+        }
+        self.clock.clone()
     }
 }
 
@@ -617,9 +636,10 @@ pub(crate) async fn run_task(
     let binding = task.binding.member_binding();
     let producer = route.producer_of(&task.binding.target, call.recipient);
     let (messenger, identity) = (&route.messenger, &route.identity);
+    let clock = &route.clock_of(task);
     if !task.moves_robot {
         return drive_goal(
-            task, messenger, identity, &binding, &producer, call.input, &context, None,
+            task, messenger, identity, &binding, &producer, call.input, &context, clock, None,
         )
         .await;
     }
@@ -644,6 +664,7 @@ pub(crate) async fn run_task(
         &producer,
         call.input,
         &surface,
+        clock,
         Some(marked.clone()),
     )
     .await
@@ -680,7 +701,9 @@ pub(crate) async fn run_task(
 /// of its own follows it until it ends, and a halt of the stack cancels it
 /// (see [`follow_unwaited_goal`]).
 ///
-/// The tool's bound decides how long the bridge follows the goal:
+/// The tool's bound decides how long the bridge follows the goal. It
+/// counts on `clock`, the clock the goal's work takes its time on: in a
+/// simulation, a paused clock holds the bound with the goal.
 ///
 /// - A whole-goal deadline is spent by every await from the moment the goal
 ///   is fired, never restarted: a provider that keeps sending feedback, or
@@ -691,12 +714,13 @@ pub(crate) async fn run_task(
 ///   as long as it keeps showing signs of progress, and goes at most one
 ///   window without one (see [`follow_progress`]).
 ///
-/// Under either bound, the admission of the goal is the first wait, and it
-/// is bounded too: by the whole deadline, or by one window. When it runs
-/// out, the goal fails with the admission error. The bridge has no handle
-/// on a goal whose admission it did not read: peppylib cancels the goal of
-/// a request that its provider acknowledged and did not answer in time,
-/// and a request that reached no provider started no goal.
+/// The wait for an answer of the provider counts on the machine's clock.
+/// The admission of the goal is the first: it waits as long as the whole
+/// deadline, or as one window, and when that runs out, the goal fails with
+/// the admission error. The bridge has no handle on a goal whose admission
+/// it did not read: peppylib cancels the goal of a request that its provider
+/// acknowledged and did not answer in time, and a request that reached no
+/// provider started no goal.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a distinct input, and a struct of them only moves the list"
@@ -709,49 +733,54 @@ pub(crate) async fn drive_goal(
     producer: &ProducerRef,
     input: Value,
     surface: &impl TaskSurface,
+    clock: &PeppyClock,
     keep_following: Option<MarkedGoal>,
 ) -> Result<Value, ActionExit> {
-    let started = Instant::now();
-    // Admission is the first wait under either bound: the whole deadline,
-    // or one window before the admission reply shows the goal is alive.
     let admission = match task.follow {
         GoalFollow::WholeGoal { deadline, .. } => deadline,
         GoalFollow::Progress { window } => window,
     };
-    let handle = task
-        .client
-        .fire_goal(
-            messenger,
-            identity,
-            binding,
-            producer,
-            &input,
-            task.feedback_bound,
-            admission,
-        )
-        .await
-        .map_err(failed)?;
-    if let Some(refusal) = handle.refusal() {
-        return Err(ActionExit::Refused(provider_failure(refusal)));
-    }
-    let mut goal = FollowedGoal::new(handle, messenger, keep_following);
-
-    match task.follow {
-        GoalFollow::WholeGoal {
-            deadline,
-            reports_feedback,
-        } => {
-            let remaining = || deadline.saturating_sub(started.elapsed());
-            let outcome = if reports_feedback {
-                settle_after_feedback(&mut goal, surface, &remaining).await
-            } else {
-                settle_on_result(&mut goal, surface, &remaining)
-                    .await
-                    .map_err(failed)
-            }?;
-            terminal_state(outcome)
+    let followed = async {
+        let handle = task
+            .client
+            .fire_goal(
+                messenger,
+                identity,
+                binding,
+                producer,
+                &input,
+                task.feedback_bound,
+                admission,
+            )
+            .await
+            .map_err(failed)?;
+        if let Some(refusal) = handle.refusal() {
+            return Err(ActionExit::Refused(provider_failure(refusal)));
         }
-        GoalFollow::Progress { window } => follow_progress(&mut goal, surface, window).await,
+        let mut goal = FollowedGoal::new(handle, messenger, keep_following);
+        match task.follow {
+            GoalFollow::WholeGoal {
+                deadline,
+                reports_feedback,
+            } => {
+                let outcome = if reports_feedback {
+                    settle_after_feedback(&mut goal, surface, deadline).await
+                } else {
+                    settle_on_result(&mut goal, surface).await.map_err(failed)
+                }?;
+                terminal_state(outcome)
+            }
+            GoalFollow::Progress { window } => {
+                follow_progress(&mut goal, surface, clock, window).await
+            }
+        }
+    };
+    match task.follow {
+        GoalFollow::WholeGoal { deadline, .. } => clock
+            .timeout_at(clock.monotonic() + deadline, followed)
+            .await
+            .unwrap_or_else(|Elapsed| Err(deadline_exceeded(deadline))),
+        GoalFollow::Progress { .. } => followed.await,
     }
 }
 
@@ -874,6 +903,14 @@ fn failed(error: ConsumerError) -> ActionExit {
     ActionExit::Error(error.to_string())
 }
 
+/// The failure of a goal that did not end within its whole-goal deadline.
+fn deadline_exceeded(deadline: Duration) -> ActionExit {
+    ActionExit::Error(format!(
+        "deadline exceeded: the goal did not reach a terminal state within {} ms",
+        deadline.as_millis()
+    ))
+}
+
 /// The end of a goal whose feedback overflowed `bound` unread messages.
 fn feedback_overflowed(bound: usize) -> ActionExit {
     ActionExit::Error(format!(
@@ -964,54 +1001,40 @@ async fn end_overflowed_goal(
 /// [`next_feedback_step`]), the next one read once the client took it,
 /// until the provider closes the stream at the terminal result (or
 /// disappears), then the result reply decides the outcome. A stream that
-/// overflows fails the goal (see [`end_overflowed_goal`]).
+/// overflows fails the goal (see [`end_overflowed_goal`]), its end read
+/// within `deadline` of the machine's clock.
 async fn settle_after_feedback(
     goal: &mut FollowedGoal<'_>,
     surface: &impl TaskSurface,
-    remaining: &impl Fn() -> Duration,
+    deadline: Duration,
 ) -> Result<GoalOutcome, ActionExit> {
-    let mut cancel_pending = false;
-    let mut cancel_forwarded = false;
-    // Armed once: the deadline bounds the whole goal, so no message moves
-    // it.
-    let expiry = tokio::time::sleep(remaining());
-    let mut expiry = std::pin::pin!(expiry);
     loop {
-        if cancel_pending {
-            cancel_pending = false;
-            cancel_forwarded = true;
-            let _ = goal.cancel(remaining()).await;
-        }
         tokio::select! {
-            () = &mut expiry => break,
-            () = surface.cancel_requested(), if !cancel_forwarded => {
-                cancel_pending = true;
+            () = surface.cancel_requested(), if !goal.cancel_sent => {
+                let _ = goal.cancel(ANSWER_BOUND).await;
             }
             step = goal.next_feedback_step() => match step {
-                FeedbackStep::Message(message) => tokio::select! {
-                    () = surface.report_feedback(message) => {}
-                    () = &mut expiry => break,
-                },
+                FeedbackStep::Message(message) => surface.report_feedback(message).await,
                 FeedbackStep::Skipped => {}
                 FeedbackStep::Ended => break,
                 FeedbackStep::Overflowed { bound } => {
-                    return Err(end_overflowed_goal(goal, bound, remaining()).await);
+                    return Err(end_overflowed_goal(goal, bound, deadline).await);
                 }
             }
         }
     }
-    goal.result(remaining()).await.map_err(failed)
+    settle_on_result(goal, surface).await.map_err(failed)
 }
 
-/// Settles a goal on a feedback-less action under a whole-goal deadline:
-/// its stream carries nothing, not even a close at the terminal result, so
-/// the result request is parked on the provider from the start and its
-/// reply decides the outcome. The request stays parked while a cancel is
+/// Settles a goal under a whole-goal deadline on its result reply: the
+/// result request is parked on the provider (see [`goal_end`]) and its
+/// reply decides the outcome. A feedback-less action's stream carries
+/// nothing, not even a close at the terminal result, so its goal settles
+/// here from the start. The request stays parked while a cancel is
 /// forwarded; the provider settling the goal cancelled is what answers it.
 async fn settle_on_result(
     goal: &mut FollowedGoal<'_>,
     surface: &impl TaskSurface,
-    remaining: &impl Fn() -> Duration,
 ) -> Result<GoalOutcome, ConsumerError> {
     let FollowedGoal {
         handle,
@@ -1025,52 +1048,51 @@ async fn settle_on_result(
         .as_ref()
         .expect("the follow holds its goal until it drops");
     let messenger = *messenger;
-    let result = handle.result(messenger, remaining());
-    let mut result = std::pin::pin!(result);
-    let mut cancel_forwarded = false;
+    let mut end = std::pin::pin!(goal_end(handle, messenger));
     loop {
         tokio::select! {
-            outcome = &mut result => {
+            outcome = &mut end => {
                 if outcome.is_ok() {
                     stop_cancel.disarm();
                     *end_read = true;
                 }
                 return outcome;
             }
-            () = surface.cancel_requested(), if !cancel_forwarded => {
-                cancel_forwarded = true;
+            () = surface.cancel_requested(), if !*cancel_sent => {
                 stop_cancel.disarm();
                 *cancel_sent = true;
-                let _ = handle.cancel(messenger, remaining()).await;
+                let _ = handle.cancel(messenger, ANSWER_BOUND).await;
             }
         }
     }
 }
 
 /// The time since a progress-bound goal last showed a sign of progress,
-/// which may last one window at most.
-pub(crate) struct Silence {
+/// which may last one window of `clock` at most.
+pub(crate) struct Silence<'c> {
+    clock: &'c PeppyClock,
     window: Duration,
-    expiry: Pin<Box<Sleep>>,
+    end: Instant,
 }
 
-impl Silence {
+impl<'c> Silence<'c> {
     /// A silence that starts now.
-    pub(crate) fn new(window: Duration) -> Self {
+    pub(crate) fn new(clock: &'c PeppyClock, window: Duration) -> Self {
         Self {
+            clock,
             window,
-            expiry: Box::pin(tokio::time::sleep(window)),
+            end: clock.monotonic() + window,
         }
     }
 
     /// A sign of progress ends the silence: the next window starts now.
     pub(crate) fn restart(&mut self) {
-        self.expiry.as_mut().reset(Instant::now() + self.window);
+        self.end = self.clock.monotonic() + self.window;
     }
 
     /// Resolves once the silence has lasted a whole window.
-    pub(crate) async fn lasted_a_window(&mut self) {
-        self.expiry.as_mut().await;
+    pub(crate) async fn lasted_a_window(&self) {
+        self.clock.sleep_until(self.end).await;
     }
 }
 
@@ -1133,7 +1155,7 @@ fn after_cancel(
 
 /// Sends the provider the bridge's one cancel of the goal, for its client,
 /// and reads its reply (see [`after_cancel`]). The round trip is bounded by
-/// one window.
+/// one window of the machine's clock.
 async fn cancel_goal(
     goal: &mut FollowedGoal<'_>,
     window: Duration,
@@ -1142,40 +1164,41 @@ async fn cancel_goal(
     after_cancel(reply, goal.goal_id())
 }
 
-/// Follows a goal bounded by its progress, `window` at a time. The signs of
-/// progress are the admission reply (the goal is admitted when this
-/// starts), each feedback message, and the end of the feedback stream;
-/// each one starts a new window, and the result request after the end of
-/// the stream gets one window of its own. The window restarts on progress
-/// only, never on a timer, so a provider that stops moving is caught
-/// whatever it did before. A feedback message that does not convert is
-/// still one the provider sent for the goal: it starts a new window, and
-/// the client is not shown it. The next message is read once the client
-/// took the one before, and a message that arrived meanwhile is progress
-/// all the same (see [`next_turn`]).
+/// Follows a goal bounded by its progress, `window` of `clock` at a time.
+/// The signs of progress are the admission reply (the goal is admitted when
+/// this starts), each feedback message, and the end of the feedback stream.
+/// The admission and each message start a new window; the goal ended with
+/// its stream, and the request of its result waits as long as one window on
+/// the machine's clock. The window restarts on progress only, never on a
+/// timer, so a provider that stops moving is caught whatever it did before.
+/// A feedback message that does not convert is still one the provider sent
+/// for the goal: it starts a new window, and the client is not shown it. The
+/// next message is read once the client took the one before, and a message
+/// that arrived meanwhile is progress all the same (see [`next_turn`]).
 ///
 /// When a window goes by without a sign of progress, the follow ends with
 /// a failure that says so (see [`went_silent`]), and the provider gets the
 /// bridge's cancel as the follow ends. The bridge sends the provider one
 /// cancel at most: when its client cancels, the bridge sends it and keeps
 /// following the goal under the same rule to learn how it ended. The
-/// cancel round trip is bounded by one window while the silence keeps
-/// running: a cancel acknowledgement is no progress of the goal. The reply
-/// to the cancel is read (see [`after_cancel`]): a goal that had already
-/// ended has its result read at once, since the end of its stream is the
-/// one sign that did not come through. A stream that overflows fails the
-/// goal (see [`end_overflowed_goal`]), the end of the goal read within one
-/// window.
+/// cancel round trip is bounded by one window of the machine's clock while
+/// the silence keeps running: a cancel acknowledgement is no progress of the
+/// goal. The reply to the cancel is read (see [`after_cancel`]): a goal that
+/// had already ended has its result read at once, since the end of its
+/// stream is the one sign that did not come through. A stream that overflows
+/// fails the goal (see [`end_overflowed_goal`]), the end of the goal read
+/// within one window of the machine's clock.
 async fn follow_progress(
     goal: &mut FollowedGoal<'_>,
     surface: &impl TaskSurface,
+    clock: &PeppyClock,
     window: Duration,
 ) -> Result<Value, ActionExit> {
-    let mut silence = Silence::new(window);
+    let mut silence = Silence::new(clock, window);
     let mut cancel_sent = false;
     loop {
         let feedback = goal.next_feedback_step();
-        match next_turn(&mut silence, surface, !cancel_sent, feedback).await {
+        match next_turn(&silence, surface, !cancel_sent, feedback).await {
             Turn::CancelRequested => {
                 cancel_sent = true;
                 match cancel_goal(goal, window).await? {
@@ -1225,7 +1248,7 @@ enum Turn {
 /// silence. Taking the silence last cannot hide a stall, because a stream
 /// that is always ready is progress.
 async fn next_turn(
-    silence: &mut Silence,
+    silence: &Silence<'_>,
     surface: &impl TaskSurface,
     watch_cancel: bool,
     feedback: impl Future<Output = FeedbackStep>,

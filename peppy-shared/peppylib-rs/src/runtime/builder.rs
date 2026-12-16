@@ -733,8 +733,7 @@ where
             // daemon's: the window the daemon waits before SIGKILL on stop
             // paths, and the only bound at all on the daemon-death path, where
             // nothing is left to force-kill us.
-            converge_on_shutdown(&node_runner, &cancellation_token).await;
-            run_result
+            converge_on_shutdown(&node_runner, &cancellation_token, run_result).await
         })
     }
 
@@ -794,19 +793,32 @@ where
         // Same convergence as daemon mode, with the built-in default grace
         // window, since there is no daemon to resolve it from.
         info!("Shutting down...");
-        converge_on_shutdown(&node_runner, &cancellation_token).await;
-        run_result
+        converge_on_shutdown(&node_runner, &cancellation_token, run_result).await
     }
 }
 
-/// The shutdown step that ends every run, in daemon and in standalone mode.
-/// Cancels the token (idempotent) so user tasks observe shutdown, then awaits
-/// the registered cleanup bounded by the processor's shutdown grace.
-async fn converge_on_shutdown(node_runner: &NodeRunner, cancellation_token: &CancellationToken) {
+/// The shutdown step that ends every run, in daemon mode, in standalone mode
+/// and under the test harness.
+/// Cancels the token (idempotent) so user tasks observe shutdown, awaits the
+/// registered cleanup bounded by the processor's shutdown grace, then answers
+/// what the run ends with: see [`run_outcome`].
+pub(crate) async fn converge_on_shutdown(
+    node_runner: &NodeRunner,
+    cancellation_token: &CancellationToken,
+    run_result: Result<()>,
+) -> Result<()> {
     cancellation_token.cancel();
     node_runner
         .run_shutdown_hooks(node_runner.processor().shutdown_grace())
         .await;
+    run_outcome(run_result, node_runner.take_failure())
+}
+
+/// What a run ends with: the run's own error first, else the `failure` a task
+/// of the runtime ended the node with, else success.
+fn run_outcome(run_result: Result<()>, failure: Option<Error>) -> Result<()> {
+    run_result?;
+    failure.map_or(Ok(()), Err)
 }
 
 /// Bridges process signals into the runtime's cancellation token so every stop
@@ -1150,6 +1162,31 @@ mod tests {
             services.last(),
             Some(&NODE_READY_SERVICE),
             "ready is answered last: {services:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_ends_with_its_own_error_first_then_the_failure_its_runtime_raised() {
+        let failure = || {
+            Some(Error::ClockTicksEnded {
+                domain: "robot@machine".to_string(),
+                publisher: "simulator".to_string(),
+            })
+        };
+        run_outcome(Ok(()), None).expect("a run with no failure succeeds");
+        assert!(
+            matches!(
+                run_outcome(Ok(()), failure()),
+                Err(Error::ClockTicksEnded { .. })
+            ),
+            "a raised failure ends a run that returned"
+        );
+        assert!(
+            matches!(
+                run_outcome(Err(Error::ServiceRequestStreamClosed), failure()),
+                Err(Error::ServiceRequestStreamClosed)
+            ),
+            "the run's own error comes first"
         );
     }
 }

@@ -45,6 +45,8 @@ peppylib = { workspace = true, features = ["testing"] }
 # speak plain HTTP, but `jsonschema` turns on reqwest's TLS without a crypto
 # provider, and a client builds only with one: `rustls` brings the default.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# The manifest of the instance whose simulated clock the bridge tests tick.
+tempfile = "3"
 # `test-util`: the bridge tests run the bridge on a paused clock that only
 # the test advances.
 tokio = { version = "1", features = ["sync", "test-util"] }

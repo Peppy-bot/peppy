@@ -466,6 +466,41 @@ async def test_harness_core_shutdown_propagates_setup_error(tmp_path):
             await harness.shutdown()
 
 
+class _NodeThatTheRuntimeEnded:
+    """Stands in for the runner of a node whose clock stopped ticking while it
+    ran: the runtime ends a node, and Python has no call that does."""
+
+    def cancellation_token(self):
+        return types.SimpleNamespace(cancel=lambda: None)
+
+    def shutdown_grace_secs(self):
+        return 5.0
+
+    async def run_shutdown_hooks(self, grace_secs):
+        pass
+
+    def raise_failure(self):
+        raise RuntimeError("the ticks ended")
+
+
+@pytest.mark.asyncio
+async def test_harness_core_shutdown_raises_the_failure_that_ended_the_node():
+    """``shutdown()`` raises what a run of the node raises: the error of its
+    setup first, else the failure that ended the node while it ran, so a test
+    whose clock stopped ticking fails. Mirrors the Rust test."""
+
+    async def setup():
+        pass
+
+    async def failing_setup():
+        raise RuntimeError("setup boom")
+
+    for ran, error in [(setup, "the ticks ended"), (failing_setup, "setup boom")]:
+        harness = HarnessCore(_NodeThatTheRuntimeEnded(), asyncio.create_task(ran()))
+        with pytest.raises(RuntimeError, match=error):
+            await harness.shutdown()
+
+
 @pytest.mark.asyncio
 async def test_each_session_of_a_harness_has_the_harness_drop_wait(tmp_path):
     """Every session of a harness opens with the harness wait of a message
@@ -643,9 +678,9 @@ async def test_mock_clock_wall_serves_synchronize_ticks_and_scripted_skew(tmp_pa
 @pytest.mark.asyncio
 async def test_mock_clock_consumer_drives_the_nodes_own_clock(tmp_path):
     """A node booted onto the harness's simulated domain reads nothing until
-    the test supplies an instant, then reads exactly what it supplied. The
-    ``clock`` service keeps answering from wall time, which is what a daemon
-    serves whatever its instances read."""
+    the test supplies an instant, and reads exactly what it supplied once
+    ``tick`` returns. The ``clock`` service keeps answering from wall time,
+    which is what a daemon serves whatever its instances read."""
     from peppylib import clock as peppy_clock
 
     async with await EphemeralRouter.start() as router:
@@ -662,32 +697,22 @@ async def test_mock_clock_consumer_drives_the_nodes_own_clock(tmp_path):
             sync = await peppy_clock.synchronize(node_runner, response_timeout_secs=5.0)
             assert sync.raw.server_recv_time > 0
 
+            with pytest.raises(RuntimeError, match="attach"):
+                await clock.tick(1)
+            await clock.attach(node_runner)
+
             node_clock = await peppy_clock.for_node(node_runner)
             with pytest.raises(RuntimeError):
                 node_clock.now_ns()
 
             sim_ns = 42_000_000_000
             await clock.tick(sim_ns)
-
-            # Wait on observation, not on a fixed delay.
-            deadline = asyncio.get_running_loop().time() + 10.0
-            while True:
-                try:
-                    assert node_clock.now_ns() == sim_ns
-                    break
-                except RuntimeError:
-                    # `from None`: "clock not ready" is the expected state
-                    # while waiting, so chaining it onto the deadline failure
-                    # only buries the message that matters.
-                    if asyncio.get_running_loop().time() >= deadline:
-                        raise AssertionError(
-                            "the tick never reached PeppyClock"
-                        ) from None
-                    await asyncio.sleep(0.01)
+            assert node_clock.now_ns() == sim_ns
 
             # `0` is the wire's not-ready sentinel; ticking it stores the
             # clamped 1.
             await clock.tick(0)
+            assert node_clock.now_ns() == 1
         finally:
             await clock.close()
             del node_runner
@@ -721,6 +746,40 @@ async def test_mock_clock_publisher_leaves_the_domain_to_the_node(tmp_path):
 
             with pytest.raises(RuntimeError, match="consumer"):
                 await clock.tick(1)
+        finally:
+            await clock.close()
+            del node_runner
+            gc.collect()
+
+
+class _UnreadClock:
+    """An instance's clock that never reads a tick."""
+
+    async def next_tick(self) -> int:
+        await asyncio.Event().wait()
+        raise AssertionError("an event nothing sets never fires")
+
+
+@pytest.mark.asyncio
+async def test_mock_clock_tick_fails_loudly_when_the_node_never_reads_it(
+    tmp_path, monkeypatch
+):
+    """A tick the instance's clock does not read within the readiness bound is a
+    wiring bug, raised with the tick it lost."""
+    monkeypatch.setattr(peppy_testing, "READINESS_TIMEOUT", 0.01)
+    async with await EphemeralRouter.start() as router:
+        clock_handle = await router.connect()
+        clock = await MockClock.start(
+            clock_handle, STANDALONE_CORE_NODE, MOCK_CLOCK_INSTANCE_ID, "consumer"
+        )
+        node_runner = await _standalone_node_runner(router, tmp_path, clock.binding())
+        try:
+            # The instance's clock subscribes to the domain, so the publish finds
+            # its reader; the stand-in then reads nothing.
+            await clock.attach(node_runner)
+            monkeypatch.setattr(clock, "_node_clock", _UnreadClock())
+            with pytest.raises(RuntimeError, match="did not read the tick 7"):
+                await clock.tick(7)
         finally:
             await clock.close()
             del node_runner

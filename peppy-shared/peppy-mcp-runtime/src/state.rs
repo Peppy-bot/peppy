@@ -15,7 +15,7 @@
 //! topic that stays silent that long answers as a read of the stored
 //! snapshot does.
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Reading};
 use crate::error::PublishError;
 use crate::representation::{SnapshotContent, apply_content_policies};
 use peppy_mcp_catalog::ResourceEntry;
@@ -39,13 +39,14 @@ pub(crate) enum CatalogEvent {
 pub(crate) struct Snapshot {
     /// The content a read serves, after representation and size policies.
     pub(crate) content: SnapshotContent,
-    pub(crate) taken_at_nanos: u64,
+    pub(crate) taken_at: Reading,
 }
 
 /// Why a read cannot serve a snapshot right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReadRefusal {
-    /// Nothing has been published since the server started.
+    /// Nothing has been published since the server started, or since the
+    /// clock last stepped back.
     Unavailable,
     /// The stored snapshot is older than the freshness policy allows.
     Stale { age_ms: u64, max_age_ms: u64 },
@@ -66,7 +67,7 @@ pub(crate) struct ResourceState {
     /// Minimum nanoseconds between admitted messages, from `update.max_hz`.
     min_interval_nanos: u64,
     /// When the gate last admitted a message by the interval.
-    gate: Mutex<Option<u64>>,
+    gate: Mutex<Option<Reading>>,
     snapshot: RwLock<Option<Snapshot>>,
     /// How many readers wait for the next message: while any does, the
     /// gate admits it whatever the interval.
@@ -119,14 +120,13 @@ impl ResourceState {
 
     /// What admits a message now, if anything: the interval, or a waiting
     /// reader with no message already on its way.
-    fn admit(&self, now_nanos: u64) -> Option<Admission> {
+    fn admit(&self, now: Reading) -> Option<Admission> {
         let mut gate = self.gate.lock().expect("gate lock is never poisoned");
-        let interval_passed = match *gate {
-            Some(last_admit) => now_nanos.saturating_sub(last_admit) >= self.min_interval_nanos,
-            None => true,
-        };
+        let interval_passed = gate
+            .and_then(|last_admit| now.nanos_since(last_admit))
+            .is_none_or(|passed| passed >= self.min_interval_nanos);
         if interval_passed {
-            *gate = Some(now_nanos);
+            *gate = Some(now);
             return Some(Admission::Interval);
         }
         if self.waiting.load(Ordering::SeqCst) > 0
@@ -152,7 +152,7 @@ impl ResourceState {
     /// refused at once: the stored snapshot must pass the freshness policy
     /// before the wait, and again after it.
     pub(crate) async fn next_snapshot(&self, clock: &Clock) -> Result<SnapshotView, ReadRefusal> {
-        self.check_fresh(clock.now_nanos())?;
+        self.check_fresh(clock.now())?;
         let max_wait = Duration::from_millis(self.entry.policies.freshness.max_age_ms.get());
         // The interest is registered before the count opens the gate, so a
         // message admitted for this reader cannot be stored before the
@@ -163,42 +163,43 @@ impl ResourceState {
         let reader = WaitingReader::register(&self.waiting);
         let _ = tokio::time::timeout(max_wait, arrived).await;
         drop(reader);
-        self.snapshot_for_read(clock.now_nanos())
+        self.snapshot_for_read(clock.now())
     }
 
-    pub(crate) fn snapshot_for_read(&self, now_nanos: u64) -> Result<SnapshotView, ReadRefusal> {
+    pub(crate) fn snapshot_for_read(&self, now: Reading) -> Result<SnapshotView, ReadRefusal> {
         let snapshot = self
             .snapshot
             .read()
             .expect("snapshot lock is never poisoned");
-        let (snapshot, remaining_fresh_ms) = self.fresh(snapshot.as_ref(), now_nanos)?;
+        let (snapshot, remaining_fresh_ms) = self.fresh(snapshot.as_ref(), now)?;
         Ok(SnapshotView {
             content: snapshot.content.clone(),
             remaining_fresh_ms,
         })
     }
 
-    /// Whether the stored snapshot passes the freshness policy at
-    /// `now_nanos`, copying nothing.
-    fn check_fresh(&self, now_nanos: u64) -> Result<(), ReadRefusal> {
+    /// Whether the stored snapshot passes the freshness policy at `now`,
+    /// copying nothing.
+    fn check_fresh(&self, now: Reading) -> Result<(), ReadRefusal> {
         let snapshot = self
             .snapshot
             .read()
             .expect("snapshot lock is never poisoned");
-        self.fresh(snapshot.as_ref(), now_nanos).map(|_| ())
+        self.fresh(snapshot.as_ref(), now).map(|_| ())
     }
 
-    /// The stored snapshot and how long it stays fresh from `now_nanos`, or
-    /// the refusal of a resource with no snapshot or with a stale one.
+    /// The stored snapshot and how long it stays fresh from `now`, or the
+    /// refusal of a resource with no snapshot or with a stale one. A snapshot
+    /// from before the clock stepped back counts as none.
     fn fresh<'a>(
         &self,
         snapshot: Option<&'a Snapshot>,
-        now_nanos: u64,
+        now: Reading,
     ) -> Result<(&'a Snapshot, u64), ReadRefusal> {
-        let Some(snapshot) = snapshot else {
-            return Err(ReadRefusal::Unavailable);
-        };
-        let age_ms = now_nanos.saturating_sub(snapshot.taken_at_nanos) / 1_000_000;
+        let (snapshot, age_nanos) = snapshot
+            .and_then(|snapshot| Some((snapshot, now.nanos_since(snapshot.taken_at)?)))
+            .ok_or(ReadRefusal::Unavailable)?;
+        let age_ms = age_nanos / 1_000_000;
         let max_age_ms = self.entry.policies.freshness.max_age_ms.get();
         if age_ms > max_age_ms {
             return Err(ReadRefusal::Stale { age_ms, max_age_ms });
@@ -213,7 +214,7 @@ impl ResourceState {
 /// is dropped: published, or given up on a message that does not decode.
 #[derive(Debug)]
 pub struct AdmitToken {
-    taken_at_nanos: u64,
+    taken_at: Reading,
     /// The message held for the readers until the token is dropped; none
     /// for a message the interval admitted.
     for_readers: Option<ReaderMessage>,
@@ -265,13 +266,13 @@ impl ResourceIngest {
     /// body: a `None` means the message is dropped by `max_hz` and no
     /// decode or transcode cost should be paid for it.
     pub fn admit(&self) -> Option<AdmitToken> {
-        let now_nanos = self.clock.now_nanos();
-        let for_readers = match self.state.admit(now_nanos)? {
+        let taken_at = self.clock.now();
+        let for_readers = match self.state.admit(taken_at)? {
             Admission::Interval => None,
             Admission::Reader => Some(ReaderMessage(Arc::clone(&self.state))),
         };
         Some(AdmitToken {
-            taken_at_nanos: now_nanos,
+            taken_at,
             for_readers,
         })
     }
@@ -289,7 +290,7 @@ impl ResourceIngest {
         let content = apply_content_policies(self.state.entry.policies.content(), value)?;
         self.state.store(Snapshot {
             content,
-            taken_at_nanos: token.taken_at_nanos,
+            taken_at: token.taken_at,
         });
         if token.for_readers.is_none() {
             // Send fails only when nobody listens, which is fine.
@@ -309,7 +310,7 @@ impl ResourceIngest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::test_support::{MS, manual_clock};
+    use crate::clock::test_support::{MS, manual_clock_that_steps_back};
     use serde_json::json;
     use std::assert_matches;
     use std::sync::atomic::AtomicU64;
@@ -344,14 +345,23 @@ mod tests {
 
     /// An ingest of `entry` on a clock the test advances by hand.
     fn ingest_of(entry: ResourceEntry) -> (ResourceIngest, Arc<AtomicU64>) {
-        let (clock, nanos) = manual_clock();
+        let (ingest, nanos, _steps_back) = ingest_that_steps_back(entry);
+        (ingest, nanos)
+    }
+
+    /// An ingest of `entry` on a clock the test advances and steps back by
+    /// hand.
+    fn ingest_that_steps_back(
+        entry: ResourceEntry,
+    ) -> (ResourceIngest, Arc<AtomicU64>, Arc<AtomicU64>) {
+        let (clock, nanos, steps_back) = manual_clock_that_steps_back();
         let (events, _) = broadcast::channel(16);
         let ingest = ResourceIngest {
             state: Arc::new(ResourceState::new(entry)),
             events,
             clock,
         };
-        (ingest, nanos)
+        (ingest, nanos, steps_back)
     }
 
     fn ingest_with_clock() -> (ResourceIngest, Arc<AtomicU64>) {
@@ -380,7 +390,7 @@ mod tests {
     fn reads_report_unavailable_then_fresh_then_stale() {
         let (ingest, nanos) = ingest_with_clock();
         assert_matches!(
-            ingest.state.snapshot_for_read(0),
+            ingest.state.snapshot_for_read(ingest.clock.now()),
             Err(ReadRefusal::Unavailable),
             "nothing published yet"
         );
@@ -393,7 +403,7 @@ mod tests {
         nanos.store(1_500 * MS, Ordering::SeqCst);
         let view = ingest
             .state
-            .snapshot_for_read(nanos.load(Ordering::SeqCst))
+            .snapshot_for_read(ingest.clock.now())
             .expect("1500 ms old is within max_age_ms 2000");
         assert_eq!(view.content.document, "{\"battery\":87}");
         assert_eq!(view.remaining_fresh_ms, 500);
@@ -401,7 +411,7 @@ mod tests {
         nanos.store(2_001 * MS, Ordering::SeqCst);
         let refusal = ingest
             .state
-            .snapshot_for_read(nanos.load(Ordering::SeqCst))
+            .snapshot_for_read(ingest.clock.now())
             .expect_err("2001 ms old exceeds max_age_ms 2000");
         assert_eq!(
             refusal,
@@ -420,7 +430,10 @@ mod tests {
         ingest
             .publish(token, json!({ "battery": 1 }))
             .expect("publishes");
-        let view = ingest.state.snapshot_for_read(600 * MS).expect("fresh");
+        let view = ingest
+            .state
+            .snapshot_for_read(ingest.clock.now())
+            .expect("fresh");
         assert_eq!(
             view.remaining_fresh_ms, 1400,
             "age counts from the admit at t=0"
@@ -449,7 +462,7 @@ mod tests {
 
         let view = ingest
             .state
-            .snapshot_for_read(500 * MS)
+            .snapshot_for_read(ingest.clock.now())
             .expect("previous snapshot serves");
         assert_eq!(view.content.document, "{\"status\":\"ok\"}");
     }
@@ -617,6 +630,66 @@ mod tests {
             ingest.state.next_snapshot(&ingest.clock).await,
             Err(ReadRefusal::Stale { .. })
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reset_drops_the_snapshot_and_admits_the_next_message_at_once() {
+        let (ingest, nanos, steps_back) = ingest_that_steps_back(status_entry());
+        let token = ingest.admit().expect("gate open");
+        ingest
+            .publish(token, json!({ "battery": 1 }))
+            .expect("publishes");
+        nanos.store(100 * MS, Ordering::SeqCst);
+        // The simulation resets and pauses: its time stands still from here.
+        steps_back.store(1, Ordering::SeqCst);
+        assert_matches!(
+            ingest.state.next_snapshot(&ingest.clock).await,
+            Err(ReadRefusal::Unavailable)
+        );
+        let token = ingest
+            .admit()
+            .expect("the interval of 500 ms ended with the reset");
+        ingest
+            .publish(token, json!({ "battery": 2 }))
+            .expect("publishes");
+        let view = ingest
+            .state
+            .snapshot_for_read(ingest.clock.now())
+            .expect("the message after the reset is fresh");
+        assert_eq!(view.content.document, "{\"battery\":2}");
+        assert_eq!(view.remaining_fresh_ms, 2000);
+    }
+
+    #[test]
+    fn a_message_admitted_before_a_reset_and_published_after_it_serves_no_read() {
+        let (ingest, _nanos, steps_back) = ingest_that_steps_back(status_entry());
+        let token = ingest.admit().expect("gate open");
+        steps_back.store(1, Ordering::SeqCst);
+        ingest
+            .publish(token, json!({ "battery": 1 }))
+            .expect("publishes");
+        assert_matches!(
+            ingest.state.snapshot_for_read(ingest.clock.now()),
+            Err(ReadRefusal::Unavailable)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_keeps_the_snapshot_fresh() {
+        let (ingest, nanos) = ingest_with_clock();
+        let token = ingest.admit().expect("gate open");
+        ingest
+            .publish(token, json!({ "battery": 1 }))
+            .expect("publishes");
+        nanos.store(1_500 * MS, Ordering::SeqCst);
+        // The simulation's time stands still while the machine's passes.
+        tokio::time::advance(Duration::from_hours(1)).await;
+        let view = ingest
+            .state
+            .next_snapshot(&ingest.clock)
+            .await
+            .expect("the snapshot is as fresh as when the pause began");
+        assert_eq!(view.remaining_fresh_ms, 500);
     }
 
     #[test]

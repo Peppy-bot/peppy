@@ -18,6 +18,7 @@ use peppy_codec::MessageCodec;
 use peppy_codec::contract::PeppyContractParser;
 use peppy_mcp_catalog::{ResolvedContract, build_exposure_bundle};
 use peppy_mcp_runtime::{ActionContext, ExposureServer, ToolCall};
+use peppylib::clock::PeppyClock;
 use peppylib::messaging::Failure;
 use peppylib::testing::{MockActionServerCore, MockPendingGoal, READINESS_TIMEOUT};
 use peppylib::types::Payload;
@@ -188,6 +189,7 @@ impl Endpoint {
                             &producer,
                             call.input,
                             &context,
+                            &PeppyClock::wall(),
                             None,
                         )
                         .await

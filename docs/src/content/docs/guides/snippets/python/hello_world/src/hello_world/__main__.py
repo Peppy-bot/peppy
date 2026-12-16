@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from peppygen import NodeBuilder, NodeRunner
+from peppygen import NodeBuilder, NodeRunner, clock
 from peppygen.emitted_topics import message_stream
 from peppygen.parameters import Parameters
 
@@ -16,8 +16,10 @@ async def emit_hello_world_loop(node_runner: NodeRunner):
         logger.exception("Failed to declare message_stream publisher")
         return
 
+    steps = (await clock.init(node_runner)).steps(3.0)
     counter = 0
     while True:
+        await steps.next_step()
         counter += 1
         message = f"hello world count {counter}"
         print(message, flush=True)
@@ -25,7 +27,6 @@ async def emit_hello_world_loop(node_runner: NodeRunner):
             await publisher.publish(message_stream.build_message(message))
         except Exception:
             logger.exception("Failed to publish hello world")
-        await asyncio.sleep(3)
 
 
 async def setup(params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:

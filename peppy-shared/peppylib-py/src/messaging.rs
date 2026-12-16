@@ -142,7 +142,8 @@ pub(crate) fn to_py_err(err: PeppyError) -> PyErr {
         | PeppyError::EndpointAlreadyAnnounced { .. }
         | PeppyError::EndpointsSealed { .. }
         | PeppyError::InvalidEndpointBinding { .. }
-        | PeppyError::EndpointNotAnnounced { .. } => PyValueError::new_err(err.to_string()),
+        | PeppyError::EndpointNotAnnounced { .. }
+        | PeppyError::ZeroPeriod(_) => PyValueError::new_err(err.to_string()),
         PeppyError::ServiceUnreachable { .. }
         | PeppyError::ActionResultUnreachable { .. }
         | PeppyError::ActionFeedbackProducerGone { .. } => {

@@ -6,6 +6,7 @@ use config::runtime::{
 };
 use core_node_api::encoding::{ClockResponse, ClockTick};
 use core_node_api::{ServiceId, TopicId, names};
+use futures::FutureExt;
 use peppylib::clock;
 use peppylib::messaging::{MessengerHandle, SenderTarget, TopicBuffer, TopicMessenger};
 use peppylib::testing::EphemeralRouter;
@@ -169,17 +170,28 @@ async fn publish_domain_tick(
     routed
 }
 
-/// Reads `now_ns` until it answers or the budget runs out: the feeder task
-/// caches a tick a moment after the wire delivers it.
-async fn wait_for_now_ns(clock: &clock::PeppyClock) -> Option<u64> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(now) = clock.now_ns() {
-            return Some(now);
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    None
+/// How long a test waits for the instance's clock to read a tick it published:
+/// the bound prices the failure path, never the happy path.
+const DELIVERY: Duration = Duration::from_secs(5);
+
+/// The next step of `steps`, which the ticks read so far make due.
+async fn next_step(steps: &mut clock::Steps) -> clock::Step {
+    tokio::time::timeout(DELIVERY, steps.next_step())
+        .await
+        .expect("the ticks read so far make the step due")
+}
+
+/// Publishes the tick `time_ns` as the domain's source and waits until
+/// `clock` has read it.
+async fn publish_and_read(observer: &MessengerHandle, clock: &mut clock::PeppyClock, time_ns: u64) {
+    assert!(
+        publish_domain_tick(observer, &domain(1), time_ns).await,
+        "the consumer's subscription must be routed before the tick goes out"
+    );
+    let read = tokio::time::timeout(DELIVERY, clock.next_tick())
+        .await
+        .expect("the consumer reads the tick");
+    assert_eq!(read, time_ns);
 }
 
 /// A consumer reads the instants its domain's publisher supplies, and reads
@@ -201,11 +213,69 @@ async fn a_consumer_reads_the_ticks_of_its_domain() {
         "the consumer's subscription must be routed before the tick goes out"
     );
 
+    tokio::time::timeout(DELIVERY, clock.started())
+        .await
+        .expect("the first tick starts the consumer's clock");
     assert_eq!(
-        wait_for_now_ns(&clock).await,
-        Some(SIM_NS),
+        clock.now_ns().expect("started"),
+        SIM_NS,
         "the consumer reads the instant its publisher supplied"
     );
+}
+
+/// A publisher that restarts and resets its time does not strand the waits
+/// of its consumers: the reset is a step back that passes no time, and the
+/// time the restarted publisher passes counts on from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_consumers_waits_resume_across_a_publisher_that_restarts_and_resets_its_time() {
+    const SECOND_NS: u64 = 1_000_000_000;
+    const BEFORE_RESTART_NS: u64 = 100 * SECOND_NS;
+    const AFTER_RESTART_NS: u64 = SECOND_NS;
+    let (router, _dir, runner, observer) =
+        start_router_and_runner_with_clock(ClockBinding::consumer(domain(1), source_ref())).await;
+    let mut clock = clock::for_node(&runner).await.expect("build the clock");
+
+    publish_and_read(&observer, &mut clock, BEFORE_RESTART_NS).await;
+    let start = clock.monotonic();
+    let deadline = start + Duration::from_secs(3);
+    let mut steps = clock
+        .steps(Duration::from_secs(1))
+        .expect("a period longer than zero");
+    publish_and_read(&observer, &mut clock, BEFORE_RESTART_NS + SECOND_NS).await;
+    assert_eq!(
+        next_step(&mut steps).await.at,
+        start + Duration::from_secs(1)
+    );
+
+    // The publisher's session ends; its restart publishes from a reset time.
+    drop(observer);
+    let restarted = router
+        .connect()
+        .await
+        .expect("the restarted publisher's session");
+    publish_and_read(&restarted, &mut clock, AFTER_RESTART_NS).await;
+    assert_eq!(clock.steps_back(), 1);
+    assert_eq!(clock.monotonic(), start + Duration::from_secs(1));
+
+    publish_and_read(&restarted, &mut clock, AFTER_RESTART_NS + SECOND_NS).await;
+    assert_eq!(
+        next_step(&mut steps).await,
+        clock::Step {
+            at: start + Duration::from_secs(2),
+            late: Duration::ZERO,
+        }
+    );
+    let sleeper = clock.clone();
+    let mut sleep = Box::pin(sleeper.sleep_until(deadline));
+    assert!(
+        (&mut sleep).now_or_never().is_none(),
+        "two of the three seconds have passed"
+    );
+    publish_and_read(&restarted, &mut clock, AFTER_RESTART_NS + 2 * SECOND_NS).await;
+    sleep
+        .now_or_never()
+        .expect("the third second passed after the restart");
+    assert_eq!(next_step(&mut steps).await.at, deadline);
 }
 
 /// Reusing a domain name mints a new lifetime, and a consumer left on the old
@@ -230,8 +300,9 @@ async fn a_consumer_of_an_earlier_lifetime_reads_nothing_from_the_replacement() 
 }
 
 /// The instance a domain names supplies its time: it reads back what it
-/// committed before anything returns through the transport, and its domain
-/// carries that same instant to whoever reads it.
+/// committed before anything returns through the transport, its own waits
+/// resolve as it commits, and its domain carries that same instant to
+/// whoever reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_publisher_reads_its_committed_time_and_its_domain_carries_it() {
     const SIM_NS: u64 = 7_000_000_000;
@@ -244,11 +315,13 @@ async fn a_publisher_reads_its_committed_time_and_its_domain_carries_it() {
         .expect("the binding names this instance the publisher");
     assert_eq!(publisher.domain(), &domain(1));
 
-    let reader = clock::for_node(&runner).await.expect("build the clock");
+    let mut reader = clock::for_node(&runner).await.expect("build the clock");
     assert!(
         reader.now_ns().is_err(),
         "a publisher that has committed nothing is not ready"
     );
+    let mut started = Box::pin(reader.started());
+    assert!((&mut started).now_or_never().is_none());
 
     // Its own subscription, which must see exactly what it sends.
     let mut ticks = clock::subscribe(&runner, TopicBuffer::Backpressure)
@@ -260,11 +333,15 @@ async fn a_publisher_reads_its_committed_time_and_its_domain_carries_it() {
         .await
         .expect("publish the instant");
 
+    started
+        .now_or_never()
+        .expect("the commit starts the publisher's own clock");
     assert_eq!(
         reader.now_ns().expect("the committed instant reads back"),
         SIM_NS,
         "a source reads its own clock without waiting for a transport echo"
     );
+    assert_eq!(reader.next_tick().now_or_never(), Some(SIM_NS));
 
     let tick = tokio::time::timeout(Duration::from_secs(5), ticks.on_next_tick())
         .await
