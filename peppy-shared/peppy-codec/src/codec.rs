@@ -11,6 +11,9 @@
 //! the framed bytes as the transport handed them over (no alignment is
 //! assumed of them), and renders it with the canonical value rules.
 //!
+//! Each object accepts only its declared fields. Encoding errors identify
+//! the field or array item by its path, such as `poses[2].heading`.
+//!
 //! An optional field is present exactly when its pointer is non-null; it is
 //! omitted from the JSON object when absent and never written as `null`, and
 //! encoding refuses a `null` in its place. An optional scalar points to the
@@ -32,6 +35,7 @@ use capnp::{data_list, primitive_list, serialize, text, text_list};
 use config::node::{MessageFormat, NativeEmittedTopic};
 use peppylib::encoding::{CapnpTimestamp, convert_time, convert_time_from_capnp};
 use serde_json::{Map, Value};
+use std::fmt;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
@@ -119,7 +123,7 @@ impl MessageCodec {
                 .init_root::<RootBuilder<'_>>()
                 .0
                 .init_struct(struct_size(self.layout.shape));
-            encode_struct(root, &self.layout, value)?;
+            encode_struct(root, &self.layout, value, ValuePath::Root)?;
         }
         Ok(frame(&message))
     }
@@ -162,71 +166,57 @@ fn encode_struct(
     mut builder: StructBuilder<'_>,
     layout: &StructLayout,
     value: &Value,
+    path: ValuePath<'_>,
 ) -> Result<(), ConversionError> {
+    let object = object_of_layout(layout, value, path)?;
     for field in &layout.fields {
         let name = field.name.as_str();
-        match &field.kind {
-            FieldKind::Data(slot) => {
-                encode_data(&builder, *slot, name, value::require(value, name)?)?;
+        let field_path = path.field(name);
+        let optional = matches!(
+            field.kind,
+            FieldKind::OptionalScalar { .. } | FieldKind::Pointer { optional: true, .. }
+        );
+        let field_value = match object.get(name) {
+            Some(Value::Null) if optional => {
+                return Err(ConversionError(format!(
+                    "`{field_path}` is null: leave `{name}` out of the object when it is absent"
+                )));
             }
+            Some(value) => value,
+            None if optional => continue,
+            None => return Err(ConversionError(format!("`{field_path}` is missing"))),
+        };
+        match &field.kind {
+            FieldKind::Data(slot) => encode_data(&builder, *slot, field_path, field_value)?,
             FieldKind::OptionalScalar { index, wrapper } => {
-                let Some(field_value) = present_value(value, name, true)? else {
-                    continue;
-                };
                 let wrapper_builder = builder
                     .reborrow()
                     .get_pointer_field(*index as usize)
                     .init_struct(struct_size(wrapper.shape));
-                encode_data(&wrapper_builder, wrapper.value, name, field_value)?;
+                encode_data(&wrapper_builder, wrapper.value, field_path, field_value)?;
             }
-            FieldKind::Pointer {
-                index,
-                target,
-                optional,
-            } => {
-                let Some(field_value) = present_value(value, name, *optional)? else {
-                    continue;
-                };
+            FieldKind::Pointer { index, target, .. } => {
                 let pointer = builder.reborrow().get_pointer_field(*index as usize);
-                encode_pointer(pointer, target, name, field_value)?;
+                encode_pointer(pointer, target, field_path, field_value)?;
             }
         }
     }
     Ok(())
 }
 
-/// The value of the field `name` of `value` to encode, or `None` for an
-/// `optional` field that is absent. A required field that is absent and an
-/// optional field that is `null` are refused.
-fn present_value<'a>(
-    value: &'a Value,
-    name: &str,
-    optional: bool,
-) -> Result<Option<&'a Value>, ConversionError> {
-    if !optional {
-        return Ok(Some(value::require(value, name)?));
-    }
-    match value::optional(value, name) {
-        Some(Value::Null) => Err(ConversionError(format!(
-            "`{name}` is null: leave `{name}` out of the object when it is absent"
-        ))),
-        field_value => Ok(field_value),
-    }
-}
-
 fn encode_data(
     builder: &StructBuilder<'_>,
     slot: DataSlot,
-    name: &str,
+    path: ValuePath<'_>,
     value: &Value,
 ) -> Result<(), ConversionError> {
     match slot {
         DataSlot::Bit(bit) => {
-            builder.set_bool_field(bit as usize, value::value_bool(value, name)?);
+            builder.set_bool_field(bit as usize, value::value_bool(value, path)?);
             Ok(())
         }
         DataSlot::Scalar { offset, scalar } => {
-            encode_scalar(builder, offset as usize, scalar, name, value)
+            encode_scalar(builder, offset as usize, scalar, path, value)
         }
     }
 }
@@ -235,24 +225,24 @@ fn encode_scalar(
     builder: &StructBuilder<'_>,
     offset: usize,
     scalar: Scalar,
-    name: &str,
+    path: ValuePath<'_>,
     value: &Value,
 ) -> Result<(), ConversionError> {
     match scalar {
-        Scalar::U8 => builder.set_data_field::<u8>(offset, value::value_u8(value, name)?),
-        Scalar::U16 => builder.set_data_field::<u16>(offset, value::value_u16(value, name)?),
-        Scalar::U32 => builder.set_data_field::<u32>(offset, value::value_u32(value, name)?),
+        Scalar::U8 => builder.set_data_field::<u8>(offset, value::value_u8(value, path)?),
+        Scalar::U16 => builder.set_data_field::<u16>(offset, value::value_u16(value, path)?),
+        Scalar::U32 => builder.set_data_field::<u32>(offset, value::value_u32(value, path)?),
         Scalar::U64 => {
-            builder.set_data_field::<u64>(offset, value::value_u64_decimal(value, name)?);
+            builder.set_data_field::<u64>(offset, value::value_u64_decimal(value, path)?);
         }
-        Scalar::I8 => builder.set_data_field::<i8>(offset, value::value_i8(value, name)?),
-        Scalar::I16 => builder.set_data_field::<i16>(offset, value::value_i16(value, name)?),
-        Scalar::I32 => builder.set_data_field::<i32>(offset, value::value_i32(value, name)?),
+        Scalar::I8 => builder.set_data_field::<i8>(offset, value::value_i8(value, path)?),
+        Scalar::I16 => builder.set_data_field::<i16>(offset, value::value_i16(value, path)?),
+        Scalar::I32 => builder.set_data_field::<i32>(offset, value::value_i32(value, path)?),
         Scalar::I64 => {
-            builder.set_data_field::<i64>(offset, value::value_i64_decimal(value, name)?);
+            builder.set_data_field::<i64>(offset, value::value_i64_decimal(value, path)?);
         }
-        Scalar::F32 => builder.set_data_field::<f32>(offset, value_f32(value, name)?),
-        Scalar::F64 => builder.set_data_field::<f64>(offset, value::value_f64(value, name)?),
+        Scalar::F32 => builder.set_data_field::<f32>(offset, value_f32(value, path)?),
+        Scalar::F64 => builder.set_data_field::<f64>(offset, value::value_f64(value, path)?),
     }
     Ok(())
 }
@@ -261,11 +251,11 @@ fn encode_scalar(
 /// narrowed here. `as` saturates to an infinity, which the schema's
 /// `{"type": "number"}` cannot exclude, so the range is checked instead of
 /// letting an out-of-range value become `inf` on the wire.
-fn value_f32(value: &Value, name: &str) -> Result<f32, ConversionError> {
-    let wide = value::value_f64(value, name)?;
+fn value_f32(value: &Value, path: ValuePath<'_>) -> Result<f32, ConversionError> {
+    let wide = value::value_f64(value, path)?;
     if !wide.is_finite() || wide < f64::from(f32::MIN) || wide > f64::from(f32::MAX) {
         return Err(ConversionError(format!(
-            "`{name}` is outside the range of a 32-bit float"
+            "`{path}` is outside the range of a 32-bit float"
         )));
     }
     #[expect(
@@ -278,47 +268,47 @@ fn value_f32(value: &Value, name: &str) -> Result<f32, ConversionError> {
 fn encode_pointer(
     mut pointer: PointerBuilder<'_>,
     target: &PointerTarget,
-    name: &str,
+    path: ValuePath<'_>,
     value: &Value,
 ) -> Result<(), ConversionError> {
     match target {
         PointerTarget::Text => {
-            pointer.set_text(text::Reader::from(value::value_str(value, name)?));
+            pointer.set_text(text::Reader::from(value::value_str(value, path)?));
         }
         PointerTarget::Bytes { length } => {
-            let bytes = value::value_bytes(value, name)?;
+            let bytes = value::value_bytes(value, path)?;
             if let Some(length) = length
                 && bytes.len() != *length
             {
                 return Err(ConversionError(format!(
-                    "`{name}` must decode to exactly {length} bytes"
+                    "`{path}` must decode to exactly {length} bytes"
                 )));
             }
             pointer.set_data(&bytes);
         }
         PointerTarget::Time(timestamp) => {
-            let time = convert_time(value::value_time(value, name)?);
+            let time = convert_time(value::value_time(value, path)?);
             let builder = pointer.init_struct(struct_size(timestamp.shape));
             builder.set_data_field::<i64>(timestamp.sec as usize, time.sec);
             builder.set_data_field::<u32>(timestamp.nsec as usize, time.nsec);
         }
         PointerTarget::Struct(layout) => {
             let builder = pointer.init_struct(struct_size(layout.shape));
-            encode_struct(builder, layout, value)?;
+            encode_struct(builder, layout, value, path)?;
         }
         PointerTarget::List { items, length } => {
-            let elements = value::value_array(value, name)?;
+            let elements = value::value_array(value, path)?;
             if let Some(length) = length
                 && elements.len() != *length
             {
                 return Err(ConversionError(format!(
-                    "`{name}` must have exactly {length} items"
+                    "`{path}` must have exactly {length} items"
                 )));
             }
             let count = u32::try_from(elements.len()).map_err(|_| {
-                ConversionError(format!("`{name}` has more items than a list holds"))
+                ConversionError(format!("`{path}` has more items than a list holds"))
             })?;
-            encode_list(pointer, items, name, elements, count)?;
+            encode_list(pointer, items, path, elements, count)?;
         }
     }
     Ok(())
@@ -327,55 +317,53 @@ fn encode_pointer(
 fn encode_list(
     pointer: PointerBuilder<'_>,
     items: &ListItems,
-    name: &str,
+    path: ValuePath<'_>,
     elements: &[Value],
     count: u32,
 ) -> Result<(), ConversionError> {
     match items {
-        ListItems::Bool => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_bool(item, name)
-        }),
+        ListItems::Bool => encode_scalar_list(pointer, &path, elements, count, value::value_bool),
         ListItems::Scalar(Scalar::U8) => {
-            encode_scalar_list(pointer, count, elements, |item| value::value_u8(item, name))
+            encode_scalar_list(pointer, &path, elements, count, value::value_u8)
         }
-        ListItems::Scalar(Scalar::U16) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_u16(item, name)
-        }),
-        ListItems::Scalar(Scalar::U32) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_u32(item, name)
-        }),
-        ListItems::Scalar(Scalar::U64) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_u64_decimal(item, name)
-        }),
+        ListItems::Scalar(Scalar::U16) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_u16)
+        }
+        ListItems::Scalar(Scalar::U32) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_u32)
+        }
+        ListItems::Scalar(Scalar::U64) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_u64_decimal)
+        }
         ListItems::Scalar(Scalar::I8) => {
-            encode_scalar_list(pointer, count, elements, |item| value::value_i8(item, name))
+            encode_scalar_list(pointer, &path, elements, count, value::value_i8)
         }
-        ListItems::Scalar(Scalar::I16) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_i16(item, name)
-        }),
-        ListItems::Scalar(Scalar::I32) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_i32(item, name)
-        }),
-        ListItems::Scalar(Scalar::I64) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_i64_decimal(item, name)
-        }),
+        ListItems::Scalar(Scalar::I16) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_i16)
+        }
+        ListItems::Scalar(Scalar::I32) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_i32)
+        }
+        ListItems::Scalar(Scalar::I64) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_i64_decimal)
+        }
         ListItems::Scalar(Scalar::F32) => {
-            encode_scalar_list(pointer, count, elements, |item| value_f32(item, name))
+            encode_scalar_list(pointer, &path, elements, count, value_f32)
         }
-        ListItems::Scalar(Scalar::F64) => encode_scalar_list(pointer, count, elements, |item| {
-            value::value_f64(item, name)
-        }),
+        ListItems::Scalar(Scalar::F64) => {
+            encode_scalar_list(pointer, &path, elements, count, value::value_f64)
+        }
         ListItems::Text => {
             let mut list = text_list::Builder::init_pointer(pointer, count);
             for (index, item) in (0_u32..).zip(elements.iter()) {
-                list.set(index, value::value_str(item, name)?);
+                list.set(index, value::value_str(item, path.item(index))?);
             }
             Ok(())
         }
         ListItems::Bytes => {
             let mut list = data_list::Builder::init_pointer(pointer, count);
             for (index, item) in (0_u32..).zip(elements.iter()) {
-                list.set(index, &value::value_bytes(item, name)?);
+                list.set(index, &value::value_bytes(item, path.item(index))?);
             }
             Ok(())
         }
@@ -383,18 +371,19 @@ fn encode_list(
             let mut list = init_struct_list(pointer, count, layout.shape)?;
             for (index, item) in (0_u32..).zip(elements.iter()) {
                 let element = list.reborrow().get(index).0;
-                encode_struct(element, layout, item)?;
+                encode_struct(element, layout, item, path.item(index))?;
             }
             Ok(())
         }
     }
 }
 
-fn encode_scalar_list<T, E>(
+fn encode_scalar_list<'p, T, E>(
     pointer: PointerBuilder<'_>,
-    count: u32,
+    path: &'p ValuePath<'p>,
     elements: &[Value],
-    convert: impl Fn(&Value) -> Result<T, E>,
+    count: u32,
+    convert: impl Fn(&Value, ValuePath<'p>) -> Result<T, E>,
 ) -> Result<(), ConversionError>
 where
     T: PrimitiveElement,
@@ -402,9 +391,84 @@ where
 {
     let mut list = primitive_list::Builder::<T>::init_pointer(pointer, count);
     for (index, item) in (0_u32..).zip(elements.iter()) {
-        list.set(index, convert(item)?);
+        list.set(index, convert(item, path.item(index))?);
     }
     Ok(())
+}
+
+/// Each call borrows its parent's path. Only errors render the full path.
+#[derive(Clone, Copy)]
+enum ValuePath<'a> {
+    Root,
+    Field { parent: &'a Self, name: &'a str },
+    Item { array: &'a Self, index: u32 },
+}
+
+impl<'a> ValuePath<'a> {
+    fn field(&'a self, name: &'a str) -> Self {
+        Self::Field { parent: self, name }
+    }
+
+    fn item(&'a self, index: u32) -> Self {
+        Self::Item { array: self, index }
+    }
+
+    fn subject(&self) -> String {
+        match self {
+            Self::Root => "the message".to_owned(),
+            Self::Field { .. } | Self::Item { .. } => format!("`{self}`"),
+        }
+    }
+}
+
+impl fmt::Display for ValuePath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root => Ok(()),
+            Self::Field {
+                parent: Self::Root,
+                name,
+            } => f.write_str(name),
+            Self::Field { parent, name } => write!(f, "{parent}.{name}"),
+            Self::Item { array, index } => write!(f, "{array}[{index}]"),
+        }
+    }
+}
+
+fn object_of_layout<'v>(
+    layout: &StructLayout,
+    value: &'v Value,
+    path: ValuePath<'_>,
+) -> Result<&'v Map<String, Value>, ConversionError> {
+    let object = value.as_object().ok_or_else(|| {
+        ConversionError(value::not_an_object(&path.subject(), &field_names(layout)))
+    })?;
+    let known = layout
+        .fields
+        .iter()
+        .filter(|field| object.contains_key(&field.name))
+        .count();
+    if known == object.len() {
+        return Ok(object);
+    }
+
+    let names = field_names(layout);
+    let key = object
+        .keys()
+        .find(|key| !names.contains(&key.as_str()))
+        .expect("the object has more keys than declared fields present");
+    Err(ConversionError(value::unknown_field(
+        &path.field(key).to_string(),
+        &names,
+    )))
+}
+
+fn field_names(layout: &StructLayout) -> Vec<&str> {
+    layout
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect()
 }
 
 /// The words of the framed message `bytes`.
@@ -1345,5 +1409,193 @@ mod tests {
     fn decoding_refuses_bytes_that_are_not_a_framed_message() {
         let codec = codec(r#"{ count: "u32" }"#);
         codec.decode(&[1, 2, 3]).unwrap_err();
+    }
+
+    const POSES: &str = r#"{
+        x: "f64",
+        note: { $type: "string", $optional: true },
+        pose: { $type: "object", $optional: true, heading: { $type: "f64", $optional: true } },
+        poses: {
+            $type: "array",
+            $optional: true,
+            $items: {
+                heading: { $type: "f64", $optional: true },
+                target: { $type: "object", $optional: true, label: "string" },
+            },
+        },
+    }"#;
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "each test builds the value in the call"
+    )]
+    fn refusal(codec: &MessageCodec, value: Value) -> String {
+        codec.encode(&value).expect_err("the value is refused").0
+    }
+
+    #[test]
+    fn encoding_refuses_a_key_that_names_no_field_at_any_depth() {
+        let codec = codec(POSES);
+        round_trip(
+            &codec,
+            json!({
+                "x": 1.0,
+                "note": "valid",
+                "pose": { "heading": 0.5 },
+                "poses": [{}, { "heading": 1.0, "target": { "label": "cup" } }],
+            }),
+        );
+
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "nte": "typo" })),
+            "the message has no field `nte`; the fields there: x, note, pose, poses"
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "nte": "typo" })),
+            "the message has no field `nte`; the fields there: x, note, pose, poses",
+            "an unknown key is named before a missing field"
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "pose": { "heding": 0.5 } })),
+            "the message has no field `pose.heding`; the fields there: heading"
+        );
+        assert_eq!(
+            refusal(
+                &codec,
+                json!({ "x": 1.0, "poses": [{}, { "heding": 1.0 }] })
+            ),
+            "the message has no field `poses[1].heding`; the fields there: heading, target"
+        );
+        assert_eq!(
+            refusal(
+                &codec,
+                json!({ "x": 1.0, "poses": [{ "target": { "label": "cup", "lable": "cup" } }] })
+            ),
+            "the message has no field `poses[0].target.lable`; the fields there: label"
+        );
+    }
+
+    #[test]
+    fn encoding_refuses_a_non_object_for_an_object_and_for_its_array_items() {
+        let codec = codec(POSES);
+        for not_an_object in [json!(5), json!("north"), json!(true), json!([])] {
+            assert_eq!(
+                refusal(&codec, json!({ "x": 1.0, "pose": not_an_object })),
+                "`pose` is not an object; the fields there: heading"
+            );
+            assert_eq!(
+                refusal(&codec, json!({ "x": 1.0, "poses": [{}, not_an_object] })),
+                "`poses[1]` is not an object; the fields there: heading, target"
+            );
+            assert_eq!(
+                refusal(&codec, not_an_object),
+                "the message is not an object; the fields there: x, note, pose, poses"
+            );
+        }
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "poses": [{}, null] })),
+            "`poses[1]` is not an object; the fields there: heading, target"
+        );
+        assert_eq!(
+            refusal(&codec, Value::Null),
+            "the message is not an object; the fields there: x, note, pose, poses"
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "poses": [{ "target": 5 }] })),
+            "`poses[0].target` is not an object; the fields there: label",
+            "an object with a required field is named by its own path"
+        );
+    }
+
+    #[test]
+    fn encoding_refuses_a_null_optional_field_by_its_path_at_any_depth() {
+        let codec = codec(POSES);
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "pose": null })),
+            "`pose` is null: leave `pose` out of the object when it is absent"
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "pose": { "heading": null } })),
+            "`pose.heading` is null: leave `heading` out of the object when it is absent"
+        );
+        assert_eq!(
+            refusal(
+                &codec,
+                json!({ "x": 1.0, "poses": [{}, { "heading": null }] })
+            ),
+            "`poses[1].heading` is null: leave `heading` out of the object when it is absent"
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "poses": [{ "target": null }] })),
+            "`poses[0].target` is null: leave `target` out of the object when it is absent"
+        );
+    }
+
+    #[test]
+    fn an_encode_error_at_depth_names_its_field_by_its_path() {
+        let codec = codec(POSES);
+        assert_eq!(
+            refusal(&codec, json!({ "x": 1.0, "poses": [{}, { "target": {} }] })),
+            "`poses[1].target.label` is missing"
+        );
+        assert_eq!(
+            refusal(
+                &codec,
+                json!({ "x": 1.0, "poses": [{}, { "heading": "north" }] })
+            ),
+            "`poses[1].heading` is not a number"
+        );
+    }
+
+    #[test]
+    fn an_encode_error_names_the_item_of_an_array_by_its_index() {
+        let codec = codec(
+            r#"{
+                arm: {
+                    $type: "object",
+                    flags: { $type: "array", $items: "bool", $optional: true },
+                    gains: { $type: "array", $items: "f32", $optional: true },
+                    names: { $type: "array", $items: "string", $optional: true },
+                    blobs: { $type: "array", $items: "bytes", $optional: true },
+                },
+            }"#,
+        );
+        for (field, items, problem) in [
+            ("flags", json!([true, 1]), "is not a boolean"),
+            (
+                "gains",
+                json!([1.0, 1e40]),
+                "is outside the range of a 32-bit float",
+            ),
+            ("names", json!(["left", 5]), "is not a string"),
+            ("blobs", json!(["AQ==", 5]), "is not a base64 string"),
+        ] {
+            assert_eq!(
+                refusal(&codec, json!({ "arm": { (field): items } })),
+                format!("`arm.{field}[1]` {problem}")
+            );
+        }
+    }
+
+    #[test]
+    fn an_object_with_no_field_takes_the_empty_object_alone() {
+        let codec = codec(r#"{ marker: { $type: "object" } }"#);
+        round_trip(&codec, json!({ "marker": {} }));
+        assert_eq!(
+            refusal(&codec, json!({ "marker": { "size": 1 } })),
+            "the message has no field `marker.size`; the fields there: none, so write `{}`"
+        );
+        assert_eq!(
+            refusal(&codec, json!({ "marker": 5 })),
+            "`marker` is not an object; the fields there: none, so write `{}`"
+        );
+
+        let no_fields =
+            MessageCodec::new("codec_test", &MessageFormat::default()).expect("lays out");
+        round_trip(&no_fields, json!({}));
+        assert_eq!(
+            refusal(&no_fields, json!({ "size": 1 })),
+            "the message has no field `size`; the fields there: none, so write `{}`"
+        );
     }
 }

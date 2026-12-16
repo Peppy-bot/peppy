@@ -70,6 +70,11 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 hegeltest = { workspace = true }
 # The generators of the message formats that the property tests draw.
 config-test-support = { path = "../config-test-support", features = ["generators"] }
+# The in-process mock messaging that the tests of the clients call through.
+pmi = { path = "../peppy-messaging-interface" }
+# The runtime of the async tests of the clients, and the lock of the mock
+# messenger.
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
 
 [[bench]]
 name = "frames"

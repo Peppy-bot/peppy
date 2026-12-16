@@ -11,6 +11,7 @@ play here.
 import asyncio
 import json
 import platform
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -101,6 +102,29 @@ ARM = """// A note for the maintainers, which no reader gets.
     },
 }
 """
+
+
+POSE = {"heading": {"$type": "f64", "$optional": True}}
+POSES = {"pose": POSE, "poses": {"$type": "array", "$items": POSE}}
+INVALID_POSES = [
+    (
+        {"pose": {}, "poses": [], "pos": {}},
+        "the message has no field `pos`; the fields there: pose, poses",
+    ),
+    (
+        {"pose": {"heding": 0.5}, "poses": []},
+        "the message has no field `pose.heding`; the fields there: heading",
+    ),
+    (
+        {"pose": {}, "poses": [{}, {"heding": 0.5}]},
+        "the message has no field `poses[1].heding`; the fields there: heading",
+    ),
+    ({"pose": 5, "poses": []}, "`pose` is not an object; the fields there: heading"),
+    (
+        {"pose": {}, "poses": [None]},
+        "`poses[0]` is not an object; the fields there: heading",
+    ),
+]
 
 
 def _bundled_compiler() -> Path:
@@ -423,3 +447,50 @@ async def test_the_topic_consumer_reads_the_retained_message_of_a_topic(arm):
         )
         message = await asyncio.wait_for(consumer.next_message(), timeout=30.0)
         assert message == (producer, state)
+
+
+def test_the_codec_refuses_unknown_fields_and_non_objects():
+    codec = MessageCodec("poses", POSES)
+    for value, message in INVALID_POSES:
+        with pytest.raises(ConversionError, match=f"^{re.escape(message)}$"):
+            codec.encode(value)
+
+
+@pytest.mark.asyncio
+async def test_the_clients_refuse_invalid_requests_and_goals_before_sending():
+    document = {
+        "peppy_schema": "contract/v1",
+        "manifest": {"name": "arm", "tag": "v1", "description": ["An arm."]},
+        "interfaces": {
+            "services": [
+                {"name": "check", "description": "Checks poses.", "request_message_format": POSES},
+                {"name": "stop", "description": "Stops the arm."},
+            ],
+            "actions": [
+                {
+                    "name": "move",
+                    "description": "Moves the arm.",
+                    "goal_service": {"request_message_format": POSES},
+                },
+                {"name": "wave", "description": "Waves the arm."},
+            ],
+        },
+    }
+    arm = Contract.parse(json.dumps(document))
+    no_message = "the member takes no message, so pass the empty object `{}`"
+    async with await HonezdInstance.start_ephemeral("127.0.0.1") as router:
+        client = await MessengerHandle.from_host_port(router.host, router.port)
+        for service, action, cases in [
+            ("check", "move", INVALID_POSES),
+            ("stop", "wave", [({"speed": 1.0}, no_message), (None, no_message)]),
+        ]:
+            request = ServiceClient(arm, service)
+            goal = ActionClient(arm, action)
+            for value, message in cases:
+                expected = f"^{re.escape(message)}$"
+                with pytest.raises(ConversionError, match=expected):
+                    await request.call(
+                        client, CORE_NODE, CLIENT_ID, PROVIDER, value, response_timeout_secs=1.0
+                    )
+                with pytest.raises(ConversionError, match=expected):
+                    await goal.send_goal(client, CORE_NODE, CLIENT_ID, PROVIDER, value)

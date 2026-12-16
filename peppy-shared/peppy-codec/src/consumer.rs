@@ -293,9 +293,8 @@ impl TopicConsumer {
     }
 }
 
-/// A client for a service member. A side without a message format carries
-/// no payload: the request is empty on the wire and the response reads as
-/// an empty JSON object.
+/// A client for a service member. A request or response without a message
+/// format is the empty object `{}` in JSON and carries no payload.
 #[derive(Debug, Clone)]
 pub struct ServiceClient {
     request: Option<MessageCodec>,
@@ -385,7 +384,8 @@ impl ServiceClient {
     }
 }
 
-/// A client for an action member.
+/// A client for an action member. A goal, feedback message or result without
+/// a message format is the empty object `{}` in JSON and carries no payload.
 #[derive(Debug, Clone)]
 pub struct ActionClient {
     goal: Option<MessageCodec>,
@@ -708,7 +708,10 @@ fn encode_optional(
 ) -> Result<Payload, ConversionError> {
     match codec {
         Some(codec) => Ok(Payload::from(codec.encode(value)?)),
-        None => Ok(Payload::new()),
+        None if value.as_object().is_some_and(Map::is_empty) => Ok(Payload::new()),
+        None => Err(ConversionError::from(
+            "the member takes no message, so pass the empty object `{}`".to_owned(),
+        )),
     }
 }
 
@@ -723,6 +726,11 @@ fn decode_optional(codec: Option<&MessageCodec>, bytes: &[u8]) -> Result<Value, 
 mod tests {
     use super::*;
     use crate::contract::PeppyContractParser;
+    use peppylib::messaging::DEFAULT_FEEDBACK_BOUND;
+    use pmi::{Messenger, MessengerAdapter, MessengerBackend, MockAdapter};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     const ARM: &str = r#"{
         peppy_schema: "contract/v1",
@@ -814,5 +822,108 @@ mod tests {
             SenderTarget::contract("arm", "v1").expect("a target")
         );
         assert_eq!(binding.member, "home");
+    }
+
+    async fn assert_clients_refuse(codec: Option<MessageCodec>, cases: &[(Value, &str)]) {
+        let mut messenger = Messenger::new(MessengerAdapter::Mock(MockAdapter::default()));
+        messenger
+            .start_session()
+            .await
+            .expect("the mock session starts");
+        let messenger = MessengerHandle::from_shared(Arc::new(Mutex::new(messenger)));
+        let identity = ConsumerIdentity {
+            core_node: "arm_core".to_owned(),
+            instance_id: "arm_caller".to_owned(),
+        };
+        let binding = |member: &str| MemberBinding {
+            target: SenderTarget::contract("arm", "v1").expect("a target"),
+            member: member.to_owned(),
+        };
+        let check = binding("check");
+        let move_arm = binding("move");
+        let producer = ProducerRef::new("arm_core", "arm_backbone");
+        let deadline = Duration::from_secs(1);
+        let service = ServiceClient::new(codec.clone(), None, MemberFailureKinds::peppy_only());
+        let action = ActionClient::new(codec, None, None, MemberFailureKinds::peppy_only());
+        for (message, expected) in cases {
+            let request = service
+                .call(&messenger, &identity, &check, &producer, message, deadline)
+                .await
+                .expect_err("the request is refused");
+            let goal = action
+                .fire_goal(
+                    &messenger,
+                    &identity,
+                    &move_arm,
+                    &producer,
+                    message,
+                    DEFAULT_FEEDBACK_BOUND,
+                    deadline,
+                )
+                .await
+                .expect_err("the goal is refused");
+            for error in [request, goal] {
+                let ConsumerError::Conversion(error) = error else {
+                    panic!("expected a conversion error for {message}, got {error:?}");
+                };
+                assert_eq!(error.to_string(), *expected, "{message}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn clients_refuse_unknown_fields_and_non_objects() {
+        let pose = json!({ "heading": { "$type": "f64", "$optional": true } });
+        let format = serde_json::from_value(json!({
+            "pose": pose,
+            "poses": { "$type": "array", "$items": pose },
+        }))
+        .expect("a valid format");
+        let codec = MessageCodec::new("poses", &format).expect("the format lays out");
+        assert_clients_refuse(
+            Some(codec),
+            &[
+                (
+                    json!({ "pose": {}, "poses": [], "pos": {} }),
+                    "the message has no field `pos`; the fields there: pose, poses",
+                ),
+                (
+                    json!({ "pose": { "heding": 0.5 }, "poses": [] }),
+                    "the message has no field `pose.heding`; the fields there: heading",
+                ),
+                (
+                    json!({ "pose": {}, "poses": [{}, { "heding": 0.5 }] }),
+                    "the message has no field `poses[1].heding`; the fields there: heading",
+                ),
+                (
+                    json!({ "pose": 5, "poses": [] }),
+                    "`pose` is not an object; the fields there: heading",
+                ),
+                (
+                    json!({ "pose": {}, "poses": [null] }),
+                    "`poses[0]` is not an object; the fields there: heading",
+                ),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn clients_accept_only_an_empty_object_for_a_member_without_a_message() {
+        let no_message = "the member takes no message, so pass the empty object `{}`";
+        assert_clients_refuse(
+            None,
+            &[
+                (json!({ "speed": 1.0 }), no_message),
+                (Value::Null, no_message),
+                (json!([]), no_message),
+            ],
+        )
+        .await;
+        let empty = encode_optional(None, &json!({})).expect("the empty object is the message");
+        assert!(
+            empty.is_empty(),
+            "a member with no message sends no payload"
+        );
     }
 }
