@@ -162,6 +162,13 @@ fn malformed_declarations_and_references_are_refused_at_their_source() {
         ("speed: 20, speed: 30", "30", "duplicate variable"),
         (r#""": 30"#, "30", "Empty name"),
         (r#"speed: { $var: "other" }"#, "30", "literal"),
+        (r#"speed: { levels: [{ $var: "other" }] }"#, "30", "literal"),
+        (
+            "speed: 30",
+            r#"{ rate: { $var: "speed" } }"#,
+            "whole argument",
+        ),
+        ("", r#"[{ $var: "absent" }]"#, "whole argument"),
         ("speed: NaN", r#"{ $var: "speed" }"#, "non-finite"),
         (
             "speed: { levels: [0, -Infinity] }",

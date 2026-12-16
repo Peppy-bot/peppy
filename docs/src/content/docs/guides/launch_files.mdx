@@ -279,7 +279,7 @@ instances: [
 
 Each name belongs to the file that declares it. Inline options, `set_arguments` and copy overrides use the names in the file where the reference appears. A fragment in another file declares its own values, even when its parent uses the same names. An override affects only its target.
 
-Declare each name once using letters, digits, `_` or `-`. Give it a literal value, including an array or a whole object. Peppy preserves the type and applies the usual node parameter checks. For example, `"100"` stays a string and fails an integer parameter check. Peppy leaves strings unchanged. Use [`env_from_launch`](#env_from_launch-optional) to forward shell variables.
+Declare each name once using letters, digits, `_` or `-`. Give it a literal value. To share an object or array, declare the whole value in `variables`. Peppy rejects `$var` inside an object field or array element. Peppy preserves the type and applies the usual node parameter checks. For example, `"100"` stays a string and fails an integer parameter check. Peppy leaves strings unchanged. Use [`env_from_launch`](#env_from_launch-optional) to forward shell variables.
 
 ### `env_vars` (optional)
 

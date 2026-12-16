@@ -14,6 +14,16 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct ArgumentVariables(BTreeMap<Name, AnyType>);
 
+fn contains_reference(value: &AnyType) -> bool {
+    match value {
+        AnyType::Object(fields) => {
+            fields.contains_key("$var") || fields.values().any(contains_reference)
+        }
+        AnyType::Array(items) => items.iter().any(contains_reference),
+        _ => false,
+    }
+}
+
 impl<'de> Deserialize<'de> for ArgumentVariables {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Declarations;
@@ -28,9 +38,9 @@ impl<'de> Deserialize<'de> for ArgumentVariables {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut values = BTreeMap::new();
                 while let Some((name, value)) = map.next_entry::<Name, AnyType>()? {
-                    if matches!(&value, AnyType::Object(fields) if fields.contains_key("$var")) {
+                    if contains_reference(&value) {
                         return Err(de::Error::custom(format!(
-                            "variable `{name}` must hold a literal value. Use `$var` in an argument"
+                            "variable `{name}` must hold a literal value. Use `$var` as the whole argument value"
                         )));
                     }
                     if !value.has_only_finite_numbers() {
@@ -114,16 +124,17 @@ impl ArgumentVariables {
         arguments: &mut BTreeMap<String, AnyType>,
     ) -> Result<(), String> {
         for (argument, value) in arguments {
-            let AnyType::Object(fields) = value else {
+            if !contains_reference(value) {
                 continue;
-            };
-            let Some(reference) = fields.get("$var") else {
-                continue;
-            };
+            }
             let location = || format!("instance `{instance}` argument `{argument}`");
-            let (1, AnyType::String(name)) = (fields.len(), reference) else {
+            let reference = match value {
+                AnyType::Object(fields) if fields.len() == 1 => fields.get("$var"),
+                _ => None,
+            };
+            let Some(AnyType::String(name)) = reference else {
                 return Err(format!(
-                    "{}: write the whole reference as `{{ $var: \"name\" }}`",
+                    "{}: use the reference `{{ $var: \"name\" }}` as the whole argument value",
                     location()
                 ));
             };
