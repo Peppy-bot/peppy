@@ -265,6 +265,7 @@ pub(super) fn build_request_deserializer(
 
     Ok(build_deserialize_fn(
         deserializer_fn_name,
+        request_format,
         reader_type,
         &field_context_expr,
         &return_ty,

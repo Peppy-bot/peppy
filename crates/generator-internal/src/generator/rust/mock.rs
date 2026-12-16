@@ -164,6 +164,7 @@ pub(super) fn build_struct_deserializer(
     let result_expr = quote!(#return_ty { #(#field_inits),* });
     Ok(build_deserialize_fn(
         fn_ident,
+        format,
         &reader_type,
         &context_expr,
         return_ty,
@@ -211,6 +212,7 @@ pub(super) fn build_local_struct_with_deserializer(
     let result_expr = quote!(#struct_ident { #(#field_inits),* });
     let deserializer = build_deserialize_fn(
         fn_ident,
+        format,
         &reader_type,
         &context_expr,
         &return_ty,

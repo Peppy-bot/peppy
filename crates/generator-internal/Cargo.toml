@@ -52,9 +52,8 @@ sha2 = "0.11"
 [dev-dependencies]
 bytes = "1"
 config = { workspace = true, features = ["fingerprint_test_helpers"] }
-# Only the pure-std helpers (`assert_contains_all`, `test_tmp_root`) are used, so
-# no `git_fixtures` feature: keeps libgit2 out of the generator test build.
-config-test-support = { workspace = true }
+# The generated reader tests use parsed_format and run Hegel offline in peppygen.
+config-test-support = { workspace = true, features = ["generators"] }
 pmi = { workspace = true, features = ["honez", "build_honez"] }
 serde_json5 = "0.2.1"
 tempfile = "3.10"

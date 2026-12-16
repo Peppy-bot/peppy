@@ -27,6 +27,8 @@ mod generate_lib;
 mod multi_binding_communication;
 #[path = "rust/pairing_lib.rs"]
 mod pairing_lib;
+#[path = "rust/read_limit.rs"]
+mod read_limit;
 #[path = "rust/services_communication.rs"]
 mod services_communication;
 #[path = "rust/services_implements.rs"]

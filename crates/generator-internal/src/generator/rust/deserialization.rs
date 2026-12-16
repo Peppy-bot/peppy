@@ -62,12 +62,18 @@ pub(super) fn generate_field_reader_statements(
 /// `context_expr` must evaluate to `String` at runtime (e.g. `format!(...)`).
 pub(super) fn build_deserialize_fn(
     fn_name: &Ident,
+    format: &MessageFormat,
     reader_type: &TokenStream,
     context_expr: &TokenStream,
     return_type: &TokenStream,
     field_statements: &[TokenStream],
     result_expr: &TokenStream,
 ) -> TokenStream {
+    let budget = format.0.values().any(uses_object_budget).then(|| {
+        quote! {
+            let mut object_budget = peppylib::encoding::ObjectBudget::of_message(payload);
+        }
+    });
     let root_stmt = if field_statements.is_empty() {
         quote! {
             message_reader
@@ -90,10 +96,12 @@ pub(super) fn build_deserialize_fn(
         fn #fn_name(payload: &[u8]) -> crate::Result<#return_type> {
             #[allow(clippy::all)]
             let context = #context_expr;
+            #budget
+            let options = peppylib::encoding::reader_options(payload);
             let mut payload = payload;
             let message_reader = capnp::serialize::read_message_from_flat_slice(
                     &mut payload,
-                    capnp::message::ReaderOptions::new(),
+                    options,
                 )
                 .map_err(|source| crate::Error::Deserialization(
                     format!("{}: {}", context, source)
@@ -105,6 +113,17 @@ pub(super) fn build_deserialize_fn(
 
             Ok(#result_expr)
         }
+    }
+}
+
+fn uses_object_budget(schema: &SchemaType) -> bool {
+    match schema {
+        SchemaType::Array(array) => matches!(
+            array.items.as_ref(),
+            SchemaType::Object(item) if !item.fields.is_empty()
+        ),
+        SchemaType::Object(object) => object.fields.values().any(uses_object_budget),
+        SchemaType::Type(_) | SchemaType::Primitive(_) => false,
     }
 }
 
@@ -614,6 +633,14 @@ fn generate_object_array_reader(
         &field_literal,
         context_expr,
     )];
+
+    if !fields.is_empty() {
+        statements.push(quote! {
+            object_budget
+                .take(#list_ident.len(), #field_literal)
+                .map_err(crate::Error::Deserialization)?;
+        });
+    }
 
     if let Some(len) = length {
         let len_lit = Literal::usize_unsuffixed(len);

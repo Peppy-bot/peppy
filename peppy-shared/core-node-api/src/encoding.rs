@@ -332,15 +332,30 @@ pub(crate) fn encode_message_non_empty(
         .expect("capnp serialize::write_message_to_words always emits a non-empty framed buffer"))
 }
 
+// Cap'n Proto charges one word per zero-sized list item. The floor covers
+// small frames and the multiplier scales the budget for larger messages.
+const MIN_READ_LIMIT_WORDS: usize = 65_536;
+const READ_WORDS_PER_MESSAGE_WORD: usize = 8;
+
+/// Bounds traversal of a framed message, including repeated pointer reads.
+pub fn reader_options(message: &[u8]) -> ReaderOptions {
+    let words = message.len() / size_of::<capnp::Word>();
+    let limit = words
+        .saturating_mul(READ_WORDS_PER_MESSAGE_WORD)
+        .max(MIN_READ_LIMIT_WORDS);
+    ReaderOptions {
+        traversal_limit_in_words: Some(limit),
+        ..ReaderOptions::new()
+    }
+}
+
 /// Decode bytes into a Cap'n Proto message reader over `data` itself: the
 /// segments are read in place, not copied out first.
 pub(crate) fn decode_message(
     mut data: &[u8],
 ) -> Result<capnp::message::Reader<serialize::BufferSegments<&[u8]>>> {
-    Ok(serialize::read_message_from_flat_slice(
-        &mut data,
-        ReaderOptions::default(),
-    )?)
+    let options = reader_options(data);
+    Ok(serialize::read_message_from_flat_slice(&mut data, options)?)
 }
 
 #[cfg(test)]

@@ -888,6 +888,7 @@ fn build_topic_deserialize_helper(
 
     Ok(build_deserialize_fn(
         helper_fn_ident,
+        artifacts.message_format(),
         reader_type,
         &context_expr,
         &quote!(#args_struct_ident),

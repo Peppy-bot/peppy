@@ -46,9 +46,10 @@ macro_rules! capnp_empty_message {
     };
 }
 
-use capnp::message::{Builder, HeapAllocator, ReaderOptions};
+use capnp::message::{Builder, HeapAllocator};
 use capnp::serialize;
 pub(crate) use capnp_empty_message;
+pub use core_node_api::encoding::reader_options;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NANOS_PER_SEC: u32 = 1_000_000_000;
@@ -97,6 +98,37 @@ pub fn convert_time_from_capnp(timestamp: CapnpTimestamp) -> SystemTime {
     }
 }
 
+/// A Peppy encoder writes at most one object with fields per word across
+/// all its lists. Each such object occupies at least one word on the wire.
+#[derive(Debug)]
+pub struct ObjectBudget {
+    message_words: usize,
+    remaining: usize,
+}
+
+impl ObjectBudget {
+    pub fn of_message(bytes: &[u8]) -> Self {
+        let words = bytes.len() / size_of::<capnp::Word>();
+        Self {
+            message_words: words,
+            remaining: words,
+        }
+    }
+
+    /// Charges a list of objects with fields before allocating its items.
+    pub fn take(&mut self, count: u32, name: &str) -> std::result::Result<(), String> {
+        let Some(remaining) = self.remaining.checked_sub(count as usize) else {
+            return Err(format!(
+                "invalid list for field '{name}': with its {count} objects, the lists of the \
+                 message hold more objects than its {} words",
+                self.message_words
+            ));
+        };
+        self.remaining = remaining;
+        Ok(())
+    }
+}
+
 /// Encode a Cap'n Proto message builder into bytes. Crate-internal: used by the
 /// [`capnp_empty_message!`] macro and the action cancel-ack codec.
 pub(crate) fn encode_message(message: &Builder<HeapAllocator>) -> Result<Payload> {
@@ -112,7 +144,8 @@ pub(crate) fn encode_message(message: &Builder<HeapAllocator>) -> Result<Payload
 pub(crate) fn decode_message(
     mut data: &[u8],
 ) -> Result<capnp::message::Reader<serialize::BufferSegments<&[u8]>>> {
-    serialize::read_message_from_flat_slice(&mut data, ReaderOptions::default())
+    let options = reader_options(data);
+    serialize::read_message_from_flat_slice(&mut data, options)
         .map_err(|e| crate::error::Error::Deserialization(e.to_string()))
 }
 
