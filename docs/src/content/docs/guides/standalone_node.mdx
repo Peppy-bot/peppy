@@ -173,6 +173,8 @@ Use `with_clock(ClockBinding)` to select the node's [clock domain](/advanced_gui
 | `ClockBinding.consumer(domain, domain_core, incarnation, pub_core, pub_id)` | Reads a simulated clock domain published by another instance. |
 | `ClockBinding.publisher(domain, domain_core, incarnation)` | Publishes a simulated clock domain (enables `ClockPublisher.for_node`). |
 
+The [instance's clock](/advanced_guides/system_clock/#reading-the-clock-in-a-node), which `peppygen.clock.init` (`peppygen::clock::init` in Rust) returns, follows this binding, as it does under a daemon. Under `wall()` it reads the machine's clock. Under `consumer(...)` it reads the ticks of the publisher named here: until that publisher publishes, its `now_ns` reports not-ready and its `started()`, waits and loop steps wait. Under `publisher(...)` it reads the instants the node's own `ClockPublisher` commits.
+
 ```python
 from peppylib.clock import ClockBinding
 

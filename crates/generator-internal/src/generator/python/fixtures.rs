@@ -1009,8 +1009,9 @@ def __init__(self, core, mocks, emitted, clock, session, router, instance_id) ->
     #: The daemon-clock stand-in serving `peppylib.clock.synchronize` and
     #: the `clock` topic, in the shape the `clock` argument asked for. The
     #: service answers wall time in every mode (skewable via
-    #: `set_offset_ns`); `await clock.tick(...)` drives the simulated domain
-    #: and is only accepted under `clock="consumer"`.
+    #: `set_offset_ns`); `await clock.tick(...)` drives the simulated domain,
+    #: is only accepted under `clock="consumer"`, and returns once the
+    #: instance's clock has read the tick.
     self.clock = clock
     #: The fixture caller/observer session (not the node's).
     self.session = session
@@ -1034,8 +1035,8 @@ def setup_finished(self) -> bool:
 async def shutdown(self) -> None:
     """Tears the fixture down in lifecycle order: node convergence
     (cancel -> bounded setup await -> shutdown hooks, propagating a setup
-    error), then the clock stand-in, the fixture session and the mocks,
-    then the router."""
+    error or the failure that ended the node), then the clock stand-in, the
+    fixture session and the mocks, then the router."""
     try:
         await self._core.shutdown()
     finally:
@@ -1120,7 +1121,8 @@ spelling of a deployment's `framework.clock`. `"wall"` (the default)
 reads OS wall time, which the harness clock ticks like a daemon.
 `"consumer"` binds the node to the harness's simulated domain, where
 `peppygen.clock.now_ns` reads no time until the test advances it with
-`await harness.clock.tick(...)`. `"publisher"` makes the node the
+`await harness.clock.tick(...)`, which returns once the instance's clock
+has read the tick. `"publisher"` makes the node the
 instance supplying that domain: it publishes its own instants and the
 test reads them back with
 `peppylib.clock.subscribe(harness.node_runner, peppylib.TopicBuffer.KeepLatest)`,
@@ -1195,6 +1197,7 @@ if parameters is not None:
                     ],
                     ")",
                 );
+                builder.line("await clock.attach(core.node_runner)");
                 builder.block("return Harness(", |builder| {
                     builder.line("core=core,");
                     builder.call(

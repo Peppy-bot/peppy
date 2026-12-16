@@ -752,9 +752,9 @@ async fn concurrent_action_abandoned_goal_yields_typed_abandoned() {
 /// over to the producer's liveliness token disappearing:
 /// `on_next_feedback` (and `try_next_feedback`) resolve to a typed
 /// `ActionFeedbackProducerGone` instead of blocking forever, and
-/// `get_result` resolves to `ResultStatus::Abandoned`, both via the goal
-/// handle's confirmed-gone fast path and via the sender-only probe path the
-/// Python binding uses.
+/// `get_result` resolves to `ResultStatus::Abandoned`, both once the goal
+/// handle's liveliness watch confirms the producer gone and via the
+/// sender-only probe path the Python binding uses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned() {
     use pmi::{HonezNetProtocol, Messenger, MessengerAdapter, MessengerBackend, Namespace};
@@ -884,8 +884,8 @@ async fn concurrent_action_producer_death_unblocks_feedback_and_yields_abandoned
         }
     }
 
-    // get_result resolves to a typed Abandoned outcome via the goal handle's
-    // confirmed-gone fast path (no poll against the dead queryable).
+    // get_result resolves to a typed Abandoned outcome at once: the goal
+    // handle's watcher confirmed the producer gone.
     let result = ActionMessenger::request_result(&client_handle, &goal, Duration::from_secs(2))
         .await
         .expect("dead producer must resolve to a typed outcome, not error");

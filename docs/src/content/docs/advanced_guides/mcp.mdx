@@ -188,7 +188,7 @@ At launch and during [`peppy stack resolve`](/guides/launch_files/#auditing-a-co
 - **`list`**: Reads the live stack and federation presence on every call (so newly online or offline machines appear immediately). Returns `change` while any join or removal of a scoped option is in flight, and `launch_copies` for the copies started by the original launch (each item is a valid `join` input).
 - **`join`**: Validates option, features, name uniqueness, and `max_copies`; checks target machine liveness; runs the join with default CLI timeouts, `env_vars`, and kept `env_from_launch` values. Local coordinator joins reuse pre-built artifacts in seconds; remote parts or `--no-prebuild` launches build on demand. Only one `robot_membership` `join` runs at a time (concurrent calls return `busy`). Failed joins roll back and report log paths.
 - **`remove`**: Refuses names outside the scope (`rejected`), stops instances across machines in reverse start order, and returns `precondition_failed` if stack rules forbid removal (such as a `one_or_more` floor or an active clock publisher) or `busy` if another op is running.
-- **Cancellation & timeouts**: Cancelling via `tasks/cancel`, closing a direct call, or exceeding `progress_timeout_ms` cancels the daemon goal (`join` rolls back; `remove` halts further stops). Wait for `list.change` to clear before starting another change.
+- **Cancellation & timeouts**: Cancelling via `tasks/cancel`, closing a direct call, or exceeding `progress_timeout_ms` (which counts on the machine's clock here) cancels the daemon goal (`join` rolls back; `remove` halts further stops). Wait for `list.change` to clear before starting another change.
 
 | Call outcome in [call record](#the-call-record) | `outcome` | `failure_kind` |
 | --- | --- | --- |
@@ -218,8 +218,8 @@ Policies limit how each published member can be used. You declare them for each 
 
 | Field | Required | What it does |
 | --- | --- | --- |
-| `freshness.max_age_ms` | yes | Treat a snapshot older than this as stale instead of returning it as current |
-| `update.max_hz` | yes | Limit how often the snapshot refreshes and notifies subscribers. Faster messages are dropped **before** decoding or transcoding |
+| `freshness.max_age_ms` | yes | Treat a snapshot older than this, on the [clock of the server's instance](#which-clock-a-field-counts-on), as stale instead of returning it as current |
+| `update.max_hz` | yes | Limit how often the snapshot refreshes and notifies subscribers, on the clock of the server's instance. Faster messages are dropped **before** decoding or transcoding |
 | `representation` | no | Interpret the message as an image and publish its picture in a codec, as a blob apart from the rest of the message (see below) |
 | `max_result_bytes` | conditional | Cap on the snapshot content after representation runs: the serialized document plus, under a representation, the base64 text of the blob |
 | `on_oversize` | conditional | What to do when the content exceeds that cap: `downscale` (re-encode small enough to fit) or `reject` (report the read as failed) |
@@ -305,7 +305,7 @@ The topic must carry `representation.image: "jpeg"`, the picture a model looks a
 | Field | Required | What it does |
 | --- | --- | --- |
 | `operation` | yes | `read_only` or `mutating`, advertised to the client. Long-running work is an action, so there is no third value |
-| `deadline_ms` | yes | How long the call waits before it comes back as a tool error |
+| `deadline_ms` | yes | How long the call waits, on the machine's clock, before it comes back as a tool error |
 | `restrict` | no | Inclusive `min`/`max` bounds narrowing numeric request fields |
 | `representation` | no | Interpret the response as an image and answer its picture as an image, apart from the rest of the response (see below) |
 | `max_result_bytes` | no | Cap on the serialized tool result: the serialized document plus, under a representation, the base64 text of the picture. A larger response is a tool error |
@@ -339,17 +339,17 @@ Each bound must fit the member's type. For example, validation rejects `min: -20
 | Field | Required | What it does |
 | --- | --- | --- |
 | `operation` | yes | `long_running`, the only value; actions are long-running by definition |
-| `deadline_ms` | one of the two | Whole-goal deadline: the longest time the goal may run. The advertised task TTL is this plus a short grace window |
-| `progress_timeout_ms` | one of the two | The longest time the goal may go without a sign of progress. The goal may run for as long as it makes progress, up to one day as a task. The action must declare a `feedback_topic` |
+| `deadline_ms` | one of the two | Whole-goal deadline: the longest time the goal may run, on the [clock of the server's instance](#which-clock-a-field-counts-on) |
+| `progress_timeout_ms` | one of the two | The longest time the goal may go without a sign of progress, on the clock of the server's instance. The goal may run for as long as it makes progress, up to one day as a task. The action must declare a `feedback_topic` |
 | `safety_sensitive` | no | Advertises that the call changes the physical world. Defaults to `false` |
-| `confirmation_required` | no | The task waits in `input_required` and sends no goal until the client confirms through `tasks/update`. A client without the tasks extension cannot call the tool. Cannot go with `progress_timeout_ms`. Defaults to `false` |
+| `confirmation_required` | no | The task waits in `input_required` and sends no goal until the client confirms through `tasks/update`, within `deadline_ms` of the machine's clock. A client without the tasks extension cannot call the tool. Cannot go with `progress_timeout_ms`. Defaults to `false` |
 
 An action must declare exactly one of `deadline_ms` or `progress_timeout_ms`:
 
 - **`deadline_ms`** caps total runtime. Feedback does not extend it. When time runs out, the call or task fails with a deadline message and the endpoint cancels the goal on the provider.
-- **`progress_timeout_ms`** caps silence between signs of progress (use it when runtime depends on external factors like slow downloads). Each of the following resets the window: goal admission, every feedback message (including ones that fail to decode, which are logged and hidden from the client), and the end of the feedback stream. Reading the final result after the stream ends gets one window. When a window expires silently, the call or task fails with `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` and cancels the goal.
+- **`progress_timeout_ms`** caps silence between signs of progress (use it when runtime depends on external factors like slow downloads). Each of the following resets the window: goal admission, every feedback message (including ones that fail to decode, which are logged and hidden from the client), and the end of the feedback stream. Reading the final result after the stream ends gets one window of the machine's clock. When a window expires silently, the call or task fails with `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` and cancels the goal.
 
-Both bounds also cap the initial wait for the provider to admit the goal (`deadline_ms` or one `progress_timeout_ms` window). If that wait expires, the call fails; the endpoint sends a cancel only if the provider already acknowledged the goal.
+Both bounds also cap the initial wait for the provider to admit the goal (`deadline_ms` or one `progress_timeout_ms` window of the machine's clock). If that wait expires, the call fails; the endpoint sends a cancel only if the provider already acknowledged the goal.
 
 **Cancelling under `progress_timeout_ms`:** When the client cancels the goal, the endpoint forwards the cancel and keeps watching under the same progress window:
 
@@ -363,6 +363,22 @@ Both bounds also cap the initial wait for the provider to admit the goal (`deadl
 `progress_timeout_ms` assumes the provider only sends feedback when real progress occurs (heartbeat feedback on a timer would mask a stuck goal). Because waiting for user confirmation produces no progress, `progress_timeout_ms` cannot be combined with `confirmation_required`.
 
 [Daemon target](#daemon-targets) tools follow these same rules (see [What the tools of `robot_membership` do](#what-the-tools-of-robot_membership-do)). The only exception is a [member that moves a robot](#members-that-move-a-robot): after a silent window, the call fails with `no progress within <N> ms; the goal moves a robot, so the endpoint follows it on until it ends, and cancels it at a halt of the stack`, without cancelling the goal.
+
+### Which clock a field counts on
+
+The server is an instance of the stack, with a [clock](/advanced_guides/system_clock/) of its own: the machine's, or the simulated domain its `framework.clock` names.
+
+| Field | Clock |
+| --- | --- |
+| An action's `deadline_ms` and `progress_timeout_ms` | The instance's clock. On a [daemon target](#daemon-targets), the machine's: the daemon's work, such as building the nodes of a robot that joins, takes the machine's time |
+| `freshness.max_age_ms`, `update.max_hz` | The instance's clock |
+| A service's `deadline_ms` | The machine's clock |
+
+In a simulation, a goal thus gets its bound in the time its robot moves in. A paused simulation holds the bound with the robot, and a simulation at half speed takes twice the bound of the machine's time. The client can cancel the goal at any moment, also while the simulation is paused: the cancel reaches the provider, and the goal ends as the provider ends it. A provider that goes away ends the goal as abandoned.
+
+A paused simulation also keeps a resource's snapshot as fresh as it was when the pause began. A simulation that resets its time ends the snapshots from before the reset: a read is refused, as one of a resource that has no snapshot yet, until the next message comes. The endpoint admits that message at once, whatever `update.max_hz` says.
+
+The waits for one answer count on the machine's clock: the admission of a goal, the answer to a cancel, the result of a goal whose feedback ended, the confirmation of a task, and a resource read that waits for the next message. So does the TTL of a task (see [What a client sees](#what-a-client-sees)).
 
 ### Members that move a robot
 
@@ -405,7 +421,7 @@ The entry keeps nothing of a result: a completed goal and a response are a succe
 
 - `completed` when the goal completed or the service answered with its response.
 - `refused` when the provider refused the goal, with the kind it gave; or when the call never reached the provider: its arguments failed the published schema, it named a robot or a member that is not there, it needed the tasks extension the client did not declare, or no provider was bound. Only a refusal of the provider has a `failure_kind`.
-- `failed` when the goal failed or the service gave an error reply, with the kind the provider gave; or when the call did not reach an end that the provider gave: a deadline, a progress window without a sign of progress, a transport error, a goal that the provider abandoned, a kind that the member does not declare, feedback that overflowed, a task whose TTL passed before its goal ended, `the task expired before its goal ended; the endpoint cancelled the goal`, or before its goal started, `the task expired before its goal started`. Only a failure of the provider has a `failure_kind`.
+- `failed` when the goal failed or the service gave an error reply, with the kind the provider gave; or when the call did not reach an end that the provider gave: a deadline, a confirmation that did not come in time, a progress window without a sign of progress, a transport error, a goal that the provider abandoned, a kind that the member does not declare, feedback that overflowed, a task whose TTL passed before its goal ended, `the task expired before its goal ended; the endpoint cancelled the goal`, or before its goal started, `the task expired before its goal started`. Only a failure of the provider has a `failure_kind`.
 - `cancelled` when the goal ended cancelled, with its reason, for example because its client cancelled the task or closed the call; or when the task ended before its goal started: its confirmation was declined, or its client cancelled it while the confirmation waited.
 
 The record holds the calls of MCP clients on that endpoint. A motion that a teleoperation or another node of the stack commanded is not in it. When a client finds the robot in a state it did not command, the record says whether another client of the endpoint did it, and, when no entry accounts for it, that no client did.
@@ -691,7 +707,7 @@ For a client that declares the tasks extension (`io.modelcontextprotocol/tasks` 
 
 Task handles outlive connections, and do not outlive the process. A client that disconnects while its goal runs cancels nothing: the goal runs on, and a client that reconnects can continue and observe the same task. Stopping the stack ends every task the endpoint was running (see [Goals and connections](#goals-and-connections)).
 
-A task under `deadline_ms` advertises a TTL of the deadline plus a short grace window. A task under `progress_timeout_ms` advertises a TTL of one day (86400000 ms): the progress window fails a task whose goal goes silent, and the TTL is the longest a goal that keeps making progress may run as a task. When the TTL passes, the task fails with a generic expiry, the endpoint sends the provider a cancel, and the [call record](#the-call-record) keeps the task `failed`. Every task stays readable for one more TTL after it ends.
+The TTL of a task counts on the machine's clock, from the start of the task. A task under `deadline_ms` advertises a TTL of the deadline plus one hour: the hour is the machine time that a simulation may take beyond the deadline. A task under `progress_timeout_ms` advertises a TTL of one day (86400000 ms), the longest a goal that keeps making progress may run as a task. The bound of the goal fails the task of a goal that takes too long or goes silent. A task whose confirmation does not come within `deadline_ms` fails with `the confirmation did not come within <N> ms: the goal never ran`. When the TTL passes, the task fails with a generic expiry, the endpoint sends the provider a cancel, and the [call record](#the-call-record) keeps the task `failed`. Every task stays readable for one more TTL after it ends.
 
 For a client without the extension, the goal runs inside the call:
 

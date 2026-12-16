@@ -124,7 +124,7 @@ By the time `start` returns, all of the following happened, in order:
 4. **A standalone configuration was seeded** so the node boots exactly as if a launcher had wired it: the router's address, a unique instance id, your parameters, and, per slot, a bound producer, peer pin, or observed source pointing at the matching mock's wire identity.
 5. **Readiness barriers passed**: the harness's subscriptions to the node's emitted topics are visible from the node's session, and every mock service and action answers a reachability probe. Only then does the node's `setup` run, so a setup that immediately polls a dependency service cannot race the mock's declaration.
 
-`shutdown` tears down in lifecycle order: it cancels the node and awaits its convergence (a `setup` that returned an error propagates that error out of `shutdown`, and [shutdown hooks](/advanced_guides/shutdown/) run, bounded exactly as in production), then closes the observation session and the mocks, then stops the router. In Python the `async with` form calls it for you; in Rust, dropping the harness without calling `shutdown` still cancels and aborts the node, but skips the error propagation and the shutdown hooks, so tests should end with `harness.shutdown().await`.
+`shutdown` tears down in lifecycle order: it cancels the node and awaits its convergence ([shutdown hooks](/advanced_guides/shutdown/) run, bounded exactly as in production, then `shutdown` fails with the error that `setup` returned, or with the failure that ended the node while it ran, such as the [end of its clock's feed](/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)), then closes the observation session and the mocks, then stops the router. In Python the `async with` form calls it for you; in Rust, dropping the harness without calling `shutdown` still cancels and aborts the node, but skips the error propagation and the shutdown hooks, so tests should end with `harness.shutdown().await`.
 
 That propagation is itself a plain assertion: `start` returns normally even when `setup` is doomed, because `setup` has only been spawned; the error surfaces out of `shutdown` instead.
 
@@ -692,7 +692,7 @@ let (mut harness, mut mocks) = Harness::start_with(
 
 ## The clock
 
-The harness serves the daemon's clock surface on the `standalone-core` identity, through the same request handler the daemon runs, so everything in [System clock](/advanced_guides/system_clock/) works under it: `peppylib::clock::synchronize` / `peppylib.clock.synchronize` completes its NTP-style exchange (gated by the pre-`setup` readiness barrier, so a synchronize inside `setup` cannot race discovery), `subscribe` receives ticks, and `peppygen::clock::init` + `now_ns` read whichever clock the boot resolved. The serving side is `harness.clock`, and the `clock` config knob picks which of three the node boots on. The `clock` service answers from the OS clock in all three, as a daemon does whatever its instances read, so `synchronize` completes in every mode.
+The harness serves the daemon's clock surface on the `standalone-core` identity, through the same request handler the daemon runs, so everything in [System clock](/advanced_guides/system_clock/) works under it: `peppylib::clock::synchronize` / `peppylib.clock.synchronize` completes its NTP-style exchange (gated by the pre-`setup` readiness barrier, so a synchronize inside `setup` cannot race discovery), `subscribe` receives ticks, and the instance's clock that `peppygen::clock::init` returns reads whichever clock the boot resolved. The serving side is `harness.clock`, and the `clock` config knob picks which of three the node boots on. The `clock` service answers from the OS clock in all three, as a daemon does whatever its instances read, so `synchronize` completes in every mode.
 
 **`wall` (the default)** mirrors an instance reading its own machine's clock: service stamps and the 10 Hz tick stream come from the OS clock. `set_offset_ns` skews every timestamp the clock serves by a signed offset, which is how a test scripts "the daemon's clock disagrees with mine" and asserts the node's offset handling without touching a host clock:
 
@@ -713,13 +713,17 @@ assert!(sync.offset_ns > 1_800_000_000_000);
   </TabItem>
 </Tabs>
 
-**`consumer`** mirrors an instance bound to a simulated [clock domain](/advanced_guides/system_clock/#clock-domains), with the test playing its publisher: the node reads the harness's domain, and no time exists on it until the test drives it. Each `tick` is published on the domain's stream for the node's `peppygen::clock` subscription. Before the first tick the node's `now_ns` reports not-ready, exactly as against a real domain whose publisher has not started publishing:
+**`consumer`** mirrors an instance bound to a simulated [clock domain](/advanced_guides/system_clock/#clock-domains), with the test playing its publisher: the node reads the harness's domain, and no time exists on it until the test drives it. Each `tick` is published on the domain's stream for the node's `peppygen::clock` subscription, and returns once the instance's clock has read it. Before the first tick the node's `now_ns` reports not-ready and its `started()` waits, exactly as against a real domain whose publisher has not started publishing. For a node whose setup calls `peppygen::clock::init`:
 
 <Tabs>
   <TabItem label="Python">
 ```python
+from peppygen import clock
+
 async with harness.start(setup, clock="consumer") as h:
-    await h.clock.tick(1_000_000_000)  # the node's now_ns() reads 1s
+    await h.clock.tick(1_000_000_000)  # the instance's clock starts at 1 s
+    assert clock.now_ns() == 1_000_000_000
+    await h.clock.tick(1_010_000_000)  # 10 ms pass: one step of a 100 Hz loop is due
     ...
     await h.clock.tick(2_500_000_000)  # time advances only when the test says so
 ```
@@ -731,14 +735,18 @@ let (harness, mocks) = Harness::start_with(
     my_node::setup,
 )
 .await?;
-harness.clock.tick(1_000_000_000).await?; // the node's now_ns() reads 1s
+harness.clock.tick(1_000_000_000).await?; // the instance's clock starts at 1 s
+assert_eq!(peppygen::clock::now_ns()?, 1_000_000_000);
+harness.clock.tick(1_010_000_000).await?; // 10 ms pass: one step of a 100 Hz loop is due
 // ...
 harness.clock.tick(2_500_000_000).await?; // time advances only when the test says so
 ```
   </TabItem>
 </Tabs>
 
-The first `tick` waits until the node's clock subscription is visible (the subscription `peppygen::clock::init` opens on a simulated domain), so it cannot be dropped by discovery; ticking a node that reads no domain raises a loud error. `tick` belongs to this mode alone: on a `wall` clock, which ticks itself, and on a `publisher` node, which supplies its own domain, it is an error naming the mode the harness booted.
+`tick` returns once the instance's clock has read the tick, so the test asserts right after it: the node's `now_ns()` reads the tick, its `monotonic()` has moved by the simulated time the tick passed, and every wait and loop step the tick reached is woken. What a woken task then does, such as a publish from a loop's step, runs on the node's own schedule, so the test waits for that message as it waits for any other. Time moves only when the test ticks, so a window or a bound of simulated time is tested exactly, with no sleep on the machine's clock.
+
+The harness opens the node's subscription to its domain when it boots the node, and the first `tick` waits until that subscription is visible, so discovery cannot drop it. A tick the instance's clock has not read within 10 seconds fails the `tick` loudly. `tick` belongs to this mode alone: on a `wall` clock, which ticks itself, and on a `publisher` node, which supplies its own domain, it is an error naming the mode the harness booted.
 
 **`publisher`** mirrors the instance a [domain declaration](/advanced_guides/system_clock/#declaring-a-domain) names: `ClockPublisher::for_node` hands the node a publisher for the harness's domain, and the test never calls `tick`, since the node supplies the time. The harness publishes nothing itself, so a clock subscription on the node runner sees the node's ticks in the order the node published them, and the node's stamps can be checked against those ticks. The subscription lives on the node's own session, so the test opens it with `KeepLatest`: when more ticks than it holds (1024 by default) wait unread, it drops the oldest, and ticks the test reads late, or never, do not hold up the node, its own publishes included.
 

@@ -15,7 +15,7 @@ use peppy_config_model::failure_kind::FailureKindName;
 use peppy_mcp_catalog::ExposureBundle;
 use peppy_mcp_runtime::{
     ActionContext, ActionExit, CancelledGoal, Clock, ExposureServer, ExposureServerBuilder,
-    ExposureSet, ProviderFailure, ResourceIngest, ToolCall,
+    ExposureSet, ProviderFailure, Reading, ResourceIngest, ToolCall,
 };
 use rmcp::model::{
     ClientCapabilities, ClientConfig, DetailedTask, GetTaskParams, ProgressNotificationParam,
@@ -451,7 +451,10 @@ fn manual_clock() -> (Clock, Arc<AtomicU64>) {
     let nanos = Arc::new(AtomicU64::new(0));
     let source = Arc::clone(&nanos);
     (
-        Clock::from_nanos_fn(move || source.load(Ordering::SeqCst)),
+        Clock::from_fn(move || Reading {
+            nanos: source.load(Ordering::SeqCst),
+            steps_back: 0,
+        }),
         nanos,
     )
 }

@@ -934,16 +934,16 @@ async fn mock_clock_wall_serves_synchronize_ticks_and_scripted_skew() {
 }
 
 /// A node booted onto the harness's simulated domain reads nothing until the
-/// test supplies an instant, then reads exactly what it supplied. The `clock`
-/// service keeps answering from wall time, which is what a daemon serves
-/// whatever its instances read.
+/// test supplies an instant, then reads exactly what it supplied, by the time
+/// `tick` returns. The `clock` service keeps answering from wall time, which
+/// is what a daemon serves whatever its instances read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mock_clock_consumer_drives_the_nodes_own_clock() {
     let router = EphemeralRouter::start().await.expect("start router");
     let clock_handle = router.connect().await.expect("clock session");
     let temp_dir = TempDir::new().expect("temp dir");
 
-    let clock = MockClock::start(
+    let mut clock = MockClock::start(
         &clock_handle,
         STANDALONE_CORE_NODE,
         MOCK_CLOCK_INSTANCE_ID,
@@ -962,6 +962,16 @@ async fn mock_clock_consumer_drives_the_nodes_own_clock() {
         .expect("the service answers from wall time in every domain");
     assert!(sync.raw.server_recv_time > 0);
 
+    let err = clock
+        .tick(1)
+        .await
+        .expect_err("a tick waits for the node it was attached to");
+    assert!(
+        err.to_string().contains("MockClock::attach"),
+        "unexpected error: {err}"
+    );
+    clock.attach(&node_runner).await.expect("attach the node");
+
     let peppy_clock = peppylib::clock::for_node(&node_runner)
         .await
         .expect("build PeppyClock");
@@ -973,24 +983,13 @@ async fn mock_clock_consumer_drives_the_nodes_own_clock() {
 
     const SIM_NS: u64 = 42_000_000_000;
     clock.tick(SIM_NS).await.expect("tick");
-
-    // Wait on observation, not on a fixed delay.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        match peppy_clock.now_ns() {
-            Ok(ns) => {
-                assert_eq!(ns, SIM_NS);
-                break;
-            }
-            Err(PeppyError::ClockNotReady) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Err(error) => panic!("the tick never reached PeppyClock: {error}"),
-        }
-    }
+    assert_eq!(peppy_clock.now_ns().expect("the tick was read"), SIM_NS);
+    // A tick equal to the newest one is delivered and read too.
+    clock.tick(SIM_NS).await.expect("tick the same instant");
 
     // `0` is the wire's not-ready sentinel; ticking it stores the clamped 1.
     clock.tick(0).await.expect("tick zero");
+    assert_eq!(peppy_clock.now_ns().expect("the tick was read"), 1);
 
     drop(peppy_clock);
     drop(node_runner);

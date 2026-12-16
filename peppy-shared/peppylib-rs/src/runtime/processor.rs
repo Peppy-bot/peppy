@@ -13,7 +13,6 @@ use config::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use tokio::sync::watch;
 
 use super::builder::{BoundPin, PeerPin, PinnedInstance, StandaloneConfig};
@@ -67,13 +66,6 @@ pub struct Processor {
     /// observing less than its manifest declares, and gates every delivery the
     /// daemon makes into it.
     observation_slots: ObservationSlotChannels,
-    /// The instant this instance's clock last saw, shared by every handle that
-    /// reads or writes it. A consumer's subscription feeds it; a publisher's
-    /// `publish` commits to it and reads it straight back, which is how a
-    /// source reports its own time without waiting for a transport echo.
-    /// `0` is "no tick yet", so a read before the first one is not ready.
-    /// Unused under wall time, where the OS clock answers.
-    clock_cache: Arc<AtomicU64>,
     /// The labels the manifest declares under `execution.endpoints`: the set
     /// [`crate::runtime::NodeRunner::announce_endpoint`] admits, and the set
     /// setup must cover before the runtime seals it.
@@ -268,7 +260,6 @@ impl Processor {
             bound_slots,
             pairing_slots,
             observation_slots,
-            clock_cache: Arc::new(AtomicU64::new(0)),
             endpoint_labels: declared_endpoint_labels(node_config),
         })
     }
@@ -379,12 +370,6 @@ impl Processor {
     /// a publisher out only to the instance a domain declaration named.
     pub fn clock(&self) -> &config::runtime::ClockBinding {
         &self.runtime_config.node_instance.framework.clock
-    }
-
-    /// The instance's shared clock cache. See [`Self::clock_cache`] on the
-    /// struct field for why one instance has exactly one.
-    pub fn clock_cache(&self) -> &Arc<AtomicU64> {
-        &self.clock_cache
     }
 
     /// The producer set currently bound to the consumer slot declared at

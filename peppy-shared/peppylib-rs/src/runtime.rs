@@ -10,8 +10,11 @@ mod slot_stream;
 pub use binding::{
     BoundSetSubscription, subscribe_bound_set, subscribe_bound_set_with_watch, watch_bound_set,
 };
+#[cfg(feature = "testing")]
+pub(crate) use builder::converge_on_shutdown;
 pub use builder::{NodeBuilder, NodeContext, StandaloneConfig};
 pub use endpoints::{AnnouncedEndpoint, EndpointBinding, bind_preferred};
+pub(crate) use node_runner::NodeFailure;
 pub use node_runner::NodeRunner;
 pub use observation::{
     ObservationSlot, ObservationSlotSet, ObservedTopicSubscription, subscribe_observed,

@@ -67,21 +67,14 @@ const UNAVAILABLE_SINCE_JOIN: &str =
 /// clients may cache it for as long as they keep the connection.
 const CATALOG_TTL_MS: u64 = 3_600_000;
 
-/// Grace period the advertised TTL of a task under a whole-goal deadline
-/// carries on top of that deadline. The runtime fails an overrunning goal
-/// itself, with a message naming the deadline; the manager's TTL sweep
-/// fires at `created + ttl` and aborts the operation with a generic expiry
-/// instead, so the two must not coincide. The task stays observable for a
-/// further TTL window past that, which is what a poller reads the terminal
-/// state from.
-const TASK_TTL_GRACE_MS: u64 = 1_000;
+/// What the TTL of a task adds to the whole-goal deadline of its goal: the
+/// machine time a simulation may take beyond that deadline, and how long a
+/// finished result is kept.
+const TASK_TTL_GRACE_MS: u64 = 60 * 60 * 1000;
 
 /// The TTL of a task whose goal is bounded by its progress: one day, the
-/// longest such a goal may run as a task however steadily it progresses.
-/// The progress window bounds only the silence between two signs of
-/// progress; the MCP specification asks for a maximum all the same, whatever
-/// the progress, and the TTL is also what bounds how long the task manager
-/// keeps the task once it has ended.
+/// longest such a goal may run as a task. The MCP specification asks for a
+/// maximum whatever the progress.
 const PROGRESS_TASK_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Capacity of the event channel of an exposure, in events. The channel
@@ -1004,10 +997,9 @@ impl ExposureServer {
 
     /// Runs the action inside the `tools/call` that started it, for a
     /// client without the tasks extension: the call answers with the
-    /// goal's result once it settles (see [`action_tool_result`]), feedback
-    /// is relayed through `progress` when the call carries a progress
-    /// token, and the goal's bound limits the wait (see
-    /// [`within_goal_bound`]).
+    /// goal's result once it settles (see [`action_tool_result`]), which the
+    /// goal's bridge bounds, and feedback is relayed through `progress` when
+    /// the call carries a progress token.
     ///
     /// `closed` firing cancels the goal. The transport cancels it when the
     /// call closes: in Streamable HTTP a client cancels a call by closing
@@ -1060,18 +1052,7 @@ impl ExposureServer {
             },
         };
         let operation = task.handler.start(call, action_context);
-        let outcome = within_goal_bound(
-            task.entry.bound,
-            relay_feedback_until_settled(operation, relay, progress, &closed),
-        )
-        .await;
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(overrun) => {
-                recording.failed(overrun.clone());
-                return Ok(tool_error(overrun));
-            }
-        };
+        let outcome = relay_feedback_until_settled(operation, relay, progress, &closed).await;
         recording.ended_by(&outcome);
         Ok(action_tool_result(outcome))
     }
@@ -1137,53 +1118,6 @@ fn tool_answer(entry: &ToolEntry, value: Value) -> Result<CallToolResult, String
         })
 }
 
-/// The TTL a task advertises and the manager enforces, as a hard abort at
-/// `created + ttl`, fixed when the task is spawned. The manager keeps the
-/// task, terminal state included, for one more TTL after it ends.
-///
-/// Under a whole-goal deadline it is that deadline plus
-/// [`TASK_TTL_GRACE_MS`], so the sweep lands after the deadline this
-/// runtime enforces and never races it.
-///
-/// Under a progress bound it is [`PROGRESS_TASK_TTL_MS`]. The goal's bridge
-/// fails the task once the goal goes a whole window without a sign of
-/// progress, long before that; the TTL ends, with the manager's generic
-/// expiry, only a task whose goal keeps making progress for a whole day.
-/// The manager drops the operation at the TTL, and the bridge whose future
-/// is dropped cancels its goal (see [`TaskHandler`]): the task's entry in
-/// the call record says so. The one wait before the goal, the
-/// confirmation, is refused together with a progress bound.
-fn task_ttl_ms(bound: GoalBound) -> u64 {
-    match bound {
-        GoalBound::WholeGoal { deadline_ms } => deadline_ms.get().saturating_add(TASK_TTL_GRACE_MS),
-        GoalBound::Progress { .. } => PROGRESS_TASK_TTL_MS,
-    }
-}
-
-/// Runs a goal's operation under the goal's bound. A whole-goal deadline is
-/// enforced here, and the error is the failure message of an overrun: the
-/// operation is dropped, and its bridge cancels the goal (see
-/// [`TaskHandler`]). A progress-bound goal
-/// runs to its end: its bridge, the one layer that sees every sign of
-/// progress, bounds the time between two of them, and a timeout here would
-/// cut a goal that still makes progress. Its total time is bounded outside:
-/// in a task by the TTL (see [`task_ttl_ms`]), in a call by the client,
-/// which decides how long it waits for the call.
-async fn within_goal_bound<T>(
-    bound: GoalBound,
-    operation: impl Future<Output = T>,
-) -> Result<T, String> {
-    match bound {
-        GoalBound::WholeGoal { deadline_ms } => {
-            let deadline = Duration::from_millis(deadline_ms.get());
-            tokio::time::timeout(deadline, operation)
-                .await
-                .map_err(|_elapsed| deadline_exceeded(deadline))
-        }
-        GoalBound::Progress { .. } => Ok(operation.await),
-    }
-}
-
 /// The refusal for a confirmation-gated action called without the tasks
 /// extension. The message names the tool and the extension: a client that
 /// shows only the message, not the `requiredCapabilities` data, has to
@@ -1199,15 +1133,6 @@ fn confirmation_needs_the_tasks_extension(name: &str) -> McpError {
         Some(json!({
             "requiredCapabilities": ClientCapabilities::builder().enable_tasks().build()
         })),
-    )
-}
-
-/// The failure message of a goal that overran the exposure's whole-goal
-/// deadline.
-fn deadline_exceeded(deadline: Duration) -> String {
-    format!(
-        "deadline exceeded: the goal did not reach a terminal state within {} ms",
-        deadline.as_millis()
     )
 }
 
@@ -1592,26 +1517,6 @@ impl LagLog {
     }
 }
 
-/// The whole task operation: the optional confirmation gate and the
-/// bridge, under the goal's bound (see [`within_goal_bound`]). Enforcing a
-/// whole-goal deadline here (rather than leaving it to the manager's TTL
-/// sweep) makes it prompt and gives the failure a descriptive message.
-async fn run_task_operation(
-    task: Arc<TaskState>,
-    call: ToolCall,
-    context: TaskContext,
-    mut recording: Recording,
-) -> Result<CallToolResult, TaskExit> {
-    let bound = task.entry.bound;
-    match within_goal_bound(bound, drive_task(task, call, context, &mut recording)).await {
-        Ok(result) => result,
-        Err(overrun) => {
-            recording.failed(overrun.clone());
-            Err(TaskExit::Error(McpError::internal_error(overrun, None)))
-        }
-    }
-}
-
 /// Identifier of the confirmation entry in the task's `inputRequests`.
 const CONFIRMATION_INPUT_KEY: &str = "confirmation";
 
@@ -1622,11 +1527,13 @@ const CONFIRMATION_DECLINED: &str = "the confirmation was declined: the goal nev
 /// confirmation waited.
 const CANCELLED_BEFORE_THE_GOAL: &str = "the task was cancelled before its goal started";
 
-async fn drive_task(
+/// The whole task operation: the optional confirmation gate and the goal's
+/// bridge.
+async fn run_task_operation(
     task: Arc<TaskState>,
     call: ToolCall,
     context: TaskContext,
-    recording: &mut Recording,
+    mut recording: Recording,
 ) -> Result<CallToolResult, TaskExit> {
     if task.entry.confirmation_required {
         // The task parks in `input_required` with this elicitation until
@@ -1642,13 +1549,14 @@ async fn drive_task(
             ),
             requested_schema: ElicitationSchema::new(Default::default()),
         });
-        let response = match context
-            .request_input(CONFIRMATION_INPUT_KEY, InputRequest::Elicitation(request))
-            .await
-        {
+        let bound = confirmation_bound(task.entry.bound);
+        let answer =
+            context.request_input(CONFIRMATION_INPUT_KEY, InputRequest::Elicitation(request));
+        let answered = tokio::time::timeout(bound, answer).await;
+        let response = match answered.unwrap_or_else(|_elapsed| Err(unconfirmed(bound))) {
             Ok(response) => response,
             Err(exit) => {
-                record_confirmation_exit(recording, &exit);
+                record_confirmation_exit(&mut recording, &exit);
                 return Err(exit);
             }
         };
@@ -1690,6 +1598,36 @@ async fn drive_task(
             None,
         ))),
     }
+}
+
+/// The TTL a task advertises and the manager enforces, as a hard abort at
+/// `created + ttl` on the machine's clock. The goal's bridge enforces the
+/// bound of the goal, on the clock the goal runs on (see [`TaskHandler`]).
+/// The manager drops the operation at the TTL, and the bridge whose future
+/// is dropped cancels its goal. It keeps the task, terminal state included,
+/// for one more TTL after it ends.
+fn task_ttl_ms(bound: GoalBound) -> u64 {
+    match bound {
+        GoalBound::WholeGoal { deadline_ms } => deadline_ms.get().saturating_add(TASK_TTL_GRACE_MS),
+        GoalBound::Progress { .. } => PROGRESS_TASK_TTL_MS,
+    }
+}
+
+/// How long a task waits for its confirmation, on the machine's clock: as
+/// long as its goal may then run. Validation refuses a confirmation in front
+/// of a progress-bound goal.
+fn confirmation_bound(bound: GoalBound) -> Duration {
+    let (GoalBound::WholeGoal { deadline_ms: ms } | GoalBound::Progress { window_ms: ms }) = bound;
+    Duration::from_millis(ms.get())
+}
+
+/// The end of a task whose confirmation did not come within `bound`.
+fn unconfirmed(bound: Duration) -> TaskExit {
+    let message = format!(
+        "the confirmation did not come within {} ms: the goal never ran",
+        bound.as_millis()
+    );
+    TaskExit::Error(McpError::internal_error(message, None))
 }
 
 /// Records how a task ended that left its confirmation before an answer:
@@ -2442,11 +2380,6 @@ mod tests {
         })
     }
 
-    /// The goal of a provider that never ends it.
-    async fn endless_goal(_call: ToolCall, _context: ActionContext) -> Result<Value, ActionExit> {
-        std::future::pending().await
-    }
-
     /// A server of `bundle` with `record` behind `recorder.record_episode`
     /// and `resume` behind `recorder.resume_session`.
     fn server_with_actions(
@@ -2808,20 +2741,6 @@ mod tests {
         assert_eq!(result.structured_content, Some(json!({ "resumed": true })));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_deadline_fails_a_goal_inside_a_call_with_a_descriptive_error() {
-        let server = server_with_resume(endless_goal);
-        // Paused time auto-advances past the 2000 ms deadline once the
-        // goal is the only thing pending.
-        let result = run_in_call(&server, "recorder.resume_session", JsonObject::new())
-            .await
-            .expect("an overrun is a tool error, not a protocol error");
-        assert_eq!(
-            tool_error_text(&result),
-            "deadline exceeded: the goal did not reach a terminal state within 2000 ms"
-        );
-    }
-
     #[tokio::test]
     async fn feedback_inside_a_call_is_relayed_in_order_before_the_result() {
         let (relayed, mut received) = mpsc::unbounded_channel();
@@ -2903,17 +2822,11 @@ mod tests {
         }
     }
 
-    /// A server whose progress-bound `recorder.resume_session` goal runs
-    /// `goal`: nothing but the goal and the test bounds it.
-    fn server_with_progress_goal(goal: impl TaskHandler) -> ExposureServer {
-        server_with_actions(progress_bundle(), record_handler, goal)
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_call_relays_one_message_at_a_time_and_its_goal_waits_for_the_client() {
         let reported = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&reported);
-        let server = server_with_progress_goal(move |_call: ToolCall, context: ActionContext| {
+        let server = server_with_resume(move |_call: ToolCall, context: ActionContext| {
             let reported = Arc::clone(&counted);
             async move {
                 for frame in 1..=3 {
@@ -2958,7 +2871,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn closing_the_call_reaches_the_goal_while_a_message_waits_for_the_client() {
-        let server = server_with_progress_goal(async |_call: ToolCall, context: ActionContext| {
+        let server = server_with_resume(async |_call: ToolCall, context: ActionContext| {
             context.report_feedback("frame 1").await;
             context.cancel_requested().await;
             // The relay stopped at the close: a report returns at once.
@@ -3010,11 +2923,6 @@ mod tests {
         let server = built_task_server();
         let created = start_task(&server, "recorder.resume_session", JsonObject::new())
             .expect("the task starts");
-        assert_eq!(
-            created.task.ttl_ms,
-            Some(2000 + TASK_TTL_GRACE_MS),
-            "the advertised TTL clears the 2000 ms whole-goal deadline"
-        );
         let task = settled(&server, &created.task.task_id).await;
         let rmcp::model::TaskPayload::Completed { result } = task.payload else {
             panic!("expected a completed task, got {:?}", task.payload);
@@ -3199,84 +3107,55 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_deadline_fails_the_task_with_a_descriptive_error() {
-        let server = server_with_resume(endless_goal);
-        let created = start_task(&server, "recorder.resume_session", JsonObject::new())
-            .expect("the task starts");
-        // Paused time: this yields to the spawned operation (registering
-        // its 2000 ms deadline timer), then auto-advances past it.
-        tokio::time::sleep(Duration::from_millis(2001)).await;
-        let task = server
-            .state
-            .manager
-            .get_task(&created.task.task_id)
-            .expect("task exists");
+    async fn a_confirmation_that_never_comes_fails_the_task_at_the_goals_bound() {
+        let server = built_task_server();
+        let created = start_task(
+            &server,
+            "recorder.record_episode",
+            object(json!({ "episode_name": "pick_and_place" })),
+        )
+        .expect("the task starts");
+        // Paused time runs past the 900000 ms bound once the task waits.
+        tokio::time::sleep(Duration::from_millis(900_001)).await;
+        let task = settled(&server, &created.task.task_id).await;
         let rmcp::model::TaskPayload::Failed { error } = task.payload else {
             panic!("expected a failed task, got {:?}", task.payload);
         };
-        assert!(
-            error["message"].as_str().is_some_and(|message| {
-                message.contains("deadline exceeded") && message.contains("2000 ms")
-            }),
-            "got {error:?}"
+        assert_eq!(
+            error["message"],
+            "the confirmation did not come within 900000 ms: the goal never ran"
         );
     }
 
-    /// The progress window of the goals below, the same value as the
-    /// whole-goal deadline of `task_bundle`'s `recorder.resume_session`.
-    const PROGRESS_WINDOW_MS: u64 = 2000;
-
-    /// `task_bundle` with `recorder.resume_session` bounded by its progress
-    /// rather than by a whole-goal deadline.
-    fn progress_bundle() -> ExposureBundle {
-        let mut bundle = task_bundle();
-        let resume = bundle
-            .tasks
-            .iter_mut()
-            .find(|task| task.name == "recorder.resume_session")
-            .expect("the bundle exposes resume_session");
-        resume.bound = GoalBound::Progress {
-            window_ms: std::num::NonZeroU64::new(PROGRESS_WINDOW_MS).expect("nonzero"),
-        };
-        bundle
-    }
-
-    /// A server over `bundle` whose `recorder.resume_session` goal reports
-    /// that it runs, notifies `started`, then holds until `gate` is
-    /// notified, however long the clock has run by then. The runtime sees
-    /// no sign of progress in that time: bounding it is the bridge's part,
+    /// A server whose `recorder.resume_session` goal reports that it runs,
+    /// notifies `started`, then holds until `gate` is notified, however long
+    /// the clock has run by then: bounding the goal is the bridge's part,
     /// which this handler stands in for.
     fn server_with_gated_resume(
-        bundle: ExposureBundle,
         started: Arc<tokio::sync::Notify>,
         gate: Arc<tokio::sync::Notify>,
     ) -> ExposureServer {
-        server_with_actions(
-            bundle,
-            record_handler,
-            move |_call: ToolCall, context: ActionContext| {
-                let started = Arc::clone(&started);
-                let gate = Arc::clone(&gate);
-                async move {
-                    context.report_feedback("resuming").await;
-                    started.notify_one();
-                    gate.notified().await;
-                    Ok(json!({ "resumed": true }))
-                }
-            },
-        )
+        server_with_resume(move |_call: ToolCall, context: ActionContext| {
+            let started = Arc::clone(&started);
+            let gate = Arc::clone(&gate);
+            async move {
+                context.report_feedback("resuming").await;
+                started.notify_one();
+                gate.notified().await;
+                Ok(json!({ "resumed": true }))
+            }
+        })
     }
 
-    /// Ten windows of the progress-bound goals: far past any whole-goal
-    /// deadline of the same value.
-    const TEN_WINDOWS: Duration = Duration::from_millis(10 * PROGRESS_WINDOW_MS);
+    /// Ten times the 2000 ms deadline of `task_bundle`'s
+    /// `recorder.resume_session`.
+    const PAST_THE_DEADLINE: Duration = Duration::from_secs(20);
 
     #[tokio::test(start_paused = true)]
-    async fn a_progress_bound_goal_inside_a_call_is_not_cut_by_a_whole_goal_timeout() {
+    async fn a_goal_inside_a_call_runs_until_its_bridge_ends_it_whatever_its_deadline() {
         let started = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new(tokio::sync::Notify::new());
-        let server =
-            server_with_gated_resume(progress_bundle(), Arc::clone(&started), Arc::clone(&gate));
+        let server = server_with_gated_resume(Arc::clone(&started), Arc::clone(&gate));
         let mut call = std::pin::pin!(run_in_call(
             &server,
             "recorder.resume_session",
@@ -3288,9 +3167,9 @@ mod tests {
             result = &mut call => panic!("the goal settled before it ran: {result:?}"),
         }
 
-        tokio::time::advance(TEN_WINDOWS).await;
+        tokio::time::advance(PAST_THE_DEADLINE).await;
         if let std::task::Poll::Ready(result) = futures::poll!(&mut call) {
-            panic!("the runtime cut the goal after ten windows: {result:?}");
+            panic!("the runtime cut the goal at its deadline: {result:?}");
         }
         gate.notify_one();
         let result = call.await.expect("the call answers with the goal's result");
@@ -3298,18 +3177,26 @@ mod tests {
         assert_eq!(result.structured_content, Some(json!({ "resumed": true })));
     }
 
+    #[test]
+    fn a_task_under_a_progress_bound_lives_one_day() {
+        let window_ms = std::num::NonZeroU64::new(2000).expect("not zero");
+        assert_eq!(
+            task_ttl_ms(GoalBound::Progress { window_ms }),
+            24 * 60 * 60 * 1000
+        );
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_progress_bound_task_lives_one_day_and_is_not_cut_by_a_whole_goal_timeout() {
+    async fn a_task_past_its_deadline_runs_until_its_bridge_ends_it_or_its_ttl_passes() {
         let started = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new(tokio::sync::Notify::new());
-        let server =
-            server_with_gated_resume(progress_bundle(), Arc::clone(&started), Arc::clone(&gate));
+        let server = server_with_gated_resume(Arc::clone(&started), Arc::clone(&gate));
         let created = start_task(&server, "recorder.resume_session", JsonObject::new())
             .expect("the task starts");
         let task_id = created.task.task_id;
         started.notified().await;
 
-        tokio::time::advance(TEN_WINDOWS).await;
+        tokio::time::advance(PAST_THE_DEADLINE).await;
         // Lets a deadline that fired act before the task is read.
         tokio::task::yield_now().await;
         let running = server
@@ -3319,7 +3206,7 @@ mod tests {
             .expect("task exists");
         assert!(
             !running.status().is_terminal(),
-            "the runtime cut the task after ten windows: {:?}",
+            "the runtime cut the task at its deadline: {:?}",
             running.payload
         );
         gate.notify_one();
@@ -3330,8 +3217,8 @@ mod tests {
         assert_eq!(result["structuredContent"], json!({ "resumed": true }));
         assert_eq!(
             created.task.ttl_ms,
-            Some(24 * 60 * 60 * 1000),
-            "a progress-bound task runs for at most one day"
+            Some(2000 + 60 * 60 * 1000),
+            "the TTL is the 2000 ms whole-goal deadline plus one hour"
         );
     }
 
@@ -6085,8 +5972,8 @@ mod tests {
         assert_eq!(calls[1]["started_at"], "1970-01-01T00:00:05.000000000Z");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_cancelled_a_refused_an_abandoned_and_an_overrun_goal_are_recorded_as_such() {
+    #[tokio::test]
+    async fn a_cancelled_a_refused_and_an_abandoned_goal_are_recorded_as_such() {
         let (builder, _) = record_builder();
         let server = builder
             .with_task(
@@ -6180,28 +6067,6 @@ mod tests {
         assert_eq!(
             calls[0]["message"],
             "the action failed: the provider abandoned the goal"
-        );
-
-        let (builder, _) = record_builder();
-        let server = builder
-            .with_task("recorder.resume_session", endless_goal)
-            .build()
-            .expect("builds");
-        server
-            .run_action_in_call(
-                &task_named(&server, "recorder.resume_session"),
-                JsonObject::new(),
-                None,
-                CancellationToken::new(),
-                NO_PROGRESS_TOKEN,
-            )
-            .await
-            .expect("an overrun is a tool error");
-        let calls = recorded_calls(&server);
-        assert_eq!(calls[0]["outcome"], "failed");
-        assert_eq!(
-            calls[0]["message"],
-            "deadline exceeded: the goal did not reach a terminal state within 2000 ms"
         );
     }
 

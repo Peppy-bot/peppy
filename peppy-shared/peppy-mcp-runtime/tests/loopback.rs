@@ -466,9 +466,8 @@ async fn start_record_episode(client: &Client, episode_name: &str) -> String {
     assert_eq!(created.task.status, TaskStatus::Working);
     assert_eq!(
         created.task.ttl_ms,
-        Some(601_000),
-        "the advertised TTL clears the 600000 ms whole-goal deadline, so the runtime's own \
-         deadline error wins over the SDK's TTL sweep"
+        Some(600_000 + 3_600_000),
+        "the advertised TTL is the whole-goal deadline plus one hour"
     );
     created.task.task_id
 }

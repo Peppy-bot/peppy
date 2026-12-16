@@ -10,12 +10,11 @@
 //! notifications, tool-input validation against the bundle's derived
 //! schemas, action-backed tools run as MCP tasks (SEP-2663) for clients
 //! that declare the extension and inside the call for clients that do not,
-//! with confirmation, cooperative cancellation through `tasks/cancel`, and
-//! whole-goal deadlines (a progress-bound goal is bounded by its bridge,
-//! and its task by a TTL of one day), and the mapping from bridge failures
-//! to MCP errors: the failure kind and the message a provider gives (see
-//! [`ProviderFailure`]) reach the client in the tool error of the call and
-//! in the error of a failed task.
+//! with confirmation and cooperative cancellation through `tasks/cancel`
+//! (the bridge of a goal bounds it, and a TTL its task), and the
+//! mapping from bridge failures to MCP errors: the failure kind and the
+//! message a provider gives (see [`ProviderFailure`]) reach the client in
+//! the tool error of the call and in the error of a failed task.
 //!
 //! Entry points:
 //!
@@ -56,7 +55,7 @@ pub mod server;
 mod state;
 pub mod tasks;
 
-pub use clock::Clock;
+pub use clock::{Clock, Reading};
 pub use error::{BuildError, PublishError, ToolCallError};
 pub use failure::ProviderFailure;
 pub use fleet::{FleetMember, FleetSource, MemberAddress};

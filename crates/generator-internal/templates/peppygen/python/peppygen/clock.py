@@ -1,60 +1,51 @@
 """Pre-bound clock for the generated peppygen module.
 
-Wraps :func:`peppylib.clock.for_node` so user code can read the
-daemon-resolved time with a single call::
+Wraps :func:`peppylib.clock.for_node`: ``init`` answers the instance's
+clock and binds the module's ``now_ns`` and ``now`` to it, so code that only
+stamps messages reads the time with a single call::
 
-    await peppygen.clock.init(node_runner)
-    t = peppygen.clock.now_ns()
+    clock = await peppygen.clock.init(node_runner)
+    t = peppygen.clock.now()
+    steps = clock.steps(period_s)
 
-``init`` must be called before any ``now_ns`` call. It binds the module
-clock to the initializing node: calling it again for the same node is a
-no-op, so it is safe to call from both top-level setup and helper functions
-that may be invoked first. Initializing a different node rebinds, which is
-how consecutive test-harness boots in one process each read their own
-clock; the harness serializes boots, so a rebind never races a live node.
-
-``init`` reads whichever clock the instance is bound to. A wall instance
-reads its machine's clock. A consumer of a simulated domain opens a
-subscription to that domain's stream, so the first ``now_ns`` after a tick
-is delivered returns immediately. The instance publishing a domain reads
-back the instant it last committed.
+``init`` must run before any ``now_ns`` or ``now`` call, and each call answers
+a clock of its own. Initializing a different node rebinds the module. The
+rules of the clock: https://docs.peppy.bot/advanced_guides/system_clock/
 """
 
-from typing import Optional, Tuple
+from typing import Optional
 
 import peppylib
+from peppylib.clock import PeppyClock, Step, Steps
 
-_clock: Optional["peppylib.clock.PeppyClock"] = None
-#: The owning node's wire identity, so a second ``init`` can tell "same
-#: node again" (no-op) from "new node" (rebind).
-_clock_key: Optional[Tuple[str, str]] = None
+__all__ = ["PeppyClock", "Step", "Steps", "init", "now", "now_ns"]
+
+#: The clock ``now_ns`` and ``now`` read: the one the newest ``init`` bound.
+_clock: Optional[PeppyClock] = None
 
 
-async def init(node_runner: "peppylib.NodeRunner") -> None:
-    """Build the pre-bound clock for ``node_runner``. Idempotent per node.
-
-    Two helpers of one node racing their first ``init`` both resolve the
-    same clock and the later assignment wins, so the race is benign and no
-    lock is held across the await.
-    """
-    global _clock, _clock_key
-    key = (node_runner.bound_core_node(), node_runner.bound_instance_id())
-    if _clock is not None and _clock_key == key:
-        return
+async def init(node_runner: "peppylib.NodeRunner") -> PeppyClock:
+    """Answer a clock of ``node_runner``'s instance and bind ``now_ns`` and
+    ``now`` to it."""
+    global _clock
     _clock = await peppylib.clock.for_node(node_runner)
-    _clock_key = key
+    return _clock
+
+
+def _bound() -> PeppyClock:
+    if _clock is None:
+        raise RuntimeError(
+            "await peppygen.clock.init(node_runner) must run before now_ns and now"
+        )
+    return _clock
 
 
 def now_ns() -> int:
-    """Read the current time in nanoseconds since the Unix epoch, on the
-    clock this instance is bound to.
+    """The current time in nanoseconds since the Unix epoch. Raises
+    ``RuntimeError`` before a simulated domain's first tick."""
+    return _bound().now_ns()
 
-    Raises ``RuntimeError`` when ``init`` has not run, when a consumer has
-    seen no tick of its domain, and when a publisher has committed no
-    instant.
-    """
-    if _clock is None:
-        raise RuntimeError(
-            "peppygen.clock.init must be called before now_ns"
-        )
-    return _clock.now_ns()
+
+def now() -> float:
+    """``now_ns`` in seconds, the type of a message's ``time`` field."""
+    return _bound().now()
