@@ -2826,7 +2826,7 @@ mod tests {
     }
 
     fn sensor_config() -> NodeConfig {
-        serde_json5::from_str::<NodeConfig>(
+        json5::from_str::<NodeConfig>(
             r#"{
                 peppy_schema: "node/v1",
                 manifest: { name: "sensor", tag: "v1", description: ["A test node."] },
@@ -2840,7 +2840,7 @@ mod tests {
     /// A node with three pairing slots: `arm` takes one peer, `arms` and
     /// `fleet` take any number.
     fn paired_config() -> NodeConfig {
-        serde_json5::from_str::<NodeConfig>(
+        json5::from_str::<NodeConfig>(
             r#"{
                 peppy_schema: "node/v1",
                 manifest: {
@@ -2874,7 +2874,7 @@ mod tests {
     }
 
     fn container_sensor_config() -> NodeConfig {
-        serde_json5::from_str::<NodeConfig>(
+        json5::from_str::<NodeConfig>(
             r#"{
                 peppy_schema: "node/v1",
                 manifest: { name: "sensor", tag: "v1", description: ["A test node."] },

@@ -23,7 +23,7 @@ fn prepare(directory: &Path, document: &str) -> PreparedLauncher {
 }
 
 fn rates(written: &str) -> TopicRateOverrides {
-    serde_json5::from_str(written).expect("the rates should parse")
+    json5::from_str(written).expect("the rates should parse")
 }
 
 fn hertz(hz: f64) -> RateHz {
@@ -70,7 +70,7 @@ fn an_instance_that_states_no_rate_writes_no_key() {
     let parsed = PeppyLauncherParser::from_content(launcher).expect("the launcher parses");
     let instance = &parsed.deployments[0].instances[0];
     assert_eq!(instance.framework.topic_rates, None);
-    let written = serde_json5::to_string(instance).expect("the instance serializes");
+    let written = json5::to_string(instance).expect("the instance serializes");
     assert!(!written.contains("topic_rates"), "{written}");
 }
 

@@ -57,7 +57,7 @@ mod tests {
     }
 
     fn read(document: &str) -> Result<Option<OciRepository>, String> {
-        serde_json5::from_str::<Holder>(document)
+        json5::from_str::<Holder>(document)
             .map(|holder| holder.publish_repository)
             .map_err(|e| e.to_string())
     }

@@ -3,23 +3,24 @@ use thiserror::Error;
 
 pub(crate) type Result<T> = core::result::Result<T, Error>;
 
-/// Deserializes JSON5 content with field-path tracking and an embedded
-/// structured-error bridge, generic over the caller's error types.
-///
-/// Parsers that need to raise rich validation errors from inside
-/// `Deserialize` impls encode a payload of type `S` as JSON5 into the serde
-/// error message (see `StructuredError::json5_message`); this helper decodes
-/// it back and hands it to `on_structured` unchanged, since such payloads
-/// already carry descriptive messages. Plain serde messages get the dotted
-/// field path (e.g. `execution.run_cmd`) prepended before `on_plain`.
-/// Phase-1 JSON5 syntax errors (no field path exists yet) go to `on_syntax`.
-///
-/// Exposed so downstream document models (e.g. the daemon-side launcher
-/// configs) can reuse the engine with their own structured-error enums
-/// instead of duplicating the path-tracking logic.
+/// Reads the typed refusal that a custom deserializer embeds in a JSON5 error.
+pub fn structured_json5_error<S: serde::de::DeserializeOwned>(error: &json5::Error) -> Option<S> {
+    if error.code().is_some() {
+        return None;
+    }
+    // Display appends the source position to the custom message.
+    let message = error.to_string();
+    let payload = match error.position() {
+        Some(position) => message.strip_suffix(&format!(" at {position}"))?,
+        None => &message,
+    };
+    json5::from_str(payload).ok()
+}
+
+/// Reads a complete document, preserving typed refusals and adding the
+/// dotted field path to ordinary deserialization errors.
 pub fn deserialize_json5_with_structured_errors<'de, T, S, E>(
     content: &'de str,
-    on_syntax: impl FnOnce(serde_json5::Error) -> E,
     on_structured: impl FnOnce(S) -> E,
     on_plain: impl FnOnce(String) -> E,
 ) -> core::result::Result<T, E>
@@ -27,25 +28,15 @@ where
     T: serde::de::Deserialize<'de>,
     S: serde::de::DeserializeOwned,
 {
-    // Phase 1: parse JSON5 syntax. If this fails, there's no field path.
-    let mut deserializer = serde_json5::Deserializer::from_str(content).map_err(on_syntax)?;
-
-    // Phase 2: deserialize with path tracking.
-    serde_path_to_error::deserialize(&mut deserializer).map_err(|path_err| {
-        let path = path_err.path().to_string();
-        let serde_json5::Error::Message { msg, .. } = path_err.into_inner();
-
-        // Check if it's a structured payload (custom validation).
-        // These already have rich messages; don't prepend path.
-        if let Ok(structured) = serde_json5::from_str::<S>(&msg) {
+    // Only from_str checks for trailing input. Track the path on failure.
+    json5::from_str(content).map_err(|error| {
+        if let Some(structured) = structured_json5_error(&error) {
             return on_structured(structured);
         }
-
-        // Standard serde error: prepend path if non-empty.
-        let message = if path.is_empty() || path == "." {
-            msg
-        } else {
-            format!("{path}: {msg}")
+        let mut deserializer = json5::Deserializer::from_str(content);
+        let message = match serde_path_to_error::deserialize::<_, T>(&mut deserializer) {
+            Ok(_) => error.to_string(),
+            Err(with_path) => with_path.to_string(),
         };
         on_plain(message)
     })
@@ -62,7 +53,6 @@ where
 {
     deserialize_json5_with_structured_errors(
         content,
-        |e| Error::Parsing(ParsingError::from(e)),
         |s: StructuredError| Error::Parsing(ParsingError::from(s)),
         |message| Error::Parsing(ParsingError::CannotParseConfig(message)),
     )
@@ -631,7 +621,7 @@ pub enum StructuredError {
 
 impl StructuredError {
     pub(crate) fn json5_message(&self) -> String {
-        serde_json5::to_string(self).unwrap_or_else(|_| "serialization error".to_string())
+        json5::to_string(self).unwrap_or_else(|_| "serialization error".to_string())
     }
 }
 
@@ -684,17 +674,10 @@ impl From<StructuredError> for ParsingError {
     }
 }
 
-impl From<serde_json5::Error> for ParsingError {
-    fn from(err: serde_json5::Error) -> Self {
-        match err {
-            serde_json5::Error::Message { msg, .. } => {
-                if let Ok(structured) = serde_json5::from_str::<StructuredError>(&msg) {
-                    Self::from(structured)
-                } else {
-                    Self::CannotParseConfig(msg)
-                }
-            }
-        }
+impl From<json5::Error> for ParsingError {
+    fn from(err: json5::Error) -> Self {
+        structured_json5_error::<StructuredError>(&err)
+            .map_or_else(|| Self::CannotParseConfig(err.to_string()), Self::from)
     }
 }
 
@@ -735,15 +718,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_structured_error_deserialization() {
-        // Helper to create a serde_json5 error from a string
-        fn make_err(msg: &str) -> serde_json5::Error {
-            serde::de::Error::custom(msg)
-        }
+    fn a_document_ends_after_its_value_and_comments() {
+        let text = "[1] /* end */";
+        assert_eq!(deserialize_json5_with_path::<Vec<u8>>(text).unwrap(), [1]);
+        let error = deserialize_json5_with_path::<Vec<u8>>(&format!("{text} [2]")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cannot parse configuration: trailing characters at line 1 column 15"
+        );
+    }
 
+    #[test]
+    fn test_structured_error_deserialization() {
         // MissingExecutionLanguage round-trips through the structured bridge.
-        let json = serde_json5::to_string(&StructuredError::MissingExecutionLanguage).unwrap();
-        let err = ParsingError::from(make_err(&json));
+        let json = json5::to_string(&StructuredError::MissingExecutionLanguage).unwrap();
+        let err = ParsingError::from(json5::Error::custom(&json));
         assert!(
             matches!(err, ParsingError::MissingExecutionLanguage),
             "Expected MissingExecutionLanguage, got {err:?}"
@@ -752,12 +741,8 @@ mod tests {
 
     #[test]
     fn test_fallback_mechanism() {
-        fn make_err(msg: &str) -> serde_json5::Error {
-            serde::de::Error::custom(msg)
-        }
-
         let raw_msg = "This is not JSON";
-        let err = ParsingError::from(make_err(raw_msg));
+        let err = ParsingError::from(json5::Error::custom(raw_msg));
         if let ParsingError::CannotParseConfig(msg) = err {
             assert_eq!(msg, raw_msg);
         } else {
@@ -765,7 +750,7 @@ mod tests {
         }
 
         let broken_json = "{ invalid json";
-        let err = ParsingError::from(make_err(broken_json));
+        let err = ParsingError::from(json5::Error::custom(broken_json));
         if let ParsingError::CannotParseConfig(msg) = err {
             assert_eq!(msg, broken_json);
         } else {

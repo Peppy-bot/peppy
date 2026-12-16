@@ -100,8 +100,8 @@ mod tests {
             let name = CopyName::new(value).unwrap();
             assert_eq!(name.as_str(), value);
             assert_eq!(value.parse::<CopyName>().unwrap(), name);
-            let encoded = serde_json5::to_string(&name).unwrap();
-            assert_eq!(serde_json5::from_str::<CopyName>(&encoded).unwrap(), name);
+            let encoded = json5::to_string(&name).unwrap();
+            assert_eq!(json5::from_str::<CopyName>(&encoded).unwrap(), name);
             assert_eq!(name.as_name().as_str(), value);
         }
         assert_eq!(CopyName::new("self"), Err(CopyNameError::Reserved));
@@ -122,7 +122,7 @@ mod tests {
                     .starts_with("a copy's name is its placement link, so it must be non-empty"),
                 "{malformed:?}: {refusal}"
             );
-            serde_json5::from_str::<CopyName>(&format!("'{malformed}'")).unwrap_err();
+            json5::from_str::<CopyName>(&format!("'{malformed}'")).unwrap_err();
         }
     }
 }

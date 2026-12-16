@@ -1208,7 +1208,7 @@ mod tests {
     const REC_SHA: &str = "4a814a814a814a814a814a814a814a814a814a814a814a814a814a814a814a81";
 
     fn parse(json5: &str) -> Result<McpExposure, String> {
-        serde_json5::from_str::<McpExposure>(json5).map_err(|e| e.to_string())
+        json5::from_str::<McpExposure>(json5).map_err(|e| e.to_string())
     }
 
     fn parse_err(json5: &str) -> String {
@@ -1572,9 +1572,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_zero_deadline() {
+    fn a_service_deadline_requires_a_positive_integer() {
         let doc = minimal(INFO_SERVICE).replace("deadline_ms: 2000", "deadline_ms: 0");
         assert!(parse_err(&doc).contains("nonzero"));
+        for literal in ["1.5", "Infinity"] {
+            let service = INFO_SERVICE.replace("2000", literal);
+            let error = parse_err(&minimal(&service));
+            assert!(error.contains("invalid type"), "{literal}: {error}");
+        }
     }
 
     /// The walkthrough's recorder action with `bound` in place of its

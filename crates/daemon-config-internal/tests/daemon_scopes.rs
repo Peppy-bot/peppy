@@ -195,7 +195,7 @@ fn a_top_level_scope_runs_in_the_stack_and_copies_join_beside_it() {
         .launch(&[], &[launch_join("openarm_sim", "alpha")])
         .expect("a launch with a joined robot composes");
     let scoped = instance(&flat, "framework_controls_inst");
-    let expected: serde_json::Value = serde_json5::from_str(SCOPE).expect("the scope parses");
+    let expected: serde_json::Value = json5::from_str(SCOPE).expect("the scope parses");
     assert_eq!(scoped.daemon_scopes["stack"], expected);
     let scope_writes: Vec<(&str, &str)> = report
         .applied

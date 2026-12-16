@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn test_map_message_format_to_capnpn_proto() {
-        let msg_format: MessageFormat = serde_json5::from_str(
+        let msg_format: MessageFormat = json5::from_str(
             r#"
             {
               header: {
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn test_map_message_format_to_capnpn_proto_variable_array() {
-        let msg_format: MessageFormat = serde_json5::from_str(
+        let msg_format: MessageFormat = json5::from_str(
             r#"
             {
               image: {
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn test_map_message_format_to_capnpn_proto_string_array() {
-        let msg_format: MessageFormat = serde_json5::from_str(
+        let msg_format: MessageFormat = json5::from_str(
             r#"
             {
               labels: {
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn test_override_array_types_for_nested_object_arrays() {
-        let msg_format: MessageFormat = serde_json5::from_str(
+        let msg_format: MessageFormat = json5::from_str(
             r#"
             {
               points: {

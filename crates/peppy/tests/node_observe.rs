@@ -378,7 +378,7 @@ async fn observer_boot_config_seeds_membership_at_spawn() {
     );
 
     let boot: config::runtime::RuntimeConfig =
-        serde_json5::from_str(&raw).expect("the boot config a node receives must parse");
+        json5::from_str(&raw).expect("the boot config a node receives must parse");
     let members = boot
         .node_instance
         .observation_seeds

@@ -650,7 +650,7 @@ mod tests {
     use serde_json::json;
 
     fn codec(format: &str) -> MessageCodec {
-        let format: MessageFormat = serde_json5::from_str(format).expect("valid format");
+        let format: MessageFormat = json5::from_str(format).expect("valid format");
         MessageCodec::new("codec_test", &format).expect("the format lays out")
     }
 

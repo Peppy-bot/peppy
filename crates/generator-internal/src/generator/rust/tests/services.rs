@@ -82,7 +82,7 @@ const SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2: &str = r#"
 /// In the case of a service, an "exposed" service is an entity that accept incoming messages
 #[test]
 fn expose_service() {
-    let service: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+    let service: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
 
     let mut generator = RustGenerator::new();
     generator.add_exposed_service(&service, None).unwrap();
@@ -176,7 +176,7 @@ fn expose_service() {
 
 #[test]
 fn expose_service_without_request_body() {
-    let service: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE3).unwrap();
+    let service: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE3).unwrap();
 
     let mut generator = RustGenerator::new();
     generator.add_exposed_service(&service, None).unwrap();
@@ -217,8 +217,8 @@ fn expose_service_without_request_body() {
 
 #[test]
 fn expose_two_services() {
-    let service1: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
-    let service2: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE2).unwrap();
+    let service1: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+    let service2: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE2).unwrap();
 
     let mut generator = RustGenerator::new();
     generator.add_exposed_service(&service1, None).unwrap();
@@ -250,11 +250,11 @@ fn expose_two_services() {
 /// In the case of a service, a "subscribed" service is an entity expects to connect to another entity
 #[test]
 fn consumed_service() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let response_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
     let mut generator = RustGenerator::new();
     generator
@@ -371,11 +371,11 @@ fn consumed_service() {
 /// interfaces only, so there is no node-dep contract-addressed shape.)
 #[test]
 fn consumed_service_via_contract_origin_targets_contract() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let response_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
     // `::contract`: no producer node; the contract (name, tag) carries identity.
     let mut generator = RustGenerator::new();
@@ -404,17 +404,17 @@ fn consumed_service_via_contract_origin_targets_contract() {
 
 #[test]
 fn consumed_two_services_same_node() {
-    let service1: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service1: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format1: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let response_format1: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
     // Second service pointing to the same node
-    let service2: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE2).unwrap();
+    let service2: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE2).unwrap();
     let empty_format = empty_message_format();
     let response_format2: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2).unwrap();
 
     let mut generator = RustGenerator::new();
     generator
@@ -462,8 +462,8 @@ fn consumed_two_services_same_node() {
 /// `ResponseData`.
 #[test]
 fn consumed_service_builds_nested_response_objects_as_their_declared_structs() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
-    let response_format: MessageFormat = serde_json5::from_str(
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let response_format: MessageFormat = json5::from_str(
         r#"{
           pose: { $type: "object", x: "f64" },
           corners: { $type: "array", $items: { $type: "object", y: "f64" } },
@@ -504,7 +504,7 @@ fn consumed_service_without_response_payload() {
             name: "get_camera_info",
         }
         "#;
-    let service: ConsumedService = serde_json5::from_str(service).unwrap();
+    let service: ConsumedService = json5::from_str(service).unwrap();
     let empty_format = empty_message_format();
 
     let mut generator = RustGenerator::new();
@@ -532,10 +532,9 @@ fn consumed_service_without_response_payload() {
 #[test]
 fn clippy_single_exposed_service_without_request_body() {
     let temp_dir = TempDir::new().unwrap();
-    let exposed_service: NativeExposedService =
-        serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE3).unwrap();
+    let exposed_service: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE3).unwrap();
 
-    let consumed_action1: ConsumedAction = serde_json5::from_str(
+    let consumed_action1: ConsumedAction = json5::from_str(
         r#"
         {
           link_id: "brain",
@@ -544,7 +543,7 @@ fn clippy_single_exposed_service_without_request_body() {
         "#,
     )
     .unwrap();
-    let consumed_action2: ConsumedAction = serde_json5::from_str(
+    let consumed_action2: ConsumedAction = json5::from_str(
         r#"
         {
           link_id: "controller",
@@ -598,24 +597,20 @@ fn clippy_single_exposed_service_without_request_body() {
 #[test]
 fn compile_lib_with_exposed_and_consumed_services() {
     let temp_dir = TempDir::new().unwrap();
-    let exposed_service1: NativeExposedService =
-        serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
-    let exposed_service2: NativeExposedService =
-        serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE2).unwrap();
+    let exposed_service1: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+    let exposed_service2: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE2).unwrap();
 
-    let consumed_service1: ConsumedService =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let consumed_service1: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
 
     let consumed_service_request1: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let consumed_service_response1: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
     // Second service pointing to the same node
-    let consumed_service2: ConsumedService =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE2).unwrap();
+    let consumed_service2: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE2).unwrap();
     let consumed_service_response2: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2).unwrap();
 
     let empty_format = empty_message_format();
 
@@ -696,7 +691,7 @@ fn compile_lib_with_exposed_and_consumed_services() {
 fn clippy_consumed_service_empty_request_format() {
     let temp_dir = TempDir::new().unwrap();
 
-    let consumed_service: ConsumedService = serde_json5::from_str(
+    let consumed_service: ConsumedService = json5::from_str(
         r#"
         {
           link_id: "sensor",
@@ -706,7 +701,7 @@ fn clippy_consumed_service_empty_request_format() {
     )
     .unwrap();
     let empty_format = empty_message_format();
-    let response_format: MessageFormat = serde_json5::from_str(r#"{ status: "string" }"#).unwrap();
+    let response_format: MessageFormat = json5::from_str(r#"{ status: "string" }"#).unwrap();
 
     let (mut generator, output_dir, user_node, _) = init_test_env::<RustGenerator>(&temp_dir);
     generator
@@ -727,7 +722,7 @@ fn clippy_consumed_service_empty_request_format() {
 fn clippy_consumed_service_empty_response_format() {
     let temp_dir = TempDir::new().unwrap();
 
-    let consumed_service: ConsumedService = serde_json5::from_str(
+    let consumed_service: ConsumedService = json5::from_str(
         r#"
         {
           link_id: "sensor",
@@ -736,7 +731,7 @@ fn clippy_consumed_service_empty_response_format() {
         "#,
     )
     .unwrap();
-    let request_format: MessageFormat = serde_json5::from_str(r#"{ action_id: "u32" }"#).unwrap();
+    let request_format: MessageFormat = json5::from_str(r#"{ action_id: "u32" }"#).unwrap();
     let empty_format = empty_message_format();
 
     let (mut generator, output_dir, user_node, _) = init_test_env::<RustGenerator>(&temp_dir);
@@ -781,7 +776,7 @@ const EXPOSED_SERVICE_WITH_NESTED_REQUEST: &str = r#"
 #[test]
 fn exposed_service_request_deserializer_builds_declared_nested_structs_and_bytes_lists() {
     let service: NativeExposedService =
-        serde_json5::from_str(EXPOSED_SERVICE_WITH_NESTED_REQUEST).unwrap();
+        json5::from_str(EXPOSED_SERVICE_WITH_NESTED_REQUEST).unwrap();
 
     let mut generator = RustGenerator::new();
     generator.add_exposed_service(&service, None).unwrap();

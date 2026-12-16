@@ -18,7 +18,7 @@ use crate::helpers::fixtures;
 use crate::helpers::real_lifecycle::{self, LifecycleHarness, RunningInstanceGuard};
 
 fn robot_arm_config() -> config::node::NodeConfig {
-    serde_json5::from_str(
+    json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -38,7 +38,7 @@ fn robot_arm_config() -> config::node::NodeConfig {
 }
 
 fn arm_controller_config() -> config::node::NodeConfig {
-    serde_json5::from_str(
+    json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

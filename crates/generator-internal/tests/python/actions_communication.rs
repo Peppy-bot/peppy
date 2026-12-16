@@ -57,9 +57,9 @@ async fn run_move_arm_flow(
     // --- Consumer (client) project
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
-    let consumed_action: ConsumedAction = serde_json5::from_str(CONSUMED_ACTION_EXAMPLE).unwrap();
+    let consumed_action: ConsumedAction = json5::from_str(CONSUMED_ACTION_EXAMPLE).unwrap();
     let action_messages = consumed_move_arm_action_messages();
-    let flow_done: NativeExposedService = serde_json5::from_str(&format!(
+    let flow_done: NativeExposedService = json5::from_str(&format!(
         r#"{{ name: "{flow_done_service}", description: "A test member." }}"#
     ))
     .unwrap();
@@ -99,8 +99,7 @@ async fn run_move_arm_flow(
     // --- Exposer (server) project
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_exposer,
         STUB_PYTHON_NODE_CONFIG,
@@ -1006,7 +1005,7 @@ async fn actions_communication_producer_killed_yields_connection_error_and_aband
     let consumer_instance_id = CONSUMER_INSTANCE_ID;
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
-    let consumed_action: ConsumedAction = serde_json5::from_str(CONSUMED_ACTION_EXAMPLE).unwrap();
+    let consumed_action: ConsumedAction = json5::from_str(CONSUMED_ACTION_EXAMPLE).unwrap();
     let action_messages = consumed_move_arm_action_messages();
     let user_node_consumer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_consumer,
@@ -1094,8 +1093,7 @@ if __name__ == "__main__":
     // --- Exposer (server) project
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_exposer,
         STUB_PYTHON_NODE_CONFIG,
@@ -1288,10 +1286,10 @@ async fn actions_communication_via_contract_slot(
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
     let consumed_action: ConsumedAction =
-        serde_json5::from_str(CONSUMED_ACTION_CONTRACT_EXAMPLE).unwrap();
+        json5::from_str(CONSUMED_ACTION_CONTRACT_EXAMPLE).unwrap();
     let action_messages = consumed_move_arm_action_messages();
     let flow_done_service: NativeExposedService =
-        serde_json5::from_str(EXPOSED_ACTION_CONTRACT_FLOW_DONE_SERVICE_EXAMPLE).unwrap();
+        json5::from_str(EXPOSED_ACTION_CONTRACT_FLOW_DONE_SERVICE_EXAMPLE).unwrap();
     let user_node_consumer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_consumer,
         &contract_consumer_stub_node_config(
@@ -1429,8 +1427,7 @@ if __name__ == "__main__":
     let exposer_instance_id = EXPOSER_INSTANCE_ID;
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::PythonGenerator>(
         &temp_dir_exposer,
         STUB_PYTHON_NODE_CONFIG,
@@ -1643,8 +1640,7 @@ async fn actions_refined_producer_interoperates_with_generic_consumer() {
             .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
-    let contract_action: NativeExposedAction =
-        serde_json5::from_str(JOINTS_CONTRACT_ACTION).unwrap();
+    let contract_action: NativeExposedAction = json5::from_str(JOINTS_CONTRACT_ACTION).unwrap();
 
     // --- Consumer (client) project: the contract member as written, plus a
     // service whose first call tells the test the flow has run.
@@ -1652,9 +1648,9 @@ async fn actions_refined_producer_interoperates_with_generic_consumer() {
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
     let consumed_action: ConsumedAction =
-        serde_json5::from_str(r#"{ link_id: "arm", name: "move_arm_joints" }"#).unwrap();
+        json5::from_str(r#"{ link_id: "arm", name: "move_arm_joints" }"#).unwrap();
     let action_messages = ConsumedActionMessage::from(&contract_action);
-    let flow_done_service: NativeExposedService = serde_json5::from_str(&format!(
+    let flow_done_service: NativeExposedService = json5::from_str(&format!(
         r#"{{ name: "{JOINTS_FLOW_DONE_SERVICE}", description: "A test member." }}"#
     ))
     .unwrap();
@@ -1755,8 +1751,7 @@ if __name__ == "__main__":
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
     use config::node::Refines;
-    let refinement: config::node::ActionRefinement =
-        serde_json5::from_str(JOINTS_REFINEMENT).unwrap();
+    let refinement: config::node::ActionRefinement = json5::from_str(JOINTS_REFINEMENT).unwrap();
     let exposed_action = refinement
         .apply(contract_action)
         .expect("the contract member admits both pins");

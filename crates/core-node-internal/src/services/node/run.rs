@@ -1702,7 +1702,7 @@ async fn process_node_run(
     // process receives the fully-resolved runtime config. Only `launch_config` is
     // serialized: `runtime_config` stays in its pre-defaulting state, which is what
     // the rest of this function goes on reading.
-    let runtime_config_json5 = match serde_json5::to_string(&launch_config) {
+    let runtime_config_json5 = match json5::to_string(&launch_config) {
         Ok(json) => json,
         Err(e) => {
             let msg = format!("Failed to serialize runtime config: {e}");
@@ -3117,7 +3117,7 @@ mod tests {
     }
 
     fn node_config_for_test() -> config::node::NodeConfig {
-        serde_json5::from_str(
+        json5::from_str(
             r#"{
                 peppy_schema: "node/v1",
                 manifest: { name: "camera", tag: "v1", description: ["A test node."] },
@@ -3132,7 +3132,7 @@ mod tests {
     /// plan binds it.
     #[test]
     fn each_daemon_target_is_bound_to_the_daemon_that_runs_the_instance() {
-        let manifest: config::node::Manifest = serde_json5::from_str(
+        let manifest: config::node::Manifest = json5::from_str(
             r#"{ name: "director", tag: "v1", description: ["A test node."], depends_on: {
                 contracts: [{ name: "limb_motion", tag: "v1", link_id: "arm" }],
                 daemon: [

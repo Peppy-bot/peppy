@@ -2447,11 +2447,12 @@ mod tests {
     /// nested object, is refused with the path to the object that does.
     #[test]
     fn a_format_field_written_twice_is_refused_where_it_is() {
-        for (format, location) in [
-            (r#"{ x: "u8", x: "string" }"#, "message_format"),
+        for (format, location, column) in [
+            (r#"{ x: "u8", x: "string" }"#, "message_format", 108),
             (
                 r#"{ pose: { x: "u8", x: "string" } }"#,
                 "message_format.pose",
+                116,
             ),
         ] {
             let json5 = node_with(
@@ -2464,7 +2465,7 @@ mod tests {
                 parse_error(&json5).to_string(),
                 format!(
                     "Cannot parse configuration: interfaces.topics.emits[0].{location}: \
-                     duplicate object field `x`: write each field name once"
+                     duplicate object field `x`: write each field name once at line 9 column {column}"
                 )
             );
         }
@@ -2479,12 +2480,12 @@ mod tests {
             (
                 r#"{ "1": "u8" }"#,
                 "message_format: field name `1` holds no ASCII letter: start it with a \
-                 lowercase ASCII letter, such as `f1`",
+                 lowercase ASCII letter, such as `f1` at line 9 column 108",
             ),
             (
                 r#"{ pose: { "2d": "u8" } }"#,
                 "message_format.pose: field name `2d` has a digit before its first ASCII letter: \
-                 start it with a lowercase ASCII letter, such as `f2d`",
+                 start it with a lowercase ASCII letter, such as `f2d` at line 9 column 108",
             ),
         ] {
             let json5 = node_with(
@@ -2685,8 +2686,8 @@ mod tests {
     #[test]
     fn refine_round_trips() {
         let config = NodeConfigParser::from_content(&node_with_refinements()).unwrap();
-        let serialized = serde_json5::to_string(&config).expect("serializes");
-        let reparsed: NodeConfig = serde_json5::from_str(&serialized).expect("re-parses");
+        let serialized = json5::to_string(&config).expect("serializes");
+        let reparsed: NodeConfig = json5::from_str(&serialized).expect("re-parses");
         assert_eq!(config.interfaces, reparsed.interfaces);
     }
 

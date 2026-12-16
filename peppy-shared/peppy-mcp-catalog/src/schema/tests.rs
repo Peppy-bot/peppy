@@ -41,7 +41,7 @@ const GOLDENS: &[(&str, &str, &str)] = &[
 ];
 
 fn parse_format(json5: &str) -> MessageFormat {
-    serde_json5::from_str(json5).expect("golden format parses")
+    json5::from_str(json5).expect("golden format parses")
 }
 
 fn rendered_schema(format_json5: &str) -> String {

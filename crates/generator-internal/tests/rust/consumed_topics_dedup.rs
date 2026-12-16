@@ -75,11 +75,11 @@ fn rust_handles_two_consumed_topics_sharing_topic_name() {
         .expect("failed to write peppy.json5");
 
     let left_topic: ConsumedTopic =
-        serde_json5::from_str(LEFT_CONSUMER).expect("failed to parse left consumed topic");
+        json5::from_str(LEFT_CONSUMER).expect("failed to parse left consumed topic");
     let right_topic: ConsumedTopic =
-        serde_json5::from_str(RIGHT_CONSUMER).expect("failed to parse right consumed topic");
+        json5::from_str(RIGHT_CONSUMER).expect("failed to parse right consumed topic");
     let shared_format: MessageFormat =
-        serde_json5::from_str(SHARED_FORMAT).expect("failed to parse shared message format");
+        json5::from_str(SHARED_FORMAT).expect("failed to parse shared message format");
 
     let interfaces = vec![
         DeploymentInterface::new(InterfaceVariant::ConsumedTopic {

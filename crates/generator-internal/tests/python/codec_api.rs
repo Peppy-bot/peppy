@@ -201,7 +201,7 @@ fn the_generated_python_writer_and_the_codec_write_the_same_optional_scalars() {
     helpers::init_python_project_venv(node_dir);
 
     let format: config::node::MessageFormat =
-        serde_json5::from_str(helpers::OPTIONAL_SCALARS_FORMAT).expect("the fixture parses");
+        json5::from_str(helpers::OPTIONAL_SCALARS_FORMAT).expect("the fixture parses");
     let format = serde_json::to_string(&format).expect("the format serializes");
     let values = format!("[{}]", helpers::OPTIONAL_SCALARS_VALUES.join(","));
     let output = Command::new(node_dir.join(".venv/bin/python"))

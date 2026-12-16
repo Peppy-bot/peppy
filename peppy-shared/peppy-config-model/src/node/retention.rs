@@ -132,9 +132,6 @@ impl<'de> Visitor<'de> for TopicRetentionVisitor {
     }
 }
 
-/// A depth as written: a whole number from 0. `serde_json5` casts a negative
-/// or fractional number to an unsigned one, so the depth is read through this
-/// visitor.
 struct WrittenDepth(u64);
 
 impl<'de> Deserialize<'de> for WrittenDepth {
@@ -168,7 +165,7 @@ mod tests {
     use super::*;
 
     fn parse(written: &str) -> Result<TopicRetention, String> {
-        serde_json5::from_str(written).map_err(|error| error.to_string())
+        json5::from_str(written).map_err(|error| error.to_string())
     }
 
     fn latest(depth: usize) -> TopicRetention {
@@ -258,13 +255,14 @@ mod tests {
 
     #[test]
     fn a_policy_serializes_to_one_form_and_parses_back() {
-        for (policy, written) in [
-            (TopicRetention::LiveOnly, "{\"latest\":0}"),
-            (latest(1), "{\"latest\":1}"),
-            (latest(5), "{\"latest\":5}"),
-        ] {
-            assert_eq!(serde_json5::to_string(&policy).unwrap(), written);
-            assert_eq!(parse(written), Ok(policy));
+        for depth in [0, 1, 5] {
+            let policy = latest(depth);
+            let written = json5::to_string(&policy).unwrap();
+            assert_eq!(
+                json5::from_str::<serde_json::Value>(&written).unwrap(),
+                serde_json::json!({ "latest": depth })
+            );
+            assert_eq!(parse(&written), Ok(policy));
         }
     }
 

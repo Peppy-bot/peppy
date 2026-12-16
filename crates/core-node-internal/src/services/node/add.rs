@@ -850,7 +850,7 @@ fn node_named_by(source: &NodeSource) -> Option<(String, String)> {
         }
         NodeSource::Git { .. } | NodeSource::Http { .. } => None,
         NodeSource::Pinned { pin_json5 } => {
-            serde_json5::from_str::<daemon_config::repository::PinnedItem>(pin_json5)
+            json5::from_str::<daemon_config::repository::PinnedItem>(pin_json5)
                 .ok()
                 .map(|pin| (pin.name.to_string(), pin.tag.to_string()))
         }

@@ -59,7 +59,7 @@ pub use common::{
 pub use error::{
     ConsumedInterfaceOnlyContractBacked, ContractCoverageMismatch, Error as ConfigError,
     MissingInterface, PairingCoverageMismatch, ParsingError, RefinementMismatch,
-    deserialize_json5_with_structured_errors, write_joined,
+    deserialize_json5_with_structured_errors, structured_json5_error, write_joined,
 };
 
 // -- atomic_write --

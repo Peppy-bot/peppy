@@ -30,7 +30,7 @@ pub(crate) fn write_default_repos(conf_dir: &Path) -> Result<()> {
 
 /// The default entries of the bundled template, parsed.
 fn default_entries() -> Result<Vec<Value>> {
-    serde_json5::from_str(DEFAULT_REPOS_TEMPLATE).map_err(|e| {
+    json5::from_str(DEFAULT_REPOS_TEMPLATE).map_err(|e| {
         core_node_api::Error::Decoding(format!("failed to parse default repositories: {e}")).into()
     })
 }
@@ -63,7 +63,7 @@ pub fn ensure_default_repos(peppy_dirs: &PeppyDirs) -> Result<InitOutcome> {
     }
 
     let content = std::fs::read_to_string(&repos_path)?;
-    let mut existing: Vec<Value> = serde_json5::from_str(&content).map_err(|e| {
+    let mut existing: Vec<Value> = json5::from_str(&content).map_err(|e| {
         core_node_api::Error::Decoding(format!("failed to parse repositories.json5: {e}"))
     })?;
     let added = append_missing_defaults(&mut existing, default_entries()?);
@@ -105,7 +105,7 @@ mod tests {
     fn read_repos(peppy_dirs: &PeppyDirs) -> Vec<Value> {
         let path = repositories_list_path(peppy_dirs);
         let content = std::fs::read_to_string(&path).unwrap();
-        serde_json5::from_str(&content).unwrap()
+        json5::from_str(&content).unwrap()
     }
 
     /// Helper: returns true if any entry has the given git url.

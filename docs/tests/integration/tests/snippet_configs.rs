@@ -63,7 +63,7 @@ struct SchemaPeek {
 fn assert_parses_with_matching_schema(path: &Path) {
     let content = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let peek: SchemaPeek = serde_json5::from_str(&content)
+    let peek: SchemaPeek = json5::from_str(&content)
         .unwrap_or_else(|e| panic!("missing peppy_schema in {}: {e}", path.display()));
 
     match peek.peppy_schema {

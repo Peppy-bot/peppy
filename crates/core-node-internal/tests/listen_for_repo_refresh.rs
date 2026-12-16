@@ -220,7 +220,7 @@ async fn start_reads_again_a_release_repository_read_for_another_version() {
 
     let cache = std::fs::read_to_string(nodes_repo_cache_path(&started.peppy_dirs))
         .expect("the node cache is written before the daemon is ready");
-    let entries: Vec<serde_json::Value> = serde_json5::from_str(&cache).expect("parse cache");
+    let entries: Vec<serde_json::Value> = json5::from_str(&cache).expect("parse cache");
     let released = entries
         .iter()
         .find(|e| e["node_name"] == "released_node")

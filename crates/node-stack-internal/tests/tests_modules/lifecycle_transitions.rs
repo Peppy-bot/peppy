@@ -22,7 +22,7 @@ use crate::helpers::graph_query;
 use crate::helpers::real_lifecycle;
 
 fn sensor_config() -> config::node::NodeConfig {
-    serde_json5::from_str::<config::node::NodeConfig>(
+    json5::from_str::<config::node::NodeConfig>(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -317,7 +317,7 @@ fn push_config_rewires_when_dependency_keys_change_with_unchanged_interfaces() {
     // does not mean an unchanged graph.
     let stack = NodeStack::new(core_node_config(), None, PathBuf::from("/tmp"));
 
-    let producer_a: config::node::NodeConfig = serde_json5::from_str(
+    let producer_a: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: { name: "producer_a", tag: "v1", description: ["A test node."] },
@@ -327,7 +327,7 @@ fn push_config_rewires_when_dependency_keys_change_with_unchanged_interfaces() {
     )
     .expect("valid producer_a config");
 
-    let producer_b: config::node::NodeConfig = serde_json5::from_str(
+    let producer_b: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: { name: "producer_b", tag: "v1", description: ["A test node."] },
@@ -339,7 +339,7 @@ fn push_config_rewires_when_dependency_keys_change_with_unchanged_interfaces() {
 
     let consumer_pointing_at = |producer_name: &str| -> config::node::NodeConfig {
         let link_id = format!("p_{producer_name}");
-        serde_json5::from_str(
+        json5::from_str(
             &r#"{
                 peppy_schema: "node/v1",
                 manifest: {
@@ -578,8 +578,8 @@ fn sensor_config_with_build_cmd(build_cmd_shell: &str) -> config::node::NodeConf
 fn sensor_config_in_language(language: &str, build_cmd_shell: &str) -> config::node::NodeConfig {
     // Embed the snippet via serde_json so any special characters are escaped
     // correctly into a JSON string literal.
-    let escaped_snippet = serde_json5::to_string(&build_cmd_shell.to_string())
-        .expect("snippet should be JSON-encodable");
+    let escaped_snippet =
+        json5::to_string(&build_cmd_shell.to_string()).expect("snippet should be JSON-encodable");
     let json = format!(
         r#"{{
             peppy_schema: "node/v1",
@@ -602,7 +602,7 @@ fn sensor_config_in_language(language: &str, build_cmd_shell: &str) -> config::n
             }}
         }}"#
     );
-    serde_json5::from_str::<config::node::NodeConfig>(&json).expect("valid sensor+build_cmd config")
+    json5::from_str::<config::node::NodeConfig>(&json).expect("valid sensor+build_cmd config")
 }
 
 /// Helper that constructs the `BuildContext` fields shared across tests.
@@ -1281,7 +1281,7 @@ async fn a_rust_build_and_a_python_build_without_a_mirror_leave_the_lock_alone()
 /// Returns a sensor config that uses a long-running shell loop as `run_cmd`.
 /// The loop traps SIGTERM so `child.kill()` cleanly terminates it.
 fn long_running_sensor_config() -> config::node::NodeConfig {
-    serde_json5::from_str::<config::node::NodeConfig>(
+    json5::from_str::<config::node::NodeConfig>(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

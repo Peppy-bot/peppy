@@ -944,7 +944,7 @@ fn peek_peppy_schema(bytes: &[u8]) -> Option<PeppySchema> {
         peppy_schema: PeppySchema,
     }
     let content = std::str::from_utf8(bytes).ok()?;
-    serde_json5::from_str::<SchemaPeek>(content)
+    json5::from_str::<SchemaPeek>(content)
         .ok()
         .map(|p| p.peppy_schema)
 }

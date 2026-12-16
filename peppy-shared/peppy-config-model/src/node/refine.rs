@@ -720,13 +720,13 @@ mod tests {
     #[test]
     fn parses_a_length_leaf() {
         let parsed: FormatRefinement =
-            serde_json5::from_str(r"{ joint_positions: { $length: 7 } }").unwrap();
+            json5::from_str(r"{ joint_positions: { $length: 7 } }").unwrap();
         assert_eq!(parsed.0["joint_positions"], FieldRefinement::Length(7));
     }
 
     #[test]
     fn parses_nested_object_and_items_paths() {
-        let parsed: FormatRefinement = serde_json5::from_str(
+        let parsed: FormatRefinement = json5::from_str(
             r"{
                 header: { frame: { $length: 3 } },
                 frames: { $items: { position: { $length: 3 } } },
@@ -750,7 +750,7 @@ mod tests {
             (r"{ joints: {} }", "empty refinement pins nothing"),
             (r"{ frames: { $items: {} } }", "empty format refinement"),
         ] {
-            let err = serde_json5::from_str::<FormatRefinement>(json5)
+            let err = json5::from_str::<FormatRefinement>(json5)
                 .expect_err("empty blocks must be rejected");
             assert!(
                 err.to_string().contains(needle),
@@ -780,7 +780,7 @@ mod tests {
             ),
             (r"{ $length: 7 }", "at the root of a format refinement"),
         ] {
-            let err = serde_json5::from_str::<FormatRefinement>(json5)
+            let err = json5::from_str::<FormatRefinement>(json5)
                 .expect_err("malformed refinements must be rejected");
             assert!(
                 err.to_string().contains(needle),
@@ -796,27 +796,27 @@ mod tests {
             r"{ joints: { $length: -1 } }",
             r"{ joints: { $length: 1.5 } }",
         ] {
-            serde_json5::from_str::<FormatRefinement>(json5)
+            json5::from_str::<FormatRefinement>(json5)
                 .expect_err("a length that is not a non-negative integer must be rejected");
         }
     }
 
     #[test]
     fn service_and_action_blocks_require_at_least_one_endpoint() {
-        let err = serde_json5::from_str::<ServiceRefinement>("{}")
+        let err = json5::from_str::<ServiceRefinement>("{}")
             .expect_err("an empty service refinement must be rejected");
         assert!(err.to_string().contains("request_message_format"), "{err}");
-        let err = serde_json5::from_str::<ActionRefinement>("{}")
+        let err = json5::from_str::<ActionRefinement>("{}")
             .expect_err("an empty action refinement must be rejected");
         assert!(err.to_string().contains("goal_service"), "{err}");
-        let err = serde_json5::from_str::<ActionRefinement>(r"{ cancel_service: {} }")
+        let err = json5::from_str::<ActionRefinement>(r"{ cancel_service: {} }")
             .expect_err("an unknown endpoint must be rejected");
         assert!(err.to_string().contains("cancel_service"), "{err}");
     }
 
     #[test]
     fn round_trips_through_serde() {
-        let original: ActionRefinement = serde_json5::from_str(
+        let original: ActionRefinement = json5::from_str(
             r"{
                 goal_service: { request_message_format: { joint_positions: { $length: 7 } } },
                 feedback_topic: { message_format: { frames: { $items: { position: { $length: 3 } } } } },
@@ -824,22 +824,22 @@ mod tests {
             }",
         )
         .unwrap();
-        let serialized = serde_json5::to_string(&original).unwrap();
-        let reparsed: ActionRefinement = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&original).unwrap();
+        let reparsed: ActionRefinement = json5::from_str(&serialized).unwrap();
         assert_eq!(original, reparsed);
     }
 
     // --- applying ---
 
     fn topic(message_format: &str) -> NativeEmittedTopic {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{ name: "joint_states", description: "A test member.", message_format: {message_format} }}"#
         ))
         .unwrap()
     }
 
     fn topic_refinement(message_format: &str) -> TopicRefinement {
-        serde_json5::from_str(&format!(r"{{ message_format: {message_format} }}")).unwrap()
+        json5::from_str(&format!(r"{{ message_format: {message_format} }}")).unwrap()
     }
 
     #[test]
@@ -1009,7 +1009,7 @@ mod tests {
     #[test]
     fn a_topic_without_a_format_has_nothing_to_pin() {
         let bare: NativeEmittedTopic =
-            serde_json5::from_str(r#"{ name: "tick", description: "A test member." }"#).unwrap();
+            json5::from_str(r#"{ name: "tick", description: "A test member." }"#).unwrap();
         let problems = topic_refinement(r"{ x: { $length: 1 } }")
             .apply(bare)
             .expect_err("no format, no pin");
@@ -1021,7 +1021,7 @@ mod tests {
 
     #[test]
     fn service_refinement_pins_each_side_independently() {
-        let service: NativeExposedService = serde_json5::from_str(
+        let service: NativeExposedService = json5::from_str(
             r#"{
                 name: "set_joints",
                 description: "A test member.",
@@ -1031,8 +1031,7 @@ mod tests {
         )
         .unwrap();
         let refinement: ServiceRefinement =
-            serde_json5::from_str(r"{ response_message_format: { measured: { $length: 6 } } }")
-                .unwrap();
+            json5::from_str(r"{ response_message_format: { measured: { $length: 6 } } }").unwrap();
         let refined = refinement.apply(service).unwrap();
         assert_eq!(
             length_of(&refined.request_message_format.as_ref().unwrap().0["targets"]),
@@ -1046,7 +1045,7 @@ mod tests {
 
     #[test]
     fn action_refinement_covers_every_endpoint_and_reports_absent_ones() {
-        let action: NativeExposedAction = serde_json5::from_str(
+        let action: NativeExposedAction = json5::from_str(
             r#"{
                 name: "move_arm_joints",
                 description: "A test member.",
@@ -1059,7 +1058,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let refinement: ActionRefinement = serde_json5::from_str(
+        let refinement: ActionRefinement = json5::from_str(
             r"{
                 goal_service: { request_message_format: { joint_positions: { $length: 7 } } },
                 result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },
@@ -1078,7 +1077,7 @@ mod tests {
             Some(7)
         );
 
-        let absent: ActionRefinement = serde_json5::from_str(
+        let absent: ActionRefinement = json5::from_str(
             r"{
                 goal_service: { response_message_format: { accepted_at: { $length: 1 } } },
                 feedback_topic: { message_format: { progress: { $length: 1 } } },

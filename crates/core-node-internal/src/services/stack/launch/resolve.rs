@@ -704,7 +704,7 @@ mod tests {
     use daemon_config::repository::EntryOrigin;
 
     fn source(json5: &str) -> DeploymentSource {
-        serde_json5::from_str(json5).expect("valid deployment source")
+        json5::from_str(json5).expect("valid deployment source")
     }
 
     fn deployment(source_json5: &str, instance_ids: &[&str]) -> Deployment {

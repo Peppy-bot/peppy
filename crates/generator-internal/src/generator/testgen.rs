@@ -455,7 +455,7 @@ impl TestGenRegistry {
     /// slot and emits the retaining topic `status`, each keeping 3 messages.
     pub(crate) fn with_retaining_topics() -> Self {
         let retention = TopicRetention::latest(3).unwrap();
-        let format: MessageFormat = serde_json5::from_str(r#"{ mode: "string" }"#).unwrap();
+        let format: MessageFormat = json5::from_str(r#"{ mode: "string" }"#).unwrap();
         let mut registry = Self::default();
         registry.record_node_identity("relay_node", "v1");
         registry.deps.insert(

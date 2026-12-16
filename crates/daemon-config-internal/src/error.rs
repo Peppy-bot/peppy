@@ -1,13 +1,4 @@
 //! Errors for the daemon-side document models.
-//!
-//! `deserialize_json5_with_path`, the private `StructuredError` bridge, and
-//! `parsing::read_non_empty_file` are deliberate small copies of their
-//! `config` (peppy-config-model) counterparts: the shared crate keeps those
-//! private to its own parsers, and duplicating a few dozen bounded lines
-//! beats widening the shared public surface to internals. `ParsingError`
-//! here carries the daemon-domain variants (deployment sources, launcher
-//! instances, bindings); general document errors raised by the shared node
-//! parser stay in `config::ParsingError`.
 
 use config::node::Cardinality;
 use thiserror::Error;
@@ -54,44 +45,17 @@ pub(crate) fn deserialize_json5_with_path<'de, T>(content: &'de str) -> Result<T
 where
     T: serde::de::Deserialize<'de>,
 {
-    // Phase 1: parse JSON5 syntax. If this fails, there's no field path.
-    let mut deserializer = serde_json5::Deserializer::from_str(content)
-        .map_err(|e| Error::Parsing(ParsingError::from(e)))?;
-
-    // Phase 2: deserialize with path tracking.
-    serde_path_to_error::deserialize(&mut deserializer).map_err(|path_err| {
-        let path = path_err.path().to_string();
-        let serde_json5::Error::Message { msg, .. } = path_err.into_inner();
-
-        // A structured refusal already has a rich message; don't prepend path.
-        if let Some(refusal) = structured_refusal(&msg) {
-            return Error::Parsing(refusal);
-        }
-
-        // Standard serde error: prepend path if non-empty.
-        let message = if path.is_empty() || path == "." {
-            msg
-        } else {
-            format!("{path}: {msg}")
-        };
-        Error::Parsing(ParsingError::CannotParseConfig(message))
-    })
-}
-
-/// The typed refusal a custom deserializer encoded in `msg` as a
-/// [`StructuredError`], or `None` for a plain serde message. Both ways a
-/// JSON5 error becomes a [`ParsingError`] decode it here, so a typed refusal
-/// keeps its variant on either path.
-fn structured_refusal(msg: &str) -> Option<ParsingError> {
-    serde_json5::from_str::<StructuredError>(msg)
-        .ok()
-        .map(ParsingError::from)
+    config::deserialize_json5_with_structured_errors(
+        content,
+        |s: StructuredError| Error::Parsing(ParsingError::from(s)),
+        |message| Error::Parsing(ParsingError::CannotParseConfig(message)),
+    )
 }
 
 /// Whether `msg` encodes a [`StructuredError`], which a reader of the
 /// message decodes and so must find as the serializer wrote it.
 pub(crate) fn is_structured_refusal(msg: &str) -> bool {
-    structured_refusal(msg).is_some()
+    json5::from_str::<StructuredError>(msg).is_ok()
 }
 
 /// Whether a declared slot is a node dep (matched by `(name, tag)` identity)
@@ -1086,7 +1050,7 @@ pub enum StructuredError {
 
 impl StructuredError {
     pub(crate) fn json5_message(&self) -> String {
-        serde_json5::to_string(self).unwrap_or_else(|_| "serialization error".to_string())
+        json5::to_string(self).unwrap_or_else(|_| "serialization error".to_string())
     }
 }
 
@@ -1117,13 +1081,10 @@ impl From<StructuredError> for ParsingError {
     }
 }
 
-impl From<serde_json5::Error> for ParsingError {
-    fn from(err: serde_json5::Error) -> Self {
-        let serde_json5::Error::Message { msg, .. } = err;
-        match structured_refusal(&msg) {
-            Some(refusal) => refusal,
-            None => Self::CannotParseConfig(msg),
-        }
+impl From<json5::Error> for ParsingError {
+    fn from(err: json5::Error) -> Self {
+        config::structured_json5_error::<StructuredError>(&err)
+            .map_or_else(|| Self::CannotParseConfig(err.to_string()), Self::from)
     }
 }
 
@@ -1144,19 +1105,14 @@ pub enum Error {
 mod tests {
     use super::*;
 
-    /// A `serde_json5` error carrying `msg`, as a custom deserializer raises it.
-    fn make_err(msg: &str) -> serde_json5::Error {
-        serde::de::Error::custom(msg)
-    }
-
     #[test]
     fn test_structured_error_deserialization() {
         // InvalidDeploymentSource
-        let json = serde_json5::to_string(&StructuredError::InvalidDeploymentSource(
+        let json = json5::to_string(&StructuredError::InvalidDeploymentSource(
             "bad source".to_string(),
         ))
         .unwrap();
-        let err = ParsingError::from(make_err(&json));
+        let err = ParsingError::from(json5::Error::custom(&json));
         if let ParsingError::InvalidDeploymentSource(msg) = err {
             assert_eq!(msg, "bad source");
         } else {
@@ -1164,9 +1120,8 @@ mod tests {
         }
 
         // DuplicateName
-        let json =
-            serde_json5::to_string(&StructuredError::DuplicateName("id1".to_string())).unwrap();
-        let err = ParsingError::from(make_err(&json));
+        let json = json5::to_string(&StructuredError::DuplicateName("id1".to_string())).unwrap();
+        let err = ParsingError::from(json5::Error::custom(&json));
         if let ParsingError::DuplicateName(id) = err {
             assert_eq!(id, "id1");
         } else {
@@ -1177,7 +1132,7 @@ mod tests {
     #[test]
     fn test_fallback_mechanism() {
         let raw_msg = "This is not JSON";
-        let err = ParsingError::from(make_err(raw_msg));
+        let err = ParsingError::from(json5::Error::custom(raw_msg));
         if let ParsingError::CannotParseConfig(msg) = err {
             assert_eq!(msg, raw_msg);
         } else {
@@ -1185,7 +1140,7 @@ mod tests {
         }
 
         let broken_json = "{ invalid json";
-        let err = ParsingError::from(make_err(broken_json));
+        let err = ParsingError::from(json5::Error::custom(broken_json));
         if let ParsingError::CannotParseConfig(msg) = err {
             assert_eq!(msg, broken_json);
         } else {

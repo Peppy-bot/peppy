@@ -82,36 +82,36 @@ fn arm_link_slot(link_id: &str, cardinality: Cardinality) -> PeerContext {
 }
 
 fn populate<G: LanguageGenerator>(generator: &mut G) {
-    let emitted: NativeEmittedTopic = serde_json5::from_str(EMITTED_TOPIC).unwrap();
+    let emitted: NativeEmittedTopic = json5::from_str(EMITTED_TOPIC).unwrap();
     generator.add_emitted_topic(&emitted, None).unwrap();
 
-    let service: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE).unwrap();
+    let service: NativeExposedService = json5::from_str(EXPOSED_SERVICE).unwrap();
     generator.add_exposed_service(&service, None).unwrap();
 
-    let action: NativeExposedAction = serde_json5::from_str(EXPOSED_ACTION).unwrap();
+    let action: NativeExposedAction = json5::from_str(EXPOSED_ACTION).unwrap();
     generator.add_exposed_action(&action, None).unwrap();
 
     let camera = DependencyContext::native("uvc_camera", "v1", "camera", Cardinality::One);
 
-    let ctopic: ConsumedTopic = serde_json5::from_str(CONSUMED_TOPIC).unwrap();
-    let cformat: MessageFormat = serde_json5::from_str(CONSUMED_TOPIC_FORMAT).unwrap();
+    let ctopic: ConsumedTopic = json5::from_str(CONSUMED_TOPIC).unwrap();
+    let cformat: MessageFormat = json5::from_str(CONSUMED_TOPIC_FORMAT).unwrap();
     generator
         .add_consumed_topic(&ctopic, cformat, TopicRetention::LiveOnly, &camera)
         .unwrap();
 
-    let cservice: ConsumedService = serde_json5::from_str(CONSUMED_SERVICE).unwrap();
-    let req: MessageFormat = serde_json5::from_str(CONSUMED_SERVICE_REQ).unwrap();
-    let resp: MessageFormat = serde_json5::from_str(CONSUMED_SERVICE_RESP).unwrap();
+    let cservice: ConsumedService = json5::from_str(CONSUMED_SERVICE).unwrap();
+    let req: MessageFormat = json5::from_str(CONSUMED_SERVICE_REQ).unwrap();
+    let resp: MessageFormat = json5::from_str(CONSUMED_SERVICE_RESP).unwrap();
     generator
         .add_consumed_service(&cservice, &req, &resp, &camera)
         .unwrap();
 
-    let caction: ConsumedAction = serde_json5::from_str(CONSUMED_ACTION).unwrap();
+    let caction: ConsumedAction = json5::from_str(CONSUMED_ACTION).unwrap();
     let messages = ConsumedActionMessage {
-        goal_request: Some(serde_json5::from_str(CA_GOAL).unwrap()),
-        goal_response: Some(serde_json5::from_str(CA_GOAL_RESP).unwrap()),
-        feedback: Some(serde_json5::from_str(CA_FEEDBACK).unwrap()),
-        result_response: Some(serde_json5::from_str(CA_RESULT).unwrap()),
+        goal_request: Some(json5::from_str(CA_GOAL).unwrap()),
+        goal_response: Some(json5::from_str(CA_GOAL_RESP).unwrap()),
+        feedback: Some(json5::from_str(CA_FEEDBACK).unwrap()),
+        result_response: Some(json5::from_str(CA_RESULT).unwrap()),
     };
     generator
         .add_consumed_action(
@@ -121,8 +121,8 @@ fn populate<G: LanguageGenerator>(generator: &mut G) {
         )
         .unwrap();
 
-    let commands: NativeEmittedTopic = serde_json5::from_str(PEER_COMMANDS).unwrap();
-    let states: NativeEmittedTopic = serde_json5::from_str(PEER_STATES).unwrap();
+    let commands: NativeEmittedTopic = json5::from_str(PEER_COMMANDS).unwrap();
+    let states: NativeEmittedTopic = json5::from_str(PEER_STATES).unwrap();
     let peer = arm_link_slot("arm", Cardinality::One);
     generator.add_peer_emitted_topic(&commands, &peer).unwrap();
     generator.add_peer_consumed_topic(&states, &peer).unwrap();

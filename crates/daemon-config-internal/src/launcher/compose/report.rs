@@ -84,7 +84,7 @@ impl AppliedChange {
     /// The value the change leaves in its field, as a conflict names it.
     pub(super) fn written(&self) -> String {
         match self {
-            Self::Argument { new, .. } => render(new),
+            Self::Argument { new, .. } => render_argument(new),
             Self::LinkSet { new, .. } => render(new),
             Self::LinkAdded { target, .. } => format!("+ {target}"),
             Self::LinkRemoved { .. } => String::from("(absent)"),
@@ -98,9 +98,7 @@ impl AppliedChange {
 
     fn render(&self) -> String {
         match self {
-            Self::Argument { old, new, .. } => {
-                format!("{} -> {}", render_option(old.as_ref()), render(new))
-            }
+            Self::Argument { old, new, .. } => render_argument_change(old.as_ref(), new),
             Self::LinkSet { old, new, .. } => {
                 format!("{} -> {}", render_option(old.as_ref()), render(new))
             }
@@ -297,8 +295,41 @@ fn attributed(copy: &CopyRecord, origin: &str, target: &str) -> String {
     }
 }
 
+fn render_argument(value: &AnyType) -> String {
+    if value.has_only_finite_numbers() {
+        return render(value);
+    }
+    // JSON maps nonfinite numbers to null. Conflict checks compare these strings.
+    json5::to_string(value)
+        .expect("launcher arguments serialize as JSON5")
+        .lines()
+        .map(str::trim_start)
+        .collect()
+}
+
+pub(super) fn render_argument_change(old: Option<&AnyType>, new: &AnyType) -> String {
+    transition(old.map(render_argument), &render_argument(new))
+}
+
 pub(super) fn render<T: serde::Serialize>(value: &T) -> String {
-    serde_json5::to_string(value).unwrap_or_else(|_| String::from("(unrenderable)"))
+    struct ReportFormat;
+
+    impl serde_json::ser::Formatter for ReportFormat {
+        fn write_f64<W: std::io::Write + ?Sized>(
+            &mut self,
+            writer: &mut W,
+            value: f64,
+        ) -> std::io::Result<()> {
+            write!(writer, "{value}")
+        }
+    }
+
+    let mut bytes = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, ReportFormat);
+    value
+        .serialize(&mut serializer)
+        .expect("report values serialize as JSON");
+    String::from_utf8(bytes).expect("JSON is UTF-8")
 }
 
 /// Renders an optional value: the value, or `(absent)`.
@@ -306,5 +337,24 @@ pub(super) fn render_option<T: serde::Serialize>(value: Option<&T>) -> String {
     match value {
         Some(value) => render(value),
         None => String::from("(absent)"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nonfinite_argument_stays_distinct_from_null_on_one_line() {
+        let value = AnyType::Array(vec![AnyType::Float(f64::INFINITY)]);
+        let change = AppliedChange::Argument {
+            key: "limit".into(),
+            old: Some(AnyType::Null),
+            new: value.clone(),
+        };
+        let written = change.written();
+        assert_eq!(written.lines().count(), 1);
+        assert_eq!(json5::from_str::<AnyType>(&written).unwrap(), value);
+        assert_eq!(change.render(), format!("null -> {written}"));
     }
 }

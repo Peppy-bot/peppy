@@ -523,11 +523,11 @@ mod tests {
     }
 
     fn parse_instances(json5: &str) -> Vec<DeploymentInstance> {
-        serde_json5::from_str(json5).expect("instances fixture should parse")
+        json5::from_str(json5).expect("instances fixture should parse")
     }
 
     fn parse_pairing_deps(json5: &str) -> Vec<PairingParticipantDependency> {
-        serde_json5::from_str(json5).expect("pairing deps fixture should parse")
+        json5::from_str(json5).expect("pairing deps fixture should parse")
     }
 
     /// A robot arm exposing the `arm` participant role of `arm_link/v1`.
@@ -538,7 +538,7 @@ mod tests {
     }
 
     fn parse_observer_deps(json5: &str) -> Vec<PairingObserverDependency> {
-        serde_json5::from_str(json5).expect("observer deps fixture should parse")
+        json5::from_str(json5).expect("observer deps fixture should parse")
     }
 
     /// A recorder observing the `arm` role of `arm_link/v1` through slot

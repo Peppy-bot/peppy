@@ -1640,10 +1640,10 @@ pub(crate) const CONSUMED_ACTION_GOAL_RESPONSE_FORMAT: &str = r#"
 /// its goal request, goal response, feedback and result formats.
 pub(crate) fn consumed_move_arm_action_messages() -> generator::ConsumedActionMessage {
     generator::ConsumedActionMessage {
-        goal_request: Some(serde_json5::from_str(CONSUMED_ACTION_GOAL_FORMAT).unwrap()),
-        goal_response: Some(serde_json5::from_str(CONSUMED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
-        feedback: Some(serde_json5::from_str(CONSUMED_ACTION_FEEDBACK_FORMAT).unwrap()),
-        result_response: Some(serde_json5::from_str(CONSUMED_ACTION_RESULT_FORMAT).unwrap()),
+        goal_request: Some(json5::from_str(CONSUMED_ACTION_GOAL_FORMAT).unwrap()),
+        goal_response: Some(json5::from_str(CONSUMED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        feedback: Some(json5::from_str(CONSUMED_ACTION_FEEDBACK_FORMAT).unwrap()),
+        result_response: Some(json5::from_str(CONSUMED_ACTION_RESULT_FORMAT).unwrap()),
     }
 }
 
@@ -1752,11 +1752,10 @@ impl ServicePair {
     /// `uvc_camera` slot.
     pub(crate) fn enable_camera() -> Self {
         Self {
-            consumed: serde_json5::from_str(CONSUMED_SERVICE_EXAMPLE).unwrap(),
-            request_format: serde_json5::from_str(CONSUMED_SERVICE_REQUEST_FORMAT_EXAMPLE).unwrap(),
-            response_format: serde_json5::from_str(CONSUMED_SERVICE_RESPONSE_FORMAT_EXAMPLE)
-                .unwrap(),
-            exposed: serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap(),
+            consumed: json5::from_str(CONSUMED_SERVICE_EXAMPLE).unwrap(),
+            request_format: json5::from_str(CONSUMED_SERVICE_REQUEST_FORMAT_EXAMPLE).unwrap(),
+            response_format: json5::from_str(CONSUMED_SERVICE_RESPONSE_FORMAT_EXAMPLE).unwrap(),
+            exposed: json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap(),
         }
     }
 
@@ -1764,14 +1763,14 @@ impl ServicePair {
     /// optional-scalar fixture of the codec, consumed through the
     /// `uvc_camera` slot.
     pub(crate) fn echo_optional_scalars() -> Self {
-        let format: MessageFormat = serde_json5::from_str(OPTIONAL_SCALARS_FORMAT).unwrap();
+        let format: MessageFormat = json5::from_str(OPTIONAL_SCALARS_FORMAT).unwrap();
         let mut exposed: config::node::NativeExposedService =
-            serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+            json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
         exposed.name = "echo_optional_scalars".to_string();
         exposed.request_message_format = Some(format.clone());
         exposed.response_message_format = Some(format.clone());
         let mut consumed: config::node::ConsumedService =
-            serde_json5::from_str(CONSUMED_SERVICE_EXAMPLE).unwrap();
+            json5::from_str(CONSUMED_SERVICE_EXAMPLE).unwrap();
         consumed.name = "echo_optional_scalars".to_string();
         Self {
             consumed,
@@ -1785,13 +1784,11 @@ impl ServicePair {
     /// declares no request, consumed through the `uvc_camera` slot.
     pub(crate) fn get_system_status() -> Self {
         Self {
-            consumed: serde_json5::from_str(CONSUMED_SERVICE_NO_REQUEST_EXAMPLE).unwrap(),
+            consumed: json5::from_str(CONSUMED_SERVICE_NO_REQUEST_EXAMPLE).unwrap(),
             request_format: empty_message_format(),
-            response_format: serde_json5::from_str(
-                CONSUMED_SERVICE_NO_REQUEST_RESPONSE_FORMAT_EXAMPLE,
-            )
-            .unwrap(),
-            exposed: serde_json5::from_str(EXPOSED_SERVICE_NO_REQUEST_EXAMPLE).unwrap(),
+            response_format: json5::from_str(CONSUMED_SERVICE_NO_REQUEST_RESPONSE_FORMAT_EXAMPLE)
+                .unwrap(),
+            exposed: json5::from_str(EXPOSED_SERVICE_NO_REQUEST_EXAMPLE).unwrap(),
         }
     }
 }

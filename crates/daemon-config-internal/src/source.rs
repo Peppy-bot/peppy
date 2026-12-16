@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn deployment_source_parses_name_and_tag_fields() {
         let src: DeploymentSource =
-            serde_json5::from_str("{ name: \"robot_brain\", tag: \"v1\" }").unwrap();
+            json5::from_str("{ name: \"robot_brain\", tag: \"v1\" }").unwrap();
         assert_eq!(
             src,
             DeploymentSource::Node {
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn deployment_source_parses_combined_name_tag() {
-        let src: DeploymentSource = serde_json5::from_str("{ name: \"robot_brain:v1\" }").unwrap();
+        let src: DeploymentSource = json5::from_str("{ name: \"robot_brain:v1\" }").unwrap();
         assert_eq!(
             src,
             DeploymentSource::Node {
@@ -273,7 +273,7 @@ mod tests {
 
     /// The refusal text of a deployment source `body` that must not parse.
     fn deployment_source_refusal(body: &str) -> String {
-        let Err(err) = serde_json5::from_str::<DeploymentSource>(body) else {
+        let Err(err) = json5::from_str::<DeploymentSource>(body) else {
             panic!("the deployment source {body} must be refused");
         };
         let ParsingError::InvalidDeploymentSource(msg) = err.into() else {
@@ -296,7 +296,7 @@ mod tests {
             "{ name: \" robot_brain \", tag: \" v1 \" }",
             "{ name: \" robot_brain : v1 \" }",
         ] {
-            let src: DeploymentSource = serde_json5::from_str(body).unwrap();
+            let src: DeploymentSource = json5::from_str(body).unwrap();
             assert_eq!(
                 src,
                 DeploymentSource::Node {
@@ -405,10 +405,9 @@ mod tests {
 
     #[test]
     fn deployment_source_parses_an_exposure_list_in_declaration_order() {
-        let src: DeploymentSource = serde_json5::from_str(
-            "{ exposures: [\"camera_and_recording:v1\", \" arm_control:v2 \"] }",
-        )
-        .unwrap();
+        let src: DeploymentSource =
+            json5::from_str("{ exposures: [\"camera_and_recording:v1\", \" arm_control:v2 \"] }")
+                .unwrap();
         assert_eq!(
             src,
             DeploymentSource::Exposures {

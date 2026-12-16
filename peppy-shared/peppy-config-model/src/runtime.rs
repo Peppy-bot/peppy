@@ -760,7 +760,7 @@ impl RuntimeConfig {
             fs::create_dir_all(parent)?;
         }
 
-        let serialized = serde_json5::to_string(self)
+        let serialized = json5::to_string(self)
             .map_err(|err| crate::error::Error::Serialize(err.to_string()))?;
         fs::write(path, serialized)?;
         Ok(path.to_path_buf())
@@ -837,7 +837,7 @@ mod tests {
 
     fn runtime_config_from_json(instance_id: &str) -> Result<RuntimeConfig> {
         let node_instance = format!(r#"{{ instance_id: "{instance_id}" }}"#);
-        serde_json5::from_str(&runtime_config_json5(&node_instance, ""))
+        json5::from_str(&runtime_config_json5(&node_instance, ""))
             .map_err(|err| Error::Parsing(err.into()))
     }
 
@@ -845,7 +845,7 @@ mod tests {
     /// runtime config carrying no `framework` key reads as wall time.
     #[test]
     fn resolved_framework_round_trip_and_wall_default() {
-        let simulated: RuntimeConfig = serde_json5::from_str(&runtime_config_json5(
+        let simulated: RuntimeConfig = json5::from_str(&runtime_config_json5(
             r#"{
                 instance_id: "camera_front",
                 framework: { clock: { sim: {
@@ -865,8 +865,8 @@ mod tests {
             Some(&ProducerRef::new("cn-sim", "sim_inst"))
         );
 
-        let serialized = serde_json5::to_string(&simulated).unwrap();
-        let reparsed: RuntimeConfig = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&simulated).unwrap();
+        let reparsed: RuntimeConfig = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.node_instance.framework.clock, clock);
 
         let without_framework = runtime_config_from_json("camera_front").unwrap();
@@ -915,22 +915,22 @@ mod tests {
             daemon_scopes: BTreeMap::from([("stack".to_owned(), scope.clone())]),
             ..plan(ClockBinding::Wall)
         };
-        let encoded = serde_json5::to_string(&scoped).unwrap();
-        let decoded: NodeInstancePlan = serde_json5::from_str(&encoded).unwrap();
+        let encoded = json5::to_string(&scoped).unwrap();
+        let decoded: NodeInstancePlan = json5::from_str(&encoded).unwrap();
         assert_eq!(decoded, scoped);
 
         let config = decoded.resolve();
         assert_eq!(config.daemon_scopes["stack"], scope);
-        let encoded = serde_json5::to_string(&config).unwrap();
-        let decoded: NodeInstanceConfig = serde_json5::from_str(&encoded).unwrap();
+        let encoded = json5::to_string(&config).unwrap();
+        let decoded: NodeInstanceConfig = json5::from_str(&encoded).unwrap();
         assert_eq!(decoded.daemon_scopes["stack"], scope);
 
         let unscoped = plan(ClockBinding::Wall);
-        let encoded = serde_json5::to_string(&unscoped).unwrap();
+        let encoded = json5::to_string(&unscoped).unwrap();
         assert!(!encoded.contains("daemon_scopes"), "{encoded}");
-        let encoded = serde_json5::to_string(&unscoped.resolve()).unwrap();
+        let encoded = json5::to_string(&unscoped.resolve()).unwrap();
         assert!(!encoded.contains("daemon_scopes"), "{encoded}");
-        let decoded: NodeInstanceConfig = serde_json5::from_str(&encoded).unwrap();
+        let decoded: NodeInstanceConfig = json5::from_str(&encoded).unwrap();
         assert!(decoded.daemon_scopes.is_empty());
     }
 
@@ -939,7 +939,7 @@ mod tests {
     /// does not. A plan with none writes no field.
     #[test]
     fn topic_rates_travel_in_the_plan_and_not_in_the_config() {
-        let rates: TopicRateOverrides = serde_json5::from_str(
+        let rates: TopicRateOverrides = json5::from_str(
             r#"[{ name: "frames", rate_hz: 30 }, { link_id: "arm", name: "state", rate_hz: 100 }]"#,
         )
         .expect("the rates should parse");
@@ -947,15 +947,15 @@ mod tests {
             topic_rates: rates.clone(),
             ..plan(ClockBinding::Wall)
         };
-        let encoded = serde_json5::to_string(&rated).unwrap();
-        let decoded: NodeInstancePlan = serde_json5::from_str(&encoded).unwrap();
+        let encoded = json5::to_string(&rated).unwrap();
+        let decoded: NodeInstancePlan = json5::from_str(&encoded).unwrap();
         assert_eq!(decoded.topic_rates, rates);
 
-        let config = serde_json5::to_string(&decoded.resolve()).unwrap();
+        let config = json5::to_string(&decoded.resolve()).unwrap();
         assert!(!config.contains("topic_rates"), "{config}");
         assert!(!config.contains("rate_hz"), "{config}");
 
-        let unrated = serde_json5::to_string(&plan(ClockBinding::Wall)).unwrap();
+        let unrated = json5::to_string(&plan(ClockBinding::Wall)).unwrap();
         assert!(!unrated.contains("topic_rates"), "{unrated}");
     }
 
@@ -965,19 +965,19 @@ mod tests {
     #[test]
     fn wall_is_omitted_from_serialized_plans_and_configs() {
         let wall = plan(ClockBinding::Wall);
-        let serialized_plan = serde_json5::to_string(&wall).unwrap();
+        let serialized_plan = json5::to_string(&wall).unwrap();
         assert!(
             !serialized_plan.contains("clock"),
             "wall carries no field: {serialized_plan}"
         );
 
-        let serialized_config = serde_json5::to_string(&wall.resolve()).unwrap();
+        let serialized_config = json5::to_string(&wall.resolve()).unwrap();
         assert!(
             !serialized_config.contains("clock"),
             "wall carries no field: {serialized_config}"
         );
 
-        let simulated = serde_json5::to_string(&plan(ClockBinding::publisher(domain(7)))).unwrap();
+        let simulated = json5::to_string(&plan(ClockBinding::publisher(domain(7)))).unwrap();
         assert!(
             simulated.contains("robot") && simulated.contains("cn-sim"),
             "a domain travels whole: {simulated}"
@@ -997,7 +997,7 @@ mod tests {
         );
 
         // Default lifecycle is skipped on serialize.
-        let serialized = serde_json5::to_string(&bare).unwrap();
+        let serialized = json5::to_string(&bare).unwrap();
         assert!(
             !serialized.contains("lifecycle"),
             "default lifecycle should not be serialized: {serialized}"
@@ -1005,7 +1005,7 @@ mod tests {
 
         // A partial lifecycle block fills the missing field from its default
         // and an explicit block round-trips.
-        let custom: RuntimeConfig = serde_json5::from_str(&runtime_config_json5(
+        let custom: RuntimeConfig = json5::from_str(&runtime_config_json5(
             CAMERA_FRONT_INSTANCE,
             "lifecycle: { daemon_grace_secs: 42 }",
         ))
@@ -1015,18 +1015,17 @@ mod tests {
             custom.lifecycle.shutdown_grace_secs,
             crate::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS
         );
-        let reparsed: RuntimeConfig =
-            serde_json5::from_str(&serde_json5::to_string(&custom).unwrap()).unwrap();
+        let reparsed: RuntimeConfig = json5::from_str(&json5::to_string(&custom).unwrap()).unwrap();
         assert_eq!(reparsed.lifecycle, custom.lifecycle);
 
-        let custom_shutdown: RuntimeConfig = serde_json5::from_str(&runtime_config_json5(
+        let custom_shutdown: RuntimeConfig = json5::from_str(&runtime_config_json5(
             CAMERA_FRONT_INSTANCE,
             "lifecycle: { shutdown_grace_secs: 7 }",
         ))
         .unwrap();
         assert_eq!(custom_shutdown.lifecycle.shutdown_grace_secs, 7);
         let reparsed: RuntimeConfig =
-            serde_json5::from_str(&serde_json5::to_string(&custom_shutdown).unwrap()).unwrap();
+            json5::from_str(&json5::to_string(&custom_shutdown).unwrap()).unwrap();
         assert_eq!(reparsed.lifecycle, custom_shutdown.lifecycle);
     }
 
@@ -1034,7 +1033,7 @@ mod tests {
     fn runtime_config_with_lifecycle(
         lifecycle: &str,
     ) -> std::result::Result<RuntimeConfig, String> {
-        serde_json5::from_str(&runtime_config_json5(
+        json5::from_str(&runtime_config_json5(
             CAMERA_FRONT_INSTANCE,
             &format!("lifecycle: {lifecycle}"),
         ))
@@ -1055,7 +1054,7 @@ mod tests {
             other_grace.lifecycle.setup_timeout_secs,
             SetupTimeout::DEFAULT
         );
-        let serialized = serde_json5::to_string(&other_grace).unwrap();
+        let serialized = json5::to_string(&other_grace).unwrap();
         assert!(serialized.contains("daemon_grace_secs"), "{serialized}");
         assert!(!serialized.contains("setup_timeout_secs"), "{serialized}");
 
@@ -1068,12 +1067,10 @@ mod tests {
             declared.lifecycle.daemon_grace_secs,
             crate::peppy_config::DEFAULT_DAEMON_GRACE_SECS
         );
-        let serialized = serde_json5::to_string(&declared).unwrap();
-        assert!(
-            serialized.contains("\"setup_timeout_secs\":180"),
-            "{serialized}"
-        );
-        let reparsed: RuntimeConfig = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&declared).unwrap();
+        let written: serde_json::Value = json5::from_str(&serialized).unwrap();
+        assert_eq!(written["lifecycle"]["setup_timeout_secs"], 180);
+        let reparsed: RuntimeConfig = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.lifecycle, declared.lifecycle);
     }
 
@@ -1104,14 +1101,14 @@ mod tests {
         assert_eq!(bare.discovery.high_throughput_buffer_size, 1024);
 
         // Default discovery is skipped on serialize.
-        let serialized = serde_json5::to_string(&bare).unwrap();
+        let serialized = json5::to_string(&bare).unwrap();
         assert!(
             !serialized.contains("discovery"),
             "default discovery should not be serialized: {serialized}"
         );
 
         // A discovery block that omits the buffer keys still parses (defaults).
-        let no_buffers: RuntimeConfig = serde_json5::from_str(&runtime_config_json5(
+        let no_buffers: RuntimeConfig = json5::from_str(&runtime_config_json5(
             CAMERA_FRONT_INSTANCE,
             r#"discovery: { seed_peers: ["tcp/10.0.0.2:7448"], gossip: false }"#,
         ))
@@ -1125,7 +1122,7 @@ mod tests {
         assert_eq!(no_buffers.discovery.high_throughput_buffer_size, 1024);
 
         // Explicit buffer sizes round-trip.
-        let custom: RuntimeConfig = serde_json5::from_str(&runtime_config_json5(
+        let custom: RuntimeConfig = json5::from_str(&runtime_config_json5(
             CAMERA_FRONT_INSTANCE,
             r#"discovery: {
                 seed_peers: ["tcp/10.0.0.2:7448"],
@@ -1138,8 +1135,7 @@ mod tests {
         assert_eq!(custom.discovery.standard_buffer_size, 64);
         assert_eq!(custom.discovery.high_throughput_buffer_size, 4096);
 
-        let reparsed: RuntimeConfig =
-            serde_json5::from_str(&serde_json5::to_string(&custom).unwrap()).unwrap();
+        let reparsed: RuntimeConfig = json5::from_str(&json5::to_string(&custom).unwrap()).unwrap();
         assert_eq!(reparsed.discovery, custom.discovery);
 
         // A default discovery has no namespace and omits it on serialize.
@@ -1150,7 +1146,7 @@ mod tests {
         );
 
         // An explicit namespace round-trips and is emitted on serialize.
-        let with_namespace: RuntimeConfig = serde_json5::from_str(&runtime_config_json5(
+        let with_namespace: RuntimeConfig = json5::from_str(&runtime_config_json5(
             CAMERA_FRONT_INSTANCE,
             r#"discovery: { namespace: "550e8400-e29b-41d4-a716-446655440000" }"#,
         ))
@@ -1163,12 +1159,12 @@ mod tests {
                 .map(Namespace::as_str),
             Some("550e8400-e29b-41d4-a716-446655440000")
         );
-        let namespace_serialized = serde_json5::to_string(&with_namespace).unwrap();
+        let namespace_serialized = json5::to_string(&with_namespace).unwrap();
         assert!(
             namespace_serialized.contains("namespace"),
             "an explicit namespace should be serialized: {namespace_serialized}"
         );
-        let reparsed: RuntimeConfig = serde_json5::from_str(&namespace_serialized).unwrap();
+        let reparsed: RuntimeConfig = json5::from_str(&namespace_serialized).unwrap();
         assert_eq!(reparsed.discovery, with_namespace.discovery);
     }
 
@@ -1177,11 +1173,10 @@ mod tests {
     /// agree; an unknown key is still refused.
     #[test]
     fn partial_blocks_fill_every_omitted_field_from_default() {
-        let empty: DiscoveryConfig = serde_json5::from_str("{}").unwrap();
+        let empty: DiscoveryConfig = json5::from_str("{}").unwrap();
         assert_eq!(empty, DiscoveryConfig::default());
         let namespace_only: DiscoveryConfig =
-            serde_json5::from_str(r#"{ namespace: "550e8400-e29b-41d4-a716-446655440000" }"#)
-                .unwrap();
+            json5::from_str(r#"{ namespace: "550e8400-e29b-41d4-a716-446655440000" }"#).unwrap();
         assert_eq!(
             DiscoveryConfig {
                 namespace: None,
@@ -1189,9 +1184,9 @@ mod tests {
             },
             DiscoveryConfig::default()
         );
-        serde_json5::from_str::<DiscoveryConfig>("{ multicast: true }").unwrap_err();
+        json5::from_str::<DiscoveryConfig>("{ multicast: true }").unwrap_err();
 
-        let empty: LifecycleRuntimeConfig = serde_json5::from_str("{}").unwrap();
+        let empty: LifecycleRuntimeConfig = json5::from_str("{}").unwrap();
         assert_eq!(empty, LifecycleRuntimeConfig::default());
         assert_eq!(
             empty,
@@ -1201,13 +1196,13 @@ mod tests {
                 setup_timeout_secs: SetupTimeout::DEFAULT,
             }
         );
-        serde_json5::from_str::<LifecycleRuntimeConfig>("{ grace: 1 }").unwrap_err();
+        json5::from_str::<LifecycleRuntimeConfig>("{ grace: 1 }").unwrap_err();
     }
 
     #[test]
     fn runtime_config_rejects_an_invalid_namespace() {
         assert!(
-            serde_json5::from_str::<RuntimeConfig>(&runtime_config_json5(
+            json5::from_str::<RuntimeConfig>(&runtime_config_json5(
                 CAMERA_FRONT_INSTANCE,
                 r#"discovery: { namespace: "**" }"#,
             ))
@@ -1224,13 +1219,13 @@ mod tests {
         let without_instance_id = runtime_config_json5(CAMERA_FRONT_INSTANCE, "")
             .replace(r#"bound_core_node_instance_id: "core_node_boot","#, "");
         assert!(
-            serde_json5::from_str::<RuntimeConfig>(&without_instance_id).is_err(),
+            json5::from_str::<RuntimeConfig>(&without_instance_id).is_err(),
             "a runtime config must name the instance id of its core node"
         );
         let invalid_instance_id = runtime_config_json5(CAMERA_FRONT_INSTANCE, "")
             .replace(r#""core_node_boot""#, r#""not a name""#);
         assert!(
-            serde_json5::from_str::<RuntimeConfig>(&invalid_instance_id).is_err(),
+            json5::from_str::<RuntimeConfig>(&invalid_instance_id).is_err(),
             "the instance id of the core node must be a name"
         );
     }
@@ -1246,8 +1241,7 @@ mod tests {
             .expect("runtime config should write");
 
         let written = fs::read_to_string(&path).expect("launch config should be written to disk");
-        let parsed: RuntimeConfig =
-            serde_json5::from_str(&written).expect("launch config should parse");
+        let parsed: RuntimeConfig = json5::from_str(&written).expect("launch config should parse");
 
         assert_eq!(returned, path);
         assert_eq!(parsed.node_name, "camera");
@@ -1533,13 +1527,13 @@ mod tests {
     fn pairing_slots_default_and_round_trip() {
         let bare = runtime_config_from_json("camera_front").unwrap();
         assert!(bare.node_instance.pairing_slots.is_empty());
-        let serialized = serde_json5::to_string(&bare).unwrap();
+        let serialized = json5::to_string(&bare).unwrap();
         assert!(
             !serialized.contains("pairing_slots"),
             "empty pairing_slots should not be serialized: {serialized}"
         );
 
-        let with_slots: RuntimeConfig = serde_json5::from_str(
+        let with_slots: RuntimeConfig = json5::from_str(
             r#"{
                 messaging_host: "127.0.0.1",
                 messaging_port: 7448,
@@ -1580,7 +1574,7 @@ mod tests {
         );
         assert_eq!(left_arm[1].copy, Some(Name::new("bravo").unwrap()));
         let reparsed: RuntimeConfig =
-            serde_json5::from_str(&serde_json5::to_string(&with_slots).unwrap()).unwrap();
+            json5::from_str(&json5::to_string(&with_slots).unwrap()).unwrap();
         assert_eq!(
             reparsed.node_instance.pairing_slots,
             with_slots.node_instance.pairing_slots

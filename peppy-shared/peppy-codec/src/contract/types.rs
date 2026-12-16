@@ -455,7 +455,7 @@ mod tests {
         }"#;
 
         let parsed: PeppyContract =
-            serde_json5::from_str(json5).expect("depth_camera example should parse");
+            json5::from_str(json5).expect("depth_camera example should parse");
 
         assert_eq!(parsed.peppy_schema, PeppySchema::ContractV1);
         assert_eq!(parsed.manifest.name.as_str(), "depth_camera");
@@ -504,7 +504,7 @@ mod tests {
             }
         }"#;
 
-        let parsed: PeppyContract = serde_json5::from_str(json5).expect("should parse");
+        let parsed: PeppyContract = json5::from_str(json5).expect("should parse");
 
         let latest = |depth| TopicRetention::latest(depth).unwrap();
         assert_eq!(
@@ -535,7 +535,7 @@ mod tests {
             }
         }"#;
 
-        let parsed: PeppyContract = serde_json5::from_str(json5).expect("should parse");
+        let parsed: PeppyContract = json5::from_str(json5).expect("should parse");
         let rates: Vec<(&str, Option<String>)> = parsed
             .interfaces
             .topics
@@ -556,9 +556,9 @@ mod tests {
         );
 
         // The document writes the rate again, and only where it states one.
-        let written = serde_json5::to_string(&parsed).expect("should serialize");
+        let written = json5::to_string(&parsed).expect("should serialize");
         assert_eq!(written.matches("rate_hz").count(), 1, "{written}");
-        let again: PeppyContract = serde_json5::from_str(&written).expect("should parse again");
+        let again: PeppyContract = json5::from_str(&written).expect("should parse again");
         assert_eq!(again, parsed);
     }
 
@@ -576,7 +576,7 @@ mod tests {
                 }}
             }}"#
             );
-            let error = serde_json5::from_str::<PeppyContract>(&json5)
+            let error = json5::from_str::<PeppyContract>(&json5)
                 .expect_err(rate)
                 .to_string();
             assert!(error.contains("a rate"), "{rate}: {error}");
@@ -591,7 +591,7 @@ mod tests {
             interfaces: {}
         }"#;
 
-        let parsed: PeppyContract = serde_json5::from_str(json5).expect("should parse");
+        let parsed: PeppyContract = json5::from_str(json5).expect("should parse");
         assert!(parsed.interfaces.topics.is_empty());
         assert!(parsed.interfaces.services.is_empty());
         assert!(parsed.interfaces.actions.is_empty());
@@ -619,7 +619,7 @@ mod tests {
             }
         }"#;
 
-        let parsed: PeppyContract = serde_json5::from_str(json5).expect("should parse");
+        let parsed: PeppyContract = json5::from_str(json5).expect("should parse");
         assert_eq!(parsed.interfaces.actions.len(), 1);
         let action = &parsed.interfaces.actions[0];
         assert_eq!(action.name, "move_arm");
@@ -651,7 +651,7 @@ mod tests {
             }
         }"#;
 
-        let err = serde_json5::from_str::<PeppyContract>(json5)
+        let err = json5::from_str::<PeppyContract>(json5)
             .expect_err("result_service.request_message_format must be rejected");
         let message = err.to_string();
         assert!(
@@ -670,8 +670,7 @@ mod tests {
             manifest: { name: "x", tag: "v1", description: ["A test node."] },
             interfaces: {}
         }"#;
-        let err =
-            serde_json5::from_str::<PeppyContract>(json5).expect_err("node/v1 must be rejected");
+        let err = json5::from_str::<PeppyContract>(json5).expect_err("node/v1 must be rejected");
         assert!(
             err.to_string().contains("contract/v1"),
             "error should mention expected schema, got: {err}"
@@ -700,7 +699,7 @@ mod tests {
             "",
             r#"{ name: "move_arm", description: "A test member.", failure_kinds: ["leader_streaming", "unreachable"] }"#,
         );
-        let contract: PeppyContract = serde_json5::from_str(&json5).expect("valid contract");
+        let contract: PeppyContract = json5::from_str(&json5).expect("valid contract");
         let kinds: Vec<(&str, &str)> = contract
             .failure_kinds
             .declared()
@@ -727,7 +726,7 @@ mod tests {
             r#"{ name: "move_arm", description: "A test member.", failure_kinds: ["unreachable", "leader_streaming"] },
                { name: "check_arm_move", description: "A test member." }"#,
         );
-        let contract: PeppyContract = serde_json5::from_str(&json5).expect("valid contract");
+        let contract: PeppyContract = json5::from_str(&json5).expect("valid contract");
         let kinds = &contract.failure_kinds;
 
         let move_arm = kinds.of(MemberSection::Action, "move_arm");
@@ -752,7 +751,7 @@ mod tests {
             "",
             r#"{ name: "move_arm", description: "A test member.", failure_kinds: ["unreachable", "leader_streaming", "not_found"] }"#,
         );
-        let err = serde_json5::from_str::<PeppyContract>(&json5)
+        let err = json5::from_str::<PeppyContract>(&json5)
             .expect_err("a member lists declared kinds only");
         assert!(
             err.to_string()
@@ -767,8 +766,8 @@ mod tests {
             "",
             r#"{ name: "move_arm", description: "A test member.", failure_kinds: ["unreachable"] }"#,
         );
-        let err = serde_json5::from_str::<PeppyContract>(&json5)
-            .expect_err("each declared kind is listed");
+        let err =
+            json5::from_str::<PeppyContract>(&json5).expect_err("each declared kind is listed");
         assert!(
             err.to_string()
                 .contains("failure kind `leader_streaming` of the `failure_kinds` block is listed by no service or action"),
@@ -783,7 +782,7 @@ mod tests {
             manifest: { name: "x", tag: "v1", description: ["A test contract."] },
             interfaces: {}
         }"#;
-        let contract: PeppyContract = serde_json5::from_str(json5).expect("valid contract");
+        let contract: PeppyContract = json5::from_str(json5).expect("valid contract");
         assert!(contract.failure_kinds.declared().is_empty());
     }
 
@@ -795,7 +794,7 @@ mod tests {
             failure_kinds: { timeout: "Too slow" },
             interfaces: {}
         }"#;
-        let err = serde_json5::from_str::<PeppyContract>(json5)
+        let err = json5::from_str::<PeppyContract>(json5)
             .expect_err("a kind of peppy is not the contract's own");
         assert!(
             err.to_string().contains("`timeout` is a kind of peppy"),
@@ -811,7 +810,7 @@ mod tests {
             interfaces: {},
             execution: { language: "rust" }
         }"#;
-        serde_json5::from_str::<PeppyContract>(json5).unwrap_err();
+        json5::from_str::<PeppyContract>(json5).unwrap_err();
     }
 
     #[test]
@@ -821,7 +820,7 @@ mod tests {
             manifest: { name: "x", tag: "v1", description: ["A test contract."] },
             interfaces: { mystery: [] }
         }"#;
-        serde_json5::from_str::<PeppyContract>(json5).unwrap_err();
+        json5::from_str::<PeppyContract>(json5).unwrap_err();
     }
 
     /// Contract manifests intentionally drop `depends_on`: a contract
@@ -838,7 +837,7 @@ mod tests {
             },
             interfaces: {}
         }"#;
-        serde_json5::from_str::<PeppyContract>(json5).unwrap_err();
+        json5::from_str::<PeppyContract>(json5).unwrap_err();
     }
 
     /// `labels` are descriptive metadata on the manifest, accepted so
@@ -856,8 +855,7 @@ mod tests {
             },
             interfaces: {}
         }"#;
-        let parsed: PeppyContract =
-            serde_json5::from_str(json5).expect("labels should be accepted");
+        let parsed: PeppyContract = json5::from_str(json5).expect("labels should be accepted");
         assert_eq!(
             parsed.manifest.labels.as_deref(),
             Some(["a".to_string(), "b".to_string()].as_slice())
@@ -871,7 +869,7 @@ mod tests {
             manifest: { name: "bad/name", tag: "v1", description: ["A test contract."] },
             interfaces: {}
         }"#;
-        serde_json5::from_str::<PeppyContract>(json5).unwrap_err();
+        json5::from_str::<PeppyContract>(json5).unwrap_err();
     }
 
     /// The manifest tag must satisfy the same repo-ID rules as node
@@ -884,8 +882,8 @@ mod tests {
             manifest: { name: "x", tag: "1bad", description: ["A test contract."] },
             interfaces: {}
         }"#;
-        let err = serde_json5::from_str::<PeppyContract>(json5)
-            .expect_err("invalid tag must be rejected");
+        let err =
+            json5::from_str::<PeppyContract>(json5).expect_err("invalid tag must be rejected");
         assert!(
             err.to_string().contains("must start with an ASCII letter"),
             "error: {err}"
@@ -901,8 +899,7 @@ mod tests {
                 topics: [ { name: " ", description: "A test topic.", qos_profile: "standard" } ]
             }
         }"#;
-        let err =
-            serde_json5::from_str::<PeppyContract>(json5).expect_err("empty name must be rejected");
+        let err = json5::from_str::<PeppyContract>(json5).expect_err("empty name must be rejected");
         assert!(err.to_string().contains("empty"), "error: {err}");
     }
 
@@ -925,7 +922,7 @@ mod tests {
                     }}
                 }}"#
             );
-            let err = serde_json5::from_str::<PeppyContract>(&json5)
+            let err = json5::from_str::<PeppyContract>(&json5)
                 .expect_err("a duplicate name must be rejected");
             let message = err.to_string();
             assert!(
@@ -950,7 +947,7 @@ mod tests {
             }
         }"#;
         let parsed: PeppyContract =
-            serde_json5::from_str(json5).expect("cross-kind name collisions are allowed");
+            json5::from_str(json5).expect("cross-kind name collisions are allowed");
         assert_eq!(parsed.interfaces.topics.len(), 1);
         assert_eq!(parsed.interfaces.services.len(), 1);
         assert_eq!(parsed.interfaces.actions.len(), 1);
@@ -969,7 +966,7 @@ mod tests {
                 actions: [{ name: "move", description: "A test action.", marks: ["moves_robot", "long_motion"] }],
             },
         }"#;
-        let parsed: PeppyContract = serde_json5::from_str(json5).expect("should parse");
+        let parsed: PeppyContract = json5::from_str(json5).expect("should parse");
         assert!(parsed.marks.moves_robot(InterfaceKind::Service, "move"));
         assert!(!parsed.marks.moves_robot(InterfaceKind::Service, "read"));
         assert!(parsed.marks.moves_robot(InterfaceKind::Action, "move"));
@@ -980,8 +977,8 @@ mod tests {
                 .of(InterfaceKind::Topic, "state")
                 .contains("robot_state")
         );
-        let written = serde_json5::to_string(&parsed).expect("should serialize");
-        let reparsed: PeppyContract = serde_json5::from_str(&written).expect("should re-parse");
+        let written = json5::to_string(&parsed).expect("should serialize");
+        let reparsed: PeppyContract = json5::from_str(&written).expect("should re-parse");
         assert_eq!(parsed, reparsed);
 
         for (members, expected) in [
@@ -999,7 +996,7 @@ mod tests {
                 r#"{{ peppy_schema: "contract/v1", manifest: {{ name: "x", tag: "v1", description: ["A test contract."] }},
                     interfaces: {{ {members} }} }}"#
             );
-            let error = serde_json5::from_str::<PeppyContract>(&json5)
+            let error = json5::from_str::<PeppyContract>(&json5)
                 .expect_err(members)
                 .to_string();
             assert!(error.contains(expected), "{members}: {error}");
@@ -1316,7 +1313,7 @@ mod tests {
     fn the_descriptions_survive_a_serialization() {
         let contract = super::super::PeppyContractParser::from_content(MARKED_ARM)
             .expect("the contract parses");
-        let text = serde_json5::to_string(&contract).expect("serialize");
+        let text = json5::to_string(&contract).expect("serialize");
         let reparsed = super::super::PeppyContractParser::from_content(&text).expect("re-parse");
         assert_eq!(contract, reparsed);
         assert_eq!(
@@ -1384,8 +1381,8 @@ mod tests {
             },
         };
 
-        let serialized = serde_json5::to_string(&original).expect("serialize");
-        let reparsed: PeppyContract = serde_json5::from_str(&serialized).expect("re-parse");
+        let serialized = json5::to_string(&original).expect("serialize");
+        let reparsed: PeppyContract = json5::from_str(&serialized).expect("re-parse");
         assert_eq!(original, reparsed);
     }
 }

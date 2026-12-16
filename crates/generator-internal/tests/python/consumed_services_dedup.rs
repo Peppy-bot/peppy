@@ -119,11 +119,11 @@ fn python_cross_producer_same_service_name_keeps_schemas_separate() {
         .expect("failed to write peppy.json5");
 
     let front_service: ConsumedService =
-        serde_json5::from_str(FRONT_CONSUMER).expect("failed to parse front consumed service");
+        json5::from_str(FRONT_CONSUMER).expect("failed to parse front consumed service");
     let rear_service: ConsumedService =
-        serde_json5::from_str(REAR_CONSUMER).expect("failed to parse rear consumed service");
+        json5::from_str(REAR_CONSUMER).expect("failed to parse rear consumed service");
     let parse_fmt = |raw: &str| -> MessageFormat {
-        serde_json5::from_str(raw).expect("failed to parse message format")
+        json5::from_str(raw).expect("failed to parse message format")
     };
 
     let interfaces = vec![

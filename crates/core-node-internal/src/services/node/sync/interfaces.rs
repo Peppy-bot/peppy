@@ -370,7 +370,7 @@ mod action_message_tests {
 
     #[test]
     fn preserves_the_declared_goal_response_format_exactly() {
-        let exposed_action: config::node::NativeExposedAction = serde_json5::from_str(
+        let exposed_action: config::node::NativeExposedAction = json5::from_str(
             r#"{
                 name: "move_arm",
                 description: "A test member.",
@@ -807,21 +807,21 @@ mod implements_tests {
     }"#;
 
     fn manifest_with_implements(implements: &str) -> Manifest {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{ name: "camera_node", tag: "v1", description: ["A test node."], implements: [{implements}] }}"#
         ))
         .expect("manifest parses")
     }
 
     fn interfaces_from(json5: &str) -> Interfaces {
-        serde_json5::from_str(json5).expect("interfaces parses")
+        json5::from_str(json5).expect("interfaces parses")
     }
 
     #[test]
     fn returns_empty_when_no_implements() {
         let dirs = PeppyDirs::new(TempDir::new().unwrap().path().to_path_buf());
         let manifest: Manifest =
-            serde_json5::from_str(r#"{ name: "plain", tag: "v1", description: ["A test node."] }"#)
+            json5::from_str(r#"{ name: "plain", tag: "v1", description: ["A test node."] }"#)
                 .unwrap();
         let out = resolve_implements(&manifest, &Interfaces::default(), &dirs, None, &|_| {})
             .expect("ok");
@@ -1500,7 +1500,7 @@ mod implements_tests {
         let entry = seed_contract(tmp.path(), "uvc_camera", "v1", UVC_V1_BODY);
         let (_tmp_dirs, dirs) = peppy_dirs_with_cache(&[entry]);
 
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "uvc_consumer",
                 tag: "v1",
@@ -1513,7 +1513,7 @@ mod implements_tests {
             }"#,
         )
         .expect("manifest parses");
-        let cfg: Interfaces = serde_json5::from_str(
+        let cfg: Interfaces = json5::from_str(
             r#"{
                 services: {
                     consumes: [
@@ -1598,7 +1598,7 @@ mod implements_tests {
         // The relay shape plus a pairing: one implements slot, one contract
         // dependency on the same contract, and one pairing slot. All three
         // collectors run, and each must claim exactly its own entries.
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "robot_arm", tag: "v1", description: ["A test node."],
                 implements: [{ name: "depth_camera", tag: "v1", link_id: "cam_out" }],
@@ -1672,7 +1672,7 @@ mod implements_tests {
         let entry = seed_contract(tmp.path(), "depth_camera", "v1", DEPTH_V1_BODY);
         let (_tmp_dirs, dirs) = peppy_dirs_with_cache(&[entry]);
 
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "camera_consumer", tag: "v1", description: ["A test node."],
                 depends_on: {
@@ -1736,7 +1736,7 @@ mod implements_tests {
             }"#,
         )
         .expect("producer parses");
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "panel", tag: "v1", description: ["A test node."],
                 depends_on: {
@@ -1892,7 +1892,7 @@ mod implements_tests {
     }
 
     fn arm_actions_consumer_manifest() -> Manifest {
-        serde_json5::from_str(
+        json5::from_str(
             r#"{
                 name: "arm_consumer", tag: "v1", description: ["A test node."],
                 depends_on: {
@@ -1904,7 +1904,7 @@ mod implements_tests {
     }
 
     fn limb_motion_consumer_manifest() -> Manifest {
-        serde_json5::from_str(
+        json5::from_str(
             r#"{
                 name: "arm_consumer", tag: "v1", description: ["A test node."],
                 depends_on: {
@@ -2079,7 +2079,7 @@ mod implements_tests {
             }"#,
         )
         .expect("producer parses");
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "consumer", tag: "v1", description: ["A test node."],
                 depends_on: { nodes: [{ name: "producer_node", tag: "v1", link_id: "producer" }] }
@@ -2141,7 +2141,7 @@ mod implements_tests {
         )
         .expect("producer parses");
 
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "consumer",
                 tag: "v1",
@@ -2154,7 +2154,7 @@ mod implements_tests {
         .expect("manifest parses");
 
         // Native name resolves, node-addressed.
-        let native_cfg: Interfaces = serde_json5::from_str(
+        let native_cfg: Interfaces = json5::from_str(
             r#"{ topics: { consumes: [{ link_id: "producer", name: "debug_stream" }] } }"#,
         )
         .unwrap();
@@ -2186,7 +2186,7 @@ mod implements_tests {
         // Contract-backed-only name does not resolve through the node dep
         // (validate_dependency_specs reports the dedicated error upstream;
         // resolution simply finds no native offering here).
-        let contract_backed_cfg: Interfaces = serde_json5::from_str(
+        let contract_backed_cfg: Interfaces = json5::from_str(
             r#"{ topics: { consumes: [{ link_id: "producer", name: "video_stream" }] } }"#,
         )
         .unwrap();
@@ -2223,7 +2223,7 @@ mod daemon_target_tests {
 
     /// A manifest whose daemon target `fleet` names the interface `name:tag`.
     fn director(name_and_tag: &str) -> Manifest {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{ name: "director", tag: "v1", description: ["A test node."], depends_on: {{
                 daemon: [{{ {name_and_tag}, link_id: "fleet" }}]
             }} }}"#
@@ -2233,7 +2233,7 @@ mod daemon_target_tests {
 
     /// `list` and `take` of `robot_leases:v1`, and its action `lease`.
     fn lease_holder() -> Interfaces {
-        serde_json5::from_str(
+        json5::from_str(
             r#"{
                 services: { consumes: [
                     { link_id: "fleet", name: "list" },
@@ -2400,7 +2400,7 @@ mod daemon_target_tests {
     #[test]
     fn a_consumed_entry_absent_from_the_daemon_interface_is_rejected() {
         let dirs = PeppyDirs::new(TempDir::new().unwrap().path().to_path_buf());
-        let interfaces: Interfaces = serde_json5::from_str(
+        let interfaces: Interfaces = json5::from_str(
             r#"{ services: { consumes: [{ link_id: "fleet", name: "take_all" }] } }"#,
         )
         .expect("interfaces parse");

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 fn read_repos_json(peppy_dirs: &PeppyDirs) -> Vec<Value> {
     let path = repositories_list_path(peppy_dirs);
     let content = std::fs::read_to_string(&path).unwrap();
-    serde_json5::from_str(&content).unwrap()
+    json5::from_str(&content).unwrap()
 }
 
 fn has_git_url(repos: &[Value], url: &str) -> bool {
