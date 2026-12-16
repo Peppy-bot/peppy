@@ -23,11 +23,12 @@ reports it:
 - A pull request that is alone, because no other repository has a change on
   its branch, gets a green status, and its own merge button merges it.
 - A pull request of a set gets a pending status, so its merge button stays
-  blocked, and a comment, the dashboard, that lists every repository of the
-  set with the state of the CI run of its head, says what blocks the merge,
-  and holds a "Merge" box, an "Approve" box while an open pull request of the
-  set needs an approval that the bot can give, and a "Re-run the out-of-date
-  CI" box while a hub run of the set is out of date.
+  blocked, and a comment, the dashboard, that shows CI and merge readiness.
+  Public dashboards list public members and summarize the whole set. Private
+  dashboards include all members and the detailed blockers. Each holds a
+  "Merge" box, an "Approve" box while a pull request needs an approval the
+  bot can give, and a "Re-run the out-of-date CI" box while a hub run of
+  the set is out of date.
 
 A pull request of the set that merged before the rest of it, by its own merge
 button or by a merge of the set that stopped part way, stays in the set as
@@ -186,7 +187,7 @@ import resolve
 
 
 class MergeSetError(Exception):
-    """A reason this run cannot go on, worded for the run's log."""
+    """A reason this run cannot go on."""
 
 
 class ApiError(MergeSetError):
@@ -239,6 +240,12 @@ class Repository:
     @property
     def full_name(self) -> str:
         return f"{resolve.ORGANISATION}/{self.name}"
+
+    @property
+    def public(self) -> bool:
+        if self.hub is not None:
+            return self.hub.visibility is resolve.Visibility.PUBLIC
+        return self in (PEPPY, PUBLIC_PEPPY_LIBS)
 
 
 PEPPY = Repository("peppy", resolve.PEPPY_DEV_BRANCH, None)
@@ -741,6 +748,15 @@ class SetState:
         """Whether fewer than two repositories have a change of the set left
         to merge. The merged members do not count."""
         return len(self.members) < 2
+
+    @property
+    def private_count(self) -> int:
+        return sum(
+            not member.repository.public for member in (*self.members, *self.merged)
+        )
+
+    def summarize_for(self, destination: PullRequest) -> bool:
+        return destination.repository.public and self.private_count > 0
 
     def open_pull_requests(self) -> list[PullRequest]:
         return [
@@ -1856,10 +1872,13 @@ def approvable_pull_requests(
 
 
 def render_set_dashboard(
-    state: SetState, reports: Mapping[str, PullRequestReport], approvals: SetApprovals
+    state: SetState,
+    reports: Mapping[str, PullRequestReport],
+    approvals: SetApprovals,
+    *,
+    summary: bool = False,
 ) -> str:
-    """The dashboard of a set. Reports are keyed by pull request label. Its
-    last section shows the approvals of the reviewer."""
+    """Calculate readiness and available actions over the entire set."""
     blockers = set_blockers(state, reports)
     approvable_count = len(approvable_pull_requests(state, reports, approvals))
     stale_run_count = len(stale_runs(reports))
@@ -1879,7 +1898,7 @@ def render_set_dashboard(
         "",
         "| Repository | Pull request | Head | CI | State |",
         "| --- | --- | --- | --- | --- |",
-        *dashboard_rows(state, reports, blockers),
+        *dashboard_rows(state, reports, blockers, public_only=summary),
     ]
     if state.left_behind:
         lines.append("")
@@ -1888,9 +1907,16 @@ def render_set_dashboard(
             "request that merged it before the pull requests of this set "
             "opened, so it is not part of the set."
             for repository in state.left_behind
+            if not summary or repository.public
         )
     lines.append("")
-    lines.extend(readiness_lines(blockers))
+    if summary:
+        count = state.private_count
+        hidden = (
+            "1 private repository is" if count == 1 else f"{count} private repositories are"
+        )
+        lines.extend([f"{hidden} part of this set. Actions apply to the entire set.", ""])
+    lines.extend(readiness_lines(blockers, summary=summary))
     lines.extend(
         [
             "",
@@ -1921,7 +1947,8 @@ def render_set_dashboard(
                 f"conflicts with Claude ({runs})",
             )
         )
-    lines.extend(["", *review_section(approvals)])
+    if not summary:
+        lines.extend(["", *review_section(approvals)])
     return "\n".join(lines) + "\n"
 
 
@@ -1933,6 +1960,8 @@ def dashboard_rows(
     state: SetState,
     reports: Mapping[str, PullRequestReport],
     blockers: Sequence[Blocker],
+    *,
+    public_only: bool = False,
 ) -> list[str]:
     """A row of the table of the dashboard for each repository of the set,
     merged or not, in the order of REPOSITORIES."""
@@ -1943,6 +1972,7 @@ def dashboard_rows(
             f"| {member_state(member.repository, blockers)} |"
         )
         for member in state.members
+        if not public_only or member.repository.public
     }
     rows.update(
         {
@@ -1951,6 +1981,7 @@ def dashboard_rows(
                 f"| `{short(merged.head)}` |  | merged |"
             )
             for merged in state.merged
+            if not public_only or merged.repository.public
         }
     )
     return [rows[repository] for repository in REPOSITORIES if repository in rows]
@@ -2017,7 +2048,7 @@ def admin_readiness(waived: Sequence[Blocker]) -> str:
     )
 
 
-def readiness_lines(blockers: Sequence[Blocker]) -> list[str]:
+def readiness_lines(blockers: Sequence[Blocker], *, summary: bool = False) -> list[str]:
     """What the dashboard says of the merge: ready, ready for an admin alone,
     or what blocks it."""
     if not blockers:
@@ -2028,6 +2059,8 @@ def readiness_lines(blockers: Sequence[Blocker]) -> list[str]:
             )
         ]
     hard = blockers_for(blockers, admin=True)
+    if summary:
+        return ["**Merge blocked.**" if hard else "**Ready to merge for an admin.**"]
     if not hard:
         return [
             admin_readiness(blockers),
@@ -2394,11 +2427,15 @@ def merge_commit(
 ) -> MergeCommit:
     """A merge commit carries the title of the pull request first in its
     message; a squashed commit is titled as the merge button of GitHub titles
-    it. Both name the other pull requests of the set."""
+    it. Public commits reference only public pull requests."""
     others = ", ".join(
-        other.reference for other in pull_requests if other is not pull_request
+        other.reference
+        for other in pull_requests
+        if other is not pull_request
+        and (other.repository.public or not pull_request.repository.public)
     )
-    together = f"Merged together with the set `{set_name}`: {others}."
+    together = f"Merged together with the set `{set_name}`"
+    together += f": {others}." if others else "."
     method = pull_request.repository.merge_method
     if method is MergeMethod.SQUASH:
         return MergeCommit(
@@ -2463,7 +2500,7 @@ def render_merge_report(
     waivers: Mapping[str, AdminWaiver],
     restore_error: str | None = None,
 ) -> str:
-    """The report of a merge, on every pull request of the set. `waivers`
+    """The detailed report of a merge. `waivers`
     give, by label, what an admin merged each pull request without."""
     merged_lines = [
         merged_line(merged, waivers.get(merged.pull_request.label, NO_WAIVER))
@@ -3046,6 +3083,9 @@ class GitHubGateway:
                 repository, merge_base.merge_base, tested, base.merge_base, head
             )
         except GitError as error:
+            if not repository.public:
+                warn("Git could not confirm a clean base merge in a private repository.")
+                return False
             warn(
                 f"The bot counts {repository.name} at {short(tested)} and at "
                 f"{short(head)} as different: it did not check whether "
@@ -3967,9 +4007,7 @@ def merge_in_order(
             except MergeRefused as refusal:
                 if not refusal.retryable:
                     raise
-                warn(
-                    f"{pr.label} merge refused. Rechecking the remaining set. {refusal}"
-                )
+                warn("Merge refused. Rechecking the remaining set.")
                 gateway.sleep(MERGE_STATE_INTERVAL_SECONDS)
                 reasons = recheck(index)
                 # A timed-out PUT can finish during the recheck, including
@@ -4015,13 +4053,24 @@ def block_again(
             except ApiError:
                 set_gate(gateway, pull_request, pending)
         except MERGE_ERRORS as error:
-            warn(
-                f"Gate restoration for {pull_request.label} failed ({type(error).__name__})."
-            )
+            warn(f"Gate restoration failed ({type(error).__name__}).")
             failures.append(pull_request.label)
     if failures:
         return f"Failed to restore merge-set status on {', '.join(failures)}. Check the gates before resuming."
     return None
+
+
+def report_action(
+    gateway: GitHubGateway,
+    state: SetState,
+    destination: PullRequest,
+    details: str,
+    summary: str,
+) -> None:
+    """Replies can include errors, links and reviews from any member."""
+    gateway.create_comment(
+        destination, summary + "\n" if state.summarize_for(destination) else details
+    )
 
 
 def merge_the_set(
@@ -4039,11 +4088,14 @@ def merge_the_set(
     )
     blockers = blockers_for(set_blockers(state, reports), admin)
     if blockers:
-        gateway.create_comment(
+        report_action(
+            gateway,
+            state,
             asked_on,
             render_refusal(
                 requesters, state.name, [blocker.text for blocker in blockers]
             ),
+            "The set is blocked. Check the merge-set dashboard.",
         )
         return
     pull_requests = [member.pull_request for member in state.members]
@@ -4063,9 +4115,7 @@ def merge_the_set(
         if not reasons:
             outcome = merge_in_order(gateway, state, pull_requests, reports, gate)
             if outcome.failure:
-                warn(
-                    f"Merge stopped at {outcome.failure.pull_request.label}. {outcome.failure.reason}"
-                )
+                warn("Merge stopped. Check the merge report.")
     finally:
         restore_error = block_again(
             gateway,
@@ -4076,8 +4126,12 @@ def merge_the_set(
     if outcome is None:
         if restore_error:
             reasons.append(restore_error)
-        gateway.create_comment(
-            asked_on, render_refusal(requesters, state.name, reasons)
+        report_action(
+            gateway,
+            state,
+            asked_on,
+            render_refusal(requesters, state.name, reasons),
+            "Preflight stopped the merge. Check the gates before resuming.",
         )
         return MergeFailure(asked_on, restore_error) if restore_error else None
     report = render_merge_report(
@@ -4085,8 +4139,13 @@ def merge_the_set(
     )
     # The merged pull requests of the set get the report too: a box ticked on
     # the dashboard of one of them asked for the merge.
+    summary = (
+        "The set merged."
+        if outcome.failure is None
+        else "The merge stopped. Check the remaining pull requests and their gates."
+    )
     for pull_request in [*pull_requests, *state.merged_pull_requests()]:
-        gateway.create_comment(pull_request, report)
+        report_action(gateway, state, pull_request, report, summary)
     write_merged_dashboards(
         gateway,
         [
@@ -4094,7 +4153,11 @@ def merge_the_set(
             *state.merged_pull_requests(),
         ],
         dashboards,
-        render_merged_dashboard(state, outcome),
+        lambda pr: (
+            f"{DASHBOARD_MARKER}\n### Set `{state.name}`\n\n{summary}\n"
+            if state.summarize_for(pr)
+            else render_merged_dashboard(state, outcome)
+        ),
     )
     if restore_error and outcome.failure:
         return replace(
@@ -4115,8 +4178,12 @@ def rerun_out_of_date(
     asked_on = request.dashboard.pull_request
     runs = stale_runs(reports)
     if not runs:
-        gateway.create_comment(
-            asked_on, render_nothing_to_rerun(requesters, state.name)
+        report_action(
+            gateway,
+            state,
+            asked_on,
+            render_nothing_to_rerun(requesters, state.name),
+            "No CI is out of date.",
         )
         return False
 
@@ -4162,8 +4229,12 @@ def rerun_out_of_date(
             updates.append(
                 f"Could not re-run {run_link(run)} of {run.repository.name}."
             )
-    gateway.create_comment(
-        asked_on, render_rerun_report(requesters, state.name, rerun, running, updates)
+    report_action(
+        gateway,
+        state,
+        asked_on,
+        render_rerun_report(requesters, state.name, rerun, running, updates),
+        f"CI runs restarted: {len(rerun)}. Still running: {len(running)}.",
     )
     return pushed
 
@@ -4230,9 +4301,12 @@ def approve_the_set(
         approve_member(gateway, state, member, reports, requesters)
         for member in state.members
     ]
-    gateway.create_comment(
+    report_action(
+        gateway,
+        state,
         request.dashboard.pull_request,
         render_approval_report(state.name, requesters, entries),
+        "The bot processed the approval request. Check the dashboard for readiness.",
     )
     return {
         entry.label: entry.decision
@@ -4288,10 +4362,13 @@ def handle_requests(
         if not asked:
             continue
         if pushed:
-            gateway.create_comment(
+            report_action(
+                gateway,
+                state,
                 asked[0].dashboard.pull_request,
                 f"{mention(requesters_of(asked))}, the bot did not {action.value} "
                 "the set because Re-run updated the branches. Review the new heads first.\n",
+                f"The bot did not {action.value} the set. Review the new heads first.",
             )
             continue
         if action is Action.APPROVE:
@@ -4304,9 +4381,12 @@ def handle_requests(
                 refused = next(
                     request for request in asked if request.requester in refused_logins
                 )
-                gateway.create_comment(
+                report_action(
+                    gateway,
+                    state,
                     refused.dashboard.pull_request,
                     render_approval_access_refusal(refused_logins),
+                    "Access denied for the approval request.",
                 )
             allowed = [
                 request for request in asked if request.requester not in refused_logins
@@ -4324,8 +4404,12 @@ def handle_requests(
             refused = next(
                 request for request in asked if request.requester in refusals
             )
-            gateway.create_comment(
-                refused.dashboard.pull_request, render_access_refusal(action, refusals)
+            report_action(
+                gateway,
+                state,
+                refused.dashboard.pull_request,
+                render_access_refusal(action, refusals),
+                f"Access denied for the requested action ({action.value}).",
             )
         allowed = [request for request in asked if request.requester not in refusals]
         if not allowed:
@@ -4346,14 +4430,13 @@ def write_merged_dashboards(
     gateway: GitHubGateway,
     pull_requests: Sequence[PullRequest],
     dashboards: Mapping[str, Dashboard],
-    body: str,
+    body_for: Callable[[PullRequest], str],
 ) -> None:
-    """Write `body` as the dashboard of each merged pull request that has
-    one. The bot writes no new dashboard on a merged pull request."""
+    """Refresh existing dashboards on merged pull requests."""
     for pull_request in pull_requests:
         dashboard = dashboards.get(pull_request.label)
         if dashboard is not None:
-            write_dashboard(gateway, pull_request, dashboard, body)
+            write_dashboard(gateway, pull_request, dashboard, body_for(pull_request))
 
 
 def dismiss_stale_approvals(
@@ -4407,27 +4490,32 @@ def read_set_approvals(gateway: GitHubGateway, state: SetState) -> SetApprovals:
 def publish(
     gateway: GitHubGateway, state: SetState, dashboards: Mapping[str, Dashboard]
 ) -> None:
-    """Write the dashboard and the gate of each open pull request of the set,
-    and the same dashboard on each merged pull request of the set that has
-    one, so every dashboard of the set says the same. A pull request that is
-    alone gets no dashboard, and keeps the one it has from its set."""
-    if state.is_alone:
-        body = render_alone_dashboard(state)
-        for pull_request in state.open_pull_requests():
-            set_gate(gateway, pull_request, alone_gate(state.name))
-            dashboard = dashboards.get(pull_request.label)
-            if dashboard is not None:
-                write_dashboard(gateway, pull_request, dashboard, body)
-    else:
-        body = render_set_dashboard(
-            state, read_reports(gateway, state), read_set_approvals(gateway, state)
-        )
-        for pull_request in state.open_pull_requests():
-            url = write_dashboard(
-                gateway, pull_request, dashboards.get(pull_request.label), body
+    """Keep the per-repository dashboards and the gates in sync."""
+    if not state.is_alone:
+        reports = read_reports(gateway, state)
+        approvals = read_set_approvals(gateway, state)
+
+    def body_for(pr: PullRequest) -> str:
+        summary = state.summarize_for(pr)
+        if not state.is_alone:
+            return render_set_dashboard(state, reports, approvals, summary=summary)
+        if summary and state.merged:
+            return (
+                f"{DASHBOARD_MARKER}\n### Set `{state.name}`\n\n"
+                "The remaining pull request can merge with its own merge button.\n"
             )
-            set_gate(gateway, pull_request, member_gate(state.name, url))
-    write_merged_dashboards(gateway, state.merged_pull_requests(), dashboards, body)
+        return render_alone_dashboard(state)
+
+    for pr in state.open_pull_requests():
+        dashboard = dashboards.get(pr.label)
+        if state.is_alone:
+            set_gate(gateway, pr, alone_gate(state.name))
+            if dashboard is not None:
+                write_dashboard(gateway, pr, dashboard, body_for(pr))
+        else:
+            url = write_dashboard(gateway, pr, dashboard, body_for(pr))
+            set_gate(gateway, pr, member_gate(state.name, url))
+    write_merged_dashboards(gateway, state.merged_pull_requests(), dashboards, body_for)
 
 
 def no_set_gate(pull_request: PullRequest) -> Gate:
@@ -4488,7 +4576,7 @@ def sync(gateway: GitHubGateway, event: Event, run_url: str) -> None:
                         "actions before requesting another merge.\n",
                     )
                 except MERGE_ERRORS as error:
-                    warn(f"Could not notify {pr.label} ({type(error).__name__}).")
+                    warn(f"Could not post the notification ({type(error).__name__}).")
             raise
         previous = set(state.open_pull_requests())
         state = read_set(gateway, set_name)
@@ -4675,11 +4763,14 @@ def required(environment: Mapping[str, str], name: str) -> str:
 
 
 def run_sync(environment: Mapping[str, str]) -> None:
+    # Step environment values appear in the public run log.
+    event_path = Path(required(environment, "GITHUB_EVENT_PATH"))
+    inputs = json.loads(event_path.read_text())["inputs"]
     event = parse_event(
-        repository=environment.get("EVENT_REPOSITORY", ""),
-        branch=environment.get("EVENT_BRANCH", ""),
-        head_repository=environment.get("EVENT_HEAD_REPOSITORY", ""),
-        pull_request=environment.get("EVENT_PULL_REQUEST", ""),
+        repository=inputs["repository"],
+        branch=inputs["branch"],
+        head_repository=inputs.get("head-repository", ""),
+        pull_request=inputs.get("pull-request", ""),
     )
     bot_login = required(environment, "MERGE_SET_BOT_LOGIN")
     # The URL of this run of the Merge set workflow.
@@ -4725,8 +4816,9 @@ def main(argv: Sequence[str]) -> int:
                 run_repositories()
             case "sync":
                 run_sync(os.environ)
-    except (MergeSetError, resolve.ResolveError) as error:
-        print(f"::error::{resolve.escape_workflow_command(str(error))}")
+    except MERGE_ERRORS as error:
+        # API errors can contain a private request path or response body.
+        print(f"::error::Merge set failed ({type(error).__name__}).")
         return 1
     return 0
 

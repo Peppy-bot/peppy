@@ -1,5 +1,5 @@
 name: Merge set
-run-name: Merge set ${{ inputs.branch }}
+run-name: Merge set ${{ github.run_number }}
 
 # Keeps the pull requests of a set together (see .github/merge-set/merge_set.py):
 # it reads the set of the branch again, acts on the boxes a user ticked in its
@@ -97,16 +97,10 @@ jobs:
           permission-statuses: write
           permission-workflows: write
 
-      # Every value reaches the script through the environment rather than a
-      # `${{ }}` expansion in its source, so it is data the script parses.
       - name: Sync the set
         env:
           # Only a conflicting base merge starts the restricted Claude CLI.
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           MERGE_SET_TOKEN: ${{ steps.token.outputs.token }}
           MERGE_SET_BOT_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]
-          EVENT_REPOSITORY: ${{ inputs.repository }}
-          EVENT_BRANCH: ${{ inputs.branch }}
-          EVENT_HEAD_REPOSITORY: ${{ inputs.head-repository }}
-          EVENT_PULL_REQUEST: ${{ inputs.pull-request }}
         run: python3 .github/merge-set/merge_set.py sync
