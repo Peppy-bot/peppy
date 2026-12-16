@@ -117,16 +117,15 @@ pub enum TypeToken {
 }
 
 impl TypeToken {
-    /// Whether this token encodes as a Cap'n Proto scalar, meaning a field
-    /// that lives in the struct's fixed data section rather than behind a
-    /// pointer. `string`, `bytes`, and `time` are pointer-backed (`Text`,
-    /// `Data`, and a `Timestamp` struct); every other token is a scalar.
+    /// Whether this token is a Cap'n Proto scalar type: a required field of
+    /// it sits in the data section of its struct, and an `$optional` one in
+    /// the wrapper struct that its pointer points to (see
+    /// [`SchemaType::optional_scalar`]). `string`, `bytes`, and `time` are
+    /// pointer-backed (`Text`, `Data`, and a `Timestamp` struct); every
+    /// other token is a scalar.
     ///
-    /// The distinction decides what a field can express. A pointer field is
-    /// null when unset, which is the presence information `$optional` needs,
-    /// so only pointer-backed types accept it. A scalar field has a fixed
-    /// width and no pointer indirection, which is what a `$length` array
-    /// needs, so only scalars are valid fixed-length array items.
+    /// A scalar has a fixed width, which is what a `$length` array needs, so
+    /// only scalars are valid fixed-length array items.
     pub const fn is_scalar(&self) -> bool {
         matches!(
             self,
@@ -475,11 +474,11 @@ impl<'de> Deserialize<'de> for SchemaType {
 
 /// A primitive field in its structured form: a `$type` token plus modifiers.
 ///
-/// `$optional` is accepted only on the pointer-backed tokens (`string`,
-/// `bytes`, `time`), at any depth; [`TypeToken::is_scalar`] explains why a
-/// scalar cannot carry it. `$enum` is accepted only on `string`: the closed
-/// set of values the field holds. `$marks` names the marks of the field, and
-/// `$description` says what the field holds.
+/// `$optional` is accepted on every token, at any depth, except on the items of
+/// an array, which are each present; an optional scalar travels behind a
+/// pointer (see [`SchemaType::optional_scalar`]). `$enum` is accepted only on
+/// `string`: the closed set of values the field holds. `$marks` names the marks
+/// of the field, and `$description` says what the field holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "RawPrimitiveSchema")]
 pub struct PrimitiveSchema {
@@ -512,8 +511,8 @@ impl PrimitiveSchema {
     }
 }
 
-/// Wire shape of [`PrimitiveSchema`], whose `$optional` is refused on a
-/// scalar and whose `$enum` is refused on a field that is not a `string`.
+/// Wire shape of [`PrimitiveSchema`], whose `$enum` is refused on a field
+/// that is not a `string`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPrimitiveSchema {
@@ -533,14 +532,6 @@ impl TryFrom<RawPrimitiveSchema> for PrimitiveSchema {
     type Error = String;
 
     fn try_from(raw: RawPrimitiveSchema) -> Result<Self, String> {
-        if raw.optional && raw.kind.is_scalar() {
-            let kind = type_token_name(&raw.kind);
-            return Err(format!(
-                "`$optional` is not supported on a field of type `{kind}`: a `{kind}` is always \
-present on the wire. Leave out `$optional`, or hold the value in an optional object: \
-`{{ $type: \"object\", $optional: true, value: \"{kind}\" }}`"
-            ));
-        }
         if raw.enum_values.is_some() && raw.kind != TypeToken::String {
             return Err(format!(
                 "`$enum` is only for a `string` field, and this field is a `{}`",
@@ -608,8 +599,8 @@ fn deserialize_array_items<'de, D>(deserializer: D) -> Result<Box<SchemaType>, D
 where
     D: Deserializer<'de>,
 {
-    // The items' `$optional` is read before their schema, so an optional
-    // scalar item gets this refusal.
+    // The items' `$optional` is read before their schema, which takes
+    // `$optional` on every type, so an item of any type gets this refusal.
     let WrittenField(items) = WrittenField::deserialize(deserializer)?;
     if items.get("$optional") == Some(&serde_json::Value::Bool(true)) {
         return Err(de::Error::custom(
@@ -725,6 +716,19 @@ impl SchemaType {
             Self::Type(token) => Some(token),
             Self::Primitive(schema) => Some(&schema.kind),
             Self::Array(_) | Self::Object(_) => None,
+        }
+    }
+
+    /// The scalar token of an `$optional` scalar field ([`TypeToken::is_scalar`]).
+    /// Such a field travels behind a pointer to a struct that holds its
+    /// value, so its absence (a null pointer) and a present zero differ on
+    /// the wire. `None` for every other field.
+    pub fn optional_scalar(&self) -> Option<&TypeToken> {
+        match self {
+            Self::Primitive(schema) if schema.optional && schema.kind.is_scalar() => {
+                Some(&schema.kind)
+            }
+            Self::Type(_) | Self::Primitive(_) | Self::Array(_) | Self::Object(_) => None,
         }
     }
 
@@ -3113,25 +3117,53 @@ mod tests {
         }
     }
 
-    /// `string`, `bytes` and `time` encode as Cap'n Proto pointers, and an
-    /// object or an array is a pointer too, so each is null when unset and
-    /// can carry `$optional`, in whatever struct it sits, while its sibling
-    /// stays required. Each round-trips with its `$optional`.
+    /// Every field type takes `$optional`, in whatever struct it sits, while
+    /// its sibling stays required, and each round-trips with its `$optional`.
+    /// An optional scalar names its token through `optional_scalar`; a
+    /// pointer-backed field and a required scalar name none.
     #[test]
-    fn optional_pointer_backed_fields_are_accepted_at_every_depth() {
-        for field in [
+    fn every_field_type_takes_optional_at_every_depth() {
+        let pointer_backed = [
             r#"{ $type: "string", $optional: true }"#,
             r#"{ $type: "bytes", $optional: true }"#,
             r#"{ $type: "time", $optional: true }"#,
             r#"{ $type: "object", $optional: true, x: "f64" }"#,
             r#"{ $type: "array", $items: "f64", $length: 4, $optional: true }"#,
-        ] {
-            for json5 in formats_with_maybe_at_every_depth(field) {
+        ]
+        .map(|field| (field.to_owned(), None));
+        let scalars = [
+            TypeToken::Bool,
+            TypeToken::U8,
+            TypeToken::U16,
+            TypeToken::U32,
+            TypeToken::U64,
+            TypeToken::I8,
+            TypeToken::I16,
+            TypeToken::I32,
+            TypeToken::I64,
+            TypeToken::F32,
+            TypeToken::F64,
+        ]
+        .map(|token| {
+            let field = format!(
+                r#"{{ $type: "{}", $optional: true }}"#,
+                type_token_name(&token)
+            );
+            (field, Some(token))
+        });
+        for (field, scalar) in pointer_backed.into_iter().chain(scalars) {
+            for json5 in formats_with_maybe_at_every_depth(&field) {
                 let parsed = serde_json5::from_str::<MessageFormat>(&json5)
                     .unwrap_or_else(|err| panic!("`{json5}` must parse: {err}"));
                 let fields = fields_holding_maybe(&parsed);
                 assert!(fields["maybe"].is_optional(), "in `{json5}`");
+                assert_eq!(
+                    fields["maybe"].optional_scalar(),
+                    scalar.as_ref(),
+                    "in `{json5}`"
+                );
                 assert!(!fields["count"].is_optional(), "in `{json5}`");
+                assert_eq!(fields["count"].optional_scalar(), None, "in `{json5}`");
                 let serialized = serde_json5::to_string(&parsed).expect("serializes");
                 let reparsed: MessageFormat =
                     serde_json5::from_str(&serialized).expect("re-parses");
@@ -3140,48 +3172,21 @@ mod tests {
         }
     }
 
-    /// A scalar has no presence on the wire, so `$optional` on it is refused
-    /// in whatever struct it sits, and the error names its type and the
-    /// optional object that holds such a value.
-    #[test]
-    fn optional_scalar_is_rejected_at_every_depth_naming_what_to_write() {
-        for token in [
-            "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
-        ] {
-            let field = format!(r#"{{ $type: "{token}", $optional: true }}"#);
-            for json5 in formats_with_maybe_at_every_depth(&field) {
-                let message = serde_json5::from_str::<MessageFormat>(&json5)
-                    .expect_err("`$optional` on a scalar is refused")
-                    .to_string();
-                let advice = format!(
-                    "Leave out `$optional`, or hold the value in an optional object: \
-                     `{{ $type: \"object\", $optional: true, value: \"{token}\" }}`"
-                );
-                assert!(
-                    message.contains(&format!("a field of type `{token}`"))
-                        && message.contains(&advice),
-                    "the error of `{json5}` names `{token}` and what to write, got: {message}"
-                );
-            }
-        }
-    }
-
     /// Each item of an array is present, so the refusal of `$optional` on
     /// the items, scalar or not, names the places that take it.
     #[test]
     fn optional_array_items_error_names_where_optional_goes() {
-        for items in [
-            r#"{ $type: "string", $optional: true }"#,
-            r#"{ $type: "f64", $optional: true }"#,
+        for array in [
+            r#"{ $type: "array", $items: { $type: "string", $optional: true } }"#,
+            r#"{ $type: "array", $items: { $type: "f64", $optional: true } }"#,
+            r#"{ $type: "array", $items: { $type: "f64", $optional: true }, $length: 3 }"#,
         ] {
-            let message = serde_json5::from_str::<MessageFormat>(&format!(
-                "{{ values: {{ $type: \"array\", $items: {items} }} }}"
-            ))
-            .expect_err("`$optional` on array items is refused")
-            .to_string();
+            let message = serde_json5::from_str::<MessageFormat>(&format!("{{ values: {array} }}"))
+                .expect_err("`$optional` on array items is refused")
+                .to_string();
             assert!(
                 message.contains("Put `$optional` on the array, or on a field of its object items"),
-                "for items `{items}`, got: {message}"
+                "for `{array}`, got: {message}"
             );
         }
     }

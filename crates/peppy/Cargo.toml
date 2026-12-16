@@ -84,10 +84,6 @@ flate2 = "1"
 tar = "0.4"
 tempfile = "3.8"
 ureq = { version = "3.1", features = ["platform-verifier"] }
-# Docker Engine API driver for the multi-daemon e2e test (container lifecycle,
-# exec, logs) instead of shelling out to the docker CLI. Optional rather than a
-# dev-dependency so its tree is only built when `multi_daemon_e2e` is enabled.
-testcontainers = { version = "0.28", optional = true }
 
 [build-dependencies]
 build-helpers = { workspace = true }
@@ -110,7 +106,7 @@ test-support = [
 ]
 # Docker black-box coverage for two daemons sharing one real honezd. Opting in
 # also builds pmi's bundled router support used by the test host.
-multi_daemon_e2e = ["pmi/build_honez", "dep:testcontainers", "core-node/debug-embed"]
+multi_daemon_e2e = ["pmi/build_honez", "core-node/debug-embed"]
 
 [dev-dependencies]
 # In-process HTTP mock server for the auth integration tests (cli/config, OIDC
@@ -120,6 +116,9 @@ httpmock = "0.9"
 # shelling out to `git`, so the commit owes nothing to the host's git
 # configuration (identity, hooks, commit signing).
 git2 = "0.21"
+# The Docker Engine API driver of the multi-daemon e2e test: container
+# lifecycle, exec and logs, in process.
+testcontainers = "0.28"
 # Self-reference so `cargo test` builds this crate with the test-only helpers
 # enabled, without making `test-support` a default feature of the shipped CLI.
 peppy = { path = ".", features = ["test-support"] }

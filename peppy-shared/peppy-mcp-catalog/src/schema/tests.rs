@@ -19,6 +19,11 @@ const GOLDENS: &[(&str, &str, &str)] = &[
         include_str!("goldens/optionals.schema.json"),
     ),
     (
+        "optional_scalars",
+        include_str!("goldens/optional_scalars.format.json5"),
+        include_str!("goldens/optional_scalars.schema.json"),
+    ),
+    (
         "nested_object",
         include_str!("goldens/nested_object.format.json5"),
         include_str!("goldens/nested_object.schema.json"),
@@ -187,6 +192,52 @@ fn golden_schemas_judge_canonical_instances() {
     assert!(
         !optionals.is_valid(&json!({})),
         "required fields stay required"
+    );
+
+    let optional_scalars = compiled_validator(golden_format("optional_scalars"));
+    let scalars_absent = json!({
+        "required_label": "x",
+        "extent": {"width": 640},
+        "samples": [{"value": 1.0}],
+    });
+    assert!(
+        optional_scalars.is_valid(&scalars_absent),
+        "optional scalars may be omitted at every depth"
+    );
+    assert!(
+        optional_scalars.is_valid(&json!({
+            "required_label": "x",
+            "optional_effort": 0.0,
+            "optional_count": "0",
+            "optional_armed": false,
+            "extent": {"width": 640, "optional_depth": 0},
+            "samples": [{"value": 1.0, "optional_valid": false}],
+        })),
+        "optional scalars may be present at zero at every depth"
+    );
+    for (field, wrong) in [
+        ("/optional_effort", json!(null)),
+        ("/optional_effort", json!("1.5")),
+        ("/optional_count", json!(5)),
+        ("/optional_armed", json!(0)),
+        ("/extent/optional_depth", json!(-1)),
+        ("/samples/0/optional_valid", json!(1)),
+    ] {
+        let mut instance = scalars_absent.clone();
+        let (parent, key) = field.rsplit_once('/').expect("a pointer with a parent");
+        instance
+            .pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .expect("the parent is an object")
+            .insert(key.to_owned(), wrong.clone());
+        assert!(
+            !optional_scalars.is_valid(&instance),
+            "a present optional scalar at `{field}` takes a value of its type only, not {wrong}"
+        );
+    }
+    assert!(
+        !optional_scalars.is_valid(&json!({"required_label": "x", "samples": []})),
+        "the required fields beside optional scalars stay required"
     );
 
     let nested = compiled_validator(golden_format("nested_object"));

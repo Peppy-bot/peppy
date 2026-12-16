@@ -279,28 +279,8 @@ pub(super) fn collect_function_params(
 mod tests {
     use super::*;
 
-    /// `$optional` on a scalar never reaches code generation: it is rejected
-    /// when the config is parsed, identically for every language.
     #[test]
-    fn reject_optional_scalar_at_parse_time() {
-        let result: std::result::Result<MessageFormat, _> = serde_json5::from_str(
-            r#"
-            {
-                maybe_code: {
-                    $type: "u32",
-                    $optional: true
-                }
-            }
-            "#,
-        );
-        assert!(
-            result.is_err(),
-            "optional on a scalar should be rejected at parse time"
-        );
-    }
-
-    #[test]
-    fn allow_optional_pointer_types() {
+    fn allow_optional_pointer_types_and_scalars() {
         let format: MessageFormat = serde_json5::from_str(
             r#"
             {
@@ -311,13 +291,18 @@ mod tests {
                 maybe_payload: {
                     $type: "bytes",
                     $optional: true
+                },
+                maybe_code: {
+                    $type: "u32",
+                    $optional: true
                 }
             }
             "#,
         )
-        .expect("optional string/bytes remain supported");
+        .expect("optional string, bytes and scalars parse");
 
-        map_message_format("test", Some(&format)).expect("optional pointer types generate");
+        map_message_format("test", Some(&format))
+            .expect("an optional string, optional bytes and an optional u32 generate");
     }
 
     #[rstest::rstest]

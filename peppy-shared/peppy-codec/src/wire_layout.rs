@@ -13,7 +13,8 @@
 //! the layout is only ever a faithful view of the compiler's output.
 
 use crate::schema::{
-    MessageSchema, Result, SchemaError, SchemaNodes, capnp_field_name, capnp_type_name, join_path,
+    MessageSchema, OPTIONAL_SCALAR_VALUE_FIELD, Result, SchemaError, SchemaNodes, capnp_field_name,
+    capnp_type_name, join_path, optional_scalar_struct_name,
 };
 use capnp::schema_capnp::{field, node, type_};
 use config::node::{ArraySchema, MessageFormat, PrimitiveSchema, SchemaType, TypeToken};
@@ -28,7 +29,7 @@ pub struct StructShape {
 }
 
 /// A fixed-width value stored in a struct's data section. A `bool` is not
-/// one: it is a bit, placed by [`FieldKind::Bit`].
+/// one: it is a bit, placed by [`DataSlot::Bit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {
     U8,
@@ -72,6 +73,15 @@ pub struct TimestampLayout {
     pub nsec: u32,
 }
 
+/// The wrapper struct an `$optional` scalar points to (`OptionalFloat64`,
+/// ...): its shape and where its one field,
+/// [`OPTIONAL_SCALAR_VALUE_FIELD`], sits in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionalScalarLayout {
+    pub shape: StructShape,
+    pub value: DataSlot,
+}
+
 /// What the elements of a list are.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListItems {
@@ -82,18 +92,41 @@ pub enum ListItems {
     Struct(StructLayout),
 }
 
-/// Where a field lives inside its struct and what it holds there. The
-/// compiler places a field by its type, so the two are one fact: a `bool`
-/// is a bit, another scalar a data slot, everything else a pointer.
-#[derive(Debug, Clone, PartialEq)]
-pub enum FieldKind {
+/// Where a scalar lives in the data section of its struct: a `bool` is a
+/// bit, another scalar a slot of its own width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataSlot {
     /// A `bool`, at this bit offset into the data section.
     Bit(u32),
     /// A fixed-width scalar at this offset into the data section, counted
     /// in units of the scalar's own width.
-    Data { offset: u32, scalar: Scalar },
-    /// A pointer at this index into the pointer section, to `target`.
-    Pointer { index: u16, target: PointerTarget },
+    Scalar { offset: u32, scalar: Scalar },
+}
+
+/// Where a field lives inside its struct and what it holds there. The
+/// compiler places a field by its type, so the two are one fact: a required
+/// scalar is in the data section, an optional scalar a pointer to its
+/// wrapper struct, everything else a pointer. Only a pointer can be absent,
+/// so only a pointer field carries `$optional`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldKind {
+    /// A required scalar, in the data section.
+    Data(DataSlot),
+    /// An `$optional` scalar, behind the pointer at this index into the
+    /// pointer section, in its wrapper struct: the pointer is null when the
+    /// value is absent, so a present zero and an absent value are different
+    /// bytes.
+    OptionalScalar {
+        index: u16,
+        wrapper: OptionalScalarLayout,
+    },
+    /// A pointer at this index into the pointer section, to `target`. An
+    /// `optional` pointer is null when the field is absent.
+    Pointer {
+        index: u16,
+        target: PointerTarget,
+        optional: bool,
+    },
 }
 
 /// What a pointer field points to.
@@ -115,12 +148,11 @@ pub enum PointerTarget {
     },
 }
 
-/// One field of a struct: its message-format name, whether the format marks
-/// it `$optional`, and where it lives with what it holds.
+/// One field of a struct: its message-format name, and where it lives with
+/// what it holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLayout {
     pub name: String,
-    pub optional: bool,
     pub kind: FieldKind,
 }
 
@@ -149,10 +181,6 @@ fn layout_struct(
     fields: &IndexMap<String, SchemaType>,
     path: &str,
 ) -> Result<StructLayout> {
-    let shape = StructShape {
-        data_words: compiled.get_data_word_count(),
-        pointer_count: compiled.get_pointer_count(),
-    };
     let compiled_fields = compiled.get_fields()?;
     if compiled_fields.len() as usize != fields.len() {
         return Err(SchemaError::Layout(format!(
@@ -166,24 +194,14 @@ fn layout_struct(
     for (index, (name, schema)) in (0_u32..).zip(fields.iter()) {
         let field_path = join_path(path, name);
         let compiled_field = compiled_fields.get(index);
-        let compiled_name = compiled_field
-            .get_name()?
-            .to_str()
-            .map_err(|err| SchemaError::Layout(err.to_string()))?;
+        let compiled_name = field_name(compiled_field)?;
         let expected_name = capnp_field_name(name);
         if compiled_name != expected_name {
             return Err(SchemaError::Layout(format!(
                 "compiled field {index} of `{path}` is named `{compiled_name}`, expected `{expected_name}` for `{field_path}`"
             )));
         }
-        let slot = match compiled_field.which().map_err(not_in_schema)? {
-            field::Slot(slot) => slot,
-            field::Group(_) => {
-                return Err(SchemaError::Layout(format!(
-                    "group fields are not supported for field `{field_path}`"
-                )));
-            }
-        };
+        let slot = slot_of(compiled_field, &field_path)?;
         let kind = layout_field(
             nodes,
             &field_path,
@@ -193,17 +211,19 @@ fn layout_struct(
         )?;
         laid_out.push(FieldLayout {
             name: name.clone(),
-            optional: schema.is_optional(),
             kind,
         });
     }
 
     Ok(StructLayout {
-        shape,
+        shape: struct_shape(compiled),
         fields: laid_out,
     })
 }
 
+/// The kind of the field at `path`: a required scalar in the data section
+/// at the compiled `offset`, or a pointer at that index, `$optional` as
+/// `schema` is.
 fn layout_field(
     nodes: &SchemaNodes<'_>,
     path: &str,
@@ -211,60 +231,109 @@ fn layout_field(
     offset: u32,
     compiled: type_::Reader<'_>,
 ) -> Result<FieldKind> {
-    match schema {
+    if let Some(token) = schema
+        .as_type_token()
+        .filter(|token| token.is_scalar() && !schema.is_optional())
+    {
+        expect_type(path, capnp_type_name(token), compiled)?;
+        return Ok(FieldKind::Data(data_slot(path, token, offset)?));
+    }
+    let index = u16::try_from(offset).map_err(|_| {
+        SchemaError::Layout(format!("pointer index {offset} of `{path}` exceeds u16"))
+    })?;
+    let target = match schema {
         SchemaType::Type(token) | SchemaType::Primitive(PrimitiveSchema { kind: token, .. }) => {
-            layout_token(nodes, path, token, offset, compiled)
+            match token {
+                TypeToken::Time => PointerTarget::Time(layout_timestamp(nodes, path, compiled)?),
+                TypeToken::String => {
+                    expect_type(path, capnp_type_name(token), compiled)?;
+                    PointerTarget::Text
+                }
+                TypeToken::Bytes => {
+                    expect_type(path, capnp_type_name(token), compiled)?;
+                    PointerTarget::Bytes { length: None }
+                }
+                // The required scalars are laid out above, so this scalar is
+                // optional.
+                scalar => {
+                    return Ok(FieldKind::OptionalScalar {
+                        index,
+                        wrapper: layout_optional_scalar(nodes, path, scalar, compiled)?,
+                    });
+                }
+            }
         }
-        SchemaType::Array(array) => layout_array(nodes, path, array, offset, compiled),
+        SchemaType::Array(array) => layout_array(nodes, path, array, compiled)?,
         SchemaType::Object(object) => {
             let nested = expect_struct(nodes, path, "a nested object", compiled)?;
-            let layout = layout_struct(nodes, nested, &object.fields, path)?;
-            pointer_field(path, offset, PointerTarget::Struct(layout))
+            PointerTarget::Struct(layout_struct(nodes, nested, &object.fields, path)?)
         }
-    }
+    };
+    Ok(FieldKind::Pointer {
+        index,
+        target,
+        optional: schema.is_optional(),
+    })
 }
 
-fn layout_token(
+/// The data slot of the scalar `token` at the compiled `offset`.
+fn data_slot(path: &str, token: &TypeToken, offset: u32) -> Result<DataSlot> {
+    if *token == TypeToken::Bool {
+        return Ok(DataSlot::Bit(offset));
+    }
+    let scalar = Scalar::from_token(token).ok_or_else(|| {
+        SchemaError::Layout(format!("field `{path}` is not a fixed-width scalar"))
+    })?;
+    Ok(DataSlot::Scalar { offset, scalar })
+}
+
+/// The wrapper struct that the `$optional` scalar `token` at `path` points
+/// to, checked to hold one field, [`OPTIONAL_SCALAR_VALUE_FIELD`], of the
+/// type of `token`.
+fn layout_optional_scalar(
     nodes: &SchemaNodes<'_>,
     path: &str,
     token: &TypeToken,
-    offset: u32,
     compiled: type_::Reader<'_>,
-) -> Result<FieldKind> {
-    if *token == TypeToken::Time {
-        let timestamp = layout_timestamp(nodes, path, compiled)?;
-        return pointer_field(path, offset, PointerTarget::Time(timestamp));
+) -> Result<OptionalScalarLayout> {
+    let wrapper_name = optional_scalar_struct_name(capnp_type_name(token));
+    let wrapper = expect_struct(nodes, path, "an optional scalar", compiled)?;
+    let fields = wrapper.get_fields()?;
+    if fields.len() != 1 {
+        return Err(SchemaError::Layout(format!(
+            "{wrapper_name} behind `{path}` carries {} fields, expected one, \
+             `{OPTIONAL_SCALAR_VALUE_FIELD}`",
+            fields.len()
+        )));
     }
-    expect_type(path, capnp_type_name(token), compiled)?;
-    match token {
-        TypeToken::Bool => Ok(FieldKind::Bit(offset)),
-        TypeToken::String => pointer_field(path, offset, PointerTarget::Text),
-        TypeToken::Bytes => pointer_field(path, offset, PointerTarget::Bytes { length: None }),
-        scalar => {
-            let scalar = Scalar::from_token(scalar).ok_or_else(|| {
-                SchemaError::Layout(format!("field `{path}` is not a fixed-width scalar"))
-            })?;
-            Ok(FieldKind::Data { offset, scalar })
-        }
+    let value = fields.get(0);
+    let name = field_name(value)?;
+    if name != OPTIONAL_SCALAR_VALUE_FIELD {
+        return Err(SchemaError::Layout(format!(
+            "{wrapper_name} behind `{path}` carries a field `{name}`, expected \
+             `{OPTIONAL_SCALAR_VALUE_FIELD}`"
+        )));
     }
+    let value_path = join_path(path, OPTIONAL_SCALAR_VALUE_FIELD);
+    let slot = slot_of(value, &value_path)?;
+    expect_type(&value_path, capnp_type_name(token), slot.get_type()?)?;
+    Ok(OptionalScalarLayout {
+        shape: struct_shape(wrapper),
+        value: data_slot(&value_path, token, slot.get_offset())?,
+    })
 }
 
 fn layout_array(
     nodes: &SchemaNodes<'_>,
     path: &str,
     array: &ArraySchema,
-    offset: u32,
     compiled: type_::Reader<'_>,
-) -> Result<FieldKind> {
+) -> Result<PointerTarget> {
     if matches!(array.items.as_ref().as_type_token(), Some(TypeToken::U8)) {
         expect_type(path, "Data", compiled)?;
-        return pointer_field(
-            path,
-            offset,
-            PointerTarget::Bytes {
-                length: array.length,
-            },
-        );
+        return Ok(PointerTarget::Bytes {
+            length: array.length,
+        });
     }
 
     let element = match compiled.which().map_err(not_in_schema)? {
@@ -307,14 +376,10 @@ fn layout_array(
             }
         }
     };
-    pointer_field(
-        path,
-        offset,
-        PointerTarget::List {
-            items,
-            length: array.length,
-        },
-    )
+    Ok(PointerTarget::List {
+        items,
+        length: array.length,
+    })
 }
 
 fn layout_timestamp(
@@ -323,23 +388,12 @@ fn layout_timestamp(
     compiled: type_::Reader<'_>,
 ) -> Result<TimestampLayout> {
     let timestamp = expect_struct(nodes, path, "a time", compiled)?;
-    let shape = StructShape {
-        data_words: timestamp.get_data_word_count(),
-        pointer_count: timestamp.get_pointer_count(),
-    };
     let mut sec = None;
     let mut nsec = None;
     for field in timestamp.get_fields()? {
-        let name = field
-            .get_name()?
-            .to_str()
-            .map_err(|err| SchemaError::Layout(err.to_string()))?;
-        let field::Slot(slot) = field.which().map_err(not_in_schema)? else {
-            return Err(SchemaError::Layout(format!(
-                "Timestamp field `{name}` behind `{path}` is a group"
-            )));
-        };
-        let field_path = format!("{path}.{name}");
+        let name = field_name(field)?;
+        let field_path = join_path(path, name);
+        let slot = slot_of(field, &field_path)?;
         match name {
             "sec" => {
                 expect_type(&field_path, "Int64", slot.get_type()?)?;
@@ -357,9 +411,40 @@ fn layout_timestamp(
         }
     }
     match (sec, nsec) {
-        (Some(sec), Some(nsec)) => Ok(TimestampLayout { shape, sec, nsec }),
+        (Some(sec), Some(nsec)) => Ok(TimestampLayout {
+            shape: struct_shape(timestamp),
+            sec,
+            nsec,
+        }),
         _ => Err(SchemaError::Layout(format!(
             "Timestamp behind `{path}` is missing its sec or nsec field"
+        ))),
+    }
+}
+
+/// The section sizes of the compiled struct `compiled`.
+fn struct_shape(compiled: node::struct_::Reader<'_>) -> StructShape {
+    StructShape {
+        data_words: compiled.get_data_word_count(),
+        pointer_count: compiled.get_pointer_count(),
+    }
+}
+
+/// The name of the compiled field `field`.
+fn field_name(field: field::Reader<'_>) -> Result<&str> {
+    field
+        .get_name()?
+        .to_str()
+        .map_err(|err| SchemaError::Layout(err.to_string()))
+}
+
+/// The slot of the compiled field `field` at `path`: the place of a field
+/// that a message format declares, which is never a group.
+fn slot_of<'a>(field: field::Reader<'a>, path: &str) -> Result<field::slot::Reader<'a>> {
+    match field.which().map_err(not_in_schema)? {
+        field::Slot(slot) => Ok(slot),
+        field::Group(_) => Err(SchemaError::Layout(format!(
+            "field `{path}` compiled as a group, which no message format declares"
         ))),
     }
 }
@@ -389,18 +474,11 @@ fn expect_type(path: &str, expected: &str, compiled: type_::Reader<'_>) -> Resul
     )))
 }
 
-/// A pointer field at the compiled `offset`, which for a pointer is its
-/// index into the pointer section.
-fn pointer_field(path: &str, offset: u32, target: PointerTarget) -> Result<FieldKind> {
-    let index = u16::try_from(offset).map_err(|_| {
-        SchemaError::Layout(format!("pointer index {offset} of `{path}` exceeds u16"))
-    })?;
-    Ok(FieldKind::Pointer { index, target })
-}
-
 /// The schema spelling of a compiled type, matching [`capnp_type_name`] for
-/// every type a message format produces other than the `Timestamp` struct,
-/// which is checked structurally by [`layout_timestamp`].
+/// every type a message format produces other than its file-level structs,
+/// each checked structurally: the `Timestamp` struct of a `time`, by
+/// [`layout_timestamp`], and the wrapper struct of each scalar type that an
+/// `$optional` field uses, by [`layout_optional_scalar`].
 fn type_name(compiled: &type_::WhichReader<'_>) -> &'static str {
     match compiled {
         type_::Void(()) => "Void",
@@ -441,11 +519,23 @@ mod tests {
     }
 
     fn data(offset: u32, scalar: Scalar) -> FieldKind {
-        FieldKind::Data { offset, scalar }
+        FieldKind::Data(DataSlot::Scalar { offset, scalar })
     }
 
     fn pointer(index: u16, target: PointerTarget) -> FieldKind {
-        FieldKind::Pointer { index, target }
+        FieldKind::Pointer {
+            index,
+            target,
+            optional: false,
+        }
+    }
+
+    fn optional_pointer(index: u16, target: PointerTarget) -> FieldKind {
+        FieldKind::Pointer {
+            index,
+            target,
+            optional: true,
+        }
     }
 
     fn field<'a>(layout: &'a StructLayout, name: &str) -> &'a FieldLayout {
@@ -509,11 +599,15 @@ mod tests {
         assert_eq!(field(&layout, "battery").kind, data(0, Scalar::U8));
         assert_eq!(field(&layout, "temperature_c").kind, data(1, Scalar::F32));
         assert_eq!(field(&layout, "frames_captured").kind, data(1, Scalar::U64));
-        assert_eq!(field(&layout, "recording").kind, FieldKind::Bit(8));
+        assert_eq!(
+            field(&layout, "recording").kind,
+            FieldKind::Data(DataSlot::Bit(8))
+        );
 
-        let note = field(&layout, "note");
-        assert!(note.optional);
-        assert_eq!(note.kind, pointer(0, PointerTarget::Text));
+        assert_eq!(
+            field(&layout, "note").kind,
+            optional_pointer(0, PointerTarget::Text)
+        );
 
         assert_eq!(
             field(&layout, "calibrated_at").kind,
@@ -558,6 +652,7 @@ mod tests {
         let FieldKind::Pointer {
             index: 5,
             target: PointerTarget::Struct(pose),
+            optional: false,
         } = &field(&layout, "pose").kind
         else {
             panic!("pose is a nested struct behind pointer 5");
@@ -579,6 +674,7 @@ mod tests {
                     items: ListItems::Struct(sample),
                     length: None,
                 },
+            optional: false,
         } = &field(&layout, "samples").kind
         else {
             panic!("samples is a list of structs behind pointer 6");
@@ -617,6 +713,149 @@ mod tests {
                 data_words: 0,
                 pointer_count: 3
             }
+        );
+    }
+
+    /// An `$optional` scalar is a pointer to its wrapper struct, at any
+    /// depth, with the value in the wrapper's data section: a bit for a
+    /// `bool`, a slot of its own width for another scalar. A required scalar
+    /// beside it stays in the data section of its own struct.
+    #[test]
+    fn an_optional_scalar_is_a_pointer_to_its_wrapper_struct() {
+        let layout = layout_of(
+            r#"{
+                max_effort: { $type: "f64", $optional: true },
+                speed: "f32",
+                pose: { $type: "object", armed: { $type: "bool", $optional: true } },
+                samples: {
+                    $type: "array",
+                    $items: { $type: "object", retries: { $type: "u32", $optional: true } },
+                },
+            }"#,
+        );
+        let optional_scalar = |index: u16, value: DataSlot| FieldKind::OptionalScalar {
+            index,
+            wrapper: OptionalScalarLayout {
+                shape: StructShape {
+                    data_words: 1,
+                    pointer_count: 0,
+                },
+                value,
+            },
+        };
+
+        assert_eq!(
+            field(&layout, "max_effort").kind,
+            optional_scalar(
+                0,
+                DataSlot::Scalar {
+                    offset: 0,
+                    scalar: Scalar::F64
+                }
+            )
+        );
+        assert_eq!(field(&layout, "speed").kind, data(0, Scalar::F32));
+        assert_eq!(
+            layout.shape,
+            StructShape {
+                data_words: 1,
+                pointer_count: 3
+            }
+        );
+
+        let FieldKind::Pointer {
+            target: PointerTarget::Struct(pose),
+            ..
+        } = &field(&layout, "pose").kind
+        else {
+            panic!("pose is a struct");
+        };
+        assert_eq!(
+            field(pose, "armed").kind,
+            optional_scalar(0, DataSlot::Bit(0))
+        );
+
+        let FieldKind::Pointer {
+            target:
+                PointerTarget::List {
+                    items: ListItems::Struct(sample),
+                    ..
+                },
+            ..
+        } = &field(&layout, "samples").kind
+        else {
+            panic!("samples is a list of structs");
+        };
+        assert_eq!(
+            field(sample, "retries").kind,
+            optional_scalar(
+                0,
+                DataSlot::Scalar {
+                    offset: 0,
+                    scalar: Scalar::U32
+                }
+            )
+        );
+    }
+
+    /// Lays `format` out against `schema`, a hand-written schema whose root
+    /// struct `Message` declares the fields of `format`, and returns the
+    /// refusal of the layout.
+    fn refusal_against(schema: &str, format: &str) -> String {
+        let format: MessageFormat = serde_json5::from_str(format).expect("valid format");
+        let compiled = MessageSchema::from_text(schema)
+            .compile()
+            .expect("the hand-written schema compiles");
+        let nodes = SchemaNodes::from_request(compiled.request().expect("the request reads"))
+            .expect("the nodes read");
+        let root = nodes
+            .struct_node(nodes.root_message_id().expect("a root"))
+            .expect("the root is a struct");
+        layout_struct(&nodes, root, &format.0, "")
+            .expect_err("the hand-written schema does not lay the format out")
+            .to_string()
+    }
+
+    /// The wrapper struct an optional scalar points to holds one field,
+    /// `value`, a slot of the type of the scalar: a wrapper that the schema
+    /// shapes any other way, or a field that the schema declares in place
+    /// with no wrapper, is refused, naming the field.
+    #[test]
+    fn a_wrapper_struct_of_another_shape_is_refused() {
+        let format = r#"{ effort: { $type: "f64", $optional: true } }"#;
+        for (wrapper, refusal) in [
+            (
+                "value @0 :Float64; extra @1 :Bool;",
+                "OptionalFloat64 behind `effort` carries 2 fields, expected one, `value`",
+            ),
+            (
+                "amount @0 :Float64;",
+                "OptionalFloat64 behind `effort` carries a field `amount`, expected `value`",
+            ),
+            (
+                "value :group { amount @0 :Float64; }",
+                "field `effort.value` compiled as a group, which no message format declares",
+            ),
+            (
+                "value @0 :Float32;",
+                "field `effort.value` compiled as Float32 but the message format maps it to \
+                 Float64",
+            ),
+        ] {
+            let schema = format!(
+                "@0xd1238ce7a0ffb0a5;\nstruct Message {{\n  effort @0 :OptionalFloat64;\n}}\n\
+                 struct OptionalFloat64 {{\n  {wrapper}\n}}\n"
+            );
+            assert_eq!(refusal_against(&schema, format), refusal, "for `{wrapper}`");
+        }
+        assert_eq!(
+            refusal_against(
+                "@0xd1238ce7a0ffb0a5;\nstruct Message {\n  effort @0 :Float64;\n}\n",
+                format
+            ),
+            "field `effort` compiled as Float64 but the message format declares an optional \
+             scalar",
+            "an optional scalar compiled in place, with no wrapper struct"
         );
     }
 

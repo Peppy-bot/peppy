@@ -76,9 +76,8 @@ const SUBSCRIBED_SERVICE_RESPONSE_OPTIONAL_STRUCT: &str = r#"
 }
 "#;
 
-/// Only pointer-backed fields can be optional, so a `_has` presence probe is
-/// only ever emitted for these. `$optional` on a scalar is rejected when the
-/// config is parsed and never reaches code generation.
+/// Optional `string` and `bytes` fields, each read behind the `_has`
+/// presence probe of its pointer.
 const SUBSCRIBED_SERVICE_RESPONSE_OPTIONAL_POINTERS: &str = r#"
 {
   maybe_text: {
@@ -104,6 +103,19 @@ const NESTED_OPTIONALS: &str = r#"
   waypoints: {
     $type: "array",
     $items: { $type: "object", x: "f64", note: { $type: "string", $optional: true } }
+  }
+}
+"#;
+
+/// Optional scalars at the root, in a nested object and in the object items
+/// of an array.
+const OPTIONAL_SCALARS: &str = r#"
+{
+  max_effort: { $type: "f64", $optional: true },
+  pose: { $type: "object", armed: { $type: "bool", $optional: true } },
+  waypoints: {
+    $type: "array",
+    $items: { $type: "object", retries: { $type: "u32", $optional: true } }
   }
 }
 "#;
@@ -627,6 +639,51 @@ fn consumed_service_nested_optional_fields_use_the_presence_of_their_own_struct(
             "if reader_0._has(\"timestamp\"):",
             "if reader_0._has(\"orientation\"):",
             "if elem_7._has(\"note\"):",
+        ],
+    );
+}
+
+/// An optional scalar is `Optional` in the dataclass of its object, written
+/// into the `value` of its wrapper struct only when it is not `None`, and
+/// read from that `value` only when its struct has the wrapper.
+#[test]
+fn consumed_service_optional_scalars_use_the_value_of_their_wrapper_struct() {
+    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let format: MessageFormat = serde_json5::from_str(OPTIONAL_SCALARS).unwrap();
+
+    let mut generator = PythonGenerator::new();
+    generator
+        .add_consumed_service(
+            &service,
+            &format,
+            &format,
+            &native_dep("uvc_camera", "v1", "uvc_camera"),
+        )
+        .unwrap();
+    let rendered = render_artifacts(generator.into_artifacts())
+        .into_iter()
+        .next()
+        .expect("artifact is present");
+
+    assert_contains_all(
+        &rendered,
+        &[
+            "from typing import Optional",
+            "max_effort: Optional[float]",
+            "armed: Optional[bool]",
+            "retries: Optional[int]",
+            "if request.max_effort is not None:",
+            "capnp_msg.init(\"maxEffort\").value = request.max_effort",
+            "if request.pose.armed is not None:",
+            "builder_0.init(\"armed\").value = request.pose.armed",
+            "if elem_1.retries is not None:",
+            "eb_1.init(\"retries\").value = elem_1.retries",
+            "if capnp_msg._has(\"maxEffort\"):",
+            "max_effort_0 = capnp_msg.maxEffort.value",
+            "if reader_1._has(\"armed\"):",
+            "armed_2 = reader_1.armed.value",
+            "if elem_6._has(\"retries\"):",
+            "retries_7 = elem_6.retries.value",
         ],
     );
 }

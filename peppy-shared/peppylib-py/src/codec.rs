@@ -371,7 +371,8 @@ impl PyContract {
 /// `time` is an RFC 3339 UTC string with nanoseconds, `bytes` and arrays of
 /// `u8` are base64 strings, `u64` and `i64` are decimal strings, and the
 /// other types are the matching JSON values. An optional field is left out
-/// of the `dict` when it is absent.
+/// of the `dict` when it is absent, and `encode` refuses a `None` in its
+/// place.
 #[derive(Debug)]
 #[pyclass(name = "MessageCodec", frozen)]
 pub struct PyMessageCodec {

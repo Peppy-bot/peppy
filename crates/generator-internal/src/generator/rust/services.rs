@@ -1,8 +1,7 @@
 use super::context::SchemaFieldLookup;
 use super::deserialization::{build_deserialize_fn, generate_field_reader_statements};
-use super::identifiers::sanitize_rust_identifier;
 use super::serialization::{
-    MessageEncodingSpec, NameGenerator, build_serialize_payload, generate_field_assignment,
+    MessageEncodingSpec, NameGenerator, build_serialize_payload, generate_assignments_from_struct,
 };
 use super::topics::sender_target_expression;
 use crate::error::{Error, Result};
@@ -402,27 +401,11 @@ pub(super) fn build_response_payload_tokens(
     response_ident: &Ident,
     error_context: &TokenStream,
 ) -> Result<TokenStream> {
-    let format = spec.format;
-    let builder_ident = Ident::new("root", Span::call_site());
-
-    let mut assignments = Vec::with_capacity(format.0.len());
-    let mut names = NameGenerator::new();
-
-    for (field_name, schema) in &format.0 {
-        let field_ident = Ident::new(
-            &sanitize_rust_identifier(field_name.as_str()),
-            Span::call_site(),
-        );
-        let value_expr = quote!(#response_ident.#field_ident);
-        assignments.push(generate_field_assignment(
-            &quote!(#builder_ident),
-            field_name,
-            schema,
-            &value_expr,
-            &mut names,
-        )?);
-    }
-
+    let assignments = generate_assignments_from_struct(
+        &Ident::new("root", Span::call_site()),
+        spec.format,
+        response_ident,
+    )?;
     Ok(build_serialize_payload(
         &spec.builder_type,
         &[],

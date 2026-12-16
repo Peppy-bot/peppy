@@ -23,7 +23,8 @@ use crate::generator::golden_support::{
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, EMITTED, EXPOSED_ACTION_FEEDBACK_ONLY,
     EXPOSED_SERVICE_FULL, GoldenDocument, PEER_TOPIC, arm_control_dependency,
     assert_matches_golden, full_action_messages, parse, peer, push_artifact_section, push_section,
-    register_bodyless_dependency, register_own_emitted_topics, register_own_services_and_actions,
+    register_bodyless_dependency, register_optional_scalar_services, register_own_emitted_topics,
+    register_own_services_and_actions,
 };
 
 const GOLDEN: GoldenDocument = GoldenDocument {
@@ -34,7 +35,7 @@ const GOLDEN: GoldenDocument = GoldenDocument {
 
 /// One field of each shape the codec layer reads and writes differently: a
 /// scalar whose name needs normalizing, a string named by a Rust keyword,
-/// bytes, time, an optional primitive, a nested object holding an object, an
+/// bytes, time, an optional string, a nested object holding an object, an
 /// optional object, fixed and dynamic `u8` and scalar arrays, text and data
 /// lists, an optional array, and a dynamic array of objects holding an
 /// optional string. A fixed array holds scalars only.
@@ -280,6 +281,15 @@ fn render_rich_formats() -> RenderedSurface {
     render_test_surfaces(generator)
 }
 
+/// The services of [`register_optional_scalar_services`]: the readers and the
+/// writers of each side, with the codecs of the fixture and the mock.
+fn render_optional_scalar_formats() -> RenderedSurface {
+    let mut generator = RustGenerator::new();
+    generator.set_node_identity("optional_node", "v1");
+    register_optional_scalar_services(&mut generator);
+    render_test_surfaces(generator)
+}
+
 /// The surface of the dependency slot of [`register_bodyless_dependency`],
 /// whose service and action declare no message bodies at all.
 fn render_bodyless_surface() -> RenderedSurface {
@@ -303,6 +313,7 @@ fn render_all_scenarios() -> Vec<RenderedSurface> {
         render_rich_formats(),
         render_bodyless_surface(),
         render_bare_harness(),
+        render_optional_scalar_formats(),
     ]
 }
 

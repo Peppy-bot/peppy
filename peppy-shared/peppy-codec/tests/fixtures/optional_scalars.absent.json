@@ -1,0 +1,8 @@
+{
+  "label": "absent",
+  "pose": { "x_m": 0.0, "optional_bool": { "value": false } },
+  "samples": [{ "value": 0.0 }, { "value": 0.0 }],
+  "maybe_pose": {},
+  "maybe_track": { "points": [{ "x_m": 0.0 }] },
+  "optional_float64": { "value": 0.0 }
+}

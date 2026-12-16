@@ -4,11 +4,12 @@ description: >-
   at `warn`, so that a build goes on past a finding; this action runs clippy
   with every warning denied (`build.warnings` of cargo), which covers the
   lints of rustc and of clippy and the lints of cargo itself, such as a
-  dependency that no code uses. It lints every target of the workspace, then
-  each package alone: the build of the workspace joins the features that its
-  members turn on in each other, and a package built alone, as a release or a
-  consumer builds it, has its own features only. Expects the Rust toolchain
-  with clippy and the build cache to be in place.
+  dependency that no code uses. It lints every target of the workspace with
+  every feature on, then each package alone with its default features: the
+  build of the workspace joins the features that its members turn on in each
+  other, and a package built alone, as a release or a consumer builds it, has
+  its own features only. Expects the Rust toolchain with clippy and the build
+  cache to be in place.
 
 inputs:
   working-directory:
@@ -23,7 +24,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         CARGO_BUILD_WARNINGS: deny
-      run: cargo clippy --workspace --all-targets --locked
+      run: cargo clippy --workspace --all-targets --all-features --locked
 
     # Every package is linted, so that one red package never hides another,
     # and the step names each package that failed.
