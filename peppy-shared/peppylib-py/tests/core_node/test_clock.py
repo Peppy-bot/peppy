@@ -885,9 +885,9 @@ async def test_a_domain_loop_behind_its_ticks_still_lets_other_tasks_run(tmp_pat
     async with _domain_node(tmp_path) as domain:
         node_clock = await clock.for_node(domain.node_runner)
         await domain.tick_at(0.0)
-        steps = node_clock.steps(0.05)
+        steps = node_clock.steps(0.03)
         # One tick reaches the loop's next three points.
-        await domain.tick_at(0.15)
+        await domain.tick_at(0.09)
         turns_at_each_step = []
         async with _OtherTask() as other:
             for _ in range(3):
