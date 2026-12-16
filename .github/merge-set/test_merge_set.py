@@ -4409,6 +4409,13 @@ class MixedVisibility(unittest.TestCase):
         self.assertIn(run_url(PLATFORM, 10), private)
         self.assertIn(self.private.label, private)
 
+    def test_a_private_branch_from_an_earlier_set_has_no_public_note(self):
+        self.github.close_and_delete_the_branch(self.private, MERGED_BEFORE_THE_SET)
+        self.github.heads[PLATFORM.name, SET_NAME] = self.private.head_commit
+        self.github.open_pull_request(PUBLIC_PEPPY_LIBS, 17)
+        sync(self.github)
+        self.assertIn("### OpenCodeReview", self.assert_public())
+
     def test_a_private_merge_stays_hidden_when_one_pull_request_is_left(self):
         self.github.merge_on_its_own(self.private)
         sync(self.github)
@@ -4443,10 +4450,10 @@ class MixedVisibility(unittest.TestCase):
         self.request(Action.APPROVE, "bob")
         text = self.assert_public()
         self.assertIn("Access denied", text)
-        self.assertIn("approval request", text)
+        self.assertIn("approval request added 0 reviews", text)
         self.assertEqual(self.github.approved, [])
 
-    def test_a_private_run_can_be_restarted_without_publishing_its_link(self):
+    def stale_private_run(self):
         hub = self.github.open_pull_request(PRIVATE_NODES_HUB, 64)
         tested = TestedSet(
             hubs={hub.repository.name: TestedRef("checkout", hub.head_commit)},
@@ -4455,9 +4462,26 @@ class MixedVisibility(unittest.TestCase):
         run = hub_run(hub.repository, 84, records=[JobRecord("check-index", tested)])
         self.github.runs[hub.label] = [run]
         sync(self.github)
+        return hub, run
+
+    def test_a_private_run_can_be_restarted_without_publishing_its_link(self):
+        _, run = self.stale_private_run()
         self.request(Action.RERUN)
         self.assertIn("CI runs restarted: 1", self.assert_public())
         self.assertNotIn(run.url, self.github.reports_on(self.public)[0])
+
+    def test_a_rerun_reports_skipped_and_pushed_heads_separately(self):
+        hub, _ = self.stale_private_run()
+        self.github.updates[hub.label] = merge_set.UpdateRefused("internal error")
+        self.request(Action.RERUN)
+        report = self.github.reports_on(self.public)[-1]
+        self.assertIn("Failed or skipped updates and reruns: 1", report)
+        self.github.updates[hub.label] = merge_set.BranchUpdate("b" * 40, False)
+        self.request(Action.RERUN)
+        report = self.github.reports_on(self.public)[-1]
+        self.assertIn("Branches pushed for fresh CI: 1", report)
+        self.assertIn("Failed or skipped updates and reruns: 0", report)
+        self.assertNotIn(hub.repository.name, self.assert_public())
 
 
 class WaivableChecks(unittest.TestCase):

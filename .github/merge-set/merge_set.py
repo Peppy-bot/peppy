@@ -1876,9 +1876,10 @@ def render_set_dashboard(
     reports: Mapping[str, PullRequestReport],
     approvals: SetApprovals,
     *,
-    summary: bool = False,
+    public_only: bool = False,
 ) -> str:
     """Calculate readiness and available actions over the entire set."""
+    summary = public_only and state.private_count > 0
     blockers = set_blockers(state, reports)
     approvable_count = len(approvable_pull_requests(state, reports, approvals))
     stale_run_count = len(stale_runs(reports))
@@ -1898,16 +1899,18 @@ def render_set_dashboard(
         "",
         "| Repository | Pull request | Head | CI | State |",
         "| --- | --- | --- | --- | --- |",
-        *dashboard_rows(state, reports, blockers, public_only=summary),
+        *dashboard_rows(state, reports, blockers, public_only=public_only),
     ]
-    if state.left_behind:
+    left_behind = [
+        repo for repo in state.left_behind if not public_only or repo.public
+    ]
+    if left_behind:
         lines.append("")
         lines.extend(
             f"{repository.name} still has the branch `{state.name}` of a pull "
             "request that merged it before the pull requests of this set "
             "opened, so it is not part of the set."
-            for repository in state.left_behind
-            if not summary or repository.public
+            for repository in left_behind
         )
     lines.append("")
     if summary:
@@ -4189,7 +4192,7 @@ def rerun_out_of_date(
 
     updates = []
     unchanged = set()
-    pushed = False
+    pushed = 0
     for report in reports.values():
         if not report.stale:
             continue
@@ -4208,7 +4211,7 @@ def rerun_out_of_date(
         if update is None:
             unchanged.add(pr.repository)
             continue
-        pushed = True
+        pushed += 1
         resolution = " Claude resolved conflicts." if update.used_claude else ""
         updates.append(
             f"Merged `{pr.base_branch}` into {pr.label} at `{short(update.commit)}`."
@@ -4234,9 +4237,11 @@ def rerun_out_of_date(
         state,
         asked_on,
         render_rerun_report(requesters, state.name, rerun, running, updates),
-        f"CI runs restarted: {len(rerun)}. Still running: {len(running)}.",
+        f"CI runs restarted: {len(rerun)}. Still running: {len(running)}. "
+        f"Branches pushed for fresh CI: {pushed}. "
+        f"Failed or skipped updates and reruns: {len(updates) - pushed}.",
     )
-    return pushed
+    return pushed > 0
 
 
 def is_set_approver(gateway: GitHubGateway, login: str) -> bool:
@@ -4301,18 +4306,20 @@ def approve_the_set(
         approve_member(gateway, state, member, reports, requesters)
         for member in state.members
     ]
+    decisions = {
+        entry.label: entry.decision
+        for entry in entries
+        if entry.label is not None and entry.decision is not None
+    }
     report_action(
         gateway,
         state,
         request.dashboard.pull_request,
         render_approval_report(state.name, requesters, entries),
-        "The bot processed the approval request. Check the dashboard for readiness.",
+        f"The approval request added {len(decisions)} reviews. "
+        "Check the dashboard for readiness.",
     )
-    return {
-        entry.label: entry.decision
-        for entry in entries
-        if entry.label is not None and entry.decision is not None
-    }
+    return decisions
 
 
 def apply_approval_decisions(
@@ -4496,10 +4503,11 @@ def publish(
         approvals = read_set_approvals(gateway, state)
 
     def body_for(pr: PullRequest) -> str:
-        summary = state.summarize_for(pr)
         if not state.is_alone:
-            return render_set_dashboard(state, reports, approvals, summary=summary)
-        if summary and state.merged:
+            return render_set_dashboard(
+                state, reports, approvals, public_only=pr.repository.public
+            )
+        if state.merged and state.summarize_for(pr):
             return (
                 f"{DASHBOARD_MARKER}\n### Set `{state.name}`\n\n"
                 "The remaining pull request can merge with its own merge button.\n"
