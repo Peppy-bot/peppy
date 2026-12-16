@@ -242,6 +242,45 @@ A parameter that declares a `$default` may be omitted, and the daemon fills it i
 
 A [container node](/advanced_guides/containers/) can also reference these values in its `mount_paths` with `${parameters:<path>}`, which is how two instances of one node mount two different host devices.
 
+#### Sharing an argument value
+
+Declare a value once in `variables` beside `deployments` in a launcher or fragment. Use `{ $var: "name" }` as the complete value of an argument. The physical OpenArm fragment in `launchers-hub/openarm/fragments/openarm.json5` shares one control rate across the backbone, both arms and both grippers. Here are the relevant fields for two of those instances.
+
+```json5
+{
+  peppy_schema: "launcher_fragment/v1",
+  variables: { control_rate_hz: 100 },
+  deployments: [
+    {
+      source: { name: "openarm_arm", tag: "v1" },
+      instances: [
+        { instance_id: "left_arm_inst", arguments: { arm_id: 0, control_rate_hz: { $var: "control_rate_hz" } } },
+        { instance_id: "right_arm_inst", arguments: { arm_id: 1, control_rate_hz: { $var: "control_rate_hz" } } },
+      ],
+    },
+  ],
+}
+```
+
+From the root of `launchers-hub`, preview a copy named `alpha` without starting the robot.
+
+```sh
+peppy stack resolve ./physical.json5 --join openarm:alpha --with alpha.openarm_v2
+```
+
+The two arms keep their own IDs and receive the same integer. The corresponding fields in the resolved launcher are shown below.
+
+```json5
+instances: [
+  { instance_id: "alpha_left_arm_inst", arguments: { arm_id: 0, control_rate_hz: 100 } },
+  { instance_id: "alpha_right_arm_inst", arguments: { arm_id: 1, control_rate_hz: 100 } },
+]
+```
+
+Each name belongs to the file that declares it. Inline options, `set_arguments` and copy overrides use the names in the file where the reference appears. A fragment in another file declares its own values, even when its parent uses the same names. An override affects only its target.
+
+Declare each name once using letters, digits, `_` or `-`. Give it a literal value. To share an object or array, declare the whole value in `variables`. Peppy rejects `$var` inside an object field or array element. Peppy preserves the type and applies the usual node parameter checks. For example, `"100"` stays a string and fails an integer parameter check. Peppy leaves strings unchanged. Use [`env_from_launch`](#env_from_launch-optional) to forward shell variables.
+
 ### `env_vars` (optional)
 
 Environment variables for this instance's process.

@@ -32,7 +32,7 @@ impl ArgumentOverride {
         argument: Name,
         value: AnyType,
     ) -> std::result::Result<Self, ArgumentOverrideError> {
-        if !has_only_finite_numbers(&value) {
+        if !value.has_only_finite_numbers() {
             return Err(ArgumentOverrideError::NonFinite {
                 instance_id,
                 argument,
@@ -89,20 +89,6 @@ impl std::str::FromStr for ArgumentOverride {
             reason: error.to_string(),
         })?;
         Self::new(instance_id, argument, value)
-    }
-}
-
-/// Whether every number the value holds, at any depth, is finite.
-fn has_only_finite_numbers(value: &AnyType) -> bool {
-    match value {
-        AnyType::Float(value) => value.is_finite(),
-        AnyType::Array(values) => values.iter().all(has_only_finite_numbers),
-        AnyType::Object(values) => values.values().all(has_only_finite_numbers),
-        AnyType::Null
-        | AnyType::Bool(_)
-        | AnyType::String(_)
-        | AnyType::Int(_)
-        | AnyType::UInt(_) => true,
     }
 }
 

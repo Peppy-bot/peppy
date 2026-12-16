@@ -1,3 +1,4 @@
+use super::argument_variables::ArgumentVariables;
 use super::composition::{
     Adjustment, AxisScope, ComponentAxis, DeploymentEntries, DeploymentEntriesRef,
     OptionDeployment, SelectionConstraint,
@@ -294,6 +295,8 @@ impl<'de> Deserialize<'de> for PeppyLauncher {
             #[serde(default)]
             core_nodes: Vec<String>,
             #[serde(default)]
+            variables: ArgumentVariables,
+            #[serde(default)]
             deployments: DeploymentEntries,
             #[serde(default)]
             components: Vec<ComponentAxis>,
@@ -305,9 +308,17 @@ impl<'de> Deserialize<'de> for PeppyLauncher {
             framework: LauncherFramework,
         }
 
-        let raw = RawPeppyLauncher::deserialize(deserializer)?;
-        let adjustments = super::composition::named_entries(raw.adjustments)
+        let mut raw = RawPeppyLauncher::deserialize(deserializer)?;
+        let mut adjustments = super::composition::named_entries(raw.adjustments)
             .map_err(|e| de::Error::custom(format!("top-level `adjustments`: {e}")))?;
+        raw.variables
+            .resolve(
+                &mut raw.deployments.nodes,
+                &mut raw.deployments.options,
+                &mut raw.components,
+                &mut adjustments,
+            )
+            .map_err(de::Error::custom)?;
 
         validate_core_node_links(&raw.core_nodes).map_err(de::Error::custom)?;
         super::composition::validate_axes(&raw.components, AxisScope::Launcher)
