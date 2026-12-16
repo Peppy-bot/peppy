@@ -489,6 +489,8 @@ async def test_the_clients_refuse_invalid_requests_and_goals_before_sending():
             for value, message in cases:
                 expected = f"^{re.escape(message)}$"
                 with pytest.raises(ConversionError, match=expected):
-                    await request.call(client, CORE_NODE, CLIENT_ID, PROVIDER, value)
+                    await request.call(
+                        client, CORE_NODE, CLIENT_ID, PROVIDER, value, response_timeout_secs=1.0
+                    )
                 with pytest.raises(ConversionError, match=expected):
                     await goal.send_goal(client, CORE_NODE, CLIENT_ID, PROVIDER, value)
