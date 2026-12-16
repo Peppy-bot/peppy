@@ -1,0 +1,46 @@
+<entry>
+  <title>v0.41.1</title>
+  <id>https://docs.peppy.bot/releases/v0-41-1/</id>
+  <updated>2026-12-16T00:00:00Z</updated>
+
+  <summary>The generated clock becomes a handle for stamping messages, pacing behavior loops, and timing work in simulated time.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.41.1&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;The generated clock becomes a handle for stamping messages, pacing behavior loops, and timing work in simulated time.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 16, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;The clock&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;clock.init(node_runner)&lt;/code&gt; now returns a handle on the instance's clock, and the generated module gains &lt;code&gt;now()&lt;/code&gt; beside &lt;code&gt;now_ns()&lt;/code&gt; to stamp a message's time with one call.&lt;/li&gt;
+&lt;li&gt;A clock handle's &lt;code&gt;monotonic()&lt;/code&gt; reading counts simulated time in a simulation, and &lt;code&gt;sleep_until&lt;/code&gt; and &lt;code&gt;timeout_at&lt;/code&gt; wait on it, so a behavior bound holds in simulated time.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;clock.steps(period)&lt;/code&gt; paces a behavior loop on the instance's clock, takes every grid point a simulated domain reaches, and warns about its late steps once a second.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;PeppyClock.wall()&lt;/code&gt; hands a node the machine's clock for transport bounds, retries, and the loops of a device or UI.&lt;/li&gt;
+&lt;li&gt;A handle follows ticks with &lt;code&gt;next_tick()&lt;/code&gt;, waits for the first tick with &lt;code&gt;started()&lt;/code&gt;, and counts a simulator's resets with &lt;code&gt;steps_back()&lt;/code&gt;, so a node can stop a motion when its time steps back.&lt;/li&gt;
+&lt;li&gt;A node whose simulated clock feed ends while it runs now ends with a failure, so its restart policy starts it again with a fresh subscription.&lt;/li&gt;
+&lt;li&gt;A clock &lt;code&gt;subscribe&lt;/code&gt; stays open while its publisher stops or restarts and resumes with the next tick, returning &lt;code&gt;None&lt;/code&gt; only when the node shuts down.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;MCP server&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;An action's &lt;code&gt;deadline_ms&lt;/code&gt; and &lt;code&gt;progress_timeout_ms&lt;/code&gt; count on the server instance's clock, so a goal gets its full bound in simulated time and a paused simulation holds it.&lt;/li&gt;
+&lt;li&gt;A task's advertised TTL is now its deadline plus one hour, and a confirmation-gated task fails when its confirmation does not arrive within &lt;code&gt;deadline_ms&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;A resource read is refused after its simulation resets, until the next message arrives, while a paused simulation keeps a snapshot as fresh as when the pause began.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Configuration and generated code&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;A message format field name must start with an ASCII letter and appear once in its object, and peppy rejects two sibling fields whose generated names collide.&lt;/li&gt;
+&lt;li&gt;A pairing &lt;code&gt;link_id&lt;/code&gt; or other wire segment may no longer contain any of &lt;code&gt;/ @ * $ # ?&lt;/code&gt;, and the refusal names the offending character.&lt;/li&gt;
+&lt;li&gt;A message field named &lt;code&gt;gen&lt;/code&gt; now generates valid Rust bindings.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;peppy stack launch&lt;/code&gt; refuses a bare &lt;code&gt;--with&lt;/code&gt; word that names an option on two axes in reach, as ambiguous.&lt;/li&gt;
+&lt;li&gt;A launcher copy may release a vacant stack slot only when one of its own instances pairs into it; a release that pairs nothing is refused before the copy starts.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Testing&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;The harness &lt;code&gt;clock.tick(...)&lt;/code&gt; returns once the node's clock has read the tick, so a test can assert on its effect right after awaiting it.&lt;/li&gt;
+&lt;li&gt;The harness &lt;code&gt;shutdown&lt;/code&gt; now fails with the failure that ended the node, such as its clock's feed ending, not only a setup error.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>
