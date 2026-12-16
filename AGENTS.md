@@ -18,6 +18,7 @@
 - Handle edge cases carefully within the task scope; thoughtfulness matters more than speed.
 - Prefer explicit, human-readable code with clear function names over clever code.
 - Do not leave legacy code or backward-compatibility layers behind for the code you replace.
+- Avoid comments in code by default. Write a comment only for very specific, non-obvious scenarios that genuinely need documentation (such as invariants, ordering, concurrency, `unsafe`, or security constraints), or where a tool reads it (such as the `///` doc comments that clap turns into the `--help` text of the `peppy` CLI). Never implement a hacky or patchy workaround instead of a proper solution, and never leave a comment explaining or justifying a workaround for the next developer or agent instead of fixing the root cause, because workarounds cause bugs and poor performance over time.
 - Documentation and code comments describe the code as it is today, in the present tense. Never refer to a previous state (what it used to do, what changed, migration notes) and never announce a future one ("a future release will", "breaking change ahead", "not yet implemented").
 - Never use an em-dash (U+2014) in comments, documentation, commits, pull requests, or replies.
 - Push back clearly against a design or implementation that is fundamentally wrong and explain your reasoning.
