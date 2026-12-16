@@ -1,0 +1,55 @@
+// Optional scalars: one of each scalar type at the root beside a required
+// string, an optional `f64` and `bool` in a nested object beside a required
+// `f64`, an optional `u32` in the object items of an array beside a required
+// `f64`, an optional `f64` and `bool` in an optional object, and an optional
+// `u32` in the object items of an array that an optional object holds. An
+// object named like the wrapper struct of an optional scalar sits beside an
+// optional scalar of that type, at the root and in the nested object.
+{
+  label: "string",
+  flag: { $type: "bool", $optional: true },
+  tiny: { $type: "u8", $optional: true },
+  small: { $type: "u16", $optional: true },
+  medium: { $type: "u32", $optional: true },
+  big: { $type: "u64", $optional: true },
+  tiny_signed: { $type: "i8", $optional: true },
+  small_signed: { $type: "i16", $optional: true },
+  medium_signed: { $type: "i32", $optional: true },
+  big_signed: { $type: "i64", $optional: true },
+  ratio: { $type: "f32", $optional: true },
+  precise: { $type: "f64", $optional: true },
+  pose: {
+    $type: "object",
+    x_m: "f64",
+    yaw: { $type: "f64", $optional: true },
+    armed: { $type: "bool", $optional: true },
+    optional_bool: { $type: "object", value: "bool" },
+  },
+  samples: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      value: "f64",
+      attempts: { $type: "u32", $optional: true },
+    },
+  },
+  maybe_pose: {
+    $type: "object",
+    $optional: true,
+    yaw: { $type: "f64", $optional: true },
+    armed: { $type: "bool", $optional: true },
+  },
+  maybe_track: {
+    $type: "object",
+    $optional: true,
+    points: {
+      $type: "array",
+      $items: {
+        $type: "object",
+        x_m: "f64",
+        attempts: { $type: "u32", $optional: true },
+      },
+    },
+  },
+  optional_float64: { $type: "object", value: "f64" },
+}

@@ -9,9 +9,10 @@
 //!
 //! The numbers approximate Cap'n Proto's framed layout (the wire codec): a
 //! word-aligned data section, an 8-byte pointer per variable/composite field,
-//! and a small framing constant. Exactness is not important: the benchmark
-//! sends that many opaque bytes, so only the order of magnitude (a few bytes vs
-//! a few MB) matters.
+//! and a small framing constant. An optional scalar counts at the width of its
+//! data, a lower bound: a present one takes a pointer and a one-word struct.
+//! Exactness is not important: the benchmark sends that many opaque bytes, so
+//! only the order of magnitude (a few bytes vs a few MB) matters.
 
 use super::{ArraySchema, MessageFormat, ObjectSchema, PrimitiveSchema, SchemaType, TypeToken};
 

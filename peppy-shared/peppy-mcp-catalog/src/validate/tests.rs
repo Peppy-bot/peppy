@@ -136,6 +136,11 @@ fn violations_of(exposure_json5: &str, contracts: &[&Fixture]) -> Vec<String> {
 
 /// One-target exposure builder for the violation cases below.
 fn camera_exposure(body: &str) -> String {
+    camera_exposure_pinned_to(CAMERA_CONTRACT, body)
+}
+
+/// [`camera_exposure`], pinned to the camera contract `contract`.
+fn camera_exposure_pinned_to(contract: &str, body: &str) -> String {
     format!(
         r#"{{
         peppy_schema: "mcp_exposure/v1",
@@ -148,7 +153,7 @@ fn camera_exposure(body: &str) -> String {
             }},
         }},
     }}"#,
-        camera_sha = sha_of(CAMERA_CONTRACT),
+        camera_sha = sha_of(contract),
     )
 }
 
@@ -745,6 +750,65 @@ fn representation_fields_must_name_real_members_with_the_right_types() {
         violations[2].contains("`height` names `frame`")
             && violations[2].contains("`u8`, `u16`, or `u32`"),
         "{violations:?}"
+    );
+}
+
+/// A picture needs each member that its representation names in every
+/// message, so a frame whose `width` is an `$optional` scalar is refused,
+/// with what to change.
+#[test]
+fn a_frame_whose_width_is_optional_is_refused() {
+    let contract = CAMERA_CONTRACT.replacen(
+        r#"width: "u32","#,
+        r#"width: { $type: "u32", $optional: true },"#,
+        1,
+    );
+    let exposure = camera_exposure_pinned_to(
+        &contract,
+        &format!(
+            r#"topics: [
+                {{
+                    member: "video_stream",
+                    resource: "cam.latest_frame",
+                    description: "Latest frame.",
+                    freshness: {{ max_age_ms: 2000 }},
+                    update: {{ max_hz: 2 }},
+                    representation: {{ image: "jpeg", {FRAME_FIELDS} }},
+                    max_result_bytes: 524288,
+                    on_oversize: "reject",
+                }},
+            ]"#
+        ),
+    );
+    assert_eq!(
+        violations_of(&exposure, &[&fixture(&contract)]),
+        [
+            "target `front_camera` topic `video_stream`: representation field `width` names \
+             `width`, which is `$optional`, and a picture needs it in every message: remove \
+             `$optional` from `width`"
+        ]
+    );
+}
+
+/// A grid whose `cell_size` is an `$optional` scalar is refused, with what
+/// to change.
+#[test]
+fn a_grid_whose_cell_size_is_optional_is_refused() {
+    let contract = GRID_CONTRACT.replacen(
+        r#"cell_size_m: "f64","#,
+        r#"cell_size_m: { $type: "f64", $optional: true },"#,
+        1,
+    );
+    assert_eq!(
+        violations_of(
+            &grid_exposure_pinned_to(&contract, GRID_FIELDS, GRID_FIELDS),
+            &[&fixture(&contract)]
+        ),
+        [
+            "target `map` service `get_map` response: representation field `cell_size` names \
+             `cell_size_m`, which is `$optional`, and a picture needs it in every message: \
+             remove `$optional` from `cell_size_m`"
+        ]
     );
 }
 
@@ -1506,6 +1570,15 @@ const GRID_CONTRACT: &str = r#"{
 /// `service_representation` and its costmap topic under
 /// `topic_representation`.
 fn grid_exposure(service_representation: &str, topic_representation: &str) -> String {
+    grid_exposure_pinned_to(GRID_CONTRACT, service_representation, topic_representation)
+}
+
+/// [`grid_exposure`], pinned to the grid contract `contract`.
+fn grid_exposure_pinned_to(
+    contract: &str,
+    service_representation: &str,
+    topic_representation: &str,
+) -> String {
     format!(
         r#"{{
         peppy_schema: "mcp_exposure/v1",
@@ -1541,7 +1614,7 @@ fn grid_exposure(service_representation: &str, topic_representation: &str) -> St
             }},
         }},
     }}"#,
-        grid_sha = sha_of(GRID_CONTRACT),
+        grid_sha = sha_of(contract),
     )
 }
 

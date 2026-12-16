@@ -21842,3 +21842,1196 @@ impl Harness {
 }
 
 
+================================================================
+ExposedService :: optional_service
+================================================================
+const SERVICE_NAME: &str = "optional_service";
+/// A failure kind of this member: a kind of peppy, or a kind of its
+/// contract that it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub enum FailureKind {
+    /// The attempt gave no result
+    AttemptFailed,
+    /// The bound of the provider passed
+    Timeout,
+    /// A precondition failed
+    PreconditionFailed,
+    /// A robot, limb or host is gone
+    ResourceUnavailable,
+    /// The provider refused the goal, and no other kind says why
+    Rejected,
+}
+#[allow(dead_code)]
+impl FailureKind {
+    /// Every kind of this member: the kinds of peppy, then the
+    /// kinds of its contract that it lists.
+    pub const ALL: [Self; 5] = [
+        Self::AttemptFailed,
+        Self::Timeout,
+        Self::PreconditionFailed,
+        Self::ResourceUnavailable,
+        Self::Rejected,
+    ];
+    /// The name of the kind on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AttemptFailed => "attempt_failed",
+            Self::Timeout => "timeout",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::ResourceUnavailable => "resource_unavailable",
+            Self::Rejected => "rejected",
+        }
+    }
+    /// The kind named `name`, or `None` when this member does not
+    /// declare it.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+impl std::fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+/// Why this member refused or failed a goal, or gave an error
+/// reply: a kind that it declares, and a message for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+#[allow(dead_code)]
+impl Failure {
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+    /// The wire form of the failure.
+    pub(crate) fn to_wire(&self) -> peppylib::messaging::Failure {
+        let kind = peppylib::messaging::FailureKindName::parse(self.kind.as_str())
+            .expect("each kind of a member is a valid failure kind name");
+        peppylib::messaging::Failure::new(kind, self.message.clone())
+    }
+    /// Parses a failure from the wire. A kind that this member does
+    /// not declare is a deserialization error, whose text keeps the
+    /// message of the provider.
+    pub(crate) fn from_wire(
+        failure: &peppylib::messaging::Failure,
+    ) -> crate::Result<Self> {
+        let kind = FailureKind::parse(failure.kind().as_str())
+            .ok_or_else(|| {
+                crate::Error::Deserialization(
+                    format!(
+                        "the failure kind `{}` is not a kind of `{}` (message: {:?})",
+                        failure.kind(), SERVICE_NAME, failure.message()
+                    ),
+                )
+            })?;
+        Ok(Self::new(kind, failure.message()))
+    }
+    /// The failure of the error reply that `error` holds: `None`
+    /// when `error` is not an error reply of a provider, or when
+    /// its kind is not a kind of this member.
+    pub fn of(error: &crate::Error) -> Option<Self> {
+        let crate::Error::ServiceFailed { failure, .. } = error else {
+            return None;
+        };
+        Self::from_wire(failure).ok()
+    }
+    /// `error` itself, unless it is an error reply with a kind this
+    /// member does not declare: such a reply breaks the contract of
+    /// the member, and gives a deserialization error instead.
+    pub(crate) fn reject_undeclared_kind(error: crate::Error) -> crate::Error {
+        let crate::Error::ServiceFailed { failure, .. } = &error else {
+            return error;
+        };
+        match Self::from_wire(failure) {
+            Ok(_) => error,
+            Err(undeclared) => undeclared,
+        }
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.message)
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OptionalServicePose {
+    pub yaw: Option<f64>,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OptionalServiceSamplesItem {
+    pub attempts: Option<u32>,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Request {
+    pub instance_id: String,
+    pub core_node: String,
+    pub data: RequestData,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct RequestData {
+    pub armed: Option<bool>,
+    pub max_effort: Option<f64>,
+    pub pose: OptionalServicePose,
+    pub samples: Vec<OptionalServiceSamplesItem>,
+}
+/// Answers each request of this service with `handler` until the
+/// request stream of the service ends. The service listens once,
+/// so it stays reachable between two requests. The response of
+/// the handler is a success; its `Failure` gives the caller an
+/// error reply of a kind that this member declares. A request
+/// that does not decode gets an error reply of the kind
+/// `rejected`, and a response that does not serialize one of the
+/// kind `attempt_failed`. A reply that does not reach its caller
+/// is logged, and the service answers the next request. Returns
+/// `Ok(())` when the request stream ends, and an error when the
+/// service cannot listen.
+pub async fn handle_requests<F>(
+    node_runner: &crate::NodeRunner,
+    handler: F,
+) -> crate::Result<()>
+where
+    F: Fn(Request) -> std::result::Result<(), Failure>,
+{
+    let mut service = peppylib::ServiceMessenger::listen(
+            node_runner.messenger(),
+            node_runner.processor().bound_core_node(),
+            node_runner.processor().bound_instance_id(),
+            peppylib::messaging::SenderTarget::node(
+                node_runner.processor().node_name(),
+                node_runner.processor().node_tag(),
+            )?,
+            SERVICE_NAME,
+        )
+        .await?;
+    service
+        .handle_requests(move |request_context| {
+            let message = request_context.message();
+            let payload = message.payload_bytes();
+            let core_node = message.core_node().to_string();
+            let instance_id = message.instance_id().to_string();
+            let answer = handle_request_payload(
+                    payload.as_ref(),
+                    &handler,
+                    core_node,
+                    instance_id,
+                )
+                .map_err(|failure| failure.to_wire());
+            std::future::ready(answer)
+        })
+        .await?;
+    Ok(())
+}
+fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
+    #[allow(clippy::all)]
+    let context = String::from(SERVICE_NAME);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            capnp::message::ReaderOptions::new(),
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::optional_service_message_capnp::optional_service_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let armed_opt_0 = if root.reborrow().has_armed() {
+        let wrapper_2 = root
+            .reborrow()
+            .get_armed()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "armed", context, source),
+                )
+            })?;
+        let armed_1 = wrapper_2.get_value();
+        Some(armed_1)
+    } else {
+        None
+    };
+    let max_effort_opt_3 = if root.reborrow().has_max_effort() {
+        let wrapper_5 = root
+            .reborrow()
+            .get_max_effort()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "max_effort", context, source),
+                )
+            })?;
+        let max_effort_4 = wrapper_5.get_value();
+        Some(max_effort_4)
+    } else {
+        None
+    };
+    let reader_6 = root
+        .reborrow()
+        .get_pose()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from(SERVICE_NAME);
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "pose", context, source),
+            )
+        })?;
+    let yaw_opt_7 = if reader_6.reborrow().has_yaw() {
+        let wrapper_9 = reader_6
+            .reborrow()
+            .get_yaw()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from(SERVICE_NAME);
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "yaw", context, source),
+                )
+            })?;
+        let yaw_8 = wrapper_9.get_value();
+        Some(yaw_8)
+    } else {
+        None
+    };
+    let pose_10 = OptionalServicePose {
+        yaw: yaw_opt_7,
+    };
+    let list_11 = root
+        .reborrow()
+        .get_samples()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from(SERVICE_NAME);
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "samples", context, source),
+            )
+        })?;
+    let mut result_12 = Vec::with_capacity(list_11.len() as usize);
+    for element_14 in list_11.iter() {
+        let attempts_opt_15 = if element_14.reborrow().has_attempts() {
+            let wrapper_17 = element_14
+                .reborrow()
+                .get_attempts()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from(SERVICE_NAME);
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "attempts", context, source),
+                    )
+                })?;
+            let attempts_16 = wrapper_17.get_value();
+            Some(attempts_16)
+        } else {
+            None
+        };
+        result_12
+            .push(OptionalServiceSamplesItem {
+                attempts: attempts_opt_15,
+            });
+    }
+    let samples_13 = result_12;
+    Ok(RequestData {
+        armed: armed_opt_0,
+        max_effort: max_effort_opt_3,
+        pose: pose_10,
+        samples: samples_13,
+    })
+}
+fn handle_request_payload<F>(
+    payload: &[u8],
+    handler: &F,
+    core_node: String,
+    instance_id: String,
+) -> std::result::Result<peppylib::Payload, Failure>
+where
+    F: Fn(Request) -> std::result::Result<(), Failure>,
+{
+    let request_data = deserialize_request(payload)
+        .map_err(|error| {
+            Failure::new(
+                FailureKind::Rejected,
+                format!("request does not decode: {error}"),
+            )
+        })?;
+    let request = Request {
+        instance_id,
+        core_node,
+        data: request_data,
+    };
+    handler(request)?;
+    Ok(peppylib::Payload::new())
+}
+
+
+================================================================
+ConsumedService :: optional_link/optional_service
+================================================================
+const NODE_NAME: &str = "optional_producer";
+const SERVICE_NAME: &str = "optional_service";
+const LINK_ID: &str = "optional_link";
+/// The producer bound to this module's slot.
+/// The binding is fixed when the node starts (no live discovery; a
+/// producer disconnecting never rebinds it) and shared by every
+/// generated module referencing this slot. This slot declares
+/// cardinality `one`: launch validation resolved exactly one producer,
+/// so the accessor is singular and infallible.
+pub fn bound_producer(
+    node_runner: &crate::NodeRunner,
+) -> &peppylib::messaging::ProducerRef {
+    node_runner.processor().sole_bound_producer("optional_link")
+}
+/// A failure kind of this member: a kind of peppy, or a kind of its
+/// contract that it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub enum FailureKind {
+    /// The attempt gave no result
+    AttemptFailed,
+    /// The bound of the provider passed
+    Timeout,
+    /// A precondition failed
+    PreconditionFailed,
+    /// A robot, limb or host is gone
+    ResourceUnavailable,
+    /// The provider refused the goal, and no other kind says why
+    Rejected,
+}
+#[allow(dead_code)]
+impl FailureKind {
+    /// Every kind of this member: the kinds of peppy, then the
+    /// kinds of its contract that it lists.
+    pub const ALL: [Self; 5] = [
+        Self::AttemptFailed,
+        Self::Timeout,
+        Self::PreconditionFailed,
+        Self::ResourceUnavailable,
+        Self::Rejected,
+    ];
+    /// The name of the kind on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AttemptFailed => "attempt_failed",
+            Self::Timeout => "timeout",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::ResourceUnavailable => "resource_unavailable",
+            Self::Rejected => "rejected",
+        }
+    }
+    /// The kind named `name`, or `None` when this member does not
+    /// declare it.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+impl std::fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+/// Why this member refused or failed a goal, or gave an error
+/// reply: a kind that it declares, and a message for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+#[allow(dead_code)]
+impl Failure {
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+    /// The wire form of the failure.
+    pub(crate) fn to_wire(&self) -> peppylib::messaging::Failure {
+        let kind = peppylib::messaging::FailureKindName::parse(self.kind.as_str())
+            .expect("each kind of a member is a valid failure kind name");
+        peppylib::messaging::Failure::new(kind, self.message.clone())
+    }
+    /// Parses a failure from the wire. A kind that this member does
+    /// not declare is a deserialization error, whose text keeps the
+    /// message of the provider.
+    pub(crate) fn from_wire(
+        failure: &peppylib::messaging::Failure,
+    ) -> crate::Result<Self> {
+        let kind = FailureKind::parse(failure.kind().as_str())
+            .ok_or_else(|| {
+                crate::Error::Deserialization(
+                    format!(
+                        "the failure kind `{}` is not a kind of `{}` (message: {:?})",
+                        failure.kind(), SERVICE_NAME, failure.message()
+                    ),
+                )
+            })?;
+        Ok(Self::new(kind, failure.message()))
+    }
+    /// The failure of the error reply that `error` holds: `None`
+    /// when `error` is not an error reply of a provider, or when
+    /// its kind is not a kind of this member.
+    pub fn of(error: &crate::Error) -> Option<Self> {
+        let crate::Error::ServiceFailed { failure, .. } = error else {
+            return None;
+        };
+        Self::from_wire(failure).ok()
+    }
+    /// `error` itself, unless it is an error reply with a kind this
+    /// member does not declare: such a reply breaks the contract of
+    /// the member, and gives a deserialization error instead.
+    pub(crate) fn reject_undeclared_kind(error: crate::Error) -> crate::Error {
+        let crate::Error::ServiceFailed { failure, .. } = &error else {
+            return error;
+        };
+        match Self::from_wire(failure) {
+            Ok(_) => error,
+            Err(undeclared) => undeclared,
+        }
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.message)
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OptionalServicePose {
+    pub yaw: Option<f64>,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OptionalServiceSamplesItem {
+    pub attempts: Option<u32>,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Request {
+    pub armed: Option<bool>,
+    pub max_effort: Option<f64>,
+    pub pose: OptionalServicePose,
+    pub samples: Vec<OptionalServiceSamplesItem>,
+}
+impl Request {
+    pub fn new(
+        armed: Option<bool>,
+        max_effort: Option<f64>,
+        pose: OptionalServicePose,
+        samples: Vec<OptionalServiceSamplesItem>,
+    ) -> Self {
+        Self {
+            armed,
+            max_effort,
+            pose,
+            samples,
+        }
+    }
+}
+/// Polls this service on `target`, a member of this slot's bound set
+/// (a `ProducerRef` yielded by the slot's own subscription is a
+/// member by construction); a target outside the set fails before
+/// anything reaches the wire.
+///
+/// An error reply of the provider is `Error::ServiceFailed`:
+/// `Failure::of` reads its failure, with a kind that this member
+/// declares.
+///
+/// This slot declares cardinality `one`: `target` is its sole bound
+/// producer, returned by `bound_producer()`; the explicit parameter
+/// keeps call sites uniform across cardinalities.
+pub async fn poll(
+    node_runner: &crate::NodeRunner,
+    target: &peppylib::messaging::ProducerRef,
+    timeout: std::time::Duration,
+    request: Request,
+) -> crate::Result<()> {
+    node_runner.processor().ensure_target_bound(LINK_ID, target)?;
+    let request_payload = {
+        let mut capnp_msg = capnp::message::Builder::new_default();
+        {
+            let armed = request.armed;
+            let max_effort = request.max_effort;
+            let pose = request.pose;
+            let samples = request.samples;
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::poll_optional_producer_optional_service_message_capnp::optional_service_message::Builder,
+                >();
+            if let Some(value_0) = (armed).as_ref() {
+                root.reborrow().init_armed().set_value(*value_0);
+            }
+            if let Some(value_1) = (max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_1);
+            }
+            let mut builder_2 = root.reborrow().init_pose();
+            if let Some(value_3) = ((pose).yaw).as_ref() {
+                builder_2.reborrow().init_yaw().set_value(*value_3);
+            }
+            let mut list_4 = root
+                .reborrow()
+                .init_samples(
+                    u32::try_from((samples).len()).expect("list length exceeds u32::MAX"),
+                );
+            for (idx_5, element_6) in (samples).iter().enumerate() {
+                let mut builder_7 = list_4.reborrow().get(idx_5 as u32);
+                if let Some(value_8) = (element_6.attempts).as_ref() {
+                    builder_7.reborrow().init_attempts().set_value(*value_8);
+                }
+            }
+        }
+        let mut buffer = Vec::new();
+        capnp::serialize::write_message(&mut buffer, &capnp_msg)
+            .map_err(|source| {
+                let context = format!("poll {} {}", NODE_NAME, SERVICE_NAME);
+                crate::Error::Serialization(format!("{}: {}", context, source))
+            })?;
+        peppylib::Payload::from(buffer)
+    };
+    let _ = peppylib::ServiceMessenger::poll(
+            node_runner.messenger(),
+            node_runner.processor().bound_core_node(),
+            node_runner.processor().bound_instance_id(),
+            peppylib::messaging::SenderTarget::node("optional_producer", "v1")?,
+            SERVICE_NAME,
+            peppylib::messaging::ServiceTarget::Producer(target),
+            request_payload,
+            timeout,
+        )
+        .await
+        .map_err(Failure::reject_undeclared_kind)?;
+    Ok(())
+}
+
+
+================================================================
+Mock :: deps/optional_link
+================================================================
+//!Mock producer for the `optional_link` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so [`Mock::stop`] is a whole-producer loss.
+/// This node's consumer-slot link_id.
+pub const LINK_ID: &str = "optional_link";
+/// Core-node segment of the mock's wire identity.
+pub const MOCK_CORE_NODE: &str = "mock-core";
+/// Default instance segment of the mock's wire identity.
+pub const MOCK_INSTANCE_ID: &str = "mock-optional_link";
+/// The default mock's wire identity, as the harness seeds it.
+pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+    producer_ref_for(MOCK_INSTANCE_ID)
+}
+/// [`producer_ref`] under an explicit instance id (multi-instance slots).
+pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
+    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+}
+/// One mocked producer instance for this slot. Fields are the typed
+/// per-interface surfaces; construct with [`Mock::start`].
+pub struct Mock {
+    _session: peppylib::MessengerHandle,
+    pub optional_service: optional_service::Service,
+}
+impl Mock {
+    /// Connects a dedicated session and declares every interface of
+    /// this dependency now (publishers, queryables, action engines),
+    /// under the default [`MOCK_INSTANCE_ID`].
+    pub async fn start(
+        router: &peppylib::testing::EphemeralRouter,
+    ) -> crate::Result<Self> {
+        Self::start_as(router, MOCK_INSTANCE_ID).await
+    }
+    /// [`Mock::start`] under an explicit instance id, for slots bound
+    /// to several mock instances.
+    pub async fn start_as(
+        router: &peppylib::testing::EphemeralRouter,
+        instance_id: &str,
+    ) -> crate::Result<Self> {
+        let session = router.connect().await?;
+        let optional_service = optional_service::Service::listen(&session, instance_id)
+            .await?;
+        Ok(Self {
+            _session: session,
+            optional_service,
+        })
+    }
+    /// Simulates this producer dying mid-flight, deterministically:
+    /// live action goals are disarmed (their eventual drop emits no
+    /// clean close), then every declaration and the session drop,
+    /// releasing the liveliness tokens consumers latch on.
+    pub fn stop(self) {}
+}
+///Typed mock server for the consumed service `optional_service`: a background pump captures every request; scripted responses serve automatically, unscripted requests park for `next_request`.
+pub mod optional_service {
+    pub use crate::consumed_services::optional_link::optional_service::Request;
+    pub use crate::consumed_services::optional_link::optional_service::{
+        Failure, FailureKind,
+    };
+    #[allow(unused_imports)]
+    use crate::consumed_services::optional_link::optional_service::*;
+    pub struct Service {
+        core: peppylib::testing::MockServiceCore,
+    }
+    /// Answers exactly one parked request; consumed by use.
+    pub struct Responder {
+        inner: peppylib::messaging::ServiceResponder,
+    }
+    impl Service {
+        pub(super) async fn listen(
+            session: &peppylib::MessengerHandle,
+            instance_id: &str,
+        ) -> crate::Result<Self> {
+            let core = peppylib::testing::MockServiceCore::listen(
+                    session,
+                    super::MOCK_CORE_NODE,
+                    instance_id,
+                    peppylib::messaging::SenderTarget::node("optional_producer", "v1")?,
+                    "optional_service",
+                )
+                .await?;
+            Ok(Self { core })
+        }
+        /// The next unscripted request, decoded, with the responder
+        /// the test must use to answer it. Errors after `timeout`.
+        pub async fn next_request(
+            &self,
+            timeout: std::time::Duration,
+        ) -> crate::Result<(Request, Responder)> {
+            let (context, responder) = self.core.next_request(timeout).await?;
+            let request = deserialize_request(
+                context.message().payload_bytes().as_ref(),
+            )?;
+            Ok((request, Responder { inner: responder }))
+        }
+        ///Enqueues one response to be served automatically to the next inbound request (FIFO across repeated calls); only unscripted requests park for `next_request`.
+        pub fn enqueue_response(&self) -> crate::Result<()> {
+            self.core.enqueue_response(peppylib::Payload::new());
+            Ok(())
+        }
+        /// Every request received so far (scripted and manual alike),
+        /// decoded, in arrival order.
+        pub fn captured(&self) -> crate::Result<Vec<Request>> {
+            self.core
+                .captured()
+                .iter()
+                .map(|captured| {
+                    deserialize_request(captured.message.payload_bytes().as_ref())
+                })
+                .collect()
+        }
+    }
+    impl Responder {
+        /// Sends the typed response for the parked request.
+        pub async fn respond(self) -> crate::Result<()> {
+            self.inner.respond(peppylib::Payload::new()).await
+        }
+        /// Answers the parked request with an error reply: a failure
+        /// kind that this member declares and a message.
+        pub async fn respond_failure(
+            self,
+            kind: FailureKind,
+            message: impl Into<String>,
+        ) -> crate::Result<()> {
+            self.inner.respond_failure(Failure::new(kind, message).to_wire()).await
+        }
+    }
+    fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
+        #[allow(clippy::all)]
+        let context = String::from("mock optional_service request");
+        let mut payload = payload;
+        let message_reader = capnp::serialize::read_message_from_flat_slice(
+                &mut payload,
+                capnp::message::ReaderOptions::new(),
+            )
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let root = message_reader
+            .get_root::<
+                crate::capnp::poll_optional_producer_optional_service_message_capnp::optional_service_message::Reader,
+            >()
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let armed_opt_0 = if root.reborrow().has_armed() {
+            let wrapper_2 = root
+                .reborrow()
+                .get_armed()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock optional_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "armed", context, source),
+                    )
+                })?;
+            let armed_1 = wrapper_2.get_value();
+            Some(armed_1)
+        } else {
+            None
+        };
+        let max_effort_opt_3 = if root.reborrow().has_max_effort() {
+            let wrapper_5 = root
+                .reborrow()
+                .get_max_effort()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock optional_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "max_effort", context, source),
+                    )
+                })?;
+            let max_effort_4 = wrapper_5.get_value();
+            Some(max_effort_4)
+        } else {
+            None
+        };
+        let reader_6 = root
+            .reborrow()
+            .get_pose()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock optional_service request");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "pose", context, source),
+                )
+            })?;
+        let yaw_opt_7 = if reader_6.reborrow().has_yaw() {
+            let wrapper_9 = reader_6
+                .reborrow()
+                .get_yaw()
+                .map_err(|source| {
+                    #[allow(clippy::all)]
+                    let context = String::from("mock optional_service request");
+                    crate::Error::Deserialization(
+                        format!("field '{}' in {}: {}", "yaw", context, source),
+                    )
+                })?;
+            let yaw_8 = wrapper_9.get_value();
+            Some(yaw_8)
+        } else {
+            None
+        };
+        let pose_10 = OptionalServicePose {
+            yaw: yaw_opt_7,
+        };
+        let list_11 = root
+            .reborrow()
+            .get_samples()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock optional_service request");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "samples", context, source),
+                )
+            })?;
+        let mut result_12 = Vec::with_capacity(list_11.len() as usize);
+        for element_14 in list_11.iter() {
+            let attempts_opt_15 = if element_14.reborrow().has_attempts() {
+                let wrapper_17 = element_14
+                    .reborrow()
+                    .get_attempts()
+                    .map_err(|source| {
+                        #[allow(clippy::all)]
+                        let context = String::from("mock optional_service request");
+                        crate::Error::Deserialization(
+                            format!("field '{}' in {}: {}", "attempts", context, source),
+                        )
+                    })?;
+                let attempts_16 = wrapper_17.get_value();
+                Some(attempts_16)
+            } else {
+                None
+            };
+            result_12
+                .push(OptionalServiceSamplesItem {
+                    attempts: attempts_opt_15,
+                });
+        }
+        let samples_13 = result_12;
+        Ok(Request {
+            armed: armed_opt_0,
+            max_effort: max_effort_opt_3,
+            pose: pose_10,
+            samples: samples_13,
+        })
+    }
+}
+
+
+================================================================
+Fixture :: exposed_services/optional_service
+================================================================
+//!Identity-explicit caller for the node's exposed service `optional_service`: polls from the fixture session, pinned to the node under test, gating on reachability first (the fixture session is a fresh caller).
+pub use crate::exposed_services::optional_service::RequestData;
+pub use crate::exposed_services::optional_service::{Failure, FailureKind};
+#[allow(unused_imports)]
+use crate::exposed_services::optional_service::*;
+/// Polls the node's service once and decodes the reply. `timeout`
+/// bounds the reachability gate and the poll individually. An error
+/// reply of the node is `Error::ServiceFailed`: `Failure::of` reads
+/// its failure.
+pub async fn poll(
+    harness: &crate::fixtures::harness::Harness,
+    request: &RequestData,
+    timeout: std::time::Duration,
+) -> crate::Result<()> {
+    let producer = harness.node_producer_ref();
+    peppylib::testing::wait_service_reachable(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::node("optional_node", "v1")?,
+            "optional_service",
+            &producer,
+            timeout,
+        )
+        .await?;
+    let response_message = peppylib::ServiceMessenger::poll(
+            harness.session(),
+            "fixture-core",
+            "fixture-observer",
+            peppylib::messaging::SenderTarget::node("optional_node", "v1")?,
+            "optional_service",
+            peppylib::messaging::ServiceTarget::Producer(&producer),
+            serialize_request(request)?,
+            timeout,
+        )
+        .await
+        .map_err(Failure::reject_undeclared_kind)?;
+    {
+        let _ = response_message;
+        Ok(())
+    }
+}
+fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
+    Ok({
+        let mut capnp_msg = capnp::message::Builder::new_default();
+        {
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::optional_service_message_capnp::optional_service_message::Builder,
+                >();
+            if let Some(value_0) = (value.armed).as_ref() {
+                root.reborrow().init_armed().set_value(*value_0);
+            }
+            if let Some(value_1) = (value.max_effort).as_ref() {
+                root.reborrow().init_max_effort().set_value(*value_1);
+            }
+            let mut builder_2 = root.reborrow().init_pose();
+            if let Some(value_3) = ((value.pose).yaw).as_ref() {
+                builder_2.reborrow().init_yaw().set_value(*value_3);
+            }
+            let mut list_4 = root
+                .reborrow()
+                .init_samples(
+                    u32::try_from((value.samples).len())
+                        .expect("list length exceeds u32::MAX"),
+                );
+            for (idx_5, element_6) in (value.samples).iter().enumerate() {
+                let mut builder_7 = list_4.reborrow().get(idx_5 as u32);
+                if let Some(value_8) = (element_6.attempts).as_ref() {
+                    builder_7.reborrow().init_attempts().set_value(*value_8);
+                }
+            }
+        }
+        let mut buffer = Vec::new();
+        capnp::serialize::write_message(&mut buffer, &capnp_msg)
+            .map_err(|source| {
+                let context = String::from("fixtures poll optional_service");
+                crate::Error::Serialization(format!("{}: {}", context, source))
+            })?;
+        peppylib::Payload::from(buffer)
+    })
+}
+
+
+================================================================
+Fixture :: harness
+================================================================
+//!Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with [`Harness::start`] (or [`Harness::start_with`] for parameter/slot overrides); tear down with [`Harness::shutdown`].
+/// Wire identity of the fixture caller/observer session.
+pub const FIXTURE_CORE_NODE: &str = "fixture-core";
+pub const FIXTURE_INSTANCE_ID: &str = "fixture-observer";
+/// The node's manifest identity, baked at sync time.
+pub const NODE_NAME: &str = "optional_node";
+pub const NODE_TAG: &str = "v1";
+/// The node's `peppy.json5`, resolved relative to the generated
+/// crate's manifest (always `<node>/.peppy/libs/peppygen`).
+pub const PEPPY_CONFIG_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"), "/../../../peppy.json5"
+);
+/// One mock peer of a multi pairing slot, as [`Config`] names it:
+/// its instance id and the copy it belongs to, `None` outside a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerMemberSpec {
+    pub instance_id: String,
+    pub copy: Option<String>,
+}
+/// Optional overrides for [`Harness::start_with`].
+pub struct Config {
+    /// Typed parameters for the node; `None` uses the schema
+    /// defaults (an error at boot if a required parameter has none).
+    pub parameters: Option<crate::Parameters>,
+    /// Explicit node instance id; `None` generates a unique one.
+    pub instance_id: Option<String>,
+    /// Which clock the node boots on, the test-side spelling of a
+    /// deployment's `framework.clock`.
+    ///
+    /// `Wall` (the default) reads OS wall time, which the harness
+    /// clock ticks like a daemon. `Consumer` binds the node to the
+    /// harness's simulated domain, where `peppygen::clock::now_ns`
+    /// reads no time until the test advances it with
+    /// [`Harness::clock`]'s `tick`. `Publisher` makes the node the
+    /// instance supplying that domain: it publishes its own instants
+    /// and the test reads them back with
+    /// `peppylib::clock::subscribe(harness.node_runner(),
+    /// peppylib::messaging::TopicBuffer::KeepLatest)`, which keeps
+    /// the newest ticks and never holds up the node's session when
+    /// the test reads late.
+    pub clock: peppylib::testing::HarnessClock,
+}
+#[allow(clippy::derivable_impls)]
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            parameters: None,
+            instance_id: None,
+            clock: peppylib::testing::HarnessClock::Wall,
+        }
+    }
+}
+/// Every started mock, one field per link. Returned alongside the
+/// harness so a test can consume an individual mock (`stop()` is
+/// producer-loss) without giving up the harness.
+pub struct Mocks {
+    pub deps: DepMocks,
+    pub pairings: PairingMocks,
+    pub observed: ObservedMocks,
+}
+pub struct DepMocks {
+    pub optional_link: crate::mock::deps::optional_link::Mock,
+}
+pub struct PairingMocks {}
+pub struct ObservedMocks {}
+/// Typed subscriptions to the node's emitted topics, opened before
+/// the node booted (so its very first publish is captured). Each
+/// keeps the newest messages the test has not read and never holds
+/// up the harness's session.
+pub struct Emitted {}
+pub struct Harness {
+    core: peppylib::testing::HarnessCore,
+    /// Observation subscriptions to the node's own emissions.
+    pub emitted: Emitted,
+    /// The daemon-clock stand-in serving `peppylib`'s
+    /// `clock::synchronize` and the `clock` topic, in the shape
+    /// `Config::clock` asked for. The service answers wall time in
+    /// every mode (skewable via `set_offset_ns`); `tick` drives the
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the instance's
+    /// clock has read the tick.
+    pub clock: peppylib::testing::MockClock,
+    session: peppylib::MessengerHandle,
+    router: Option<peppylib::testing::EphemeralRouter>,
+    instance_id: String,
+}
+impl Harness {
+    /// Boots the full fixture under default configuration. `setup`
+    /// is the node's real entry point (the exact closure shape
+    /// `NodeBuilder::run` takes), spawned only after every readiness
+    /// barrier passed.
+    pub async fn start<F, Fut>(setup: F) -> crate::Result<(Self, Mocks)>
+    where
+        F: FnOnce(crate::Parameters, std::sync::Arc<crate::NodeRunner>) -> Fut,
+        Fut: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        Self::start_with(Config::default(), setup).await
+    }
+    /// [`Harness::start`] with parameter / slot overrides.
+    #[allow(clippy::vec_init_then_push)]
+    pub async fn start_with<F, Fut>(
+        config: Config,
+        setup: F,
+    ) -> crate::Result<(Self, Mocks)>
+    where
+        F: FnOnce(crate::Parameters, std::sync::Arc<crate::NodeRunner>) -> Fut,
+        Fut: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        let router = peppylib::testing::EphemeralRouter::start().await?;
+        let instance_id = config
+            .instance_id
+            .clone()
+            .unwrap_or_else(peppylib::testing::unique_test_instance_id);
+        let optional_link = crate::mock::deps::optional_link::Mock::start(&router)
+            .await?;
+        let session = router.connect().await?;
+        let mut clock = peppylib::testing::MockClock::start(
+                &session,
+                peppylib::testing::STANDALONE_CORE_NODE,
+                peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
+                config.clock,
+            )
+            .await?;
+        let mut standalone = peppylib::runtime::StandaloneConfig::new()
+            .with_messaging(router.host(), router.port())
+            .with_instance_id(instance_id.clone())
+            .with_clock(clock.binding()?);
+        if let Some(parameters) = &config.parameters {
+            standalone = standalone.with_parameters(parameters);
+        }
+        standalone = standalone
+            .with_bound_producer(
+                "optional_link",
+                crate::mock::deps::optional_link::MOCK_CORE_NODE,
+                crate::mock::deps::optional_link::MOCK_INSTANCE_ID,
+            );
+        let publisher_readiness: Vec<peppylib::testing::PublisherReadiness> = Vec::new();
+        let mut service_readiness: Vec<peppylib::testing::ServiceReadiness> = Vec::new();
+        service_readiness.push(clock.readiness()?);
+        service_readiness
+            .push(peppylib::testing::ServiceReadiness {
+                target: peppylib::messaging::SenderTarget::node(
+                    "optional_producer",
+                    "v1",
+                )?,
+                name: "optional_service".to_string(),
+                producer: crate::mock::deps::optional_link::producer_ref_for(
+                    crate::mock::deps::optional_link::MOCK_INSTANCE_ID,
+                ),
+                kind: peppylib::testing::ServiceReadinessKind::Service,
+            });
+        let core = peppylib::testing::HarnessCore::start::<
+            crate::Parameters,
+            _,
+            _,
+        >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
+            .await?;
+        clock.attach(core.node_runner()).await?;
+        let harness = Harness {
+            core,
+            emitted: Emitted {},
+            clock,
+            session,
+            router: Some(router),
+            instance_id,
+        };
+        let mocks = Mocks {
+            deps: DepMocks { optional_link },
+            pairings: PairingMocks {},
+            observed: ObservedMocks {},
+        };
+        Ok((harness, mocks))
+    }
+    /// The running node, for calling its runtime surface directly.
+    pub fn node_runner(&self) -> &std::sync::Arc<crate::NodeRunner> {
+        self.core.node_runner()
+    }
+    /// The fixture caller/observer session (not the node's).
+    pub fn session(&self) -> &peppylib::MessengerHandle {
+        &self.session
+    }
+    /// The node-under-test's instance id.
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+    /// The node-under-test's wire identity.
+    pub fn node_producer_ref(&self) -> peppylib::messaging::ProducerRef {
+        peppylib::messaging::ProducerRef::new(
+            self.core.bound_core_node(),
+            &self.instance_id,
+        )
+    }
+    /// Whether the node's `setup` has returned.
+    pub fn setup_finished(&self) -> bool {
+        self.core.setup_finished()
+    }
+    /// Tears the fixture down in lifecycle order: node convergence
+    /// (cancel → bounded setup await → shutdown hooks, propagating a
+    /// setup error or the failure that ended the node), then the
+    /// clock stand-in, then the fixture session, then the router.
+    pub async fn shutdown(self) -> crate::Result<()> {
+        let Harness { core, clock, session, router, .. } = self;
+        let result = core.shutdown().await;
+        drop(clock);
+        drop(session);
+        if let Some(router) = router {
+            router.shutdown().await?;
+        }
+        result
+    }
+}
+
+
+================================================================
+CapnpSchema :: optional_service_message (key optional_service, module optional_service_message)
+================================================================
+@0x98849218fef51bf1;
+
+struct OptionalServiceMessage {
+  armed @0 :OptionalBool;
+  maxEffort @1 :OptionalFloat64;
+  pose @2 :PoseStruct;
+  samples @3 :List(SamplesStruct);
+
+  struct PoseStruct {
+    yaw @0 :OptionalFloat64;
+  }
+  struct SamplesStruct {
+    attempts @0 :OptionalUInt32;
+  }
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
+
+================================================================
+CapnpSchema :: poll_optional_producer_optional_service_message (key poll_optional_producer_optional_service, module optional_service_message)
+================================================================
+@0xe8b828564af4b3a5;
+
+struct OptionalServiceMessage {
+  armed @0 :OptionalBool;
+  maxEffort @1 :OptionalFloat64;
+  pose @2 :PoseStruct;
+  samples @3 :List(SamplesStruct);
+
+  struct PoseStruct {
+    yaw @0 :OptionalFloat64;
+  }
+  struct SamplesStruct {
+    attempts @0 :OptionalUInt32;
+  }
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+
+

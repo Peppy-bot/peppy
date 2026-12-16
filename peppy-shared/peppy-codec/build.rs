@@ -5,19 +5,18 @@
 //! (`peppy-config-model/tools`), the binary of the target, not of the build
 //! host: it runs where the crate runs.
 //!
-//! The fixture schemas under `tests/fixtures` become typed Cap'n Proto
-//! accessors, the "generated codec" that the typed round-trip test holds the
-//! run-time codec against. The schemas are the renderer's output for the
-//! fixture formats, as `tests/schema_golden.rs` pins. A copy of the crate
-//! that peppy deploys into a node has no `tests` directory, and compiles no
-//! fixture.
+//! The fixture schemas under `tests/fixtures`, each `.capnp` file there,
+//! become typed Cap'n Proto accessors, the "generated codec" that the typed
+//! round-trip test holds the run-time codec against. The schemas are the
+//! renderer's output for the fixture formats beside them, as
+//! `tests/schema_golden.rs` pins. A copy of the crate that peppy deploys into
+//! a node has no `tests` directory, and compiles no fixture.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const FIXTURES_DIR: &str = "tests/fixtures";
-const FIXTURES: &[&str] = &["everything", "frame"];
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
@@ -53,8 +52,22 @@ fn compile_fixtures(out_dir: &Path) {
         .capnp_executable(capnp)
         .src_prefix(FIXTURES_DIR)
         .output_path(out_dir);
-    for fixture in FIXTURES {
-        command.file(format!("{FIXTURES_DIR}/{fixture}.capnp"));
+    for schema in fixture_schemas() {
+        command.file(schema);
     }
     command.run().expect("the fixture schemas compile");
+}
+
+/// Each `.capnp` file under [`FIXTURES_DIR`], in the order of its name.
+fn fixture_schemas() -> Vec<PathBuf> {
+    let mut schemas: Vec<PathBuf> = fs::read_dir(FIXTURES_DIR)
+        .expect("the fixture directory is readable")
+        .map(|entry| entry.expect("the fixture directory lists").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "capnp")
+        })
+        .collect();
+    schemas.sort();
+    schemas
 }

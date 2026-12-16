@@ -5,25 +5,27 @@
 //! type-erased topic, service and action clients of `peppy-codec`, each
 //! converting with a codec laid out from the contract's message formats.
 //!
-//! Every shape a message format can take crosses the wire in both
-//! directions through `echo_everything`: the runtime encodes the fixture
-//! JSON into the request, the generated handler decodes it into its typed
-//! structs and serialises it back as the response, and the runtime decodes
-//! that. The response must decode to the fixture and re-encode to the very
-//! bytes the runtime sent, which is only possible when both sides agree on
-//! every field's layout and value. A generated publisher then drives a
-//! camera-sized frame to the runtime's subscription, and the runtime walks
-//! the `count` action through admission, feedback, completion, cancellation
-//! with its reason, a refusal and a failure with a kind of the contract.
-//! The `busy` service answers with an error reply of a kind of the
-//! contract, and the `ping` service answers two calls with no deadline, the
-//! second sent right after the first reply.
+//! Every shape a message format can take crosses the wire in both directions
+//! through `echo_everything`, and every optional scalar through
+//! `echo_optional_scalars`, present, present at zero and absent: the runtime
+//! encodes the fixture JSON into the request, the generated handler decodes it
+//! into its typed structs and encodes them back as the response. The response
+//! bytes must be the request bytes, so the generated accessors and the runtime
+//! codec write the same bytes for the same values, and decode the bytes of each
+//! other to the same values. A generated publisher then drives a camera-sized
+//! frame to the runtime's subscription, and the runtime walks the `count`
+//! action through admission, feedback, completion, cancellation with its
+//! reason, a refusal and a failure with a kind of the contract. The `busy`
+//! service answers with an error reply of a kind of the contract, and the
+//! `ping` service answers two calls with no deadline, the second sent right
+//! after the first reply.
 
 use crate::helpers::{
-    DEFAULT_WAIT_TIMEOUT, SHUTDOWN_SENDER_INSTANCE_ID, STUB_NODE_CONFIG, TEST_CORE_NODE,
-    assert_exited_successfully, compile_project, generate_node_project, init_cargo_user_node,
-    save_runtime_config, send_shutdown, spawn_cargo_run, test_node_runtime_config,
-    test_wait_context, wait_for_child, wait_for_health_service_reachable_or_exit,
+    DEFAULT_WAIT_TIMEOUT, OPTIONAL_SCALARS_FORMAT, OPTIONAL_SCALARS_VALUES,
+    SHUTDOWN_SENDER_INSTANCE_ID, STUB_NODE_CONFIG, TEST_CORE_NODE, assert_exited_successfully,
+    compile_project, generate_node_project, init_cargo_user_node, save_runtime_config,
+    send_shutdown, spawn_cargo_run, test_node_runtime_config, test_wait_context, wait_for_child,
+    wait_for_health_service_reachable_or_exit,
 };
 use config::consts::RUNTIME_CONFIG_VAR_NAME;
 use config::failure_kind::MemberSection;
@@ -38,9 +40,11 @@ use peppy_codec::consumer::{
 };
 use peppy_codec::contract::PeppyContractParser;
 use peppy_codec::value::bytes_to_base64;
+use peppylib::Payload;
 use peppylib::config::QoSProfile;
 use peppylib::messaging::{
     BoundSetState, CancelState, DEFAULT_FEEDBACK_BOUND, ProducerRef, SenderTarget,
+    ServiceMessenger, ServiceTarget,
 };
 use peppylib::runtime::{CancellationToken, subscribe_bound_set_with_watch};
 use serde_json::{Value, json};
@@ -97,6 +101,12 @@ fn fixture_contract() -> String {
                     request_message_format: {EVERYTHING_FORMAT},
                     response_message_format: {EVERYTHING_FORMAT},
                 }},
+                {{
+                    name: "echo_optional_scalars",
+                    description: "A test service.",
+                    request_message_format: {OPTIONAL_SCALARS_FORMAT},
+                    response_message_format: {OPTIONAL_SCALARS_FORMAT},
+                }},
                 {{ name: "ping", description: "A test service." }},
                 {{ name: "busy", description: "A test service.", failure_kinds: ["busy"] }},
             ],
@@ -115,19 +125,19 @@ fn fixture_contract() -> String {
     )
 }
 
-/// The generated provider. `echo_everything` moves every field of the
-/// decoded request into the response; `busy` answers every request with an
-/// error reply of the kind `busy`; `count` walks `steps` feedback messages
-/// to completion (noting the label, upper-cased when the goal's nested
-/// `options` ask for it), parks goals of 100000 or more steps on the cancel
-/// signal and ends them cancelled with the reason of its cause, refuses a
-/// goal of zero steps with the kind `no_steps`, and fails a goal of 13
-/// steps with the kind `unlucky`; `frame` publishes one camera-sized rgb8
+/// The generated provider. `echo_everything` and `echo_optional_scalars` move
+/// every field of the decoded request into the response; `busy` answers every
+/// request with an error reply of the kind `busy`; `count` walks `steps`
+/// feedback messages to completion (noting the label, upper-cased when the
+/// goal's nested `options` ask for it), parks goals of 100000 or more steps on
+/// the cancel signal and ends them cancelled with the reason of its cause,
+/// refuses a goal of zero steps with the kind `no_steps`, and fails a goal of
+/// 13 steps with the kind `unlucky`; `frame` publishes one camera-sized rgb8
 /// frame every 100 ms.
 const STUB_MAIN: &str = r#"
 use peppygen::emitted_topics::codec_impl::frame;
 use peppygen::exposed_actions::codec_impl::count;
-use peppygen::exposed_services::codec_impl::{busy, echo_everything, ping};
+use peppygen::exposed_services::codec_impl::{busy, echo_everything, echo_optional_scalars, ping};
 use peppygen::{NodeBuilder, Result};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -194,6 +204,60 @@ fn echo(data: echo_everything::RequestData) -> echo_everything::Response {
     }
 }
 
+fn echo_optional(data: echo_optional_scalars::RequestData) -> echo_optional_scalars::Response {
+    use echo_optional_scalars::{
+        Response, ResponseMaybePose, ResponseMaybeTrack, ResponseMaybeTrackPointsItem,
+        ResponseOptionalFloat64, ResponsePose, ResponsePoseOptionalBool, ResponseSamplesItem,
+    };
+    Response {
+        label: data.label,
+        flag: data.flag,
+        tiny: data.tiny,
+        small: data.small,
+        medium: data.medium,
+        big: data.big,
+        tiny_signed: data.tiny_signed,
+        small_signed: data.small_signed,
+        medium_signed: data.medium_signed,
+        big_signed: data.big_signed,
+        ratio: data.ratio,
+        precise: data.precise,
+        pose: ResponsePose {
+            x_m: data.pose.x_m,
+            yaw: data.pose.yaw,
+            armed: data.pose.armed,
+            optional_bool: ResponsePoseOptionalBool {
+                value: data.pose.optional_bool.value,
+            },
+        },
+        samples: data
+            .samples
+            .into_iter()
+            .map(|sample| ResponseSamplesItem {
+                value: sample.value,
+                attempts: sample.attempts,
+            })
+            .collect(),
+        maybe_pose: data.maybe_pose.map(|pose| ResponseMaybePose {
+            yaw: pose.yaw,
+            armed: pose.armed,
+        }),
+        maybe_track: data.maybe_track.map(|track| ResponseMaybeTrack {
+            points: track
+                .points
+                .into_iter()
+                .map(|point| ResponseMaybeTrackPointsItem {
+                    x_m: point.x_m,
+                    attempts: point.attempts,
+                })
+                .collect(),
+        }),
+        optional_float64: ResponseOptionalFloat64 {
+            value: data.optional_float64.value,
+        },
+    }
+}
+
 fn main() -> Result<()> {
     NodeBuilder::new().run(|_parameters: peppygen::Parameters, node_runner| async move {
         let runner = node_runner.clone();
@@ -201,6 +265,14 @@ fn main() -> Result<()> {
             echo_everything::handle_requests(&runner, |request| Ok(echo(request.data)))
                 .await
                 .expect("serve echo_everything");
+        });
+        let runner = node_runner.clone();
+        tokio::spawn(async move {
+            echo_optional_scalars::handle_requests(&runner, |request| {
+                Ok(echo_optional(request.data))
+            })
+            .await
+            .expect("serve echo_optional_scalars");
         });
         let runner = node_runner.clone();
         tokio::spawn(async move {
@@ -326,37 +398,45 @@ async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("{what} did not happen within {DEFAULT_WAIT_TIMEOUT:?}"))
 }
 
-/// Calls `echo_everything` with `value` and proves the round trip: the
-/// generated side decoded every field the runtime encoded, and re-encoded
-/// them to the bytes the runtime produces for the same JSON.
+/// Calls the echo service `member` with the bytes that `codec` encodes for
+/// `value` and proves that the generated handler writes the same bytes: it
+/// decodes the request into its typed structs, and the response it encodes
+/// from them is byte for byte the request, which `codec` decodes back to
+/// `value`.
 async fn assert_echo_round_trips(
-    client: &ServiceClient,
     messenger: &peppylib::MessengerHandle,
     identity: &ConsumerIdentity,
+    member: &str,
     codec: &MessageCodec,
     value: &Value,
 ) {
-    let echoed = bounded(
-        "echo_everything answers",
-        client.call(
+    let request = codec.encode(value).expect("the fixture encodes");
+    let producer = ProducerRef::new(TEST_CORE_NODE, STUB_INSTANCE_ID);
+    let response = bounded(
+        "the echo answers",
+        ServiceMessenger::poll(
             messenger,
-            identity,
-            &binding("echo_everything"),
-            &ProducerRef::new(TEST_CORE_NODE, STUB_INSTANCE_ID),
-            value,
+            &identity.core_node,
+            &identity.instance_id,
+            binding(member).target,
+            member,
+            ServiceTarget::Producer(&producer),
+            Payload::from(request.clone()),
             CALL_DEADLINE,
         ),
     )
     .await
-    .expect("echo_everything succeeds");
+    .unwrap_or_else(|error| panic!("{member} succeeds: {error:?}"));
+    let echoed = response.payload_bytes();
     assert_eq!(
-        &echoed, value,
-        "the generated handler decoded and re-encoded every field"
+        echoed.as_ref(),
+        request.as_slice(),
+        "the generated handler of {member} writes the bytes the runtime codec wrote for {value}"
     );
     assert_eq!(
-        codec.encode(&echoed).expect("the echo re-encodes"),
-        codec.encode(value).expect("the fixture encodes"),
-        "the echo re-encodes to the bytes the runtime sent"
+        codec.decode(echoed.as_ref()).expect("the echo decodes"),
+        *value,
+        "the runtime codec reads the bytes of the generated handler of {member} back"
     );
 }
 
@@ -413,17 +493,31 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
     };
     let producer = ProducerRef::new(TEST_CORE_NODE, STUB_INSTANCE_ID);
 
-    // --- Every shape, both directions, through the echo service.
+    // --- Every shape, both directions, through the echo services.
     let everything = codec("echo_everything", EVERYTHING_FORMAT);
-    let echo = ServiceClient::new(
-        Some(everything.clone()),
-        Some(everything.clone()),
-        member_kinds(MemberSection::Service, "echo_everything"),
-    );
-    let full: Value = serde_json::from_str(EVERYTHING_FULL).expect("fixture json");
-    let minimal: Value = serde_json::from_str(EVERYTHING_MINIMAL).expect("fixture json");
-    assert_echo_round_trips(&echo, &messenger, &identity, &everything, &full).await;
-    assert_echo_round_trips(&echo, &messenger, &identity, &everything, &minimal).await;
+    for fixture in [EVERYTHING_FULL, EVERYTHING_MINIMAL] {
+        let value: Value = serde_json::from_str(fixture).expect("fixture json");
+        assert_echo_round_trips(
+            &messenger,
+            &identity,
+            "echo_everything",
+            &everything,
+            &value,
+        )
+        .await;
+    }
+    let optional_scalars = codec("echo_optional_scalars", OPTIONAL_SCALARS_FORMAT);
+    for fixture in OPTIONAL_SCALARS_VALUES {
+        let value: Value = serde_json::from_str(fixture).expect("fixture json");
+        assert_echo_round_trips(
+            &messenger,
+            &identity,
+            "echo_optional_scalars",
+            &optional_scalars,
+            &value,
+        )
+        .await;
+    }
 
     // A member without formats carries nothing either way.
     let ping = ServiceClient::new(None, None, member_kinds(MemberSection::Service, "ping"));

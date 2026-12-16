@@ -36,6 +36,22 @@ pub(crate) const EMITTED: &str = r#"
 }
 "#;
 
+/// An optional scalar at each depth a renderer reads and writes: a boolean
+/// and a number at the root, and a number in a nested object and in the object
+/// items of an array. The codec's fixture holds every scalar type, and the
+/// wire tests of both languages carry it.
+pub(crate) const OPTIONAL_SCALARS_REQUEST: &str = r#"
+{
+  armed: { $type: "bool", $optional: true },
+  max_effort: { $type: "f64", $optional: true },
+  pose: { $type: "object", yaw: { $type: "f64", $optional: true } },
+  samples: {
+    $type: "array",
+    $items: { $type: "object", attempts: { $type: "u32", $optional: true } }
+  }
+}
+"#;
+
 pub(crate) const EMITTED_NO_FORMAT: &str = r#"
 {
   name: "heartbeat",
@@ -379,6 +395,26 @@ pub(crate) fn register_bodyless_dependency(generator: &mut impl LanguageGenerato
             },
             &dependency,
         )
+        .unwrap();
+}
+
+/// Registers a service whose request is [`OPTIONAL_SCALARS_REQUEST`], exposed
+/// and consumed: the one side reads the request and the other writes it.
+pub(crate) fn register_optional_scalar_services(generator: &mut impl LanguageGenerator) {
+    let request = || -> MessageFormat { parse(OPTIONAL_SCALARS_REQUEST) };
+
+    let mut service: NativeExposedService = parse(EXPOSED_SERVICE_REQUEST_ONLY);
+    service.name = "optional_service".to_string();
+    service.request_message_format = Some(request());
+    generator.add_exposed_service(&service, None).unwrap();
+
+    let dependency =
+        DependencyContext::native("optional_producer", "v1", "optional_link", Cardinality::One);
+    let mut service: ConsumedService = parse(CONSUMED_SERVICE);
+    service.link_id = "optional_link".to_string();
+    service.name = "optional_service".to_string();
+    generator
+        .add_consumed_service(&service, &request(), &MessageFormat::default(), &dependency)
         .unwrap();
 }
 

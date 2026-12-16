@@ -8147,3 +8147,736 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
         await router.shutdown()
         raise
 
+================================================================
+ExposedService :: optional_service
+================================================================
+from dataclasses import dataclass
+from enum import Enum
+from functools import lru_cache
+from importlib.resources import files
+from typing import Callable
+from typing import Optional
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _optional_service_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "optional_service_request_message.capnp"))
+
+@dataclass
+class RequestDataPose:
+    yaw: Optional[float]
+
+@dataclass
+class RequestDataSamplesItem:
+    attempts: Optional[int]
+
+@dataclass
+class RequestData:
+    armed: Optional[bool]
+    max_effort: Optional[float]
+    pose: RequestDataPose
+    samples: list[RequestDataSamplesItem]
+
+@dataclass
+class Request:
+    instance_id: str
+    core_node: str
+    data: RequestData
+
+SERVICE_NAME = "optional_service"
+
+class FailureKind(str, Enum):
+    """A failure kind of this member: a kind of peppy, or a kind of its contract that it lists."""
+
+    ATTEMPT_FAILED = "attempt_failed"
+    "The attempt gave no result"
+    TIMEOUT = "timeout"
+    "The bound of the provider passed"
+    PRECONDITION_FAILED = "precondition_failed"
+    "A precondition failed"
+    RESOURCE_UNAVAILABLE = "resource_unavailable"
+    "A robot, limb or host is gone"
+    REJECTED = "rejected"
+    "The provider refused the goal, and no other kind says why"
+
+
+class Failure(peppylib.FailureError):
+    """Why this member refused or failed a goal, or gave an error reply.
+
+    A kind that this member declares, and a message for a person. The
+    constructor raises ValueError for any other kind, with the message in
+    its text, and TypeError for a message that is not a str. A service
+    handler raises or returns it to give an error reply of its kind.
+    """
+
+    kind: FailureKind
+    message: str
+
+    def __init__(self, kind: FailureKind | str, message: str) -> None:
+        if not isinstance(message, str):
+            raise TypeError(f"the message of a failure of {SERVICE_NAME} is a str, not {type(message).__name__}")
+        try:
+            parsed = FailureKind(kind)
+        except ValueError:
+            raise ValueError(f"{kind!r} is not a failure kind of {SERVICE_NAME} (message: {message!r})") from None
+        super().__init__(parsed.value, message)
+        self.kind = parsed
+        self.message = message
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Failure):
+            return NotImplemented
+        return self.kind is other.kind and self.message == other.message
+
+    def __hash__(self) -> int:
+        return hash((self.kind, self.message))
+
+    def __repr__(self) -> str:
+        return f"Failure({self.kind!r}, {self.message!r})"
+
+    def __str__(self) -> str:
+        return f"{self.kind.value}: {self.message}"
+
+
+def _deserialize_request(payload: bytes) -> RequestData:
+    with _optional_service_request_message_capnp().OptionalServiceRequestMessage.from_bytes(payload) as capnp_msg:
+        if capnp_msg._has("armed"):
+            armed_0 = capnp_msg.armed.value
+        else:
+            armed_0 = None
+        if capnp_msg._has("maxEffort"):
+            max_effort_1 = capnp_msg.maxEffort.value
+        else:
+            max_effort_1 = None
+        reader_2 = capnp_msg.pose
+        if reader_2._has("yaw"):
+            yaw_3 = reader_2.yaw.value
+        else:
+            yaw_3 = None
+        pose_4 = RequestDataPose(yaw=yaw_3)
+        list_5 = capnp_msg.samples
+        samples_6 = []
+        for elem_7 in list_5:
+            if elem_7._has("attempts"):
+                attempts_8 = elem_7.attempts.value
+            else:
+                attempts_8 = None
+            samples_6.append(RequestDataSamplesItem(attempts=attempts_8))
+        return RequestData(armed=armed_0, max_effort=max_effort_1, pose=pose_4, samples=samples_6)
+
+async def _handle_request_payload(payload: bytes, handler: Callable[[Request], Failure | None], core_node: str, instance_id: str) -> bytes:
+    try:
+        request_data = _deserialize_request(payload)
+    except (ValueError, capnp.KjException) as error:
+        raise Failure(FailureKind.REJECTED, f"request does not decode: {error}") from None
+    request = Request(instance_id=instance_id, core_node=core_node, data=request_data)
+    try:
+        response = handler(request)
+        if hasattr(response, "__await__"):
+            response = await response
+    except peppylib.FailureError as error:
+        raise Failure(*error.args) from error
+    if isinstance(response, peppylib.FailureError):
+        raise Failure(*response.args) from None
+    return b""
+
+async def handle_requests(node_runner: peppylib.NodeRunner, handler: Callable[[Request], Failure | None]) -> None:
+    """Answers each request of this service with `handler`.
+
+    The service listens once and serves until its request stream ends, so it
+    stays reachable between two requests. The response of the handler is a
+    success. A `Failure` that it raises or returns gives the caller an error
+    reply of its kind. So does any `peppylib.FailureError`, such as the
+    `Failure` of another member, when this member declares its kind. A request
+    that does not decode gets an error reply of the kind `rejected`, and any
+    other exception, or a kind that this member does not declare, one of the
+    kind `attempt_failed`. A reply that does not reach its caller is logged,
+    and the service answers the next request. Returns when the request stream
+    ends. Raises when the service cannot listen.
+    """
+    endpoint = await peppylib.ServiceMessenger.listen(
+        node_runner.messenger(),
+        node_runner.bound_core_node(),
+        node_runner.bound_instance_id(),
+        peppylib.SenderTarget.node(node_runner.node_name(), node_runner.node_tag()),
+        SERVICE_NAME,
+    )
+    async def _on_request(request_context):
+        message = request_context.message
+        payload = message.payload
+        core_node = message.core_node
+        instance_id = message.instance_id
+        return await _handle_request_payload(payload, handler, core_node, instance_id)
+    await endpoint.handle_requests(_on_request)
+
+================================================================
+ConsumedService :: optional_link/optional_service
+================================================================
+from dataclasses import dataclass
+from enum import Enum
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _poll_optional_producer_optional_service_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_message.capnp"))
+
+NODE_NAME = "optional_producer"
+SERVICE_NAME = "optional_service"
+LINK_ID = "optional_link"
+
+class FailureKind(str, Enum):
+    """A failure kind of this member: a kind of peppy, or a kind of its contract that it lists."""
+
+    ATTEMPT_FAILED = "attempt_failed"
+    "The attempt gave no result"
+    TIMEOUT = "timeout"
+    "The bound of the provider passed"
+    PRECONDITION_FAILED = "precondition_failed"
+    "A precondition failed"
+    RESOURCE_UNAVAILABLE = "resource_unavailable"
+    "A robot, limb or host is gone"
+    REJECTED = "rejected"
+    "The provider refused the goal, and no other kind says why"
+
+
+class Failure(peppylib.FailureError):
+    """Why this member refused or failed a goal, or gave an error reply.
+
+    A kind that this member declares, and a message for a person. The
+    constructor raises ValueError for any other kind, with the message in
+    its text, and TypeError for a message that is not a str. A service
+    handler raises or returns it to give an error reply of its kind.
+    """
+
+    kind: FailureKind
+    message: str
+
+    def __init__(self, kind: FailureKind | str, message: str) -> None:
+        if not isinstance(message, str):
+            raise TypeError(f"the message of a failure of {SERVICE_NAME} is a str, not {type(message).__name__}")
+        try:
+            parsed = FailureKind(kind)
+        except ValueError:
+            raise ValueError(f"{kind!r} is not a failure kind of {SERVICE_NAME} (message: {message!r})") from None
+        super().__init__(parsed.value, message)
+        self.kind = parsed
+        self.message = message
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Failure):
+            return NotImplemented
+        return self.kind is other.kind and self.message == other.message
+
+    def __hash__(self) -> int:
+        return hash((self.kind, self.message))
+
+    def __repr__(self) -> str:
+        return f"Failure({self.kind!r}, {self.message!r})"
+
+    def __str__(self) -> str:
+        return f"{self.kind.value}: {self.message}"
+
+@dataclass
+class RequestPose:
+    yaw: Optional[float]
+
+@dataclass
+class RequestSamplesItem:
+    attempts: Optional[int]
+
+@dataclass
+class Request:
+    armed: Optional[bool]
+    max_effort: Optional[float]
+    pose: RequestPose
+    samples: list[RequestSamplesItem]
+
+
+
+def bound_producer(node_runner: peppylib.NodeRunner) -> peppylib.ProducerRef:
+    """The producer bound to this module's slot.
+
+    The binding is fixed when the node starts (no live discovery; a
+    producer disconnecting never rebinds it) and shared by every
+    generated module referencing this slot. This slot declares
+    cardinality `one`: launch validation resolved exactly one producer,
+    so the accessor is singular and infallible.
+    """
+    return node_runner.bound_producer("optional_link")
+
+async def poll(node_runner: peppylib.NodeRunner, target: peppylib.ProducerRef, request: Request, timeout: float) -> None:
+    """Polls this service on `target`, a member of the slot's bound set.
+
+    A target outside the set fails before anything reaches the wire. An
+    error reply of the provider raises this member's `Failure`, a
+    peppylib.FailureError; a kind that this member does not declare raises
+    ValueError.
+    This slot declares cardinality `one`: `target` is its sole bound
+    producer, returned by `bound_producer()`; the explicit parameter
+    keeps call sites uniform across cardinalities.
+    """
+    node_runner.ensure_target_bound(LINK_ID, target)
+    capnp_msg = _poll_optional_producer_optional_service_message_capnp().PollOptionalProducerOptionalServiceMessage.new_message()
+    if request.armed is not None:
+        capnp_msg.init("armed").value = request.armed
+    if request.max_effort is not None:
+        capnp_msg.init("maxEffort").value = request.max_effort
+    builder_0 = capnp_msg.init("pose")
+    if request.pose.yaw is not None:
+        builder_0.init("yaw").value = request.pose.yaw
+    list_1 = capnp_msg.init("samples", len(request.samples))
+    for i_1, elem_1 in enumerate(request.samples):
+        eb_1 = list_1[i_1]
+        if elem_1.attempts is not None:
+            eb_1.init("attempts").value = elem_1.attempts
+    request_payload = capnp_msg.to_bytes()
+    try:
+        await peppylib.ServiceMessenger.poll(
+            node_runner.messenger(),
+            node_runner.bound_core_node(),
+            node_runner.bound_instance_id(),
+            peppylib.SenderTarget.node(NODE_NAME, "v1"),
+            SERVICE_NAME,
+            target,
+            request_payload,
+            timeout,
+        )
+    except peppylib.FailureError as error:
+        raise Failure(*error.args) from None
+
+================================================================
+Mock :: deps/optional_link
+================================================================
+"""Mock producer for the `optional_link` dependency slot (generated; see `Mock`)."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.consumed_services.optional_link import optional_service as _optional_service
+from typing import List
+from typing import Optional
+from typing import Tuple
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+LINK_ID = "optional_link"
+MOCK_CORE_NODE = "mock-core"
+MOCK_INSTANCE_ID = "mock-optional_link"
+
+def producer_ref() -> peppylib.ProducerRef:
+    """The default mock's wire identity, as the harness seeds it."""
+    return producer_ref_for(MOCK_INSTANCE_ID)
+
+def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
+    """`producer_ref` under an explicit instance id (multi-instance slots)."""
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+
+OptionalServiceFailureKind = _optional_service.FailureKind
+OptionalServiceFailure = _optional_service.Failure
+
+@lru_cache(maxsize=1)
+def _poll_optional_producer_optional_service_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "poll_optional_producer_optional_service_message.capnp"))
+
+
+def _deserialize_optional_service_request(payload: bytes) -> _optional_service.Request:
+    with _poll_optional_producer_optional_service_message_capnp().PollOptionalProducerOptionalServiceMessage.from_bytes(payload) as capnp_msg:
+        if capnp_msg._has("armed"):
+            armed_0 = capnp_msg.armed.value
+        else:
+            armed_0 = None
+        if capnp_msg._has("maxEffort"):
+            max_effort_1 = capnp_msg.maxEffort.value
+        else:
+            max_effort_1 = None
+        reader_2 = capnp_msg.pose
+        if reader_2._has("yaw"):
+            yaw_3 = reader_2.yaw.value
+        else:
+            yaw_3 = None
+        pose_4 = _optional_service.RequestPose(yaw=yaw_3)
+        list_5 = capnp_msg.samples
+        samples_6 = []
+        for elem_7 in list_5:
+            if elem_7._has("attempts"):
+                attempts_8 = elem_7.attempts.value
+            else:
+                attempts_8 = None
+            samples_6.append(_optional_service.RequestSamplesItem(attempts=attempts_8))
+        return _optional_service.Request(armed=armed_0, max_effort=max_effort_1, pose=pose_4, samples=samples_6)
+
+OptionalServiceRequest = _optional_service.Request
+
+class OptionalServiceResponder:
+    """Answers exactly one parked request; consumed by use."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    async def respond(self) -> None:
+        """Sends the typed response for the parked request."""
+        await self._inner.respond(b"")
+
+    async def respond_failure(self, kind: _optional_service.FailureKind, message: str) -> None:
+        """Answers the parked request with an error reply.
+
+        A failure kind that this member declares and a message: raises
+        ValueError for any other kind.
+        """
+        failure = _optional_service.Failure(kind, message)
+        await self._inner.respond_failure(failure.kind.value, failure.message)
+
+class OptionalServiceService:
+    """Typed mock server for the consumed service `optional_service`: a background pump captures every request; scripted responses serve automatically, unscripted requests park for `next_request`."""
+
+    def __init__(self, core) -> None:
+        self._core = core
+
+    @classmethod
+    async def _listen(cls, session, instance_id):
+        core = await peppylib.testing.MockServiceCore.listen(
+            session,
+            MOCK_CORE_NODE,
+            instance_id,
+            peppylib.SenderTarget.node("optional_producer", "v1"),
+            "optional_service",
+        )
+        return cls(core)
+
+    async def next_request(self, timeout: float) -> Tuple[_optional_service.Request, OptionalServiceResponder]:
+        """The next unscripted request, decoded, with the responder the test must use to answer it. Errors after `timeout`."""
+        context, responder = await self._core.next_request(timeout)
+        request = _deserialize_optional_service_request(context.payload)
+        return request, OptionalServiceResponder(responder)
+
+    def enqueue_response(self) -> None:
+        """Enqueues one response to be served automatically to the next inbound request (FIFO across repeated calls); only unscripted requests park for `next_request`."""
+        self._core.enqueue_response(b"")
+
+    def captured(self) -> List[_optional_service.Request]:
+        """Every request received so far (scripted and manual alike), decoded, in arrival order."""
+        return [
+            _deserialize_optional_service_request(captured.payload)
+            for captured in self._core.captured()
+        ]
+
+    async def _close(self) -> None:
+        await self._core.close()
+
+class Mock:
+    """Mock producer for the `optional_link` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so `stop()` is a whole-producer loss."""
+
+    def __init__(self, session, optional_service) -> None:
+        self._session = session
+        self._stopped = False
+        self.optional_service = optional_service
+
+    @classmethod
+    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
+        if instance_id is None:
+            instance_id = MOCK_INSTANCE_ID
+        session = await router.connect()
+        optional_service = await OptionalServiceService._listen(session, instance_id)
+        return cls(session, optional_service)
+
+    async def stop(self) -> None:
+        """Simulates this producer dying mid-flight, deterministically: live action goals are disarmed (their eventual release emits no clean close), then every declaration and the session are released, dropping the liveliness tokens consumers latch on."""
+        if self._stopped:
+            return
+        self._stopped = True
+        await self.optional_service._close()
+        self.optional_service = None
+        self._session = None
+
+
+================================================================
+Fixture :: exposed_services/optional_service
+================================================================
+"""Identity-explicit caller for the node's exposed service `optional_service`: polls from the fixture session, pinned to the node under test, gating on reachability first (the fixture session is a fresh caller)."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.exposed_services import optional_service as _production
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+SERVICE_NAME = "optional_service"
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+
+FailureKind = _production.FailureKind
+Failure = _production.Failure
+
+@lru_cache(maxsize=1)
+def _optional_service_request_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "optional_service_request_message.capnp"))
+
+def _serialize_request(value: _production.RequestData) -> bytes:
+    capnp_msg = _optional_service_request_message_capnp().OptionalServiceRequestMessage.new_message()
+    if value.armed is not None:
+        capnp_msg.init("armed").value = value.armed
+    if value.max_effort is not None:
+        capnp_msg.init("maxEffort").value = value.max_effort
+    builder_0 = capnp_msg.init("pose")
+    if value.pose.yaw is not None:
+        builder_0.init("yaw").value = value.pose.yaw
+    list_1 = capnp_msg.init("samples", len(value.samples))
+    for i_1, elem_1 in enumerate(value.samples):
+        eb_1 = list_1[i_1]
+        if elem_1.attempts is not None:
+            eb_1.init("attempts").value = elem_1.attempts
+    return capnp_msg.to_bytes()
+
+RequestData = _production.RequestData
+
+async def poll(harness, request: _production.RequestData, timeout: float) -> None:
+    """Polls the node's exposed service `optional_service` once from the fixture session (a fresh, identity-explicit caller pinned to the node under test), gating on reachability first. `timeout` bounds the reachability gate and the poll individually. An error reply of the node raises the member's `Failure`."""
+    producer = harness.node_producer_ref()
+    await peppylib.testing.wait_service_reachable(
+        harness.session,
+        FIXTURE_CORE_NODE,
+        FIXTURE_INSTANCE_ID,
+        peppylib.SenderTarget.node("optional_node", "v1"),
+        SERVICE_NAME,
+        producer,
+        timeout,
+    )
+    try:
+        await peppylib.ServiceMessenger.poll(
+            harness.session,
+            FIXTURE_CORE_NODE,
+            FIXTURE_INSTANCE_ID,
+            peppylib.SenderTarget.node("optional_node", "v1"),
+            SERVICE_NAME,
+            producer,
+            _serialize_request(request),
+            timeout,
+        )
+    except peppylib.FailureError as error:
+        raise Failure(*error.args) from None
+    return None
+
+================================================================
+Fixture :: harness
+================================================================
+"""Generated test harness: ephemeral router + started mocks + seeded StandaloneConfig + the node running in-process behind the readiness barriers. Construct with `start(...)`."""
+
+from peppygen import parameters as _parameters
+from peppygen.mock.deps import optional_link as _dep_optional_link
+import os
+import peppylib
+import peppylib.testing
+
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+NODE_NAME = "optional_node"
+NODE_TAG = "v1"
+_NODE_CONFIG_FILE = "peppy.json5"
+_SYNC_TIME_NODE_DIR = "<NODE_DIR>"
+_DEFAULT_PARAMETERS = {}
+
+def _hydrate_parameters(parameters):
+    """The typed Parameters `setup` receives: the caller's override
+    verbatim, or the schema defaults hydrated the way `NodeBuilder().run`
+    would hydrate them."""
+    if parameters is not None:
+        return parameters
+    if _DEFAULT_PARAMETERS is None:
+        return None
+    return _parameters.Parameters.from_dict(_DEFAULT_PARAMETERS)
+
+class DepMocks:
+    """One attribute per mocked dependency slot."""
+
+    def __init__(self, optional_link) -> None:
+        self.optional_link = optional_link
+
+class PairingMocks:
+    """One attribute per mocked pairing slot."""
+
+class ObservedMocks:
+    """One attribute per mocked observer slot."""
+
+# Aggregates the three namespace classes above and tears the whole set down.
+# Node-invariant, so it lives in peppylib.testing; bound here under its
+# historical name so `harness.mocks`'s type stays importable from this module.
+Mocks = peppylib.testing.Mocks
+
+class Emitted:
+    """Typed subscriptions to the node's emitted topics, opened before the node booted (so its very first publish is captured). Each keeps the newest messages the test has not read and never holds up the harness's session."""
+
+class Harness:
+    """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
+
+    def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+        self._core = core
+        #: Every started mock, one attribute-group per namespace.
+        self.mocks = mocks
+        #: Observation subscriptions to the node's own emissions.
+        self.emitted = emitted
+        #: The daemon-clock stand-in serving `peppylib.clock.synchronize` and
+        #: the `clock` topic, in the shape the `clock` argument asked for. The
+        #: service answers wall time in every mode (skewable via
+        #: `set_offset_ns`); `await clock.tick(...)` drives the simulated domain,
+        #: is only accepted under `clock="consumer"`, and returns once the
+        #: instance's clock has read the tick.
+        self.clock = clock
+        #: The fixture caller/observer session (not the node's).
+        self.session = session
+        self._router = router
+        #: The node-under-test's instance id.
+        self.instance_id = instance_id
+
+    @property
+    def node_runner(self):
+        """The running node, for calling its runtime surface directly."""
+        return self._core.node_runner
+
+    def node_producer_ref(self) -> peppylib.ProducerRef:
+        """The node-under-test's wire identity."""
+        return peppylib.ProducerRef(self._core.bound_core_node(), self.instance_id)
+
+    def setup_finished(self) -> bool:
+        """Whether the node's `setup` has returned."""
+        return self._core.setup_finished()
+
+    async def shutdown(self) -> None:
+        """Tears the fixture down in lifecycle order: node convergence
+        (cancel -> bounded setup await -> shutdown hooks, propagating a setup
+        error or the failure that ended the node), then the clock stand-in, the
+        fixture session and the mocks, then the router."""
+        try:
+            await self._core.shutdown()
+        finally:
+            clock = self.clock
+            self.clock = None
+            if clock is not None:
+                await clock.close()
+            self.emitted = None
+            self.session = None
+            mocks = self.mocks
+            self.mocks = None
+            if mocks is not None:
+                await mocks.stop_all()
+            router = self._router
+            self._router = None
+            if router is not None:
+                await router.shutdown()
+
+class _HarnessStart:
+    """What `start` returns: awaitable (`harness = await start(...)`) and async context manager (`async with start(...) as harness:`, shutdown runs even when the test body fails)."""
+
+    def __init__(self, coro) -> None:
+        self._coro = coro
+        self._harness = None
+
+    def __await__(self):
+        return self._coro.__await__()
+
+    async def __aenter__(self) -> Harness:
+        self._harness = await self._coro
+        return self._harness
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        harness = self._harness
+        self._harness = None
+        if harness is not None:
+            await harness.shutdown()
+
+def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall"):
+    """Boots the full fixture: ephemeral router + started mocks + seeded
+    StandaloneConfig + the node running in-process behind the readiness
+    barriers. `setup` is the node's real entry point (the exact
+    `async def setup(params, node_runner)` shape `NodeBuilder().run`
+    takes), spawned only after every readiness barrier passed.
+
+    Usable both ways:
+
+        harness = await start(setup)   # then: await harness.shutdown()
+        async with start(setup) as harness: ...   # shutdown on exit
+
+    `parameters` is the typed `peppygen.parameters.Parameters` override
+    (`None` uses the schema defaults); `instance_id` overrides the unique
+    generated one; `node_dir` points at the directory holding the node's
+    peppy.json5 when neither the working directory nor the sync-time path
+    resolves it; `clock` is which clock the node boots on, the test-side
+    spelling of a deployment's `framework.clock`. `"wall"` (the default)
+    reads OS wall time, which the harness clock ticks like a daemon.
+    `"consumer"` binds the node to the harness's simulated domain, where
+    `peppygen.clock.now_ns` reads no time until the test advances it with
+    `await harness.clock.tick(...)`, which returns once the instance's clock
+    has read the tick. `"publisher"` makes the node the
+    instance supplying that domain: it publishes its own instants and the
+    test reads them back with
+    `peppylib.clock.subscribe(harness.node_runner, peppylib.TopicBuffer.KeepLatest)`,
+    which keeps the newest ticks and never holds up the node's session when the
+    test reads late.
+    """
+    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock))
+
+async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Harness:
+    node_dir = peppylib.testing.resolve_node_dir(node_dir, _SYNC_TIME_NODE_DIR, _NODE_CONFIG_FILE)
+    if instance_id is None:
+        instance_id = peppylib.testing.unique_test_instance_id()
+    router = await peppylib.testing.EphemeralRouter.start()
+    try:
+        dep_optional_link = await _dep_optional_link.Mock.start(router)
+        session = await router.connect()
+        # The daemon-clock stand-in lives on the fixture session under the
+        # standalone core-node identity, where the node's `synchronize` polls
+        # and its clock subscription listens.
+        clock = await peppylib.testing.MockClock.start(
+            session,
+            peppylib.testing.STANDALONE_CORE_NODE,
+            peppylib.testing.MOCK_CLOCK_INSTANCE_ID,
+            harness_clock,
+        )
+        standalone = (
+            peppylib.StandaloneConfig()
+            .with_messaging(router.host, router.port)
+            .with_instance_id(instance_id)
+            .with_clock(clock.binding())
+        )
+        if parameters is not None:
+            standalone = standalone.with_parameters(parameters)
+        standalone = standalone.with_bound_producer("optional_link", _dep_optional_link.MOCK_CORE_NODE, _dep_optional_link.MOCK_INSTANCE_ID)
+        publisher_readiness = []
+        service_readiness = [clock.readiness()]
+        service_readiness.append(peppylib.testing.ServiceReadiness(target=peppylib.SenderTarget.node("optional_producer", "v1"), name="optional_service", producer=_dep_optional_link.producer_ref_for(_dep_optional_link.MOCK_INSTANCE_ID), kind="service"))
+        core = await peppylib.testing.HarnessCore.start(
+            os.path.join(node_dir, _NODE_CONFIG_FILE),
+            standalone,
+            publisher_readiness,
+            setup,
+            parameters=_hydrate_parameters(parameters),
+            service_readiness=service_readiness,
+        )
+        await clock.attach(core.node_runner)
+        return Harness(
+            core=core,
+            mocks=Mocks(
+                deps=DepMocks(optional_link=dep_optional_link),
+                pairings=PairingMocks(),
+                observed=ObservedMocks(),
+            ),
+            emitted=Emitted(),
+            clock=clock,
+            session=session,
+            router=router,
+            instance_id=instance_id,
+        )
+    except BaseException:
+        await router.shutdown()
+        raise
+

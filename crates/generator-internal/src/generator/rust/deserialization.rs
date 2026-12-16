@@ -4,13 +4,14 @@ use super::type_mapping::primitive_type_token;
 use crate::error::{Error, Result};
 use crate::generator::naming::{array_item_type_name, nested_type_name, sanitize_component};
 use config::node::{ArraySchema, MessageFormat, SchemaType, TypeToken};
+use encoding::OPTIONAL_SCALAR_VALUE_FIELD;
 use indexmap::IndexMap;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
 
 /// Generates the statements that read one field into a local and returns
 /// them with the local's name. An optional field reads into an `Option`,
-/// guarded by the field's presence check when its wire type has one.
+/// guarded by the field's presence check.
 pub(super) fn generate_field_reader_statements(
     reader_expr: &TokenStream,
     field_name: &str,
@@ -20,7 +21,7 @@ pub(super) fn generate_field_reader_statements(
     names: &mut NameGenerator,
 ) -> Result<(Vec<TokenStream>, Ident)> {
     if !schema.is_optional() {
-        return generate_required_field_reader_statements(
+        return generate_present_field_reader_statements(
             reader_expr,
             field_name,
             schema,
@@ -31,7 +32,7 @@ pub(super) fn generate_field_reader_statements(
     }
 
     let option_ident = names.next(&format!("{field_name}_opt"));
-    let (inner_statements, value_ident) = generate_required_field_reader_statements(
+    let (inner_statements, value_ident) = generate_present_field_reader_statements(
         reader_expr,
         field_name,
         schema,
@@ -39,11 +40,6 @@ pub(super) fn generate_field_reader_statements(
         context_expr,
         names,
     )?;
-    if !schema_supports_presence_check(schema) {
-        let mut statements = inner_statements;
-        statements.push(quote!(let #option_ident = Some(#value_ident);));
-        return Ok((statements, option_ident));
-    }
 
     let has_method = Ident::new(
         &format!("has_{}", sanitize_component(field_name)),
@@ -162,9 +158,9 @@ fn generate_struct_field_readers(
     Ok((field_statements, field_inits))
 }
 
-/// Generates the statements that read one field as if it were required:
-/// the wire value itself, without a presence check.
-fn generate_required_field_reader_statements(
+/// Generates the statements that read one present field: the wire value
+/// itself, without a presence check.
+fn generate_present_field_reader_statements(
     reader_expr: &TokenStream,
     field_name: &str,
     schema: &SchemaType,
@@ -173,20 +169,9 @@ fn generate_required_field_reader_statements(
     names: &mut NameGenerator,
 ) -> Result<(Vec<TokenStream>, Ident)> {
     match schema {
-        SchemaType::Type(token) => Ok(generate_primitive_reader(
-            reader_expr,
-            field_name,
-            token,
-            context_expr,
-            names,
-        )),
-        SchemaType::Primitive(primitive) => Ok(generate_primitive_reader(
-            reader_expr,
-            field_name,
-            &primitive.kind,
-            context_expr,
-            names,
-        )),
+        SchemaType::Type(_) | SchemaType::Primitive(_) => {
+            generate_primitive_reader(reader_expr, field_name, schema, context_expr, names)
+        }
         SchemaType::Array(array) => generate_array_reader(
             reader_expr,
             field_name,
@@ -248,32 +233,26 @@ fn build_pointer_field_read(
     }
 }
 
-fn schema_supports_presence_check(schema: &SchemaType) -> bool {
-    match schema {
-        SchemaType::Type(token) => matches!(
-            token,
-            TypeToken::String | TypeToken::Bytes | TypeToken::Time
-        ),
-        SchemaType::Primitive(primitive) => matches!(
-            primitive.kind,
-            TypeToken::String | TypeToken::Bytes | TypeToken::Time
-        ),
-        SchemaType::Array(_) | SchemaType::Object(_) => true,
-    }
-}
-
+/// Generates the statements that read a present primitive field. A
+/// present `optional` scalar is the value of the wrapper struct that its
+/// field points to.
 fn generate_primitive_reader(
     reader_expr: &TokenStream,
     field_name: &str,
-    token: &TypeToken,
+    schema: &SchemaType,
     context_expr: &TokenStream,
     names: &mut NameGenerator,
-) -> (Vec<TokenStream>, Ident) {
+) -> Result<(Vec<TokenStream>, Ident)> {
+    let Some(token) = schema.as_type_token() else {
+        return Err(Error::InvariantViolation {
+            context: format!("`{field_name}` is read as a primitive field, which has a type token"),
+        });
+    };
     let method_ident = build_getter_ident(field_name);
     let value_ident = names.next(field_name);
     let field_literal = Literal::string(field_name);
 
-    match token {
+    let read = match token {
         TypeToken::Bool
         | TypeToken::U8
         | TypeToken::U16
@@ -285,6 +264,24 @@ fn generate_primitive_reader(
         | TypeToken::I64
         | TypeToken::F32
         | TypeToken::F64 => {
+            if schema.optional_scalar().is_some() {
+                let wrapper_ident = names.next("wrapper");
+                let get_value = Ident::new(
+                    &format!("get_{OPTIONAL_SCALAR_VALUE_FIELD}"),
+                    Span::call_site(),
+                );
+                let statements = vec![
+                    build_pointer_field_read(
+                        &wrapper_ident,
+                        reader_expr,
+                        &method_ident,
+                        &field_literal,
+                        context_expr,
+                    ),
+                    quote!(let #value_ident = #wrapper_ident.#get_value();),
+                ];
+                return Ok((statements, value_ident));
+            }
             let statement = quote! {
                 let #value_ident = #reader_expr.reborrow().#method_ident();
             };
@@ -347,7 +344,8 @@ fn generate_primitive_reader(
             ];
             (statements, value_ident)
         }
-    }
+    };
+    Ok(read)
 }
 
 fn generate_array_reader(
@@ -676,11 +674,11 @@ mod tests {
         combined.to_string()
     }
 
-    /// The format model refuses `$optional` on a scalar at parse time, but a
-    /// format built in code can still carry one. It has no presence check
-    /// on the wire, so the reader wraps the plain value in `Some`.
+    /// An `$optional` scalar is read only when its field has its wrapper
+    /// struct, and its value is the `value` of that struct; an absent one
+    /// reads as `None`.
     #[test]
-    fn optional_field_without_presence_check_reads_into_some() {
+    fn an_optional_scalar_reads_the_value_of_its_wrapper_when_present() {
         let schema = SchemaType::Primitive(config::node::PrimitiveSchema {
             optional: true,
             ..config::node::PrimitiveSchema::of(TypeToken::U32)
@@ -697,13 +695,28 @@ mod tests {
         )
         .unwrap();
 
-        // The `Option` local takes its name before the value it wraps.
+        // The `Option` local takes its name before the values it reads.
         let code = quote! { #( #statements )* }.to_string();
         assert_eq!(value_ident, "count_opt_0");
-        assert_eq!(
-            code,
-            "let count_1 = root . reborrow () . get_count () ; let count_opt_0 = Some (count_1) ;"
-        );
+        let expected = quote! {
+            let count_opt_0 = if root.reborrow().has_count() {
+                let wrapper_2 = root
+                    .reborrow()
+                    .get_count()
+                    .map_err(|source| {
+                        #[allow(clippy::all)]
+                        let context = "TestMsg";
+                        crate::Error::Deserialization(
+                            format!("field '{}' in {}: {}", "count", context, source)
+                        )
+                    })?;
+                let count_1 = wrapper_2.get_value();
+                Some(count_1)
+            } else {
+                None
+            };
+        };
+        assert_eq!(code, expected.to_string());
     }
 
     #[test]

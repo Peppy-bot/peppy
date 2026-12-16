@@ -12,13 +12,16 @@
 //! assumed of them), and renders it with the canonical value rules.
 //!
 //! An optional field is present exactly when its pointer is non-null; it is
-//! omitted from the JSON object when absent and never written as `null`.
+//! omitted from the JSON object when absent and never written as `null`, and
+//! encoding refuses a `null` in its place. An optional scalar points to the
+//! wrapper struct that holds its value, so a present zero and an absent value
+//! are different bytes.
 
 use crate::dynamic::{RootBuilder, RootReader, init_struct_list, read_struct_list, struct_size};
 use crate::schema::SchemaError;
 use crate::value;
 use crate::wire_layout::{
-    FieldKind, FieldLayout, ListItems, PointerTarget, Scalar, StructLayout, TimestampLayout,
+    DataSlot, FieldKind, ListItems, PointerTarget, Scalar, StructLayout, TimestampLayout,
 };
 use capnp::message::{Builder, HeapAllocator, ReaderOptions};
 use capnp::private::layout::{
@@ -161,36 +164,69 @@ fn encode_struct(
     value: &Value,
 ) -> Result<(), ConversionError> {
     for field in &layout.fields {
-        let field_value = if field.optional {
-            match value::optional(value, &field.name) {
-                Some(field_value) => field_value,
-                None => continue,
+        let name = field.name.as_str();
+        match &field.kind {
+            FieldKind::Data(slot) => {
+                encode_data(&builder, *slot, name, value::require(value, name)?)?;
             }
-        } else {
-            value::require(value, &field.name)?
-        };
-        encode_field(builder.reborrow(), field, field_value)?;
+            FieldKind::OptionalScalar { index, wrapper } => {
+                let Some(field_value) = present_value(value, name, true)? else {
+                    continue;
+                };
+                let wrapper_builder = builder
+                    .reborrow()
+                    .get_pointer_field(*index as usize)
+                    .init_struct(struct_size(wrapper.shape));
+                encode_data(&wrapper_builder, wrapper.value, name, field_value)?;
+            }
+            FieldKind::Pointer {
+                index,
+                target,
+                optional,
+            } => {
+                let Some(field_value) = present_value(value, name, *optional)? else {
+                    continue;
+                };
+                let pointer = builder.reborrow().get_pointer_field(*index as usize);
+                encode_pointer(pointer, target, name, field_value)?;
+            }
+        }
     }
     Ok(())
 }
 
-fn encode_field(
-    builder: StructBuilder<'_>,
-    field: &FieldLayout,
+/// The value of the field `name` of `value` to encode, or `None` for an
+/// `optional` field that is absent. A required field that is absent and an
+/// optional field that is `null` are refused.
+fn present_value<'a>(
+    value: &'a Value,
+    name: &str,
+    optional: bool,
+) -> Result<Option<&'a Value>, ConversionError> {
+    if !optional {
+        return Ok(Some(value::require(value, name)?));
+    }
+    match value::optional(value, name) {
+        Some(Value::Null) => Err(ConversionError(format!(
+            "`{name}` is null: leave `{name}` out of the object when it is absent"
+        ))),
+        field_value => Ok(field_value),
+    }
+}
+
+fn encode_data(
+    builder: &StructBuilder<'_>,
+    slot: DataSlot,
+    name: &str,
     value: &Value,
 ) -> Result<(), ConversionError> {
-    let name = field.name.as_str();
-    match &field.kind {
-        FieldKind::Bit(bit) => {
-            builder.set_bool_field(*bit as usize, value::value_bool(value, name)?);
+    match slot {
+        DataSlot::Bit(bit) => {
+            builder.set_bool_field(bit as usize, value::value_bool(value, name)?);
             Ok(())
         }
-        FieldKind::Data { offset, scalar } => {
-            encode_scalar(&builder, *offset as usize, *scalar, name, value)
-        }
-        FieldKind::Pointer { index, target } => {
-            let pointer = builder.get_pointer_field(*index as usize);
-            encode_pointer(pointer, target, name, value)
+        DataSlot::Scalar { offset, scalar } => {
+            encode_scalar(builder, offset as usize, scalar, name, value)
         }
     }
 }
@@ -428,34 +464,39 @@ fn decode_struct(
 ) -> Result<Value, ConversionError> {
     let mut object = Map::new();
     for field in &layout.fields {
-        if field.optional && is_absent(&reader, &field.kind) {
-            continue;
-        }
-        object.insert(field.name.clone(), decode_field(&reader, field, budget)?);
+        let value = match &field.kind {
+            FieldKind::Data(slot) => decode_data(&reader, *slot)?,
+            FieldKind::OptionalScalar { index, wrapper } => {
+                let index = *index as usize;
+                if reader.is_pointer_field_null(index) {
+                    continue;
+                }
+                decode_data(
+                    &reader.get_pointer_field(index).get_struct(None)?,
+                    wrapper.value,
+                )?
+            }
+            FieldKind::Pointer {
+                index,
+                target,
+                optional,
+            } => {
+                let index = *index as usize;
+                if *optional && reader.is_pointer_field_null(index) {
+                    continue;
+                }
+                decode_pointer(reader.get_pointer_field(index), target, &field.name, budget)?
+            }
+        };
+        object.insert(field.name.clone(), value);
     }
     Ok(Value::Object(object))
 }
 
-/// An optional field is absent when its pointer is null. Only pointer-backed
-/// fields can be optional, so any other kind reads as present.
-fn is_absent(reader: &StructReader<'_>, kind: &FieldKind) -> bool {
-    matches!(kind, FieldKind::Pointer { index, .. } if reader.is_pointer_field_null(*index as usize))
-}
-
-fn decode_field(
-    reader: &StructReader<'_>,
-    field: &FieldLayout,
-    budget: &mut ObjectBudget,
-) -> Result<Value, ConversionError> {
-    match &field.kind {
-        FieldKind::Bit(bit) => Ok(Value::from(reader.get_bool_field(*bit as usize))),
-        FieldKind::Data { offset, scalar } => decode_scalar(reader, *offset as usize, *scalar),
-        FieldKind::Pointer { index, target } => decode_pointer(
-            reader.get_pointer_field(*index as usize),
-            target,
-            &field.name,
-            budget,
-        ),
+fn decode_data(reader: &StructReader<'_>, slot: DataSlot) -> Result<Value, ConversionError> {
+    match slot {
+        DataSlot::Bit(bit) => Ok(Value::from(reader.get_bool_field(bit as usize))),
+        DataSlot::Scalar { offset, scalar } => decode_scalar(reader, offset as usize, scalar),
     }
 }
 
@@ -634,6 +675,20 @@ mod tests {
         bytes
     }
 
+    /// A value of each of the eleven scalar fields `flag`, `tiny`, `small`,
+    /// `medium`, `big`, `tiny_signed`, `small_signed`, `medium_signed`,
+    /// `big_signed`, `ratio` and `precise`, each integer at an end of its
+    /// range, in canonical JSON.
+    fn every_scalar_at_its_extreme() -> Value {
+        json!({
+            "flag": true, "tiny": 255, "small": 65535, "medium": 4_294_967_295_u32,
+            "big": "18446744073709551615",
+            "tiny_signed": -128, "small_signed": -32768, "medium_signed": -2_147_483_648_i32,
+            "big_signed": "-9223372036854775808",
+            "ratio": 1.5, "precise": -2.25,
+        })
+    }
+
     #[test]
     fn every_scalar_round_trips_with_its_canonical_rendering() {
         let codec = codec(
@@ -643,16 +698,7 @@ mod tests {
                 ratio: "f32", precise: "f64",
             }"#,
         );
-        round_trip(
-            &codec,
-            json!({
-                "flag": true, "tiny": 255, "small": 65535, "medium": 4_294_967_295_u32,
-                "big": "18446744073709551615",
-                "tiny_signed": -128, "small_signed": -32768, "medium_signed": -2_147_483_648_i32,
-                "big_signed": "-9223372036854775808",
-                "ratio": 1.5, "precise": -2.25,
-            }),
-        );
+        round_trip(&codec, every_scalar_at_its_extreme());
     }
 
     #[test]
@@ -759,6 +805,181 @@ mod tests {
         );
     }
 
+    /// An optional scalar of every type, at the root, and optional scalars in
+    /// a nested object, in the object items of an array, in an optional
+    /// object and in the object items of an array that an optional object
+    /// holds, round-trip present, present at zero and absent. A present zero
+    /// allocates the wrapper struct that an absent value leaves out, so the
+    /// two are different bytes.
+    #[test]
+    fn optional_scalars_round_trip_present_zero_and_absent_at_every_depth() {
+        let scalars = codec(
+            r#"{
+                flag: { $type: "bool", $optional: true },
+                tiny: { $type: "u8", $optional: true },
+                small: { $type: "u16", $optional: true },
+                medium: { $type: "u32", $optional: true },
+                big: { $type: "u64", $optional: true },
+                tiny_signed: { $type: "i8", $optional: true },
+                small_signed: { $type: "i16", $optional: true },
+                medium_signed: { $type: "i32", $optional: true },
+                big_signed: { $type: "i64", $optional: true },
+                ratio: { $type: "f32", $optional: true },
+                precise: { $type: "f64", $optional: true },
+                pose: { $type: "object", heading: { $type: "f64", $optional: true } },
+                samples: {
+                    $type: "array",
+                    $items: {
+                        $type: "object",
+                        retries: { $type: "u32", $optional: true },
+                        armed: { $type: "bool", $optional: true },
+                    },
+                },
+                maybe_pose: {
+                    $type: "object",
+                    $optional: true,
+                    heading: { $type: "f64", $optional: true },
+                },
+                maybe_track: {
+                    $type: "object",
+                    $optional: true,
+                    points: {
+                        $type: "array",
+                        $items: { $type: "object", attempts: { $type: "u32", $optional: true } },
+                    },
+                },
+            }"#,
+        );
+        let mut present = every_scalar_at_its_extreme();
+        present.as_object_mut().expect("an object").extend(
+            json!({
+                "pose": { "heading": 0.5 },
+                "samples": [{ "retries": 3, "armed": true }, { "retries": 1 }],
+                "maybe_pose": { "heading": -0.5 },
+                "maybe_track": { "points": [{ "attempts": 2 }] },
+            })
+            .as_object()
+            .expect("an object")
+            .clone(),
+        );
+        let present = round_trip(&scalars, present);
+        let zero = round_trip(
+            &scalars,
+            json!({
+                "flag": false, "tiny": 0, "small": 0, "medium": 0, "big": "0",
+                "tiny_signed": 0, "small_signed": 0, "medium_signed": 0, "big_signed": "0",
+                "ratio": 0.0, "precise": 0.0,
+                "pose": { "heading": 0.0 },
+                "samples": [{ "retries": 0, "armed": false }, { "retries": 0 }],
+                "maybe_pose": { "heading": 0.0 },
+                "maybe_track": { "points": [{ "attempts": 0 }] },
+            }),
+        );
+        let absent = round_trip(
+            &scalars,
+            json!({
+                "pose": {},
+                "samples": [{}, {}],
+                "maybe_pose": {},
+                "maybe_track": { "points": [{}] },
+            }),
+        );
+        assert_eq!(present.len(), zero.len(), "a present value has one size");
+        assert_ne!(zero, absent, "a present zero is not an absent value");
+        assert!(
+            absent.len() < zero.len(),
+            "an absent optional scalar leaves its pointer null and allocates nothing"
+        );
+
+        // A message of one required `f64` is the segment table, the root
+        // pointer and the word of the `f64`. An optional `f64` takes the word
+        // of its pointer in its place, and the word of its wrapper struct
+        // when present.
+        let required = codec(r#"{ effort: "f64" }"#);
+        let optional = codec(r#"{ effort: { $type: "f64", $optional: true } }"#);
+        let effort = json!({ "effort": 0.0 });
+        assert_eq!(required.encode(&effort).expect("encodes").len(), 24);
+        assert_eq!(optional.encode(&json!({})).expect("encodes").len(), 24);
+        assert_eq!(optional.encode(&effort).expect("encodes").len(), 32);
+    }
+
+    /// An object field named like the wrapper struct of an optional scalar,
+    /// and of another shape, beside an optional scalar of that type, at the
+    /// root and in a nested object, round-trips with the optional scalar
+    /// present and absent: the struct nested for the object and the wrapper
+    /// struct have different names.
+    #[test]
+    fn an_object_named_like_an_optional_scalar_wrapper_round_trips_beside_it() {
+        let codec = codec(
+            r#"{
+                max_effort: { $type: "f64", $optional: true },
+                optional_float64: { $type: "object", gain: "f32" },
+                pose: {
+                    $type: "object",
+                    armed: { $type: "bool", $optional: true },
+                    optional_bool: { $type: "object", gain: "f32" },
+                },
+            }"#,
+        );
+        round_trip(
+            &codec,
+            json!({
+                "max_effort": 0.0,
+                "optional_float64": { "gain": 1.5 },
+                "pose": { "armed": false, "optional_bool": { "gain": 2.5 } },
+            }),
+        );
+        round_trip(
+            &codec,
+            json!({
+                "optional_float64": { "gain": 1.5 },
+                "pose": { "optional_bool": { "gain": 2.5 } },
+            }),
+        );
+    }
+
+    /// An object field named `timestamp` beside a `time` field, at the root,
+    /// in a nested object and in the object items of an array, round-trips:
+    /// the struct nested for the object and `Timestamp` have different
+    /// names.
+    #[test]
+    fn an_object_named_timestamp_round_trips_beside_a_time() {
+        let codec = codec(
+            r#"{
+                stamp: "time",
+                timestamp: { $type: "object", frame: "string" },
+                pose: {
+                    $type: "object",
+                    taken_at: { $type: "time", $optional: true },
+                    timestamp: { $type: "object", frame: "string" },
+                },
+                samples: {
+                    $type: "array",
+                    $items: {
+                        $type: "object",
+                        taken_at: "time",
+                        timestamp: { $type: "object", frame: "string" },
+                    },
+                },
+            }"#,
+        );
+        round_trip(
+            &codec,
+            json!({
+                "stamp": "2026-10-25T10:00:00.000000000Z",
+                "timestamp": { "frame": "map" },
+                "pose": {
+                    "taken_at": "2026-10-25T10:00:01.000000000Z",
+                    "timestamp": { "frame": "odom" },
+                },
+                "samples": [{
+                    "taken_at": "2026-10-25T10:00:02.000000000Z",
+                    "timestamp": { "frame": "base_link" },
+                }],
+            }),
+        );
+    }
+
     #[test]
     fn nested_objects_lists_and_fixed_arrays_round_trip() {
         let codec = codec(
@@ -826,6 +1047,7 @@ mod tests {
                 checksum: { $type: "array", $items: "u8", $length: 4 },
                 gains: { $type: "array", $items: "f32", $length: 3 },
                 note: { $type: "string", $optional: true },
+                max_effort: { $type: "f64", $optional: true },
             }"#,
         );
         let valid = json!({
@@ -906,7 +1128,13 @@ mod tests {
             |v| {
                 v.insert("note".into(), Value::Null);
             },
-            "`note` is not a string",
+            "`note` is null: leave `note` out of the object when it is absent",
+        );
+        refused(
+            |v| {
+                v.insert("max_effort".into(), Value::Null);
+            },
+            "`max_effort` is null: leave `max_effort` out of the object when it is absent",
         );
     }
 

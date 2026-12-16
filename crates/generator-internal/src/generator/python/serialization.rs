@@ -6,6 +6,7 @@ use super::identifiers::{is_python_keyword, sanitize_python_identifier};
 use super::topics::capnp_loader_fn_name;
 use crate::generator::naming::sanitize_capnp_field_name;
 use config::node::{MessageFormat, SchemaType, TypeToken};
+use encoding::OPTIONAL_SCALAR_VALUE_FIELD;
 use indexmap::IndexMap;
 
 /// Emits a new pycapnp message of `schema_info` bound to `capnp_msg`, then
@@ -88,6 +89,8 @@ fn emit_field_assignment(
 }
 
 /// Emits the assignment of one present value, dispatching on the schema type.
+/// An optional scalar is written into the value of the wrapper struct that
+/// its field points to.
 fn emit_field_value_assignment(
     builder: &mut PythonCodeBuilder,
     builder_var: &str,
@@ -103,6 +106,11 @@ fn emit_field_value_assignment(
         }
         SchemaType::Primitive(prim) if prim.kind == TypeToken::Time => {
             emit_time_assignment(builder, builder_var, &capnp_name, value_expr, counter);
+        }
+        SchemaType::Primitive(_) if schema.optional_scalar().is_some() => {
+            builder.line(&format!(
+                "{builder_var}.init(\"{capnp_name}\").{OPTIONAL_SCALAR_VALUE_FIELD} = {value_expr}"
+            ));
         }
         SchemaType::Type(_) | SchemaType::Primitive(_) => {
             builder.line(&capnp_assignment_stmt(builder_var, &capnp_name, value_expr));

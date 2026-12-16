@@ -21,7 +21,8 @@ use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, GoldenDocument, PEER_TOPIC, arm_control_dependency,
     assert_matches_golden, full_action_messages, parse, peer, push_artifact_section,
-    register_bodyless_dependency, register_own_emitted_topics, register_own_services_and_actions,
+    register_bodyless_dependency, register_optional_scalar_services, register_own_emitted_topics,
+    register_own_services_and_actions,
 };
 use tempfile::TempDir;
 
@@ -169,12 +170,26 @@ fn render_staged_harness(node_dir: &Path) -> Vec<InterfaceArtifact> {
     generator.into_artifacts()
 }
 
+/// The services of [`register_optional_scalar_services`]: the readers and the
+/// writers of each side, with the `_has` block of each optional scalar at
+/// every depth.
+fn render_optional_scalar_formats(node_dir: &Path) -> Vec<InterfaceArtifact> {
+    let mut generator = PythonGenerator::new();
+    generator.set_node_identity("optional_node", "v1");
+    register_optional_scalar_services(&mut generator);
+    let registry = std::mem::take(&mut generator.testgen);
+    mock::render(&mut generator, &registry).unwrap();
+    fixtures::render(&mut generator, &registry, node_dir).unwrap();
+    generator.into_artifacts()
+}
+
 /// Every scenario of this file, in the order the golden document lists them.
 fn render_all_scenarios(node_dir: &Path) -> Vec<InterfaceArtifact> {
     let mut artifacts = render_everything(node_dir);
     artifacts.extend(render_bodyless_surface(node_dir));
     artifacts.extend(render_bare_harness(node_dir));
     artifacts.extend(render_staged_harness(node_dir));
+    artifacts.extend(render_optional_scalar_formats(node_dir));
     artifacts
 }
 

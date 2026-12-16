@@ -13,7 +13,7 @@ use capnp::message::{Reader, ReaderOptions};
 use capnp::schema_capnp::{code_generator_request, node};
 use capnp::serialize::{self, OwnedSegments};
 use config::node::{MessageFormat, PrimitiveSchema, SchemaType, TypeToken};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
@@ -75,12 +75,28 @@ impl MessageSchema {
             text.push('\n');
             text.push_str("struct Timestamp {\n  sec @0 :Int64;\n  nsec @1 :UInt32;\n}\n");
         }
+        for scalar in &renderer.optional_scalars_used {
+            let _ = write!(
+                text,
+                "\nstruct {} {{\n  {OPTIONAL_SCALAR_VALUE_FIELD} @0 :{scalar};\n}}\n",
+                optional_scalar_struct_name(scalar)
+            );
+        }
         Ok(Self { text })
     }
 
     /// The schema text.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// A schema of `text` as written, which the layout tests hold a format
+    /// against.
+    #[cfg(test)]
+    pub(crate) fn from_text(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+        }
     }
 
     /// Writes the schema to a temporary directory, runs the Cap'n Proto
@@ -211,6 +227,19 @@ pub fn join_path(path: &str, name: &str) -> String {
     }
 }
 
+/// The one field of the wrapper struct of an `$optional` scalar, which holds
+/// its value.
+pub const OPTIONAL_SCALAR_VALUE_FIELD: &str = "value";
+
+/// The file-level struct an `$optional` scalar of the Cap'n Proto type
+/// `capnp_scalar` points to (`OptionalFloat64` for `Float64`): it holds the
+/// value in its one field, [`OPTIONAL_SCALAR_VALUE_FIELD`]. The renderer
+/// appends one such struct for each scalar type that an optional field of
+/// the format uses.
+pub(crate) fn optional_scalar_struct_name(capnp_scalar: &str) -> String {
+    format!("Optional{capnp_scalar}")
+}
+
 /// The Cap'n Proto type a token is rendered as. `time` names the file-level
 /// `Timestamp` struct the renderer appends when any field uses it.
 pub(crate) fn capnp_type_name(token: &TypeToken) -> &'static str {
@@ -301,6 +330,11 @@ fn schema_id(schema_name: &str, fields: &IndexMap<String, SchemaType>) -> u64 {
             | SchemaType::Primitive(PrimitiveSchema { kind: token, .. }) => {
                 hash = update(hash, b"type");
                 hash = update(hash, schema_id_token(token).as_bytes());
+                // An optional scalar travels in a wrapper struct, so its
+                // format differs from the format of the required scalar.
+                if schema.optional_scalar().is_some() {
+                    hash = update(hash, b"optional");
+                }
             }
             SchemaType::Array(array) => {
                 hash = update(hash, b"array");
@@ -352,6 +386,9 @@ fn schema_id_token(token: &TypeToken) -> &'static str {
 #[derive(Default)]
 struct SchemaRenderer {
     timestamp_struct_needed: bool,
+    /// The Cap'n Proto type of each scalar that an `$optional` field uses,
+    /// in the order of first use.
+    optional_scalars_used: IndexSet<&'static str>,
 }
 
 struct TypeResolution {
@@ -421,6 +458,12 @@ impl SchemaRenderer {
         depth: usize,
         path: &str,
     ) -> Result<TypeResolution> {
+        if let Some(scalar) = schema.optional_scalar() {
+            return Ok(TypeResolution {
+                type_name: self.optional_scalar_type(scalar),
+                nested: Vec::new(),
+            });
+        }
         match schema {
             SchemaType::Type(token)
             | SchemaType::Primitive(PrimitiveSchema { kind: token, .. }) => Ok(TypeResolution {
@@ -462,6 +505,14 @@ impl SchemaRenderer {
             self.timestamp_struct_needed = true;
         }
         capnp_type_name(token)
+    }
+
+    /// The struct an `$optional` scalar of `token` points to, which the
+    /// renderer appends to the schema.
+    fn optional_scalar_type(&mut self, token: &TypeToken) -> String {
+        let scalar = capnp_type_name(token);
+        self.optional_scalars_used.insert(scalar);
+        optional_scalar_struct_name(scalar)
     }
 }
 
@@ -534,6 +585,111 @@ mod tests {
         }
     }
 
+    /// The schema text after its file id line.
+    fn body(schema: &MessageSchema) -> &str {
+        schema
+            .text()
+            .split_once('\n')
+            .expect("the schema has a file id line")
+            .1
+    }
+
+    /// An `$optional` scalar points to the wrapper struct of its type, at
+    /// any depth. The renderer appends one wrapper per scalar type that an
+    /// optional field uses, in the order of first use, after `Timestamp`;
+    /// a required scalar stays inline.
+    #[test]
+    fn an_optional_scalar_points_to_one_wrapper_struct_per_scalar_type() {
+        let schema = MessageSchema::render(
+            "optional_scalars",
+            &format(
+                r#"{
+                  max_effort: { $type: "f64", $optional: true },
+                  speed: "f64",
+                  stamp: "time",
+                  pose: { $type: "object", heading: { $type: "f64", $optional: true } },
+                  samples: {
+                    $type: "array",
+                    $items: {
+                      $type: "object",
+                      valid: { $type: "bool", $optional: true },
+                      retries: { $type: "u32", $optional: true },
+                    },
+                  },
+                }"#,
+            ),
+        )
+        .expect("the format renders");
+        assert_eq!(
+            body(&schema),
+            "
+struct Message {
+  maxEffort @0 :OptionalFloat64;
+  speed @1 :Float64;
+  stamp @2 :Timestamp;
+  pose @3 :PoseStruct;
+  samples @4 :List(SamplesStruct);
+
+  struct PoseStruct {
+    heading @0 :OptionalFloat64;
+  }
+  struct SamplesStruct {
+    valid @0 :OptionalBool;
+    retries @1 :OptionalUInt32;
+  }
+}
+
+struct Timestamp {
+  sec @0 :Int64;
+  nsec @1 :UInt32;
+}
+
+struct OptionalFloat64 {
+  value @0 :Float64;
+}
+
+struct OptionalBool {
+  value @0 :Bool;
+}
+
+struct OptionalUInt32 {
+  value @0 :UInt32;
+}
+"
+        );
+        schema.compile().expect("the schema compiles");
+    }
+
+    /// A format with no optional scalar renders no wrapper struct: its
+    /// scalars and its optional pointer fields render inline and as the
+    /// pointers they are.
+    #[test]
+    fn a_format_without_an_optional_scalar_renders_no_wrapper_struct() {
+        let schema = MessageSchema::render(
+            "no_optional_scalars",
+            &format(
+                r#"{
+                  speed: "f64",
+                  armed: { $type: "bool" },
+                  note: { $type: "string", $optional: true },
+                  limits: { $type: "array", $items: "u32", $optional: true },
+                }"#,
+            ),
+        )
+        .expect("the format renders");
+        assert_eq!(
+            body(&schema),
+            "
+struct Message {
+  speed @0 :Float64;
+  armed @1 :Bool;
+  note @2 :Text;
+  limits @3 :List(UInt32);
+}
+"
+        );
+    }
+
     #[test]
     fn different_schema_names_produce_different_ids() {
         let fields =
@@ -556,6 +712,38 @@ mod tests {
             id("move_arm_goal_request"),
             id("move_arm_goal_request"),
             "same name and fields must produce identical schema IDs"
+        );
+    }
+
+    /// An optional scalar, at any depth, gives its schema another file id
+    /// than the required scalar; `$optional` on a pointer-backed field
+    /// leaves the id as it is.
+    #[test]
+    fn an_optional_scalar_changes_the_schema_id() {
+        let id = |fields: &str| {
+            MessageSchema::render("optional_ids", &format(fields))
+                .expect("the format renders")
+                .text()
+                .lines()
+                .next()
+                .expect("first line")
+                .to_owned()
+        };
+        for (required, optional) in [
+            (
+                r#"{ effort: "f64" }"#,
+                r#"{ effort: { $type: "f64", $optional: true } }"#,
+            ),
+            (
+                r#"{ pose: { $type: "object", armed: "bool" } }"#,
+                r#"{ pose: { $type: "object", armed: { $type: "bool", $optional: true } } }"#,
+            ),
+        ] {
+            assert_ne!(id(required), id(optional), "{optional}");
+        }
+        assert_eq!(
+            id(r#"{ note: "string" }"#),
+            id(r#"{ note: { $type: "string", $optional: true } }"#)
         );
     }
 
