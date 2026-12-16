@@ -786,7 +786,9 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "git2",
+ "hegeltest",
  "peppy-config-model",
+ "serde_json",
 ]
 
 [[package]]

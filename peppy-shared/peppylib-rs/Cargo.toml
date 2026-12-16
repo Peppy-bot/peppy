@@ -57,6 +57,8 @@ build-helpers = { path = "../build-helpers" }
 capnpc = "0.28"
 
 [dev-dependencies]
+config-test-support = { path = "../config-test-support" }
+hegeltest = { workspace = true }
 # Cyclic self-dependency: the standard way to enable a crate's own feature for
 # its test targets. `cargo build` ignores it; `cargo test` builds this library
 # once with `testing` on, so both the unit tests (via `crate::testing`) and the

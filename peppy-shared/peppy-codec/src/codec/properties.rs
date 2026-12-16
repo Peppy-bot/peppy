@@ -2,21 +2,18 @@
 //!
 //! - A message of `W` words that holds a blob and a list of `N` objects with
 //!   no field decodes exactly when the words of its segments plus its `N`
-//!   items stay within `max(MIN_READ_LIMIT_WORDS, READ_WORDS_PER_MESSAGE_WORD
-//!   × W)`: a decode reads each word of a segment once, and counts each item
-//!   of no size as one word.
+//!   items stay within the traversal limit. A decode counts each item of
+//!   no size as one word.
 
-use super::{MIN_READ_LIMIT_WORDS, MessageCodec, READ_WORDS_PER_MESSAGE_WORD, message_words};
+use super::{MessageCodec, message_words};
 use crate::value::bytes_to_base64;
 use config::node::MessageFormat;
 use hegel::TestCase;
 use hegel::generators as gs;
 use serde_json::{Value, json};
 
-/// The longest drawn blob: twice the length at which the read limit of its
-/// message rises above `MIN_READ_LIMIT_WORDS`, so both sides of it are drawn.
-const MAX_BLOB_BYTES: usize =
-    2 * MIN_READ_LIMIT_WORDS / READ_WORDS_PER_MESSAGE_WORD * size_of::<capnp::Word>();
+// Twice the frame size at which the traversal limit starts to grow.
+const MAX_BLOB_BYTES: usize = 128 * 1024;
 
 /// How far from the read limit the drawn count of items lies.
 const MAX_DISTANCE_FROM_LIMIT: i64 = 3;
@@ -31,7 +28,7 @@ fn codec() -> MessageCodec {
 
 /// The words a decode of the framed message `bytes` may read.
 fn read_limit(bytes: &[u8]) -> usize {
-    (READ_WORDS_PER_MESSAGE_WORD * message_words(bytes)).max(MIN_READ_LIMIT_WORDS)
+    (8 * message_words(bytes)).max(65_536)
 }
 
 /// The words of the segments of the framed message `bytes`: its words less

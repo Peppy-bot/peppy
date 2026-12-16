@@ -26,28 +26,18 @@ use crate::value;
 use crate::wire_layout::{
     DataSlot, FieldKind, ListItems, PointerTarget, Scalar, StructLayout, TimestampLayout,
 };
-use capnp::message::{Builder, HeapAllocator, ReaderOptions};
+use capnp::message::{Builder, HeapAllocator};
 use capnp::private::layout::{
     ElementSize, PointerBuilder, PointerReader, PrimitiveElement, StructBuilder, StructReader,
 };
 use capnp::traits::{FromPointerBuilder, FromPointerReader};
 use capnp::{data_list, primitive_list, serialize, text, text_list};
 use config::node::{MessageFormat, NativeEmittedTopic};
-use peppylib::encoding::{CapnpTimestamp, convert_time, convert_time_from_capnp};
+use peppylib::encoding::{CapnpTimestamp, convert_time, convert_time_from_capnp, reader_options};
 use serde_json::{Map, Value};
 use std::fmt;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
-
-/// The words a decode may read whatever the size of its message. An item of
-/// a list of objects with no field takes no space on the wire and counts as
-/// one word read, so a message of any size decodes this many such items.
-const MIN_READ_LIMIT_WORDS: usize = 65_536;
-
-/// The words a decode may read per word of its message, when that bound is
-/// above `MIN_READ_LIMIT_WORDS`. A decode reads each word of its message
-/// once, and the rest bounds the items of lists of objects with no field.
-const READ_WORDS_PER_MESSAGE_WORD: usize = 8;
 
 /// Building a codec failed: the message format could not be laid out.
 #[derive(Debug, thiserror::Error)]
@@ -136,23 +126,6 @@ impl MessageCodec {
         let message = serialize::read_message_from_flat_slice(&mut bytes, options)?;
         let root = message.get_root::<RootReader<'_>>()?.0.get_struct(None)?;
         decode_struct(root, &self.layout, &mut budget)
-    }
-}
-
-/// The most words that decoding a message of `message_words` words reads,
-/// each item of a list whose items take no space counted as one word.
-fn read_limit_words(message_words: usize) -> usize {
-    message_words
-        .saturating_mul(READ_WORDS_PER_MESSAGE_WORD)
-        .max(MIN_READ_LIMIT_WORDS)
-}
-
-/// The options of the reader of the framed message `bytes`: the read limit
-/// of [`read_limit_words`] for its words, and the default nesting limit.
-fn reader_options(bytes: &[u8]) -> ReaderOptions {
-    ReaderOptions {
-        traversal_limit_in_words: Some(read_limit_words(message_words(bytes))),
-        ..ReaderOptions::new()
     }
 }
 
@@ -719,6 +692,7 @@ mod properties;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config_test_support::list_of_empty_items;
     use serde_json::json;
 
     fn codec(format: &str) -> MessageCodec {
@@ -1272,21 +1246,6 @@ mod tests {
         );
     }
 
-    /// A message of 3 words (24 bytes) whose root holds one list pointer, to
-    /// `count` items that take no space.
-    fn list_of_empty_items(count: u32) -> Vec<u8> {
-        [
-            // Segment table: one segment of 2 words.
-            &[0, 0, 0, 0, 2, 0, 0, 0][..],
-            // Root pointer: struct at offset 0, 0 data words, 1 pointer.
-            &[0, 0, 0, 0, 0, 0, 1, 0],
-            // List pointer: offset 0, then items of no size and their count.
-            &[1, 0, 0, 0],
-            &(count << 3).to_le_bytes(),
-        ]
-        .concat()
-    }
-
     #[test]
     fn decoding_refuses_a_list_of_objects_longer_than_the_message() {
         let with_fields =
@@ -1377,7 +1336,7 @@ mod tests {
     /// and the root struct.
     #[test]
     fn decoding_refuses_the_most_items_of_no_size_the_default_reader_allows() {
-        let default_limit = ReaderOptions::new()
+        let default_limit = capnp::message::ReaderOptions::new()
             .traversal_limit_in_words
             .expect("the default reader has a limit");
         let count = u32::try_from(default_limit - 2).expect("the limit fits a list count");

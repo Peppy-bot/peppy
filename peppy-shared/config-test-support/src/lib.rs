@@ -13,10 +13,12 @@
 mod assertions;
 mod offline_build;
 mod scratch;
+mod wire;
 
 pub use assertions::*;
 pub use offline_build::*;
 pub use scratch::*;
+pub use wire::*;
 
 #[cfg(feature = "git_fixtures")]
 mod fixtures;

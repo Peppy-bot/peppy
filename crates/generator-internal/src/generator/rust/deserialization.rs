@@ -90,10 +90,11 @@ pub(super) fn build_deserialize_fn(
         fn #fn_name(payload: &[u8]) -> crate::Result<#return_type> {
             #[allow(clippy::all)]
             let context = #context_expr;
+            let options = peppylib::encoding::reader_options(payload);
             let mut payload = payload;
             let message_reader = capnp::serialize::read_message_from_flat_slice(
                     &mut payload,
-                    capnp::message::ReaderOptions::new(),
+                    options,
                 )
                 .map_err(|source| crate::Error::Deserialization(
                     format!("{}: {}", context, source)

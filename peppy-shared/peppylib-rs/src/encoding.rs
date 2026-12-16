@@ -46,9 +46,10 @@ macro_rules! capnp_empty_message {
     };
 }
 
-use capnp::message::{Builder, HeapAllocator, ReaderOptions};
+use capnp::message::{Builder, HeapAllocator};
 use capnp::serialize;
 pub(crate) use capnp_empty_message;
+pub use core_node_api::encoding::reader_options;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NANOS_PER_SEC: u32 = 1_000_000_000;
@@ -112,7 +113,8 @@ pub(crate) fn encode_message(message: &Builder<HeapAllocator>) -> Result<Payload
 pub(crate) fn decode_message(
     mut data: &[u8],
 ) -> Result<capnp::message::Reader<serialize::BufferSegments<&[u8]>>> {
-    serialize::read_message_from_flat_slice(&mut data, ReaderOptions::default())
+    let options = reader_options(data);
+    serialize::read_message_from_flat_slice(&mut data, options)
         .map_err(|e| crate::error::Error::Deserialization(e.to_string()))
 }
 

@@ -476,10 +476,11 @@ fn serialize_response(response: Response) -> crate::Result<peppylib::Payload> {
 fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     #[allow(clippy::all)]
     let context = String::from(SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -706,10 +707,11 @@ where
 fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     #[allow(clippy::all)]
     let context = String::from(SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -1355,10 +1357,11 @@ fn serialize_response(response: Response) -> crate::Result<peppylib::Payload> {
 fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     #[allow(clippy::all)]
     let context = String::from(SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -1791,10 +1794,11 @@ impl GoalContext {
 fn deserialize_goal_request(payload: &[u8]) -> crate::Result<GoalRequestData> {
     #[allow(clippy::all)]
     let context = format!("{} {}", stringify!(deserialize_goal_request), ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -3030,10 +3034,11 @@ impl GoalContext {
 fn deserialize_goal_request(payload: &[u8]) -> crate::Result<GoalRequestData> {
     #[allow(clippy::all)]
     let context = format!("{} {}", stringify!(deserialize_goal_request), ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -3169,10 +3174,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -3441,10 +3447,11 @@ pub async fn poll(
 fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} response", NODE_NAME, SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -3579,10 +3586,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -3853,10 +3861,11 @@ pub async fn poll(
 fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} response", NODE_NAME, SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4003,10 +4012,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4288,10 +4298,11 @@ pub async fn poll(
 fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} response", NODE_NAME, SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4667,10 +4678,11 @@ impl ActionHandle {
 fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} GoalResponse", TARGET_NODE_NAME, TARGET_ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4697,10 +4709,11 @@ pub enum CancelState {
 fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage> {
     #[allow(clippy::all)]
     let context = format!("{} {} FeedbackMessage", TARGET_NODE_NAME, TARGET_ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4748,10 +4761,11 @@ fn deserialize_result_response(payload: &[u8]) -> crate::Result<ResultResponseDa
     let context = format!(
         "{} {} {}", TARGET_NODE_NAME, TARGET_ACTION_NAME, "ResultResponse"
     );
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -4925,10 +4939,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5210,10 +5225,11 @@ pub async fn poll(
 fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} response", NODE_NAME, SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5357,10 +5373,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5736,10 +5753,11 @@ impl ActionHandle {
 fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} GoalResponse", TARGET_NODE_NAME, TARGET_ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5766,10 +5784,11 @@ pub enum CancelState {
 fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage> {
     #[allow(clippy::all)]
     let context = format!("{} {} FeedbackMessage", TARGET_NODE_NAME, TARGET_ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -5817,10 +5836,11 @@ fn deserialize_result_response(payload: &[u8]) -> crate::Result<ResultResponseDa
     let context = format!(
         "{} {} {}", TARGET_NODE_NAME, TARGET_ACTION_NAME, "ResultResponse"
     );
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -6249,10 +6269,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -6390,10 +6411,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -6531,10 +6553,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -6675,10 +6698,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -6818,10 +6842,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -7078,10 +7103,11 @@ pub mod enable_camera {
     fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
         #[allow(clippy::all)]
         let context = String::from("mock enable_camera request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7321,10 +7347,11 @@ pub mod enable_camera {
     fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
         #[allow(clippy::all)]
         let context = String::from("mock enable_camera request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7569,10 +7596,11 @@ pub mod enable_camera {
     fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
         #[allow(clippy::all)]
         let context = String::from("mock enable_camera request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -7752,10 +7780,11 @@ pub mod move_arm {
     fn deserialize_goal_request(payload: &[u8]) -> crate::Result<GoalRequest> {
         #[allow(clippy::all)]
         let context = String::from("mock move_arm goal request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -8066,10 +8095,11 @@ pub mod enable_camera {
     fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
         #[allow(clippy::all)]
         let context = String::from("mock enable_camera request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -8385,10 +8415,11 @@ pub mod move_arm {
     fn deserialize_goal_request(payload: &[u8]) -> crate::Result<GoalRequest> {
         #[allow(clippy::all)]
         let context = String::from("mock move_arm goal request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -8625,10 +8656,11 @@ pub mod joint_states {
     fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
         #[allow(clippy::all)]
         let context = String::from("mock peer receive joint_states");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -8814,10 +8846,11 @@ pub mod joint_states {
     fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
         #[allow(clippy::all)]
         let context = String::from("mock peer receive joint_states");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -9003,10 +9036,11 @@ pub mod joint_states {
     fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
         #[allow(clippy::all)]
         let context = String::from("mock peer receive joint_states");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -9192,10 +9226,11 @@ pub mod joint_states {
     fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
         #[allow(clippy::all)]
         let context = String::from("mock peer receive joint_states");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -10032,10 +10067,11 @@ pub struct Message {
 fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("fixtures observe video_stream");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10182,10 +10218,11 @@ pub struct Message {
 fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("fixtures observe video_stream");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10321,10 +10358,11 @@ pub struct Message {}
 fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("fixtures observe heartbeat");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10412,10 +10450,11 @@ pub struct Message {
 fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("fixtures observe camera_state");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10563,10 +10602,11 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
 fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     #[allow(clippy::all)]
     let context = String::from("fixtures poll enable_camera response");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10721,10 +10761,11 @@ pub async fn poll(
 fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     #[allow(clippy::all)]
     let context = String::from("fixtures poll get_system_status response");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -10851,10 +10892,11 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
 fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     #[allow(clippy::all)]
     let context = String::from("fixtures poll enable_camera response");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11108,10 +11150,11 @@ fn serialize_goal_request(value: &GoalRequestData) -> crate::Result<peppylib::Pa
 fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponse> {
     #[allow(clippy::all)]
     let context = String::from("fixtures move_arm goal response");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11131,10 +11174,11 @@ fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponse> {
 fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
     #[allow(clippy::all)]
     let context = String::from("fixtures move_arm feedback");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11178,10 +11222,11 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
 fn deserialize_result(payload: &[u8]) -> crate::Result<ResultData> {
     #[allow(clippy::all)]
     let context = String::from("fixtures move_arm result");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11531,10 +11576,11 @@ impl GoalHandle {
 fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
     #[allow(clippy::all)]
     let context = String::from("fixtures track_target feedback");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11903,10 +11949,11 @@ fn serialize_goal_request(value: &GoalRequestData) -> crate::Result<peppylib::Pa
 fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponse> {
     #[allow(clippy::all)]
     let context = String::from("fixtures move_arm goal response");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11926,10 +11973,11 @@ fn deserialize_goal_response(payload: &[u8]) -> crate::Result<GoalResponse> {
 fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
     #[allow(clippy::all)]
     let context = String::from("fixtures move_arm feedback");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -11973,10 +12021,11 @@ fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
 fn deserialize_result(payload: &[u8]) -> crate::Result<ResultData> {
     #[allow(clippy::all)]
     let context = String::from("fixtures move_arm result");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -13950,10 +13999,11 @@ fn serialize_response(response: Response) -> crate::Result<peppylib::Payload> {
 fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     #[allow(clippy::all)]
     let context = String::from(SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -14886,10 +14936,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -15712,10 +15763,11 @@ pub async fn poll(
 fn deserialize_response(payload: &[u8]) -> crate::Result<ResponseData> {
     #[allow(clippy::all)]
     let context = format!("{} {} response", NODE_NAME, SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -16391,10 +16443,11 @@ pub enum CancelState {
 fn deserialize_feedback_payload(payload: &[u8]) -> crate::Result<FeedbackMessage> {
     #[allow(clippy::all)]
     let context = format!("{} {} FeedbackMessage", TARGET_NODE_NAME, TARGET_ACTION_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -16957,10 +17010,11 @@ pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscri
 fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -17610,10 +17664,11 @@ pub mod rich_service {
     fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
         #[allow(clippy::all)]
         let context = String::from("mock rich_service request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
@@ -18616,10 +18671,11 @@ pub struct Message {
 fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
     #[allow(clippy::all)]
     let context = String::from("fixtures observe rich_stream");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -19138,10 +19194,11 @@ fn serialize_request(value: &RequestData) -> crate::Result<peppylib::Payload> {
 fn deserialize_response(payload: &[u8]) -> crate::Result<Response> {
     #[allow(clippy::all)]
     let context = String::from("fixtures poll rich_service response");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -19719,10 +19776,11 @@ impl GoalHandle {
 fn deserialize_feedback(payload: &[u8]) -> crate::Result<Feedback> {
     #[allow(clippy::all)]
     let context = String::from("fixtures rich_action feedback");
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -22035,10 +22093,11 @@ where
 fn deserialize_request(payload: &[u8]) -> crate::Result<RequestData> {
     #[allow(clippy::all)]
     let context = String::from(SERVICE_NAME);
+    let options = peppylib::encoding::reader_options(payload);
     let mut payload = payload;
     let message_reader = capnp::serialize::read_message_from_flat_slice(
             &mut payload,
-            capnp::message::ReaderOptions::new(),
+            options,
         )
         .map_err(|source| crate::Error::Deserialization(
             format!("{}: {}", context, source),
@@ -22548,10 +22607,11 @@ pub mod optional_service {
     fn deserialize_request(payload: &[u8]) -> crate::Result<Request> {
         #[allow(clippy::all)]
         let context = String::from("mock optional_service request");
+        let options = peppylib::encoding::reader_options(payload);
         let mut payload = payload;
         let message_reader = capnp::serialize::read_message_from_flat_slice(
                 &mut payload,
-                capnp::message::ReaderOptions::new(),
+                options,
             )
             .map_err(|source| crate::Error::Deserialization(
                 format!("{}: {}", context, source),
