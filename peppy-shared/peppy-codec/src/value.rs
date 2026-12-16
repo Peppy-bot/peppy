@@ -29,7 +29,7 @@ pub fn value_bool(value: &Value, name: impl Display) -> Result<bool, String> {
 
 /// The string a field holds, borrowed: for a writer that copies it onto the
 /// wire itself and has no use for an owned copy in between.
-pub fn value_str<'a>(value: &'a Value, name: impl Display) -> Result<&'a str, String> {
+pub fn value_str(value: &Value, name: impl Display) -> Result<&str, String> {
     value
         .as_str()
         .ok_or_else(|| format!("`{name}` is not a string"))
@@ -41,7 +41,7 @@ pub fn value_f64(value: &Value, name: impl Display) -> Result<f64, String> {
         .ok_or_else(|| format!("`{name}` is not a number"))
 }
 
-pub fn value_array<'a>(value: &'a Value, name: impl Display) -> Result<&'a Vec<Value>, String> {
+pub fn value_array(value: &Value, name: impl Display) -> Result<&Vec<Value>, String> {
     value
         .as_array()
         .ok_or_else(|| format!("`{name}` is not an array"))
