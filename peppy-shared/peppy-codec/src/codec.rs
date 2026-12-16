@@ -33,7 +33,9 @@ use capnp::private::layout::{
 use capnp::traits::{FromPointerBuilder, FromPointerReader};
 use capnp::{data_list, primitive_list, serialize, text, text_list};
 use config::node::{MessageFormat, NativeEmittedTopic};
-use peppylib::encoding::{CapnpTimestamp, convert_time, convert_time_from_capnp, reader_options};
+use peppylib::encoding::{
+    CapnpTimestamp, ObjectBudget, convert_time, convert_time_from_capnp, reader_options,
+};
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -444,56 +446,6 @@ fn field_names(layout: &StructLayout) -> Vec<&str> {
         .collect()
 }
 
-/// The words of the framed message `bytes`.
-fn message_words(bytes: &[u8]) -> usize {
-    bytes.len() / size_of::<capnp::Word>()
-}
-
-/// The objects with fields that the lists of a message may still hand to a
-/// decode: as many as the message has words. An encoder writes each object
-/// with a field in at least one word of its own, so a message of one encoder
-/// holds no more. A list whose items take no space claims millions of items
-/// in a few bytes, and pointers that share one list multiply its count, and
-/// decoding renders each item as an object.
-struct ObjectBudget {
-    message_words: usize,
-    remaining: usize,
-}
-
-impl ObjectBudget {
-    /// The budget of the framed message `bytes`: one object per word.
-    fn of_message(bytes: &[u8]) -> Self {
-        let words = message_words(bytes);
-        Self {
-            message_words: words,
-            remaining: words,
-        }
-    }
-
-    /// Takes the `count` items of the list of `name` from the budget, when
-    /// the objects of `layout` have fields. A list of objects with no field
-    /// holds only its count, and takes nothing.
-    fn take(
-        &mut self,
-        count: u32,
-        layout: &StructLayout,
-        name: &str,
-    ) -> Result<(), ConversionError> {
-        if layout.fields.is_empty() {
-            return Ok(());
-        }
-        let Some(remaining) = self.remaining.checked_sub(count as usize) else {
-            return Err(ConversionError(format!(
-                "invalid list for field '{name}': with its {count} objects, the lists of the \
-                 message hold more objects than its {} words",
-                self.message_words
-            )));
-        };
-        self.remaining = remaining;
-        Ok(())
-    }
-}
-
 fn decode_struct(
     reader: StructReader<'_>,
     layout: &StructLayout,
@@ -667,7 +619,9 @@ fn decode_list(
         }
         ListItems::Struct(layout) => {
             let list = read_struct_list(pointer)?;
-            budget.take(list.len(), layout, name)?;
+            if !layout.fields.is_empty() {
+                budget.take(list.len(), name)?;
+            }
             (0..list.len())
                 .map(|index| decode_struct(list.get(index).0, layout, budget))
                 .collect()

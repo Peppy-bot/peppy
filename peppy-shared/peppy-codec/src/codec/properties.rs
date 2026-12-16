@@ -5,15 +5,12 @@
 //!   items stay within the traversal limit. A decode counts each item of
 //!   no size as one word.
 
-use super::{MessageCodec, message_words};
+use super::{MessageCodec, reader_options};
 use crate::value::bytes_to_base64;
 use config::node::MessageFormat;
 use hegel::TestCase;
 use hegel::generators as gs;
 use serde_json::{Value, json};
-
-// Twice the frame size at which the traversal limit starts to grow.
-const MAX_BLOB_BYTES: usize = 128 * 1024;
 
 /// How far from the read limit the drawn count of items lies.
 const MAX_DISTANCE_FROM_LIMIT: i64 = 3;
@@ -28,7 +25,9 @@ fn codec() -> MessageCodec {
 
 /// The words a decode of the framed message `bytes` may read.
 fn read_limit(bytes: &[u8]) -> usize {
-    (8 * message_words(bytes)).max(65_536)
+    reader_options(bytes)
+        .traversal_limit_in_words
+        .expect("a message has a read limit")
 }
 
 /// The words of the segments of the framed message `bytes`: its words less
@@ -40,7 +39,7 @@ fn segment_words(bytes: &[u8]) -> usize {
         .map(u32::from_le_bytes)
         .expect("a message starts with its segment table");
     let table_bytes = size_of::<u32>() * (2 + segments_less_one as usize);
-    message_words(bytes) - table_bytes.div_ceil(size_of::<capnp::Word>())
+    bytes.len() / size_of::<capnp::Word>() - table_bytes.div_ceil(size_of::<capnp::Word>())
 }
 
 /// A message of a blob of `blob_bytes` zeros and `count` objects with no
@@ -55,7 +54,9 @@ fn message(blob_bytes: usize, count: usize) -> Value {
 #[hegel::test]
 fn a_list_of_objects_with_no_field_decodes_exactly_within_the_read_limit(tc: TestCase) {
     let codec = codec();
-    let blob_bytes = tc.draw(gs::integers::<usize>().max_value(MAX_BLOB_BYTES));
+    // The limit grows by eight words per eight-byte word, so the floor is
+    // also the frame size in bytes at which the limit starts growing.
+    let blob_bytes = tc.draw(gs::integers::<usize>().max_value(2 * read_limit(&[])));
     // Items with no field take no space, so the message without them has
     // the words that place the count of items around the read limit.
     let without_items = codec.encode(&message(blob_bytes, 0)).expect("encodes");

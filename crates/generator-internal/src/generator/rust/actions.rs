@@ -412,6 +412,7 @@ pub(super) fn build_action_request_deserializer(
 
     Ok(build_deserialize_fn(
         deserializer_fn_name,
+        request_format,
         reader_type,
         &context_expr,
         &return_ty,

@@ -295,6 +295,7 @@ impl RustGenerator {
 
                 let deserialize_helper = build_deserialize_fn(
                     &Ident::new("deserialize_goal_response", Span::call_site()),
+                    response_format,
                     &reader_type,
                     &context_expr,
                     &quote!(#goal_response_data_ident),
@@ -443,6 +444,7 @@ impl RustGenerator {
                     Ident::new("deserialize_result_response", Span::call_site());
                 helper_items.push(build_deserialize_fn(
                     &deserialize_fn_ident,
+                    response_format,
                     &reader_type,
                     &context_expr,
                     &quote!(#data_ident),
@@ -595,6 +597,7 @@ impl RustGenerator {
         )?;
         let helper_tokens = build_deserialize_fn(
             &helper_fn_ident,
+            format_schema,
             &reader_type,
             &feedback_context_expr,
             &quote!(#struct_ident),
@@ -1473,6 +1476,7 @@ impl LanguageGenerator for RustGenerator {
                 let svc_context_expr = quote!(format!("{} {} response", NODE_NAME, SERVICE_NAME));
                 let deserialize_fn = build_deserialize_fn(
                     &Ident::new("deserialize_response", Span::call_site()),
+                    response_format,
                     &response_reader_type,
                     &svc_context_expr,
                     &quote!(#response_data_ident),

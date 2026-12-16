@@ -67,6 +67,8 @@ pub(crate) fn round_trip(count: usize) {{
         );
     }
     let message = list_of_empty_items(8_388_606);
+    let at_budget = list_of_empty_items(3);
+    let over_budget = list_of_empty_items(4);
     append(
         services.join("samples.rs"),
         &format!(
@@ -74,6 +76,13 @@ pub(crate) fn round_trip(count: usize) {{
 fn refuses_an_amplified_list() {{
     let error = deserialize_request(&{message:?}).err().expect("the reader refuses the list");
     assert!(error.to_string().ends_with("Read limit exceeded"), "{{error}}");
+}}
+
+#[test]
+fn objects_with_fields_fit_in_the_message_words() {{
+    assert_eq!(deserialize_request(&{at_budget:?}).unwrap().items.len(), 3);
+    let error = deserialize_request(&{over_budget:?}).unwrap_err();
+    assert!(error.to_string().ends_with("more objects than its 3 words"), "{{error}}");
 }}"#
         ),
     );

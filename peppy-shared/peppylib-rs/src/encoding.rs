@@ -98,6 +98,37 @@ pub fn convert_time_from_capnp(timestamp: CapnpTimestamp) -> SystemTime {
     }
 }
 
+/// A Peppy encoder writes at most one object with fields per word across
+/// all its lists. Each such object occupies at least one word on the wire.
+#[derive(Debug)]
+pub struct ObjectBudget {
+    message_words: usize,
+    remaining: usize,
+}
+
+impl ObjectBudget {
+    pub fn of_message(bytes: &[u8]) -> Self {
+        let words = bytes.len() / size_of::<capnp::Word>();
+        Self {
+            message_words: words,
+            remaining: words,
+        }
+    }
+
+    /// Charges a list of objects with fields before allocating its items.
+    pub fn take(&mut self, count: u32, name: &str) -> std::result::Result<(), String> {
+        let Some(remaining) = self.remaining.checked_sub(count as usize) else {
+            return Err(format!(
+                "invalid list for field '{name}': with its {count} objects, the lists of the \
+                 message hold more objects than its {} words",
+                self.message_words
+            ));
+        };
+        self.remaining = remaining;
+        Ok(())
+    }
+}
+
 /// Encode a Cap'n Proto message builder into bytes. Crate-internal: used by the
 /// [`capnp_empty_message!`] macro and the action cancel-ack codec.
 pub(crate) fn encode_message(message: &Builder<HeapAllocator>) -> Result<Payload> {
