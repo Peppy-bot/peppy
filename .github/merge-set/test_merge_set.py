@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from dataclasses import replace
@@ -6747,11 +6748,29 @@ class Commands(unittest.TestCase):
     def test_a_sync_error_fails_the_public_run_without_printing_the_response(self):
         with (
             patch.dict(os.environ, self.environment),
-            patch.object(merge_set, "sync", side_effect=ApiError("GET", 500, "internal")),
+            patch.object(
+                merge_set, "sync", side_effect=ApiError("GET private", 500, "internal", "R:123")
+            ),
             patch("sys.stdout", io.StringIO()) as log,
         ):
             self.assertEqual(merge_set.main(["sync"]), 1)
-        self.assertEqual(log.getvalue(), "::error::Merge set failed (ApiError).\n")
+        self.assertEqual(
+            log.getvalue(),
+            "::error::Merge set failed (ApiError, HTTP 500, GitHub request ID R:123).\n",
+        )
+
+    def test_a_malformed_event_reports_its_location_without_the_missing_key(self):
+        def bad_response(*args):
+            raise KeyError("internal")
+
+        with (
+            patch.dict(os.environ, self.environment),
+            patch.object(merge_set, "sync", bad_response),
+            patch("sys.stdout", io.StringIO()) as log,
+        ):
+            self.assertEqual(merge_set.main(["sync"]), 1)
+        self.assertRegex(log.getvalue(), r"KeyError, test_merge_set\.py:\d+")
+        self.assertNotIn("internal", log.getvalue())
 
 
 def workflow_lines(name):
@@ -6762,8 +6781,10 @@ def assert_ends_within_its_slim_runner(test, workflow):
     """An ubuntu-slim job stops after 15 minutes."""
     lines = workflow_lines(workflow)
     test.assertIn("runs-on: ubuntu-slim", lines)
-    (timeout,) = [line for line in lines if line.startswith("timeout-minutes:")]
-    test.assertLessEqual(int(timeout.split(":")[1]), 15)
+    timeouts = [line for line in lines if line.startswith("timeout-minutes:")]
+    test.assertEqual(len(timeouts), lines.count("runs-on: ubuntu-slim"))
+    for timeout in timeouts:
+        test.assertLessEqual(int(timeout.split(":")[1]), 15)
 
 
 class RepositoryFacts(unittest.TestCase):
@@ -6776,10 +6797,7 @@ class RepositoryFacts(unittest.TestCase):
 
     def test_the_sync_workflow_gives_the_script_every_variable_it_reads(self):
         lines = workflow_lines(merge_set.SYNC_WORKFLOW)
-        self.assertEqual(
-            [line for line in lines if "inputs." in line],
-            ["group: merge-set-${{ inputs.branch }}"],
-        )
+        self.assertFalse(any("inputs." in line for line in lines))
         for line in (
             "MERGE_SET_TOKEN: ${{ steps.token.outputs.token }}",
             "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
@@ -6815,8 +6833,38 @@ class RepositoryFacts(unittest.TestCase):
 
     def test_one_sync_runs_at_a_time_for_each_set_and_none_is_cancelled(self):
         lines = workflow_lines(merge_set.SYNC_WORKFLOW)
-        self.assertIn("group: merge-set-${{ inputs.branch }}", lines)
+        self.assertIn("needs: queue", lines)
+        self.assertIn("key: ${{ steps.queue.outputs.key }}", lines)
+        self.assertIn("group: merge-set-${{ needs.queue.outputs.key }}", lines)
         self.assertIn("cancel-in-progress: false", lines)
+
+    def test_the_queue_key_is_stable_across_repositories_and_hides_the_branch(self):
+        workflow = (WORKFLOWS / merge_set.SYNC_WORKFLOW).read_text()
+        queue = workflow.split("  sync:", 1)[0]
+        self.assertIn("permissions: {}", queue)
+        script = textwrap.dedent(queue.split("        run: |\n", 1)[1])
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        event = Path(directory) / "event"
+        output = Path(directory) / "output"
+
+        def key(repository, branch):
+            inputs = {"repository": repository.name, "branch": branch}
+            event.write_text(json.dumps({"inputs": inputs}))
+            output.write_text("")
+            run = subprocess.run(
+                ["python3", "-c", script],
+                env={**os.environ, "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output)},
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual((run.stdout, run.stderr), (b"", b""))
+            value = output.read_text()
+            self.assertRegex(value, r"^key=[a-f0-9]{64}\n$")
+            return value
+
+        private = key(PLATFORM, SET_NAME)
+        self.assertEqual(private, key(NODES_HUB, SET_NAME))
+        self.assertNotEqual(private, key(PLATFORM, SET_NAME + "-other"))
 
     def test_the_key_of_the_app_is_in_the_environment_of_the_sync(self):
         text = (WORKFLOWS / merge_set.SYNC_WORKFLOW).read_text()

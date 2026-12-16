@@ -167,6 +167,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -3961,8 +3962,8 @@ def preflight(
     return reasons
 
 
-# API failures and malformed responses must leave confirmed merges in the
-# report. Other programming errors still propagate to the workflow.
+# Keep confirmed merges in the report on API failures or malformed responses.
+# The workflow reports the error type and safe diagnostics for these failures.
 MERGE_ERRORS = (
     MergeSetError,
     resolve.ResolveError,
@@ -4816,6 +4817,20 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def public_error(error: Exception) -> str:
+    """API paths, exception messages and response bodies can name private changes."""
+    details = [type(error).__name__]
+    if isinstance(error, ApiError):
+        if error.status is not None:
+            details.append(f"HTTP {error.status}")
+        if error.request_id:
+            details.append(f"GitHub request ID {error.request_id}")
+    elif error.__traceback__:
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        details.append(f"{Path(frame.filename).name}:{frame.lineno}")
+    return f"Merge set failed ({', '.join(details)})."
+
+
 def main(argv: Sequence[str]) -> int:
     arguments = parse_arguments(argv)
     try:
@@ -4825,8 +4840,7 @@ def main(argv: Sequence[str]) -> int:
             case "sync":
                 run_sync(os.environ)
     except MERGE_ERRORS as error:
-        # API errors can contain a private request path or response body.
-        print(f"::error::Merge set failed ({type(error).__name__}).")
+        print(f"::error::{resolve.escape_workflow_command(public_error(error))}")
         return 1
     return 0
 

@@ -8,9 +8,9 @@ run-name: Merge set ${{ github.run_number }}
 # App (.github/merge-set/webhook.py) starts it for every event that can change
 # the set.
 #
-# One run at a time for each set, and no run is cancelled: a run can be in the
-# middle of a merge. GitHub keeps one run of a group waiting and cancels the
-# one that waited before it. That loses nothing: each run reads the whole set
+# One sync at a time for each set. The active sync can be in the
+# middle of a merge. GitHub keeps one job of a group waiting and cancels the
+# one that waited before it. Each sync reads the whole set
 # again, the ticked boxes and the user who ticked them included.
 #
 # The key of the merge-set App is a secret of the `merge-set` environment,
@@ -40,12 +40,34 @@ on:
         type: string
         default: ""
 
-concurrency:
-  group: merge-set-${{ inputs.branch }}
-  cancel-in-progress: false
-
 jobs:
+  queue:
+    # GitHub names the concurrency group when it cancels a waiting job.
+    # Derive the key here so dispatchers cannot choose a second queue for a set.
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      key: ${{ steps.queue.outputs.key }}
+    steps:
+      - id: queue
+        shell: python3 {0}
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          key = hashlib.sha256(event["inputs"]["branch"].encode()).hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"key={key}", file=output)
+
   sync:
+    needs: queue
+    concurrency:
+      group: merge-set-${{ needs.queue.outputs.key }}
+      cancel-in-progress: false
     # A GitHub-hosted 1-vCPU runner, not a RunsOn one: it starts in a few
     # seconds, where a RunsOn instance boots in about 40, so a merge or a
     # re-run that a user asks for starts at once. It is never a spot instance,
