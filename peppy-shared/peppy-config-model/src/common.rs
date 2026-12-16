@@ -21,6 +21,16 @@ pub enum AnyType {
 }
 
 impl AnyType {
+    /// Whether every number the value holds, at any depth, is finite.
+    pub fn has_only_finite_numbers(&self) -> bool {
+        match self {
+            Self::Float(value) => value.is_finite(),
+            Self::Array(values) => values.iter().all(Self::has_only_finite_numbers),
+            Self::Object(values) => values.values().all(Self::has_only_finite_numbers),
+            Self::Null | Self::Bool(_) | Self::String(_) | Self::Int(_) | Self::UInt(_) => true,
+        }
+    }
+
     /// Returns a human-readable name for this value's type
     pub fn type_name(&self) -> &'static str {
         match self {

@@ -59,15 +59,21 @@ fn each_file_resolves_its_own_names_before_copy_overrides() {
     let parsed = PeppyLauncherParser::from_content(
         r#"{
             peppy_schema: "launcher/v1", description: ["Three robots."],
-            variables: { rate: 20, cap: 30 },
+            variables: { rate: 20, cap: 30, "sample-count": 5 },
             components: [{ name: "robot", cardinality: "zero_or_more", options: {
                 arm: "arm.json5", follower: "follower.json5",
             } }],
             deployments: [
-                { robot: "arm", arguments: { driver: { limit: { $var: "cap" } } }, instances: [
-                    { instance_id: "alpha", arguments: { driver: { hz: { $var: "rate" } } } },
-                    { instance_id: "bravo" },
-                ] },
+                {
+                    robot: "arm", arguments: { driver: { limit: { $var: "cap" } } },
+                    adjustments: [{ target: "backbone", set_arguments: { limit: { $var: "cap" } } }],
+                    instances: [
+                        { instance_id: "alpha", arguments: { driver: { hz: { $var: "rate" } } } },
+                        { instance_id: "bravo", adjustments: [
+                            { target: "driver", set_arguments: { samples: { $var: "sample-count" } } }
+                        ] },
+                    ],
+                },
                 { robot: "follower", instances: [{ instance_id: "charlie" }] },
             ],
         }"#,
@@ -94,6 +100,10 @@ fn each_file_resolves_its_own_names_before_copy_overrides() {
     assert_eq!(args["alpha_driver"]["limit"], AnyType::Int(30));
     assert_eq!(args["bravo_driver"]["limit"], AnyType::Int(30));
     assert!(!args["charlie_driver"].contains_key("limit"));
+    assert_eq!(args["alpha_backbone"]["limit"], AnyType::Int(30));
+    assert_eq!(args["bravo_backbone"]["limit"], AnyType::Int(30));
+    assert!(!args["alpha_driver"].contains_key("samples"));
+    assert_eq!(args["bravo_driver"]["samples"], AnyType::Int(5));
 }
 
 #[test]
@@ -152,7 +162,15 @@ fn malformed_declarations_and_references_are_refused_at_their_source() {
         ("speed: 20, speed: 30", "30", "duplicate variable"),
         (r#""": 30"#, "30", "Empty name"),
         (r#"speed: { $var: "other" }"#, "30", "literal"),
-        ("", r#"{ $var: "absent" }"#, "absent"),
+        ("speed: NaN", r#"{ $var: "speed" }"#, "non-finite"),
+        (
+            "speed: { levels: [0, -Infinity] }",
+            r#"{ $var: "speed" }"#,
+            "non-finite",
+        ),
+        ("", r#"{ $var: "" }"#, "invalid variable name"),
+        ("", r#"{ $var: "bad name" }"#, "invalid variable name"),
+        ("", r#"{ $var: "absent" }"#, "undefined variable"),
         ("speed: 30", "{ $var: 30 }", "reference"),
         ("speed: 30", r#"{ $var: "speed", extra: 10 }"#, "reference"),
     ] {

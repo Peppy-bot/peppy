@@ -12,7 +12,7 @@ use serde::{
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct ArgumentVariables(BTreeMap<String, AnyType>);
+pub(super) struct ArgumentVariables(BTreeMap<Name, AnyType>);
 
 impl<'de> Deserialize<'de> for ArgumentVariables {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -33,7 +33,12 @@ impl<'de> Deserialize<'de> for ArgumentVariables {
                             "variable `{name}` must hold a literal value. Use `$var` in an argument"
                         )));
                     }
-                    if values.insert(name.to_string(), value).is_some() {
+                    if !value.has_only_finite_numbers() {
+                        return Err(de::Error::custom(format!(
+                            "variable `{name}` contains a non-finite number. Use finite JSON5 numbers"
+                        )));
+                    }
+                    if values.insert(name.clone(), value).is_some() {
                         return Err(de::Error::custom(format!(
                             "duplicate variable `{name}`. Declare it once in `variables`"
                         )));
@@ -122,7 +127,13 @@ impl ArgumentVariables {
                     location()
                 ));
             };
-            let literal = self.0.get(name).ok_or_else(|| {
+            let name = Name::new(name.as_str()).map_err(|_| {
+                format!(
+                    "{}: invalid variable name `{name}`. Use a nonempty name with letters, digits, `_` or `-`",
+                    location()
+                )
+            })?;
+            let literal = self.0.get(&name).ok_or_else(|| {
                 format!(
                     "{}: undefined variable `{name}`. Declare it in `variables` in this file",
                     location()
