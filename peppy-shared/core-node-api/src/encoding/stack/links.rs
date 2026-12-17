@@ -58,9 +58,13 @@ pub struct StackLinksResponse {
 /// For a topic, match `source` and the owner kind, name, tag and topic
 /// name to the publisher in [`StackTopicsResponse`](crate::encoding::StackTopicsResponse).
 /// For a pairing, parse the publisher's `keyexpr` with `pmi::TopicPublishKey::parse`.
-/// Match `link_id` to the source slot and `to_peer` to any pinned recipient
-/// (see [`PairingTopic`]). At `target`, read `rate_hz` from each subscription
-/// source with that `keyexpr`. A missing rate is distinct from a measured zero.
+/// Match the key's `link_id` to [`PairingTopic::source_link_id`].
+/// If [`PairingTopic::peer`] is `None`, include every recipient of that slot.
+/// Otherwise, match the key's `to_peer` to the selected recipient by core
+/// node, instance ID and slot.
+///
+/// At `target`, read `rate_hz` from each subscription source with that
+/// `keyexpr`. A missing rate is distinct from a measured zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackLink {
     pub source: ProducerRef,
