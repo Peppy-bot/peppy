@@ -1054,3 +1054,161 @@ fn a_launcher_that_names_a_variable_of_a_set_outside_it_is_refused() {
         .document(),
     );
 }
+
+// -- required and optional -----------------------------------------------
+
+/// The optional variables of these tests, with a required one.
+const WITH_OPTIONAL: &str =
+    r#"{ required: ["GEMINI_API_KEY"], optional: ["TOOL_KEY", "OTHER_KEY"] }"#;
+
+/// The object of required and optional variables is held to its rules on an
+/// instance and in an adjustment, and a broken one is refused naming the
+/// instance or the adjustment.
+#[test]
+fn required_and_optional_are_held_to_their_rules_on_an_instance_and_in_an_adjustment() {
+    let flat = PeppyLauncherParser::from_content(&flat_with(WITH_OPTIONAL)).expect("parses");
+    assert_eq!(
+        names(instance(&flat, "brain_inst")),
+        ["GEMINI_API_KEY", "OTHER_KEY", "TOOL_KEY"]
+    );
+    for (written, expected) in [
+        (
+            r#"{ required: ["A_KEY"], optional: ["A_KEY"] }"#,
+            "`required` and `optional` both name `A_KEY`",
+        ),
+        (
+            r#"{ optional: ["A_KEY", "A_KEY"] }"#,
+            "names `A_KEY` two times",
+        ),
+        (
+            r#"{ any_of: [["A_KEY"], ["B_KEY"]], optional: ["C_KEY"] }"#,
+            "`any_of` stands beside `required` or `optional`",
+        ),
+        (r"{}", "the object has no key"),
+    ] {
+        let refusal = PeppyLauncherParser::from_content(&flat_with(written))
+            .expect_err(written)
+            .to_string();
+        assert!(
+            refusal.contains("instance `brain_inst`: ") && refusal.contains(expected),
+            "{written}: {refusal}"
+        );
+        let adjustment = format!(r#"{{ target: "brain_inst", set_env_from_launch: {written} }},"#);
+        let document = Demo {
+            adjustments: &adjustment,
+            ..Demo::default()
+        }
+        .document();
+        let refusal = PeppyLauncherParser::from_content(&document)
+            .expect_err(written)
+            .to_string();
+        assert!(
+            refusal.contains("adjustments[1].set_env_from_launch") && refusal.contains(expected),
+            "{written}: {refusal}"
+        );
+    }
+}
+
+/// An optional variable that `env_vars` also gives is refused, as a
+/// required one is.
+#[test]
+fn an_optional_variable_that_env_vars_also_gives_is_refused() {
+    let document = flat_with(WITH_OPTIONAL).replace(
+        r#"instance_id: "brain_inst","#,
+        r#"instance_id: "brain_inst", env_vars: { TOOL_KEY: "a" },"#,
+    );
+    let refusal = PeppyLauncherParser::from_content(&document)
+        .expect_err("two values")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "instance `brain_inst` takes `TOOL_KEY` from the launch in `env_from_launch` and \
+             gives it a value in `env_vars`"
+        ),
+        "{refusal}"
+    );
+}
+
+/// `set_env_from_launch` with optional variables replaces the list of its
+/// target, and the flat file writes them back. Each one is a launch variable
+/// of the launcher, so the launch keeps its value and no other instance gets
+/// it, and the launch needs the required one alone for the brain that a join
+/// can add.
+#[test]
+fn set_env_from_launch_with_optional_variables_replaces_the_list() {
+    let adjustment =
+        format!(r#"{{ target: "brain_inst", set_env_from_launch: {WITH_OPTIONAL} }},"#);
+    let prepared = load(
+        &Demo {
+            adjustments: &adjustment,
+            ..Demo::default()
+        }
+        .document(),
+    );
+    let composed = prepared
+        .launch(&[], &["demo_arm:alpha".parse().unwrap()])
+        .expect("composes");
+    let brain = instance(&composed.launcher, "alpha_brain_inst");
+    let rendered = composed.report.render_lines().join("\n");
+    assert!(
+        rendered.contains(
+            r#"alpha_brain_inst.env_from_launch: ["GEMINI_API_KEY"] -> {"required":["GEMINI_API_KEY"],"optional":["OTHER_KEY","TOOL_KEY"]}"#
+        ),
+        "{rendered}"
+    );
+    let printed = serde_json5::to_string(&composed.launcher).expect("serializes");
+    let reparsed = PeppyLauncherParser::from_content(&printed).expect("the flat file parses");
+    assert_eq!(
+        instance(&reparsed, "alpha_brain_inst").env_from_launch,
+        brain.env_from_launch
+    );
+    assert_eq!(
+        prepared
+            .launch_variable_names()
+            .iter()
+            .map(LaunchVariable::as_str)
+            .collect::<Vec<_>>(),
+        ["GEMINI_API_KEY", "OTHER_KEY", "TOOL_KEY"]
+    );
+    let joinable = joinable(&prepared, &[]).expect("the scopes hold");
+    assert_eq!(
+        joinable.variable_needs.iter().cloned().collect::<Vec<_>>(),
+        [scoped_need("GEMINI_API_KEY", "brain_inst", &[])]
+    );
+}
+
+/// Beside a brain that takes an `any_of`, another instance takes each
+/// variable of its sets as an optional one. One that takes a part of the set
+/// of two is refused when the launcher loads.
+#[test]
+fn optional_variables_name_a_whole_set_of_the_any_of_of_another_instance() {
+    let launcher = |optional: &str| {
+        let adjustment = format!(
+            r#"{{ target: "simulation_inst", set_env_from_launch: {{ optional: {optional} }} }},"#
+        );
+        let document = Demo {
+            brain: &BRAIN.replace(r#"["GEMINI_API_KEY"]"#, hosted_brain::ANY_OF),
+            adjustments: &adjustment,
+            ..Demo::default()
+        }
+        .document();
+        let parsed = PeppyLauncherParser::from_content(&document).expect("the launcher parses");
+        PreparedLauncher::load(&parsed, Path::new("demo.json5"))
+    };
+    launcher(
+        r#"["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY", "GEMINI_API_KEY", "TOOL_KEY"]"#,
+    )
+    .expect("the whole set");
+    let refusal = launcher(r#"["OPENAI_COMPATIBLE_API_KEY", "TOOL_KEY"]"#)
+        .map(|_| ())
+        .expect_err("a part of the set");
+    assert_matches!(refusal, CompositionError::VariableOutsideItsSet(_));
+    let refusal = refusal.to_string();
+    assert!(
+        refusal.contains(
+            " and in a list of optional variables without `OPENAI_COMPATIBLE_API_BASE` (the \
+             `set_env_from_launch` of `simulation_inst` in demo.json5): "
+        ),
+        "{refusal}"
+    );
+}

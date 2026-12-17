@@ -21,9 +21,10 @@ use std::collections::{BTreeMap, HashMap};
 /// on the coordinator's own machine, then the value of each launch variable
 /// the instance takes, then the instance's own `env_vars`, so a deployment
 /// can pin what differs per instance (a device path, a board id) without
-/// depending on whoever ran the launch. The instance takes each variable of
-/// its list, or the first set of its `any_of` that the forwarded environment
-/// holds complete, else the first set that the kept values hold complete
+/// depending on whoever ran the launch. The instance takes each required and
+/// each optional variable that has a value, or the first set of its `any_of`
+/// that the forwarded environment holds complete, else the first set that the
+/// kept values hold complete
 /// ([`daemon_config::launcher::LaunchVariables::values_taken`]). A launch
 /// variable that the instance does not take does not reach it, a variable of
 /// another set of its `any_of` included: the launcher states which instances
@@ -33,8 +34,8 @@ use std::collections::{BTreeMap, HashMap};
 /// instance with launch variables there.
 ///
 /// The forwarded value of a launch variable wins over the kept one, for a
-/// variable of a list and for a set of an `any_of`: the caller of a join
-/// gives the newer value, and every value of a set comes from the one
+/// required or optional variable and for a set of an `any_of`: the caller of a
+/// join gives the newer value, and every value of a set comes from the one
 /// source that holds the set complete. A key declared by the instance
 /// replaces the forwarded one rather than appearing twice: the spawn paths
 /// differ on duplicates (a process node's `Command::env` keeps the last,
@@ -632,6 +633,48 @@ mod tests {
         assert_eq!(
             instance_environment(&forwarded(&[("GEMINI_API_KEY", "")]), &kept, &brain),
             entries(&[("GEMINI_API_KEY", "kept-key")])
+        );
+    }
+
+    /// An instance gets each optional variable that has a value, forwarded or
+    /// kept, and starts without one that has none or an empty one. An
+    /// instance that does not name it never gets it.
+    #[test]
+    fn an_instance_takes_each_optional_variable_that_has_a_value() {
+        let mut tool = instance(&[], &[]);
+        tool.env_from_launch = LaunchVariables::required_and_optional(
+            Vec::new(),
+            vec![variable("GEMINI_API_KEY"), variable("OTHER_KEY")],
+        )
+        .unwrap();
+        let both = [("GEMINI_API_KEY", "key"), ("OTHER_KEY", "other")];
+        let kept = forwarded(&both).launch_values().clone();
+        let none = LaunchValues::default();
+
+        for (environment, kept, expected) in [
+            (forwarded(&both), &none, &both[..]),
+            (ForwardedEnv::default(), &kept, &both[..]),
+            (
+                forwarded(&[("OTHER_KEY", "joined")]),
+                &kept,
+                &[("GEMINI_API_KEY", "key"), ("OTHER_KEY", "joined")][..],
+            ),
+            (
+                forwarded(&[("GEMINI_API_KEY", ""), ("OTHER_KEY", "other")]),
+                &none,
+                &[("OTHER_KEY", "other")][..],
+            ),
+            (ForwardedEnv::default(), &none, &[][..]),
+        ] {
+            assert_eq!(
+                instance_environment(&environment, kept, &tool),
+                entries(expected),
+                "{environment:?}, {kept:?}"
+            );
+        }
+        assert_eq!(
+            instance_environment(&forwarded(&both), &kept, &instance(&[], &[])),
+            entries(&[])
         );
     }
 

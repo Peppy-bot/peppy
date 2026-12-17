@@ -1,6 +1,6 @@
 //! The checks of launch variables that a launch and a join run before they
 //! change anything: every instance with launch variables runs on the
-//! coordinator, each variable of the list of an instance has a value, not
+//! coordinator, each required variable of an instance has a value, not
 //! empty, and each `any_of` of an instance has a set whose every variable
 //! has one in one source. A launch reads its own forwarded environment for
 //! the instances it starts and for those a join through a scope can start;
@@ -62,8 +62,8 @@ pub(in crate::services::stack) fn check_join<'a>(
         .map_err(|refusal| refusal.to_string())
 }
 
-/// The needs of each instance of `instances` that takes launch variables,
-/// one for each variable of its list or one for its `any_of`, each started
+/// The needs of each instance of `instances` that needs launch variables,
+/// one for each required variable or one for its `any_of`, each started
 /// by `starter`.
 fn needs_of<'a>(
     instances: impl IntoIterator<Item = &'a DeploymentInstance>,
@@ -195,6 +195,45 @@ mod tests {
                     && refusal.contains(
                         "`alpha_brain_inst` takes it from the launch, and the join starts it"
                     ),
+                "{refusal}"
+            );
+        }
+    }
+
+    /// A launch and a join start an instance whose optional variable nothing
+    /// holds, and still refuse it without its required one.
+    #[test]
+    fn a_launch_and_a_join_need_no_optional_variable() {
+        let mut tool = brain("tool_inst");
+        tool.env_from_launch = LaunchVariables::required_and_optional(
+            vec![key()],
+            vec![LaunchVariable::try_from("TOOL_KEY".to_owned()).unwrap()],
+        )
+        .unwrap();
+        let checks = |environment: &ForwardedEnv| {
+            [
+                check_launch(
+                    [&tool],
+                    &on_coordinator(),
+                    VariableNeeds::default(),
+                    environment,
+                    &[],
+                ),
+                check_join(
+                    [&tool],
+                    &on_coordinator(),
+                    environment,
+                    &LaunchValues::default(),
+                ),
+            ]
+        };
+        for check in checks(&forwarded(&[(KEY, "sentinel")])) {
+            check.expect("the optional variable is not needed");
+        }
+        for check in checks(&forwarded(&[])) {
+            let refusal = check.expect_err("no required variable");
+            assert!(
+                refusal.contains("needs `GEMINI_API_KEY`") && !refusal.contains("TOOL_KEY"),
                 "{refusal}"
             );
         }
@@ -459,7 +498,7 @@ mod tests {
     }
 
     /// A launch checks the `any_of` of an instance that a join through its
-    /// scope can start, as it checks a variable of a list: it needs a
+    /// scope can start, as it checks a required variable: it needs a
     /// complete set, and no set held in part.
     #[test]
     fn a_launch_needs_a_complete_set_for_a_brain_that_a_scope_can_add() {

@@ -390,7 +390,8 @@ pub enum CompositionError {
 
     /// A variable of a set of two variables or more of an `any_of` that
     /// another `env_from_launch` or `set_env_from_launch` of the launcher
-    /// names in a list, or in another set.
+    /// names in a list of required variables, in a list of optional variables
+    /// without the rest of the set, or in another set.
     #[error("{0}")]
     VariableOutsideItsSet(Box<super::super::launch_variables::VariableOutsideItsSet>),
 

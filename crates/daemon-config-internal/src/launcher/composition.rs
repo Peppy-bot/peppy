@@ -1017,11 +1017,11 @@ pub struct Adjustment<T = Name> {
     /// its own `daemon_scopes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_daemon_scopes: Option<BTreeMap<String, serde_json::Value>>,
-    /// Replaces the target's `env_from_launch`: the variables it takes from
-    /// the environment of the launch. How a launcher that sets the model of
-    /// an instance of a shared fragment names the keys of that model. An
-    /// empty list is an operation: the target then takes no variable from
-    /// the launch.
+    /// Replaces the target's whole `env_from_launch`, in any of its forms:
+    /// the variables it takes from the environment of the launch. How a
+    /// launcher that sets the model of an instance of a shared fragment names
+    /// the keys of that model. An empty list is an operation: the target then
+    /// takes no variable from the launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_env_from_launch: Option<LaunchVariables>,
 }

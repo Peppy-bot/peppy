@@ -105,9 +105,10 @@ impl ResolvedJoin {
                 .collect(),
         );
         // Each instance the join starts runs on the coordinator when it
-        // takes launch variables, and gets a value for each one, from the
-        // join's forwarded environment or the values the launch kept. Checked
-        // before anything is resolved, so a refusal costs nothing.
+        // takes launch variables, and gets a value for each one that it
+        // requires, from the join's forwarded environment or the values the
+        // launch kept. Checked before anything is resolved, so a refusal
+        // costs nothing.
         let environment = ForwardedEnv::parse(
             ctx.env_vars.clone(),
             &active.prepared.launch_variable_names(),

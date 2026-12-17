@@ -997,12 +997,13 @@ pub struct DeploymentInstance {
     pub env_vars: BTreeMap<String, String>,
     /// The variables this instance takes from the environment of the launch,
     /// by name, so no launcher file holds a value: an API key, for example.
-    /// The instance takes each variable of a list, or the variables of the
-    /// first complete set of an `any_of`. The launch gives this instance the
-    /// value of each variable that it takes; the daemon keeps them, in
-    /// memory. A later join that starts this instance gives it each variable
-    /// of a list that the join's own forwarded environment does not hold,
-    /// and for an `any_of`, the first set that the kept values hold complete
+    /// The instance takes each required variable, each optional one that the
+    /// environment holds, or the variables of the first complete set of an
+    /// `any_of`. The launch gives this instance the value of each variable
+    /// that it takes; the daemon keeps them, in memory. A later join that
+    /// starts this instance gives it the kept value of each required and each
+    /// optional variable that the join's own forwarded environment does not
+    /// hold, and for an `any_of`, the first set that the kept values hold complete
     /// when the join's own forwarded environment holds none complete
     /// ([`LaunchVariables::values_taken`]). A name is never also a key of
     /// `env_vars`, which would give the variable two values.

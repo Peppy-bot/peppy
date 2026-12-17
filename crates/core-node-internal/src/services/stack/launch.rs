@@ -381,8 +381,8 @@ pub(super) async fn process_launch(goal: LaunchGoal, ctx: StackChangeContext) ->
     // run of the instances that name it and no other node. Each instance
     // that the launch or a join through one of its scopes can start gets the
     // value of each launch variable it takes from that environment, so a
-    // missing one refuses the launch here, while the running stack and its
-    // kept values stay as they are, and not when a join fails in the middle
+    // missing required one refuses the launch here, while the running stack
+    // and its kept values stay as they are, and not when a join fails in the middle
     // of a session. A set of an `any_of` of the launcher that the environment
     // holds in part refuses the launch too, so the kept values never hold
     // one. A build starts nothing, so it checks none and keeps none.

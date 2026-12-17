@@ -657,7 +657,7 @@ fn check_daemon_scope_rules(
 }
 
 /// Report the launch variables of the plan, as a launch checks them. First,
-/// one line for each variable of a list that the launch needs from the shell
+/// one line for each required variable that the launch needs from the shell
 /// that launches: each instance that takes it and what can start that
 /// instance, the launch itself or a join through a scope of the launch
 /// (`scoped`). Then one line for each `any_of` of which the launch needs one

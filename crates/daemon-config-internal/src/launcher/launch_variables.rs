@@ -1,8 +1,8 @@
 //! Launch variables: the environment variables that an instance takes from
 //! the environment of the launch, by name. A launcher names them in the
 //! `env_from_launch` of an instance and with a `set_env_from_launch`
-//! adjustment, so no launcher file holds a value: a list, or an `any_of` of
-//! sets ([`LaunchVariables`]).
+//! adjustment, so no launcher file holds a value: variables that are each
+//! required or optional, or an `any_of` of sets ([`LaunchVariables`]).
 //!
 //! A launch and a join parse the environment that the CLI forwarded with
 //! them against the launch variables of the launcher ([`ForwardedEnv`]): the
@@ -10,26 +10,29 @@
 //! and no other node, add or build. The daemon keeps, in memory, the values
 //! of the launch ([`LaunchValues`]). An instance takes the values of a
 //! change ([`ChangeValues`]) as [`LaunchVariables::values_taken`] tells:
-//! each variable of its list, from the forwarded environment of the change,
-//! else from the kept values; or the first set of its `any_of` that the
-//! forwarded environment of the change holds complete, else the first set
-//! that the kept values hold complete, every value of the set from that one
-//! source.
+//! each required and each optional variable, from the forwarded environment
+//! of the change, else from the kept values; or the first set of its
+//! `any_of` that the forwarded environment of the change holds complete,
+//! else the first set that the kept values hold complete, every value of the
+//! set from that one source.
 //!
 //! The launch is refused when an instance that the launch or a join through
-//! a `robot_membership` scope can start takes a variable that the forwarded
-//! environment of the launch does not hold, or an `any_of` none of whose
-//! sets it holds complete; a join, when an instance that it starts takes a
-//! variable that neither its own forwarded environment nor the kept values
-//! hold, or an `any_of` none of whose sets one of them holds complete
-//! ([`VariableNeeds::check`]). A launch and a join also refuse a set that
-//! their own forwarded environment holds in part, so that an instance never
-//! takes another set in its place. The launch refuses a set held in part of
-//! each `any_of` of its launcher, also when no instance that it can start
-//! takes that `any_of` ([`refuse_kept_sets_held_in_part`]): it keeps the
-//! values for each later join, so the kept values never hold a set in part.
-//! A launcher names a variable of a set of two variables or more in no list
-//! and in no other set ([`refuse_variables_outside_their_set`]).
+//! a `robot_membership` scope can start requires a variable that the
+//! forwarded environment of the launch does not hold, or takes an `any_of`
+//! none of whose sets it holds complete; a join, when an instance that it
+//! starts requires a variable that neither its own forwarded environment nor
+//! the kept values hold, or takes an `any_of` none of whose sets one of them
+//! holds complete ([`VariableNeeds::check`]). An optional variable that
+//! nothing holds refuses neither: the instance starts without it. A launch
+//! and a join also refuse a set that their own forwarded environment holds in
+//! part, so that an instance never takes another set in its place. The launch
+//! refuses a set held in part of each `any_of` of its launcher, also when no
+//! instance that it can start takes that `any_of`
+//! ([`refuse_kept_sets_held_in_part`]): it keeps the values for each later
+//! join, so the kept values never hold a set in part. A launcher names a
+//! variable of a set of two variables or more in no list of required
+//! variables and in no other set, and in a list of optional variables only
+//! beside the rest of its set ([`refuse_variables_outside_their_set`]).
 //! An instance with launch variables runs on the coordinator's machine only
 //! ([`refuse_peer_placements`]).
 
@@ -89,6 +92,19 @@ pub struct RepeatedLaunchVariable {
     pub variable: LaunchVariable,
 }
 
+/// The `required` and `optional` lists of an instance that name one variable
+/// two times: in one of the lists, or one time in each.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BrokenRequiredAndOptional {
+    #[error(transparent)]
+    Repeated(#[from] RepeatedLaunchVariable),
+    #[error(
+        "`required` and `optional` both name `{variable}`; a variable is required or optional, \
+         so write it in one of the two"
+    )]
+    InBoth { variable: LaunchVariable },
+}
+
 /// An `any_of` that names no set an instance can take, or a set that an
 /// instance never takes. Each message names a set by its place in the list,
 /// from 1.
@@ -123,46 +139,70 @@ pub enum BrokenAnyOf {
     },
 }
 
-/// The key of the `any_of` form of a list of launch variables.
+/// The key of the `any_of` form of launch variables.
 const ANY_OF: &str = "any_of";
+/// The key of the required variables of an object with optional ones.
+const REQUIRED: &str = "required";
+/// The key of the optional variables.
+const OPTIONAL: &str = "optional";
+
+/// The forms of launch variables, as a refusal names them.
+const WRITTEN_FORMS: &str = "a list of variable names, or an object `{ any_of: [[...], [...]] }` \
+                             or `{ required: [...], optional: [...] }`";
 
 /// The variables that one instance takes from the launch environment, in one
-/// of two forms.
+/// of three written forms.
 ///
-/// A list, `["A", "B"]`, names variables that the instance takes each one
-/// of. It is a set: two lists that name the same variables in another order
-/// are the same, and a list writes back in name order. An empty list is the
-/// same as no list.
+/// A list, `["A", "B"]`, names required variables: the instance takes each
+/// one, and does not start without it. It is a set: two lists that name the
+/// same variables in another order are the same, and a list writes back in
+/// name order. An empty list is the same as no list.
+///
+/// An object `{ required: ["A"], optional: ["B"] }` names optional variables
+/// too: the instance takes each one that the environment holds, and starts
+/// without the others. Each of the two is a set, as a list is, and one that
+/// is empty or left out names nothing, so an object with no optional variable
+/// is the same as the list of its required ones, and writes back as that list.
+/// The parse refuses the lists that [`BrokenRequiredAndOptional`] names.
 ///
 /// An `any_of`, `{ any_of: [["A", "B"], ["C"]] }`, names two sets or more, in
-/// order: of these, [`Self::taken`] gives the first set that the environment
-/// holds complete. Each variable is in one set only. Each set writes back in
-/// name order, and the sets in the order written. The parse refuses an
-/// `any_of` that [`BrokenAnyOf`] names.
+/// order: of these, [`Self::values_taken`] gives the first set that the
+/// environment holds complete. Each variable is in one set only. Each set
+/// writes back in name order, and the sets in the order written. The parse
+/// refuses an `any_of` that [`BrokenAnyOf`] names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchVariables(Form);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Form {
-    /// A list: each variable is taken.
-    Each(BTreeSet<LaunchVariable>),
+    /// Each variable is taken, and the instance starts without an optional
+    /// one that the environment does not hold. No variable is in both.
+    Each {
+        required: BTreeSet<LaunchVariable>,
+        optional: BTreeSet<LaunchVariable>,
+    },
     /// An `any_of`: the first complete set is taken.
     AnyOf(Vec<BTreeSet<LaunchVariable>>),
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self::Each(BTreeSet::new())
+        Self::Each {
+            required: BTreeSet::new(),
+            optional: BTreeSet::new(),
+        }
     }
 }
 
 /// The variables of `written` as a set, or the first variable that it names
 /// a second time.
-fn set_of(written: Vec<LaunchVariable>) -> Result<BTreeSet<LaunchVariable>, LaunchVariable> {
+fn set_of(
+    written: Vec<LaunchVariable>,
+) -> Result<BTreeSet<LaunchVariable>, RepeatedLaunchVariable> {
     let mut variables = BTreeSet::new();
     for variable in written {
         if variables.contains(&variable) {
-            return Err(variable);
+            return Err(RepeatedLaunchVariable { variable });
         }
         variables.insert(variable);
     }
@@ -194,13 +234,29 @@ impl TryFrom<Vec<LaunchVariable>> for LaunchVariables {
     type Error = RepeatedLaunchVariable;
 
     fn try_from(written: Vec<LaunchVariable>) -> Result<Self, Self::Error> {
-        set_of(written)
-            .map(|variables| Self(Form::Each(variables)))
-            .map_err(|variable| RepeatedLaunchVariable { variable })
+        Ok(Self(Form::Each {
+            required: set_of(written)?,
+            optional: BTreeSet::new(),
+        }))
     }
 }
 
 impl LaunchVariables {
+    /// The variables of `required` and of `optional`, each named once in all.
+    pub fn required_and_optional(
+        required: Vec<LaunchVariable>,
+        optional: Vec<LaunchVariable>,
+    ) -> Result<Self, BrokenRequiredAndOptional> {
+        let required = set_of(required)?;
+        let optional = set_of(optional)?;
+        if let Some(variable) = required.intersection(&optional).next() {
+            return Err(BrokenRequiredAndOptional::InBoth {
+                variable: variable.clone(),
+            });
+        }
+        Ok(Self(Form::Each { required, optional }))
+    }
+
     /// The `any_of` of `written`, its sets in order: two sets or more, none
     /// empty, each naming a variable once, and no variable in two sets.
     pub fn any_of(written: Vec<Vec<LaunchVariable>>) -> Result<Self, BrokenAnyOf> {
@@ -215,8 +271,9 @@ impl LaunchVariables {
             if variables.is_empty() {
                 return Err(BrokenAnyOf::EmptySet { set });
             }
-            let variables = set_of(variables)
-                .map_err(|variable| BrokenAnyOf::RepeatedInSet { set, variable })?;
+            let variables = set_of(variables).map_err(|RepeatedLaunchVariable { variable }| {
+                BrokenAnyOf::RepeatedInSet { set, variable }
+            })?;
             if let Some((earlier, variable)) = first_shared_variable(&sets, &variables) {
                 return Err(BrokenAnyOf::SharedVariable {
                     earlier,
@@ -229,54 +286,58 @@ impl LaunchVariables {
         Ok(Self(Form::AnyOf(sets)))
     }
 
-    /// Whether the instance takes no variable: an empty list.
+    /// Whether the instance takes no variable, required or optional.
     pub fn is_empty(&self) -> bool {
-        matches!(&self.0, Form::Each(variables) if variables.is_empty())
+        matches!(
+            &self.0,
+            Form::Each { required, optional } if required.is_empty() && optional.is_empty()
+        )
     }
 
     /// Every variable that the instance can take, each once, in name order:
-    /// each variable of a list, or the variables of every set of an `any_of`.
+    /// each required and each optional variable, or the variables of every
+    /// set of an `any_of`.
     pub fn iter(&self) -> impl Iterator<Item = &LaunchVariable> {
         let names: BTreeSet<&LaunchVariable> = match &self.0 {
-            Form::Each(variables) => variables.iter().collect(),
+            Form::Each { required, optional } => required.iter().chain(optional).collect(),
             Form::AnyOf(sets) => sets.iter().flatten().collect(),
         };
         names.into_iter()
     }
 
-    /// The variables that the instance takes each one of, in name order: the
-    /// variables of a list, and none for an `any_of`.
+    /// The variables that the instance does not start without, in name
+    /// order: the required ones, and none for an `any_of`.
     pub fn required(&self) -> impl Iterator<Item = &LaunchVariable> {
-        let list = match &self.0 {
-            Form::Each(variables) => Some(variables),
+        let required = match &self.0 {
+            Form::Each { required, .. } => Some(required),
             Form::AnyOf(_) => None,
         };
-        list.into_iter().flatten()
+        required.into_iter().flatten()
     }
 
-    /// The sets of an `any_of`, in order, and none for a list.
+    /// The sets of an `any_of`, in order, and none for the other forms.
     pub fn sets(&self) -> &[BTreeSet<LaunchVariable>] {
         match &self.0 {
-            Form::Each(_) => &[],
+            Form::Each { .. } => &[],
             Form::AnyOf(sets) => sets,
         }
     }
 
-    /// The first set of an `any_of` that `values` hold complete. A list has
-    /// no set.
+    /// The first set of an `any_of` that `values` hold complete. The other
+    /// forms have no set.
     fn first_set_complete_in(&self, values: &LaunchValues) -> Option<&BTreeSet<LaunchVariable>> {
         self.sets().iter().find(|set| holds_complete(set, values))
     }
 
     /// The value of each variable that the instance takes, in name order,
     /// from `own`, the values of the change that starts it, and `kept`, the
-    /// values that the launch kept. Each variable of a list takes its value
-    /// from `own`, else from `kept`, and a variable that neither holds is
-    /// left out. An `any_of` takes the first set that `own` holds complete,
-    /// with the values of `own`, else the first set that `kept` holds
-    /// complete, with the values of `kept`, and nothing when neither holds a
-    /// set complete: the values of a set come from one source, never from
-    /// the two.
+    /// values that the launch kept. Each required and each optional variable
+    /// takes its value from `own`, else from `kept`, and a variable that
+    /// neither holds is left out. An `any_of` takes the first set that `own`
+    /// holds complete, with the values of `own`, else the first set that
+    /// `kept` holds complete, with the values of `kept`, and nothing when
+    /// neither holds a set complete: the values of a set come from one source,
+    /// never from the two.
     pub fn values_taken<'a>(
         &'a self,
         own: &'a LaunchValues,
@@ -284,7 +345,7 @@ impl LaunchVariables {
     ) -> Vec<(&'a LaunchVariable, &'a str)> {
         let Form::AnyOf(_) = &self.0 else {
             return self
-                .required()
+                .iter()
                 .filter_map(|variable| {
                     let name = variable.as_str();
                     let value = own.value_of(name).or_else(|| kept.value_of(name))?;
@@ -305,7 +366,7 @@ impl LaunchVariables {
     }
 
     /// The sets of an `any_of` that `values` hold in part, in order. A set of
-    /// one variable is never held in part, and a list has no set.
+    /// one variable is never held in part, and the other forms have no set.
     fn sets_held_in_part(&self, values: &LaunchValues) -> Vec<SetHeldInPart> {
         self.sets()
             .iter()
@@ -313,11 +374,18 @@ impl LaunchVariables {
             .collect()
     }
 
-    /// The variables as a message names them: a list as `` `A`, `B` ``, and
-    /// an `any_of` as "one set of `A` and `B`, or of `C`".
+    /// The variables as a message names them: the required ones, then the
+    /// optional ones, as `` `A`, `B`, `C` (optional) ``, and an `any_of` as
+    /// "one set of `A` and `B`, or of `C`".
     pub fn describe(&self) -> String {
         match &self.0 {
-            Form::Each(variables) => crate::error::format_quoted_list(variables),
+            Form::Each { required, optional } => {
+                let required = required.iter().map(|variable| format!("`{variable}`"));
+                let optional = optional
+                    .iter()
+                    .map(|variable| format!("`{variable}` (optional)"));
+                required.chain(optional).collect::<Vec<_>>().join(", ")
+            }
             Form::AnyOf(sets) => {
                 let sets: Vec<String> = sets.iter().map(quoted_set).collect();
                 format!("one set of {}", sets.join(", or of "))
@@ -337,13 +405,24 @@ impl LaunchVariables {
     }
 }
 
-/// A list writes as a list of names, and an `any_of` as an object with the
-/// one key `any_of`.
+/// Required variables alone write as a list of names. With optional ones they
+/// write as an object, whose key `required` is left out when it names nothing.
+/// An `any_of` writes as an object with the one key `any_of`.
 impl Serialize for LaunchVariables {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         match &self.0 {
-            Form::Each(variables) => serializer.collect_seq(variables),
+            Form::Each { required, optional } if optional.is_empty() => {
+                serializer.collect_seq(required)
+            }
+            Form::Each { required, optional } => {
+                let mut map = serializer.serialize_map(None)?;
+                if !required.is_empty() {
+                    map.serialize_entry(REQUIRED, required)?;
+                }
+                map.serialize_entry(OPTIONAL, optional)?;
+                map.end()
+            }
             Form::AnyOf(sets) => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(ANY_OF, sets)?;
@@ -354,19 +433,34 @@ impl Serialize for LaunchVariables {
 }
 
 /// A list reads as [`LaunchVariables::try_from`], and an object as
-/// [`LaunchVariables::any_of`]. Each name is a [`LaunchVariable`], and every
-/// refusal keeps the text of its error.
+/// [`LaunchVariables::any_of`] or
+/// [`LaunchVariables::required_and_optional`]. Each name is a
+/// [`LaunchVariable`], and every refusal keeps the text of its error.
 impl<'de> Deserialize<'de> for LaunchVariables {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(LaunchVariablesVisitor)
     }
 }
 
-/// The object form as it is written: the key `any_of` and no other.
+/// An object of launch variables as it is written: `any_of` alone, or
+/// `required` and `optional`, of which one can be left out.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WrittenAnyOf {
-    any_of: Vec<Vec<LaunchVariable>>,
+struct WrittenObject {
+    #[serde(default, deserialize_with = "written")]
+    any_of: Option<Vec<Vec<LaunchVariable>>>,
+    #[serde(default, deserialize_with = "written")]
+    required: Option<Vec<LaunchVariable>>,
+    #[serde(default, deserialize_with = "written")]
+    optional: Option<Vec<LaunchVariable>>,
+}
+
+/// The value of a key that the object holds, so `null` is refused and does not
+/// read as a key left out.
+fn written<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 struct LaunchVariablesVisitor;
@@ -375,7 +469,7 @@ impl<'de> serde::de::Visitor<'de> for LaunchVariablesVisitor {
     type Value = LaunchVariables;
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a list of variable names, or an object `{ any_of: [[...], [...]] }`")
+        f.write_str(WRITTEN_FORMS)
     }
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
@@ -385,9 +479,27 @@ impl<'de> serde::de::Visitor<'de> for LaunchVariablesVisitor {
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        let WrittenAnyOf { any_of } =
-            WrittenAnyOf::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-        LaunchVariables::any_of(any_of).map_err(serde::de::Error::custom)
+        use serde::de::Error;
+        let WrittenObject {
+            any_of,
+            required,
+            optional,
+        } = WrittenObject::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+        match (any_of, required, optional) {
+            (Some(any_of), None, None) => LaunchVariables::any_of(any_of).map_err(Error::custom),
+            (Some(_), _, _) => Err(Error::custom(
+                "`any_of` stands beside `required` or `optional`; an instance takes one set of \
+                 an `any_of`, or required and optional variables, so write one of the two forms",
+            )),
+            (None, None, None) => Err(Error::custom(format!(
+                "the object has no key; write {WRITTEN_FORMS}"
+            ))),
+            (None, required, optional) => LaunchVariables::required_and_optional(
+                required.unwrap_or_default(),
+                optional.unwrap_or_default(),
+            )
+            .map_err(Error::custom),
+        }
     }
 }
 
@@ -493,7 +605,7 @@ pub enum Starter {
     Join,
 }
 
-/// One instance that takes one launch variable, and what can start it.
+/// One instance that requires one launch variable, and what can start it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariableNeed {
     pub variable: LaunchVariable,
@@ -504,8 +616,9 @@ pub struct VariableNeed {
 }
 
 impl VariableNeed {
-    /// One need for each variable of the list of `instance`, `instance` named
-    /// `shown`. An `any_of` is a [`ChoiceNeed`].
+    /// One need for each required variable of `instance`, `instance` named
+    /// `shown`. An `any_of` is a [`ChoiceNeed`], and an optional variable is
+    /// no need.
     pub fn each_of<'a>(
         shown: &'a str,
         instance: &'a DeploymentInstance,
@@ -617,9 +730,9 @@ fn quoted_set(set: &BTreeSet<LaunchVariable>) -> String {
     quoted_series(&set.iter().collect::<Vec<_>>(), "and")
 }
 
-/// The instances that take launch variables, each with what can start it:
-/// one entry per variable of a list ([`VariableNeed`]), and one per
-/// `any_of` ([`ChoiceNeed`]).
+/// The instances that need launch variables, each with what can start it:
+/// one entry per required variable ([`VariableNeed`]), and one per `any_of`
+/// ([`ChoiceNeed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VariableNeeds {
     variables: Vec<VariableNeed>,
@@ -725,7 +838,7 @@ impl VariableNeeds {
     }
 
     /// Adds the needs of `instance`, named `shown`, started by `starter`: one
-    /// for each variable of its list, or one for its `any_of`.
+    /// for each required variable, or one for its `any_of`.
     pub fn add_instance(&mut self, shown: &str, instance: &DeploymentInstance, starter: &Starter) {
         self.extend(VariableNeed::each_of(shown, instance, starter));
         if let Some(choice) = ChoiceNeed::of(shown, instance, starter) {
@@ -752,7 +865,7 @@ impl VariableNeeds {
         self.variables.is_empty() && self.choices.is_empty()
     }
 
-    /// The needs of the variables of lists.
+    /// The needs of required variables.
     pub fn iter(&self) -> impl Iterator<Item = &VariableNeed> {
         self.variables.iter()
     }
@@ -762,7 +875,7 @@ impl VariableNeeds {
         self.choices.iter()
     }
 
-    /// Each variable of the lists of these needs, in name order, with each
+    /// Each required variable of these needs, in name order, with each
     /// instance that takes it and what can start that instance, as one
     /// clause.
     pub fn reasons(&self) -> BTreeMap<LaunchVariable, String> {
@@ -799,7 +912,7 @@ impl VariableNeeds {
             .collect()
     }
 
-    /// The refusal of the change of `values` when a variable of a list of
+    /// The refusal of the change of `values` when a required variable of
     /// these needs is one that `values` do not hold, when neither source of
     /// `values` holds a set of an `any_of` complete, or when the own values
     /// of the change hold a set of an `any_of` in part: it names each such
@@ -1013,16 +1126,16 @@ impl UnmetChoice {
     }
 }
 
-/// A launch or a join refused because one of its instances takes a launch
-/// variable that its environment does not hold, or an `any_of` none of whose
-/// sets its environment holds complete or one of whose sets it holds in
+/// A launch or a join refused because one of its instances requires a launch
+/// variable that its environment does not hold, or takes an `any_of` none of
+/// whose sets its environment holds complete or one of whose sets it holds in
 /// part. The CLI does not forward a value with characters that a node cannot
 /// receive, and the daemon counts an empty value as no value, so the refusal
 /// also names these causes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingLaunchVariables {
     change: VariableChange,
-    /// Each missing variable of a list, with what needs it
+    /// Each missing required variable, with what needs it
     /// ([`VariableNeeds::reasons`]).
     missing: BTreeMap<LaunchVariable, String>,
     /// Each `any_of` that the change refuses, with what needs it.
@@ -1030,8 +1143,7 @@ pub struct MissingLaunchVariables {
 }
 
 impl MissingLaunchVariables {
-    /// The variables of lists the change needs and does not get, in name
-    /// order.
+    /// The required variables that the change does not get, in name order.
     pub fn variables(&self) -> impl Iterator<Item = &LaunchVariable> {
         self.missing.keys()
     }
@@ -1044,7 +1156,7 @@ impl MissingLaunchVariables {
         }
     }
 
-    /// What to export for the `any_of`s and the missing variables of lists
+    /// What to export for the `any_of`s and the missing required variables
     /// of the refusal: each missing variable, every variable of one set of
     /// each `any_of` with no complete set, and for a set held in part, every
     /// variable of it or none of them, in the shell of the change.
@@ -1079,7 +1191,7 @@ impl MissingLaunchVariables {
         )
     }
 
-    /// The refusal of one `any_of` and no missing variable of a list.
+    /// The refusal of one `any_of` and no missing required variable.
     fn write_one_choice(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -1114,7 +1226,7 @@ impl MissingLaunchVariables {
     }
 
     /// The refusal of several `any_of`s, or of `any_of`s and missing
-    /// variables of lists: one line each.
+    /// required variables: one line each.
     fn write_several(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let environment = match self.change {
             VariableChange::Launch => {
@@ -1153,7 +1265,7 @@ impl MissingLaunchVariables {
         )
     }
 
-    /// The refusal of missing variables of lists alone.
+    /// The refusal of missing required variables alone.
     fn write_missing(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let variables: Vec<&LaunchVariable> = self.missing.keys().collect();
         let one = variables.len() == 1;
@@ -1279,8 +1391,9 @@ impl std::fmt::Display for WrittenLaunchVariables<'_> {
 }
 
 /// A variable of a set of two variables or more of an `any_of` that another
-/// `env_from_launch` or `set_env_from_launch` of the launcher names in a
-/// list, or in a set that is not the same set. One forwarded environment
+/// `env_from_launch` or `set_env_from_launch` of the launcher names in a list
+/// of required variables, in a list of optional variables without the rest of
+/// the set, or in a set that is not the same set. One forwarded environment
 /// serves every instance of a launch, and the kept values serve each join:
 /// an environment that holds the variable for the other one holds the set in
 /// part, which a launch and a join refuse, or complete, and then the
@@ -1292,8 +1405,8 @@ pub struct VariableOutsideItsSet {
     pub set: BTreeSet<LaunchVariable>,
     /// Where the `any_of` of the set is written.
     pub set_written_by: String,
-    /// The other one that names the variable: "a list", or "the set of `A`
-    /// of an `any_of`".
+    /// The other one that names the variable: "a list", "a list of optional
+    /// variables without `B`", or "the set of `A` of an `any_of`".
     pub other: String,
     /// Where the other one is written.
     pub other_written_by: String,
@@ -1314,7 +1427,8 @@ impl std::fmt::Display for VariableOutsideItsSet {
              ({other_written_by}): an environment that holds `{variable}` for the second holds \
              the set in part, which a launch and a join refuse, or complete, and then the \
              instance of the set takes the value of the second; write a variable of a set of \
-             two variables or more in that set only, or in the same set of another `any_of`",
+             two variables or more in that set only, in the same set of another `any_of`, or in \
+             an `optional` list that names the whole set",
             quoted_set(set)
         )
     }
@@ -1323,31 +1437,48 @@ impl std::fmt::Display for VariableOutsideItsSet {
 impl std::error::Error for VariableOutsideItsSet {}
 
 /// The other one of `written` that names a variable of `set`, a set of two
-/// variables or more, outside a set equal to it: a list, or another set.
+/// variables or more, outside a set equal to it: a list of required
+/// variables, a list of optional variables that does not name all of `set`,
+/// or another set. An optional list that names all of `set` asks nothing of
+/// the environment, so it never makes an environment hold `set` in part.
 fn named_outside(
     set: &BTreeSet<LaunchVariable>,
     written: &WrittenLaunchVariables<'_>,
 ) -> Option<(LaunchVariable, String)> {
     let shared = |other: &BTreeSet<LaunchVariable>| other.intersection(set).next().cloned();
-    let Form::AnyOf(sets) = &written.variables.0 else {
-        let list: BTreeSet<LaunchVariable> = written.variables.required().cloned().collect();
-        return shared(&list).map(|variable| (variable, "a list".to_owned()));
-    };
-    sets.iter().filter(|other| *other != set).find_map(|other| {
-        shared(other).map(|variable| {
-            (
-                variable,
-                format!("the set of {} of an `any_of`", quoted_set(other)),
-            )
-        })
-    })
+    match &written.variables.0 {
+        Form::Each { required, optional } => {
+            if let Some(variable) = shared(required) {
+                return Some((variable, "a list".to_owned()));
+            }
+            let left_out: Vec<&LaunchVariable> = set.difference(optional).collect();
+            if left_out.is_empty() {
+                return None;
+            }
+            let other = format!(
+                "a list of optional variables without {}",
+                quoted_series(&left_out, "and")
+            );
+            shared(optional).map(|variable| (variable, other))
+        }
+        Form::AnyOf(sets) => sets.iter().filter(|other| *other != set).find_map(|other| {
+            shared(other).map(|variable| {
+                (
+                    variable,
+                    format!("the set of {} of an `any_of`", quoted_set(other)),
+                )
+            })
+        }),
+    }
 }
 
 /// The refusal of a launcher, `written` its every `env_from_launch` and
 /// `set_env_from_launch`, when one of them names a variable of a set of two
-/// variables or more of an `any_of` of another one in a list, or in a set
-/// that is not the same set. Two `any_of`s can share a whole set. The first
-/// such variable in the order of `written` is named.
+/// variables or more of an `any_of` of another one in a list of required
+/// variables, in a list of optional variables without the rest of the set, or
+/// in a set that is not the same set. Two `any_of`s can share a whole set, and
+/// a list of optional variables can name one. The first such variable in the
+/// order of `written` is named.
 pub fn refuse_variables_outside_their_set(
     written: &[WrittenLaunchVariables<'_>],
 ) -> Result<(), VariableOutsideItsSet> {
@@ -2021,12 +2152,108 @@ mod tests {
         );
     }
 
-    fn any_of(written: &str) -> LaunchVariables {
+    fn parsed(written: &str) -> LaunchVariables {
         serde_json5::from_str(written).expect(written)
+    }
+
+    fn any_of(written: &str) -> LaunchVariables {
+        parsed(written)
     }
 
     fn names<'a>(variables: impl IntoIterator<Item = &'a LaunchVariable>) -> Vec<&'a str> {
         variables.into_iter().map(LaunchVariable::as_str).collect()
+    }
+
+    /// Required and optional variables each parse as a set, and write back in
+    /// the shortest form: a list when none is optional, else an object without
+    /// an empty `required`. Each form reads back as it was written, and an
+    /// empty list names nothing.
+    #[test]
+    fn required_and_optional_variables_write_back_in_the_shortest_form() {
+        for (written, required, every, shortest) in [
+            (
+                r#"{ optional: ["TOOL_KEY", "OTHER_KEY"] }"#,
+                &[][..],
+                &["OTHER_KEY", "TOOL_KEY"][..],
+                r#"{"optional":["OTHER_KEY","TOOL_KEY"]}"#,
+            ),
+            (
+                r#"{ optional: ["B_KEY"], required: ["C_KEY", "A_KEY"] }"#,
+                &["A_KEY", "C_KEY"][..],
+                &["A_KEY", "B_KEY", "C_KEY"][..],
+                r#"{"required":["A_KEY","C_KEY"],"optional":["B_KEY"]}"#,
+            ),
+            (
+                r#"{ required: [], optional: ["TOOL_KEY"] }"#,
+                &[][..],
+                &["TOOL_KEY"][..],
+                r#"{"optional":["TOOL_KEY"]}"#,
+            ),
+            (
+                r#"{ required: ["B_KEY", "A_KEY"], optional: [] }"#,
+                &["A_KEY", "B_KEY"][..],
+                &["A_KEY", "B_KEY"][..],
+                r#"["A_KEY","B_KEY"]"#,
+            ),
+            (
+                r#"{ required: ["A_KEY"] }"#,
+                &["A_KEY"][..],
+                &["A_KEY"][..],
+                r#"["A_KEY"]"#,
+            ),
+            (r"{ optional: [] }", &[][..], &[][..], "[]"),
+        ] {
+            let variables = parsed(written);
+            assert_eq!(names(variables.required()), required, "{written}");
+            assert_eq!(names(variables.iter()), every, "{written}");
+            assert_eq!(variables.is_empty(), every.is_empty(), "{written}");
+            assert!(variables.sets().is_empty(), "{written}");
+            assert_eq!(
+                serde_json5::to_string(&variables).unwrap(),
+                shortest,
+                "{written}"
+            );
+            assert_eq!(parsed(shortest), variables, "{written}");
+        }
+        assert_ne!(parsed(r#"{ optional: ["A_KEY"] }"#), parsed(r#"["A_KEY"]"#));
+    }
+
+    /// A variable is named once in the two lists, and each name is held to
+    /// the rules of a launch variable.
+    #[test]
+    fn broken_required_and_optional_variables_are_refused() {
+        for (written, expected) in [
+            (
+                r#"{ required: ["B_KEY", "A_KEY"], optional: ["C_KEY", "A_KEY"] }"#,
+                "`required` and `optional` both name `A_KEY`; a variable is required or \
+                 optional, so write it in one of the two",
+            ),
+            (
+                r#"{ optional: ["A_KEY", "A_KEY"] }"#,
+                "the list names `A_KEY` two times",
+            ),
+            (
+                r#"{ required: ["A_KEY", "A_KEY"], optional: ["B_KEY"] }"#,
+                "the list names `A_KEY` two times",
+            ),
+            (
+                r#"{ optional: ["has-dash"] }"#,
+                "`has-dash` is not a valid shell identifier",
+            ),
+            (
+                r#"{ optional: ["TMPDIR"] }"#,
+                "`TMPDIR` is never forwarded by the CLI",
+            ),
+            (
+                r#"{ optional: ["A_KEY"], all: ["C_KEY"] }"#,
+                "unknown field `all`",
+            ),
+        ] {
+            let error = serde_json5::from_str::<LaunchVariables>(written)
+                .expect_err(written)
+                .to_string();
+            assert!(error.contains(expected), "{written}: {error}");
+        }
     }
 
     /// An `any_of` keeps its sets in the order written, each set in name
@@ -2165,7 +2392,25 @@ mod tests {
                 r#"{ any_of: [["A_KEY"], ["B_KEY"]], all: ["C_KEY"] }"#,
                 "unknown field `all`",
             ),
-            (r"{}", "missing field `any_of`"),
+            (
+                r#"{ any_of: [["A_KEY"], ["B_KEY"]], required: ["C_KEY"] }"#,
+                "`any_of` stands beside `required` or `optional`",
+            ),
+            (
+                r#"{ any_of: [["A_KEY"], ["B_KEY"]], optional: [] }"#,
+                "`any_of` stands beside `required` or `optional`",
+            ),
+            (r#"{ any_of: null, optional: ["C_KEY"] }"#, "invalid type"),
+            (
+                r#"{ any_of: [["A_KEY"], ["B_KEY"]], required: null }"#,
+                "invalid type",
+            ),
+            (r#"{ required: ["A_KEY"], optional: null }"#, "invalid type"),
+            (
+                r"{}",
+                "the object has no key; write a list of variable names, or an object \
+                 `{ any_of: [[...], [...]] }` or `{ required: [...], optional: [...] }`",
+            ),
             (r#""A_KEY""#, "a list of variable names, or an object"),
         ] {
             let error = serde_json5::from_str::<LaunchVariables>(written)
@@ -2290,11 +2535,59 @@ mod tests {
         );
     }
 
-    /// A message names a list as `` `A`, `B` ``, and an `any_of` set by set.
+    /// Each optional variable that a source holds is taken, whatever the
+    /// others, the own value before the kept one, in name order with the
+    /// required ones. One that neither source holds is left out.
+    #[test]
+    fn every_optional_variable_that_a_source_holds_is_taken() {
+        let variables = parsed(r#"{ required: ["B_KEY"], optional: ["C_KEY", "A_KEY", "D_KEY"] }"#);
+        let (a, b, c) = (variable("A_KEY"), variable("B_KEY"), variable("C_KEY"));
+        assert_eq!(
+            variables.values_taken(
+                &with_values(&[("A_KEY", "own"), ("B_KEY", "own"), ("OTHER_KEY", "own")]),
+                &with_values(&[("A_KEY", "kept"), ("C_KEY", "kept")])
+            ),
+            [(&a, "own"), (&b, "own"), (&c, "kept")]
+        );
+        let every = values(&["A_KEY", "B_KEY", "C_KEY", "D_KEY"]);
+        assert_eq!(
+            taken(&variables, &every, &values(&[])),
+            ["A_KEY", "B_KEY", "C_KEY", "D_KEY"]
+        );
+        assert!(taken(&variables, &values(&[]), &values(&[])).is_empty());
+    }
+
+    /// An optional variable is no need, so an environment that holds none
+    /// passes the check, and a required one beside it is the only need.
+    #[test]
+    fn an_optional_variable_is_no_need() {
+        let mut tool = DeploymentInstance::empty(name("tool_inst"));
+        let mut needs = VariableNeeds::default();
+        tool.env_from_launch = parsed(r#"{ optional: ["TOOL_KEY"] }"#);
+        needs.add_instance("tool_inst", &tool, &Starter::Launch);
+        assert!(needs.is_empty());
+
+        tool.env_from_launch = parsed(r#"{ required: ["A_KEY"], optional: ["TOOL_KEY"] }"#);
+        needs.add_instance("tool_inst", &tool, &Starter::Launch);
+        let missing = needs
+            .check(ChangeValues::launch(&values(&[])))
+            .expect_err("no required variable");
+        assert_eq!(names(missing.variables()), ["A_KEY"]);
+        needs
+            .check(ChangeValues::launch(&values(&["A_KEY"])))
+            .expect("the optional variable is not needed");
+    }
+
+    /// A message names a list as `` `A`, `B` ``, marks each optional variable,
+    /// and names an `any_of` set by set.
     #[test]
     fn a_message_names_a_list_and_each_set_of_an_any_of() {
         let list: LaunchVariables = serde_json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
         assert_eq!(list.describe(), "`A_KEY`, `B_KEY`");
+        assert_eq!(
+            parsed(r#"{ required: ["B_KEY"], optional: ["TOOL_KEY", "A_KEY"] }"#).describe(),
+            "`B_KEY`, `A_KEY` (optional), `TOOL_KEY` (optional)"
+        );
         assert_eq!(
             hosted_brain::any_of().describe(),
             "one set of `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY`, or of \
@@ -2317,12 +2610,10 @@ mod tests {
         );
     }
 
-    /// An instance with an `any_of` on a peer is refused, and the refusal
-    /// names its sets.
+    /// An instance with an `any_of`, or with optional variables alone, is
+    /// refused on a peer, and the refusal names its variables.
     #[test]
-    fn an_instance_with_an_any_of_is_refused_on_a_peer() {
-        let mut brain = DeploymentInstance::empty(name("brain_inst"));
-        brain.env_from_launch = hosted_brain::any_of();
+    fn an_instance_with_an_any_of_or_optional_variables_is_refused_on_a_peer() {
         let placements = Placements::new(
             CoreNodeName::new("coordinator").unwrap(),
             BTreeMap::from([(
@@ -2330,16 +2621,29 @@ mod tests {
                 CoreNodeName::new("peer_b").unwrap(),
             )]),
         );
-        let refusal = refuse_peer_placements([&brain], &placements, VariableChange::Launch)
-            .expect("the brain runs on a peer");
-        assert!(
-            refusal.contains(
-                "`brain_inst` takes one set of `OPENAI_COMPATIBLE_API_BASE` and \
-                 `OPENAI_COMPATIBLE_API_KEY`, or of `GEMINI_API_KEY` from the launch, and the \
-                 launch places it on `peer_b`"
+        for (variables, described) in [
+            (
+                hosted_brain::any_of(),
+                "one set of `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY`, or of \
+                 `GEMINI_API_KEY`",
             ),
-            "{refusal}"
-        );
+            (
+                parsed(r#"{ optional: ["TOOL_KEY"] }"#),
+                "`TOOL_KEY` (optional)",
+            ),
+        ] {
+            let mut brain = DeploymentInstance::empty(name("brain_inst"));
+            brain.env_from_launch = variables;
+            let refusal = refuse_peer_placements([&brain], &placements, VariableChange::Launch)
+                .expect("the brain runs on a peer");
+            assert!(
+                refusal.contains(&format!(
+                    "`brain_inst` takes {described} from the launch, and the launch places it on \
+                     `peer_b`"
+                )),
+                "{refusal}"
+            );
+        }
     }
 
     /// The need of an instance that takes the `any_of` of the hosted brain.
@@ -2359,7 +2663,7 @@ mod tests {
         }
     }
 
-    /// The needs of an instance: one per variable of a list, or one for a
+    /// The needs of an instance: one per required variable, or one for a
     /// `any_of`, which no variable need stands for.
     #[test]
     fn an_instance_with_an_any_of_needs_a_set_and_no_variable() {
@@ -2742,8 +3046,8 @@ mod tests {
                         that holds `TOOL_KEY` for the second holds the set in part, which a \
                         launch and a join refuse, or complete, and then the instance of the set \
                         takes the value of the second; write a variable of a set of two \
-                        variables or more in that set only, or in the same set of another \
-                        `any_of`";
+                        variables or more in that set only, in the same set of another \
+                        `any_of`, or in an `optional` list that names the whole set";
         assert_eq!(
             refusal(&[entry("brain_inst", &brain), entry("tool_inst", &tool)]),
             expected
@@ -2779,6 +3083,66 @@ mod tests {
                      `env_from_launch` of `planner_inst` in launcher.json5): "
                 )),
                 "{refused}"
+            );
+        }
+    }
+
+    /// A list of optional variables can name a whole set of two variables or
+    /// more, alone or with other variables. One that names a part of it is
+    /// refused, naming the variables it leaves out, and so is a list of
+    /// required variables, also beside the rest of the set in `optional`.
+    #[test]
+    fn a_list_of_optional_variables_names_a_whole_set_or_none_of_it() {
+        let brain = hosted_brain::any_of();
+        for whole in [
+            r#"{ optional: ["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"] }"#,
+            r#"{ required: ["TOOL_KEY"], optional: ["GEMINI_API_KEY", "OPENAI_COMPATIBLE_API_BASE",
+                "OPENAI_COMPATIBLE_API_KEY", "OTHER_KEY"] }"#,
+            r#"{ optional: ["GEMINI_API_KEY", "TOOL_KEY"] }"#,
+        ] {
+            let tool = parsed(whole);
+            refuse_variables_outside_their_set(&[
+                entry("brain_inst", &brain),
+                entry("tool_inst", &tool),
+            ])
+            .unwrap_or_else(|refusal| panic!("{whole}: {refusal}"));
+        }
+
+        let three = any_of(r#"{ any_of: [["A_KEY", "B_KEY", "C_KEY"], ["D_KEY"]] }"#);
+        for (holder, part, variable, named) in [
+            (
+                &brain,
+                r#"{ optional: ["OPENAI_COMPATIBLE_API_KEY", "TOOL_KEY"] }"#,
+                "OPENAI_COMPATIBLE_API_KEY",
+                "a list of optional variables without `OPENAI_COMPATIBLE_API_BASE`",
+            ),
+            (
+                &three,
+                r#"{ optional: ["B_KEY"] }"#,
+                "B_KEY",
+                "a list of optional variables without `A_KEY` and `C_KEY`",
+            ),
+            (
+                &brain,
+                r#"{ required: ["OPENAI_COMPATIBLE_API_KEY"],
+                     optional: ["OPENAI_COMPATIBLE_API_BASE"] }"#,
+                "OPENAI_COMPATIBLE_API_KEY",
+                "a list",
+            ),
+        ] {
+            let tool = parsed(part);
+            let refusal = refuse_variables_outside_their_set(&[
+                entry("tool_inst", &tool),
+                entry("brain_inst", holder),
+            ])
+            .expect_err(part)
+            .to_string();
+            assert!(
+                refusal.starts_with(&format!("`{variable}` is in the set of "))
+                    && refusal.contains(&format!(
+                        " and in {named} (the `env_from_launch` of `tool_inst` in launcher.json5): "
+                    )),
+                "{part}: {refusal}"
             );
         }
     }

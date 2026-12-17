@@ -3845,6 +3845,60 @@ fn stack_resolve_reports_the_sets_of_an_any_of() {
     );
 }
 
+/// `peppy stack resolve` writes optional variables back in the flat file. Its
+/// report gives a line for the required variable and none that says the
+/// launch needs an optional one, and marks each optional one of an instance
+/// that the launch can place off the coordinator.
+#[test]
+fn stack_resolve_reports_no_need_for_an_optional_variable() {
+    const VARIABLES: &str = r#"{ required: ["GEMINI_API_KEY"], optional: ["TOOL_KEY"] }"#;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let launcher = dir.path().join("arm.json5");
+    fs::write(
+        &launcher,
+        format!(
+            r#"{{
+            peppy_schema: "launcher/v1",
+            description: ["A test launcher."],
+            core_nodes: ["arm_host"],
+            deployments: [
+                {{ source: {{ name: "vlm_router_brain", tag: "v1" }}, instances: [
+                    {{ instance_id: "brain_inst", core_node: "arm_host",
+                       env_from_launch: {VARIABLES} }},
+                ] }},
+            ],
+        }}"#
+        ),
+    )
+    .expect("launcher");
+
+    let (dirs, _root) = empty_peppy_root();
+    let (document, report) = resolve_rendered(&dirs, launcher, &[], &[]).expect("resolves");
+    let flat = daemon_config::launcher::PeppyLauncherParser::from_content(&document)
+        .expect("the flat document parses");
+    assert_eq!(
+        flat.deployments[0].instances[0].env_from_launch,
+        serde_json5::from_str(VARIABLES).expect("the variables parse"),
+        "{document}"
+    );
+    let lines: Vec<&String> = report
+        .iter()
+        .filter(|line| line.starts_with("launch variables: "))
+        .collect();
+    assert_eq!(lines.len(), 2, "{report:?}");
+    assert!(
+        lines[0].starts_with("launch variables: the launch needs `GEMINI_API_KEY` from"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with(
+            "launch variables: `brain_inst` takes `GEMINI_API_KEY`, `TOOL_KEY` (optional) from \
+             the launch and runs on core node link `arm_host`"
+        ),
+        "{lines:?}"
+    );
+}
+
 /// A constraint refusal reaches `stack resolve` through the same `compose`
 /// a launch runs, with no daemon involved; a legal sibling still flattens,
 /// and the flat document carries no composition keys.

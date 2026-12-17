@@ -60,8 +60,15 @@ impl Fleet {
     }
 
     /// The fleet of [`Self::write`], whose brain takes `brain_variables`
-    /// from the launch: a list or an `any_of`, as `env_from_launch` writes it.
+    /// from the launch, as `env_from_launch` writes them.
     fn write_with_brain(started: &StartedCoreNode, brain_variables: &str) -> Self {
+        Self::write_with(started, brain_variables, &format!(r#"["{TOOL_KEY}"]"#))
+    }
+
+    /// The fleet of [`Self::write`], whose brain takes `brain_variables` and
+    /// whose tool takes `tool_variables` from the launch, as
+    /// `env_from_launch` writes them.
+    fn write_with(started: &StartedCoreNode, brain_variables: &str, tool_variables: &str) -> Self {
         let directory = tempdir().unwrap();
         let probes = directory.path().join("probes");
         fs::create_dir_all(&probes).unwrap();
@@ -139,7 +146,7 @@ impl Fleet {
                         ] }}],
                         components: [{{ name: "tool", cardinality: "zero_or_one", options: {{
                             gripper: {{ deployments: [{{ source: {{ name: "tool_probe", tag: "v1" }}, instances: [
-                                {{ instance_id: "tool_inst", env_from_launch: ["{TOOL_KEY}"] }}
+                                {{ instance_id: "tool_inst", env_from_launch: {tool_variables} }}
                             ] }}] }},
                         }} }}],
                     }},
@@ -698,5 +705,69 @@ async fn a_launcher_whose_tool_takes_a_variable_of_a_set_of_the_brain_is_refused
     assert!(
         !fleet.brain_builds.exists(),
         "the refused launch builds nothing"
+    );
+}
+
+/// A tool that takes `TOOL_KEY` as an optional variable: a launch without it
+/// starts, and a join starts the tool, whose process does not see the
+/// variable. A launch that holds it keeps its value, and a later join that
+/// forwards nothing gives that value to the tool, and not to the brain, which
+/// does not name it.
+#[tokio::test]
+async fn a_tool_starts_without_its_optional_variable_and_takes_the_kept_value() {
+    let started = start_core_node_with_mock_messenger().await;
+    let fleet = Fleet::write_with(
+        &started,
+        &format!(r#"["{KEY}"]"#),
+        &format!(r#"{{ optional: ["{TOOL_KEY}"] }}"#),
+    );
+    let mut responders = answer_readiness(&started, "manager", MANAGER).await;
+    for copy in ["alpha", "bravo"] {
+        responders
+            .extend(answer_readiness(&started, "brain_probe", &format!("{copy}_brain_inst")).await);
+        responders
+            .extend(answer_readiness(&started, "tool_probe", &format!("{copy}_tool_inst")).await);
+    }
+
+    execute(
+        &started,
+        &fleet.launch("no-tool-key", &[(KEY, "brain-value")]),
+    )
+    .await
+    .assert_completed();
+    execute(&started, &cli_join_with_the_tool("alpha", &[]))
+        .await
+        .assert_completed();
+    assert_eq!(probe_lines(&fleet.tool_runs, 1).await, ["unset"]);
+    // The next launch ends the processes of this one, so it waits for the
+    // line of the brain too.
+    assert_eq!(
+        probe_lines(&fleet.brain_runs, 1).await,
+        ["brain-value|unset|unset|unset"]
+    );
+
+    execute(
+        &started,
+        &fleet.launch(
+            "tool-key",
+            &[(KEY, "brain-value"), (TOOL_KEY, "kept-value")],
+        ),
+    )
+    .await
+    .assert_completed();
+    execute(&started, &cli_join_with_the_tool("bravo", &[]))
+        .await
+        .assert_completed();
+    assert_eq!(
+        probe_lines(&fleet.tool_runs, 2).await,
+        ["unset", "kept-value"]
+    );
+    assert_eq!(
+        probe_lines(&fleet.brain_runs, 2).await,
+        [
+            "brain-value|unset|unset|unset",
+            "brain-value|unset|unset|unset"
+        ],
+        "the brain does not see the launch variable of the tool"
     );
 }
