@@ -295,16 +295,17 @@ fn attributed(copy: &CopyRecord, origin: &str, target: &str) -> String {
     }
 }
 
+const UNRENDERABLE: &str = "(unrenderable)";
+
 fn render_argument(value: &AnyType) -> String {
     if value.has_only_finite_numbers() {
         return render(value);
     }
     // JSON maps nonfinite numbers to null. Conflict checks compare these strings.
-    json5::to_string(value)
-        .expect("launcher arguments serialize as JSON5")
-        .lines()
-        .map(str::trim_start)
-        .collect()
+    let Ok(text) = json5::to_string(value) else {
+        return UNRENDERABLE.into();
+    };
+    text.lines().map(str::trim_start).collect()
 }
 
 pub(super) fn render_argument_change(old: Option<&AnyType>, new: &AnyType) -> String {
@@ -326,10 +327,10 @@ pub(super) fn render<T: serde::Serialize>(value: &T) -> String {
 
     let mut bytes = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, ReportFormat);
-    value
-        .serialize(&mut serializer)
-        .expect("report values serialize as JSON");
-    String::from_utf8(bytes).expect("JSON is UTF-8")
+    if value.serialize(&mut serializer).is_err() {
+        return UNRENDERABLE.into();
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| UNRENDERABLE.into())
 }
 
 /// Renders an optional value: the value, or `(absent)`.
@@ -343,6 +344,12 @@ pub(super) fn render_option<T: serde::Serialize>(value: Option<&T>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_with_an_invalid_json_key_keeps_the_report_readable() {
+        let value = BTreeMap::from([((1, 2), 3)]);
+        assert_eq!(render(&value), "(unrenderable)");
+    }
 
     #[test]
     fn a_nonfinite_argument_stays_distinct_from_null_on_one_line() {

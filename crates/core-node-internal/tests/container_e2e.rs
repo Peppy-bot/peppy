@@ -14,11 +14,12 @@ mod container_e2e_tests {
         setup_budget, start_core_node_with_real_messenger_and_timeouts, write_peppy_json5,
     };
     use config::node::Toolchain;
-    use config::runtime::Name as NodeName;
+    use config::runtime::{Name as NodeName, RuntimeConfig};
     use core_node_api::encoding::{NodeBuildResult, NodeInitRequest};
     use daemon_config::consts::{DEFAULT_ALPINE_BASE_IMAGE, DEFAULT_PYTHON_BASE_IMAGE};
     use node_stack::NodeStack;
     use std::collections::HashSet;
+    use std::path::Path;
     use std::time::Duration;
     use tempfile::tempdir;
     use tokio::task::JoinHandle;
@@ -298,27 +299,24 @@ mod container_e2e_tests {
                 execution: { language: "rust", container: { def_file: "apptainer.def" } }
             }"#,
         );
-        let seen = |label: &str, path: &str| {
-            format!(
-                "    if [ -r {path} ]; then echo \"{label}: read\"; else echo \"{label}: hidden\"; fi\n"
-            )
-        };
-        let runscript = [
-            "    key=$(sed -n 's/.*\"credential\":\"\\([^\"]*\\)\".*/\\1/p' \"$PEPPY_RUNTIME_CONFIG\")\n".to_owned(),
-            "    {\n".to_owned(),
-            seen("own runtime config", "\"$PEPPY_RUNTIME_CONFIG\""),
-            seen("own key", "\"$key\""),
-            seen("command line key", &command_line_key.display().to_string()),
-            seen("other runtime config", &other_runtime_config.display().to_string()),
-            seen("conf", &conf_file.display().to_string()),
-            "    } > view.tmp && mv view.tmp view.txt\n".to_owned(),
-            "    sleep 600\n".to_owned(),
-        ]
-        .concat();
+        let keys = started.peppy_dirs.instance_keys_dir();
         std::fs::write(
             source_dir.path().join("apptainer.def"),
             format!(
-                "Bootstrap: docker\nFrom: {DEFAULT_ALPINE_BASE_IMAGE}\n\n%runscript\n{runscript}"
+                r#"Bootstrap: docker
+From: {DEFAULT_ALPINE_BASE_IMAGE}
+
+%runscript
+    cp "$PEPPY_RUNTIME_CONFIG" observed.json5
+    for file in "{}"/* "{}" "{}" "{}"; do
+        if [ -r "$file" ]; then printf '%s\n' "$file"; fi
+    done > view.tmp && mv view.tmp view.txt
+    sleep 600
+"#,
+                keys.display(),
+                command_line_key.display(),
+                other_runtime_config.display(),
+                conf_file.display(),
             ),
         )
         .expect("write apptainer.def");
@@ -365,31 +363,28 @@ mod container_e2e_tests {
             )
             .await
         });
-        let view_file = started
-            .peppy_dirs
-            .instances_dir()
-            .join(INSTANCE_ID)
-            .join("view.txt");
+        let instance_dir = started.peppy_dirs.instances_dir().join(INSTANCE_ID);
         let view = common::poll_until(
             Duration::from_mins(2),
             "the container node writes what it sees of the data root",
-            || std::fs::read_to_string(&view_file).ok(),
+            || std::fs::read_to_string(instance_dir.join("view.txt")).ok(),
         )
         .await;
         run.abort();
 
-        for (label, expected) in [
-            ("own runtime config", "read"),
-            ("own key", "read"),
-            ("command line key", "hidden"),
-            ("other runtime config", "hidden"),
-            ("conf", "hidden"),
-        ] {
-            assert!(
-                view.contains(&format!("{label}: {expected}")),
-                "{label} is {expected} in the container:\n{view}"
-            );
-        }
+        let observed = std::fs::read_to_string(instance_dir.join("observed.json5"))
+            .expect("the container reads its own runtime config");
+        let runtime: RuntimeConfig = json5::from_str(&observed).expect("read runtime config");
+        let key = runtime
+            .credential
+            .expect("the runtime config names the instance key");
+        assert_eq!(key.parent(), Some(keys.as_path()));
+        let readable: Vec<_> = view.lines().map(Path::new).collect();
+        assert_eq!(
+            readable,
+            [key.as_path()],
+            "only the instance key is readable"
+        );
     }
 
     /// End-to-end test: a Python container build runs with the uv cache. The
