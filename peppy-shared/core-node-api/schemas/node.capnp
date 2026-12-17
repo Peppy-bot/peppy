@@ -10,6 +10,52 @@ enum FeedbackStream {
     warning @2;
 }
 
+# Each daemon answers for the running consumers it hosts. Query every
+# expected participant and check its coreNode and daemon instanceId. A
+# missing or failed reply leaves the graph incomplete. Only a full set of
+# successful replies with empty links establishes an empty graph.
+struct StackLinksRequest {}
+
+struct StackLinksResponse {
+    coreNode @0 :Text;
+    instanceId @1 :Text;
+    links @2 :List(StackLink);
+}
+
+struct StackLink {
+    # Topics go from publisher to subscriber. Services and actions go
+    # from the caller to the server that accepts the request or goal.
+    source @0 :InstanceAddress;
+    target @1 :InstanceAddress;
+    kind @2 :Kind;
+    enum Kind {
+        topic @0;
+        service @1;
+        action @2;
+    }
+    # The document that defines the interface.
+    ownerKind @3 :OwnerKind;
+    enum OwnerKind {
+        node @0;
+        contract @1;
+        pairing @2;
+    }
+    ownerName @4 :Text;
+    ownerTag @5 :Text;
+    name @6 :Text;
+    # The consumer's slot.
+    linkId @7 :Text;
+    # Present for pairing topics, including observed ones.
+    pairing @8 :PairingTopic;
+}
+
+struct PairingTopic {
+    sourceLinkId @0 :Text;
+    # The recipient of the publication. Absent for an observer of every
+    # pair of the publisher's slot.
+    peer @1 :ObservedPeer;
+}
+
 # Stack List service
 struct StackListRequest {}
 

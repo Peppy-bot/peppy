@@ -41,6 +41,7 @@ fn pinned_service_name(id: ServiceId) -> &'static str {
         ServiceId::DatastoreRemove => "datastore_remove",
         ServiceId::DatastoreStoreExclusive => "datastore_store_exclusive",
         ServiceId::StackReset => "stack_reset",
+        ServiceId::StackLinks => "stack_links",
         ServiceId::StackList => "stack_list",
         ServiceId::ParticipantReserve => "participant_reserve",
         ServiceId::ParticipantSliceBegin => "participant_slice_begin",

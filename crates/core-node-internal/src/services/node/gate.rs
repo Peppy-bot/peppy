@@ -386,9 +386,14 @@ pub struct StackState {
     /// goals hold read guards to completion.
     mutation: Arc<tokio::sync::RwLock<()>>,
     cancellation: Mutex<CancellationToken>,
-    /// The join or the removal of a copy that holds the stack now, as the
-    /// [`StackHold`] of that change reported it.
-    copy_change: Arc<Mutex<Option<CopyChange>>>,
+    change: Arc<Mutex<StackChange>>,
+}
+
+#[derive(Debug, Default)]
+struct StackChange {
+    generation: u64,
+    active: bool,
+    copy: Option<CopyChange>,
 }
 
 /// One stack change's hold on the stack. Dropping it frees the stack, after
@@ -397,14 +402,14 @@ pub struct StackState {
 #[must_use = "the stack is free again once the hold is dropped"]
 #[derive(Debug)]
 pub struct StackHold {
-    copy_change: Arc<Mutex<Option<CopyChange>>>,
+    change: Arc<Mutex<StackChange>>,
     _write: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 
 impl StackHold {
     /// Reports `change` in `stack list` for as long as this hold lasts.
     pub(crate) fn report(&self, change: CopyChange) {
-        *self.copy_change.lock() = Some(change);
+        self.change.lock().copy = Some(change);
     }
 }
 
@@ -412,7 +417,9 @@ impl Drop for StackHold {
     fn drop(&mut self) {
         // The fields drop after this body, so the record clears while the
         // write guard still keeps every other change out.
-        self.copy_change.lock().take();
+        let mut change = self.change.lock();
+        change.copy = None;
+        change.active = false;
     }
 }
 
@@ -433,16 +440,40 @@ impl StackState {
                 StackBusy::Change
             }
         })?;
-        Ok(StackHold {
-            copy_change: Arc::clone(&self.copy_change),
+        Ok(self.hold(write))
+    }
+
+    fn hold(&self, write: tokio::sync::OwnedRwLockWriteGuard<()>) -> StackHold {
+        let mut change = self.change.lock();
+        change.generation = change.generation.wrapping_add(1);
+        change.active = true;
+        StackHold {
+            change: Arc::clone(&self.change),
             _write: write,
-        })
+        }
+    }
+
+    /// A read spanning several registries must see one stack generation.
+    /// The reader yields to a concurrent change without holding up admission.
+    pub(crate) fn read_unchanged<T>(&self, read: impl FnOnce() -> T) -> Result<T, StackBusy> {
+        let generation = {
+            let change = self.change.lock();
+            if change.active {
+                return Err(StackBusy::Change);
+            }
+            change.generation
+        };
+        let value = read();
+        if self.change.lock().generation != generation {
+            return Err(StackBusy::Change);
+        }
+        Ok(value)
     }
 
     /// The join or the removal of a copy that holds the stack now. `None`
     /// while no change holds it, and while a change that is neither holds it.
     pub(crate) fn copy_change(&self) -> Option<CopyChange> {
-        self.copy_change.lock().clone()
+        self.change.lock().copy.clone()
     }
 
     /// Admits one node goal beside the others, refusing while a change
@@ -461,11 +492,11 @@ impl StackState {
     }
 
     /// Cancels admitted work and drains its guards before the stack is cleared.
-    pub(crate) async fn begin_reset(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+    pub(crate) async fn begin_reset(&self) -> StackHold {
         self.cancellation.lock().cancel();
         let guard = Arc::clone(&self.mutation).write_owned().await;
         *self.cancellation.lock() = CancellationToken::new();
-        guard
+        self.hold(guard)
     }
 }
 
@@ -697,9 +728,13 @@ mod tests {
     #[test]
     fn a_hold_reports_its_copy_change_until_it_ends() {
         let state = StackState::default();
-        let launch = state.try_begin_change().unwrap();
-        assert_eq!(state.copy_change(), None);
-        drop(launch);
+        let interrupted = state.read_unchanged(|| {
+            let _launch = state.try_begin_change().unwrap();
+            assert_eq!(state.copy_change(), None);
+            assert_eq!(state.read_unchanged(|| ()), Err(StackBusy::Change));
+        });
+        assert_eq!(interrupted, Err(StackBusy::Change));
+        assert_eq!(state.read_unchanged(|| ()), Ok(()));
         let join = state.try_begin_change().unwrap();
         let bravo = CopyChange {
             action: CopyAction::Join,

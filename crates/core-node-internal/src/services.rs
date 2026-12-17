@@ -706,6 +706,16 @@ impl CoreNode {
                 ctx.raw_calls.clone(),
             )
             .boxed(),
+            ServiceId::StackLinks => stack::listen_for_stack_links(
+                &self.messenger,
+                ctx.core_node_name,
+                self.instance_id(),
+                self.node_name(),
+                Arc::clone(&self.node_stack),
+                Arc::clone(ctx.relationships.observation()),
+                Arc::clone(&self.slice_ownership),
+            )
+            .boxed(),
             ServiceId::StackList => stack::listen_for_stack_list(
                 &self.messenger,
                 ctx.core_node_name,

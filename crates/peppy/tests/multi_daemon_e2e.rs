@@ -12,6 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use auth::machine_proof::MachineCertificate;
 use config::consts::{PEPPY_CONFIG_ENV, PEPPY_HOME_ENV};
 use config::namespace::Namespace;
+use core_node_api::encoding::{
+    InterfaceKind, StackLinksRequest, StackLinksResponse, TopicOwnerKind,
+};
 use daemon_config::daemon_interface::DaemonInterface;
 use daemon_config::peppy_config::{
     ExternalHonezConfig, HonezConfig, MachineCertificatePaths, ManagedHonezConfig, OtlpEndpoint,
@@ -5925,6 +5928,21 @@ async fn a_multi_slot_holds_one_pair_per_leader_across_daemons() {
     );
 }
 
+async fn stack_links(
+    (handle, identity): &(MessengerHandle, ConsumerIdentity),
+    core_node: &str,
+) -> peppylib::PeppyResult<StackLinksResponse> {
+    peppylib::core_node::transport::poll(
+        &StackLinksRequest::new(),
+        handle,
+        &identity.core_node,
+        &identity.instance_id,
+        core_node,
+        TIMEOUT,
+    )
+    .await
+}
+
 /// Copies grow and shrink the set slots of gates on both machines: a copy on
 /// the peer adds its commander to the gate the coordinator runs, a copy on the
 /// coordinator adds its commander to the gate the peer runs, each gate records
@@ -5964,6 +5982,64 @@ async fn copies_grow_and_shrink_sets_on_both_machines() {
         .stack_list_json("the gates before any copy")
         .await;
     assert_eq!(gates(&listed), (Vec::new(), Vec::new()), "{listed}");
+    let reader = fleet_reader(federation.substrate.router.port).await;
+    let assert_links = async |stations: &[(&str, &str)]| {
+        for (host, gate) in [(robot, COORDINATOR_GATE), (cloud, PEER_GATE)] {
+            let response = stack_links(&reader, host).await.unwrap();
+            assert_eq!(response.core_node, host);
+            assert_eq!(
+                coordinator_section(&listed, host)["instance_id"],
+                response.instance_id
+            );
+            let links = response.links;
+            let gate = ProducerRef::new(host, gate);
+            let mut expected = 0;
+            let mut check = |source: &ProducerRef,
+                             target: &ProducerRef,
+                             kind,
+                             name: &str,
+                             slot: &str,
+                             owner: &str| {
+                assert!(
+                    links.iter().any(|link| &link.source == source
+                        && &link.target == target
+                        && link.kind == kind
+                        && link.name == name
+                        && link.link_id == slot
+                        && link.owner_kind == TopicOwnerKind::Node
+                        && link.owner_name == owner
+                        && link.owner_tag == "v1"
+                        && link.pairing.is_none()),
+                    "missing {source:?} to {target:?} via {name} on {host}: {links:?}"
+                );
+                expected += 1;
+            };
+            for &(copy, machine) in stations {
+                let commander = ProducerRef::new(machine, commander_of(copy));
+                check(
+                    &gate,
+                    &commander,
+                    InterfaceKind::Service,
+                    "move_on",
+                    "commander",
+                    "isolation_commander",
+                );
+                if machine == host {
+                    let arm = ProducerRef::new(machine, arm_of(copy));
+                    for (source, target, kind, name) in [
+                        (&arm, &commander, InterfaceKind::Topic, "heartbeat"),
+                        (&commander, &arm, InterfaceKind::Service, "echo"),
+                        (&commander, &arm, InterfaceKind::Service, "release"),
+                        (&commander, &arm, InterfaceKind::Action, "move"),
+                    ] {
+                        check(source, target, kind, name, "arm", "isolation_arm");
+                    }
+                }
+            }
+            assert_eq!(links.len(), expected, "{host}: {links:?}");
+        }
+    };
+    assert_links(&[]).await;
 
     require_delivered(
         federation
@@ -5985,6 +6061,7 @@ async fn copies_grow_and_shrink_sets_on_both_machines() {
         format!("bravo_commander_inst@{robot} [copy bravo/commander_inst]"),
     ];
     assert_eq!(gates(&listed), (grown.clone(), grown), "{listed}");
+    assert_links(&[("alpha", cloud), ("bravo", robot)]).await;
     let bravo = coordinator_section(&listed, robot)["copies"]
         .as_array()
         .unwrap_or_else(|| panic!("the coordinator lists its copies: {listed}"))
@@ -6010,6 +6087,7 @@ async fn copies_grow_and_shrink_sets_on_both_machines() {
         "bravo_commander_inst@{robot} [copy bravo/commander_inst]"
     )];
     assert_eq!(gates(&listed), (shrunk.clone(), shrunk), "{listed}");
+    assert_links(&[("bravo", robot)]).await;
 
     require_success(
         federation
@@ -6736,7 +6814,14 @@ async fn a_set_on_an_offline_machine_refuses_a_join_and_stays_on_removal() {
             .await,
         "join alpha while both machines are live",
     );
+    let reader = fleet_reader(federation.substrate.router.port).await;
+    assert_eq!(stack_links(&reader, cloud).await.unwrap().links.len(), 1);
     federation.cloud.stop().await;
+    assert_matches!(
+        stack_links(&reader, cloud).await,
+        Err(peppylib::PeppyError::ServiceUnreachable { .. })
+    );
+    assert_eq!(stack_links(&reader, robot).await.unwrap().core_node, robot);
 
     let refused = federation
         .robot

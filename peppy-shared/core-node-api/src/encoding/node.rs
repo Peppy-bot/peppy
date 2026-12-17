@@ -11,7 +11,9 @@ pub(super) mod stop;
 pub(super) mod sync;
 
 use crate::Result;
+use crate::encoding::required_text;
 use crate::node_capnp;
+use config::runtime::{ObservedPeer, ProducerRef};
 
 /// Writes `(key, value)` pairs into a `List(EnvVar)` builder that the caller
 /// sized, because only the caller can name its goal's field in the error.
@@ -39,4 +41,54 @@ fn read_env_vars(
         ));
     }
     Ok(env_vars)
+}
+
+pub(super) fn write_instance_address(
+    mut address: node_capnp::instance_address::Builder<'_>,
+    producer: &ProducerRef,
+) {
+    address.set_core_node(&producer.core_node);
+    address.set_instance_id(&producer.instance_id);
+}
+
+/// A local endpoint carries its core-node name too.
+pub(super) fn read_instance_address(
+    address: node_capnp::instance_address::Reader<'_>,
+    context: &str,
+) -> Result<ProducerRef> {
+    let core_node = address.get_core_node()?.to_str()?;
+    if core_node.is_empty() {
+        return Err(crate::Error::Decoding(format!(
+            "{context} carries an empty core_node: placement must be explicit, \
+             even when the target is on the receiving daemon"
+        )));
+    }
+    Ok(ProducerRef::new(
+        core_node,
+        required_text(
+            address.get_instance_id()?.to_str()?,
+            &format!("{context} instance_id"),
+        )?,
+    ))
+}
+
+pub(super) fn write_observed_peer(
+    mut builder: node_capnp::observed_peer::Builder<'_>,
+    peer: &ObservedPeer,
+) {
+    builder.set_link_id(&peer.peer_link_id);
+    write_instance_address(builder.init_instance(), &peer.peer);
+}
+
+pub(super) fn read_observed_peer(
+    reader: node_capnp::observed_peer::Reader<'_>,
+    context: &str,
+) -> Result<ObservedPeer> {
+    Ok(ObservedPeer {
+        peer: read_instance_address(reader.get_instance()?, &format!("{context} peer"))?,
+        peer_link_id: required_text(
+            reader.get_link_id()?.to_str()?,
+            &format!("{context} peer link_id"),
+        )?,
+    })
 }

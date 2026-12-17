@@ -6,6 +6,7 @@ mod copies;
 pub(super) mod fixtures;
 pub(crate) mod fleet_listing;
 mod launch;
+mod links;
 mod list;
 mod reset;
 pub(crate) mod state;
@@ -19,6 +20,7 @@ pub(crate) use container_mounts::{
 pub use copies::remove::copy_removal_budget;
 pub(crate) use launch::nodes::STACK_LAUNCH_GIT_HASH;
 pub use launch::phases::{idle_timeout_flag, slow_connection_hint};
+pub(crate) use links::listen_for_stack_links;
 pub(crate) use list::listen_for_stack_list;
 pub use reset::stack_reset_timeout;
 pub(crate) use reset::{clear_stack_slice, listen_for_stack_reset};
