@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from dataclasses import replace
@@ -4348,7 +4349,12 @@ class SyncLibsAndPlatform(unittest.TestCase):
                 body = self.github.dashboard_body(pr)
                 self.assertIn("**Ready to merge.**", body)
                 self.assertIn(f"| public-peppy-libs | [#160]({self.libs.url}) |", body)
-                self.assertIn(f"| platform | [#52]({self.platform.url}) |", body)
+                if pr == self.platform:
+                    self.assertIn(f"| platform | [#52]({self.platform.url}) |", body)
+                else:
+                    self.assertNotIn("platform", body)
+                    self.assertIn("1 private repository is part of this set.", body)
+                    self.assertIn("Merge the 3 pull requests", body)
                 self.assertNotIn("CI out of date", body)
                 self.assertEqual(self.github.gates(pr)[-1].state, "pending")
 
@@ -4364,6 +4370,119 @@ class SyncLibsAndPlatform(unittest.TestCase):
                 ("platform#52", MergeMethod.SQUASH),
             ],
         )
+
+
+class MixedVisibility(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.public = self.github.open_pull_request(PEPPY, 7)
+        self.private = self.github.open_pull_request(PLATFORM, 91)
+        sync(self.github)
+
+    def request(self, action, login="alice"):
+        self.github.tick(self.github.comments_on(self.public)[0], action, login)
+        sync(self.github)
+
+    def assert_public(self):
+        text = "".join(c.body for c in self.github.comments_on(self.public))
+        for hidden in ("platform", "#91", self.private.head_commit[:7], "internal error"):
+            self.assertNotIn(hidden, text)
+        return text
+
+    def test_a_private_blocker_counts_even_when_its_row_is_hidden(self):
+        hub = self.github.open_pull_request(PRIVATE_NODES_HUB, 64, draft=True)
+        self.github.decisions[self.private.label] = ReviewDecision.CHANGES_REQUESTED
+        self.github.reviews_of[hub.label] = [
+            review(1, hub.head_commit, author=REVIEWER, state="APPROVED")
+        ]
+        sync(self.github)
+        self.request(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+        self.assertEqual(self.github.gate(self.public).state, "pending")
+        text = self.assert_public()
+        self.assertIn(self.public.url, text)
+        self.assertIn("2 private repositories are part of this set.", text)
+        self.assertIn("**Merge blocked.**", text)
+        self.assertNotIn(hub.repository.name, text)
+        self.assertNotIn(hub.head_commit[:7], text)
+        private = self.github.dashboard_body(hub)
+        self.assertIn(self.private.url, private)
+        self.assertIn(run_url(PLATFORM, 10), private)
+        self.assertIn(self.private.label, private)
+
+    def test_a_private_branch_from_an_earlier_set_has_no_public_note(self):
+        self.github.close_and_delete_the_branch(self.private, MERGED_BEFORE_THE_SET)
+        self.github.heads[PLATFORM.name, SET_NAME] = self.private.head_commit
+        self.github.open_pull_request(PUBLIC_PEPPY_LIBS, 17)
+        sync(self.github)
+        self.assertIn("### OpenCodeReview", self.assert_public())
+
+    def test_a_private_merge_stays_hidden_when_one_pull_request_is_left(self):
+        self.github.merge_on_its_own(self.private)
+        sync(self.github)
+        self.assertIn("own merge button", self.assert_public())
+        self.assertIn(self.private.link, self.github.dashboard_body(self.private))
+        self.assertEqual(self.github.gate(self.public).state, "success")
+
+    def test_a_private_merge_failure_is_only_detailed_on_private_pull_requests(self):
+        self.github.merge_refusals[self.private.label] = "internal error"
+        with patch("sys.stdout", io.StringIO()) as log, self.assertRaises(MergeSetError):
+            self.request(Action.MERGE)
+        self.assertIn("merge stopped", self.assert_public())
+        self.assertNotIn("internal error", log.getvalue())
+        self.assertNotIn(self.private.label, log.getvalue())
+        self.assertIn("internal error", self.github.reports_on(self.private)[0])
+
+    def test_public_commits_and_merge_reports_omit_private_members(self):
+        self.request(Action.MERGE)
+        (_, public), (_, private) = self.github.merged
+        self.assertNotIn(self.private.reference, public.message)
+        self.assertIn(SET_NAME, public.message)
+        self.assertIn(self.public.reference, private.message)
+        self.assertIn("The set merged.", self.assert_public())
+        self.assertIn(self.private.label, self.github.reports_on(self.private)[0])
+
+    def test_an_access_refusal_and_a_failed_approval_reveal_no_private_details(self):
+        self.github.add_team_member("peppy-core-devs", "bob")
+        self.github.decisions[self.private.label] = ReviewDecision.REVIEW_REQUIRED
+        self.github.approve_refusals[self.private.label] = "internal error"
+        sync(self.github)
+        self.request(Action.MERGE, "mallory")
+        self.request(Action.APPROVE, "bob")
+        text = self.assert_public()
+        self.assertIn("Access denied", text)
+        self.assertIn("approval request added 0 reviews", text)
+        self.assertEqual(self.github.approved, [])
+
+    def stale_private_run(self):
+        hub = self.github.open_pull_request(PRIVATE_NODES_HUB, 64)
+        tested = TestedSet(
+            hubs={hub.repository.name: TestedRef("checkout", hub.head_commit)},
+            peppy=TestedRef(SET_NAME, commit(PEPPY, "old")),
+        )
+        run = hub_run(hub.repository, 84, records=[JobRecord("check-index", tested)])
+        self.github.runs[hub.label] = [run]
+        sync(self.github)
+        return hub, run
+
+    def test_a_private_run_can_be_restarted_without_publishing_its_link(self):
+        _, run = self.stale_private_run()
+        self.request(Action.RERUN)
+        self.assertIn("CI runs restarted: 1", self.assert_public())
+        self.assertNotIn(run.url, self.github.reports_on(self.public)[0])
+
+    def test_a_rerun_reports_skipped_and_pushed_heads_separately(self):
+        hub, _ = self.stale_private_run()
+        self.github.updates[hub.label] = merge_set.UpdateRefused("internal error")
+        self.request(Action.RERUN)
+        report = self.github.reports_on(self.public)[-1]
+        self.assertIn("Failed or skipped updates and reruns: 1", report)
+        self.github.updates[hub.label] = merge_set.BranchUpdate("b" * 40, False)
+        self.request(Action.RERUN)
+        report = self.github.reports_on(self.public)[-1]
+        self.assertIn("Branches pushed for fresh CI: 1", report)
+        self.assertIn("Failed or skipped updates and reruns: 0", report)
+        self.assertNotIn(hub.repository.name, self.assert_public())
 
 
 class WaivableChecks(unittest.TestCase):
@@ -4473,7 +4592,7 @@ class SyncMergeWithAWaivableCheck(unittest.TestCase):
         )
         # A pull request blocked for a waived check alone is not asked again.
         self.assertEqual(self.github.sleeps, [])
-        (report_text,) = self.github.reports_on(self.peppy)
+        (report_text,) = self.github.reports_on(self.platform)
         self.assertRegex(report_text, r"- peppy#512 merged as `[0-9a-f]{7}`\.\n")
         self.assertRegex(
             report_text,
@@ -4490,7 +4609,7 @@ class SyncMergeWithAWaivableCheck(unittest.TestCase):
         self.assertEqual(
             [label for label, _ in self.github.merged], ["peppy#512", "platform#52"]
         )
-        (report_text,) = self.github.reports_on(self.peppy)
+        (report_text,) = self.github.reports_on(self.platform)
         self.assertRegex(
             report_text,
             r"- platform#52 merged as `[0-9a-f]{7}` without an approval and the "
@@ -4831,12 +4950,12 @@ class SyncApprove(unittest.TestCase):
             review(1, self.nodes.head_commit, author=REVIEWER, state="APPROVED")
         ]
         sync(self.github)
-        dashboard = self.github.comments_on(self.peppy)[0]
+        dashboard = self.github.comments_on(platform)[0]
         self.github.tick(dashboard, Action.APPROVE, login="bob")
         sync(self.github)
 
         self.assertEqual([item[0] for item in self.github.approved], [self.peppy.label])
-        report_text = self.github.reports_on(self.peppy)[0]
+        report_text = self.github.reports_on(platform)[0]
         self.assertIn("- contracts-hub#9 was not approved: it is a draft.", report_text)
         self.assertIn(
             "- launchers-hub#11 was not approved: it targets `other`, not `main`.",
@@ -6570,10 +6689,6 @@ class GitMergesOnDisk(unittest.TestCase):
 # The environment that the Merge set workflow gives the sync for an event of
 # pull request 7 of nodes-hub.
 SYNC_ENVIRONMENT = {
-    "EVENT_REPOSITORY": "nodes-hub",
-    "EVENT_BRANCH": SET_NAME,
-    "EVENT_HEAD_REPOSITORY": "Peppy-bot/nodes-hub",
-    "EVENT_PULL_REQUEST": "7",
     "MERGE_SET_BOT_LOGIN": BOT,
     "GITHUB_SERVER_URL": "https://github.com",
     "GITHUB_REPOSITORY": "Peppy-bot/peppy",
@@ -6583,9 +6698,16 @@ SYNC_ENVIRONMENT = {
 
 
 class Commands(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        event_path = Path(directory) / "event.json"
+        inputs = merge_set.dispatch_inputs(NODES_HUB, PULL_REQUEST_SUBJECT)
+        event_path.write_text(json.dumps({"inputs": inputs}))
+        self.environment = {**SYNC_ENVIRONMENT, "GITHUB_EVENT_PATH": str(event_path)}
+
     def test_the_sync_runs_as_the_bot_for_the_event_of_its_environment(self):
         with patch.object(merge_set, "sync") as sync:
-            merge_set.run_sync(SYNC_ENVIRONMENT)
+            merge_set.run_sync(self.environment)
         gateway, event, run_url = sync.call_args.args
         self.assertEqual(gateway.bot_login, BOT)
         self.assertEqual(gateway.api.token, "token")
@@ -6597,6 +6719,7 @@ class Commands(unittest.TestCase):
 
     def test_the_sync_reads_the_variables_of_its_workflow_in_order(self):
         names = [
+            "GITHUB_EVENT_PATH",
             "MERGE_SET_BOT_LOGIN",
             "GITHUB_SERVER_URL",
             "GITHUB_REPOSITORY",
@@ -6605,7 +6728,7 @@ class Commands(unittest.TestCase):
         ]
         for index, name in enumerate(names):
             # This variable and every later one are missing.
-            environment = {**SYNC_ENVIRONMENT, **dict.fromkeys(names[index:], "")}
+            environment = {**self.environment, **dict.fromkeys(names[index:], "")}
             with self.subTest(name=name), patch.object(merge_set, "sync") as sync:
                 with self.assertRaises(MergeSetError) as refused:
                     merge_set.run_sync(environment)
@@ -6622,17 +6745,32 @@ class Commands(unittest.TestCase):
                 output.read_text(), f"repositories={merge_set.repository_list()}\n"
             )
 
-    def test_an_error_stops_the_run_as_one_workflow_command(self):
+    def test_a_sync_error_fails_the_public_run_without_printing_the_response(self):
         with (
-            patch.dict(
-                os.environ, {"EVENT_REPOSITORY": "landing-page", "EVENT_BRANCH": "x"}
+            patch.dict(os.environ, self.environment),
+            patch.object(
+                merge_set, "sync", side_effect=ApiError("GET private", 500, "internal", "R:123")
             ),
             patch("sys.stdout", io.StringIO()) as log,
         ):
             self.assertEqual(merge_set.main(["sync"]), 1)
-        self.assertTrue(
-            log.getvalue().startswith("::error::`landing-page` is not a repository")
+        self.assertEqual(
+            log.getvalue(),
+            "::error::Merge set failed (ApiError, HTTP 500, GitHub request ID R:123).\n",
         )
+
+    def test_a_malformed_event_reports_its_location_without_the_missing_key(self):
+        def bad_response(*args):
+            raise KeyError("internal")
+
+        with (
+            patch.dict(os.environ, self.environment),
+            patch.object(merge_set, "sync", bad_response),
+            patch("sys.stdout", io.StringIO()) as log,
+        ):
+            self.assertEqual(merge_set.main(["sync"]), 1)
+        self.assertRegex(log.getvalue(), r"KeyError, test_merge_set\.py:\d+")
+        self.assertNotIn("internal", log.getvalue())
 
 
 def workflow_lines(name):
@@ -6643,8 +6781,10 @@ def assert_ends_within_its_slim_runner(test, workflow):
     """An ubuntu-slim job stops after 15 minutes."""
     lines = workflow_lines(workflow)
     test.assertIn("runs-on: ubuntu-slim", lines)
-    (timeout,) = [line for line in lines if line.startswith("timeout-minutes:")]
-    test.assertLessEqual(int(timeout.split(":")[1]), 15)
+    timeouts = [line for line in lines if line.startswith("timeout-minutes:")]
+    test.assertEqual(len(timeouts), lines.count("runs-on: ubuntu-slim"))
+    for timeout in timeouts:
+        test.assertLessEqual(int(timeout.split(":")[1]), 15)
 
 
 class RepositoryFacts(unittest.TestCase):
@@ -6657,11 +6797,8 @@ class RepositoryFacts(unittest.TestCase):
 
     def test_the_sync_workflow_gives_the_script_every_variable_it_reads(self):
         lines = workflow_lines(merge_set.SYNC_WORKFLOW)
+        self.assertFalse(any("inputs." in line for line in lines))
         for line in (
-            "EVENT_REPOSITORY: ${{ inputs.repository }}",
-            "EVENT_BRANCH: ${{ inputs.branch }}",
-            "EVENT_HEAD_REPOSITORY: ${{ inputs.head-repository }}",
-            "EVENT_PULL_REQUEST: ${{ inputs.pull-request }}",
             "MERGE_SET_TOKEN: ${{ steps.token.outputs.token }}",
             "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
             "scripts",
@@ -6696,8 +6833,38 @@ class RepositoryFacts(unittest.TestCase):
 
     def test_one_sync_runs_at_a_time_for_each_set_and_none_is_cancelled(self):
         lines = workflow_lines(merge_set.SYNC_WORKFLOW)
-        self.assertIn("group: merge-set-${{ inputs.branch }}", lines)
+        self.assertIn("needs: queue", lines)
+        self.assertIn("key: ${{ steps.queue.outputs.key }}", lines)
+        self.assertIn("group: merge-set-${{ needs.queue.outputs.key }}", lines)
         self.assertIn("cancel-in-progress: false", lines)
+
+    def test_the_queue_key_is_stable_across_repositories_and_hides_the_branch(self):
+        workflow = (WORKFLOWS / merge_set.SYNC_WORKFLOW).read_text()
+        queue = workflow.split("  sync:", 1)[0]
+        self.assertIn("permissions: {}", queue)
+        script = textwrap.dedent(queue.split("        run: |\n", 1)[1])
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        event = Path(directory) / "event"
+        output = Path(directory) / "output"
+
+        def key(repository, branch):
+            inputs = {"repository": repository.name, "branch": branch}
+            event.write_text(json.dumps({"inputs": inputs}))
+            output.write_text("")
+            run = subprocess.run(
+                ["python3", "-c", script],
+                env={**os.environ, "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output)},
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual((run.stdout, run.stderr), (b"", b""))
+            value = output.read_text()
+            self.assertRegex(value, r"^key=[a-f0-9]{64}\n$")
+            return value
+
+        private = key(PLATFORM, SET_NAME)
+        self.assertEqual(private, key(NODES_HUB, SET_NAME))
+        self.assertNotEqual(private, key(PLATFORM, SET_NAME + "-other"))
 
     def test_the_key_of_the_app_is_in_the_environment_of_the_sync(self):
         text = (WORKFLOWS / merge_set.SYNC_WORKFLOW).read_text()
