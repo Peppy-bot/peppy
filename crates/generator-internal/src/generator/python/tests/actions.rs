@@ -164,7 +164,7 @@ const SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT2: &str = r#"
 
 #[test]
 fn exposed_action() {
-    let action: NativeExposedAction = serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_action(&action, None).unwrap();
@@ -363,7 +363,7 @@ fn exposed_action() {
 
 #[test]
 fn expose_action_without_request_body() {
-    let action: NativeExposedAction = serde_json5::from_str(EXPOSED_ACTION_EXAMPLE2).unwrap();
+    let action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE2).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_action(&action, None).unwrap();
@@ -425,7 +425,7 @@ fn expose_action_without_request_body() {
 #[test]
 fn expose_action_without_goal_response_takes_no_response_in_its_decision() {
     let action: NativeExposedAction =
-        serde_json5::from_str(r#"{ name: "home_arm", description: "A test member." }"#).unwrap();
+        json5::from_str(r#"{ name: "home_arm", description: "A test member." }"#).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_action(&action, None).unwrap();
@@ -456,7 +456,7 @@ fn expose_action_without_goal_response_takes_no_response_in_its_decision() {
 #[test]
 fn exposed_action_feedback_emits_nested_types() {
     let action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_WITH_NESTED_FEEDBACK_EXAMPLE).unwrap();
+        json5::from_str(EXPOSED_ACTION_WITH_NESTED_FEEDBACK_EXAMPLE).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_action(&action, None).unwrap();
@@ -490,8 +490,8 @@ fn exposed_action_feedback_emits_nested_types() {
 
 #[test]
 fn expose_two_actions() {
-    let action1: NativeExposedAction = serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
-    let action2: NativeExposedAction = serde_json5::from_str(EXPOSED_ACTION_EXAMPLE2).unwrap();
+    let action1: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let action2: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE2).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_action(&action1, None).unwrap();
@@ -560,16 +560,16 @@ fn expose_two_actions() {
 /// pins it on the wire with no discovery probe.
 #[test]
 fn consumed_action_with_link_id_splices_runtime_binding_target() {
-    let mut action: ConsumedAction = serde_json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let mut action: ConsumedAction = json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     // Production derives the wire link_id and the manifest link_id from the
     // same `depends_on` entry (see core-node `sync`); keep them identical
     // here so the fixture models a reachable input.
     action.link_id = "left_arm".to_owned();
     let goal_request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
     let format = ConsumedActionMessage {
         goal_request: Some(goal_request_format),
-        goal_response: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        goal_response: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
         feedback: None,
         result_response: None,
     };
@@ -594,16 +594,16 @@ fn consumed_action_with_link_id_splices_runtime_binding_target() {
 
 #[test]
 fn consumed_action() {
-    let action: ConsumedAction = serde_json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let action: ConsumedAction = json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     let goal_request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
     let feedback_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
     let result_response_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap();
     let format = ConsumedActionMessage {
         goal_request: Some(goal_request_format),
-        goal_response: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        goal_response: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
         feedback: Some(feedback_format),
         result_response: Some(result_response_format),
     };
@@ -812,31 +812,30 @@ fn consumed_action() {
 
 #[test]
 fn consumed_two_actions_same_node() {
-    let move_arm_action: ConsumedAction =
-        serde_json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let move_arm_action: ConsumedAction = json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     let move_arm_goal_request: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
     let move_arm_feedback: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
     let move_arm_result_response: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap();
     let move_arm_messages = ConsumedActionMessage {
         goal_request: Some(move_arm_goal_request),
-        goal_response: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        goal_response: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
         feedback: Some(move_arm_feedback),
         result_response: Some(move_arm_result_response),
     };
 
     // Both actions target the same source node ("brain"), so link_id must match.
     let rotate_action: ConsumedAction =
-        serde_json5::from_str(r#"{ link_id: "brain", name: "rotate_servo_clockwise" }"#).unwrap();
+        json5::from_str(r#"{ link_id: "brain", name: "rotate_servo_clockwise" }"#).unwrap();
     let rotate_feedback: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT2).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT2).unwrap();
     let rotate_result_response: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT2).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT2).unwrap();
     let rotate_messages = ConsumedActionMessage {
         goal_request: None,
-        goal_response: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        goal_response: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
         feedback: Some(rotate_feedback),
         result_response: Some(rotate_result_response),
     };
@@ -963,14 +962,12 @@ fn consumed_two_actions_same_node() {
 /// backend's `consumed_action_via_contract_origin_targets_contract`.
 #[test]
 fn consumed_action_via_contract_origin_targets_contract() {
-    let action: ConsumedAction = serde_json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let action: ConsumedAction = json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     let format = ConsumedActionMessage {
-        goal_request: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap()),
-        goal_response: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
-        feedback: Some(serde_json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap()),
-        result_response: Some(
-            serde_json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap(),
-        ),
+        goal_request: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap()),
+        goal_response: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        feedback: Some(json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap()),
+        result_response: Some(json5::from_str(SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap()),
     };
 
     let mut generator = PythonGenerator::new();
@@ -1008,11 +1005,11 @@ fn consumed_action_via_contract_origin_targets_contract() {
 
 #[test]
 fn consumed_action_without_response_payload() {
-    let action: ConsumedAction = serde_json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let action: ConsumedAction = json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     let goal_request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
     let feedback_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
 
     let format = ConsumedActionMessage {
         goal_request: Some(goal_request_format),
@@ -1094,13 +1091,13 @@ fn consumed_action_without_response_payload() {
 
 #[test]
 fn consumed_action_without_feedback() {
-    let action: ConsumedAction = serde_json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let action: ConsumedAction = json5::from_str(SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     let goal_request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
+        json5::from_str(SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
 
     let format = ConsumedActionMessage {
         goal_request: Some(goal_request_format),
-        goal_response: Some(serde_json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
+        goal_response: Some(json5::from_str(SUBSCRIBED_ACTION_GOAL_RESPONSE_FORMAT).unwrap()),
         feedback: None,
         result_response: None,
     };

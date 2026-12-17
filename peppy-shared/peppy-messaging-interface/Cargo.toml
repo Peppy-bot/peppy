@@ -88,7 +88,6 @@ tokio = { version = "1", features = [
     "time",
     "test-util",
 ] }
-serde_json5 = "0.2"
 # Used by the FIFO-noise regression test in `tests/fifo_noise.rs` to install a
 # process-wide tracing subscriber that counts `honez::api::handlers::fifo`
 # ERROR events. Already in the dependency tree transitively via honez.

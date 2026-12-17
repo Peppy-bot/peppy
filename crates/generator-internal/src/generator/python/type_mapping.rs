@@ -223,7 +223,7 @@ mod tests {
         #[case] format: &str,
         #[case] expected_context: &str,
     ) {
-        let format: MessageFormat = serde_json5::from_str(format).unwrap();
+        let format: MessageFormat = json5::from_str(format).unwrap();
 
         let mut nested = Vec::new();
         let Err(err) = collect_fields_from_format(&format, "Message", &mut nested) else {

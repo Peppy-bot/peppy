@@ -35,20 +35,15 @@ impl OtlpHeaders {
     fn parse(content: &str) -> Result<Self, String> {
         const EXPECTED: &str = "expected an object of header names to values, such as \
                                 { \"x-api-key\": \"<key>\" }";
-        // The parser's own message quotes the file, so only the position of
-        // the fault is taken from it.
-        let Entries(entries) = serde_json5::from_str(content).map_err(|error| match error {
-            serde_json5::Error::Message {
-                location: Some(location),
-                ..
-            } => format!(
-                "line {}, column {} does not parse; {EXPECTED}",
-                location.line, location.column
-            ),
-            serde_json5::Error::Message { location: None, .. } => {
-                format!("the file does not parse; {EXPECTED}")
-            }
-        })?;
+        let Entries(entries) =
+            json5::from_str(content).map_err(|error| match error.position() {
+                Some(location) => format!(
+                    "line {}, column {} does not parse; {EXPECTED}",
+                    location.line + 1,
+                    location.column + 1
+                ),
+                None => format!("the file does not parse; {EXPECTED}"),
+            })?;
         // A name that is no header name stays out of the error: it may be a
         // secret written in the wrong place.
         let mut map = HeaderMap::new();
@@ -171,7 +166,7 @@ mod tests {
         for (content, reason) in [
             (
                 format!("{{ \"x-api-key\": \"{SECRET}\""),
-                "line 1, column 16 does not parse; expected an object of header names to values, \
+                "line 1, column 1 does not parse; expected an object of header names to values, \
                  such as { \"x-api-key\": \"<key>\" }"
                     .to_owned(),
             ),

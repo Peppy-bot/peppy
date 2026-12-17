@@ -62,7 +62,7 @@ pub enum Error {
 
     // -- serde
     #[error(transparent)]
-    SerdeJson5(#[from] serde_json5::Error),
+    Json5(#[from] json5::Error),
 
     // -- peppy-messaging-interface
     #[error(transparent)]
@@ -323,7 +323,7 @@ pub enum Error {
     LaunchConfigParse {
         path: String,
         #[source]
-        source: serde_json5::Error,
+        source: json5::Error,
     },
 
     #[error(

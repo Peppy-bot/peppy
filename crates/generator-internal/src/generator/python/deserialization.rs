@@ -471,7 +471,7 @@ mod tests {
     /// The items of the array in the full-reader test: a scalar and a nested
     /// struct, so both reader shapes run inside the element loop.
     fn object_items_format() -> MessageFormat {
-        serde_json5::from_str(
+        json5::from_str(
             r#"{
                 frames: {
                     $type: "array",

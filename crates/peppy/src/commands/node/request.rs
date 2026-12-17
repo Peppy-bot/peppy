@@ -177,7 +177,7 @@ fn no_payload_message(message: &Value, arguments: &MessageArguments) -> Result<V
 fn read_args_file(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read `--args` file {}: {e}", path.display()))?;
-    let value: Value = serde_json5::from_str(&text)
+    let value: Value = json5::from_str(&text)
         .map_err(|e| format!("`--args` file {} is not JSON5: {e}", path.display()))?;
     if !value.is_object() {
         return Err(format!(
@@ -243,8 +243,7 @@ fn setting_value(path: &FieldPath, schema: &SchemaType, text: &str) -> Result<Va
     if is_string_valued(schema) {
         return Ok(Value::String(text.to_owned()));
     }
-    serde_json5::from_str(text)
-        .map_err(|e| format!("`--set {path}`: `{text}` is not a JSON5 value: {e}"))
+    json5::from_str(text).map_err(|e| format!("`--set {path}`: `{text}` is not a JSON5 value: {e}"))
 }
 
 /// The value of a `--file`: the text of the file for a string field, its
@@ -400,7 +399,7 @@ mod tests {
     use serde_json::json;
 
     fn format(json5: &str) -> MessageFormat {
-        serde_json5::from_str(json5).expect("the format parses")
+        json5::from_str(json5).expect("the format parses")
     }
 
     fn arguments(settings: &[&str], files: &[&str]) -> MessageArguments {

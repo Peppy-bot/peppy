@@ -589,11 +589,11 @@ mod tests {
     use super::*;
 
     fn parse_instances(json5: &str) -> Vec<DeploymentInstance> {
-        serde_json5::from_str(json5).expect("instances fixture should parse")
+        json5::from_str(json5).expect("instances fixture should parse")
     }
 
     fn parse_pairing_deps(json5: &str) -> Vec<PairingParticipantDependency> {
-        serde_json5::from_str(json5).expect("pairing deps fixture should parse")
+        json5::from_str(json5).expect("pairing deps fixture should parse")
     }
 
     fn arm_deps() -> Vec<PairingParticipantDependency> {

@@ -9,7 +9,7 @@ use crate::helpers::graph_query;
 /// The `brain` node, which consumes the `move_right_arm` action of
 /// `controller:v1` over `link_id` `controller`.
 fn brain_consuming_move_right_arm() -> config::node::NodeConfig {
-    serde_json5::from_str(
+    json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -45,7 +45,7 @@ fn brain_consuming_move_right_arm() -> config::node::NodeConfig {
 fn action_dependency_resolved_when_dependency_added_first() {
     let dependent = brain_consuming_move_right_arm();
 
-    let dependency: config::node::NodeConfig = serde_json5::from_str(
+    let dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -164,7 +164,7 @@ fn action_dependency_fails_when_action_not_exposed_by_dependency() {
     let dependent = brain_consuming_move_right_arm();
 
     // This node has the correct name but exposes a different action
-    let dependency_wrong_action: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_wrong_action: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -255,7 +255,7 @@ fn action_dependency_fails_when_action_not_exposed_by_dependency() {
 
 #[test]
 fn action_dependency_fails_when_link_id_is_undeclared() {
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

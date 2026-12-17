@@ -28,7 +28,7 @@ fn peer_context() -> crate::generator::types::PeerContext {
 }
 
 fn parse_topic(example: &str) -> NativeEmittedTopic {
-    serde_json5::from_str(example).unwrap()
+    json5::from_str(example).unwrap()
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn peer_slot_state_is_cardinality_typed() {
 
 #[test]
 fn peer_consumed_topic_requires_a_message_format() {
-    let topic: NativeEmittedTopic = serde_json5::from_str(
+    let topic: NativeEmittedTopic = json5::from_str(
         r#"{ name: "opaque", description: "A test member.", qos_profile: "reliable" }"#,
     )
     .unwrap();

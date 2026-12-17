@@ -467,18 +467,18 @@ mod tests {
         }
     }
 
-    /// Pins the one third-party behavior `UniqueMap` rests on: `serde_json5`
+    /// Pins the one third-party behavior `UniqueMap` rests on: `json5`
     /// must hand both halves of a repeated key to the visitor rather than
     /// collapsing them before serde sees them. If this ever fails, duplicate
     /// rejection is silently dead everywhere and a syntactic pre-pass over
     /// the raw text has to take over.
     #[test]
-    fn serde_json5_streams_duplicate_object_keys_to_the_visitor() {
-        let seen: CountingMap = serde_json5::from_str("{ a: 1, a: 2 }").expect("parses");
+    fn json5_streams_duplicate_object_keys_to_the_visitor() {
+        let seen: CountingMap = json5::from_str("{ a: 1, a: 2 }").expect("parses");
         assert_eq!(
             seen.0,
             vec![("a".to_owned(), 1), ("a".to_owned(), 2)],
-            "serde_json5 collapsed a duplicate key before the visitor saw it"
+            "json5 collapsed a duplicate key before the visitor saw it"
         );
     }
 
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn rejects_a_duplicate_key_naming_both_paths() {
-        let err = serde_json5::from_str::<UniqueMap<ItemTag, IndexedItem>>(
+        let err = json5::from_str::<UniqueMap<ItemTag, IndexedItem>>(
             r#"{ "v1": { path: "a/peppy.json5" }, "v1": { path: "b/peppy.json5" } }"#,
         )
         .expect_err("a repeated tag must be refused");
@@ -502,7 +502,7 @@ mod tests {
 
     #[test]
     fn rejects_a_duplicate_name_naming_every_path_below_it() {
-        let err = serde_json5::from_str::<UniqueMap<ItemName, UniqueMap<ItemTag, IndexedItem>>>(
+        let err = json5::from_str::<UniqueMap<ItemName, UniqueMap<ItemTag, IndexedItem>>>(
             r#"{
                  "uvc": { "v1": { path: "a/peppy.json5" } },
                  "uvc": { "v2": { path: "b/peppy.json5" } },
@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn accepts_distinct_keys() {
-        let map: UniqueMap<ItemTag, IndexedItem> = serde_json5::from_str(
+        let map: UniqueMap<ItemTag, IndexedItem> = json5::from_str(
             r#"{ "v1": { path: "a/peppy.json5" }, "v2": { path: "b/peppy.json5" } }"#,
         )
         .expect("distinct tags parse");
@@ -541,9 +541,8 @@ mod tests {
 
     #[test]
     fn rejects_an_unknown_field_on_an_entry() {
-        let err =
-            serde_json5::from_str::<IndexedItem>(r#"{ path: "a/peppy.json5", description: "no" }"#)
-                .expect_err("an unknown field must be refused");
+        let err = json5::from_str::<IndexedItem>(r#"{ path: "a/peppy.json5", description: "no" }"#)
+            .expect_err("an unknown field must be refused");
         assert!(err.to_string().contains("description"), "{err}");
     }
 

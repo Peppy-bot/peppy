@@ -90,7 +90,7 @@ mod tests {
         );
 
         let partial: SubscriberBufferConfig =
-            serde_json5::from_str("{ standard_buffer_size: 7 }").unwrap();
+            json5::from_str("{ standard_buffer_size: 7 }").unwrap();
         assert_eq!(partial.standard_buffer_size, 7);
         assert_eq!(
             partial.high_throughput_buffer_size,

@@ -94,9 +94,9 @@ async fn run_emitter_and_receiver(
     // --- Receiver project
     let receiver_instance_id = RECEIVER_INSTANCE_ID;
     let temp_dir_receiver = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let consumed_topic: ConsumedTopic = serde_json5::from_str(SUBSCRIBED_TOPIC_EXAMPLE).unwrap();
+    let consumed_topic: ConsumedTopic = json5::from_str(SUBSCRIBED_TOPIC_EXAMPLE).unwrap();
     let subscribed_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_TOPIC_FORMAT_EXAMPLE).unwrap();
+        json5::from_str(SUBSCRIBED_TOPIC_FORMAT_EXAMPLE).unwrap();
     let user_node_receiver = generate_node_project::<generator::RustGenerator>(
         &temp_dir_receiver,
         &consumer_stub_node_config(UVC_CAMERA_NODE_NAME, "v1", "uvc_camera"),
@@ -156,12 +156,12 @@ fn main() -> Result<()> {
     let temp_dir_emitter = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
     let emitted_topic = NativeEmittedTopic {
         retention: scenario.retention(),
-        ..serde_json5::from_str(EMITTED_TOPIC_EXAMPLE).unwrap()
+        ..json5::from_str(EMITTED_TOPIC_EXAMPLE).unwrap()
     };
     let (mut generator, emitter_dir, user_node_emitter, peppy_node_config_path) =
         init_test_env::<generator::RustGenerator>(&temp_dir_emitter, STUB_NODE_CONFIG);
     let emitter_parameters: config::ParameterSchema =
-        serde_json5::from_str(r#"{ frequency: "f64" }"#).unwrap();
+        json5::from_str(r#"{ frequency: "f64" }"#).unwrap();
     generator.set_parameters(emitter_parameters.clone());
     generator.add_emitted_topic(&emitted_topic, None).unwrap();
     let output_config = copy_config_to_output(&user_node_emitter, &emitter_dir);
@@ -172,11 +172,11 @@ fn main() -> Result<()> {
 
     // Update the peppy node config to include the parameters schema
     let mut node_config: config::node::NodeConfig =
-        serde_json5::from_str(&fs::read_to_string(&peppy_node_config_path).unwrap()).unwrap();
+        json5::from_str(&fs::read_to_string(&peppy_node_config_path).unwrap()).unwrap();
     node_config.execution.parameters = emitter_parameters;
     fs::write(
         &peppy_node_config_path,
-        serde_json5::to_string(&node_config).unwrap(),
+        json5::to_string(&node_config).unwrap(),
     )
     .unwrap();
     config::fingerprint::create_codegen_fingerprint(
@@ -188,7 +188,7 @@ fn main() -> Result<()> {
         &router_host,
         router_port,
         NodeInstanceConfig {
-            arguments: serde_json5::from_str(r"{ frequency: 10.0 }").unwrap(),
+            arguments: json5::from_str(r"{ frequency: 10.0 }").unwrap(),
             ..NodeInstanceConfig::new(Name::new(emitter_instance_id).unwrap())
         },
         UVC_CAMERA_NODE_NAME, // Must match the node name expected by the receiver

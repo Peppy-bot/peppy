@@ -335,7 +335,7 @@ async fn reserve_inner(
 /// filesystem or network is touched.
 fn validate_deployment_pins(pins_json5: &[String]) -> std::result::Result<(), String> {
     for (index, raw) in pins_json5.iter().enumerate() {
-        let pins: DeploymentPins = serde_json5::from_str(raw)
+        let pins: DeploymentPins = json5::from_str(raw)
             .map_err(|e| format!("deployment pins #{index} are not decodable: {e}"))?;
         // The same rule the coordinator applied before it ever dispatched,
         // stated once: a misconfiguration must not read as two different

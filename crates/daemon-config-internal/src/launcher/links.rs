@@ -335,11 +335,11 @@ mod tests {
     use std::assert_matches;
 
     fn parse_instances(json5: &str) -> Vec<DeploymentInstance> {
-        serde_json5::from_str(json5).expect("instances fixture should parse")
+        json5::from_str(json5).expect("instances fixture should parse")
     }
 
     fn parse_depends_on(json5: &str) -> DependsOn {
-        serde_json5::from_str(json5).expect("depends_on fixture should parse")
+        json5::from_str(json5).expect("depends_on fixture should parse")
     }
 
     fn item<'a>(
@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn parse_emitted_topics(json5: &str) -> Vec<EmittedTopic> {
-        serde_json5::from_str(json5).expect("emitted topics fixture should parse")
+        json5::from_str(json5).expect("emitted topics fixture should parse")
     }
 
     /// A rate names a `topics.emits` entry by its `link_id`, or none, and its

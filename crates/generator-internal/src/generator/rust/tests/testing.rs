@@ -324,7 +324,7 @@ fn harness_of_a_node_emitting_nothing_lints_clean() {
 #[test]
 fn harness_of_a_node_emitting_a_topic_lints_clean() {
     assert_generated_node_lints_clean(|generator| {
-        let status: NativeEmittedTopic = serde_json5::from_str(
+        let status: NativeEmittedTopic = json5::from_str(
             r#"{ name: "status", description: "A test member.", qos_profile: "reliable", message_format: { outcome: "string" } }"#,
         )
         .unwrap();
@@ -338,17 +338,17 @@ fn harness_of_a_node_emitting_a_topic_lints_clean() {
 #[test]
 fn harness_of_a_node_with_retaining_topics_lints_clean() {
     assert_generated_node_lints_clean(|generator| {
-        let status: NativeEmittedTopic = serde_json5::from_str(
+        let status: NativeEmittedTopic = json5::from_str(
             r#"{ name: "status", description: "A test member.", retention: { latest: 3 }, message_format: { outcome: "string" } }"#,
         )
         .unwrap();
         generator.add_emitted_topic(&status, None).unwrap();
         let robot_mode: ConsumedTopic =
-            serde_json5::from_str(r#"{ link_id: "robot", name: "robot_mode" }"#).unwrap();
+            json5::from_str(r#"{ link_id: "robot", name: "robot_mode" }"#).unwrap();
         generator
             .add_consumed_topic(
                 &robot_mode,
-                serde_json5::from_str(r#"{ mode: "string" }"#).unwrap(),
+                json5::from_str(r#"{ mode: "string" }"#).unwrap(),
                 TopicRetention::latest(3).unwrap(),
                 &DependencyContext::native("robot_state", "v1", "robot", Cardinality::One),
             )
@@ -363,7 +363,7 @@ fn harness_of_a_node_with_retaining_topics_lints_clean() {
 /// `non_snake_case` lint passes.
 #[test]
 fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
-    let keyword_fields: MessageFormat = serde_json5::from_str(
+    let keyword_fields: MessageFormat = json5::from_str(
         r#"{
           type: "u32",
           shape: {
@@ -376,7 +376,7 @@ fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
         }"#,
     )
     .unwrap();
-    let keyword_action: NativeExposedAction = serde_json5::from_str(
+    let keyword_action: NativeExposedAction = json5::from_str(
         r#"{
           name: "move",
           description: "A test member.",
@@ -389,7 +389,7 @@ fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
         }"#,
     )
     .unwrap();
-    let keyword_topic: NativeEmittedTopic = serde_json5::from_str(
+    let keyword_topic: NativeEmittedTopic = json5::from_str(
         r#"{ name: "box", description: "A test member.", qos_profile: "reliable", message_format: { type: "string" } }"#,
     )
     .unwrap();
@@ -408,7 +408,7 @@ fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
         generator.add_emitted_topic(&keyword_topic, None).unwrap();
 
         let consumed_topic: ConsumedTopic =
-            serde_json5::from_str(r#"{ link_id: "ref", name: "static" }"#).unwrap();
+            json5::from_str(r#"{ link_id: "ref", name: "static" }"#).unwrap();
         generator
             .add_consumed_topic(
                 &consumed_topic,
@@ -418,7 +418,7 @@ fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
             )
             .unwrap();
         let consumed_service: ConsumedService =
-            serde_json5::from_str(r#"{ link_id: "dyn", name: "where" }"#).unwrap();
+            json5::from_str(r#"{ link_id: "dyn", name: "where" }"#).unwrap();
         generator
             .add_consumed_service(
                 &consumed_service,
@@ -428,7 +428,7 @@ fn harness_of_a_node_with_rust_keyword_names_lints_clean() {
             )
             .unwrap();
         let consumed_action: ConsumedAction =
-            serde_json5::from_str(r#"{ link_id: "for", name: "move" }"#).unwrap();
+            json5::from_str(r#"{ link_id: "for", name: "move" }"#).unwrap();
         generator
             .add_consumed_action(
                 &consumed_action,

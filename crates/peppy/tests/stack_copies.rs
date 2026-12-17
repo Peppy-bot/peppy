@@ -336,7 +336,7 @@ fn stack_resolve_applies_a_launch_word_scoped_to_a_file_copy() {
             .any(|line| line == "copy alpha: robot=real  commander=xr"),
         "{report:?}"
     );
-    let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
     let sources: Vec<_> = flat["deployments"]
         .as_array()
         .unwrap()
@@ -361,7 +361,7 @@ fn stack_resolve_applies_a_launch_word_scoped_to_a_file_copy() {
             .any(|line| line == "copy alpha: robot=real  commander=xr@cn-gpu-box"),
         "{report:?}"
     );
-    let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
     for deployment in flat["deployments"].as_array().unwrap() {
         for instance in deployment["instances"].as_array().unwrap() {
             assert_eq!(instance["core_node"], "alpha", "{flat}");
@@ -423,7 +423,7 @@ fn stack_resolve_join_uses_shared_state_prefixes_and_launcher_adjustments() {
         &launch_joins(&["real:alpha"]),
     )
     .unwrap();
-    let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
     assert_eq!(flat["core_nodes"], serde_json::json!(["alpha"]));
     let instances: Vec<_> = flat["deployments"]
         .as_array()
@@ -512,7 +512,7 @@ fn resolve_composes_launch_joins_in_order_over_what_the_last_one_left() {
         ],
         "{report:?}"
     );
-    let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
     assert_eq!(flat["core_nodes"], serde_json::json!(["alpha", "bravo"]));
     let sources = deployed_instances(&flat);
     for member in [
@@ -573,7 +573,7 @@ fn stack_resolve_join_starts_from_the_launchers_entry_for_the_option() {
             &launch_joins(&["real:bravo"]),
         )
         .unwrap();
-        let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+        let flat: serde_json::Value = json5::from_str(&document).unwrap();
         (flat, report)
     };
     let instance = |flat: &serde_json::Value, id: &str| -> serde_json::Value {
@@ -741,7 +741,7 @@ fn resolve_starts_the_copies_a_launch_time_join_names_from_the_options_entry() {
         !report.iter().any(|line| line.starts_with("copy ")),
         "{report:?}"
     );
-    let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
     assert!(
         flat["deployments"].as_array().is_none_or(Vec::is_empty),
         "{flat}"
@@ -768,7 +768,7 @@ fn resolve_starts_the_copies_a_launch_time_join_names_from_the_options_entry() {
             .any(|line| line == "copy bravo: robot=real  commander=web"),
         "{report:?}"
     );
-    let flat: serde_json::Value = serde_json5::from_str(&document).unwrap();
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
     assert_eq!(flat["core_nodes"], serde_json::json!(["alpha", "bravo"]));
     let sources = deployed_instances(&flat);
     assert!(

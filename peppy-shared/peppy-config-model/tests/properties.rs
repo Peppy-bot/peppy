@@ -1,6 +1,9 @@
 //! Properties of the parsers and validators of the configuration documents,
 //! on drawn inputs:
 //!
+//! - A JSON5 integer field reads a literal exactly when it fits. Floating-point
+//!   literals belong to floating-point fields, including infinities and NaN.
+//! - A string survives its JSON5 text, including raw line and paragraph separators.
 //! - A text over the characters a name allows is a name and a repository node
 //!   name (`validate_repo_node_name`), a repository node tag
 //!   (`validate_repo_node_tag`) when it starts with a letter, and a core node
@@ -98,19 +101,14 @@ use support::{examples_root, find_node_configs};
 
 /// `value` written as JSON5 and read back.
 fn survives_its_text<T: Serialize + DeserializeOwned>(value: &T) -> T {
-    let text = serde_json5::to_string(value).expect("the value is written");
-    serde_json5::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
+    let text = json5::to_string(value).expect("the value is written");
+    json5::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
 }
 
 /// `text` as a JSON string literal, which JSON5 reads as well.
 fn json_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string is written")
 }
-
-/// The line and paragraph separators: `serde_json5` writes them into a
-/// string unescaped and refuses them on reading, so a drawn text that travels
-/// as JSON5 holds neither.
-const UNREADABLE_IN_JSON5: &str = "\u{2028}\u{2029}";
 
 /// `text` with `inserted` at a drawn character position.
 fn with_inserted(tc: &TestCase, text: &str, inserted: char) -> String {
@@ -175,6 +173,82 @@ fn ascii_letters() -> String {
 /// How often a property draws the one reserved value of its domain (`self`,
 /// `local`) in place of a drawn text.
 const RESERVED_VALUE_CHANCE: f64 = 0.1;
+
+// -- JSON5 --
+
+fn json5_field<T: DeserializeOwned>(literal: &str) -> Result<T, json5::Error> {
+    #[derive(serde::Deserialize)]
+    struct Field<T> {
+        value: T,
+    }
+
+    Ok(json5::from_str::<Field<T>>(&format!("{{value: {literal}}}"))?.value)
+}
+
+#[hegel::test]
+fn json5_integer_fields_read_exactly_the_values_that_fit(tc: TestCase) {
+    let value = tc.draw(gs::integers::<u64>());
+    for literal in [value.to_string(), format!("0x{value:x}")] {
+        assert_eq!(json5_field::<u64>(&literal).unwrap(), value);
+        assert_eq!(json5_field::<u8>(&literal).ok(), u8::try_from(value).ok());
+        assert_eq!(json5_field::<i64>(&literal).ok(), i64::try_from(value).ok());
+    }
+
+    let signed = tc.draw(gs::integers::<i128>());
+    let literal = signed.to_string();
+    assert_eq!(json5_field::<i128>(&literal).unwrap(), signed);
+    assert_eq!(
+        json5_field::<u64>(&literal).ok(),
+        u64::try_from(signed).ok()
+    );
+}
+
+#[test]
+fn json5_integer_fields_refuse_rounding_and_overflow() {
+    for literal in [
+        "1.5",
+        "80.9",
+        "42.0",
+        "1e30",
+        "Infinity",
+        "-Infinity",
+        "NaN",
+        "-1",
+        "18446744073709551616",
+    ] {
+        json5_field::<u64>(literal).unwrap_err();
+    }
+    json5_field::<u16>("70000").unwrap_err();
+    json5_field::<u8>("0x100").unwrap_err();
+    for value in [(1 << 53) + 1, u64::MAX] {
+        assert_eq!(json5_field::<u64>(&value.to_string()).unwrap(), value);
+    }
+}
+
+#[test]
+fn json5_float_fields_keep_non_finite_values() {
+    assert_eq!(
+        json5_field::<f64>("Infinity").unwrap().to_bits(),
+        f64::INFINITY.to_bits()
+    );
+    assert_eq!(
+        json5_field::<f64>("-Infinity").unwrap().to_bits(),
+        f64::NEG_INFINITY.to_bits()
+    );
+    assert!(json5_field::<f64>("NaN").unwrap().is_nan());
+}
+
+#[hegel::test]
+fn json5_strings_survive_their_text_with_raw_or_escaped_separators(tc: TestCase) {
+    let text = tc.draw(gs::text());
+    assert_eq!(survives_its_text(&text), text);
+    let separated = format!("\u{2028}{text}\u{2029}");
+    assert_eq!(survives_its_text(&separated), separated);
+    assert_eq!(
+        json5::from_str::<String>(&json_string(&separated)).unwrap(),
+        separated
+    );
+}
 
 // -- identifiers --
 
@@ -275,7 +349,7 @@ fn a_name_with_a_character_outside_the_allowed_set_is_refused(tc: TestCase) {
         Name::new(text.as_str()),
         Err(ParsingError::InvalidName(refused, set)) if refused == text && set == ALLOWED_CONFIG_CHARS
     );
-    serde_json5::from_str::<Name>(&json_string(&text)).unwrap_err();
+    json5::from_str::<Name>(&json_string(&text)).unwrap_err();
     validate_repo_node_name(&text, "name").unwrap_err();
     validate_repo_node_tag(&text, "tag").unwrap_err();
     assert_eq!(
@@ -307,8 +381,11 @@ fn a_namespace_is_one_key_expression_chunk_with_no_wildcard(tc: TestCase) {
     let text = if tc.draw(gs::weighted_booleans(RESERVED_VALUE_CHANCE)) {
         LOCAL_NAMESPACE.to_owned()
     } else {
-        let excluded = format!("{}{UNREADABLE_IN_JSON5}", key_expression_reserved_chars());
-        tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT))
+        tc.draw(texts_without(
+            key_expression_reserved_chars(),
+            0,
+            MAX_DRAWN_TEXT,
+        ))
     };
     match Namespace::parse(&text) {
         Ok(namespace) => {
@@ -330,7 +407,7 @@ fn a_namespace_is_one_key_expression_chunk_with_no_wildcard(tc: TestCase) {
             Err(refusal) => {
                 assert!(reserved.contains(character), "{refusal}");
                 assert_eq!(refusal.value(), holding);
-                serde_json5::from_str::<Namespace>(&json_string(&holding)).unwrap_err();
+                json5::from_str::<Namespace>(&json_string(&holding)).unwrap_err();
             }
         }
     }
@@ -465,7 +542,7 @@ fn float_text(hz: f64) -> String {
     if hz.is_finite() {
         return format!("{hz:e}");
     }
-    serde_json5::to_string(&hz).expect("a number is written")
+    json5::to_string(&hz).expect("a number is written")
 }
 
 /// `text` reads as the rate of `hz` hertz, as a declared rate and as the
@@ -473,8 +550,8 @@ fn float_text(hz: f64) -> String {
 /// with the refusal of `hz` when it is not.
 fn assert_reads_as_rate_of(text: &str, hz: f64) {
     let expected = RateHz::new(hz);
-    let declared = serde_json5::from_str::<RateHz>(text);
-    let emitted = serde_json5::from_str::<TopicRate>(text)
+    let declared = json5::from_str::<RateHz>(text);
+    let emitted = json5::from_str::<TopicRate>(text)
         .map(|rate| rate.written_hz().expect("a number is not a reference"));
     for read in [declared, emitted] {
         match (&read, &expected) {
@@ -532,7 +609,7 @@ const REFERENCE_CLOSE: char = '}';
 /// closing brace.
 fn path_segments() -> impl PrintableGenerator<String> {
     gs::text()
-        .exclude_characters(&format!(".{REFERENCE_CLOSE}{UNREADABLE_IN_JSON5}"))
+        .exclude_characters(&format!(".{REFERENCE_CLOSE}"))
         .min_size(1)
         .max_size(6)
 }
@@ -564,7 +641,7 @@ fn a_topic_rate_survives_its_text_and_a_broken_reference_is_refused(tc: TestCase
         2 => format!("{path}{REFERENCE_CLOSE}"),
         _ => format!("{REFERENCE_OPEN}{path}"),
     };
-    serde_json5::from_str::<TopicRate>(&json_string(&broken)).unwrap_err();
+    json5::from_str::<TopicRate>(&json_string(&broken)).unwrap_err();
 }
 
 // -- message formats --
@@ -976,8 +1053,7 @@ const PRODUCED_SECTIONS: [(&str, &str); 3] = [
 #[hegel::test]
 fn a_produced_entry_name_with_no_letter_or_digit_is_refused_by_name(tc: TestCase) {
     let (interface, list) = tc.draw(gs::sampled_from(&PRODUCED_SECTIONS[..]));
-    let excluded = format!("{}{UNREADABLE_IN_JSON5}", ascii_alphanumerics());
-    let name = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
+    let name = tc.draw(texts_without(ascii_alphanumerics(), 0, MAX_DRAWN_TEXT));
     let entry = json!({ "name": name, "description": "A drawn entry." });
     let text = node_config_text(&json!({}), &json!({ interface: { list: [entry] } }));
     let produced = format!("{interface}.{list}");
@@ -1003,8 +1079,11 @@ fn a_produced_entry_name_with_no_letter_or_digit_is_refused_by_name(tc: TestCase
 #[hegel::composite]
 fn pairing_link_ids(tc: &TestCase) -> String {
     let alphanumeric = tc.draw(characters_of(&ascii_alphanumerics()));
-    let excluded = format!("{WIRE_SEGMENT_RESERVED_CHARS}{UNREADABLE_IN_JSON5}");
-    let text = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
+    let text = tc.draw(texts_without(
+        WIRE_SEGMENT_RESERVED_CHARS.to_owned(),
+        0,
+        MAX_DRAWN_TEXT,
+    ));
     let core = with_inserted(tc, &text, alphanumeric);
     let padding = || gs::text().alphabet(" \t\n").max_size(2);
     format!("{}{core}{}", tc.draw(padding()), tc.draw(padding()))
@@ -1044,8 +1123,7 @@ fn a_pairing_link_id_is_refused_exactly_when_it_is_not_a_wire_segment(tc: TestCa
             if link_id == unsafe_link_id.trim() && refused == reserved
     );
 
-    let excluded = format!("{}{UNREADABLE_IN_JSON5}", ascii_alphanumerics());
-    let no_letter_or_digit = tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT));
+    let no_letter_or_digit = tc.draw(texts_without(ascii_alphanumerics(), 0, MAX_DRAWN_TEXT));
     assert_matches!(
         NodeConfigParser::from_content(&pairing_config_text(&no_letter_or_digit, observer)),
         Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message)))
@@ -1211,7 +1289,7 @@ fn a_format_that_writes_a_field_twice_is_refused_where_it_does(tc: TestCase) {
     );
     assert_matches!(
         NodeConfigParser::from_content(&config_text_with_format_text(&format_text)),
-        Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message))) if message == expected,
+        Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message))) if message.starts_with(&format!("{expected} at line ")),
         "{format_text}"
     );
 }
@@ -1220,10 +1298,10 @@ fn a_format_that_writes_a_field_twice_is_refused_where_it_does(tc: TestCase) {
 /// letter, digit or `$`, then an ASCII letter, then any text.
 #[hegel::composite]
 fn nameable_field_names(tc: &TestCase) -> String {
-    let lead_excluded = format!("{}${UNREADABLE_IN_JSON5}", ascii_alphanumerics());
+    let lead_excluded = format!("{}$", ascii_alphanumerics());
     let lead = tc.draw(texts_without(lead_excluded, 0, 2));
     let letter = tc.draw(characters_of(&ascii_letters()));
-    let rest = tc.draw(texts_without(UNREADABLE_IN_JSON5.to_owned(), 0, 6));
+    let rest = tc.draw(gs::text().max_size(6));
     format!("{lead}{letter}{rest}")
 }
 
@@ -1245,7 +1323,7 @@ fn a_format_field_name_parses_exactly_when_its_first_letter_or_digit_is_a_letter
     let unnameable = if tc.draw(gs::booleans()) {
         format!("{}{name}", tc.draw(characters_of(DIGITS)))
     } else {
-        let excluded = format!("{}${UNREADABLE_IN_JSON5}", ascii_letters());
+        let excluded = format!("{}$", ascii_letters());
         tc.draw(texts_without(excluded, 0, MAX_DRAWN_TEXT))
     };
     let mut refused = drawn;
@@ -1256,7 +1334,7 @@ fn a_format_field_name_parses_exactly_when_its_first_letter_or_digit_is_a_letter
         Err(ConfigError::Parsing(ParsingError::CannotParseConfig(message)))
             if message.starts_with(FORMAT_LOCATION)
                 && message.contains(&format!("field name `{unnameable}` "))
-                && message.ends_with(&format!("such as `f{unnameable}`")),
+                && message.contains(&format!("such as `f{unnameable}` at line ")),
         "{unnameable:?}"
     );
 }

@@ -359,15 +359,15 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
         generate_node_project::<generator::RustGenerator>(&temp_dir, NODE_CONFIG, |generator| {
             generator.set_node_identity("generated_node", "v1");
 
-            let status: NativeEmittedTopic = serde_json5::from_str(EMITTED_STATUS).unwrap();
+            let status: NativeEmittedTopic = json5::from_str(EMITTED_STATUS).unwrap();
             generator.add_emitted_topic(&status, None).unwrap();
-            let marker: NativeEmittedTopic = serde_json5::from_str(EMITTED_MARKER).unwrap();
+            let marker: NativeEmittedTopic = json5::from_str(EMITTED_MARKER).unwrap();
             generator.add_emitted_topic(&marker, None).unwrap();
-            let ping: NativeExposedService = serde_json5::from_str(EXPOSED_PING).unwrap();
+            let ping: NativeExposedService = json5::from_str(EXPOSED_PING).unwrap();
             generator.add_exposed_service(&ping, None).unwrap();
 
-            let frame_topic: ConsumedTopic = serde_json5::from_str(CONSUMED_FRAME_TOPIC).unwrap();
-            let frame_format: MessageFormat = serde_json5::from_str(CONSUMED_FRAME_FORMAT).unwrap();
+            let frame_topic: ConsumedTopic = json5::from_str(CONSUMED_FRAME_TOPIC).unwrap();
+            let frame_format: MessageFormat = json5::from_str(CONSUMED_FRAME_FORMAT).unwrap();
             let camera_dep =
                 DependencyContext::native("uvc_camera", "v1", "camera", Cardinality::One);
             generator
@@ -379,17 +379,15 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
                 )
                 .unwrap();
 
-            let enable: ConsumedService = serde_json5::from_str(CONSUMED_ENABLE_SERVICE).unwrap();
-            let enable_request: MessageFormat =
-                serde_json5::from_str(ENABLE_REQUEST_FORMAT).unwrap();
-            let enable_response: MessageFormat =
-                serde_json5::from_str(ENABLE_RESPONSE_FORMAT).unwrap();
+            let enable: ConsumedService = json5::from_str(CONSUMED_ENABLE_SERVICE).unwrap();
+            let enable_request: MessageFormat = json5::from_str(ENABLE_REQUEST_FORMAT).unwrap();
+            let enable_response: MessageFormat = json5::from_str(ENABLE_RESPONSE_FORMAT).unwrap();
             generator
                 .add_consumed_service(&enable, &enable_request, &enable_response, &camera_dep)
                 .unwrap();
 
-            let lens: ConsumedService = serde_json5::from_str(CONSUMED_LENS_SERVICE).unwrap();
-            let lens_response: MessageFormat = serde_json5::from_str(LENS_RESPONSE_FORMAT).unwrap();
+            let lens: ConsumedService = json5::from_str(CONSUMED_LENS_SERVICE).unwrap();
+            let lens_response: MessageFormat = json5::from_str(LENS_RESPONSE_FORMAT).unwrap();
             generator
                 .add_consumed_service(
                     &lens,
@@ -408,12 +406,12 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
                 )
                 .unwrap();
 
-            let plan: ConsumedAction = serde_json5::from_str(CONSUMED_PLAN_ACTION).unwrap();
+            let plan: ConsumedAction = json5::from_str(CONSUMED_PLAN_ACTION).unwrap();
             let plan_messages = ConsumedActionMessage {
-                goal_request: Some(serde_json5::from_str(PLAN_GOAL_FORMAT).unwrap()),
-                goal_response: Some(serde_json5::from_str(PLAN_GOAL_RESPONSE_FORMAT).unwrap()),
-                feedback: Some(serde_json5::from_str(PLAN_FEEDBACK_FORMAT).unwrap()),
-                result_response: Some(serde_json5::from_str(PLAN_RESULT_FORMAT).unwrap()),
+                goal_request: Some(json5::from_str(PLAN_GOAL_FORMAT).unwrap()),
+                goal_response: Some(json5::from_str(PLAN_GOAL_RESPONSE_FORMAT).unwrap()),
+                feedback: Some(json5::from_str(PLAN_FEEDBACK_FORMAT).unwrap()),
+                result_response: Some(json5::from_str(PLAN_RESULT_FORMAT).unwrap()),
             };
             generator
                 .add_consumed_action(
@@ -423,8 +421,8 @@ fn generated_mocks_and_fixtures_drive_a_node_end_to_end() {
                 )
                 .unwrap();
 
-            let commands: NativeEmittedTopic = serde_json5::from_str(PEER_COMMANDS).unwrap();
-            let states: NativeEmittedTopic = serde_json5::from_str(PEER_STATES).unwrap();
+            let commands: NativeEmittedTopic = json5::from_str(PEER_COMMANDS).unwrap();
+            let states: NativeEmittedTopic = json5::from_str(PEER_STATES).unwrap();
             let peer = PeerContext {
                 link_id: "arm".to_string(),
                 pairing_name: "arm_link".to_string(),

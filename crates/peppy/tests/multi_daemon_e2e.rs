@@ -1820,7 +1820,7 @@ fn fleet_clock_launcher() -> String {
 
 /// The fleet clock launcher with its source under `on_failure`.
 fn restarting_clock_launcher() -> String {
-    let mut launcher: serde_json::Value = serde_json5::from_str(&fleet_clock_launcher()).unwrap();
+    let mut launcher: serde_json::Value = json5::from_str(&fleet_clock_launcher()).unwrap();
     launcher["deployments"][0]["instances"][0]["framework"] =
         serde_json::json!({ "restart": "on_failure" });
     serde_json::to_string(&launcher).unwrap()
@@ -1829,7 +1829,7 @@ fn restarting_clock_launcher() -> String {
 /// The fleet's domain and its publisher alone, with the probes taken as
 /// copies: what a stack that is joined rather than launched into looks like.
 fn named_clock_launcher() -> String {
-    let mut launcher: serde_json::Value = serde_json5::from_str(&fleet_clock_launcher()).unwrap();
+    let mut launcher: serde_json::Value = json5::from_str(&fleet_clock_launcher()).unwrap();
     launcher.as_object_mut().unwrap().remove("core_nodes");
     launcher["deployments"].as_array_mut().unwrap().truncate(1);
     launcher["components"] = serde_json::json!([{
@@ -1847,7 +1847,7 @@ fn named_clock_launcher() -> String {
 /// The named clock fleet with its publisher taken away: a launcher declaring a
 /// domain supplied by an instance no deployment carries.
 fn missing_publisher_clock_launcher() -> String {
-    let mut launcher: serde_json::Value = serde_json5::from_str(&named_clock_launcher()).unwrap();
+    let mut launcher: serde_json::Value = json5::from_str(&named_clock_launcher()).unwrap();
     // Swap the publisher's deployment for a probe's. The launch still starts
     // an instance, so the declaration naming an absent publisher is the only
     // thing left to refuse.
@@ -1865,7 +1865,7 @@ fn missing_publisher_clock_launcher() -> String {
 /// document never declares. Coherent in every other respect, so the binding is
 /// the only thing left to refuse.
 fn unknown_clock_launcher() -> String {
-    let mut launcher: serde_json::Value = serde_json5::from_str(&fleet_clock_launcher()).unwrap();
+    let mut launcher: serde_json::Value = json5::from_str(&fleet_clock_launcher()).unwrap();
     launcher["deployments"][1]["instances"][0]["framework"]["clock"] =
         serde_json::json!(UNDECLARED_CLOCK_DOMAIN);
     serde_json::to_string(&launcher).unwrap()

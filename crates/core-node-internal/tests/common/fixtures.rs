@@ -654,7 +654,7 @@ pub(crate) fn write_excluded_repositories_json5(started: &StartedCoreNode, conte
 pub(crate) fn read_json5_array(path: &Path) -> Vec<serde_json::Value> {
     let content = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    serde_json5::from_str(&content)
+    json5::from_str(&content)
         .unwrap_or_else(|e| panic!("failed to parse {} as a JSON5 array: {e}", path.display()))
 }
 

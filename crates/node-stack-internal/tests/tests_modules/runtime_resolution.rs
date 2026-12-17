@@ -12,7 +12,7 @@ use crate::helpers::real_lifecycle;
 
 #[tokio::test]
 async fn add_instance_creates_new_entity() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -105,7 +105,7 @@ async fn add_instance_creates_new_entity() {
 
 #[tokio::test]
 async fn add_instance_to_existing_entity() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -203,7 +203,7 @@ async fn add_instance_to_existing_entity() {
 
 #[tokio::test]
 async fn add_instance_with_specific_id() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -257,7 +257,7 @@ async fn add_instance_with_specific_id() {
 
 #[tokio::test]
 async fn remove_instance_from_entity_with_multiple_instances() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -336,7 +336,7 @@ async fn remove_instance_from_entity_with_multiple_instances() {
 
 #[tokio::test]
 async fn remove_last_instance_keeps_entity_in_graph() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -394,7 +394,7 @@ async fn remove_last_instance_keeps_entity_in_graph() {
 
 #[tokio::test]
 async fn remove_nonexistent_instance_returns_false() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -450,7 +450,7 @@ async fn remove_nonexistent_instance_returns_false() {
 
 #[test]
 fn reset_clears_all_except_core_node() {
-    let config1: config::node::NodeConfig = serde_json5::from_str(
+    let config1: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -476,7 +476,7 @@ fn reset_clears_all_except_core_node() {
     )
     .expect("valid node config");
 
-    let config2: config::node::NodeConfig = serde_json5::from_str(
+    let config2: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -540,7 +540,7 @@ fn reset_clears_all_except_core_node() {
 
 #[tokio::test]
 async fn spawning_multiple_instances_on_same_entity() {
-    let config: config::node::NodeConfig = serde_json5::from_str(
+    let config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -625,7 +625,7 @@ async fn spawning_multiple_instances_on_same_entity() {
 #[test]
 fn adding_same_entity_with_different_interfaces_overwrites_when_no_dependents() {
     // First config: emits a topic
-    let config_with_topic: config::node::NodeConfig = serde_json5::from_str(
+    let config_with_topic: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -653,7 +653,7 @@ fn adding_same_entity_with_different_interfaces_overwrites_when_no_dependents() 
     .expect("valid node config");
 
     // Second config: same name and tag but emits a topic AND exposes a service
-    let config_with_topic_and_service: config::node::NodeConfig = serde_json5::from_str(
+    let config_with_topic_and_service: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -742,7 +742,7 @@ fn adding_same_entity_with_different_interfaces_overwrites_when_no_dependents() 
 #[test]
 fn adding_same_name_with_different_tag_and_different_interfaces_succeeds() {
     // First config: tag v1 exposes a service
-    let config_v1: config::node::NodeConfig = serde_json5::from_str(
+    let config_v1: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -769,7 +769,7 @@ fn adding_same_name_with_different_tag_and_different_interfaces_succeeds() {
     .expect("valid node config");
 
     // Second config: tag v2 exposes another service (a different tag may change interfaces)
-    let config_v2: config::node::NodeConfig = serde_json5::from_str(
+    let config_v2: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -879,7 +879,7 @@ fn cannot_modify_root_node() {
 
 #[test]
 fn node_stack_wires_dependencies_for_dependants() {
-    let dependency: config::node::NodeConfig = serde_json5::from_str(
+    let dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -902,7 +902,7 @@ fn node_stack_wires_dependencies_for_dependants() {
     )
     .expect("valid dependency node config");
 
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -954,7 +954,7 @@ fn node_stack_wires_dependencies_for_dependants() {
 #[test]
 fn removing_a_dependency_and_adding_it_again_rewires_its_dependants() {
     let lidar_config = |exposed_services: &str| -> config::node::NodeConfig {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{
                 peppy_schema: "node/v1",
                 manifest: {{
@@ -976,7 +976,7 @@ fn removing_a_dependency_and_adding_it_again_rewires_its_dependants() {
         .expect("valid dependency node config")
     };
 
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1056,7 +1056,7 @@ fn removing_a_dependency_and_adding_it_again_rewires_its_dependants() {
 #[test]
 fn dependency_fails_when_node_name_mismatches() {
     // Dependent expects "uvc_camera" but we add "lidar" instead
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1084,7 +1084,7 @@ fn dependency_fails_when_node_name_mismatches() {
     )
     .expect("valid dependent node config");
 
-    let wrong_dependency: config::node::NodeConfig = serde_json5::from_str(
+    let wrong_dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1130,7 +1130,7 @@ fn dependency_fails_when_node_name_mismatches() {
 #[test]
 fn dependency_fails_when_node_tag_mismatches() {
     // Dependent expects tag "v1" but we add tag "v2" instead
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1151,7 +1151,7 @@ fn dependency_fails_when_node_tag_mismatches() {
     )
     .expect("valid dependent node config");
 
-    let wrong_tag_dependency: config::node::NodeConfig = serde_json5::from_str(
+    let wrong_tag_dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1205,7 +1205,7 @@ fn dependency_fails_when_node_tag_mismatches() {
 /// dependency itself joins.
 #[test]
 fn absent_dependency_on_an_empty_admitting_slot_is_not_missing() {
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1232,7 +1232,7 @@ fn absent_dependency_on_an_empty_admitting_slot_is_not_missing() {
         .expect("an absent zero_or_more dependency is the admitted empty set");
     assert_eq!(stack.len(), 2, "stack should have core node + brain");
 
-    let dependency: config::node::NodeConfig = serde_json5::from_str(
+    let dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1268,7 +1268,7 @@ fn absent_dependency_on_an_empty_admitting_slot_is_not_missing() {
 
 #[test]
 fn overwriting_existing_node_fails_if_node_has_dependencies() {
-    let dependency_v1: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_v1: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1291,7 +1291,7 @@ fn overwriting_existing_node_fails_if_node_has_dependencies() {
     )
     .expect("valid dependency node config");
 
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1322,7 +1322,7 @@ fn overwriting_existing_node_fails_if_node_has_dependencies() {
     )
     .expect("valid dependent node config");
 
-    let dependency_v2: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_v2: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1397,7 +1397,7 @@ fn overwriting_existing_node_fails_if_node_has_dependencies() {
 
 #[test]
 fn updating_run_cmd_without_changing_interfaces_applies_new_config() {
-    let original_config: config::node::NodeConfig = serde_json5::from_str(
+    let original_config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1413,7 +1413,7 @@ fn updating_run_cmd_without_changing_interfaces_applies_new_config() {
     )
     .expect("valid node config");
 
-    let updated_config: config::node::NodeConfig = serde_json5::from_str(
+    let updated_config: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1475,7 +1475,7 @@ fn updating_run_cmd_without_changing_interfaces_applies_new_config() {
 
 #[test]
 fn updating_run_cmd_succeeds_even_when_node_has_dependents() {
-    let dependency_v1: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_v1: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1491,7 +1491,7 @@ fn updating_run_cmd_succeeds_even_when_node_has_dependents() {
     )
     .expect("valid dependency node config");
 
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -1513,7 +1513,7 @@ fn updating_run_cmd_succeeds_even_when_node_has_dependents() {
     .expect("valid dependent node config");
 
     // Same interfaces as v1, but different run_cmd
-    let dependency_v1_updated: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_v1_updated: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

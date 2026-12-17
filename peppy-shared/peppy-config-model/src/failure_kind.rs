@@ -408,14 +408,14 @@ mod tests {
     #[test]
     fn a_contract_block_keeps_the_declared_order() {
         let kinds: ContractFailureKinds =
-            serde_json5::from_str(r#"{ zeta: "Last letter", alpha: "First letter" }"#).unwrap();
+            json5::from_str(r#"{ zeta: "Last letter", alpha: "First letter" }"#).unwrap();
         let names: Vec<&str> = kinds.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["zeta", "alpha"]);
     }
 
     #[test]
     fn a_contract_block_refuses_a_kind_of_peppy() {
-        let err = serde_json5::from_str::<ContractFailureKinds>(r#"{ timeout: "Too slow" }"#)
+        let err = json5::from_str::<ContractFailureKinds>(r#"{ timeout: "Too slow" }"#)
             .unwrap_err()
             .to_string();
         assert!(err.contains("`timeout` is a kind of peppy"), "{err}");
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_contract_block_refuses_a_blank_meaning() {
-        let err = serde_json5::from_str::<ContractFailureKinds>(r#"{ unreachable: "  " }"#)
+        let err = json5::from_str::<ContractFailureKinds>(r#"{ unreachable: "  " }"#)
             .unwrap_err()
             .to_string();
         assert!(err.contains("`unreachable` has no meaning"), "{err}");
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_contract_block_refuses_an_invalid_name() {
-        let err = serde_json5::from_str::<ContractFailureKinds>(r#"{ "Lost-Item": "Gone" }"#)
+        let err = json5::from_str::<ContractFailureKinds>(r#"{ "Lost-Item": "Gone" }"#)
             .unwrap_err()
             .to_string();
         assert!(err.contains("invalid failure kind name"), "{err}");

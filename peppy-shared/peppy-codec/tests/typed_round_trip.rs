@@ -48,7 +48,7 @@ fn fixture(name: &str) -> String {
 }
 
 fn codec(name: &str) -> MessageCodec {
-    let format = serde_json5::from_str(&fixture(&format!("{name}.json5"))).expect("format parses");
+    let format = json5::from_str(&fixture(&format!("{name}.json5"))).expect("format parses");
     MessageCodec::new(name, &format).expect("the fixture format lays out")
 }
 

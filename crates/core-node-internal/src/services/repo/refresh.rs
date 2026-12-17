@@ -607,7 +607,7 @@ pub(crate) fn read_or_create_repos(peppy_dirs: &PeppyDirs) -> Result<Vec<Value>>
     }
 
     let content = std::fs::read_to_string(&repos_path)?;
-    let mut repos: Vec<Value> = serde_json5::from_str(&content).map_err(|e| {
+    let mut repos: Vec<Value> = json5::from_str(&content).map_err(|e| {
         core_node_api::Error::Decoding(format!("failed to parse repositories.json5: {e}"))
     })?;
 
@@ -2441,8 +2441,7 @@ mod tests {
         assert!(cache_path.exists(), "launcher cache should be written");
 
         let raw = std::fs::read_to_string(&cache_path).expect("read launcher cache");
-        let parsed: Value =
-            serde_json5::from_str(&raw).expect("launcher cache should be valid JSON5");
+        let parsed: Value = json5::from_str(&raw).expect("launcher cache should be valid JSON5");
         let arr = parsed.as_array().expect("expected JSON array");
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["launcher_name"], "openarm01_sim_teleop");
@@ -2522,8 +2521,7 @@ mod tests {
         write_repo_cache(&peppy_dirs, &launchers).unwrap();
         let raw = std::fs::read_to_string(launchers_repo_cache_path(&peppy_dirs))
             .expect("read launcher cache");
-        let parsed: Value =
-            serde_json5::from_str(&raw).expect("launcher cache should be valid JSON5");
+        let parsed: Value = json5::from_str(&raw).expect("launcher cache should be valid JSON5");
         let entry = &parsed.as_array().expect("array")[0];
         assert_eq!(entry["launcher_name"], "openarm01_teleop");
         let origin = &entry["origin"];

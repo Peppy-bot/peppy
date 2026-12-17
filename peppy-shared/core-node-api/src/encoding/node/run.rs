@@ -460,7 +460,7 @@ impl NodeRunGoal {
     }
 
     pub fn encode(&self) -> Result<Payload> {
-        let instance_plan_json5 = serde_json5::to_string(&self.instance_plan)
+        let instance_plan_json5 = json5::to_string(&self.instance_plan)
             .map_err(|e| crate::Error::Encoding(format!("NodeRunGoal.instance_plan: {e}")))?;
         let mut builder = Builder::new_default();
         {
@@ -541,7 +541,7 @@ impl NodeRunGoal {
                     .to_owned(),
             ));
         }
-        let instance_plan: NodeInstancePlan = serde_json5::from_str(instance_plan_json5)
+        let instance_plan: NodeInstancePlan = json5::from_str(instance_plan_json5)
             .map_err(|e| crate::Error::Decoding(format!("NodeRunGoal.instance_plan: {e}")))?;
 
         Ok(Self {
@@ -1557,7 +1557,7 @@ mod tests {
         {
             let mut goal = builder.init_root::<node_capnp::node_run_goal::Builder<'_>>();
             goal.set_instance_plan_json5(
-                serde_json5::to_string(&plan("inst_1")).expect("serialize plan"),
+                json5::to_string(&plan("inst_1")).expect("serialize plan"),
             );
             goal.set_node_name("node");
             goal.set_tag("tag");
@@ -1645,7 +1645,7 @@ mod tests {
     /// one place instead of two.
     #[test]
     fn an_instance_plan_names_no_endpoint_and_no_daemon() {
-        let serialized = serde_json5::to_string(&plan("inst_1")).expect("serialize");
+        let serialized = json5::to_string(&plan("inst_1")).expect("serialize");
 
         for forbidden in [
             "messaging_host",
@@ -1847,7 +1847,7 @@ mod tests {
             {
                 let mut goal = builder.init_root::<node_capnp::node_run_goal::Builder<'_>>();
                 goal.set_instance_plan_json5(
-                    serde_json5::to_string(&plan("inst_1")).expect("a plan serializes"),
+                    json5::to_string(&plan("inst_1")).expect("a plan serializes"),
                 );
                 let mut restart = goal.init_restart();
                 restart.set_policy(policy);

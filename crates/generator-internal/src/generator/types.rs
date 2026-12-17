@@ -1399,7 +1399,7 @@ mod tests {
 
     #[test]
     fn reject_reserved_message_field_name() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 instance_id: "string",
@@ -1426,7 +1426,7 @@ mod tests {
 
     #[test]
     fn reject_reserved_nested_message_field_name() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 header: {
@@ -1449,7 +1449,7 @@ mod tests {
 
     #[test]
     fn reject_fixed_string_array() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 labels: {
@@ -1472,7 +1472,7 @@ mod tests {
 
     #[test]
     fn reject_fixed_object_array() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 frames: {
@@ -1498,7 +1498,7 @@ mod tests {
 
     #[test]
     fn allow_fixed_i32_array() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 samples: {
@@ -1516,7 +1516,7 @@ mod tests {
 
     #[test]
     fn reject_array_item_type_name_collision() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 frames: {
@@ -1554,7 +1554,7 @@ mod tests {
 
     #[test]
     fn allow_non_colliding_array_and_object_fields() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 frames: {
@@ -1579,7 +1579,7 @@ mod tests {
 
     #[test]
     fn reject_nested_array_item_type_name_collision() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 outer: {

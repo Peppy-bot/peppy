@@ -294,30 +294,33 @@ fn a_launchers_empty_adjustments_list_is_refused() {
 /// option entry's, a fragment file's and a copy's alike.
 #[test]
 fn a_null_adjustments_key_is_refused_wherever_it_is_written() {
-    for (document, site) in [
+    for (document, site, expected) in [
         (
             r#"{ peppy_schema: "launcher/v1", description: ["A test launcher."],
                components: [{ name: "a", options: { on: { deployments: [] } } }],
                adjustments: null, deployments: [{ a: "on" }] }"#,
             "the launcher",
+            "adjustments: expected opening bracket",
         ),
         (
             r#"{ peppy_schema: "launcher/v1", description: ["A test launcher."],
                components: [{ name: "a", options: { on: { deployments: [] } } }],
                deployments: [{ a: "on", adjustments: null }] }"#,
             "an option entry",
+            "invalid type: null, expected a sequence",
         ),
         (
             r#"{ peppy_schema: "launcher/v1", description: ["A test launcher."],
                components: [{ name: "a", cardinality: "zero_or_more", options: { on: { deployments: [] } } }],
                deployments: [{ a: "on", instances: [{ instance_id: "alpha", adjustments: null }] }] }"#,
             "a copy",
+            "invalid type: null, expected a sequence",
         ),
     ] {
         let error = PeppyLauncherParser::from_content(document)
             .expect_err(site)
             .to_string();
-        assert!(error.contains("expected a sequence"), "{site}: {error}");
+        assert!(error.contains(expected), "{site}: {error}");
     }
     let dir = tempdir().unwrap();
     write(
@@ -333,7 +336,9 @@ fn a_null_adjustments_key_is_refused_wherever_it_is_written() {
     );
     let error = compose(&parsed, &launcher, &words(&["on"])).expect_err("a fragment file");
     assert!(
-        error.to_string().contains("expected a sequence"),
+        error
+            .to_string()
+            .contains("adjustments: expected opening bracket"),
         "got: {error}"
     );
 }
@@ -2220,8 +2225,8 @@ fn constraints_without_components_are_refused() {
 fn a_composed_launcher_round_trips_its_deployments() {
     let dir = tempdir().unwrap();
     let (_, launcher) = nested_fixture(dir.path(), r#"{ commander: "web" }"#);
-    let written = serde_json5::to_string(&launcher).unwrap();
-    let reparsed: PeppyLauncher = serde_json5::from_str(&written).unwrap();
+    let written = json5::to_string(&launcher).unwrap();
+    let reparsed: PeppyLauncher = json5::from_str(&written).unwrap();
     assert_eq!(reparsed.option_deployments, launcher.option_deployments);
     assert_eq!(reparsed.components.len(), launcher.components.len());
 }

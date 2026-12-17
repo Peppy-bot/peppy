@@ -84,7 +84,7 @@ impl std::str::FromStr for ArgumentOverride {
             .map_err(|error| ArgumentOverrideError::InstanceName(error.to_string()))?;
         let argument = Name::new(argument)
             .map_err(|error| ArgumentOverrideError::ArgumentName(error.to_string()))?;
-        let value = serde_json5::from_str(raw).map_err(|error| ArgumentOverrideError::Value {
+        let value = json5::from_str(raw).map_err(|error| ArgumentOverrideError::Value {
             key: key.to_owned(),
             reason: error.to_string(),
         })?;
@@ -170,7 +170,7 @@ impl StackJoinGoal {
             wire.set_instance_id(argument.instance_id().as_str());
             wire.set_argument(argument.argument().as_str());
             wire.set_value(
-                serde_json5::to_string(argument.value())
+                json5::to_string(argument.value())
                     .map_err(|error| crate::Error::Encoding(error.to_string()))?,
             );
         }
@@ -242,7 +242,7 @@ fn read_argument_override(
         "arguments.instance_id",
     )?;
     let key = read_name(argument.get_argument()?.to_str()?, "arguments.argument")?;
-    let value = serde_json5::from_str(argument.get_value()?.to_str()?)
+    let value = json5::from_str(argument.get_value()?.to_str()?)
         .map_err(|error| crate::Error::Decoding(format!("`arguments.value`: {error}")))?;
     ArgumentOverride::new(instance_id, key, value)
         .map_err(|error| crate::Error::Decoding(error.to_string()))

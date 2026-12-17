@@ -126,7 +126,7 @@ impl Processor {
         Self::validate_fingerprint(peppy_config.as_ref(), &codegen_fingerprint)?;
 
         let node_config: NodeConfig =
-            serde_json5::from_str(&std::fs::read_to_string(peppy_config.as_ref())?)?;
+            json5::from_str(&std::fs::read_to_string(peppy_config.as_ref())?)?;
         Self::daemon_from_manifest(runtime_config, node_config)
     }
 
@@ -269,7 +269,7 @@ impl Processor {
             path: path.to_string(),
             source,
         })?;
-        serde_json5::from_str(&content).map_err(|source| Error::LaunchConfigParse {
+        json5::from_str(&content).map_err(|source| Error::LaunchConfigParse {
             path: path.to_string(),
             source,
         })
@@ -1147,7 +1147,7 @@ mod tests {
             .replace("$DAEMON_INSTANCE_ID", DAEMON_INSTANCE_ID);
 
         let runtime_config: RuntimeConfig =
-            serde_json5::from_str(&populated_config).expect("runtime config should parse");
+            json5::from_str(&populated_config).expect("runtime config should parse");
 
         let runtime_config_path = temp_dir.path().join("peppy_runtime.json5");
         runtime_config
@@ -1224,7 +1224,7 @@ mod tests {
         }"#;
 
         let runtime_config: RuntimeConfig =
-            serde_json5::from_str(json5_config).expect("runtime config should parse");
+            json5::from_str(json5_config).expect("runtime config should parse");
 
         let runtime_config_path = temp_dir.path().join("peppy_runtime.json5");
         runtime_config
@@ -1397,7 +1397,7 @@ mod tests {
         }"#;
 
         let runtime_config: RuntimeConfig =
-            serde_json5::from_str(json5_config).expect("runtime config should parse");
+            json5::from_str(json5_config).expect("runtime config should parse");
 
         let runtime_config_path = temp_dir.path().join("peppy_runtime.json5");
         runtime_config
@@ -1420,7 +1420,7 @@ mod tests {
     /// A manifest with one parameter and one contract slot, as a node that
     /// builds its own manifest would hold it: never written to disk.
     fn in_memory_manifest() -> config::node::NodeConfig {
-        serde_json5::from_str(
+        json5::from_str(
             r#"{
                 peppy_schema: "node/v1",
                 manifest: {
@@ -2130,7 +2130,7 @@ mod tests {
             }}"#
         );
         let runtime_config: RuntimeConfig =
-            serde_json5::from_str(&json5_config).expect("runtime config should parse");
+            json5::from_str(&json5_config).expect("runtime config should parse");
         let runtime_config_path = temp_dir.path().join("peppy_runtime.json5");
         runtime_config
             .save_json5_launch_config(&runtime_config_path)
@@ -2453,7 +2453,7 @@ mod tests {
             bound_core_node: "core-1234",
             bound_core_node_instance_id: "brave-otter-1234"
         }"#;
-        serde_json5::from_str::<RuntimeConfig>(json5_config)
+        json5::from_str::<RuntimeConfig>(json5_config)
             .expect_err("a member in place of a slot's set must be a hard parse error");
     }
 

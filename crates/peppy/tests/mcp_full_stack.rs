@@ -824,11 +824,11 @@ fn rewrite_manifest(node_dir: &Path, edit: impl FnOnce(&mut config::node::NodeCo
     let manifest_path = node_dir.join(NODE_CONFIG_FILE);
     let source = fs::read_to_string(&manifest_path).expect("staged manifest exists");
     let mut node_config: config::node::NodeConfig =
-        serde_json5::from_str(&source).expect("staged manifest parses");
+        json5::from_str(&source).expect("staged manifest parses");
     edit(&mut node_config);
     fs::write(
         &manifest_path,
-        serde_json5::to_string(&node_config).expect("staged manifest serializes"),
+        json5::to_string(&node_config).expect("staged manifest serializes"),
     )
     .expect("rewrite staged manifest");
 }

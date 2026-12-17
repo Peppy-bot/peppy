@@ -280,8 +280,8 @@ mod tests {
             ],
         )
         .expect("a node root");
-        let encoded = serde_json5::to_string(&pins).expect("serialize");
-        let decoded: DeploymentPins = serde_json5::from_str(&encoded).expect("deserialize");
+        let encoded = json5::to_string(&pins).expect("serialize");
+        let decoded: DeploymentPins = json5::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, pins);
     }
 
@@ -296,7 +296,7 @@ mod tests {
             PinKind::Pairing,
             PinKind::McpExposure,
         ] {
-            let wire = serde_json5::to_string(&kind).expect("serializes");
+            let wire = json5::to_string(&kind).expect("serializes");
             assert_eq!(wire, format!("\"{kind}\""));
         }
         assert_eq!(PinKind::McpExposure.to_string(), "mcp_exposure");
@@ -322,7 +322,7 @@ mod tests {
             &"c".repeat(64),
             "https://example.com/hub",
         );
-        let decoded: DeploymentPins = serde_json5::from_str(&raw).expect("decodes");
+        let decoded: DeploymentPins = json5::from_str(&raw).expect("decodes");
         assert!(decoded.closure.is_empty());
         let DeploymentRoot::Node(root) = &decoded.root else {
             panic!("a node root decodes as one");
@@ -375,7 +375,7 @@ mod tests {
         ];
         for (label, raw) in cases {
             assert!(
-                serde_json5::from_str::<DeploymentPins>(&raw).is_err(),
+                json5::from_str::<DeploymentPins>(&raw).is_err(),
                 "{label} must be refused"
             );
         }
@@ -390,7 +390,7 @@ mod tests {
             &"c".repeat(64),
             "https://example.com/hub",
         );
-        let err = serde_json5::from_str::<DeploymentPins>(&raw).expect_err("must be refused");
+        let err = json5::from_str::<DeploymentPins>(&raw).expect_err("must be refused");
         assert!(err.to_string().contains("must be a node"), "{err}");
     }
 
@@ -404,7 +404,7 @@ mod tests {
             "https://example.com/hub",
         )
         .replacen('{', "{ extra: true,", 1);
-        let err = serde_json5::from_str::<DeploymentPins>(&raw).expect_err("must be refused");
+        let err = json5::from_str::<DeploymentPins>(&raw).expect_err("must be refused");
         assert!(err.to_string().contains("extra"), "{err}");
     }
 
@@ -418,7 +418,7 @@ mod tests {
                       origin: {{ source_type: "fs", path: "/nodes/camera/peppy.json5" }} }} }} }}"#,
             "c".repeat(64)
         );
-        let decoded: DeploymentPins = serde_json5::from_str(&raw).expect("decodes");
+        let decoded: DeploymentPins = json5::from_str(&raw).expect("decodes");
         let DeploymentRoot::Node(root) = &decoded.root else {
             panic!("a node root decodes as one");
         };
@@ -446,8 +446,8 @@ mod tests {
             vec![pin(PinKind::Contract, "frames", "v1")],
         )
         .expect("an exposures root");
-        let encoded = serde_json5::to_string(&pins).expect("serialize");
-        let decoded: DeploymentPins = serde_json5::from_str(&encoded).expect("deserialize");
+        let encoded = json5::to_string(&pins).expect("serialize");
+        let decoded: DeploymentPins = json5::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, pins);
         let labels: Vec<String> = pins.items().map(PinnedItem::label).collect();
         assert_eq!(

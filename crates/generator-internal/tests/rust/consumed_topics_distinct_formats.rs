@@ -127,10 +127,9 @@ fn consumed_topic(slot: Slot) -> DeploymentInterface {
             helpers::contract_dep("rgbd_camera", "v1", "chest"),
         ),
     };
-    let topic: ConsumedTopic =
-        serde_json5::from_str(consumer).expect("failed to parse consumed topic");
+    let topic: ConsumedTopic = json5::from_str(consumer).expect("failed to parse consumed topic");
     let message_format: MessageFormat =
-        serde_json5::from_str(format).expect("failed to parse message format");
+        json5::from_str(format).expect("failed to parse message format");
     DeploymentInterface::new(InterfaceVariant::ConsumedTopic {
         topic,
         message_format,

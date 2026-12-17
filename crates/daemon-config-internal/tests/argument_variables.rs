@@ -7,7 +7,7 @@ use common::{fragment_file, load, write};
 
 #[test]
 fn a_reference_supplies_the_same_typed_argument_as_a_literal() {
-    let schema: ParameterSchema = serde_json5::from_str(r#"{ rate: "u32" }"#).unwrap();
+    let schema: ParameterSchema = json5::from_str(r#"{ rate: "u32" }"#).unwrap();
     for literal in [
         "100", r#""100""#, "-1", "1.5", "true", "null", "[1, 2]", "{ x: 1 }",
     ] {

@@ -641,15 +641,15 @@ mod tests {
     }
 
     fn parse_instances(json5: &str) -> Vec<DeploymentInstance> {
-        serde_json5::from_str(json5).expect("instances fixture should parse")
+        json5::from_str(json5).expect("instances fixture should parse")
     }
 
     fn parse_depends_on(json5: &str) -> DependsOn {
-        serde_json5::from_str(json5).expect("depends_on fixture should parse")
+        json5::from_str(json5).expect("depends_on fixture should parse")
     }
 
     fn parse_implements(json5: &str) -> Vec<ImplementsEntry> {
-        serde_json5::from_str(json5).expect("implements fixture should parse")
+        json5::from_str(json5).expect("implements fixture should parse")
     }
 
     /// Convenience: build a `BindingValidationItem` whose lifetimes

@@ -381,23 +381,22 @@ fn python_members_give_and_take_their_declared_kinds_only() {
         .expect("failed to write peppy.json5");
 
     let action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).expect("the action parses");
-    let check_lens: ConsumedService =
-        serde_json5::from_str(r#"{ link_id: "lens", name: "check_lens" }"#)
-            .expect("the consumed service parses");
+        json5::from_str(EXPOSED_ACTION_EXAMPLE).expect("the action parses");
+    let check_lens: ConsumedService = json5::from_str(r#"{ link_id: "lens", name: "check_lens" }"#)
+        .expect("the consumed service parses");
     // An action with a goal response and no request, and one with neither.
-    let park_arm: NativeExposedAction = serde_json5::from_str(
+    let park_arm: NativeExposedAction = json5::from_str(
         r#"{ name: "park_arm", description: "A test member.", goal_service: { response_message_format: { parked: "bool" } } }"#,
     )
     .expect("the action parses");
     let home_arm: NativeExposedAction =
-        serde_json5::from_str(r#"{ name: "home_arm", description: "A test member." }"#)
+        json5::from_str(r#"{ name: "home_arm", description: "A test member." }"#)
             .expect("the action parses");
     // A service with no response, and one with a response.
     let clean_lens: NativeExposedService =
-        serde_json5::from_str(r#"{ name: "clean_lens", description: "A test member." }"#)
+        json5::from_str(r#"{ name: "clean_lens", description: "A test member." }"#)
             .expect("the service parses");
-    let get_focus: NativeExposedService = serde_json5::from_str(
+    let get_focus: NativeExposedService = json5::from_str(
         r#"{ name: "get_focus", description: "A test member.", response_message_format: { focused: "bool" } }"#,
     )
     .expect("the service parses");
@@ -412,7 +411,7 @@ fn python_members_give_and_take_their_declared_kinds_only() {
         DeploymentInterface::consumed_service(
             check_lens,
             MessageFormat::default(),
-            serde_json5::from_str(r#"{ clear: "bool" }"#).expect("the response format parses"),
+            json5::from_str(r#"{ clear: "bool" }"#).expect("the response format parses"),
             DependencyContext::contract(
                 "lens_contract",
                 "v1",

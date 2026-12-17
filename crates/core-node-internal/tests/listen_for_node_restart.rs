@@ -837,9 +837,7 @@ async fn a_crash_under_on_failure_respawns_under_the_same_id() {
     // of its own.
     let dump_path = |pid: u32, extension: &str| dumps.path().join(format!("{pid}.{extension}"));
     let config_of = |pid: u32| -> serde_json::Value {
-        poll_file(&dump_path(pid, "json5"), |text| {
-            serde_json5::from_str(text).ok()
-        })
+        poll_file(&dump_path(pid, "json5"), |text| json5::from_str(text).ok())
     };
     // `echo` ends the probe with a newline.
     let env_of = |pid: u32| -> String {
@@ -1470,7 +1468,7 @@ async fn a_clock_publisher_restarts_on_its_domain_and_a_restarting_reader_waits_
     let domain = run_publisher_and_reader(&started, on_failure()).await;
     let clock_of = |pid: u32| -> serde_json::Value {
         poll_file(&dumps.path().join(format!("{pid}.json5")), |text| {
-            serde_json5::from_str::<serde_json::Value>(text).ok()
+            json5::from_str::<serde_json::Value>(text).ok()
         })["node_instance"]["framework"]["clock"]
             .clone()
     };

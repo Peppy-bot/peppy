@@ -304,6 +304,7 @@ dependencies = [
  "daemon-config",
  "httpmock",
  "jiff 1.0.0",
+ "json5 1.3.8",
  "json5-pretty",
  "peppy-config-model",
  "pmi",
@@ -314,7 +315,6 @@ dependencies = [
  "secrecy 0.10.3",
  "serde",
  "serde_json",
- "serde_json5",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -912,6 +912,7 @@ dependencies = [
  "hostname",
  "httptest",
  "ignore",
+ "json5 1.3.8",
  "json5-pretty",
  "latency-report",
  "log-export",
@@ -932,7 +933,6 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
- "serde_json5",
  "sha2",
  "stack-goal",
  "sysinfo",
@@ -957,10 +957,10 @@ dependencies = [
  "capnp",
  "capnpc",
  "gix-url",
+ "json5 1.3.8",
  "libc",
  "peppy-config-model",
  "serde",
- "serde_json5",
  "thiserror 2.0.21",
  "url",
 ]
@@ -1108,6 +1108,7 @@ dependencies = [
  "core-node",
  "daemon-config",
  "jiff 1.0.0",
+ "json5 1.3.8",
  "json5-pretty",
  "log-export",
  "peppy-config-model",
@@ -1116,7 +1117,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "serde_json5",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1133,13 +1133,13 @@ dependencies = [
  "daemon-config",
  "dirs 7.0.0",
  "hegeltest",
+ "json5 1.3.8",
  "jsonschema",
  "peppy-codec",
  "peppy-config-model",
  "peppy-mcp-catalog",
  "serde",
  "serde_json",
- "serde_json5",
  "serde_path_to_error",
  "tempfile",
  "thiserror 2.0.21",
@@ -1375,12 +1375,12 @@ version = "0.1.0"
 dependencies = [
  "config-test-support",
  "daemon-config",
+ "json5 1.3.8",
  "peppy",
  "peppy-codec",
  "peppy-config-model",
  "pmi",
  "serde",
- "serde_json5",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -1443,10 +1443,10 @@ version = "0.0.1"
 dependencies = [
  "capnp",
  "capnpc",
+ "json5 1.3.8",
  "peppy-codec",
  "peppy-config-model",
  "proc-macro2",
- "serde_json5",
  "tempfile",
 ]
 
@@ -1781,6 +1781,7 @@ dependencies = [
  "daemon-config",
  "encoding",
  "indexmap 2.14.2",
+ "json5 1.3.8",
  "json5-pretty",
  "mcp-test-support",
  "peppy-codec",
@@ -1795,7 +1796,6 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
- "serde_json5",
  "sha2",
  "syn 3.0.10",
  "tempfile",
@@ -2170,7 +2170,7 @@ dependencies = [
  "honez-transport",
  "honez-util",
  "itertools 0.14.0",
- "json5",
+ "json5 0.4.1",
  "lazy_static",
  "nonempty-collections",
  "once_cell",
@@ -2227,7 +2227,7 @@ dependencies = [
  "honez-protocol",
  "honez-result",
  "honez-util",
- "json5",
+ "json5 0.4.1",
  "nonempty-collections",
  "num_cpus",
  "secrecy 0.8.0",
@@ -3327,6 +3327,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "json5"
+version = "1.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c1d229cedc4e210dd2e2a6cdc59e36ce28e7338fb69367d0d2566e26de7d599"
+dependencies = [
+ "serde",
+ "ucd-trie",
+]
+
+[[package]]
 name = "json5-pretty"
 version = "0.1.0"
 dependencies = [
@@ -3571,6 +3581,7 @@ dependencies = [
  "axum",
  "bytes",
  "daemon-config",
+ "json5 1.3.8",
  "log-export",
  "loopback-test-support",
  "opentelemetry-proto",
@@ -3579,7 +3590,6 @@ dependencies = [
  "regex",
  "reqwest",
  "serde",
- "serde_json5",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -3843,6 +3853,7 @@ dependencies = [
  "hegeltest",
  "httpmock",
  "jiff 1.0.0",
+ "json5 1.3.8",
  "log-export",
  "names-generator2",
  "nix 0.32.0",
@@ -3853,7 +3864,6 @@ dependencies = [
  "process-wrap",
  "rand 0.10.4",
  "reqwest",
- "serde_json5",
  "sha2",
  "tar",
  "tempfile",
@@ -4362,6 +4372,7 @@ dependencies = [
  "indexmap 2.14.2",
  "indicatif",
  "jiff 1.0.0",
+ "json5 1.3.8",
  "json5-pretty",
  "latency-report",
  "libc",
@@ -4384,7 +4395,6 @@ dependencies = [
  "secrecy 0.10.3",
  "serde",
  "serde_json",
- "serde_json5",
  "service-manager",
  "stack-goal",
  "tar",
@@ -4410,12 +4420,12 @@ dependencies = [
  "capnpc",
  "dirs 7.0.0",
  "indexmap 2.14.2",
+ "json5 1.3.8",
  "peppy-config-model",
  "peppy-mcp-catalog",
  "peppylib-rs",
  "serde",
  "serde_json",
- "serde_json5",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
@@ -4429,9 +4439,9 @@ dependencies = [
  "clap",
  "honez-keyexpr",
  "indexmap 2.14.2",
+ "json5 1.3.8",
  "serde",
  "serde_json",
- "serde_json5",
  "serde_path_to_error",
  "sha2",
  "tempfile",
@@ -4488,6 +4498,7 @@ dependencies = [
  "core-node-api",
  "flume 0.12.0",
  "futures",
+ "json5 1.3.8",
  "jsonschema",
  "libc",
  "peppy-config-model",
@@ -4496,7 +4507,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serde_json5",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
@@ -5666,17 +5676,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "serde_json5"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d34d03f54462862f2a42918391c9526337f53171eaa4d8894562be7f252edd3"
-dependencies = [
- "pest",
- "pest_derive",
- "serde",
 ]
 
 [[package]]
@@ -6931,7 +6930,7 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "869a93e8a7286e339e1128630051d82babbcd75d585975af07b9f3327220e60e"
 dependencies = [
- "json5",
+ "json5 0.4.1",
  "serde",
  "serde_json",
  "validated_struct_macros",

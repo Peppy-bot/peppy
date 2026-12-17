@@ -136,7 +136,7 @@ fn read_halt(path: &Path) -> Option<String> {
             return Some("a halt that this daemon could not read".to_owned());
         }
     };
-    match serde_json5::from_str::<WrittenHalt>(&text) {
+    match json5::from_str::<WrittenHalt>(&text) {
         Ok(halt) => Some(halt.halted_by),
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "the halt file does not parse; the stack stays halted");

@@ -63,7 +63,7 @@ fn jpeg_bytes(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
 }
 
 fn main() {
-    let format = serde_json5::from_str(FRAME_FORMAT).expect("the frame format parses");
+    let format = json5::from_str(FRAME_FORMAT).expect("the frame format parses");
     let codec = MessageCodec::new("frame_bench", &format).expect("the frame format lays out");
 
     println!(

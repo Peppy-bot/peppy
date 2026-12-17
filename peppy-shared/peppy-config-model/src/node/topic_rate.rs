@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     fn parse(written: &str) -> Result<TopicRate, String> {
-        serde_json5::from_str(written).map_err(|error| error.to_string())
+        json5::from_str(written).map_err(|error| error.to_string())
     }
 
     fn hz(hz: f64) -> TopicRate {
@@ -219,11 +219,11 @@ mod tests {
     }
 
     fn arguments(json5: &str) -> BTreeMap<String, AnyType> {
-        serde_json5::from_str(json5).expect("arguments")
+        json5::from_str(json5).expect("arguments")
     }
 
     fn schema(json5: &str) -> ParameterSchema {
-        serde_json5::from_str(json5).expect("a parameter schema")
+        json5::from_str(json5).expect("a parameter schema")
     }
 
     #[test]

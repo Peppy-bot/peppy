@@ -92,7 +92,7 @@ impl<'de> Deserialize<'de> for RestartPolicy {
             }
         }
 
-        deserializer.deserialize_str(PolicyVisitor)
+        deserializer.deserialize_any(PolicyVisitor)
     }
 }
 
@@ -413,7 +413,7 @@ mod tests {
     use super::*;
 
     fn parse_declaration(json5: &str) -> Result<RestartDeclaration, String> {
-        serde_json5::from_str::<RestartDeclaration>(json5).map_err(|e| e.to_string())
+        json5::from_str::<RestartDeclaration>(json5).map_err(|e| e.to_string())
     }
 
     #[test]

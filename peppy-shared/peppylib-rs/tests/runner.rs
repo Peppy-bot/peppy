@@ -233,7 +233,7 @@ async fn start_daemon_stack_with_lifecycle(
         &router.host,
         router.port,
         NodeInstanceConfig {
-            arguments: serde_json5::from_str(&format!("{{ frequency_hz: {TEST_FREQUENCY_HZ} }}"))
+            arguments: json5::from_str(&format!("{{ frequency_hz: {TEST_FREQUENCY_HZ} }}"))
                 .expect("runtime args should parse"),
             ..NodeInstanceConfig::new(
                 Name::new(TEST_INSTANCE_ID).expect("instance id should be valid"),

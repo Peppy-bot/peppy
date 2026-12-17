@@ -93,7 +93,7 @@ fn a_rate_is_accepted_exactly_when_positive_and_finite(tc: TestCase) {
         "{rate:?}"
     );
     let text = format!("{{ max_hz: {} }}", Literal::Float(rate).text());
-    let read = serde_json5::from_str::<UpdatePolicy>(&text)
+    let read = json5::from_str::<UpdatePolicy>(&text)
         .ok()
         .map(|policy| policy.max_hz.get().to_bits());
     assert_eq!(read, positive_finite.then_some(rate.to_bits()), "{text}");

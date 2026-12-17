@@ -1417,7 +1417,7 @@ mod tests {
             ]
         }"#;
 
-        let err = serde_json5::from_str::<Deployment>(duplicate_instances)
+        let err = json5::from_str::<Deployment>(duplicate_instances)
             .expect_err("expected duplicate instance_id rejection");
         let ParsingError::DuplicateName(duplicate) = ParsingError::from(err) else {
             panic!("expected duplicate instance id error");
@@ -1431,13 +1431,13 @@ mod tests {
     #[test]
     fn deployment_instance_defaults() {
         let instance: DeploymentInstance =
-            serde_json5::from_str("{ instance_id: \"camera_front\" }").unwrap();
+            json5::from_str("{ instance_id: \"camera_front\" }").unwrap();
         assert_eq!(instance.instance_id, "camera_front");
         assert!(instance.arguments.is_empty());
         assert!(instance.env_vars.is_empty());
         assert_eq!(instance.framework.clock, None);
 
-        let with_env: DeploymentInstance = serde_json5::from_str(
+        let with_env: DeploymentInstance = json5::from_str(
             "{ instance_id: \"esp32_1\", env_vars: { ESP32_DEVICE: \"/dev/ttyUSB0\" } }",
         )
         .unwrap();
@@ -1470,7 +1470,7 @@ mod tests {
         ];
         for (env_vars, expected) in cases {
             let json5 = format!("{{ instance_id: \"esp32_1\", env_vars: {env_vars} }}");
-            let err = serde_json5::from_str::<DeploymentInstance>(&json5)
+            let err = json5::from_str::<DeploymentInstance>(&json5)
                 .expect_err(&format!("`{env_vars}` must be rejected"));
             let msg = err.to_string();
             assert!(msg.contains(expected), "expected `{expected}`, got: {msg}");
@@ -1482,7 +1482,7 @@ mod tests {
     /// field to write back.
     #[test]
     fn deployment_instance_clock_binding_round_trips() {
-        let bound: DeploymentInstance = serde_json5::from_str(
+        let bound: DeploymentInstance = json5::from_str(
             "{ instance_id: \"arm_inst\", framework: { clock: \"simulated_robot\" } }",
         )
         .unwrap();
@@ -1491,14 +1491,13 @@ mod tests {
             Some("simulated_robot")
         );
 
-        let serialized = serde_json5::to_string(&bound).unwrap();
-        let reparsed: DeploymentInstance = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&bound).unwrap();
+        let reparsed: DeploymentInstance = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.framework.clock, bound.framework.clock);
 
-        let unbound: DeploymentInstance =
-            serde_json5::from_str("{ instance_id: \"cam_inst\" }").unwrap();
+        let unbound: DeploymentInstance = json5::from_str("{ instance_id: \"cam_inst\" }").unwrap();
         assert_eq!(unbound.framework.clock, None);
-        let unbound_serialized = serde_json5::to_string(&unbound).unwrap();
+        let unbound_serialized = json5::to_string(&unbound).unwrap();
         assert!(
             !unbound_serialized.contains("clock"),
             "wall time carries no field: {unbound_serialized}"
@@ -1509,7 +1508,7 @@ mod tests {
     /// shape gets. A reader who wrote a third form is told both legal ones.
     #[test]
     fn clock_declarations_take_wall_or_a_publisher() {
-        let launcher: PeppyLauncher = serde_json5::from_str(
+        let launcher: PeppyLauncher = json5::from_str(
             r#"{
                 peppy_schema: "launcher/v1",
                 description: ["A test launcher."],
@@ -1534,8 +1533,8 @@ mod tests {
             Some("sim_inst")
         );
 
-        let serialized = serde_json5::to_string(&launcher).unwrap();
-        let reparsed: PeppyLauncher = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&launcher).unwrap();
+        let reparsed: PeppyLauncher = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.framework, launcher.framework);
     }
 
@@ -1557,7 +1556,7 @@ mod tests {
             let document = format!(
                 r#"{{ peppy_schema: "launcher/v1", description: ["A test launcher."], framework: {{ clocks: {clocks} }}, deployments: [] }}"#
             );
-            let error = serde_json5::from_str::<PeppyLauncher>(&document)
+            let error = json5::from_str::<PeppyLauncher>(&document)
                 .expect_err(&format!("`{clocks}` must be refused"));
             let message = error.to_string();
             assert!(
@@ -1601,7 +1600,7 @@ mod tests {
                 }
             ]
         }"#;
-        let launcher: PeppyLauncher = serde_json5::from_str(json5).expect("launcher should parse");
+        let launcher: PeppyLauncher = json5::from_str(json5).expect("launcher should parse");
         let backbone = &launcher.deployments[3].instances[0];
         assert_eq!(backbone.instance_id, "backbone");
         assert_eq!(backbone.links.len(), 3);
@@ -1629,7 +1628,7 @@ mod tests {
             }
         }"#;
         let instance: DeploymentInstance =
-            serde_json5::from_str(json5).expect("both shapes should parse");
+            json5::from_str(json5).expect("both shapes should parse");
         assert_eq!(
             instance.links.get("main"),
             Some(&LinkValue::Bound(Selection::Scalar(
@@ -1652,7 +1651,7 @@ mod tests {
             instance_id: "commander",
             links: { arm_states: ["arm_inst", "other_inst", "arm_inst"] }
         }"#;
-        let err = serde_json5::from_str::<DeploymentInstance>(json5)
+        let err = json5::from_str::<DeploymentInstance>(json5)
             .expect_err("duplicate target within one slot must be rejected");
         let msg = err.to_string();
         assert!(
@@ -1721,7 +1720,7 @@ mod tests {
 
         for (what, instance_id, links, expected) in cases {
             let json5 = format!(r#"{{ instance_id: "{instance_id}", links: {links} }}"#);
-            let err = serde_json5::from_str::<DeploymentInstance>(&json5)
+            let err = json5::from_str::<DeploymentInstance>(&json5)
                 .expect_err(&format!("{what} must be rejected"));
             let message = err.to_string();
             for substring in *expected {
@@ -1736,7 +1735,7 @@ mod tests {
     #[test]
     fn bindings_default_to_empty_when_omitted() {
         let instance: DeploymentInstance =
-            serde_json5::from_str("{ instance_id: \"camera_front\" }").unwrap();
+            json5::from_str("{ instance_id: \"camera_front\" }").unwrap();
         assert!(instance.links.is_empty());
     }
 
@@ -1760,7 +1759,7 @@ mod tests {
                 }
             ]
         }"#;
-        let err = serde_json5::from_str::<PeppyLauncher>(json5)
+        let err = json5::from_str::<PeppyLauncher>(json5)
             .expect_err("unknown instance_id must be rejected");
         let parsing_err = ParsingError::from(err);
         let ParsingError::UnknownInstanceId {
@@ -1791,7 +1790,7 @@ mod tests {
             }
         }"#;
         let instance: DeploymentInstance =
-            serde_json5::from_str(json5).expect("two keys may name one producer");
+            json5::from_str(json5).expect("two keys may name one producer");
         assert_eq!(
             instance.links.get("a"),
             Some(&LinkValue::Bound(Selection::Scalar(
@@ -1810,7 +1809,7 @@ mod tests {
     /// `use_simulation_time`) does not silently fall through to wall mode.
     #[test]
     fn deployment_instance_framework_rejects_unknown_keys() {
-        let err = serde_json5::from_str::<DeploymentInstance>(
+        let err = json5::from_str::<DeploymentInstance>(
             "{ instance_id: \"camera_front\", framework: { unknown_knob: true } }",
         )
         .expect_err("unknown framework key should be rejected");
@@ -1838,8 +1837,8 @@ mod tests {
                 }
             ]
         }"#;
-        let err = serde_json5::from_str::<PeppyLauncher>(json5)
-            .expect_err("`_` link key must be rejected");
+        let err =
+            json5::from_str::<PeppyLauncher>(json5).expect_err("`_` link key must be rejected");
         let parsing_err = ParsingError::from(err);
         let ParsingError::LinkSentinelKey {
             owner_instance_id,
@@ -1860,15 +1859,15 @@ mod tests {
         for (json5, expected) in [
             (r#"{ vacant: "" }"#, "a vacancy needs a reason"),
             (r#"{ vacant: "   " }"#, "a vacancy needs a reason"),
-            (r"{ vacant: 12 }", "invalid type"),
-            (r"{ vacant: null }", "invalid type"),
-            (r#"{ vacant: ["a"] }"#, "invalid type"),
-            (r"{ vacant: { nested: 1 } }", "invalid type"),
+            (r"{ vacant: 12 }", "expected string"),
+            (r"{ vacant: null }", "expected string"),
+            (r#"{ vacant: ["a"] }"#, "expected string"),
+            (r"{ vacant: { nested: 1 } }", "expected string"),
             (r"{}", "missing field `vacant`"),
             (r#"{ nope: "x" }"#, "unknown link key `nope`"),
             (r#"{ vacant: "x", extra: 1 }"#, "unknown link key `extra`"),
         ] {
-            let err = serde_json5::from_str::<LinkValue>(json5)
+            let err = json5::from_str::<LinkValue>(json5)
                 .expect_err(&format!("`{json5}` must not parse"));
             assert!(
                 err.to_string().contains(expected),
@@ -1876,7 +1875,7 @@ mod tests {
             );
         }
 
-        let value: LinkValue = serde_json5::from_str(r#"{ vacant: "  spaced out  " }"#)
+        let value: LinkValue = json5::from_str(r#"{ vacant: "  spaced out  " }"#)
             .expect("a reason that says something parses");
         assert_eq!(
             value.vacancy().map(VacantReason::as_str),
@@ -1890,7 +1889,7 @@ mod tests {
     #[test]
     fn a_vacancy_round_trips_through_serialization() {
         let value: LinkValue =
-            serde_json5::from_str(r#"{ vacant: "monitor rig: nothing commands this backbone" }"#)
+            json5::from_str(r#"{ vacant: "monitor rig: nothing commands this backbone" }"#)
                 .expect("vacancy parses");
         let rendered = serde_json::to_string(&value).expect("vacancy serializes");
         assert_eq!(
@@ -1908,7 +1907,7 @@ mod tests {
     /// unwritable rather than resolved by insertion order.
     #[test]
     fn a_links_map_cannot_name_one_slot_twice() {
-        let err = serde_json5::from_str::<DeploymentInstance>(
+        let err = json5::from_str::<DeploymentInstance>(
             r#"{
                 instance_id: "ctrl_1",
                 links: { arm: "arm_1", arm: { vacant: "no arm here" } }
@@ -1946,7 +1945,7 @@ mod tests {
                 }
             ]
         }"#;
-        let launcher: PeppyLauncher = serde_json5::from_str(json5).expect("launcher should parse");
+        let launcher: PeppyLauncher = json5::from_str(json5).expect("launcher should parse");
         let ctrl = &launcher.deployments[1].instances[0];
         assert_eq!(scalar_target(ctrl, "arm"), Some("arm_1"));
         assert_eq!(
@@ -1983,7 +1982,7 @@ mod tests {
             ]
         }"#;
         let launcher: PeppyLauncher =
-            serde_json5::from_str(json5).expect("suffixed pairing should parse");
+            json5::from_str(json5).expect("suffixed pairing should parse");
         let ctrl = &launcher.deployments[1].instances[0];
         assert_eq!(scalar_target(ctrl, "arm"), Some("arm_1/controller"));
         assert_eq!(
@@ -2011,7 +2010,7 @@ mod tests {
                 }
             ]
         }"#;
-        let err = serde_json5::from_str::<PeppyLauncher>(json5)
+        let err = json5::from_str::<PeppyLauncher>(json5)
             .expect_err("unknown pairing target must be rejected");
         let parsing_err = ParsingError::from(err);
         let ParsingError::UnknownInstanceId {
@@ -2040,7 +2039,7 @@ mod tests {
                     links: {{ "arm": "{target}" }}
                 }}"#
             );
-            let err = serde_json5::from_str::<DeploymentInstance>(&json5)
+            let err = json5::from_str::<DeploymentInstance>(&json5)
                 .expect_err("malformed pairing target must be rejected");
             assert!(
                 err.to_string().contains("malformed"),

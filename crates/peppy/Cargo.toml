@@ -38,7 +38,7 @@ peppy-mcp-runtime = { workspace = true }
 # The fields of a message format that `peppy node call --set` walks.
 indexmap = "2.2"
 # The `--args` file and the `--set` values of `peppy node call`.
-serde_json5 = "0.2"
+json5 = "1.3.8"
 thiserror = "2.0"
 # The goal path of `stack launch`, `build`, `join` and `remove`, and the
 # default budgets of their flags.

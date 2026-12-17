@@ -336,11 +336,11 @@ fn document_rates() -> DocumentRates {
 }
 
 fn arguments(json5: &str) -> BTreeMap<String, AnyType> {
-    serde_json5::from_str(json5).expect("arguments")
+    json5::from_str(json5).expect("arguments")
 }
 
 fn launcher_rates(json5: &str) -> TopicRateOverrides {
-    serde_json5::from_str(json5).expect("launcher rates")
+    json5::from_str(json5).expect("launcher rates")
 }
 
 /// The topics of an instance of the arm driver with `arguments` and the
