@@ -1350,12 +1350,12 @@ fn core_nodes_union_base_first() {
 fn optional_links_survive_selection_and_flattening() {
     let dir = tempdir().unwrap();
     write(
-        &dir.path().join("engine.json5"),
+        &dir.path().join("waldo.json5"),
         &fragment_file(
             r#"
-            core_nodes: [{optional: "sim_host"}, {optional: "common"}],
-            deployments: [{source: {name: "engine", tag: "v1"},
-                instances: [{instance_id: "sim", core_node: "sim_host"}]}],
+            core_nodes: [{optional: "waldo"}, {optional: "common"}],
+            deployments: [{source: {name: "waldo", tag: "v1"},
+                instances: [{instance_id: "sim", core_node: "waldo"}]}],
         "#,
         ),
     );
@@ -1367,22 +1367,22 @@ fn optional_links_survive_selection_and_flattening() {
             description: ["A test launcher."],
             core_nodes: [{optional: "common"}],
             components: [{name: "simulation", cardinality: "zero_or_one",
-                options: { engine: "engine.json5", other: {core_nodes: ["common"]} }}],
+                options: { waldo: "waldo.json5", other: {core_nodes: ["common"]} }}],
             deployments: [],
         }"#,
     );
     let (bare, _) = compose(&parsed, &path, &[]).unwrap();
     assert_eq!(bare.core_nodes.len(), 1);
-    let (flat, _) = compose(&parsed, &path, &words(&["engine"])).unwrap();
+    let (flat, _) = compose(&parsed, &path, &words(&["waldo"])).unwrap();
     let printed = json5::to_string(&flat).unwrap();
     let round_trip = parse_launcher(&printed);
     assert_eq!(
         round_trip.deployments[0].instances[0].core_node.as_deref(),
-        Some("sim_host")
+        Some("waldo")
     );
     assert_eq!(
         serde_json::to_value(round_trip.core_nodes).unwrap(),
-        serde_json::json!([{"optional":"common"}, {"optional":"sim_host"}])
+        serde_json::json!([{"optional":"common"}, {"optional":"waldo"}])
     );
 
     let error = compose(&parsed, &path, &words(&["other"]))
