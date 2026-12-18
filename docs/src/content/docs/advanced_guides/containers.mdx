@@ -216,13 +216,22 @@ Container nodes don't need `build_cmd` or `run_cmd`; the definition file takes c
 ## The `apptainer.def` file
 
 The generated definition file is a standard [Apptainer definition file](https://apptainer.org/docs/user/latest/definition_files.html).
+
+Peppy's public base images pull anonymously from `ghcr.io/peppy-bot`.
+If a custom definition names `peppybot/<image>` or `docker.io/peppybot/<image>`,
+edit its `From:` line to use `ghcr.io/peppy-bot/<image>` with the same tag.
+For a digest pin, look up that tag's GHCR digest with
+`docker buildx imagetools inspect ghcr.io/peppy-bot/<image>:<tag>`.
+Peppy uses the registry you specify and never rewrites a reference or retries
+a failed GHCR pull against Docker Hub.
+
 Here is what `peppy node init --container` generates:
 
 <Tabs>
   <TabItem label="Python">
     ```apptainer title="apptainer.def"
     Bootstrap: docker
-    From: peppybot/python-uv-base:latest
+    From: ghcr.io/peppy-bot/python-uv-base:latest
 
     %labels
         Name my_node
@@ -252,7 +261,7 @@ Here is what `peppy node init --container` generates:
   <TabItem label="Rust">
     ```apptainer title="apptainer.def"
     Bootstrap: docker
-    From: peppybot/rust-cargo-base:latest
+    From: ghcr.io/peppy-bot/rust-cargo-base:latest
 
     %labels
         Name my_node
@@ -494,7 +503,7 @@ Pass `--rebuild` to `peppy node build`, `peppy stack launch` or
 artifact exists; the result replaces
 it. Use it when something outside the fingerprint changed:
 
-- A floating base image tag (`From: peppybot/rust-cargo-base:latest`) that
+- A floating base image tag (`From: ghcr.io/peppy-bot/rust-cargo-base:latest`) that
   now resolves to a different image. Pin the image with `@sha256:<digest>`
   in the def file to make base image changes part of the fingerprint.
 - For a process node, the host toolchain or the environment `build_cmd` runs
@@ -519,7 +528,7 @@ A Rust container build gets:
   crates are not recompiled. Each architecture has its directory, since the
   output of a compiler of one architecture is no use to a build of the
   other. The executable ships inside
-  `peppybot/rust-cargo-base`, so nothing needs to be installed on the host,
+  `ghcr.io/peppy-bot/rust-cargo-base`, so nothing needs to be installed on the host,
   on Linux or macOS; the wrapper is activated only for defs that bootstrap
   from that image.
 
@@ -590,13 +599,13 @@ until the other build's command ends.
 :::caution
 Caching requires a `/peppy-cache` directory in the base image: build-time
 binds cannot create their destination. The peppy base images
-(`peppybot/rust-cargo-base`, `peppybot/python-uv-base`) ship it, and the daemon
+(`ghcr.io/peppy-bot/rust-cargo-base`, `ghcr.io/peppy-bot/python-uv-base`) ship it, and the daemon
 enables caching automatically when a def file bootstraps from one of them.
 Any other base image must create the directory itself (`RUN mkdir
 /peppy-cache` in its Dockerfile) and the def file must mention
 `/peppy-cache` to opt in. Such a Rust build gets registry and download
 caching but not sccache, which the daemon activates only for defs that
-bootstrap from `peppybot/rust-cargo-base`. Such a Python build gets the uv
+bootstrap from `ghcr.io/peppy-bot/rust-cargo-base`. Such a Python build gets the uv
 package, interpreter and download caches.
 :::
 
@@ -814,7 +823,7 @@ Add packages to the `%post` section:
 
 #### The Ubuntu snapshot of the peppy base images
 
-In Peppy's official base images (`peppybot/python-uv-base`, `peppybot/rust-cargo-base`), `apt` installs Ubuntu packages from a fixed dated snapshot on the [Ubuntu snapshot service](https://snapshot.ubuntu.com) (captured one hour before the base image was built). While the snapshot service is reachable:
+In Peppy's official base images (`ghcr.io/peppy-bot/python-uv-base`, `ghcr.io/peppy-bot/rust-cargo-base`), `apt` installs Ubuntu packages from a fixed dated snapshot on the [Ubuntu snapshot service](https://snapshot.ubuntu.com) (captured one hour before the base image was built). While the snapshot service is reachable:
 
 - Repeated builds on the same base image install identical Ubuntu package versions.
 - Base image packages are never unexpectedly upgraded during `apt-get install`.
@@ -829,8 +838,8 @@ Write each `apt-get` command on a line of its own in `%post`. In a script with `
 Inspect the snapshot timestamp (`YYYYMMDDTHHMMSSZ` UTC) via the image's `bot.peppy.apt-snapshot` label:
 
 ```sh
-docker pull peppybot/python-uv-base:latest
-docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' peppybot/python-uv-base:latest
+docker pull ghcr.io/peppy-bot/python-uv-base:latest
+docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' ghcr.io/peppy-bot/python-uv-base:latest
 ```
 
 Inside a build, `/etc/apt/peppy-ubuntu-mirrors.txt` names the selected source, and the build log shows the selection:

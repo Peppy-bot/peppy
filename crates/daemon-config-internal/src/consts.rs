@@ -100,10 +100,10 @@ pub fn peppy_build() -> core_node_api::encoding::PeppyBuild {
 }
 
 /// Default base container image for Rust nodes (Ubuntu 24.04 + Rust via rustup, build-essential).
-pub const DEFAULT_RUST_BASE_IMAGE: &str = "peppybot/rust-cargo-base:latest";
+pub const DEFAULT_RUST_BASE_IMAGE: &str = "ghcr.io/peppy-bot/rust-cargo-base:latest";
 
 /// Default base container image for Python nodes (Ubuntu 24.04 + Python 3, uv).
-pub const DEFAULT_PYTHON_BASE_IMAGE: &str = "peppybot/python-uv-base:latest";
+pub const DEFAULT_PYTHON_BASE_IMAGE: &str = "ghcr.io/peppy-bot/python-uv-base:latest";
 
 /// Default base container image for lightweight test containers (Google mirror, CI-friendly).
 pub const DEFAULT_ALPINE_BASE_IMAGE: &str = "mirror.gcr.io/library/alpine:3.20";
