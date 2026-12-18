@@ -227,6 +227,16 @@ impl ObservationCoordinator {
         }
     }
 
+    pub(crate) fn snapshot(&self) -> BTreeMap<String, BTreeMap<String, ObservationTargets>> {
+        self.registry
+            .lock()
+            .unwrap()
+            .by_observer
+            .iter()
+            .map(|(instance, records)| (instance.clone(), slots_of_records(records)))
+            .collect()
+    }
+
     /// Drops the entire observer registry. The observation twin of
     /// `node_stack.reset()` clearing the pairing registry: `stack reset` tears
     /// the whole stack down at once, so without this a re-run of the same

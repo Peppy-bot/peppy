@@ -1,8 +1,9 @@
 use super::*;
 use config::node::Cardinality;
 use core_node_api::encoding::{
-    CopyAction, CopyChange, FederationAck, NodeStopRequest, NodeStopResponse, StackJoinGoal,
-    StackListRequest, StackRemoveGoal,
+    CopyAction, CopyChange, FederationAck, InterfaceKind, NodeStopRequest, NodeStopResponse,
+    PairingTopic, StackJoinGoal, StackLinksRequest, StackListRequest, StackRemoveGoal,
+    TopicOwnerKind,
 };
 use peppylib::core_node::transport::{poll, poll_node_stop};
 use peppylib::services::slot_update::SlotChannel;
@@ -413,6 +414,7 @@ async fn a_join_build_refuses_other_changes_until_reset_interrupts_it() {
                     this daemon's slice, is in progress on this daemon; run this again once it \
                     ends";
         for refused in [
+            participant_refusal(&started, &StackLinksRequest::new()).await,
             refusal(&started, &robot_goal("bravo", "simulated")).await,
             refusal(&started, &remove_goal("alpha")).await,
         ] {
@@ -1554,6 +1556,53 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
     );
     let monitor_pid = instance_pid(&started, "monitor", "monitor_inst");
 
+    let assert_links = async |robots: &[&str]| {
+        let response = common::poll_core_node(&started, &StackLinksRequest::new()).await;
+        assert_eq!(response.core_node, started.core_node_name);
+        let links = response.links;
+        let topics = [
+            (
+                "robots",
+                TopicOwnerKind::Node,
+                "named_robot",
+                "heartbeat",
+                None,
+            ),
+            (
+                "fleet",
+                TopicOwnerKind::Pairing,
+                "joint_link",
+                "joint_states",
+                Some(PairingTopic {
+                    source_link_id: "controller".to_owned(),
+                    peer: None,
+                }),
+            ),
+        ];
+        assert_eq!(links.len(), topics.len() * robots.len(), "{links:?}");
+        for &robot in robots {
+            for (slot, kind, owner, topic, pairing) in &topics {
+                assert!(
+                    links
+                        .iter()
+                        .any(|link| link.source.core_node == started.core_node_name
+                            && link.source.instance_id == robot
+                            && link.target.core_node == started.core_node_name
+                            && link.target.instance_id == "monitor_inst"
+                            && link.kind == InterfaceKind::Topic
+                            && link.link_id == *slot
+                            && link.owner_kind == *kind
+                            && link.owner_name == *owner
+                            && link.owner_tag == "v1"
+                            && link.name == *topic
+                            && &link.pairing == pairing),
+                    "missing {robot} {topic}: {links:?}"
+                );
+            }
+        }
+    };
+    assert_links(&[]).await;
+
     let mut responders = Vec::new();
     for name in ["alpha", "bravo"] {
         responders
@@ -1565,9 +1614,11 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
     };
 
     join("alpha").await;
+    assert_links(&["alpha_arm_inst"]).await;
     assert_eq!(monitor.robots(), ["alpha_arm_inst:alpha/arm_inst"]);
     assert_eq!(monitor.fleet(), ["alpha_arm_inst/controller"]);
     join("bravo").await;
+    assert_links(&["alpha_arm_inst", "bravo_arm_inst"]).await;
     assert_eq!(
         monitor.robots(),
         [
@@ -1604,10 +1655,12 @@ async fn joins_grow_and_removals_shrink_a_running_monitors_sets() {
 
     let result = execute(&started, &remove_goal("alpha")).await;
     result.assert_completed();
+    assert_links(&["bravo_arm_inst"]).await;
     assert_eq!(monitor.robots(), ["bravo_arm_inst:bravo/arm_inst"]);
     assert_eq!(monitor.fleet(), ["bravo_arm_inst/controller"]);
 
     join("alpha").await;
+    assert_links(&["bravo_arm_inst", "alpha_arm_inst"]).await;
     assert_eq!(
         monitor.robots(),
         [

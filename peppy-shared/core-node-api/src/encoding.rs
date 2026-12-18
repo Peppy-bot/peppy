@@ -69,6 +69,7 @@ pub use stack::launch::{
     LaunchGoalResponse, LaunchOutput, LaunchResult, LauncherOrigin, NodeAddLogEntry,
     NodeBuildLogEntry, NodeLogs, NodeRunLogEntry, PlacementSpec, StackBuildGoal,
 };
+pub use stack::links::{PairingTopic, StackLink, StackLinksRequest, StackLinksResponse};
 pub use stack::list::{
     CopyAction, CopyChange, CopyInfo, LaunchIdentity, SetMember, StackListRequest,
     StackListResponse, slots_in_first_added_order,

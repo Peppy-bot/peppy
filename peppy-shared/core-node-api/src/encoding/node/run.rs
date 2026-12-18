@@ -13,6 +13,9 @@ use crate::node_capnp;
 use crate::{NonEmptyPayload, Payload, Result};
 
 use super::builder::FeedbackStream;
+use super::{
+    read_instance_address, read_observed_peer, write_instance_address, write_observed_peer,
+};
 use crate::encoding::endpoints::{read_node_endpoints, write_node_endpoints};
 use crate::encoding::{
     capnp_list_len, decode_message, encode_message, encode_message_non_empty, optional_text,
@@ -763,42 +766,6 @@ fn read_vacant_pairs(
     Ok(vacant)
 }
 
-/// Writes a [`ProducerRef`] into an initialized `InstanceAddress` builder.
-fn write_instance_address(
-    mut address: node_capnp::instance_address::Builder<'_>,
-    producer: &ProducerRef,
-) {
-    address.set_core_node(&producer.core_node);
-    address.set_instance_id(&producer.instance_id);
-}
-
-/// Inverse of [`write_instance_address`].
-///
-/// Both halves are required. Every wire message a peer acts on is
-/// self-describing about placement, so an absent core node is a bug in the
-/// sender rather than a shorthand for "local". Refusing here is what stops a
-/// daemon from ever having to guess. `context` names the message, since the
-/// address itself cannot say which one carried it.
-fn read_instance_address(
-    address: node_capnp::instance_address::Reader<'_>,
-    context: &str,
-) -> Result<ProducerRef> {
-    let core_node = address.get_core_node()?.to_str()?;
-    if core_node.is_empty() {
-        return Err(crate::Error::Decoding(format!(
-            "{context} carries an empty core_node: placement must be explicit, \
-             even when the target is on the receiving daemon"
-        )));
-    }
-    Ok(ProducerRef::new(
-        core_node,
-        required_text(
-            address.get_instance_id()?.to_str()?,
-            &format!("{context} instance_id"),
-        )?,
-    ))
-}
-
 /// Writes an `observer_link_id -> ObservationTargets` map into an initialized
 /// `List(ObservationRequest)` builder ([`NodeRunGoal::planned_observations`]).
 fn fill_observation_requests(
@@ -826,9 +793,7 @@ fn write_observation_member(
     member.set_source_link_id(&target.source_link_id);
     write_instance_address(member.reborrow().init_source(), &target.source);
     if let Some(peer) = &target.peer {
-        let mut wire_peer = member.init_peer();
-        wire_peer.set_link_id(&peer.peer_link_id);
-        write_instance_address(wire_peer.init_instance(), &peer.peer);
+        write_observed_peer(member.init_peer(), peer);
     }
 }
 
@@ -880,17 +845,10 @@ fn read_observation_member(
     member: node_capnp::observation_member::Reader<'_>,
 ) -> Result<ObservationTarget> {
     let peer = if member.has_peer() {
-        let wire_peer = member.get_peer()?;
-        Some(ObservedPeer {
-            peer: read_instance_address(
-                wire_peer.get_instance()?,
-                "NodeRunGoal observation request peer",
-            )?,
-            peer_link_id: required_text(
-                wire_peer.get_link_id()?.to_str()?,
-                "NodeRunGoal observation request peer link_id",
-            )?,
-        })
+        Some(read_observed_peer(
+            member.get_peer()?,
+            "NodeRunGoal observation request",
+        )?)
     } else {
         None
     };

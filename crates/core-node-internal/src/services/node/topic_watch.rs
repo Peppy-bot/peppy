@@ -15,7 +15,7 @@
 //! its own: its input is the answers of the nodes.
 
 use config::AnyType;
-use config::node::{EmittedTopic, NodeConfig};
+use config::node::{DependsOn, EmittedTopic, NodeConfig};
 use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::Name;
 use config::runtime::ProducerRef;
@@ -291,7 +291,11 @@ impl InstanceTopics {
             .interfaces
             .consumed_topics()
             .iter()
-            .filter_map(|entry| consumed_stack_topic(config, &entry.link_id, &entry.name))
+            .filter_map(|entry| {
+                let (kind, name, tag) =
+                    consumed_owner(config.manifest.depends_on.as_ref()?, &entry.link_id)?;
+                StackTopic::new(kind, name, tag, &entry.name)
+            })
             .collect();
         Self { emitted, consumed }
     }
@@ -342,39 +346,35 @@ fn emitted_stack_topic(
     Some((topic, Some(link_id.to_owned())))
 }
 
-/// The topic a `topics.consumes` entry of `config` reads: a topic of the
-/// node, of the contract or of the pairing its `link_id` names.
-fn consumed_stack_topic(config: &NodeConfig, link_id: &str, topic: &str) -> Option<StackTopic> {
-    let depends_on = config.manifest.depends_on.as_ref()?;
+pub(crate) fn consumed_owner<'a>(
+    depends_on: &'a DependsOn,
+    link_id: &str,
+) -> Option<(TopicOwnerKind, &'a str, &'a str)> {
     if let Some(node) = depends_on.nodes.iter().find(|d| d.link_id == link_id) {
-        return StackTopic::new(TopicOwnerKind::Node, node.name.as_str(), &node.tag, topic);
+        return Some((TopicOwnerKind::Node, node.name.as_str(), &node.tag));
     }
     if let Some(contract) = depends_on.contracts.iter().find(|d| d.link_id == link_id) {
-        return StackTopic::new(
+        return Some((
             TopicOwnerKind::Contract,
             contract.name.as_str(),
             &contract.tag,
-            topic,
-        );
+        ));
+    }
+    if let Some(daemon) = depends_on.daemon.iter().find(|d| d.link_id == link_id) {
+        return Some((TopicOwnerKind::Contract, daemon.name.as_str(), &daemon.tag));
     }
     if let Some(pairing) = depends_on.pairings.iter().find(|d| d.link_id == link_id) {
-        return StackTopic::new(
-            TopicOwnerKind::Pairing,
-            pairing.name.as_str(),
-            &pairing.tag,
-            topic,
-        );
+        return Some((TopicOwnerKind::Pairing, pairing.name.as_str(), &pairing.tag));
     }
     let observed = depends_on
         .pairing_observers
         .iter()
         .find(|d| d.link_id == link_id)?;
-    StackTopic::new(
+    Some((
         TopicOwnerKind::Pairing,
         observed.name.as_str(),
         &observed.tag,
-        topic,
-    )
+    ))
 }
 
 /// One count of messages read at one moment.
