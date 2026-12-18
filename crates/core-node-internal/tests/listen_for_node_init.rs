@@ -14,6 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::tempdir;
+use tokio::process::Command;
 
 const NODE_INIT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -47,6 +48,18 @@ fn assert_node_scaffold(node_dir: &Path) {
         node_dir.exists(),
         "node_dir should exist at {}",
         node_dir.display()
+    );
+
+    let guidance = fs::read_to_string(node_dir.join("AGENTS.md")).expect("read node guidance");
+    assert_contains_all(
+        &guidance,
+        &[
+            "peppy node sync",
+            "peppygen",
+            "peppylib",
+            "monotonic()",
+            "clock.tick",
+        ],
     );
 
     let git_hash_file = node_dir.join(PEPPY_OUTPUT_DIR).join("git.hash");
@@ -87,6 +100,7 @@ fn assert_node_scaffold(node_dir: &Path) {
 /// Asserts the Cargo project of a Rust node: a `Cargo.toml` that depends on
 /// the generated peppygen crate, and a `src/main.rs`.
 fn assert_cargo_project(node_dir: &Path) {
+    assert!(node_dir.join("clippy.toml").is_file());
     let cargo_toml_path = node_dir.join("Cargo.toml");
     assert!(
         cargo_toml_path.exists(),
@@ -116,6 +130,7 @@ fn assert_cargo_project(node_dir: &Path) {
 /// that depends on the generated peppygen package and the deployed peppylib,
 /// and the `src/<node_name>` package with its `__init__.py` and `__main__.py`.
 fn assert_uv_project(node_dir: &Path, node_name: &str) {
+    assert!(!node_dir.join("clippy.toml").exists());
     let pyproject_toml_path = node_dir.join("pyproject.toml");
     assert!(
         pyproject_toml_path.exists(),
@@ -186,7 +201,7 @@ async fn listen_for_node_init_rust_success() {
 
     let started_core_node = start_core_node_with_mock_messenger().await;
 
-    let nodes_root = tempdir().expect("failed to create temp nodes root directory");
+    let nodes_root = common::new_test_data_dir();
 
     let response = send_node_init(
         &started_core_node,
@@ -208,6 +223,72 @@ async fn listen_for_node_init_rust_success() {
     let node_dir = nodes_root.path().join(NODE_NAME);
     assert_node_scaffold(&node_dir);
     assert_cargo_project(&node_dir);
+    assert_node_lints(&node_dir).await;
+}
+
+async fn assert_node_lints(node_dir: &Path) {
+    config_test_support::seed_workspace_lockfile(Path::new(env!("CARGO_MANIFEST_DIR")), node_dir);
+    let mut clippy = Command::new("cargo");
+    clippy
+        .args([
+            "clippy",
+            "--offline",
+            "--color=never",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings",
+        ])
+        .env("CARGO_TARGET_DIR", node_dir.join("target"))
+        .current_dir(node_dir);
+
+    let source = r"pub async fn bind(runner: &peppygen::NodeRunner) -> peppygen::Result<()> {
+    peppygen::clock::init(runner).await?;
+    let _ = peppylib::clock::subscribe;
+    let _ = peppylib::TopicPublisher::publish;
+    let _ = peppylib::testing::HarnessClock::Consumer;
+    Ok(())
+}";
+    fs::write(node_dir.join("tests/clock.rs"), source).unwrap();
+    let clean = clippy.output().await.expect("lint the generated node");
+    assert!(
+        clean.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+
+    let direct = r#"use peppylib::messaging::{ConcurrentAction, SenderTarget, ServiceTarget};
+
+pub async fn bypass(runner: &peppygen::NodeRunner, target: SenderTarget) -> peppygen::Result<()> {
+    peppylib::clock::for_node(runner).await?;
+    let _ = peppylib::TopicMessenger::declare_publisher;
+    let _ = peppylib::runtime::subscribe_bound_set;
+    let _ = peppylib::ServiceMessenger::listen;
+    let _ = ConcurrentAction::expose;
+    let _ = peppylib::ActionMessenger::send_goal;
+    peppylib::ServiceMessenger::poll(
+        runner.messenger(), "core", "instance", target, "status",
+        ServiceTarget::Any, peppylib::Payload::new(), None,
+    ).await?;
+    Ok(())
+}"#;
+    fs::write(node_dir.join("tests/direct.rs"), direct).unwrap();
+    let bypass = clippy.output().await.expect("lint direct runtime calls");
+    assert!(!bypass.status.success());
+    assert_contains_all(
+        &String::from_utf8_lossy(&bypass.stderr),
+        &[
+            "disallowed_methods",
+            "peppygen::clock::init",
+            "peppygen::emitted_topics",
+            "peppygen::consumed_topics",
+            "peppygen::exposed_services",
+            "peppygen::consumed_services",
+            "peppygen::exposed_actions",
+            "peppygen::consumed_actions::<link>::<action>::ActionHandle::fire_goal",
+        ],
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -312,7 +393,7 @@ async fn listen_for_node_init_fails_if_directory_exists() {
     let node_dir = nodes_root.path().join(NODE_NAME);
 
     fs::create_dir_all(&node_dir).expect("failed to pre-create node directory");
-    let sentinel_path = node_dir.join("sentinel.txt");
+    let sentinel_path = node_dir.join("AGENTS.md");
     fs::write(&sentinel_path, "do not overwrite").expect("failed to write sentinel file");
 
     assert!(
@@ -347,11 +428,11 @@ async fn listen_for_node_init_fails_if_directory_exists() {
         "Node directory already exists",
     );
 
-    assert!(
-        sentinel_path.exists(),
-        "sentinel should still exist at {}",
-        sentinel_path.display()
+    assert_eq!(
+        fs::read_to_string(sentinel_path).unwrap(),
+        "do not overwrite"
     );
+    assert!(!node_dir.join("clippy.toml").exists());
     assert!(
         !node_dir.join(NODE_CONFIG_FILE).exists(),
         "node config should not be created when node_dir already exists"

@@ -7,8 +7,9 @@ use crate::Result;
 
 #[derive(Embed)]
 #[folder = "templates/"]
+#[include = "*.md"]
 #[include = "*.rs"]
-#[include = "*.py"]
+#[include = "*.toml"]
 #[exclude = "*.j2"]
 struct EmbeddedTemplates;
 
@@ -102,7 +103,7 @@ pub(super) struct ApptainerPythonDef<'a> {
 
 /// Copies all embedded static files under the given prefix
 /// to the destination directory, preserving the directory structure.
-fn copy_embedded_static_files(prefix: &str, dest_dir: &Path) -> Result<()> {
+pub(super) fn copy_embedded_static_files(prefix: &str, dest_dir: &Path) -> Result<()> {
     let prefix_with_slash = if prefix.ends_with('/') {
         prefix.to_string()
     } else {
@@ -138,8 +139,6 @@ pub(super) fn apply_rust_templates(
     node_dir: &Path,
     with_container: bool,
 ) -> Result<()> {
-    // Copy all static files (non-.j2 files) recursively, src/lib.rs (the
-    // importable `setup`) among them.
     copy_embedded_static_files("node_init/rust", node_dir)?;
 
     // Apply Cargo.toml template
