@@ -481,8 +481,14 @@ impl RegistryClient {
                 |taken| on_progress(sent + taken),
             )
             .await?;
+            // The OCI distribution specification names 202 here. Amazon ECR
+            // answers 201.
             let answer = self
-                .expect(answer, &request, &[StatusCode::ACCEPTED])
+                .expect(
+                    answer,
+                    &request,
+                    &[StatusCode::ACCEPTED, StatusCode::CREATED],
+                )
                 .await?;
             location = self.upload_location(&answer, &location, &request)?;
             sent += length;

@@ -394,6 +394,19 @@ async fn a_missing_blob_is_not_found() {
 
 #[tokio::test]
 async fn a_file_is_pushed_in_chunks_with_their_ranges_then_closed_with_its_digest() {
+    assert_file_is_pushed_in_chunks(StatusCode::ACCEPTED).await;
+}
+
+/// Amazon ECR answers 201 to a chunk, where the OCI distribution
+/// specification names 202.
+#[tokio::test]
+async fn a_file_is_pushed_in_chunks_to_a_registry_that_answers_created_to_each() {
+    assert_file_is_pushed_in_chunks(StatusCode::CREATED).await;
+}
+
+/// Pushes a file of three chunks to a registry that answers `chunk_status`
+/// to each, and checks each request of the push.
+async fn assert_file_is_pushed_in_chunks(chunk_status: StatusCode) {
     let registry = Registry::start().await;
     let content: Vec<u8> = (0..25u8).collect();
     let digest = digest::of_bytes(&content);
@@ -428,7 +441,7 @@ async fn a_file_is_pushed_in_chunks_with_their_ranges_then_closed_with_its_diges
                         .query_param("_state", index.to_string())
                         .header("content-range", format!("{start}-{end}"))
                         .is_true(move |request| request.body_ref() == expected.as_slice());
-                    then.status(202).header(
+                    then.status(chunk_status.as_u16()).header(
                         "Location",
                         // An absolute location is followed as well.
                         format!(
@@ -467,6 +480,64 @@ async fn a_file_is_pushed_in_chunks_with_their_ranges_then_closed_with_its_diges
         chunk.assert_calls_async(1).await;
     }
     close.assert_calls_async(1).await;
+}
+
+#[tokio::test]
+async fn a_chunk_answered_with_another_status_fails_the_push() {
+    for status in [
+        StatusCode::OK,
+        StatusCode::NO_CONTENT,
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        let registry = Registry::start().await;
+        let content = b"0123456789abcde";
+        let digest = digest::of_bytes(content);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("node.sif");
+        std::fs::write(&path, content).expect("write");
+        registry
+            .server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::HEAD)
+                    .path(repository_path(&format!("blobs/{digest}")));
+                then.status(404);
+            })
+            .await;
+        registry
+            .server
+            .mock_async(|when, then| {
+                when.method(POST).path(repository_path("blobs/uploads/"));
+                then.status(202)
+                    .header("Location", repository_path("blobs/uploads/u1"));
+            })
+            .await;
+        let chunk = registry
+            .server
+            .mock_async(|when, then| {
+                when.method(PATCH).path(repository_path("blobs/uploads/u1"));
+                then.status(status.as_u16())
+                    .header("Location", repository_path("blobs/uploads/u1"));
+            })
+            .await;
+
+        let error = registry
+            .client(Access::Push)
+            .with_upload_chunk_bytes(10)
+            .push_blob_file(&path, &digest, content.len() as u64, &mut |_| {})
+            .await
+            .expect_err("a refused chunk");
+
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "{} to PATCH blobs/uploads (10 bytes at 0)",
+                status.as_u16()
+            )),
+            "{message}"
+        );
+        chunk.assert_calls_async(1).await;
+    }
 }
 
 /// A chunk goes to the connection in parts, each counted as sent, with the
