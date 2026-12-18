@@ -5,4 +5,5 @@ disallowed-methods = [
     { path = "peppylib::ServiceMessenger::listen", reason = "call handle_requests in the service module under peppygen::exposed_services" },
     { path = "peppylib::ServiceMessenger::poll", reason = "use peppygen::consumed_services::<link>::<service>::poll" },
     { path = "peppylib::messaging::ConcurrentAction::expose", reason = "call ActionHandle::expose in the action module under peppygen::exposed_actions" },
+    { path = "peppylib::ActionMessenger::send_goal", reason = "use peppygen::consumed_actions::<link>::<action>::ActionHandle::fire_goal" },
 ]

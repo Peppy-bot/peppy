@@ -266,6 +266,7 @@ pub async fn bypass(runner: &peppygen::NodeRunner, target: SenderTarget) -> pepp
     let _ = peppylib::runtime::subscribe_bound_set;
     let _ = peppylib::ServiceMessenger::listen;
     let _ = ConcurrentAction::expose;
+    let _ = peppylib::ActionMessenger::send_goal;
     peppylib::ServiceMessenger::poll(
         runner.messenger(), "core", "instance", target, "status",
         ServiceTarget::Any, peppylib::Payload::new(), None,
@@ -285,6 +286,7 @@ pub async fn bypass(runner: &peppygen::NodeRunner, target: SenderTarget) -> pepp
             "peppygen::exposed_services",
             "peppygen::consumed_services",
             "peppygen::exposed_actions",
+            "peppygen::consumed_actions::<link>::<action>::ActionHandle::fire_goal",
         ],
     );
 }

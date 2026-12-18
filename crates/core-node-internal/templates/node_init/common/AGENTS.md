@@ -12,7 +12,7 @@
   If a generated operation is missing, propose it in `peppygen` before writing
   a node-specific implementation.
 - In Rust, run `cargo clippy --all-targets --no-deps`. If a test needs to
-  publish as another node, put `#[expect(clippy::disallowed_methods, reason = "...")]`
+  publish or send a goal as another node, put `#[expect(clippy::disallowed_methods, reason = "...")]`
   on the flagged statement and explain why the test needs that identity.
 
 ## Time
