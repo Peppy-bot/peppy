@@ -7,10 +7,12 @@ use crate::services::stack::action::StackChangeContext;
 use config::runtime::{CopyName, CoreNodeName, CoreNodeTarget};
 use core_node_api::encoding::{LaunchFeedbackStep, LaunchGoal, LauncherOrigin, PlacementSpec};
 use daemon_config::format_quoted_list;
-use daemon_config::launcher::{Deployment, DeploymentSource, PeppyLauncherParser, Placements};
+use daemon_config::launcher::{
+    CoreNodeLink, Deployment, DeploymentSource, PeppyLauncherParser, Placements,
+};
 use daemon_config::repository::{DeploymentRoot, PinnedItem};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,6 +30,7 @@ pub(in crate::services::stack) struct ParsedLaunch {
 #[derive(Debug)]
 pub(in crate::services::stack) struct LaunchPlacements {
     pub(in crate::services::stack) placements: Placements,
+    pub(super) defaulted_links: Vec<String>,
     pub(in crate::services::stack) copy_core_nodes: BTreeMap<CopyName, CoreNodeName>,
 }
 
@@ -139,7 +142,6 @@ pub(in crate::services::stack) fn resolve_placements(
     let coordinator = CoreNodeName::new(coordinator)
         .map_err(|reason| format!("this daemon's core node name is invalid: {reason}"))?;
     let launcher = &composed.launcher;
-    let declared: BTreeSet<&str> = launcher.core_nodes.iter().map(String::as_str).collect();
     let copy_core_nodes: BTreeMap<CopyName, CoreNodeName> = composed
         .copies()
         .iter()
@@ -157,7 +159,12 @@ pub(in crate::services::stack) fn resolve_placements(
             (copy.name.clone(), named.resolve(&coordinator))
         })
         .collect();
-    let links = wire_core_node_links(goal.placement(), &declared, &copy_core_nodes, &coordinator)?;
+    let links = wire_core_node_links(
+        goal.placement(),
+        &launcher.core_nodes,
+        &copy_core_nodes,
+        &coordinator,
+    )?;
 
     let mut by_instance = BTreeMap::new();
     for deployment in &launcher.deployments {
@@ -171,7 +178,7 @@ pub(in crate::services::stack) fn resolve_placements(
             // runs in a spawned task: a panic here would take the task down
             // with no message the operator could act on, whereas a refusal
             // names the link that fell through.
-            let Some(core_node) = links.get(link.as_str()) else {
+            let Some(core_node) = links.machines.get(link.as_str()) else {
                 return Err(format!(
                     "instance `{}` is placed on core node link `{link}`, which this launcher \
                      does not declare. Add it to `core_nodes`, or remove the instance's \
@@ -193,46 +200,39 @@ pub(in crate::services::stack) fn resolve_placements(
 
     Ok(LaunchPlacements {
         placements: Placements::new(coordinator, by_instance),
+        defaulted_links: links.defaulted,
         copy_core_nodes,
     })
 }
 
-/// Every declared core node link, wired to the machine it runs on: each
-/// copy's name to the copy's machine, and every other link to the machine
-/// its `--place` wiring names, or to the coordinator under `--local`.
-///
-/// Splitting this out is what lets `--local` be a real placement mode rather
-/// than a caller-side shortcut: both arms end in the same "every declared link
-/// has exactly one machine" post-condition, so nothing downstream has to know
-/// which flag produced it.
-fn wire_core_node_links<'a>(
+#[derive(Debug, Default)]
+struct WiredLinks {
+    machines: BTreeMap<String, CoreNodeName>,
+    defaulted: Vec<String>,
+}
+
+fn wire_core_node_links(
     placement: &PlacementSpec,
-    declared: &BTreeSet<&'a str>,
+    declared: &[CoreNodeLink],
     copies: &BTreeMap<CopyName, CoreNodeName>,
     coordinator: &CoreNodeName,
-) -> Result<BTreeMap<&'a str, CoreNodeName>, String> {
-    let places = match placement {
-        // `--local` collapses the whole topology onto this machine, whatever it
-        // turns out to be. A launcher that declares nothing is already entirely
-        // local, so this is a no-op there rather than an error.
-        PlacementSpec::Local => {
-            return Ok(declared
-                .iter()
-                .map(|link| (*link, coordinator.clone()))
-                .collect());
+) -> Result<WiredLinks, String> {
+    let mut wired = WiredLinks::default();
+    let PlacementSpec::Places(places) = placement else {
+        for link in declared {
+            wired
+                .machines
+                .insert(link.name().to_owned(), coordinator.clone());
         }
-        PlacementSpec::Places(places) => places,
+        return Ok(wired);
     };
-
     if declared.is_empty() && !places.is_empty() {
-        let wired = format_quoted_list(places.keys());
+        let names = format_quoted_list(places.keys());
         return Err(format!(
-            "--place was given ({wired}) but this launcher declares no `core_nodes`. Either \
-             remove --place, or add a `core_nodes` list naming the machines the launcher spans."
+            "--place was given ({names}) but this launcher declares no `core_nodes`. Either remove --place, or add a `core_nodes` list naming the machines the launcher spans."
         ));
     }
-
-    let wired: BTreeMap<&str, CoreNodeName> = places
+    let mut targets: BTreeMap<_, _> = places
         .iter()
         .map(|(link, target)| (link.as_str(), target.resolve(coordinator)))
         .chain(
@@ -241,44 +241,36 @@ fn wire_core_node_links<'a>(
                 .map(|(copy, machine)| (copy.as_str(), machine.clone())),
         )
         .collect();
-
-    // Every declared link must be wired exactly once, and only declared links
-    // may be wired. A launcher describes a topology; refusing a partial wiring
-    // is what stops half of it from silently collapsing onto the coordinator.
-    let missing: Vec<&str> = declared
-        .iter()
-        .filter(|link| !wired.contains_key(**link))
-        .copied()
-        .collect();
+    let mut missing = Vec::new();
+    for link in declared {
+        let name = link.name();
+        let machine = match targets.remove(name) {
+            Some(machine) => machine,
+            None if link.is_optional() => {
+                wired.defaulted.push(name.to_owned());
+                coordinator.clone()
+            }
+            None => {
+                missing.push(name);
+                continue;
+            }
+        };
+        wired.machines.insert(name.to_owned(), machine);
+    }
     if !missing.is_empty() {
         return Err(format!(
-            "these core node links are declared but not wired: {}. Wire each one with \
-             `--place <core-node-link>@<core-node>`, or run the whole launcher on this machine \
-             with `--local`.",
-            format_quoted_list(&missing)
+            "these core node links are declared but not wired: {}. Wire each one with `--place <core-node-link>@<core-node>`, or run the whole launcher on this machine with `--local`.",
+            format_quoted_list(missing)
         ));
     }
-    let undeclared: Vec<&str> = places
-        .keys()
-        .map(config::runtime::Name::as_str)
-        .filter(|link| !declared.contains(link))
-        .collect();
-    if !undeclared.is_empty() {
+    if !targets.is_empty() {
         return Err(format!(
             "--place names core node links this launcher does not declare: {}. It declares: {}",
-            format_quoted_list(&undeclared),
-            if declared.is_empty() {
-                "nothing".to_owned()
-            } else {
-                format_quoted_list(declared)
-            }
+            format_quoted_list(targets.keys()),
+            format_quoted_list(wired.machines.keys())
         ));
     }
-
-    Ok(declared
-        .iter()
-        .map(|link| (*link, wired[link].clone()))
-        .collect())
+    Ok(wired)
 }
 
 /// Translate a `LauncherOrigin` into a concrete on-disk path.
@@ -757,8 +749,11 @@ mod tests {
 
     // --- Placement: binding a launcher's declared links to real machines ---
 
-    fn declared<'a>(links: &[&'a str]) -> BTreeSet<&'a str> {
-        links.iter().copied().collect()
+    fn declared(links: &[&str]) -> Vec<CoreNodeLink> {
+        links
+            .iter()
+            .map(|name| CoreNodeLink::Required((*name).to_owned()))
+            .collect()
     }
 
     fn core_node(name: &str) -> CoreNodeName {
@@ -797,8 +792,13 @@ mod tests {
         )
         .expect("--local always wires");
 
-        assert_eq!(wired.len(), 2);
-        assert!(wired.values().all(|target| target.as_str() == "cn-robot-7"));
+        assert_eq!(wired.machines.len(), 2);
+        assert!(
+            wired
+                .machines
+                .values()
+                .all(|target| target.as_str() == "cn-robot-7")
+        );
     }
 
     /// A launcher that declares no links is already entirely local, so
@@ -812,7 +812,7 @@ mod tests {
             &core_node("cn-robot-7"),
         )
         .expect("a single-machine launcher is trivially local");
-        assert!(wired.is_empty());
+        assert!(wired.machines.is_empty());
     }
 
     #[test]
@@ -828,8 +828,38 @@ mod tests {
             &core_node("cn-robot-7"),
         )
         .expect("a full wiring");
-        assert_eq!(wired["cloud_inference"].as_str(), "cn-atlas-h100");
-        assert_eq!(wired["robot_onboard"].as_str(), "cn-robot-7");
+        assert_eq!(wired.machines["cloud_inference"].as_str(), "cn-atlas-h100");
+        assert_eq!(wired.machines["robot_onboard"].as_str(), "cn-robot-7");
+    }
+
+    #[test]
+    fn only_an_unplaced_optional_link_defaults_to_the_coordinator() {
+        let links: Vec<CoreNodeLink> =
+            json5::from_str(r#"["robot", { optional: "sim" }, { optional: "recorder" }]"#).unwrap();
+        let coordinator = core_node("cn-desk");
+        let wire = |spec| wire_core_node_links(&spec, &links, &no_copies(), &coordinator);
+        let wired = wire(places(&[("robot", "cn-arm"), ("sim", "cn-gpu")])).unwrap();
+        assert_eq!(wired.defaulted, ["recorder"]);
+        assert_eq!(wired.machines["robot"].as_str(), "cn-arm");
+        assert_eq!(wired.machines["sim"].as_str(), "cn-gpu");
+        assert_eq!(wired.machines["recorder"], coordinator);
+
+        let explicit = wire(places(&[
+            ("robot", "self"),
+            ("sim", "self"),
+            ("recorder", "cn-log"),
+        ]))
+        .unwrap();
+        assert!(explicit.defaulted.is_empty());
+        assert_eq!(explicit.machines["sim"], coordinator);
+        assert!(wire(PlacementSpec::Local).unwrap().defaulted.is_empty());
+
+        let error = wire(places(&[])).unwrap_err();
+        assert!(error.contains("`robot`"), "{error}");
+        assert!(
+            !error.contains("`sim`") && !error.contains("`recorder`"),
+            "{error}"
+        );
     }
 
     /// A launcher describes a topology; refusing a partial wiring is what

@@ -689,7 +689,7 @@ impl PreparedLauncher {
             copy_adjustments: Vec::new(),
             selection: selection.clone(),
         };
-        let mut expanded = expand_unit(&unit, &self.launcher.core_nodes)?;
+        let mut expanded = expand_unit(&unit, &self.label, &self.launcher.core_nodes)?;
         expanded.skipped.extend(in_copies);
         Ok(expanded)
     }

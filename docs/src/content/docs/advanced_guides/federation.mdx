@@ -113,8 +113,9 @@ and your own rack tomorrow, and nobody edits the launcher to redeploy it.
 
 Rules, all checked before anything starts:
 
-- Every declared link must be wired exactly once. A partial wiring is refused
-  rather than silently collapsing half the topology onto the coordinator.
+- Wire each required link exactly once. A link declared as
+  `{ optional: "recorder" }` runs its instances on the coordinator when
+  you omit `--place recorder@<core-node>`.
 - `--place` may only name links the launcher declares, and the
   [copies](#adding-copies) the launcher file lists, by name. A listed copy
   that no `--place` names runs on the coordinator. A copy that `--join`

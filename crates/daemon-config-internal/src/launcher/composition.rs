@@ -20,7 +20,8 @@ use super::argument_variables::ArgumentVariables;
 use super::compose::COPY_PLACEMENT;
 use super::launch_variables::LaunchVariables;
 use super::types::{
-    Deployment, EACH_TARGET_ONCE, FrameworkOverrides, LauncherFramework, LinkValue,
+    CoreNodeLink, Deployment, EACH_TARGET_ONCE, FrameworkOverrides, LauncherFramework, LinkValue,
+    validate_core_node_links,
 };
 use config::{
     AnyType,
@@ -240,7 +241,7 @@ pub struct Fragment {
     /// inline option included. Naming anything else is refused
     /// where the fragment is read.
     pub adjustments: Vec<Adjustment>,
-    pub core_nodes: Vec<String>,
+    pub core_nodes: Vec<CoreNodeLink>,
     /// The clock domains this fragment declares. A selected fragment
     /// contributes them to the launch; an unselected one contributes nothing.
     pub framework: LauncherFramework,
@@ -253,12 +254,13 @@ struct RawFragment {
     components: Vec<ComponentAxis>,
     constraints: Vec<SelectionConstraint>,
     adjustments: Vec<Adjustment>,
-    core_nodes: Vec<String>,
+    core_nodes: Vec<CoreNodeLink>,
     framework: LauncherFramework,
 }
 
 impl Fragment {
     fn from_raw<E: de::Error>(raw: RawFragment, scope: AxisScope) -> Result<Self, E> {
+        validate_core_node_links(&raw.core_nodes).map_err(E::custom)?;
         validate_axes(&raw.components, scope).map_err(E::custom)?;
         validate_option_deployments(&raw.deployments.options, &raw.components)
             .map_err(E::custom)?;
@@ -404,7 +406,7 @@ impl<'de> Deserialize<'de> for LauncherFragment {
             #[serde(default, deserialize_with = "written")]
             adjustments: Option<Vec<WrittenAdjustment>>,
             #[serde(default)]
-            core_nodes: Vec<String>,
+            core_nodes: Vec<CoreNodeLink>,
             #[serde(default)]
             framework: LauncherFramework,
         }
@@ -1191,7 +1193,7 @@ struct RawOption {
     #[serde(default)]
     constraints: Vec<SelectionConstraint>,
     #[serde(default)]
-    core_nodes: Vec<String>,
+    core_nodes: Vec<CoreNodeLink>,
     #[serde(default)]
     framework: LauncherFramework,
     #[serde(default, deserialize_with = "written")]
@@ -1978,7 +1980,10 @@ mod tests {
         assert!(spec.files.is_empty());
         let body = spec.body.expect("an inline body");
         assert!(body.deployments.is_empty());
-        assert_eq!(body.core_nodes, ["cloud"]);
+        assert_eq!(
+            serde_json::to_value(body.core_nodes).unwrap(),
+            serde_json::json!(["cloud"])
+        );
     }
 
     #[test]
@@ -2011,8 +2016,8 @@ mod tests {
         .expect("files beside a body parse");
         assert_eq!(spec.files, ["fragments/relays.json5"]);
         assert_eq!(
-            spec.body.expect("the body beside the files").core_nodes,
-            ["edge"]
+            serde_json::to_value(spec.body.expect("the body beside the files").core_nodes).unwrap(),
+            serde_json::json!(["edge"])
         );
     }
 

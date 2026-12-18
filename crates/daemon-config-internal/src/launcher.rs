@@ -50,7 +50,7 @@ pub use pairings::{
 pub use parse::PeppyLauncherParser;
 pub use restart::{instance_restart, resolve_restart, restart_request_of};
 pub use types::{
-    Deployment, DeploymentInstance, DeploymentSource, FrameworkOverrides, LinkTargets, LinkValue,
-    PeppyLauncher, Placements, Selection, VacantReason, WALL_CLOCK, participant_vacancies,
-    split_link_target,
+    CoreNodeLink, Deployment, DeploymentInstance, DeploymentSource, FrameworkOverrides,
+    LinkTargets, LinkValue, PeppyLauncher, Placements, Selection, VacantReason, WALL_CLOCK,
+    participant_vacancies, split_link_target,
 };

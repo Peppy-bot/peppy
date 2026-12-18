@@ -180,7 +180,7 @@ fn one_two_and_six_robots_share_the_engine_and_keep_their_own_wiring() {
             commander.links["arms"].selection().unwrap().targets(),
             &[format!("{robot}_arm_inst"), "engine_inst".to_owned()]
         );
-        assert!(flat.core_nodes.iter().any(|link| link == robot));
+        assert!(flat.core_nodes.iter().any(|link| link.name() == *robot));
     }
 }
 
@@ -4219,7 +4219,7 @@ fn a_copy_of_parts_alone_keeps_its_name_link() {
             .launcher
             .core_nodes
             .iter()
-            .any(|link| link == "alpha")
+            .any(|link| link.name() == "alpha")
     );
 }
 

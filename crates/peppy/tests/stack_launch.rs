@@ -3384,7 +3384,7 @@ async fn stack_launch_flattens_a_composed_launcher() {
         format!(
             r#"{{
                 source: {{ name: "{node_name}:{node_tag}" }},
-                instances: [{{ instance_id: "{instance_id}" }}]
+                instances: [{{ instance_id: "{instance_id}", core_node: "worker" }}]
             }}"#
         )
     };
@@ -3392,6 +3392,7 @@ async fn stack_launch_flattens_a_composed_launcher() {
         r#"{{
             peppy_schema: "launcher/v1",
             description: ["A test launcher."],
+            core_nodes: [{{ optional: "worker" }}],
             components: [
                 {{
                     name: "backend",
@@ -3437,6 +3438,13 @@ async fn stack_launch_flattens_a_composed_launcher() {
     assert!(
         logs.contains("components: backend=beta  extras=on"),
         "the coordinator's echo of the full resolution should reach the CLI: {logs}"
+    );
+
+    assert!(
+        logs.contains(&format!(
+            "Optional core node link `worker` defaults to coordinator `{core_node_name}`"
+        )),
+        "{logs}"
     );
 
     let graph = stack_graph(
@@ -3630,9 +3638,10 @@ fn stack_resolve_prints_the_flat_launcher_and_report() {
         dir.path().join("fragments/recorder.json5"),
         r#"{
             peppy_schema: "launcher_fragment/v1",
+            core_nodes: [{ optional: "recorder_host" }],
             deployments: [
                 { source: { name: "recorder", tag: "v1" },
-                  instances: [{ instance_id: "recorder_inst" }] },
+                  instances: [{ instance_id: "recorder_inst", core_node: "recorder_host" }] },
             ],
         }"#,
     )
@@ -3689,6 +3698,12 @@ fn stack_resolve_prints_the_flat_launcher_and_report() {
     assert!(
         document.contains("\"launcher/v1\""),
         "the document still declares the launcher schema: {document}"
+    );
+
+    let flat: serde_json::Value = json5::from_str(&document).unwrap();
+    assert_eq!(
+        flat["core_nodes"],
+        serde_json::json!([{"optional": "recorder_host"}])
     );
 
     let report_text = report.join("\n");

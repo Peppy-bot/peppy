@@ -702,10 +702,21 @@ placeholders to real hardware at launch time. Producer links, pairings, and
 observations all work across the boundary, and consumers still start after their
 producers. See [Federation](/advanced_guides/federation/).
 
-Every placeholder the launcher declares must be bound with `--place`; a launch
-that leaves one unwired is refused. The escape hatch is
-`peppy stack launch --local`, which ignores the launcher's placements and runs
-every instance on the daemon you launched from. `--local` and `--place` are
+A plain name in `core_nodes` requires a placement. To run an instance on the
+coordinator unless you place it elsewhere, declare its link as
+`core_nodes: [{ optional: "recorder" }]` and set `core_node: "recorder"` on the
+instance. With `--place recorder@cn-storage-box`, the instance runs on the
+daemon named `cn-storage-box`. Without that flag, the launch reports the link
+and the coordinator it defaults to.
+
+You can mix both forms in one launcher or fragment. For example,
+`core_nodes: ["robot", { optional: "recorder" }]` still requires a placement
+for `robot`. If the launcher and its selected fragments declare the same
+link, they must agree on whether it is optional. `peppy stack resolve`
+preserves that choice in the flat launcher.
+
+Use `peppy stack launch --local` to run every instance on the coordinator.
+`--local` and `--place` are
 mutually exclusive, and under `--local` no `--join` and no `--with` word names
 a machine. A [copy](#copies) runs where it is named, and each part of it where
 the word that selects it says.

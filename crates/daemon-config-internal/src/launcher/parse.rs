@@ -278,7 +278,10 @@ mod tests {
             r#", core_node: "robot_onboard""#,
         ))
         .expect("valid launcher");
-        assert_eq!(launcher.core_nodes, ["robot_onboard", "cloud_inference"]);
+        assert_eq!(
+            serde_json::to_value(launcher.core_nodes).unwrap(),
+            serde_json::json!(["robot_onboard", "cloud_inference"])
+        );
         assert_eq!(
             launcher.deployments[0].instances[0].core_node.as_deref(),
             Some("robot_onboard")
@@ -296,7 +299,7 @@ mod tests {
 
     /// A launcher may declare links and place nothing on them. That is the
     /// half-migrated state an author passes through, and it is not an error:
-    /// every declared link still has to be wired at launch.
+    /// every required link still has to be wired at launch.
     #[test]
     fn declaring_links_without_placing_anything_parses() {
         let launcher = parse_launcher(&split_compute(
@@ -325,6 +328,22 @@ mod tests {
         assert!(error.contains("typo_onboard"), "got: {error}");
         assert!(error.contains("`robot_onboard`"), "got: {error}");
         assert!(error.contains("`cloud_inference`"), "got: {error}");
+    }
+
+    #[test]
+    fn optional_links_use_the_same_name_rules_as_required_links() {
+        for links in [
+            r#"{optional: ""}"#,
+            r#"{optional: "self"}"#,
+            r#"{optional: "bad@name"}"#,
+            r#"{optional: "sim", ignored: true}"#,
+            "{optional: true}",
+            r#"{optional: "sim"}, "sim""#,
+            r#"{optional: "sim"}, {optional: "sim"}"#,
+        ] {
+            let input = split_compute(&format!("core_nodes: [{links}],"), "");
+            assert!(parse_launcher(&input).is_err(), "{links}");
+        }
     }
 
     #[test]
