@@ -541,7 +541,7 @@ mod tests {
     use super::*;
 
     fn format(text: &str) -> MessageFormat {
-        serde_json5::from_str(text).expect("valid format")
+        json5::from_str(text).expect("valid format")
     }
 
     #[test]

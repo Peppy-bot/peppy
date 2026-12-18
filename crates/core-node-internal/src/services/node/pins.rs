@@ -621,7 +621,7 @@ pub(crate) fn decode_pins(pins_json5: &[String]) -> Result<Vec<PinnedItem>, Stri
         .iter()
         .enumerate()
         .map(|(index, raw)| {
-            serde_json5::from_str::<PinnedItem>(raw)
+            json5::from_str::<PinnedItem>(raw)
                 .map_err(|e| format!("pin #{index} is not decodable: {e}"))
         })
         .collect()
@@ -631,7 +631,7 @@ pub(crate) fn decode_pins(pins_json5: &[String]) -> Result<Vec<PinnedItem>, Stri
 pub(crate) fn encode_pins(pins: &[PinnedItem]) -> Result<Vec<String>, String> {
     pins.iter()
         .map(|pin| {
-            serde_json5::to_string(pin)
+            json5::to_string(pin)
                 .map_err(|e| format!("could not encode the pin for {}: {e}", pin.label()))
         })
         .collect()
@@ -775,7 +775,7 @@ mod tests {
     fn the_documents_of_a_manifest_are_read_once_each_in_manifest_order() {
         let dir = tempfile::tempdir().expect("temp dir");
         let peppy_dirs = PeppyDirs::new(dir.path());
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{
                 name: "arm",
                 tag: "v1",
@@ -824,7 +824,7 @@ mod tests {
     #[test]
     fn the_documents_of_a_manifest_refuse_a_document_with_no_pin() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let manifest: Manifest = serde_json5::from_str(
+        let manifest: Manifest = json5::from_str(
             r#"{ name: "arm", tag: "v1", description: ["A test node."], implements: [{ name: "limb_motion", tag: "v1", link_id: "arm" }] }"#,
         )
         .expect("the manifest parses");
@@ -854,9 +854,8 @@ mod tests {
             kind: PinKind::Contract,
             ..pairing.clone()
         };
-        let manifest = |json5: &str| -> Manifest {
-            serde_json5::from_str(json5).expect("the manifest parses")
-        };
+        let manifest =
+            |json5: &str| -> Manifest { json5::from_str(json5).expect("the manifest parses") };
         let pairing_alone = manifest(
             r#"{ name: "arm", tag: "v1", description: ["A test node."], depends_on: { pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }] } }"#,
         );
@@ -895,9 +894,8 @@ mod tests {
         std::fs::create_dir_all(contract_cache.parent().expect("a cache dir"))
             .expect("create the cache dir");
         std::fs::write(&contract_cache, "not a cache {").expect("write the contract cache");
-        let manifest = |json5: &str| -> Manifest {
-            serde_json5::from_str(json5).expect("the manifest parses")
-        };
+        let manifest =
+            |json5: &str| -> Manifest { json5::from_str(json5).expect("the manifest parses") };
         let no_document = manifest(r#"{ name: "bare", tag: "v1", description: ["A test node."] }"#);
         let pairing_alone = manifest(
             r#"{ name: "arm", tag: "v1", description: ["A test node."], depends_on: { pairings: [{ name: "arm_link", tag: "v1", role: "arm", link_id: "controller" }] } }"#,

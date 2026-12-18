@@ -9,7 +9,7 @@ use crate::helpers::graph_query;
 /// The `brain` node, which consumes the `push_lidar_object` topic of
 /// `lidar:v1` over `link_id` `lidar`.
 fn brain_consuming_push_lidar_object() -> config::node::NodeConfig {
-    serde_json5::from_str(
+    json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -45,7 +45,7 @@ fn brain_consuming_push_lidar_object() -> config::node::NodeConfig {
 fn topic_dependency_resolved_when_dependency_added_first() {
     let brain_dependent = brain_consuming_push_lidar_object();
 
-    let lidar_dependency: config::node::NodeConfig = serde_json5::from_str(
+    let lidar_dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -146,7 +146,7 @@ fn topic_dependency_fails_when_topic_not_exposed_by_dependency() {
     let dependent = brain_consuming_push_lidar_object();
 
     // This node has the correct name but emits a different topic
-    let dependency_wrong_topic: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_wrong_topic: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -210,7 +210,7 @@ fn topic_dependency_fails_when_topic_not_exposed_by_dependency() {
 
 #[test]
 fn topic_dependency_fails_when_link_id_is_undeclared() {
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

@@ -296,7 +296,7 @@ mod tests {
     }
 
     fn declarations(json5: &str) -> EndpointDeclarations {
-        let config: config::node::NodeConfig = serde_json5::from_str(&format!(
+        let config: config::node::NodeConfig = json5::from_str(&format!(
             r#"{{
                 peppy_schema: "node/v1",
                 manifest: {{ name: "panel_node", tag: "v1", description: ["A test node."] }},

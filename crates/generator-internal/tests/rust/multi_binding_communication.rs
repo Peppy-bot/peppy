@@ -72,14 +72,13 @@ async fn one_or_more_slot_fans_in_topics_and_directs_services(
     // --- Consumer project: one `one_or_more` slot, consumed as a topic
     // and a service.
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let consumed_topic: ConsumedTopic = serde_json5::from_str(MULTI_SUBSCRIBED_TOPIC).unwrap();
-    let topic_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_TOPIC_FORMAT_EXAMPLE).unwrap();
-    let consumed_service: ConsumedService = serde_json5::from_str(MULTI_CONSUMED_SERVICE).unwrap();
+    let consumed_topic: ConsumedTopic = json5::from_str(MULTI_SUBSCRIBED_TOPIC).unwrap();
+    let topic_format: MessageFormat = json5::from_str(SUBSCRIBED_TOPIC_FORMAT_EXAMPLE).unwrap();
+    let consumed_service: ConsumedService = json5::from_str(MULTI_CONSUMED_SERVICE).unwrap();
     let service_request_format: MessageFormat =
-        serde_json5::from_str(CONSUMED_SERVICE_REQUEST_FORMAT).unwrap();
+        json5::from_str(CONSUMED_SERVICE_REQUEST_FORMAT).unwrap();
     let service_response_format: MessageFormat =
-        serde_json5::from_str(crate::helpers::CONSUMED_SERVICE_RESPONSE_FORMAT_EXAMPLE).unwrap();
+        json5::from_str(crate::helpers::CONSUMED_SERVICE_RESPONSE_FORMAT_EXAMPLE).unwrap();
 
     let dependency = generator::DependencyContext::native(
         UVC_CAMERA_NODE_NAME,
@@ -214,9 +213,8 @@ fn main() -> Result<()> {
     // `enable_camera`; compiled once, spawned twice as `front_camera` and
     // `rear_camera`.
     let temp_dir_camera = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let emitted_topic: NativeEmittedTopic = serde_json5::from_str(EMITTED_TOPIC_EXAMPLE).unwrap();
-    let exposed_service: NativeExposedService =
-        serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+    let emitted_topic: NativeEmittedTopic = json5::from_str(EMITTED_TOPIC_EXAMPLE).unwrap();
+    let exposed_service: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
     let user_node_camera = generate_node_project::<generator::RustGenerator>(
         &temp_dir_camera,
         STUB_NODE_CONFIG,

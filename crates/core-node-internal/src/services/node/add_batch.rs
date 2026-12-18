@@ -73,8 +73,7 @@ pub(crate) async fn run_pinned_add(
 
     let (nodes, doc_pins_json5) = match &goal.source {
         NodeSource::Pinned { pin_json5 } => {
-            let root: daemon_config::repository::PinnedItem = match serde_json5::from_str(pin_json5)
-            {
+            let root: daemon_config::repository::PinnedItem = match json5::from_str(pin_json5) {
                 Ok(pin) => pin,
                 Err(e) => {
                     return fail(

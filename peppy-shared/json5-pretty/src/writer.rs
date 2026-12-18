@@ -79,9 +79,6 @@ fn write_key(out: &mut String, key: &str) {
     }
 }
 
-/// `s` as a quoted string. The line and paragraph separators (U+2028 and
-/// U+2029) are escaped as well: JSON5 parsers that follow ECMAScript 5,
-/// `serde_json5` among them, refuse them raw inside a string.
 fn write_string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -156,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_via_serde_json5() {
+    fn round_trips_via_json5() {
         let v = json!([
             {
                 "node_name": "openarm01_arm",
@@ -165,12 +162,12 @@ mod tests {
             }
         ]);
         let s = to_string_pretty(&v).unwrap();
-        let parsed: serde_json::Value = serde_json5::from_str(&s).unwrap();
+        let parsed: serde_json::Value = json5::from_str(&s).unwrap();
         assert_eq!(parsed, v);
     }
 
     /// A string with a line or a paragraph separator is written escaped,
-    /// and `serde_json5` reads it back as it was.
+    /// and `json5` reads it back as it was.
     #[test]
     fn escapes_the_line_and_paragraph_separators() {
         let v = json!({ "description": "One\u{2028}line, one\u{2029}paragraph." });
@@ -179,7 +176,7 @@ mod tests {
             s.contains(r#"description: "One\u2028line, one\u2029paragraph.""#),
             "got: {s}"
         );
-        let parsed: serde_json::Value = serde_json5::from_str(&s).unwrap();
+        let parsed: serde_json::Value = json5::from_str(&s).unwrap();
         assert_eq!(parsed, v);
     }
 

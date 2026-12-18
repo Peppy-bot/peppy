@@ -174,7 +174,7 @@ mod tests {
             paragraphs,
             ["A camera on a desk.", "It needs a USB camera."]
         );
-        let text = serde_json5::to_string(&launcher).expect("serialize");
+        let text = json5::to_string(&launcher).expect("serialize");
         let again = PeppyLauncherParser::from_content(&text).expect("re-parse");
         assert_eq!(again.description, launcher.description);
     }
@@ -254,7 +254,7 @@ mod tests {
     // ── Core node links (federation) ──────────────────────────────────────
 
     fn parse_launcher(body: &str) -> Result<crate::internal::launcher::PeppyLauncher, String> {
-        serde_json5::from_str(body).map_err(|e| e.to_string())
+        json5::from_str(body).map_err(|e| e.to_string())
     }
 
     fn split_compute(core_nodes: &str, placement: &str) -> String {

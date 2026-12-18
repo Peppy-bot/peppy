@@ -17,7 +17,8 @@ use super::expand::{
 use super::load::{LoadedFragment, LoadedOption, node_ids};
 use super::prepared::PreparedLauncher;
 use super::report::{
-    AppliedAdjustment, AppliedChange, SkippedAdjustment, render, render_option, transition,
+    AppliedAdjustment, AppliedChange, SkippedAdjustment, render, render_argument_change,
+    render_option, transition,
 };
 use super::select::{CopyOrigin, PartMachines, UnitSelection, resolve_copy};
 use config::runtime::{CopyName, CopyTag, CoreNodeName, Name, instance_id_in_copy};
@@ -801,9 +802,8 @@ pub(super) fn attach(
                 let old = running.arguments.get(key);
                 if old != Some(value) {
                     return Err(refusal(format!(
-                        "{field}: {} -> {}",
-                        render_option(old),
-                        render(value)
+                        "{field}: {}",
+                        render_argument_change(old, value)
                     )));
                 }
             }
@@ -1189,7 +1189,7 @@ pub(super) fn flat_document(
 /// validation (serialize, re-parse), so every whole-document check a
 /// hand-written file gets runs on the composed result too.
 pub(super) fn validate_flat(flat: &PeppyLauncher) -> Result<PeppyLauncher, CompositionError> {
-    let text = serde_json5::to_string(flat).map_err(|e| {
+    let text = json5::to_string(flat).map_err(|e| {
         CompositionError::FlatValidation(crate::error::Error::Serialize(e.to_string()))
     })?;
     Ok(super::super::parse::PeppyLauncherParser::from_content(

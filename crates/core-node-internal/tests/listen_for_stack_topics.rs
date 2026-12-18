@@ -961,7 +961,7 @@ async fn the_declared_rate_comes_from_the_launcher_then_the_node_then_the_contra
 
     // The launcher states a rate for a topic the node declares a rate for,
     // and one for a topic the node declares none for.
-    let launcher_rates: TopicRateOverrides = serde_json5::from_str(
+    let launcher_rates: TopicRateOverrides = json5::from_str(
         r#"[{ name: "diagnostics", rate_hz: 5 }, { name: "events", rate_hz: 50 }]"#,
     )
     .expect("the rates of the launcher");

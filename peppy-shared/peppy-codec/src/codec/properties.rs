@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const MAX_DISTANCE_FROM_LIMIT: i64 = 3;
 
 fn codec() -> MessageCodec {
-    let format: MessageFormat = serde_json5::from_str(
+    let format: MessageFormat = json5::from_str(
         r#"{ blob: "bytes", items: { $type: "array", $items: { $type: "object" } } }"#,
     )
     .expect("the format parses");

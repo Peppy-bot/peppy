@@ -325,15 +325,11 @@ fn a_copy_the_launch_starts_carries_the_names_in_the_flat_document() {
         .expect("composes");
     let brain = instance(&composed.launcher, "alpha_brain_inst");
     assert_eq!(names(brain), ["GEMINI_API_KEY"]);
-    let printed = serde_json5::to_string(&composed.launcher).expect("serializes");
-    assert!(
-        printed.contains(r#""env_from_launch":["GEMINI_API_KEY"]"#),
-        "{printed}"
-    );
+    let printed = json5::to_string(&composed.launcher).expect("serializes");
     let reparsed = PeppyLauncherParser::from_content(&printed).expect("the flat file parses");
     assert_eq!(
-        names(instance(&reparsed, "alpha_brain_inst")),
-        ["GEMINI_API_KEY"]
+        instance(&reparsed, "alpha_brain_inst").env_from_launch,
+        brain.env_from_launch
     );
 }
 
@@ -882,7 +878,7 @@ fn set_env_from_launch_with_an_any_of_replaces_the_list() {
         ),
         "{rendered}"
     );
-    let printed = serde_json5::to_string(&composed.launcher).expect("serializes");
+    let printed = json5::to_string(&composed.launcher).expect("serializes");
     let reparsed = PeppyLauncherParser::from_content(&printed).expect("the flat file parses");
     assert_eq!(
         instance(&reparsed, "alpha_brain_inst").env_from_launch,
@@ -1156,7 +1152,7 @@ fn set_env_from_launch_with_optional_variables_replaces_the_list() {
         ),
         "{rendered}"
     );
-    let printed = serde_json5::to_string(&composed.launcher).expect("serializes");
+    let printed = json5::to_string(&composed.launcher).expect("serializes");
     let reparsed = PeppyLauncherParser::from_content(&printed).expect("the flat file parses");
     assert_eq!(
         instance(&reparsed, "alpha_brain_inst").env_from_launch,

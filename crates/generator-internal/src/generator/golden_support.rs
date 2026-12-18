@@ -233,7 +233,7 @@ pub(crate) const PEER_TOPIC: &str = r#"
 "#;
 
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(example: &str) -> T {
-    serde_json5::from_str(example).unwrap()
+    json5::from_str(example).unwrap()
 }
 
 pub(crate) fn contract_origin(link_id: &str) -> ContractOrigin {

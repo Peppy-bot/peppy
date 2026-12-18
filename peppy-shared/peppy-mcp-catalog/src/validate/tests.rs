@@ -88,7 +88,7 @@ fn slot<M>(bound: &BoundMember<M>) -> &BundleContractPin {
 }
 
 fn fixture(contract_json5: &str) -> Fixture {
-    let document: ContractDocument = serde_json5::from_str(contract_json5).expect("fixture parses");
+    let document: ContractDocument = json5::from_str(contract_json5).expect("fixture parses");
     Fixture {
         sha256: ManifestFingerprint::of_bytes(contract_json5.as_bytes()),
         manifest: document.manifest,
@@ -107,7 +107,7 @@ fn sha_of(contract_json5: &str) -> String {
 }
 
 fn parse_exposure(exposure_json5: &str) -> McpExposure {
-    serde_json5::from_str(exposure_json5).expect("exposure parses")
+    json5::from_str(exposure_json5).expect("exposure parses")
 }
 
 /// The verdict of validating `exposure_json5` against the `contracts`

@@ -307,7 +307,7 @@ mod tests {
     use super::*;
 
     fn parse(written: &str) -> Result<RateHz, String> {
-        serde_json5::from_str(written).map_err(|error| error.to_string())
+        json5::from_str(written).map_err(|error| error.to_string())
     }
 
     fn rate(hz: f64) -> RateHz {
@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn each_rate_reads_back_from_json5() {
         for hz in [RateHz::MIN_HZ, 0.07, 29.97, 100.0, RateHz::MAX_HZ] {
-            let written = serde_json5::to_string(&rate(hz)).expect("a written rate");
+            let written = json5::to_string(&rate(hz)).expect("a written rate");
             assert_eq!(parse(&written), Ok(rate(hz)), "{written}");
         }
     }
@@ -475,7 +475,7 @@ mod tests {
     }
 
     fn parse_overrides(written: &str) -> Result<TopicRateOverrides, String> {
-        serde_json5::from_str(written).map_err(|error| error.to_string())
+        json5::from_str(written).map_err(|error| error.to_string())
     }
 
     #[test]

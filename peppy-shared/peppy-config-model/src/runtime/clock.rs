@@ -261,8 +261,8 @@ mod tests {
             ClockIncarnation::MAX,
         ] {
             let held = ClockIncarnation::try_from(value).expect("inside the range");
-            let text = serde_json5::to_string(&held).expect("serializes");
-            let back: ClockIncarnation = serde_json5::from_str(&text).expect("parses");
+            let text = json5::to_string(&held).expect("serializes");
+            let back: ClockIncarnation = json5::from_str(&text).expect("parses");
             assert_eq!(back, held, "lifetime changed in transit: {text}");
         }
     }
@@ -364,8 +364,8 @@ mod tests {
                 ProducerRef::new("cn-a", "sim_inst"),
             ),
         ] {
-            let text = serde_json5::to_string(&binding).expect("serializes");
-            let back: ClockBinding = serde_json5::from_str(&text).expect("parses");
+            let text = json5::to_string(&binding).expect("serializes");
+            let back: ClockBinding = json5::from_str(&text).expect("parses");
             assert_eq!(back, binding, "round trip of {text}");
         }
     }

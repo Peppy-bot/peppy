@@ -514,7 +514,7 @@ mod tests {
     use super::*;
 
     fn layout_of(format: &str) -> StructLayout {
-        let format: MessageFormat = serde_json5::from_str(format).expect("valid format");
+        let format: MessageFormat = json5::from_str(format).expect("valid format");
         StructLayout::of("layout_test", &format).expect("the compiler lays the format out")
     }
 
@@ -802,7 +802,7 @@ mod tests {
     /// struct `Message` declares the fields of `format`, and returns the
     /// refusal of the layout.
     fn refusal_against(schema: &str, format: &str) -> String {
-        let format: MessageFormat = serde_json5::from_str(format).expect("valid format");
+        let format: MessageFormat = json5::from_str(format).expect("valid format");
         let compiled = MessageSchema::from_text(schema)
             .compile()
             .expect("the hand-written schema compiles");

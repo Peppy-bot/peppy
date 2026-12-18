@@ -267,7 +267,7 @@ fn a_retaining_topic_reaches_its_mock_publisher_and_its_fixture_subscription() {
 fn an_emitted_topic_named_after_a_rust_keyword_shares_its_production_schema() {
     let mut generator = PythonGenerator::new();
     generator.set_node_identity("node", "v1");
-    let topic: NativeEmittedTopic = serde_json5::from_str(
+    let topic: NativeEmittedTopic = json5::from_str(
         r#"{ name: "loop", description: "A test member.", message_format: { x: "u8" } }"#,
     )
     .unwrap();
@@ -316,7 +316,7 @@ fn a_node_directory_with_a_combining_character_bakes_as_a_python_literal() {
 fn fully_defaulted_parameters_bake_a_nested_dict_literal() {
     let mut registry = TestGenRegistry::default();
     registry.record_node_identity("relay_node", "v1");
-    let parameters: config::ParameterSchema = serde_json5::from_str(
+    let parameters: config::ParameterSchema = json5::from_str(
         r#"{
             frame_rate: { $type: "u32", $default: 30 },
             calibration: {

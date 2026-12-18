@@ -676,7 +676,7 @@ impl McpServeSpec {
 
     /// Writes the spec atomically, so a reader never sees a partial file.
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        let content = serde_json5::to_string(self)
+        let content = json5::to_string(self)
             .map_err(|error| format!("cannot serialize the serve spec: {error}"))?;
         config::atomic_write::publish_atomic(path, |tmp| std::fs::write(tmp, &content))
             .map(|_| ())

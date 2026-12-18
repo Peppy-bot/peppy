@@ -304,10 +304,12 @@ mod tests {
     fn the_cached_descriptions_round_trip_through_the_cache_format() {
         let contract = PeppyContractParser::from_content(ARM).unwrap();
         let cached = CachedDescriptions::of_contract(&contract);
-        let text = serde_json5::to_string(&cached).unwrap();
-        assert!(text.contains(r#""kind":"service""#), "{text}");
-        assert!(text.contains(r#""side":"request""#), "{text}");
-        let again: CachedDescriptions = serde_json5::from_str(&text).unwrap();
+        let text = json5::to_string(&cached).unwrap();
+        let document: serde_json::Value = json5::from_str(&text).unwrap();
+        let service = &document["members"][1];
+        assert_eq!(service["kind"], "service");
+        assert_eq!(service["fields"][0]["side"], "request");
+        let again: CachedDescriptions = json5::from_str(&text).unwrap();
         assert_eq!(again, cached);
     }
 }

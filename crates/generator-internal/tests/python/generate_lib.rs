@@ -402,7 +402,7 @@ fn generate_peppygen_python_lib_emitted_and_consumed_topics() {
     fs::write(consumer_node_dir.join(NODE_CONFIG_FILE), consumer_config)
         .expect("failed to write consumer peppy.json5");
 
-    let consumed_topic: ConsumedTopic = serde_json5::from_str(&format!(
+    let consumed_topic: ConsumedTopic = json5::from_str(&format!(
         r#"{{
           link_id: "{EXPOSED_NODE_NAME}",
           name: "test_topic",
@@ -411,7 +411,7 @@ fn generate_peppygen_python_lib_emitted_and_consumed_topics() {
     .expect("failed to parse consumed topic");
 
     let consumed_format: MessageFormat =
-        serde_json5::from_str(r#"{ value: "u32" }"#).expect("failed to parse topic format");
+        json5::from_str(r#"{ value: "u32" }"#).expect("failed to parse topic format");
 
     let expected_interfaces = vec![DeploymentInterface::new(InterfaceVariant::ConsumedTopic {
         topic: consumed_topic,
@@ -514,7 +514,7 @@ fn generate_peppygen_python_lib_exposed_and_consumed_services() {
     fs::write(consumer_node_dir.join(NODE_CONFIG_FILE), consumer_config)
         .expect("failed to write consumer peppy.json5");
 
-    let consumed_service: ConsumedService = serde_json5::from_str(&format!(
+    let consumed_service: ConsumedService = json5::from_str(&format!(
         r#"{{
           link_id: "{EXPOSED_NODE_NAME}",
           name: "test_service",
@@ -523,9 +523,9 @@ fn generate_peppygen_python_lib_exposed_and_consumed_services() {
     .expect("failed to parse consumed service");
 
     let request_format: MessageFormat =
-        serde_json5::from_str(r#"{ input: "string" }"#).expect("failed to parse request format");
+        json5::from_str(r#"{ input: "string" }"#).expect("failed to parse request format");
     let response_format: MessageFormat =
-        serde_json5::from_str(r#"{ output: "string", success: "bool" }"#)
+        json5::from_str(r#"{ output: "string", success: "bool" }"#)
             .expect("failed to parse response format");
 
     let consumed_interfaces = vec![DeploymentInterface::new(
@@ -668,7 +668,7 @@ fn generate_peppygen_python_lib_exposed_and_consumed_actions() {
     fs::write(consumer_node_dir.join(NODE_CONFIG_FILE), consumer_config)
         .expect("failed to write consumer peppy.json5");
 
-    let consumed_action: ConsumedAction = serde_json5::from_str(&format!(
+    let consumed_action: ConsumedAction = json5::from_str(&format!(
         r#"{{
           link_id: "{EXPOSED_NODE_NAME}",
           name: "test_action",
@@ -677,16 +677,16 @@ fn generate_peppygen_python_lib_exposed_and_consumed_actions() {
     .expect("failed to parse consumed action");
 
     let goal_request_format: MessageFormat =
-        serde_json5::from_str(r#"{ value: "u32" }"#).expect("failed to parse goal request format");
+        json5::from_str(r#"{ value: "u32" }"#).expect("failed to parse goal request format");
     let feedback_format: MessageFormat =
-        serde_json5::from_str(r#"{ progress: "u8" }"#).expect("failed to parse feedback format");
-    let result_response_format: MessageFormat = serde_json5::from_str(r#"{ success: "bool" }"#)
-        .expect("failed to parse result response format");
+        json5::from_str(r#"{ progress: "u8" }"#).expect("failed to parse feedback format");
+    let result_response_format: MessageFormat =
+        json5::from_str(r#"{ success: "bool" }"#).expect("failed to parse result response format");
 
     let action_messages = ConsumedActionMessage {
         goal_request: Some(goal_request_format),
         goal_response: Some(
-            serde_json5::from_str(r#"{ accepted: "bool" }"#)
+            json5::from_str(r#"{ accepted: "bool" }"#)
                 .expect("failed to parse goal response format"),
         ),
         feedback: Some(feedback_format),
@@ -742,12 +742,12 @@ fn generate_peppygen_python_lib_renders_optional_accessor_for_a_zero_or_one_cont
     )
     .expect("failed to write consumer peppy.json5");
 
-    let consumed_topic: ConsumedTopic = serde_json5::from_str(&format!(
+    let consumed_topic: ConsumedTopic = json5::from_str(&format!(
         r#"{{ link_id: "{LINK_ID}", name: "video_stream" }}"#
     ))
     .expect("failed to parse consumed topic");
     let consumed_format: MessageFormat =
-        serde_json5::from_str(r#"{ width: "u32" }"#).expect("failed to parse topic format");
+        json5::from_str(r#"{ width: "u32" }"#).expect("failed to parse topic format");
 
     let interfaces = vec![DeploymentInterface::new(InterfaceVariant::ConsumedTopic {
         topic: consumed_topic,

@@ -1716,7 +1716,7 @@ pub mod hosted_brain {
 
     /// The `any_of`, parsed.
     pub fn any_of() -> LaunchVariables {
-        serde_json5::from_str(ANY_OF).expect("the any_of of the hosted brain parses")
+        json5::from_str(ANY_OF).expect("the any_of of the hosted brain parses")
     }
 
     /// The instance `id`, which takes the `any_of`.
@@ -1796,18 +1796,11 @@ mod tests {
     #[test]
     fn a_list_parses_each_name_once() {
         let parsed: LaunchVariables =
-            serde_json5::from_str(r#"["OPENROUTER_API_KEY", "GEMINI_API_KEY"]"#).unwrap();
-        assert_eq!(
-            parsed
-                .iter()
-                .map(LaunchVariable::as_str)
-                .collect::<Vec<_>>(),
-            ["GEMINI_API_KEY", "OPENROUTER_API_KEY"]
-        );
-        assert_eq!(
-            serde_json5::to_string(&parsed).unwrap(),
-            r#"["GEMINI_API_KEY","OPENROUTER_API_KEY"]"#
-        );
+            json5::from_str(r#"["OPENROUTER_API_KEY", "GEMINI_API_KEY"]"#).unwrap();
+        let expected = ["GEMINI_API_KEY", "OPENROUTER_API_KEY"];
+        assert_eq!(names(parsed.iter()), expected);
+        let written = json5::to_string(&parsed).unwrap();
+        assert_eq!(json5::from_str::<Vec<String>>(&written).unwrap(), expected);
         for (written, expected) in [
             (r#"["A", "B", "A"]"#, "names `A` two times"),
             (
@@ -1817,7 +1810,7 @@ mod tests {
             (r#"["LD_PRELOAD"]"#, "`LD_PRELOAD` is reserved"),
             (r#"["TMPDIR"]"#, "`TMPDIR` is never forwarded by the CLI"),
         ] {
-            let error = serde_json5::from_str::<LaunchVariables>(written)
+            let error = json5::from_str::<LaunchVariables>(written)
                 .expect_err(written)
                 .to_string();
             assert!(error.contains(expected), "{written}: {error}");
@@ -1828,9 +1821,9 @@ mod tests {
     /// list.
     #[test]
     fn two_lists_of_the_same_variables_in_another_order_are_equal() {
-        let ab: LaunchVariables = serde_json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
-        let ba: LaunchVariables = serde_json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
-        let a: LaunchVariables = serde_json5::from_str(r#"["A_KEY"]"#).unwrap();
+        let ab: LaunchVariables = json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
+        let ba: LaunchVariables = json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
+        let a: LaunchVariables = json5::from_str(r#"["A_KEY"]"#).unwrap();
         assert_eq!(ab, ba);
         assert_ne!(ab, a);
     }
@@ -1839,8 +1832,7 @@ mod tests {
     /// name order.
     #[test]
     fn every_variable_that_env_vars_also_gives_is_found() {
-        let list: LaunchVariables =
-            serde_json5::from_str(r#"["C_KEY", "A_KEY", "B_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["C_KEY", "A_KEY", "B_KEY"]"#).unwrap();
         let env_vars = BTreeMap::from([
             ("C_KEY".to_owned(), "c".to_owned()),
             ("A_KEY".to_owned(), "a".to_owned()),
@@ -2153,7 +2145,7 @@ mod tests {
     }
 
     fn parsed(written: &str) -> LaunchVariables {
-        serde_json5::from_str(written).expect(written)
+        json5::from_str(written).expect(written)
     }
 
     fn any_of(written: &str) -> LaunchVariables {
@@ -2208,9 +2200,10 @@ mod tests {
             assert_eq!(names(variables.iter()), every, "{written}");
             assert_eq!(variables.is_empty(), every.is_empty(), "{written}");
             assert!(variables.sets().is_empty(), "{written}");
+            let written_back = json5::to_string(&variables).unwrap();
             assert_eq!(
-                serde_json5::to_string(&variables).unwrap(),
-                shortest,
+                json5::from_str::<serde_json::Value>(&written_back).unwrap(),
+                json5::from_str::<serde_json::Value>(shortest).unwrap(),
                 "{written}"
             );
             assert_eq!(parsed(shortest), variables, "{written}");
@@ -2249,7 +2242,7 @@ mod tests {
                 "unknown field `all`",
             ),
         ] {
-            let error = serde_json5::from_str::<LaunchVariables>(written)
+            let error = json5::from_str::<LaunchVariables>(written)
                 .expect_err(written)
                 .to_string();
             assert!(error.contains(expected), "{written}: {error}");
@@ -2263,20 +2256,21 @@ mod tests {
     #[test]
     fn an_any_of_keeps_its_sets_in_order_and_writes_back_as_an_object() {
         let parsed = hosted_brain::any_of();
+        let expected = [
+            vec![hosted_brain::BASE, hosted_brain::API_KEY],
+            vec![hosted_brain::PROVIDER_KEY],
+        ];
         assert_eq!(
             parsed.sets().iter().map(names).collect::<Vec<_>>(),
-            [
-                vec!["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"],
-                vec!["GEMINI_API_KEY"],
-            ]
+            expected
+        );
+        let written = json5::to_string(&parsed).unwrap();
+        assert_eq!(
+            json5::from_str::<serde_json::Value>(&written).unwrap(),
+            serde_json::json!({ "any_of": expected })
         );
         assert_eq!(
-            serde_json5::to_string(&parsed).unwrap(),
-            r#"{"any_of":[["OPENAI_COMPATIBLE_API_BASE","OPENAI_COMPATIBLE_API_KEY"],["GEMINI_API_KEY"]]}"#
-        );
-        assert_eq!(
-            serde_json5::from_str::<LaunchVariables>(&serde_json5::to_string(&parsed).unwrap())
-                .unwrap(),
+            json5::from_str::<LaunchVariables>(&written).unwrap(),
             parsed
         );
         assert_eq!(
@@ -2289,7 +2283,7 @@ mod tests {
         );
         assert_eq!(parsed.required().count(), 0);
         assert!(!parsed.is_empty());
-        let list: LaunchVariables = serde_json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
         assert_eq!(names(list.required()), ["A_KEY", "B_KEY"]);
         assert!(list.sets().is_empty());
     }
@@ -2300,7 +2294,7 @@ mod tests {
     fn the_order_of_the_sets_is_part_of_an_any_of() {
         let first = any_of(r#"{ any_of: [["A_KEY"], ["B_KEY"]] }"#);
         let second = any_of(r#"{ any_of: [["B_KEY"], ["A_KEY"]] }"#);
-        let list: LaunchVariables = serde_json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
         assert_ne!(first, second);
         assert_ne!(first, list);
         assert_eq!(first, any_of(r#"{ any_of: [["A_KEY"], ["B_KEY"]] }"#));
@@ -2347,7 +2341,7 @@ mod tests {
                 shared(1, 3, "C_KEY"),
             ),
         ] {
-            let error = serde_json5::from_str::<LaunchVariables>(written)
+            let error = json5::from_str::<LaunchVariables>(written)
                 .expect_err(written)
                 .to_string();
             assert!(error.contains(&expected), "{written}: {error}");
@@ -2400,12 +2394,18 @@ mod tests {
                 r#"{ any_of: [["A_KEY"], ["B_KEY"]], optional: [] }"#,
                 "`any_of` stands beside `required` or `optional`",
             ),
-            (r#"{ any_of: null, optional: ["C_KEY"] }"#, "invalid type"),
+            (
+                r#"{ any_of: null, optional: ["C_KEY"] }"#,
+                "expected opening bracket",
+            ),
             (
                 r#"{ any_of: [["A_KEY"], ["B_KEY"]], required: null }"#,
-                "invalid type",
+                "expected opening bracket",
             ),
-            (r#"{ required: ["A_KEY"], optional: null }"#, "invalid type"),
+            (
+                r#"{ required: ["A_KEY"], optional: null }"#,
+                "expected opening bracket",
+            ),
             (
                 r"{}",
                 "the object has no key; write a list of variable names, or an object \
@@ -2413,7 +2413,7 @@ mod tests {
             ),
             (r#""A_KEY""#, "a list of variable names, or an object"),
         ] {
-            let error = serde_json5::from_str::<LaunchVariables>(written)
+            let error = json5::from_str::<LaunchVariables>(written)
                 .expect_err(written)
                 .to_string();
             assert!(error.contains(expected), "{written}: {error}");
@@ -2466,7 +2466,7 @@ mod tests {
             assert_eq!(taken(&brain, &values(held), &none), expected, "{held:?}");
             assert_eq!(taken(&brain, &none, &values(held)), expected, "{held:?}");
         }
-        let list: LaunchVariables = serde_json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
         assert_eq!(
             taken(&list, &values(&["A_KEY", "B_KEY", "C_KEY"]), &none),
             ["A_KEY", "B_KEY"]
@@ -2491,7 +2491,7 @@ mod tests {
     /// set comes from that one source.
     #[test]
     fn the_own_values_come_first_and_a_set_takes_its_values_from_one_source() {
-        let list: LaunchVariables = serde_json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
         assert_eq!(
             list.values_taken(
                 &with_values(&[("A_KEY", "own")]),
@@ -2582,7 +2582,7 @@ mod tests {
     /// and names an `any_of` set by set.
     #[test]
     fn a_message_names_a_list_and_each_set_of_an_any_of() {
-        let list: LaunchVariables = serde_json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["B_KEY", "A_KEY"]"#).unwrap();
         assert_eq!(list.describe(), "`A_KEY`, `B_KEY`");
         assert_eq!(
             parsed(r#"{ required: ["B_KEY"], optional: ["TOOL_KEY", "A_KEY"] }"#).describe(),
@@ -2817,7 +2817,7 @@ mod tests {
         );
         assert!(in_part(&["A_KEY", "B_KEY", "C_KEY", "D_KEY"]).is_empty());
         assert!(in_part(&[]).is_empty());
-        let list: LaunchVariables = serde_json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
+        let list: LaunchVariables = json5::from_str(r#"["A_KEY", "B_KEY"]"#).unwrap();
         assert!(list.sets_held_in_part(&values(&["A_KEY"])).is_empty());
     }
 
@@ -3034,7 +3034,7 @@ mod tests {
     #[test]
     fn a_variable_of_a_set_of_two_or_more_is_refused_outside_that_set() {
         let brain = any_of(r#"{ any_of: [["OTHER_KEY", "TOOL_KEY"], ["PROBE_KEY"]] }"#);
-        let tool: LaunchVariables = serde_json5::from_str(r#"["TOOL_KEY"]"#).unwrap();
+        let tool: LaunchVariables = json5::from_str(r#"["TOOL_KEY"]"#).unwrap();
         let refusal = |written: &[WrittenLaunchVariables<'_>]| {
             refuse_variables_outside_their_set(written)
                 .expect_err("a variable outside its set")
@@ -3157,7 +3157,7 @@ mod tests {
             r#"{ any_of: [["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"], ["OPENROUTER_API_KEY"]] }"#,
         );
         let provider_key_list: LaunchVariables =
-            serde_json5::from_str(r#"["GEMINI_API_KEY", "TOOL_KEY"]"#).unwrap();
+            json5::from_str(r#"["GEMINI_API_KEY", "TOOL_KEY"]"#).unwrap();
         let provider_key_set = any_of(r#"{ any_of: [["GEMINI_API_KEY"], ["TOOL_KEY"]] }"#);
         refuse_variables_outside_their_set(&[
             entry("alpha_brain_inst", &brain),

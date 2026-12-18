@@ -318,7 +318,7 @@ if __name__ == "__main__":
         .expect("exposed action present in producer config");
 
     let consumed_action_messages = ConsumedActionMessage::from(&exposed_action);
-    let consumed_action: ConsumedAction = serde_json5::from_str(&format!(
+    let consumed_action: ConsumedAction = json5::from_str(&format!(
         r#"{{ link_id: "{PRODUCER_NODE_NAME}", name: "{ACTION_NAME}" }}"#
     ))
     .unwrap();
@@ -580,7 +580,7 @@ if __name__ == "__main__":
         .cloned()
         .expect("exposed service present in producer config");
 
-    let consumed_service: ConsumedService = serde_json5::from_str(&format!(
+    let consumed_service: ConsumedService = json5::from_str(&format!(
         r#"{{ link_id: "{PRODUCER_NODE_NAME}", name: "{SERVICE_NAME}" }}"#
     ))
     .unwrap();
@@ -838,7 +838,7 @@ if __name__ == "__main__":
         .cloned()
         .expect("emitted topic present in producer config");
 
-    let consumed_topic: ConsumedTopic = serde_json5::from_str(&format!(
+    let consumed_topic: ConsumedTopic = json5::from_str(&format!(
         r#"{{ link_id: "{PRODUCER_NODE_NAME}", name: "{TOPIC_NAME}" }}"#
     ))
     .unwrap();

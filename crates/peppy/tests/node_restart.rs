@@ -1125,7 +1125,7 @@ fn dumping_run_cmd(pidfile: &Path, dumps: &Path) -> Vec<String> {
 /// The runtime config the process `pid` copied under `dumps`.
 fn dumped_config(dumps: &Path, pid: u32) -> serde_json::Value {
     poll_file(&dumps.join(format!("{pid}.json5")), |text| {
-        serde_json5::from_str(text).ok()
+        json5::from_str(text).ok()
     })
 }
 

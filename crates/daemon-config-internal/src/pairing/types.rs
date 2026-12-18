@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn parses_arm_link_example() {
-        let parsed: PeppyPairing = serde_json5::from_str(ARM_LINK).expect("arm_link should parse");
+        let parsed: PeppyPairing = json5::from_str(ARM_LINK).expect("arm_link should parse");
         assert_eq!(parsed.peppy_schema, PeppySchema::PairingV1);
         assert_eq!(parsed.manifest.name.as_str(), "arm_link");
         assert_eq!(parsed.manifest.tag, "v1");
@@ -279,7 +279,7 @@ mod tests {
                 { emitted_by: "sender", name: "samples", description: "A test topic." }
             ]
         }"#;
-        let parsed: PeppyPairing = serde_json5::from_str(json5).expect("should parse");
+        let parsed: PeppyPairing = json5::from_str(json5).expect("should parse");
         assert!(parsed.topics.iter().all(|t| t.emitted_by == "sender"));
     }
 
@@ -293,9 +293,8 @@ mod tests {
                 { emitted_by: "sender", name: "samples", description: "A test topic.", retention: { latest: 1 } }
             ]
         }"#;
-        let err =
-            serde_json5::from_str::<PeppyPairing>(json5).expect_err("pairing topics are live only");
-        serde_json5::from_str::<PeppyPairing>(&json5.replace("{ latest: 1 }", "null"))
+        let err = json5::from_str::<PeppyPairing>(json5).expect_err("pairing topics are live only");
+        json5::from_str::<PeppyPairing>(&json5.replace("{ latest: 1 }", "null"))
             .expect_err("a null is a present key");
         assert!(
             err.to_string().contains(
@@ -316,7 +315,7 @@ mod tests {
                 { emitted_by: "leader", name: "command", description: "A test topic." }
             ]
         }"#;
-        let pairing: PeppyPairing = serde_json5::from_str(json5).expect("should parse");
+        let pairing: PeppyPairing = json5::from_str(json5).expect("should parse");
         let rates: Vec<(&str, Option<f64>)> = pairing
             .topics
             .iter()
@@ -331,9 +330,9 @@ mod tests {
             Some(TopicRate::Hz(RateHz::new(100.0).unwrap()))
         );
         assert_eq!(pairing.topics[1].as_native().rate_hz, None);
-        let written = serde_json5::to_string(&pairing).expect("should serialize");
+        let written = json5::to_string(&pairing).expect("should serialize");
         assert_eq!(written.matches("rate_hz").count(), 1, "{written}");
-        let again: PeppyPairing = serde_json5::from_str(&written).expect("should parse again");
+        let again: PeppyPairing = json5::from_str(&written).expect("should parse again");
         assert_eq!(again, pairing);
     }
 
@@ -351,7 +350,7 @@ mod tests {
                 ]
             }}"#
             );
-            let error = serde_json5::from_str::<PeppyPairing>(&json5)
+            let error = json5::from_str::<PeppyPairing>(&json5)
                 .expect_err(rate)
                 .to_string();
             assert!(error.contains("a rate"), "{rate}: {error}");
@@ -366,8 +365,7 @@ mod tests {
             roles: ["a", "b"],
             topics: [{ emitted_by: "a", name: "t" }]
         }"#;
-        let err =
-            serde_json5::from_str::<PeppyPairing>(json5).expect_err("contract/v1 must be rejected");
+        let err = json5::from_str::<PeppyPairing>(json5).expect_err("contract/v1 must be rejected");
         assert!(err.to_string().contains("pairing/v1"), "error: {err}");
     }
 
@@ -407,7 +405,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_pairing_documents() {
-        serde_json5::from_str::<PeppyPairing>(&pairing_document(&VALID_PAIRING))
+        json5::from_str::<PeppyPairing>(&pairing_document(&VALID_PAIRING))
             .expect("the base document of the rejection cases parses");
 
         // (what, document fields, substrings the error must contain)
@@ -572,7 +570,7 @@ mod tests {
         ];
 
         for (what, fields, expected) in cases {
-            let err = serde_json5::from_str::<PeppyPairing>(&pairing_document(fields))
+            let err = json5::from_str::<PeppyPairing>(&pairing_document(fields))
                 .expect_err(&format!("{what}: the document must be rejected"));
             let message = err.to_string();
             for substring in *expected {
@@ -586,9 +584,9 @@ mod tests {
 
     #[test]
     fn round_trips_through_serde() {
-        let original: PeppyPairing = serde_json5::from_str(ARM_LINK).expect("parse");
-        let serialized = serde_json5::to_string(&original).expect("serialize");
-        let reparsed: PeppyPairing = serde_json5::from_str(&serialized).expect("re-parse");
+        let original: PeppyPairing = json5::from_str(ARM_LINK).expect("parse");
+        let serialized = json5::to_string(&original).expect("serialize");
+        let reparsed: PeppyPairing = json5::from_str(&serialized).expect("re-parse");
         assert_eq!(original, reparsed);
     }
 }

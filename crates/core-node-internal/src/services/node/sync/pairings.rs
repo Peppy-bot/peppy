@@ -597,11 +597,11 @@ mod tests {
     }
 
     fn manifest(json5: &str) -> config::node::Manifest {
-        serde_json5::from_str(json5).expect("manifest parses")
+        json5::from_str(json5).expect("manifest parses")
     }
 
     fn interfaces(json5: &str) -> config::node::Interfaces {
-        serde_json5::from_str(json5).expect("interfaces parse")
+        json5::from_str(json5).expect("interfaces parse")
     }
 
     /// A node playing the `arm` role of `arm_link/v1` on slot `controller`,

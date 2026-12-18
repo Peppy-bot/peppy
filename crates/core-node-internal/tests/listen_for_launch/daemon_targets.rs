@@ -4,7 +4,9 @@
 
 use super::copies::{execute, fleet_launch, participant_request, robot_goal};
 use super::*;
-use core_node_api::encoding::{PlacementSpec, StackListRequest};
+use core_node_api::encoding::{
+    InterfaceKind, PlacementSpec, StackLinksRequest, StackListRequest, TopicOwnerKind,
+};
 
 /// A launch of the launcher at `path`, under the id `launch_id`, with every
 /// core node link of the launcher on this machine.
@@ -146,6 +148,31 @@ async fn a_launch_binds_the_daemon_target_of_a_node_to_the_daemon() {
         "the director has no other slot: {:?}",
         director.slot_bindings
     );
+
+    let response = participant_request(&started, &StackLinksRequest::new()).await;
+    let expected = [
+        (InterfaceKind::Service, "list"),
+        (InterfaceKind::Service, "take"),
+        (InterfaceKind::Action, "lease"),
+    ];
+    assert_eq!(response.links.len(), expected.len());
+    for (kind, name) in expected {
+        assert!(
+            response
+                .links
+                .iter()
+                .any(|link| link.source.core_node == list.core_node
+                    && link.source.instance_id == director.instance_id
+                    && link.target == fleet[0]
+                    && link.kind == kind
+                    && link.name == name
+                    && link.owner_kind == TopicOwnerKind::Contract
+                    && link.owner_name == "robot_leases"
+                    && link.owner_tag == "v1"
+                    && link.link_id == "fleet"),
+            "{response:?}"
+        );
+    }
 }
 
 /// A launch refuses, before anything starts, a daemon target with no scope,

@@ -1,0 +1,30 @@
+<entry>
+  <title>v0.41.2</title>
+  <id>https://docs.peppy.bot/releases/v0-41-2/</id>
+  <updated>2026-12-17T00:00:00Z</updated>
+
+  <summary>Optional scalars on every type, shared launcher argument values, and message checks that name unknown fields by path.</summary>
+
+  <content type="html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;v0.41.2&lt;/h1&gt;
+    &lt;p&gt;&lt;em&gt;Optional scalars on every type, shared launcher argument values, and message checks that name unknown fields by path.&lt;/em&gt;&lt;/p&gt;
+    &lt;p&gt;&lt;small&gt;
+      Released on December 17, 2026
+    &lt;/small&gt;&lt;/p&gt;
+  &lt;/header&gt;
+&lt;h3&gt;Optional scalars on every field type&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Mark any field &lt;code&gt;$optional&lt;/code&gt;, including scalars (&lt;code&gt;bool&lt;/code&gt;, the integers, &lt;code&gt;f32&lt;/code&gt;, &lt;code&gt;f64&lt;/code&gt;) at any depth, so an absent value differs from a present zero and generated nodes carry it as an &lt;code&gt;Option&lt;/code&gt;/&lt;code&gt;Optional&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Shared launcher argument values&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Declare values in a &lt;code&gt;variables&lt;/code&gt; block of a launcher or fragment and pass &lt;code&gt;{ $var: "name" }&lt;/code&gt; as an argument value to share one literal across instances, with each file keeping its own names.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Stricter message validation&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;The codec, the generated clients and &lt;code&gt;peppy node call&lt;/code&gt; now reject unknown fields, non-objects, and a &lt;code&gt;null&lt;/code&gt; for an optional field, naming the offending field by its path such as &lt;code&gt;poses[1].heading&lt;/code&gt; and listing the valid fields.&lt;/li&gt;
+&lt;li&gt;A service or action member with no message format now accepts only the empty object &lt;code&gt;{}&lt;/code&gt; for its request or goal.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/article&gt;</content>
+</entry>

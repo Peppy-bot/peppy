@@ -1907,7 +1907,7 @@ mod tests {
     use super::*;
 
     fn parse_option(content: &str) -> Result<OptionSpec, String> {
-        serde_json5::from_str(content).map_err(|e| e.to_string())
+        json5::from_str(content).map_err(|e| e.to_string())
     }
 
     /// `null` is neither entries nor absence: the key reads as written.
@@ -1915,10 +1915,10 @@ mod tests {
     fn a_null_adjustments_or_fragments_key_is_refused() {
         let error = parse_option(r#"{ fragments: ["fragments/a.json5"], adjustments: null }"#)
             .expect_err("null names nothing");
-        assert!(error.contains("expected a sequence"), "got: {error}");
+        assert!(error.contains("expected opening bracket"), "got: {error}");
         let error =
             parse_option(r"{ fragments: null, deployments: [] }").expect_err("null names no file");
-        assert!(error.contains("expected a sequence"), "got: {error}");
+        assert!(error.contains("expected opening bracket"), "got: {error}");
     }
 
     /// An axis of a robot's option can carry the robot commander role,
@@ -2082,15 +2082,15 @@ mod tests {
             r#"{ fragments: ["fragments/a.json5"], core_nodes: ["edge"],
                 adjustments: [{ target: "x_inst", set_arguments: { fast: true } }] }"#,
         ] {
-            let spec = serde_json5::from_str::<OptionSpec>(written).expect("parses");
-            let reserialized = serde_json5::to_string(&spec).expect("serializes");
-            let reparsed = serde_json5::from_str::<OptionSpec>(&reserialized).expect("reparses");
+            let spec = json5::from_str::<OptionSpec>(written).expect("parses");
+            let reserialized = json5::to_string(&spec).expect("serializes");
+            let reparsed = json5::from_str::<OptionSpec>(&reserialized).expect("reparses");
             // Written the same way twice compares every body key, and the
             // three fields are compared against what was parsed, so a key the
             // serializer drops on both sides is still caught.
             assert_eq!(
                 reserialized,
-                serde_json5::to_string(&reparsed).expect("serializes"),
+                json5::to_string(&reparsed).expect("serializes"),
                 "round trip of {written}"
             );
             assert_eq!(spec.files, reparsed.files, "round trip of {written}");
@@ -2343,8 +2343,8 @@ mod tests {
                ]"#,
         )
         .unwrap();
-        let written = serde_json5::to_string(&fragment.body).unwrap();
-        let reparsed = serde_json5::from_str::<OptionSpec>(&written)
+        let written = json5::to_string(&fragment.body).unwrap();
+        let reparsed = json5::from_str::<OptionSpec>(&written)
             .unwrap()
             .body
             .expect("an inline body");
@@ -2358,7 +2358,7 @@ mod tests {
     // -- deployment entries ---------------------------------------------------
 
     fn parse_entries(list: &str) -> Result<DeploymentEntries, String> {
-        serde_json5::from_str(list).map_err(|e| e.to_string())
+        json5::from_str(list).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -2459,7 +2459,7 @@ mod tests {
 
     fn launcher_axes(body: &str) -> Result<Vec<ComponentAxis>, String> {
         let axes: Vec<ComponentAxis> =
-            serde_json5::from_str(&format!("[{body}]")).map_err(|e| e.to_string())?;
+            json5::from_str(&format!("[{body}]")).map_err(|e| e.to_string())?;
         validate_axes(&axes, AxisScope::Launcher).map(|()| axes)
     }
 
@@ -2546,9 +2546,9 @@ mod tests {
 
     fn deployed(axes: &str, entries: &str) -> Result<(), String> {
         let axes: Vec<ComponentAxis> =
-            serde_json5::from_str(&format!("[{axes}]")).map_err(|e| e.to_string())?;
+            json5::from_str(&format!("[{axes}]")).map_err(|e| e.to_string())?;
         let entries: DeploymentEntries =
-            serde_json5::from_str(&format!("[{entries}]")).map_err(|e| e.to_string())?;
+            json5::from_str(&format!("[{entries}]")).map_err(|e| e.to_string())?;
         validate_option_deployments(&entries.options, &axes)
     }
 
@@ -2614,7 +2614,7 @@ mod tests {
     /// Two axes shaped like the cases constraints exist for: a choice and an
     /// optional feature toggle.
     fn constraint_axes() -> Vec<ComponentAxis> {
-        serde_json5::from_str(
+        json5::from_str(
             r#"[
                 { name: "robot",
                   options: { real: { deployments: [] }, mujoco: { deployments: [] } } },
@@ -2627,7 +2627,7 @@ mod tests {
 
     fn one_constraint(body: &str) -> Result<(), String> {
         let constraints: Vec<SelectionConstraint> =
-            serde_json5::from_str(&format!("[{body}]")).map_err(|e| e.to_string())?;
+            json5::from_str(&format!("[{body}]")).map_err(|e| e.to_string())?;
         validate_launcher_constraints(&constraints, &constraint_axes())
     }
 
@@ -2801,7 +2801,7 @@ mod tests {
     // -- validate_adjustment ------------------------------------------------
 
     fn parse_adjustment(body: &str) -> Result<Adjustment, String> {
-        let adjustment: Adjustment = serde_json5::from_str(body).map_err(|e| e.to_string())?;
+        let adjustment: Adjustment = json5::from_str(body).map_err(|e| e.to_string())?;
         validate_adjustment(&adjustment, "a test fragment").map(|()| adjustment)
     }
 
@@ -2866,11 +2866,11 @@ mod tests {
     #[test]
     fn a_guard_naming_an_unknown_axis_is_refused() {
         let axes: Vec<ComponentAxis> =
-            serde_json5::from_str(r#"[{ name: "robot", options: { real: { deployments: [] } } }]"#)
+            json5::from_str(r#"[{ name: "robot", options: { real: { deployments: [] } } }]"#)
                 .expect("axes parse");
         let in_reach: Vec<&ComponentAxis> = axes.iter().collect();
         let error = validate_guard(
-            &serde_json5::from_str("{ commander: 'web' }").unwrap(),
+            &json5::from_str("{ commander: 'web' }").unwrap(),
             &in_reach,
             "a test fragment",
         )
@@ -2882,11 +2882,11 @@ mod tests {
     #[test]
     fn a_guard_naming_an_unknown_option_is_refused() {
         let axes: Vec<ComponentAxis> =
-            serde_json5::from_str(r#"[{ name: "robot", options: { real: { deployments: [] } } }]"#)
+            json5::from_str(r#"[{ name: "robot", options: { real: { deployments: [] } } }]"#)
                 .expect("axes parse");
         let in_reach: Vec<&ComponentAxis> = axes.iter().collect();
         let error = validate_guard(
-            &serde_json5::from_str("{ robot: 'sim' }").unwrap(),
+            &json5::from_str("{ robot: 'sim' }").unwrap(),
             &in_reach,
             "a test fragment",
         )
@@ -2898,24 +2898,23 @@ mod tests {
     fn condition_options_are_nonempty_distinct_names_and_round_trip() {
         for input in ["[]", "['real', 'real']", "['bad/name']", "[1]", "null"] {
             assert!(
-                serde_json5::from_str::<ConditionOptions>(input).is_err(),
+                json5::from_str::<ConditionOptions>(input).is_err(),
                 "{input}"
             );
         }
         for input in ["'real'", "['real']", "['sim', 'real']"] {
-            let options: ConditionOptions = serde_json5::from_str(input).unwrap();
+            let options: ConditionOptions = json5::from_str(input).unwrap();
             assert!(options.contains("real"));
-            let encoded = serde_json5::to_string(&options).unwrap();
+            let encoded = json5::to_string(&options).unwrap();
             assert_eq!(
-                serde_json5::from_str::<ConditionOptions>(&encoded).unwrap(),
+                json5::from_str::<ConditionOptions>(&encoded).unwrap(),
                 options
             );
         }
         let axes: Vec<ComponentAxis> =
-            serde_json5::from_str("[{ name: 'robot', options: { real: { deployments: [] } } }]")
-                .unwrap();
+            json5::from_str("[{ name: 'robot', options: { real: { deployments: [] } } }]").unwrap();
         let in_reach: Vec<&ComponentAxis> = axes.iter().collect();
-        let guard = serde_json5::from_str("{ robot: ['real', 'sim'] }").unwrap();
+        let guard = json5::from_str("{ robot: ['real', 'sim'] }").unwrap();
         assert!(
             validate_guard(&guard, &in_reach, "test")
                 .unwrap_err()

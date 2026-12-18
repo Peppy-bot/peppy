@@ -511,7 +511,7 @@ fn parsed_cache<E: RepoCacheEntry>(path: &Path, content: String) -> Result<Arc<V
     if let Some(entries) = kept.and_then(|entries| entries.downcast::<Vec<E>>().ok()) {
         return Ok(entries);
     }
-    let entries: Arc<Vec<E>> = Arc::new(serde_json5::from_str(&content).map_err(|e| {
+    let entries: Arc<Vec<E>> = Arc::new(json5::from_str(&content).map_err(|e| {
         core_node_api::Error::Decoding(format!(
             "the {} cache at {} does not parse: {e}. Run `peppy repo update` to rewrite it",
             E::KIND,
@@ -1784,7 +1784,7 @@ mod tests {
 
         let raw = std::fs::read_to_string(&path).expect("read launcher cache");
         let parsed: serde_json::Value =
-            serde_json5::from_str(&raw).expect("launcher cache should be valid JSON5");
+            json5::from_str(&raw).expect("launcher cache should be valid JSON5");
         let arr = parsed.as_array().expect("expected array");
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["launcher_name"], "openarm01_sim_teleop");
@@ -2220,7 +2220,7 @@ mod tests {
 
         let raw = std::fs::read_to_string(&path).expect("read contracts cache");
         let parsed: serde_json::Value =
-            serde_json5::from_str(&raw).expect("contracts cache should be valid JSON5");
+            json5::from_str(&raw).expect("contracts cache should be valid JSON5");
         let arr = parsed.as_array().expect("expected array");
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["contract_name"], "uvc_camera");

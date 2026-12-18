@@ -44,7 +44,7 @@ fn fixture_schemas_are_what_the_renderer_emits() {
     for name in &formats {
         let format_path = fixtures_dir().join(format!("{name}.json5"));
         let schema_path = fixtures_dir().join(format!("{name}.capnp"));
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             &std::fs::read_to_string(&format_path).expect("the fixture format is readable"),
         )
         .expect("the fixture format parses");

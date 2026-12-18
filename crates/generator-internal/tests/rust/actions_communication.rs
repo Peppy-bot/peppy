@@ -43,7 +43,7 @@ fn prepare_brain_consumer(
 ) -> NodeProject {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
-    let consumed_action: ConsumedAction = serde_json5::from_str(CONSUMED_ACTION_EXAMPLE).unwrap();
+    let consumed_action: ConsumedAction = json5::from_str(CONSUMED_ACTION_EXAMPLE).unwrap();
     let action_messages = consumed_move_arm_action_messages();
     let dir = generate_node_project::<generator::RustGenerator>(
         &temp_dir,
@@ -97,8 +97,7 @@ fn prepare_brain_exposer(
 ) -> NodeProject {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let dir = generate_node_project::<generator::RustGenerator>(
         &temp_dir,
         STUB_NODE_CONFIG,
@@ -314,8 +313,7 @@ fn main() -> Result<()> {
     // --- Exposer (server) project: ONE binary, spawned twice below.
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::RustGenerator>(
         &temp_dir_exposer,
         STUB_NODE_CONFIG,
@@ -1106,8 +1104,7 @@ fn main() -> Result<()> {
 fn a_native_provider_cannot_give_an_undeclared_kind() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let dir = generate_node_project::<generator::RustGenerator>(
         &temp_dir,
         STUB_NODE_CONFIG,
@@ -1783,7 +1780,7 @@ async fn actions_communication_via_contract_slot(
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
     let consumed_action: ConsumedAction =
-        serde_json5::from_str(CONSUMED_ACTION_CONTRACT_EXAMPLE).unwrap();
+        json5::from_str(CONSUMED_ACTION_CONTRACT_EXAMPLE).unwrap();
     let action_messages = consumed_move_arm_action_messages();
     let user_node_consumer = generate_node_project::<generator::RustGenerator>(
         &temp_dir_consumer,
@@ -1951,8 +1948,7 @@ fn main() -> Result<()> {
     // `manifest.implements`-shaped contract origin.
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let exposed_action: NativeExposedAction =
-        serde_json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
+    let exposed_action: NativeExposedAction = json5::from_str(EXPOSED_ACTION_EXAMPLE).unwrap();
     let user_node_exposer = generate_node_project::<generator::RustGenerator>(
         &temp_dir_exposer,
         STUB_NODE_CONFIG,
@@ -2128,14 +2124,13 @@ async fn actions_refined_producer_interoperates_with_generic_consumer() {
             .expect("failed to start honez router for test");
     let (router_host, router_port) = (instance.host.clone(), instance.port);
 
-    let contract_action: NativeExposedAction =
-        serde_json5::from_str(JOINTS_CONTRACT_ACTION).unwrap();
+    let contract_action: NativeExposedAction = json5::from_str(JOINTS_CONTRACT_ACTION).unwrap();
 
     // --- Consumer (client) project: the contract member as written.
     let temp_dir_consumer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for consumer project");
     let consumed_action: ConsumedAction =
-        serde_json5::from_str(r#"{ link_id: "arm", name: "move_arm_joints" }"#).unwrap();
+        json5::from_str(r#"{ link_id: "arm", name: "move_arm_joints" }"#).unwrap();
     let action_messages = ConsumedActionMessage::from(&contract_action);
     let user_node_consumer = generate_node_project::<generator::RustGenerator>(
         &temp_dir_consumer,
@@ -2265,8 +2260,7 @@ fn main() -> Result<()> {
     // `refine` block applied, under a `manifest.implements`-shaped origin.
     let temp_dir_exposer = TempDir::new_in(config_test_support::test_tmp_root())
         .expect("failed to create temp dir for exposer project");
-    let refinement: config::node::ActionRefinement =
-        serde_json5::from_str(JOINTS_REFINEMENT).unwrap();
+    let refinement: config::node::ActionRefinement = json5::from_str(JOINTS_REFINEMENT).unwrap();
     let exposed_action = refinement
         .apply(contract_action)
         .expect("the contract member admits both pins");

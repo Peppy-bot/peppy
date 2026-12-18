@@ -281,7 +281,7 @@ pub(super) fn missing_paths_in_template_order(completion: &Completion) -> Vec<St
 /// Expects `content` to already have parsed successfully as a `PeppyConfig`;
 /// malformed input simply returns `None` rather than guessing at splice points.
 pub(super) fn complete_config_content(content: &str) -> Option<Completion> {
-    let doc: Value = serde_json5::from_str(content).ok()?;
+    let doc: Value = json5::from_str(content).ok()?;
     let doc = doc.as_object()?;
 
     let mut missing: Vec<MissingEntry> = Vec::new();
@@ -365,7 +365,7 @@ pub(super) fn verify_completion(
     completed: &str,
     config: &super::PeppyConfig,
 ) -> bool {
-    let Ok(reparsed) = serde_json5::from_str::<super::PeppyConfig>(completed) else {
+    let Ok(reparsed) = json5::from_str::<super::PeppyConfig>(completed) else {
         return false;
     };
     if reparsed != *config {
@@ -379,10 +379,10 @@ pub(super) fn verify_completion(
     // The splice adds entries and changes no value of the user, so also require
     // every value of the original document to survive untouched in the
     // completed one, as written and not only as typed.
-    let Ok(original_doc) = serde_json5::from_str::<Value>(original) else {
+    let Ok(original_doc) = json5::from_str::<Value>(original) else {
         return false;
     };
-    let Ok(completed_doc) = serde_json5::from_str::<Value>(completed) else {
+    let Ok(completed_doc) = json5::from_str::<Value>(completed) else {
         return false;
     };
     every_value_preserved(&original_doc, &completed_doc)
@@ -514,11 +514,7 @@ fn scan_layout(content: &str) -> Option<DocumentLayout> {
                 }
             }
             ScanState::LineComment => {
-                // JSON5 terminates a line comment at any ECMAScript
-                // LineTerminator, not just LF; exiting only on '\n' would let
-                // code hide between a lone CR (or U+2028/U+2029) and the next
-                // LF, where serde_json5 sees it but this scanner would not.
-                if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                if json5::char::is_json5_line_terminator(c) {
                     state = ScanState::Code;
                 }
             }
@@ -698,7 +694,7 @@ mod tests {
     /// Parses completed content the way `load_or_create` would, so every test
     /// proves its splice result is real loadable config, not just plausible text.
     fn parse(content: &str) -> PeppyConfig {
-        serde_json5::from_str(content).expect("completed content must stay valid json5")
+        json5::from_str(content).expect("completed content must stay valid json5")
     }
 
     /// The template must be exactly the section table in order, or splices
@@ -802,8 +798,8 @@ mod tests {
     /// pins while `section_table_matches_config_struct` still passes.
     #[test]
     fn template_matches_config_struct() {
-        let template: Value = serde_json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE)
-            .expect("bundled template must parse");
+        let template: Value =
+            json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).expect("bundled template must parse");
         let mut template_paths = leaf_paths(&template);
         template_paths.sort();
 
@@ -903,7 +899,7 @@ mod tests {
             parse(&completed).honez,
             super::super::HonezConfig::External(_)
         );
-        let document: Value = serde_json5::from_str(&completed).unwrap();
+        let document: Value = json5::from_str(&completed).unwrap();
         assert_eq!(
             document["honez"],
             serde_json::json!({
@@ -911,7 +907,7 @@ mod tests {
             })
         );
 
-        let fully_spelled = serde_json5::to_string(&PeppyConfig {
+        let fully_spelled = json5::to_string(&PeppyConfig {
             honez: super::super::HonezConfig::External(super::super::ExternalHonezConfig {
                 endpoint: "tcp/router.internal:7448".to_string(),
             }),
@@ -1138,12 +1134,8 @@ mod tests {
         );
     }
 
-    /// JSON5 ends a `//` comment at any `LineTerminator` (LF, CR, U+2028,
-    /// U+2029). A scanner that only honors LF reads code that hides between a
-    /// lone CR and the next LF differently from `serde_json5`; two such comments
-    /// make it rotate brace pairings and splice into the wrong user object.
     #[test]
-    fn lone_cr_terminates_line_comments_like_serde() {
+    fn lone_cr_terminates_line_comments() {
         let content = "{\nhonez: { managed: { subscriber_buffers: { standard_buffer_size: 1 // X\r } } },\nlifecycle: // Y\r {\ndaemon_grace_secs: 2, shutdown_grace_secs: 3 },\ncore_node_name: null\n}\n";
         let completed = complete_config_content(content)
             .expect("fields missing")
@@ -1172,19 +1164,21 @@ mod tests {
     }
 
     #[test]
-    fn u2028_terminates_line_comments_like_serde() {
-        let content = "{ core_node_name: null // note\u{2028}}";
-        let completed = complete_config_content(content)
-            .expect("everything else missing")
-            .content;
-        assert_eq!(parse(&completed), PeppyConfig::default());
-        assert!(complete_config_content(&completed).is_none());
+    fn unicode_separators_terminate_line_comments() {
+        for separator in ['\u{2028}', '\u{2029}'] {
+            let content = format!("{{ core_node_name: null // note{separator}}}");
+            let completed = complete_config_content(&content)
+                .expect("everything else missing")
+                .content;
+            assert_eq!(parse(&completed), PeppyConfig::default());
+            assert!(complete_config_content(&completed).is_none());
+        }
     }
 
     #[test]
     fn verify_completion_rejects_unfaithful_results() {
         let original = r"{ core_node_name: null }";
-        let config: PeppyConfig = serde_json5::from_str(original).unwrap();
+        let config: PeppyConfig = json5::from_str(original).unwrap();
         let completed = complete_config_content(original)
             .expect("everything but the core node name missing")
             .content;

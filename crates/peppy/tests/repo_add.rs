@@ -120,7 +120,7 @@ fn repo_add_top_assigns_id_below_current_min() {
 
     let repos_path = serve.temp_dir().join("conf/repositories.json5");
     let content = std::fs::read_to_string(&repos_path).expect("read repos file");
-    let repos: Vec<serde_json::Value> = serde_json5::from_str(&content).expect("parse repos");
+    let repos: Vec<serde_json::Value> = json5::from_str(&content).expect("parse repos");
 
     let first = repos
         .iter()
@@ -161,7 +161,7 @@ fn repo_add_explicit_id_assigns_given_id() {
 
     let repos_path = serve.temp_dir().join("conf/repositories.json5");
     let content = std::fs::read_to_string(&repos_path).expect("read repos file");
-    let repos: Vec<serde_json::Value> = serde_json5::from_str(&content).expect("parse repos");
+    let repos: Vec<serde_json::Value> = json5::from_str(&content).expect("parse repos");
 
     let added = repos
         .iter()

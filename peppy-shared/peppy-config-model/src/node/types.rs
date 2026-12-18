@@ -2606,6 +2606,10 @@ mod tests {
     use super::*;
     use std::assert_matches;
 
+    fn json5_value(text: &str) -> serde_json::Value {
+        json5::from_str(text).unwrap()
+    }
+
     #[test]
     fn extract_parameter_refs_pulls_each_dot_path() {
         // No references -> empty.
@@ -2629,28 +2633,27 @@ mod tests {
     #[test]
     fn consumed_topic_linked_link_id_is_required() {
         let valid = r#"{ link_id: "uvc_camera", name: "video_stream" }"#;
-        let topic: ConsumedTopic = serde_json5::from_str(valid).expect("valid topic should parse");
+        let topic: ConsumedTopic = json5::from_str(valid).expect("valid topic should parse");
         assert_eq!(topic.link_id, "uvc_camera");
         assert_eq!(topic.name, "video_stream");
 
         let empty_link_id = r#"{ link_id: "", name: "video_stream" }"#;
-        serde_json5::from_str::<ConsumedTopic>(empty_link_id).unwrap_err();
+        json5::from_str::<ConsumedTopic>(empty_link_id).unwrap_err();
 
         let missing_name = r#"{ link_id: "uvc_camera", name: "" }"#;
-        serde_json5::from_str::<ConsumedTopic>(missing_name).unwrap_err();
+        json5::from_str::<ConsumedTopic>(missing_name).unwrap_err();
 
         let whitespace_only = r#"{ link_id: "   ", name: "video_stream" }"#;
-        serde_json5::from_str::<ConsumedTopic>(whitespace_only).unwrap_err();
+        json5::from_str::<ConsumedTopic>(whitespace_only).unwrap_err();
 
         let punctuation_only = r#"{ link_id: "--", name: "video_stream" }"#;
-        serde_json5::from_str::<ConsumedTopic>(punctuation_only).unwrap_err();
+        json5::from_str::<ConsumedTopic>(punctuation_only).unwrap_err();
 
         let missing_name_field = r#"{ link_id: "uvc_camera" }"#;
-        serde_json5::from_str::<ConsumedTopic>(missing_name_field).unwrap_err();
+        json5::from_str::<ConsumedTopic>(missing_name_field).unwrap_err();
 
         let trimmed = r#"{ link_id: " uvc_camera ", name: " video_stream " }"#;
-        let topic: ConsumedTopic =
-            serde_json5::from_str(trimmed).expect("whitespace should be trimmed");
+        let topic: ConsumedTopic = json5::from_str(trimmed).expect("whitespace should be trimmed");
         assert_eq!(topic.link_id, "uvc_camera");
         assert_eq!(topic.name, "video_stream");
     }
@@ -2663,14 +2666,14 @@ mod tests {
         // required).
         let external_shape = r#"{ name: "cmd_vel", description: "A test member.", message_format: { linear_x: "f64", angular_z: "f64" } }"#;
         assert!(
-            serde_json5::from_str::<ConsumedTopic>(external_shape).is_err(),
+            json5::from_str::<ConsumedTopic>(external_shape).is_err(),
             "external-shaped topic (no link_id, inline message_format) should be rejected"
         );
 
         // name-only (no link_id) must also fail.
         let name_only = r#"{ name: "cmd_vel", description: "A test member." }"#;
         assert!(
-            serde_json5::from_str::<ConsumedTopic>(name_only).is_err(),
+            json5::from_str::<ConsumedTopic>(name_only).is_err(),
             "name-only (no link_id) should fail"
         );
     }
@@ -2685,18 +2688,18 @@ mod tests {
             message_format: { x: "f64" }
         }"#;
         assert!(
-            serde_json5::from_str::<ConsumedTopic>(linked_with_extra).is_err(),
+            json5::from_str::<ConsumedTopic>(linked_with_extra).is_err(),
             "consumed topic with extra message_format should be rejected"
         );
     }
 
     #[test]
     fn consumed_topic_refuses_retention() {
-        let error = serde_json5::from_str::<ConsumedTopic>(
+        let error = json5::from_str::<ConsumedTopic>(
             r#"{ link_id: "camera", name: "video_stream", retention: { latest: 1 } }"#,
         )
         .expect_err("a topic's producer declares its retention");
-        serde_json5::from_str::<ConsumedTopic>(
+        json5::from_str::<ConsumedTopic>(
             r#"{ link_id: "camera", name: "video_stream", retention: null }"#,
         )
         .expect_err("a null is a present key");
@@ -2712,11 +2715,11 @@ mod tests {
 
     #[test]
     fn consumed_topic_refuses_a_rate() {
-        let error = serde_json5::from_str::<ConsumedTopic>(
+        let error = json5::from_str::<ConsumedTopic>(
             r#"{ link_id: "camera", name: "video_stream", rate_hz: 30 }"#,
         )
         .expect_err("a topic's producer declares its rate");
-        serde_json5::from_str::<ConsumedTopic>(
+        json5::from_str::<ConsumedTopic>(
             r#"{ link_id: "camera", name: "video_stream", rate_hz: null }"#,
         )
         .expect_err("a null is a present key");
@@ -2734,19 +2737,19 @@ mod tests {
     fn consumed_service_link_id_is_required() {
         let with_link_id = r#"{ link_id: "uvc_camera", name: "enable_camera" }"#;
         let service: ConsumedService =
-            serde_json5::from_str(with_link_id).expect("service with link_id should parse");
+            json5::from_str(with_link_id).expect("service with link_id should parse");
         assert_eq!(service.link_id, "uvc_camera");
 
         let trimmed = r#"{ link_id: "  uvc_camera  ", name: "enable_camera" }"#;
         let service: ConsumedService =
-            serde_json5::from_str(trimmed).expect("whitespace should be trimmed");
+            json5::from_str(trimmed).expect("whitespace should be trimmed");
         assert_eq!(service.link_id, "uvc_camera");
 
         let without_link_id = r#"{ name: "enable_camera", description: "A test member." }"#;
-        serde_json5::from_str::<ConsumedService>(without_link_id).unwrap_err();
+        json5::from_str::<ConsumedService>(without_link_id).unwrap_err();
 
         let blank_link_id = r#"{ link_id: "   ", name: "enable_camera" }"#;
-        serde_json5::from_str::<ConsumedService>(blank_link_id).unwrap_err();
+        json5::from_str::<ConsumedService>(blank_link_id).unwrap_err();
     }
 
     #[test]
@@ -2776,7 +2779,7 @@ mod tests {
         }"#;
 
         let action: ExposedAction =
-            serde_json5::from_str(json5).expect("action with omitted optional payloads must parse");
+            json5::from_str(json5).expect("action with omitted optional payloads must parse");
 
         assert_eq!(action.name(), "move_arm");
         let action = action.as_native().expect("no link_id means native");
@@ -2814,8 +2817,8 @@ mod tests {
             },
         }"#;
 
-        let action: ExposedAction = serde_json5::from_str(json5)
-            .expect("result_service with only a response payload must parse");
+        let action: ExposedAction =
+            json5::from_str(json5).expect("result_service with only a response payload must parse");
         let action = action.as_native().expect("no link_id means native");
         let result = action
             .result_service
@@ -2842,7 +2845,7 @@ mod tests {
             },
         }"#;
 
-        let err = serde_json5::from_str::<ExposedAction>(json5)
+        let err = json5::from_str::<ExposedAction>(json5)
             .expect_err("result_service.request_message_format must be rejected");
         let message = err.to_string();
         // The message names the offending field and shows the result endpoint's
@@ -2868,7 +2871,7 @@ mod tests {
             },
         }"#;
 
-        let err = serde_json5::from_str::<ExposedAction>(json5)
+        let err = json5::from_str::<ExposedAction>(json5)
             .expect_err("empty `{}` message format must be rejected");
         assert!(
             err.to_string().contains("cannot be empty"),
@@ -2887,7 +2890,7 @@ mod tests {
             image: { $type: "array", $items: "u8", $length: 3 }
         }"#;
 
-        let mf: MessageFormat = serde_json5::from_str(json5).unwrap();
+        let mf: MessageFormat = json5::from_str(json5).unwrap();
 
         // header.stamp
         match mf.0.get("header").unwrap() {
@@ -2919,13 +2922,8 @@ mod tests {
             _ => panic!("image should be an array"),
         }
 
-        // Round-trip: ensure tokens serialize back to canonical strings
-        let out = serde_json5::to_string(&mf).unwrap();
-        assert!(out.contains("\"u8\""));
-        assert!(out.contains("\"u32\""));
-        assert!(out.contains("\"time\""));
-        assert!(out.contains("\"string\""));
-        assert!(out.contains("\"$type\":\"array\""));
+        let out = json5::to_string(&mf).unwrap();
+        assert_eq!(json5_value(&out), json5_value(json5));
     }
 
     #[test]
@@ -2934,7 +2932,7 @@ mod tests {
             header: { stamp: "time", frame_id: "u32" }
         }"#;
 
-        let parsed: MessageFormat = serde_json5::from_str(json5).expect("should parse");
+        let parsed: MessageFormat = json5::from_str(json5).expect("should parse");
         let SchemaType::Object(obj) = &parsed.0["header"] else {
             panic!("expected Object");
         };
@@ -2951,7 +2949,7 @@ mod tests {
             }
         }"#;
 
-        let parsed: MessageFormat = serde_json5::from_str(json5).expect("should parse");
+        let parsed: MessageFormat = json5::from_str(json5).expect("should parse");
         let header = &parsed.0["header"];
         let SchemaType::Object(obj) = header else {
             panic!("expected Object");
@@ -2971,7 +2969,7 @@ mod tests {
             }
         }"#;
 
-        let parsed: MessageFormat = serde_json5::from_str(json5).expect("should parse");
+        let parsed: MessageFormat = json5::from_str(json5).expect("should parse");
         let SchemaType::Object(outer) = &parsed.0["outer"] else {
             panic!("expected Object");
         };
@@ -3030,7 +3028,7 @@ mod tests {
             ("with object type", with_object_type),
             ("without object type", without_object_type),
         ] {
-            let parsed: MessageFormat = serde_json5::from_str(json5)
+            let parsed: MessageFormat = json5::from_str(json5)
                 .unwrap_or_else(|error| panic!("{case}: should parse: {error}"));
             let SchemaType::Array(frames_arr) = &parsed.0["frames"] else {
                 panic!("{case}: expected Array");
@@ -3080,9 +3078,9 @@ mod tests {
             }
         }"#;
 
-        let parsed: MessageFormat = serde_json5::from_str(json5).expect("should parse");
-        let serialized = serde_json5::to_string(&parsed).expect("should serialize");
-        let reparsed: MessageFormat = serde_json5::from_str(&serialized).expect("should re-parse");
+        let parsed: MessageFormat = json5::from_str(json5).expect("should parse");
+        let serialized = json5::to_string(&parsed).expect("should serialize");
+        let reparsed: MessageFormat = json5::from_str(&serialized).expect("should re-parse");
         assert_eq!(parsed, reparsed);
     }
 
@@ -3153,7 +3151,7 @@ mod tests {
         });
         for (field, scalar) in pointer_backed.into_iter().chain(scalars) {
             for json5 in formats_with_maybe_at_every_depth(&field) {
-                let parsed = serde_json5::from_str::<MessageFormat>(&json5)
+                let parsed = json5::from_str::<MessageFormat>(&json5)
                     .unwrap_or_else(|err| panic!("`{json5}` must parse: {err}"));
                 let fields = fields_holding_maybe(&parsed);
                 assert!(fields["maybe"].is_optional(), "in `{json5}`");
@@ -3164,9 +3162,8 @@ mod tests {
                 );
                 assert!(!fields["count"].is_optional(), "in `{json5}`");
                 assert_eq!(fields["count"].optional_scalar(), None, "in `{json5}`");
-                let serialized = serde_json5::to_string(&parsed).expect("serializes");
-                let reparsed: MessageFormat =
-                    serde_json5::from_str(&serialized).expect("re-parses");
+                let serialized = json5::to_string(&parsed).expect("serializes");
+                let reparsed: MessageFormat = json5::from_str(&serialized).expect("re-parses");
                 assert_eq!(parsed, reparsed, "`{json5}` round-trips");
             }
         }
@@ -3181,7 +3178,7 @@ mod tests {
             r#"{ $type: "array", $items: { $type: "f64", $optional: true } }"#,
             r#"{ $type: "array", $items: { $type: "f64", $optional: true }, $length: 3 }"#,
         ] {
-            let message = serde_json5::from_str::<MessageFormat>(&format!("{{ values: {array} }}"))
+            let message = json5::from_str::<MessageFormat>(&format!("{{ values: {array} }}"))
                 .expect_err("`$optional` on array items is refused")
                 .to_string();
             assert!(
@@ -3208,7 +3205,7 @@ mod tests {
                 surface: { $type: "string", $marks: ["surface_id"] },
             },
         }"#;
-        let parsed: MessageFormat = serde_json5::from_str(json5).expect("should parse");
+        let parsed: MessageFormat = json5::from_str(json5).expect("should parse");
         let SchemaType::Primitive(action) = &parsed.0["action"] else {
             panic!("`action` is a structured primitive");
         };
@@ -3231,8 +3228,8 @@ mod tests {
         assert!(place.marks.contains("location"));
         assert_eq!(place.fields.len(), 1, "`$marks` is not a field");
 
-        let serialized = serde_json5::to_string(&parsed).expect("should serialize");
-        let reparsed: MessageFormat = serde_json5::from_str(&serialized).expect("should re-parse");
+        let serialized = json5::to_string(&parsed).expect("should serialize");
+        let reparsed: MessageFormat = json5::from_str(&serialized).expect("should re-parse");
         assert_eq!(parsed, reparsed);
     }
 
@@ -3270,7 +3267,7 @@ mod tests {
                 "unknown field `$label`",
             ),
         ] {
-            let error = serde_json5::from_str::<MessageFormat>(json5)
+            let error = json5::from_str::<MessageFormat>(json5)
                 .expect_err(json5)
                 .to_string();
             assert!(
@@ -3282,7 +3279,7 @@ mod tests {
 
     #[test]
     fn empty_message_format_is_rejected() {
-        let err = serde_json5::from_str::<MessageFormat>("{}")
+        let err = json5::from_str::<MessageFormat>("{}")
             .expect_err("an empty message format must be rejected");
         assert!(
             err.to_string().contains("cannot be empty"),
@@ -3299,14 +3296,14 @@ mod tests {
         }"#;
 
         assert!(
-            serde_json5::from_str::<ExposedAction>(json5).is_err(),
+            json5::from_str::<ExposedAction>(json5).is_err(),
             "a declared feedback_topic must carry a message_format"
         );
     }
 
     #[test]
     fn feedback_topic_refuses_retention() {
-        let error = serde_json5::from_str::<ExposedAction>(
+        let error = json5::from_str::<ExposedAction>(
             r#"{
                 name: "move_arm",
                 description: "A test member.",
@@ -3314,7 +3311,7 @@ mod tests {
             }"#,
         )
         .expect_err("action feedback is live only");
-        serde_json5::from_str::<ExposedAction>(
+        json5::from_str::<ExposedAction>(
             r#"{ name: "move_arm", description: "A test member.", feedback_topic: { retention: null, message_format: { progress: "f64" } } }"#,
         )
         .expect_err("a null is a present key");
@@ -3334,7 +3331,7 @@ mod tests {
             feedback_topic: { message_format: {} }
         }"#;
 
-        let err = serde_json5::from_str::<ExposedAction>(json5)
+        let err = json5::from_str::<ExposedAction>(json5)
             .expect_err("an empty feedback message_format must be rejected");
         assert!(
             err.to_string().contains("cannot be empty"),
@@ -3353,7 +3350,7 @@ mod tests {
             }
         }"#;
 
-        let action: ExposedAction = serde_json5::from_str(json5).expect("should parse");
+        let action: ExposedAction = json5::from_str(json5).expect("should parse");
         let feedback = action
             .as_native()
             .expect("no link_id means native")
@@ -3415,10 +3412,7 @@ mod tests {
                 "a description on array items should fail",
             ),
         ] {
-            assert!(
-                serde_json5::from_str::<MessageFormat>(json5).is_err(),
-                "{reason}"
-            );
+            assert!(json5::from_str::<MessageFormat>(json5).is_err(), "{reason}");
         }
     }
 
@@ -3435,7 +3429,7 @@ mod tests {
                 ]
             }
         }"#;
-        let manifest: Manifest = serde_json5::from_str(json5).expect("should parse");
+        let manifest: Manifest = json5::from_str(json5).expect("should parse");
         let deps = manifest.depends_on.expect("depends_on should be Some");
         assert_eq!(deps.nodes.len(), 2);
         assert_eq!(deps.nodes[0].name.as_str(), "lidar_driver");
@@ -3454,7 +3448,7 @@ mod tests {
                 { name: "depth_camera", tag: "v1", sha256: "aaa", link_id: "depth_camera" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(json5).expect("should parse");
         assert!(deps.nodes.is_empty());
         assert_eq!(deps.contracts.len(), 1);
         assert_eq!(deps.contracts[0].name.as_str(), "depth_camera");
@@ -3471,7 +3465,7 @@ mod tests {
                 { name: "depth_camera", tag: "v1", link_id: "depth_camera" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(json5).expect("should parse");
         assert_eq!(deps.contracts.len(), 1);
         assert!(deps.contracts[0].sha256.is_none());
     }
@@ -3486,7 +3480,7 @@ mod tests {
         ] {
             let json5 = format!(r"{{ nodes: [], contracts: [{entry}] }}");
             assert!(
-                serde_json5::from_str::<DependsOn>(&json5).is_err(),
+                json5::from_str::<DependsOn>(&json5).is_err(),
                 "contracts entry should be rejected: {entry}"
             );
         }
@@ -3499,7 +3493,7 @@ mod tests {
                 { name: "uvc_camera", tag: "v1", link_id: "camera" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(json5).expect("nodes should be optional");
+        let deps: DependsOn = json5::from_str(json5).expect("nodes should be optional");
         assert!(deps.nodes.is_empty());
         assert_eq!(deps.contracts.len(), 1);
         assert_eq!(deps.contracts[0].link_id, "camera");
@@ -3528,7 +3522,7 @@ mod tests {
                 { name: "arm_link", tag: "v1", role: "arm", link_id: "sole" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(json5).expect("should parse");
         assert_eq!(deps.nodes[0].cardinality, Cardinality::OneOrMore);
         assert_eq!(
             deps.nodes[1].cardinality,
@@ -3570,7 +3564,7 @@ mod tests {
                 }}"#
             );
             assert!(
-                serde_json5::from_str::<DependsOn>(&contract_json5).is_err(),
+                json5::from_str::<DependsOn>(&contract_json5).is_err(),
                 "cardinality `{value}` should be rejected on a contract slot"
             );
 
@@ -3582,7 +3576,7 @@ mod tests {
                 }}"#
             );
             assert!(
-                serde_json5::from_str::<DependsOn>(&observer_json5).is_err(),
+                json5::from_str::<DependsOn>(&observer_json5).is_err(),
                 "cardinality `{value}` should be rejected on an observer slot"
             );
 
@@ -3594,7 +3588,7 @@ mod tests {
                 }}"#
             );
             assert!(
-                serde_json5::from_str::<DependsOn>(&participant_json5).is_err(),
+                json5::from_str::<DependsOn>(&participant_json5).is_err(),
                 "cardinality `{value}` should be rejected on a participant slot"
             );
         }
@@ -3611,7 +3605,7 @@ mod tests {
                 { name: "arm_link", tag: "v1", role: "controller", link_id: "arm", cardinality: "zero_or_one" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(participant_json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(participant_json5).expect("should parse");
         assert_eq!(deps.pairings[0].cardinality, Cardinality::ZeroOrOne);
 
         let observer_json5 = r#"{
@@ -3619,18 +3613,18 @@ mod tests {
                 { name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_one" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(observer_json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(observer_json5).expect("should parse");
         assert_eq!(
             deps.pairing_observers[0].cardinality,
             Cardinality::ZeroOrOne
         );
 
         let node_json5 = r#"{ nodes: [ { name: "arm", tag: "v1", link_id: "arm", cardinality: "zero_or_one" } ] }"#;
-        let deps: DependsOn = serde_json5::from_str(node_json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(node_json5).expect("should parse");
         assert_eq!(deps.nodes[0].cardinality, Cardinality::ZeroOrOne);
 
         let contract_json5 = r#"{ contracts: [ { name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "zero_or_one" } ] }"#;
-        let deps: DependsOn = serde_json5::from_str(contract_json5).expect("should parse");
+        let deps: DependsOn = json5::from_str(contract_json5).expect("should parse");
         assert_eq!(deps.contracts[0].cardinality, Cardinality::ZeroOrOne);
     }
 
@@ -3638,16 +3632,13 @@ mod tests {
     /// observer accessor shape follows `is_scalar` rather than `is_one`.
     #[test]
     fn zero_or_one_round_trips_and_is_scalar_shaped() {
-        let slot: PairingObserverDependency = serde_json5::from_str(
+        let slot: PairingObserverDependency = json5::from_str(
             r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_one" }"#,
         )
         .unwrap();
-        let serialized = serde_json5::to_string(&slot).unwrap();
-        assert!(
-            serialized.contains("\"cardinality\":\"zero_or_one\""),
-            "zero_or_one must round-trip: {serialized}"
-        );
-        let reparsed: PairingObserverDependency = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&slot).unwrap();
+        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_one");
+        let reparsed: PairingObserverDependency = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.cardinality, Cardinality::ZeroOrOne);
 
         assert!(Cardinality::ZeroOrOne.is_scalar());
@@ -3688,57 +3679,47 @@ mod tests {
     #[test]
     fn depends_on_cardinality_serialization_round_trip() {
         let default_dep: NodeDependency =
-            serde_json5::from_str(r#"{ name: "logger", tag: "v1", link_id: "log" }"#).unwrap();
-        let serialized = serde_json5::to_string(&default_dep).unwrap();
+            json5::from_str(r#"{ name: "logger", tag: "v1", link_id: "log" }"#).unwrap();
+        let serialized = json5::to_string(&default_dep).unwrap();
         assert!(
             !serialized.contains("cardinality"),
             "default cardinality must not be serialized: {serialized}"
         );
 
-        let multi_dep: ContractDependency = serde_json5::from_str(
+        let multi_dep: ContractDependency = json5::from_str(
             r#"{ name: "uvc_camera", tag: "v1", link_id: "camera", cardinality: "one_or_more" }"#,
         )
         .unwrap();
-        let serialized = serde_json5::to_string(&multi_dep).unwrap();
-        assert!(
-            serialized.contains("\"cardinality\":\"one_or_more\""),
-            "non-default cardinality must round-trip: {serialized}"
-        );
-        let reparsed: ContractDependency = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&multi_dep).unwrap();
+        assert_eq!(json5_value(&serialized)["cardinality"], "one_or_more");
+        let reparsed: ContractDependency = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.cardinality, Cardinality::OneOrMore);
 
-        let optional_dep: NodeDependency = serde_json5::from_str(
+        let optional_dep: NodeDependency = json5::from_str(
             r#"{ name: "camera", tag: "v1", link_id: "wrist_camera", cardinality: "zero_or_one" }"#,
         )
         .unwrap();
-        let serialized = serde_json5::to_string(&optional_dep).unwrap();
-        assert!(
-            serialized.contains("\"cardinality\":\"zero_or_one\""),
-            "a producer slot's zero_or_one must round-trip: {serialized}"
-        );
-        let reparsed: NodeDependency = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&optional_dep).unwrap();
+        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_one");
+        let reparsed: NodeDependency = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.cardinality, Cardinality::ZeroOrOne);
 
-        let default_observer: PairingObserverDependency = serde_json5::from_str(
-            r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch" }"#,
-        )
-        .unwrap();
-        let serialized = serde_json5::to_string(&default_observer).unwrap();
+        let default_observer: PairingObserverDependency =
+            json5::from_str(r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch" }"#)
+                .unwrap();
+        let serialized = json5::to_string(&default_observer).unwrap();
         assert!(
             !serialized.contains("cardinality"),
             "default cardinality must not be serialized on an observer: {serialized}"
         );
 
-        let multi_observer: PairingObserverDependency = serde_json5::from_str(
+        let multi_observer: PairingObserverDependency = json5::from_str(
             r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "watch", cardinality: "zero_or_more" }"#,
         )
         .unwrap();
-        let serialized = serde_json5::to_string(&multi_observer).unwrap();
-        assert!(
-            serialized.contains("\"cardinality\":\"zero_or_more\""),
-            "non-default observer cardinality must round-trip: {serialized}"
-        );
-        let reparsed: PairingObserverDependency = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&multi_observer).unwrap();
+        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_more");
+        let reparsed: PairingObserverDependency = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.cardinality, Cardinality::ZeroOrMore);
     }
 
@@ -3764,7 +3745,7 @@ mod tests {
                     }}"#
                 );
                 let parsing_err = ParsingError::from(
-                    serde_json5::from_str::<DependsOn>(&json5)
+                    json5::from_str::<DependsOn>(&json5)
                         .expect_err("optional on a pairing slot must be rejected"),
                 );
                 let ParsingError::OptionalOnPairingSlot {
@@ -3792,7 +3773,7 @@ mod tests {
                 { name: "arm_link", tag: "v1", role: "controller", link_id: "arm", extra: true }
             ]
         }"#;
-        serde_json5::from_str::<DependsOn>(other_unknown).unwrap_err();
+        json5::from_str::<DependsOn>(other_unknown).unwrap_err();
 
         // A well-formed pairing entry still parses.
         let valid = r#"{
@@ -3800,7 +3781,7 @@ mod tests {
                 { name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(valid).expect("valid pairing should parse");
+        let deps: DependsOn = json5::from_str(valid).expect("valid pairing should parse");
         assert_eq!(deps.pairings[0].role, "controller");
     }
 
@@ -3818,7 +3799,7 @@ mod tests {
                 { name: "arm_link", tag: "v1", role: "arm", link_id: "observed_arm" }
             ]
         }"#;
-        let deps: DependsOn = serde_json5::from_str(json5).expect("both lists should parse");
+        let deps: DependsOn = json5::from_str(json5).expect("both lists should parse");
 
         assert_eq!(deps.pairings[0].role, "controller");
         assert_eq!(deps.pairings[0].link_id, "arm");
@@ -3832,8 +3813,8 @@ mod tests {
 
         // Serialization stays flat and keeps each entry in its own list, so
         // manifests round-trip byte-identically.
-        let serialized = serde_json5::to_string(&deps).expect("serialize");
-        let reparsed: DependsOn = serde_json5::from_str(&serialized).expect("round-trip");
+        let serialized = json5::to_string(&deps).expect("serialize");
+        let reparsed: DependsOn = json5::from_str(&serialized).expect("round-trip");
         assert_eq!(reparsed.pairings[0].role, "controller");
         assert_eq!(reparsed.pairing_observers[0].role, "arm");
     }
@@ -3847,8 +3828,7 @@ mod tests {
             r#"{ pairing_observers: [ { name: "arm_link", tag: "v1", link_id: "x" } ] }"#,
         ] {
             let err = ParsingError::from(
-                serde_json5::from_str::<DependsOn>(json5)
-                    .expect_err("a missing role must be rejected"),
+                json5::from_str::<DependsOn>(json5).expect_err("a missing role must be rejected"),
             );
             assert_matches!(&err, ParsingError::PairingSlotMissingRole { link_id } if link_id == "x",
                 "expected PairingSlotMissingRole, got {err:?}"
@@ -3861,27 +3841,24 @@ mod tests {
     /// explicit one survives the round trip.
     #[test]
     fn participant_cardinality_serialization_round_trip() {
-        let sole: PairingParticipantDependency = serde_json5::from_str(
+        let sole: PairingParticipantDependency = json5::from_str(
             r#"{ name: "arm_link", tag: "v1", role: "controller", link_id: "arm" }"#,
         )
         .unwrap();
         assert_eq!(sole.cardinality, Cardinality::One);
-        let serialized = serde_json5::to_string(&sole).unwrap();
+        let serialized = json5::to_string(&sole).unwrap();
         assert!(
             !serialized.contains("cardinality"),
             "the default cardinality must not be serialized: {serialized}"
         );
 
-        let many: PairingParticipantDependency = serde_json5::from_str(
+        let many: PairingParticipantDependency = json5::from_str(
             r#"{ name: "arm_link", tag: "v1", role: "arm", link_id: "controllers", cardinality: "zero_or_more" }"#,
         )
         .unwrap();
-        let serialized = serde_json5::to_string(&many).unwrap();
-        assert!(
-            serialized.contains("\"cardinality\":\"zero_or_more\""),
-            "a non-default cardinality must round-trip: {serialized}"
-        );
-        let reparsed: PairingParticipantDependency = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&many).unwrap();
+        assert_eq!(json5_value(&serialized)["cardinality"], "zero_or_more");
+        let reparsed: PairingParticipantDependency = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed.cardinality, Cardinality::ZeroOrMore);
     }
 
@@ -3895,7 +3872,7 @@ mod tests {
                 { name: "depth_camera", tag: "v1", link_id: "cam", sha256: "aaaa" }
             ]
         }"#;
-        let manifest: Manifest = serde_json5::from_str(json5).expect("should parse");
+        let manifest: Manifest = json5::from_str(json5).expect("should parse");
         assert_eq!(manifest.implements.len(), 1);
         assert_eq!(manifest.implements[0].name.as_str(), "depth_camera");
         assert_eq!(manifest.implements[0].tag, "v1");
@@ -3913,7 +3890,7 @@ mod tests {
                 { name: "depth_camera", tag: "v1", link_id: "cam" }
             ]
         }"#;
-        let manifest: Manifest = serde_json5::from_str(json5).expect("should parse");
+        let manifest: Manifest = json5::from_str(json5).expect("should parse");
         assert!(manifest.implements[0].sha256.is_none());
     }
 
@@ -3930,7 +3907,7 @@ mod tests {
                 r#"{{ name: "n", tag: "v1", description: ["A test node."], implements: [{entry}] }}"#
             );
             assert!(
-                serde_json5::from_str::<Manifest>(&json5).is_err(),
+                json5::from_str::<Manifest>(&json5).is_err(),
                 "implements entry should be rejected: {entry}"
             );
         }
@@ -3946,7 +3923,7 @@ mod tests {
                 { name: "depth_camera", tag: "v1", link_id: "cam", extra: "bad" }
             ]
         }"#;
-        serde_json5::from_str::<Manifest>(json5).unwrap_err();
+        json5::from_str::<Manifest>(json5).unwrap_err();
     }
 
     #[test]
@@ -3959,7 +3936,7 @@ mod tests {
                 { name: "depth_camera", tag: "v1" }
             ]
         }"#;
-        serde_json5::from_str::<Interfaces>(json5).unwrap_err();
+        json5::from_str::<Interfaces>(json5).unwrap_err();
     }
 
     /// Each field with a `$description` is found by its path, at any
@@ -3967,7 +3944,7 @@ mod tests {
     /// out.
     #[test]
     fn a_format_gives_the_description_of_each_field_by_its_path() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"{
                 speed: { $type: "f64", $description: "Meters per second." },
                 stamp: "time",
@@ -4009,7 +3986,7 @@ mod tests {
             r#"{ $type: "f64", $description: "One." }"#,
             r#"{ $type: "object", $description: "One point.", z: "f64" }"#,
         ] {
-            let error = serde_json5::from_str::<MessageFormat>(&format!(
+            let error = json5::from_str::<MessageFormat>(&format!(
                 r#"{{ points: {{ $type: "array", $items: {items} }} }}"#
             ))
             .expect_err("a description on array items is refused");
@@ -4027,30 +4004,29 @@ mod tests {
     #[test]
     fn a_field_description_round_trips_and_is_not_blank() {
         let format: MessageFormat =
-            serde_json5::from_str(r#"{ x: { $type: "f64", $description: "Forward." } }"#).unwrap();
-        let text = serde_json5::to_string(&format).unwrap();
-        let again: MessageFormat = serde_json5::from_str(&text).unwrap();
+            json5::from_str(r#"{ x: { $type: "f64", $description: "Forward." } }"#).unwrap();
+        let text = json5::to_string(&format).unwrap();
+        let again: MessageFormat = json5::from_str(&text).unwrap();
         assert_eq!(format, again);
         assert_eq!(
             again.0["x"].description().map(Description::as_str),
             Some("Forward.")
         );
         let blank =
-            serde_json5::from_str::<MessageFormat>(r#"{ x: { $type: "f64", $description: " " } }"#)
+            json5::from_str::<MessageFormat>(r#"{ x: { $type: "f64", $description: " " } }"#)
                 .expect_err("a blank description is refused");
         assert!(blank.to_string().contains("blank"), "{blank}");
     }
 
     #[test]
     fn emitted_topic_two_variants_parse() {
-        let contract: EmittedTopic =
-            serde_json5::from_str(r#"{ link_id: "cam", name: "video_stream" }"#)
-                .expect("contract-backed emit should parse");
+        let contract: EmittedTopic = json5::from_str(r#"{ link_id: "cam", name: "video_stream" }"#)
+            .expect("contract-backed emit should parse");
         assert_eq!(contract.name(), "video_stream");
         assert_eq!(contract.link_id(), Some("cam"));
         assert!(!contract.is_native());
 
-        let native: EmittedTopic = serde_json5::from_str(
+        let native: EmittedTopic = json5::from_str(
             r#"{ name: "debug_stream", description: "A test member.", qos_profile: "sensor_data", message_format: { x: "f64" } }"#,
         )
         .expect("native emit should parse");
@@ -4064,7 +4040,7 @@ mod tests {
     #[test]
     fn native_emit_states_its_retention() {
         let retention_of = |entry: &str| {
-            serde_json5::from_str::<EmittedTopic>(entry)
+            json5::from_str::<EmittedTopic>(entry)
                 .expect("native emit should parse")
                 .as_native()
                 .expect("an entry with no link_id is native")
@@ -4101,8 +4077,8 @@ mod tests {
     #[test]
     fn equal_retention_policies_serialize_to_equal_entries() {
         let serialized = |entry: &str| {
-            let parsed: EmittedTopic = serde_json5::from_str(entry).expect("should parse");
-            serde_json5::to_string(&parsed).expect("should serialize")
+            let parsed: EmittedTopic = json5::from_str(entry).expect("should parse");
+            json5::to_string(&parsed).expect("should serialize")
         };
 
         let live_only = serialized(r#"{ name: "robot_mode", description: "A test member." }"#);
@@ -4113,11 +4089,12 @@ mod tests {
             ),
             live_only
         );
-        assert!(
-            serialized(
-                r#"{ name: "robot_mode", description: "A test member.", retention: { latest: 1 } }"#
-            )
-            .contains(r#""retention":{"latest":1}"#)
+        let retained = serialized(
+            r#"{ name: "robot_mode", description: "A test member.", retention: { latest: 1 } }"#,
+        );
+        assert_eq!(
+            json5_value(&retained)["retention"],
+            serde_json::json!({ "latest": 1 })
         );
     }
 
@@ -4128,7 +4105,7 @@ mod tests {
     #[test]
     fn an_emit_of_either_form_states_its_rate_as_a_number_or_as_a_parameter() {
         let rate_of = |entry: &str| {
-            serde_json5::from_str::<EmittedTopic>(entry)
+            json5::from_str::<EmittedTopic>(entry)
                 .expect("the emit should parse")
                 .rate_hz()
                 .cloned()
@@ -4168,7 +4145,7 @@ mod tests {
             r#"{ link_id: "arm", name: "state", rate_hz: 0 }"#,
             r#"{ link_id: "arm", name: "state", rate_hz: "${fps}" }"#,
         ] {
-            let error = serde_json5::from_str::<EmittedTopic>(entry)
+            let error = json5::from_str::<EmittedTopic>(entry)
                 .expect_err(entry)
                 .to_string();
             assert!(error.contains("a rate"), "{entry}: {error}");
@@ -4181,8 +4158,8 @@ mod tests {
     #[test]
     fn an_emit_serializes_its_rate_only_when_it_states_one() {
         let serialized = |entry: &str| {
-            let parsed: EmittedTopic = serde_json5::from_str(entry).expect("should parse");
-            serde_json5::to_string(&parsed).expect("should serialize")
+            let parsed: EmittedTopic = json5::from_str(entry).expect("should parse");
+            json5::to_string(&parsed).expect("should serialize")
         };
 
         for unrated in [
@@ -4192,22 +4169,19 @@ mod tests {
             let written = serialized(unrated);
             assert!(!written.contains("rate_hz"), "{written}");
         }
-        for (rated, expected) in [
-            (
-                r#"{ name: "joint_state", description: "A test member.", rate_hz: 100 }"#,
-                r#""rate_hz":100"#,
-            ),
-            (
-                r#"{ link_id: "arm", name: "state", rate_hz: "${parameters:fps}" }"#,
-                r#""rate_hz":"${parameters:fps}""#,
-            ),
+        for rated in [
+            r#"{ name: "joint_state", description: "A test member.", rate_hz: 100 }"#,
+            r#"{ link_id: "arm", name: "state", rate_hz: "${parameters:fps}" }"#,
         ] {
             let written = serialized(rated);
-            assert!(written.contains(expected), "{written}");
-            let again: EmittedTopic = serde_json5::from_str(&written).expect("should parse again");
+            assert_eq!(
+                json5_value(&written)["rate_hz"],
+                json5_value(rated)["rate_hz"]
+            );
+            let again: EmittedTopic = json5::from_str(&written).expect("should parse again");
             assert_eq!(
                 again,
-                serde_json5::from_str::<EmittedTopic>(rated).expect("should parse")
+                json5::from_str::<EmittedTopic>(rated).expect("should parse")
             );
         }
     }
@@ -4220,7 +4194,7 @@ mod tests {
             r#"{ link_id: "cam", name: "video_stream", retention: { latest: 1 } }"#,
         ] {
             assert!(
-                serde_json5::from_str::<EmittedTopic>(entry).is_err(),
+                json5::from_str::<EmittedTopic>(entry).is_err(),
                 "inline shape on contract-backed emit should be rejected: {entry}"
             );
         }
@@ -4228,11 +4202,11 @@ mod tests {
 
     #[test]
     fn contract_backed_service_and_action_reject_inline_shape() {
-        serde_json5::from_str::<ExposedService>(
+        json5::from_str::<ExposedService>(
             r#"{ link_id: "cam", name: "is_ready", request_message_format: {} }"#,
         )
         .unwrap_err();
-        serde_json5::from_str::<ExposedAction>(
+        json5::from_str::<ExposedAction>(
             r#"{ link_id: "arm", name: "do_move", goal_service: {} }"#,
         )
         .unwrap_err();
@@ -4240,15 +4214,13 @@ mod tests {
 
     #[test]
     fn produced_entries_require_non_empty_name() {
-        serde_json5::from_str::<EmittedTopic>(r#"{ name: "", description: "A test member." }"#)
+        json5::from_str::<EmittedTopic>(r#"{ name: "", description: "A test member." }"#)
             .unwrap_err();
-        serde_json5::from_str::<EmittedTopic>(r"{}").unwrap_err();
-        serde_json5::from_str::<EmittedTopic>(r#"{ link_id: "cam", name: "" }"#).unwrap_err();
-        serde_json5::from_str::<ExposedService>(
-            r#"{ name: "   ", description: "A test member." }"#,
-        )
-        .unwrap_err();
-        serde_json5::from_str::<ExposedAction>(r#"{ name: "", description: "A test member." }"#)
+        json5::from_str::<EmittedTopic>(r"{}").unwrap_err();
+        json5::from_str::<EmittedTopic>(r#"{ link_id: "cam", name: "" }"#).unwrap_err();
+        json5::from_str::<ExposedService>(r#"{ name: "   ", description: "A test member." }"#)
+            .unwrap_err();
+        json5::from_str::<ExposedAction>(r#"{ name: "", description: "A test member." }"#)
             .unwrap_err();
     }
 
@@ -4260,25 +4232,23 @@ mod tests {
             r#"{ name: "robot_mode", description: "A test member.", retention: { latest: 1 }, message_format: { mode: "string" } }"#,
             r#"{ name: "calibration", description: "A test member.", retention: { latest: 5 }, message_format: { x: "f64" } }"#,
         ] {
-            let parsed: EmittedTopic = serde_json5::from_str(source).expect("should parse");
-            let serialized = serde_json5::to_string(&parsed).expect("should serialize");
+            let parsed: EmittedTopic = json5::from_str(source).expect("should parse");
+            let serialized = json5::to_string(&parsed).expect("should serialize");
             let reparsed: EmittedTopic =
-                serde_json5::from_str(&serialized).expect("round-trip should re-parse");
+                json5::from_str(&serialized).expect("round-trip should re-parse");
             assert_eq!(parsed, reparsed, "round-trip mismatch for {source}");
         }
 
-        let svc: ExposedService = serde_json5::from_str(
+        let svc: ExposedService = json5::from_str(
             r#"{ name: "native_svc", description: "A test member.", request_message_format: { id: "u8" }, response_message_format: { ok: "bool" } }"#,
         )
         .expect("should parse");
-        let reparsed: ExposedService =
-            serde_json5::from_str(&serde_json5::to_string(&svc).unwrap()).unwrap();
+        let reparsed: ExposedService = json5::from_str(&json5::to_string(&svc).unwrap()).unwrap();
         assert_eq!(svc, reparsed);
 
         let action: ExposedAction =
-            serde_json5::from_str(r#"{ link_id: "arm", name: "do_move" }"#).expect("should parse");
-        let reparsed: ExposedAction =
-            serde_json5::from_str(&serde_json5::to_string(&action).unwrap()).unwrap();
+            json5::from_str(r#"{ link_id: "arm", name: "do_move" }"#).expect("should parse");
+        let reparsed: ExposedAction = json5::from_str(&json5::to_string(&action).unwrap()).unwrap();
         assert_eq!(action, reparsed);
     }
 
@@ -4286,7 +4256,7 @@ mod tests {
     /// order, and reads an absent section or list as empty.
     #[test]
     fn interfaces_accessors_read_each_section() {
-        let interfaces: Interfaces = serde_json5::from_str(
+        let interfaces: Interfaces = json5::from_str(
             r#"{
                 topics: {
                     emits: [
@@ -4399,7 +4369,7 @@ mod tests {
                 nodes: [{ name: "dep", tag: "v1", link_id: "d", extra: "bad" }]
             }
         }"#;
-        serde_json5::from_str::<Manifest>(json5).unwrap_err();
+        json5::from_str::<Manifest>(json5).unwrap_err();
     }
 
     /// A manifest of only a name and a tag parses, with no `depends_on` and an
@@ -4411,7 +4381,7 @@ mod tests {
             tag: "v1",
             description: ["A test node."],
         }"#;
-        let manifest: Manifest = serde_json5::from_str(json5).expect("should parse");
+        let manifest: Manifest = json5::from_str(json5).expect("should parse");
         assert_eq!(manifest.name.as_str(), "simple_node");
         assert_eq!(manifest.tag, "v1");
         assert!(manifest.depends_on.is_none());
@@ -4434,10 +4404,10 @@ mod tests {
             ),
             (
                 r#"{ name: "n", tag: "v1", description: "A node." }"#,
-                "sequence",
+                "expected opening bracket",
             ),
         ] {
-            let error = serde_json5::from_str::<Manifest>(manifest)
+            let error = json5::from_str::<Manifest>(manifest)
                 .expect_err(manifest)
                 .to_string();
             assert!(error.contains(expected), "{manifest}: {error}");
@@ -4451,15 +4421,15 @@ mod tests {
         for (section, entry) in [
             (
                 "topics.emits",
-                serde_json5::from_str::<EmittedTopic>(r#"{ name: "beat" }"#).map(|_| ()),
+                json5::from_str::<EmittedTopic>(r#"{ name: "beat" }"#).map(|_| ()),
             ),
             (
                 "services.exposes",
-                serde_json5::from_str::<ExposedService>(r#"{ name: "gain" }"#).map(|_| ()),
+                json5::from_str::<ExposedService>(r#"{ name: "gain" }"#).map(|_| ()),
             ),
             (
                 "actions.exposes",
-                serde_json5::from_str::<ExposedAction>(r#"{ name: "move" }"#).map(|_| ()),
+                json5::from_str::<ExposedAction>(r#"{ name: "move" }"#).map(|_| ()),
             ),
         ] {
             let error = entry.expect_err(section).to_string();
@@ -4469,11 +4439,11 @@ mod tests {
             );
             assert!(error.contains(section), "{section}: {error}");
         }
-        let blank = serde_json5::from_str::<EmittedTopic>(r#"{ name: "beat", description: " " }"#)
+        let blank = json5::from_str::<EmittedTopic>(r#"{ name: "beat", description: " " }"#)
             .expect_err("a blank description");
         assert!(blank.to_string().contains("blank"), "{blank}");
 
-        let linked = serde_json5::from_str::<EmittedTopic>(
+        let linked = json5::from_str::<EmittedTopic>(
             r#"{ link_id: "cam", name: "video_stream", description: "Frames." }"#,
         )
         .expect_err("a document-backed entry takes its description from its document");
@@ -4484,7 +4454,7 @@ mod tests {
         );
 
         let parsed: ExposedService =
-            serde_json5::from_str(r#"{ name: "gain", description: "Set the gain." }"#).unwrap();
+            json5::from_str(r#"{ name: "gain", description: "Set the gain." }"#).unwrap();
         assert_eq!(
             parsed.as_native().map(|native| native.description.as_str()),
             Some("Set the gain.")
@@ -4519,7 +4489,7 @@ mod tests {
             execution: { language: "rust", run_cmd: ["./run"] },
             extra: "bad"
         }"#;
-        serde_json5::from_str::<NodeConfig>(json5).unwrap_err();
+        json5::from_str::<NodeConfig>(json5).unwrap_err();
     }
 
     /// A node-shaped document that mislabels itself as a launcher must
@@ -4533,8 +4503,8 @@ mod tests {
             manifest: { name: "node", tag: "v1" },
             execution: { language: "rust", build_cmd: ["true"], run_cmd: ["true"] }
         }"#;
-        let err = serde_json5::from_str::<NodeConfig>(json5)
-            .expect_err("launcher/v1 schema must be rejected");
+        let err =
+            json5::from_str::<NodeConfig>(json5).expect_err("launcher/v1 schema must be rejected");
         assert!(
             err.to_string().contains("node/v1"),
             "error should mention the expected schema, got: {err}"
@@ -4549,7 +4519,7 @@ mod tests {
             execution: { language: "rust", run_cmd: ["./cam"] },
             framework: { restart: { policy: "on_failure", max_restarts: 4 } },
         }"#;
-        let config: NodeConfig = serde_json5::from_str(json5).unwrap();
+        let config: NodeConfig = json5::from_str(json5).unwrap();
         let restart = config.framework.restart.expect("declared");
         assert_eq!(restart.policy(), super::super::RestartPolicy::OnFailure);
         assert_eq!(restart.max_restarts(), std::num::NonZeroU32::new(4));
@@ -4559,7 +4529,7 @@ mod tests {
             manifest: { name: "cam", tag: "v1", description: ["A test node."] },
             execution: { language: "rust", run_cmd: ["./cam"] },
         }"#;
-        let config: NodeConfig = serde_json5::from_str(without).unwrap();
+        let config: NodeConfig = json5::from_str(without).unwrap();
         assert!(config.framework.is_empty());
         let rendered = serde_json::to_string(&config).unwrap();
         assert!(!rendered.contains("framework"), "{rendered}");
@@ -4570,7 +4540,7 @@ mod tests {
             execution: { language: "rust", run_cmd: ["./cam"] },
             framework: { clock: "wall" },
         }"#;
-        let err = serde_json5::from_str::<NodeConfig>(unknown)
+        let err = json5::from_str::<NodeConfig>(unknown)
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown field `clock`"), "{err}");
@@ -4583,10 +4553,10 @@ mod tests {
         let object = r#"{ $type: "object", x: "u8", x: "string" }"#;
         let array = r#"{ $type: "array", $items: { $type: "object", x: "u8", x: "string" } }"#;
         for error in [
-            serde_json5::from_str::<ObjectSchema>(object)
+            json5::from_str::<ObjectSchema>(object)
                 .unwrap_err()
                 .to_string(),
-            serde_json5::from_str::<ArraySchema>(array)
+            json5::from_str::<ArraySchema>(array)
                 .unwrap_err()
                 .to_string(),
         ] {

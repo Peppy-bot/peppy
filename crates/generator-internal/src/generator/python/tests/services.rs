@@ -139,7 +139,7 @@ const SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2: &str = r#"
 /// In the case of a service, an "exposed" service is an entity that accepts incoming requests.
 #[test]
 fn expose_service() {
-    let service: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+    let service: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_service(&service, None).unwrap();
@@ -271,7 +271,7 @@ fn expose_service() {
 
 #[test]
 fn expose_service_without_request_body() {
-    let service: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE3).unwrap();
+    let service: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE3).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_service(&service, None).unwrap();
@@ -332,8 +332,8 @@ fn expose_service_without_request_body() {
 
 #[test]
 fn expose_two_services() {
-    let service1: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
-    let service2: NativeExposedService = serde_json5::from_str(EXPOSED_SERVICE_EXAMPLE2).unwrap();
+    let service1: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE).unwrap();
+    let service2: NativeExposedService = json5::from_str(EXPOSED_SERVICE_EXAMPLE2).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator.add_exposed_service(&service1, None).unwrap();
@@ -394,11 +394,11 @@ fn expose_two_services() {
 /// entity to call its service.
 #[test]
 fn consumed_service() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let response_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator
@@ -535,10 +535,10 @@ fn an_absent_optional_struct_is_never_read_for_its_fixed_length_arrays() {
     // Cap'n Proto answers an unset struct with its zero value, whose
     // fixed-length array reads as empty. Checking that array's length before
     // the field's presence turns "no placement given" into a decode error.
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format = empty_message_format();
     let response_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_OPTIONAL_STRUCT).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_OPTIONAL_STRUCT).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator
@@ -568,10 +568,10 @@ fn an_absent_optional_struct_is_never_read_for_its_fixed_length_arrays() {
 
 #[test]
 fn consumed_service_optional_pointer_fields_use_has_checks() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format = empty_message_format();
     let response_format: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_OPTIONAL_POINTERS).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_OPTIONAL_POINTERS).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator
@@ -609,8 +609,8 @@ fn consumed_service_optional_pointer_fields_use_has_checks() {
 /// that holds it has it.
 #[test]
 fn consumed_service_nested_optional_fields_use_the_presence_of_their_own_struct() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
-    let format: MessageFormat = serde_json5::from_str(NESTED_OPTIONALS).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let format: MessageFormat = json5::from_str(NESTED_OPTIONALS).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator
@@ -648,8 +648,8 @@ fn consumed_service_nested_optional_fields_use_the_presence_of_their_own_struct(
 /// read from that `value` only when its struct has the wrapper.
 #[test]
 fn consumed_service_optional_scalars_use_the_value_of_their_wrapper_struct() {
-    let service: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
-    let format: MessageFormat = serde_json5::from_str(OPTIONAL_SCALARS).unwrap();
+    let service: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let format: MessageFormat = json5::from_str(OPTIONAL_SCALARS).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator
@@ -690,17 +690,17 @@ fn consumed_service_optional_scalars_use_the_value_of_their_wrapper_struct() {
 
 #[test]
 fn consumed_two_services_same_node() {
-    let service1: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service1: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format1: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let response_format1: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
     // Second service pointing to the same node
-    let service2: ConsumedService = serde_json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE2).unwrap();
+    let service2: ConsumedService = json5::from_str(SUBSCRIBED_SERVICE_EXAMPLE2).unwrap();
     let empty_format = empty_message_format();
     let response_format2: MessageFormat =
-        serde_json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2).unwrap();
+        json5::from_str(SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE2).unwrap();
 
     let mut generator = PythonGenerator::new();
     generator
@@ -773,7 +773,7 @@ fn consumed_two_services_same_node() {
 
 #[test]
 fn consumed_service_without_response_payload() {
-    let service: ConsumedService = serde_json5::from_str(
+    let service: ConsumedService = json5::from_str(
         r#"
         {
             link_id: "uvc_camera",

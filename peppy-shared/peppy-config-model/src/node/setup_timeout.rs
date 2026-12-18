@@ -96,8 +96,6 @@ impl SetupTimeoutOutOfRange {
     }
 }
 
-/// Reads the value through `serde_json::Value`, because `serde_json5` casts a
-/// negative or fractional number that is read as an unsigned one.
 impl<'de> Deserialize<'de> for SetupTimeout {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let written = serde_json::Value::deserialize(deserializer)?;
@@ -110,7 +108,7 @@ mod tests {
     use super::*;
 
     fn parse(written: &str) -> Result<SetupTimeout, String> {
-        serde_json5::from_str(written).map_err(|error| error.to_string())
+        json5::from_str(written).map_err(|error| error.to_string())
     }
 
     #[test]
@@ -175,6 +173,6 @@ mod tests {
     #[test]
     fn a_setup_budget_serializes_as_its_seconds() {
         let budget = SetupTimeout::from_secs(180).expect("in range");
-        assert_eq!(serde_json5::to_string(&budget).unwrap(), "180");
+        assert_eq!(json5::to_string(&budget).unwrap(), "180");
     }
 }

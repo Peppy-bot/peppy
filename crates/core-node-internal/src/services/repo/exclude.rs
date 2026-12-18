@@ -78,7 +78,7 @@ pub(crate) fn read_excluded_repos(peppy_dirs: &PeppyDirs) -> Result<Vec<Value>> 
 
     let mut repos: Vec<Value> = if repos_path.exists() {
         let content = std::fs::read_to_string(&repos_path)?;
-        serde_json5::from_str(&content).map_err(|e| {
+        json5::from_str(&content).map_err(|e| {
             core_node_api::Error::Decoding(format!(
                 "failed to parse excluded_repositories.json5: {e}"
             ))

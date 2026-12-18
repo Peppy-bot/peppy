@@ -41,7 +41,7 @@ fn contract_node(
             execution: {{ language: "rust", run_cmd: ["{name}"] }},
         }}"#
     );
-    serde_json5::from_str(&json5).unwrap_or_else(|e| panic!("node `{name}` config: {e}\n{json5}"))
+    json5::from_str(&json5).unwrap_or_else(|e| panic!("node `{name}` config: {e}\n{json5}"))
 }
 
 fn new_stack() -> NodeStack {
@@ -172,7 +172,7 @@ fn one_directional_service_through_contract_allowed() {
     let stack = new_stack();
 
     // Provider `b` implements `contract_b` and consumes nothing back.
-    let provider = serde_json5::from_str::<config::node::NodeConfig>(
+    let provider = json5::from_str::<config::node::NodeConfig>(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

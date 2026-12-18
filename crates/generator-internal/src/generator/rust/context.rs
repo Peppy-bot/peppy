@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn allow_optional_pointer_types_and_scalars() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"
             {
                 maybe_text: {
@@ -331,7 +331,7 @@ mod tests {
         #[case] format: &str,
         #[case] expected_context: &str,
     ) {
-        let format: MessageFormat = serde_json5::from_str(format).unwrap();
+        let format: MessageFormat = json5::from_str(format).unwrap();
 
         let Err(err) = map_message_format("test", Some(&format)) else {
             panic!("expected FieldNameNormalizationCollision")

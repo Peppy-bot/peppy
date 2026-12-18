@@ -683,7 +683,7 @@ pub(crate) fn record_of_a_lone_resolve(
     ) {
         Ok((document, report)) => {
             let flat: serde_json::Value =
-                serde_json5::from_str(&document).expect("the flat launcher parses");
+                json5::from_str(&document).expect("the flat launcher parses");
             serde_json::json!({ "launcher": flat, "report": report })
         }
         Err(error) => serde_json::json!({ "error": error.to_string() }),

@@ -982,16 +982,15 @@ fn load_or_create_with_override(
         tracing::info!("created {PEPPY_CONFIG_FILE} with the bundled defaults");
         // The bundled template is a compile-time invariant; a parse failure here
         // means the shipped asset is broken, not the user's file.
-        let config: PeppyConfig =
-            serde_json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).map_err(|e| {
-                Error::Serialize(format!("bundled default peppy_config is invalid: {e}"))
-            })?;
+        let config: PeppyConfig = json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).map_err(|e| {
+            Error::Serialize(format!("bundled default peppy_config is invalid: {e}"))
+        })?;
         config.validate()?;
         return Ok(config);
     }
 
     let content = fs::read_to_string(&path)?;
-    let config: PeppyConfig = serde_json5::from_str(&content)
+    let config: PeppyConfig = json5::from_str(&content)
         .map_err(|e| cannot_parse_config(format!("{}: {e}", path.display())))?;
     // serde parses any numeric field, so a hand-edited 0 buffer size survives
     // the parse above; reject it before it reaches a bounded channel downstream.
@@ -1030,12 +1029,12 @@ fn load_override_config(value: &str) -> Result<PeppyConfig> {
             tracing::info!(
                 "using {PEPPY_CONFIG_ENV} ({origin}); bypassing on-disk {PEPPY_CONFIG_FILE}"
             );
-            let config = serde_json5::from_str::<PeppyConfig>(&content).map_err(|error| {
+            let config = json5::from_str::<PeppyConfig>(&content).map_err(|error| {
                 cannot_parse_config(format!("{PEPPY_CONFIG_ENV} ({origin}): {error}"))
             })?;
             (content, origin, config)
         }
-        Err(file_error) => match serde_json5::from_str::<PeppyConfig>(value) {
+        Err(file_error) => match json5::from_str::<PeppyConfig>(value) {
             Ok(config) => {
                 let origin = "inline document".to_string();
                 tracing::info!(
@@ -1288,7 +1287,7 @@ mod tests {
             }),
             ..PeppyConfig::default()
         };
-        let content = serde_json5::to_string(&expected).unwrap();
+        let content = json5::to_string(&expected).unwrap();
 
         assert_eq!(load_override_config(&content).unwrap(), expected);
     }
@@ -1297,7 +1296,7 @@ mod tests {
     fn override_with_empty_honez_lists_the_managed_block() {
         let mut document = serde_json::to_value(PeppyConfig::default()).unwrap();
         document["honez"] = serde_json::json!({});
-        let content = serde_json5::to_string(&document).unwrap();
+        let content = json5::to_string(&document).unwrap();
 
         let message = error_message(load_override_config(&content).unwrap_err());
 
@@ -1462,7 +1461,7 @@ mod tests {
         load_or_create_with_override(&peppy_dirs, None).unwrap();
         let completed = fs::read_to_string(path).unwrap();
         assert_eq!(
-            serde_json5::from_str::<PeppyConfig>(&completed).unwrap(),
+            json5::from_str::<PeppyConfig>(&completed).unwrap(),
             PeppyConfig::default()
         );
         assert!(completion::complete_config_content(&completed).is_none());
@@ -1903,7 +1902,7 @@ mod tests {
 
     #[test]
     fn template_sets_no_pypi_mirror() {
-        let cfg: PeppyConfig = serde_json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).unwrap();
+        let cfg: PeppyConfig = json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).unwrap();
         assert_eq!(cfg.pypi_mirror, None);
         assert_eq!(PeppyConfig::default().pypi_mirror, None);
     }
@@ -1971,7 +1970,7 @@ mod tests {
 
     #[test]
     fn template_exports_no_logs() {
-        let cfg: PeppyConfig = serde_json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).unwrap();
+        let cfg: PeppyConfig = json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).unwrap();
         assert_eq!(cfg.otlp_endpoint, None);
         assert_eq!(cfg.otlp_min_severity, None);
         assert_eq!(PeppyConfig::default().otlp_endpoint, None);
@@ -2133,7 +2132,7 @@ mod tests {
 
     #[test]
     fn template_sets_no_publish_repository() {
-        let cfg: PeppyConfig = serde_json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).unwrap();
+        let cfg: PeppyConfig = json5::from_str(DEFAULT_PEPPY_CONFIG_TEMPLATE).unwrap();
         assert_eq!(cfg.publish_repository, None);
         assert_eq!(PeppyConfig::default().publish_repository, None);
     }
@@ -2366,7 +2365,7 @@ mod tests {
         load_or_create(&peppy_dirs).unwrap();
 
         let on_disk = fs::read_to_string(&path).unwrap();
-        let doc: serde_json::Value = serde_json5::from_str(&on_disk).unwrap();
+        let doc: serde_json::Value = json5::from_str(&on_disk).unwrap();
         let schema = serde_json::to_value(PeppyConfig::default()).unwrap();
         for leaf in completion::leaf_paths(&schema) {
             // Presence is what matters: `core_node_name` is spelled as an
@@ -2455,8 +2454,8 @@ mod tests {
                 api: "http://localhost:9000".to_string(),
             },
         };
-        let serialized = serde_json5::to_string(&custom).unwrap();
-        let reparsed: PeppyConfig = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&custom).unwrap();
+        let reparsed: PeppyConfig = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed, custom);
     }
 

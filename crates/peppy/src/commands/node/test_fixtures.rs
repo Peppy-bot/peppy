@@ -141,7 +141,7 @@ pub(crate) fn caller() -> ConsumerIdentity {
 
 /// The codec of the message format `format`, written as JSON5.
 pub(crate) fn codec(format: &str) -> MessageCodec {
-    MessageCodec::new("test", &serde_json5::from_str(format).expect("a format"))
+    MessageCodec::new("test", &json5::from_str(format).expect("a format"))
         .expect("the format lays out")
 }
 

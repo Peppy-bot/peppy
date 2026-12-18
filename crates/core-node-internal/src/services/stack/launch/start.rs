@@ -812,11 +812,11 @@ mod tests {
     #[test]
     fn the_plan_of_an_instance_carries_the_rates_its_launcher_states() {
         let stated: config::rate::TopicRateOverrides =
-            serde_json5::from_str(r#"[{ link_id: "arm", name: "joint_state", rate_hz: 250 }]"#)
+            json5::from_str(r#"[{ link_id: "arm", name: "joint_state", rate_hz: 250 }]"#)
                 .expect("the rates of the launcher");
         let mut with_rates = instance(&[], &[]);
         with_rates.framework.topic_rates = Some(stated.clone());
-        with_rates.arguments = serde_json5::from_str("{ fps: 30 }").expect("arguments");
+        with_rates.arguments = json5::from_str("{ fps: 30 }").expect("arguments");
         let plan = instance_plan(
             &with_rates,
             None,

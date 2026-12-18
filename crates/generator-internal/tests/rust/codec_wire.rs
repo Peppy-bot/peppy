@@ -363,7 +363,7 @@ fn main() -> Result<()> {
 "#;
 
 fn format(text: &str) -> MessageFormat {
-    serde_json5::from_str(text).expect("the fixture format parses")
+    json5::from_str(text).expect("the fixture format parses")
 }
 
 fn codec(name: &str, text: &str) -> MessageCodec {

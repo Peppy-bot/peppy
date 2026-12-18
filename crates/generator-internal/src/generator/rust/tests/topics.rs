@@ -93,15 +93,15 @@ const SUBSCRIBED_TOPIC_FORMAT_EXAMPLE2: &str = r#"
 "#;
 
 fn parse_emitted_topic(example: &str) -> NativeEmittedTopic {
-    serde_json5::from_str(example).unwrap()
+    json5::from_str(example).unwrap()
 }
 
 fn parse_consumed_topic(example: &str) -> ConsumedTopic {
-    serde_json5::from_str(example).unwrap()
+    json5::from_str(example).unwrap()
 }
 
 fn parse_message_format(example: &str) -> MessageFormat {
-    serde_json5::from_str(example).unwrap()
+    json5::from_str(example).unwrap()
 }
 
 /// In the case of a topic, an "emitted" topic is an entity that emits messages
@@ -923,7 +923,7 @@ fn clippy_single_emitted_topic_without_message_format() {
     "#;
     let emitted_topic = parse_emitted_topic(emitted_topic_example_without_format);
 
-    let consumed_action1: ConsumedAction = serde_json5::from_str(
+    let consumed_action1: ConsumedAction = json5::from_str(
         r#"
         {
           link_id: "brain",
@@ -932,7 +932,7 @@ fn clippy_single_emitted_topic_without_message_format() {
         "#,
     )
     .unwrap();
-    let consumed_action2: ConsumedAction = serde_json5::from_str(
+    let consumed_action2: ConsumedAction = json5::from_str(
         r#"
         {
           link_id: "controller",
@@ -1070,21 +1070,19 @@ fn no_user_facing_producer_identity_params() {
     let topic = parse_consumed_topic(SUBSCRIBED_TOPIC_EXAMPLE1);
     let topic_format = parse_message_format(SUBSCRIBED_TOPIC_FORMAT_EXAMPLE1);
 
-    let service: ConsumedService =
-        serde_json5::from_str(services::SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
+    let service: ConsumedService = json5::from_str(services::SUBSCRIBED_SERVICE_EXAMPLE1).unwrap();
     let request_format: MessageFormat =
-        serde_json5::from_str(services::SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
+        json5::from_str(services::SUBSCRIBED_SERVICE_REQUEST_EXAMPLE1).unwrap();
     let response_format: MessageFormat =
-        serde_json5::from_str(services::SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
+        json5::from_str(services::SUBSCRIBED_SERVICE_RESPONSE_EXAMPLE1).unwrap();
 
-    let action: ConsumedAction =
-        serde_json5::from_str(actions::SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
+    let action: ConsumedAction = json5::from_str(actions::SUBSCRIBED_ACTION_EXAMPLE1).unwrap();
     let goal_request_format: MessageFormat =
-        serde_json5::from_str(actions::SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
+        json5::from_str(actions::SUBSCRIBED_ACTION_GOAL_FORMAT1).unwrap();
     let feedback_format: MessageFormat =
-        serde_json5::from_str(actions::SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
+        json5::from_str(actions::SUBSCRIBED_ACTION_FEEDBACK_FORMAT1).unwrap();
     let result_response_format: MessageFormat =
-        serde_json5::from_str(actions::SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap();
+        json5::from_str(actions::SUBSCRIBED_ACTION_RESULT_RESPONSE_FORMAT1).unwrap();
     let action_messages = ConsumedActionMessage {
         goal_request: Some(goal_request_format),
         goal_response: None,

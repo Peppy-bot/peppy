@@ -107,7 +107,7 @@ fn partition_reservations<'a>(
         // host of a deployment receives the same closure, and a closure holds
         // every dependency node plus every contract and pairing document.
         let pins = DeploymentPins::new(root.clone(), closure_pins.to_vec())?;
-        let encoded = serde_json5::to_string(&pins)
+        let encoded = json5::to_string(&pins)
             .map_err(|e| format!("could not encode a deployment's pins: {e}"))?;
         for host in hosts {
             by_core_node
@@ -534,7 +534,7 @@ mod tests {
 
     fn deployment(name: &str, instances: Vec<DeploymentInstance>) -> Deployment {
         Deployment {
-            source: serde_json5::from_str(&format!(r#"{{ name: "{name}", tag: "v1" }}"#))
+            source: json5::from_str(&format!(r#"{{ name: "{name}", tag: "v1" }}"#))
                 .expect("valid repo source"),
             instances,
         }
@@ -606,7 +606,7 @@ mod tests {
         assert!(sent.contains("planner_dep"), "got: {sent}");
         assert!(!sent.contains("uvc_camera"), "got: {sent}");
         // What crosses the wire decodes as the same pins that were sent.
-        let decoded: DeploymentPins = serde_json5::from_str(sent).expect("round trips");
+        let decoded: DeploymentPins = json5::from_str(sent).expect("round trips");
         assert_eq!(decoded.root.label(), "node `planner:v1`");
         assert_eq!(decoded.closure.len(), 1);
     }

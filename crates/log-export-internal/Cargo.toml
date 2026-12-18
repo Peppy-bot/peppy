@@ -29,7 +29,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # The headers file is JSON5, like the other files under `conf/`, read entry
 # by entry.
 serde = "1"
-serde_json5 = "0.2"
+json5 = "1.3.8"
 # Jitter of the retry waits.
 rand = "0.10"
 tracing = "0.1"

@@ -62,8 +62,7 @@ async fn read_runtime_config_dumps<const N: usize>(
         for (dump, config) in dumps.iter().zip(configs.iter_mut()) {
             if config.is_none()
                 && let Ok(content) = fs::read_to_string(dump)
-                && let Ok(parsed) =
-                    serde_json5::from_str::<config::runtime::RuntimeConfig>(&content)
+                && let Ok(parsed) = json5::from_str::<config::runtime::RuntimeConfig>(&content)
             {
                 *config = Some(parsed);
             }
@@ -157,7 +156,7 @@ fn stage_hub_fixture_node(
         )
     });
     let mut node_config: config::node::NodeConfig =
-        serde_json5::from_str(&source).expect("hub fixture should parse as a node manifest");
+        json5::from_str(&source).expect("hub fixture should parse as a node manifest");
     node_config.execution.build_cmd = None;
     node_config.execution.run_cmd = Some(run_cmd.to_vec());
 
@@ -165,7 +164,7 @@ fn stage_hub_fixture_node(
         nodes_directory,
         fixture_name,
         git_hash,
-        &serde_json5::to_string(&node_config).expect("staged manifest should serialize"),
+        &json5::to_string(&node_config).expect("staged manifest should serialize"),
     )
 }
 
@@ -3878,7 +3877,7 @@ fn stack_resolve_reports_no_need_for_an_optional_variable() {
         .expect("the flat document parses");
     assert_eq!(
         flat.deployments[0].instances[0].env_from_launch,
-        serde_json5::from_str(VARIABLES).expect("the variables parse"),
+        json5::from_str(VARIABLES).expect("the variables parse"),
         "{document}"
     );
     let lines: Vec<&String> = report

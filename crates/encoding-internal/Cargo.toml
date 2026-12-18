@@ -19,5 +19,5 @@ capnpc = "0.28"
 proc-macro2 = "1.0"
 
 [dev-dependencies]
-serde_json5 = "0.2"
+json5 = "1.3.8"
 tempfile = "3.8"

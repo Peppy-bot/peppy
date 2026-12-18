@@ -366,7 +366,7 @@ mod tests {
     /// element builder.
     #[test]
     fn object_array_serialization_writes_each_element_through_its_builder() {
-        let format: MessageFormat = serde_json5::from_str(
+        let format: MessageFormat = json5::from_str(
             r#"{
                 frames: {
                     $type: "array",

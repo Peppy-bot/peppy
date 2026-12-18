@@ -38,7 +38,7 @@ parking_lot = { workspace = true }
 tempfile = "3.10"
 # A built-in instance's endpoints are read off the runtime config it boots
 # with, which travels as JSON5.
-serde_json5 = "0.2"
+json5 = "1.3.8"
 process-wrap = { version = "10.0.0", features = ["tokio1", "process-group"] }
 # Safe wrapper for the process-group signals (`killpg`) the stack sends its
 # children, keeping the crate free of `unsafe`.
@@ -55,7 +55,6 @@ futures = "0.3"
 
 
 [dev-dependencies]
-serde_json5 = "0.2.1"
 # `mkfifo` and `geteuid` for the build artifact cache fingerprint tests.
 nix = { version = "0.32", default-features = false, features = ["fs", "user"] }
 # `start_paused` virtual-clock tests for the build progress monitor, and the

@@ -51,7 +51,6 @@ impl PeppyContractParser {
     pub fn from_content(content: &str) -> Result<PeppyContract, ContractError> {
         config::deserialize_json5_with_structured_errors(
             content,
-            |error| ContractError::Invalid(error.to_string()),
             |refusal: NoStructuredRefusal| match refusal {},
             ContractError::Invalid,
         )

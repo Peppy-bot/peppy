@@ -35,7 +35,7 @@ pub(crate) fn load<T: DeserializeOwned + Versioned>(path: &Path) -> Result<Optio
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Io(e)),
     };
-    let document: T = serde_json5::from_str(&content).map_err(|e| {
+    let document: T = json5::from_str(&content).map_err(|e| {
         Error::Auth(format!(
             "failed to parse {}: {e}; {}",
             path.display(),

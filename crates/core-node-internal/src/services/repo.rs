@@ -1012,8 +1012,7 @@ mod tests {
 
         assert_eq!(ids_of(&repos), vec![Some(1), Some(2)]);
         let written: Vec<Value> =
-            serde_json5::from_str(&std::fs::read_to_string(&path).expect("list is written"))
-                .unwrap();
+            json5::from_str(&std::fs::read_to_string(&path).expect("list is written")).unwrap();
         assert_eq!(ids_of(&written), vec![Some(1), Some(2)]);
     }
 

@@ -83,8 +83,8 @@ fn assert_no_modules_under(src_dir: &Path, category: &str) {
 #[test]
 fn generated_peer_modules_compile_against_peppylib() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let commands: NativeEmittedTopic = serde_json5::from_str(JOINT_COMMANDS).unwrap();
-    let states: NativeEmittedTopic = serde_json5::from_str(JOINT_STATES).unwrap();
+    let commands: NativeEmittedTopic = json5::from_str(JOINT_COMMANDS).unwrap();
+    let states: NativeEmittedTopic = json5::from_str(JOINT_STATES).unwrap();
 
     let peer = controller_peer_context();
     let user_node = generate_node_project::<generator::RustGenerator>(
@@ -170,8 +170,8 @@ fn main() -> Result<()> {
 #[test]
 fn generated_multi_peer_modules_compile_against_peppylib() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let commands: NativeEmittedTopic = serde_json5::from_str(JOINT_COMMANDS).unwrap();
-    let states: NativeEmittedTopic = serde_json5::from_str(JOINT_STATES).unwrap();
+    let commands: NativeEmittedTopic = json5::from_str(JOINT_COMMANDS).unwrap();
+    let states: NativeEmittedTopic = json5::from_str(JOINT_STATES).unwrap();
 
     let limbs = PeerContext {
         link_id: "limbs".to_string(),
@@ -250,7 +250,7 @@ fn main() -> Result<()> {
 #[test]
 fn generated_observer_modules_compile_against_peppylib() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let states: NativeEmittedTopic = serde_json5::from_str(JOINT_STATES).unwrap();
+    let states: NativeEmittedTopic = json5::from_str(JOINT_STATES).unwrap();
 
     let user_node = generate_node_project::<generator::RustGenerator>(
         &temp_dir,
@@ -361,7 +361,7 @@ fn main() -> Result<()> {
 #[test]
 fn generated_multi_observer_modules_compile_against_peppylib() {
     let temp_dir = TempDir::new_in(config_test_support::test_tmp_root()).unwrap();
-    let states: NativeEmittedTopic = serde_json5::from_str(JOINT_STATES).unwrap();
+    let states: NativeEmittedTopic = json5::from_str(JOINT_STATES).unwrap();
 
     let user_node = generate_node_project::<generator::RustGenerator>(
         &temp_dir,

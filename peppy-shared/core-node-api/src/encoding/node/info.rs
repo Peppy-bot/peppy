@@ -181,7 +181,7 @@ fn write_node_info(
             info.instances.len()
         )));
     }
-    let config_json5 = serde_json5::to_string(&info.config)
+    let config_json5 = json5::to_string(&info.config)
         .map_err(|e| crate::Error::Encoding(format!("failed to serialize config: {e}")))?;
     found.set_config_json5(&config_json5);
     found.set_config_sha256(&info.config_integrity);
@@ -209,7 +209,7 @@ fn write_node_info(
 
 /// Inverse of [`write_node_info`].
 fn read_node_info(found: node_capnp::node_info_response::found::Reader<'_>) -> Result<NodeInfo> {
-    let config: NodeConfig = serde_json5::from_str(found.get_config_json5()?.to_str()?)
+    let config: NodeConfig = json5::from_str(found.get_config_json5()?.to_str()?)
         .map_err(|e| crate::Error::Decoding(format!("failed to deserialize config: {e}")))?;
     let config_integrity = found.get_config_sha256()?.to_str()?.to_owned();
     let stage = NodeStage::from_str(found.get_stage()?.to_str()?)
@@ -340,7 +340,7 @@ fn serialize_instance_field<T: serde::Serialize + Default + PartialEq>(
     if *value == T::default() {
         return Ok(String::new());
     }
-    serde_json5::to_string(value).map_err(|e| {
+    json5::to_string(value).map_err(|e| {
         crate::Error::Encoding(format!(
             "failed to serialize {field} for instance `{instance_id}`: {e}"
         ))
@@ -355,7 +355,7 @@ fn deserialize_instance_field<T: serde::de::DeserializeOwned + Default>(
     if json5.is_empty() {
         return Ok(T::default());
     }
-    serde_json5::from_str(json5)
+    json5::from_str(json5)
         .map_err(|e| crate::Error::Decoding(format!("failed to deserialize {field}: {e}")))
 }
 
@@ -734,7 +734,7 @@ mod tests {
             let response = builder.init_root::<node_capnp::node_info_response::Builder<'_>>();
             let mut found = response.init_found();
             found.set_config_json5(
-                serde_json5::to_string(&sample_config_for_roundtrip()).expect("serialize config"),
+                json5::to_string(&sample_config_for_roundtrip()).expect("serialize config"),
             );
             found.set_stage(NodeStage::Ready.as_str());
             let mut entry = found.reborrow().init_instances(1).get(0);

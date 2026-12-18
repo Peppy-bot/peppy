@@ -127,6 +127,14 @@ methods! {
             response: StackResetResponse,
             schema: "node.capnp",
         }
+        StackLinks {
+            name: "stack_links",
+            host: CoreNodeDaemon,
+            summary: "List the topic, service and action bindings of this daemon's running consumers.",
+            request: StackLinksRequest,
+            response: StackLinksResponse,
+            schema: "node.capnp",
+        }
         StackList {
             name: "stack_list",
             host: CoreNodeDaemon,
@@ -498,9 +506,9 @@ pub const SCHEMA_SOURCES: &[(&str, &str)] = &[
 ];
 
 /// Version of the wire protocol described by this registry. Feeds the AsyncAPI
-/// document's `info.version`. Bump the minor on additive methods/fields, the
+/// document's description. Bump the minor on additive methods/fields, the
 /// major on breaking wire changes.
-pub const WIRE_API_VERSION: &str = "1.0.0";
+pub const WIRE_API_VERSION: &str = "1.1.0";
 
 /// Version of this crate, for provenance only (not the wire version).
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -9,7 +9,7 @@ use crate::helpers::graph_query;
 /// The `brain` node, which consumes the `reset_sensor` service of `lidar:v1`
 /// over `link_id` `lidar`.
 fn brain_consuming_reset_sensor() -> config::node::NodeConfig {
-    serde_json5::from_str(
+    json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -45,7 +45,7 @@ fn brain_consuming_reset_sensor() -> config::node::NodeConfig {
 fn service_dependency_resolved_when_dependency_added_first() {
     let dependent = brain_consuming_reset_sensor();
 
-    let dependency: config::node::NodeConfig = serde_json5::from_str(
+    let dependency: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -142,7 +142,7 @@ fn service_dependency_fails_when_service_not_exposed_by_dependency() {
     let dependent = brain_consuming_reset_sensor();
 
     // This node has the correct name but exposes a different service
-    let dependency_wrong_service: config::node::NodeConfig = serde_json5::from_str(
+    let dependency_wrong_service: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {
@@ -207,7 +207,7 @@ fn service_dependency_fails_when_service_not_exposed_by_dependency() {
 
 #[test]
 fn service_dependency_fails_when_link_id_is_undeclared() {
-    let dependent: config::node::NodeConfig = serde_json5::from_str(
+    let dependent: config::node::NodeConfig = json5::from_str(
         r#"{
             peppy_schema: "node/v1",
             manifest: {

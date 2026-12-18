@@ -206,7 +206,7 @@ fn build_parameters_py(generator: PythonGenerator) -> String {
 #[test]
 fn generate_parameters_struct() {
     let node_config: NodeConfig =
-        serde_json5::from_str(NODE_EXAMPLE).expect("failed to parse NODE_EXAMPLE into NodeConfig");
+        json5::from_str(NODE_EXAMPLE).expect("failed to parse NODE_EXAMPLE into NodeConfig");
 
     let mut generator = PythonGenerator::new();
     generator.set_parameters(node_config.execution.parameters);
@@ -256,7 +256,7 @@ fn generate_parameters_struct() {
 
 #[test]
 fn generate_parameters_struct_avoids_nested_class_name_collisions() {
-    let node_config: NodeConfig = serde_json5::from_str(NESTED_CLASS_COLLISION_NODE_EXAMPLE)
+    let node_config: NodeConfig = json5::from_str(NESTED_CLASS_COLLISION_NODE_EXAMPLE)
         .expect("failed to parse NESTED_CLASS_COLLISION_NODE_EXAMPLE into NodeConfig");
 
     let mut generator = PythonGenerator::new();
@@ -308,7 +308,7 @@ fn reject_parameters_with_invalid_field_names() {
     use crate::generator::python::parameters::generate_python_parameters;
     use config::consts::ALLOWED_CONFIG_CHARS;
 
-    let node_config: NodeConfig = serde_json5::from_str(INVALID_PARAMETERS_NODE_EXAMPLE)
+    let node_config: NodeConfig = json5::from_str(INVALID_PARAMETERS_NODE_EXAMPLE)
         .expect("failed to parse INVALID_PARAMETERS_NODE_EXAMPLE into NodeConfig");
 
     let result = generate_python_parameters(&node_config.execution.parameters);
@@ -333,7 +333,7 @@ fn reject_parameters_with_invalid_field_names() {
 
 #[test]
 fn reject_python_parameters_with_unsupported_spec_type_at_parse() {
-    let result = serde_json5::from_str::<NodeConfig>(UNSUPPORTED_PARAMETERS_VARIANT_NODE_EXAMPLE);
+    let result = json5::from_str::<NodeConfig>(UNSUPPORTED_PARAMETERS_VARIANT_NODE_EXAMPLE);
     assert!(
         result.is_err(),
         "expected parse-time rejection of bool literal in parameter group"
@@ -343,7 +343,7 @@ fn reject_python_parameters_with_unsupported_spec_type_at_parse() {
 #[test]
 fn reject_python_parameters_with_top_level_unsupported_spec_type_at_parse() {
     let result =
-        serde_json5::from_str::<NodeConfig>(UNSUPPORTED_TOP_LEVEL_PARAMETER_VARIANT_NODE_EXAMPLE);
+        json5::from_str::<NodeConfig>(UNSUPPORTED_TOP_LEVEL_PARAMETER_VARIANT_NODE_EXAMPLE);
     assert!(
         result.is_err(),
         "expected parse-time rejection of bool literal at top level"
@@ -352,7 +352,7 @@ fn reject_python_parameters_with_top_level_unsupported_spec_type_at_parse() {
 
 #[test]
 fn reject_python_parameters_with_unknown_type_name_at_parse() {
-    let result = serde_json5::from_str::<NodeConfig>(UNKNOWN_PARAMETER_TYPE_NODE_EXAMPLE);
+    let result = json5::from_str::<NodeConfig>(UNKNOWN_PARAMETER_TYPE_NODE_EXAMPLE);
     let err = result.unwrap_err().to_string();
     assert!(
         err.contains("uuid"),
@@ -366,7 +366,7 @@ fn reject_python_parameters_with_unknown_type_name_at_parse() {
 /// parent's name, and `Parameters` comes last.
 #[test]
 fn generate_python_parameters_renders_each_group_before_its_parent() {
-    let parameters: config::ParameterSchema = serde_json5::from_str(
+    let parameters: config::ParameterSchema = json5::from_str(
         r#"{
           zoom: "f32",
           video: { frame_rate: "u16", resolution: { width: "u16" } },

@@ -115,15 +115,12 @@ mod tests {
         for value in ["", "self", "has space", "has/slash", &"n".repeat(64)] {
             assert!(CoreNodeName::new(value).is_err(), "{value}");
             assert!(CoreNodeName::parse(value).is_err(), "{value}");
-            serde_json5::from_str::<CoreNodeName>(&format!("'{value}'")).unwrap_err();
+            json5::from_str::<CoreNodeName>(&format!("'{value}'")).unwrap_err();
         }
         for value in ["cn-robot-7", "Self", &"n".repeat(63)] {
             let name = CoreNodeName::new(value).unwrap();
-            let encoded = serde_json5::to_string(&name).unwrap();
-            assert_eq!(
-                serde_json5::from_str::<CoreNodeName>(&encoded).unwrap(),
-                name
-            );
+            let encoded = json5::to_string(&name).unwrap();
+            assert_eq!(json5::from_str::<CoreNodeName>(&encoded).unwrap(), name);
             assert_eq!(CoreNodeName::parse(value).unwrap(), name);
             assert_eq!(name.as_str(), value);
             assert_eq!(name, value);

@@ -1306,7 +1306,7 @@ mod tests {
     }
 
     fn dep(role: &str, link_id: &str) -> PairingParticipantDependency {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{ name: "arm_link", tag: "v1", role: "{role}", link_id: "{link_id}" }}"#
         ))
         .expect("valid pairing dependency")
@@ -1315,7 +1315,7 @@ mod tests {
     /// The same slot, declared by a node that runs fine without a peer behind
     /// it. Only this shape may be written vacant.
     fn optional_dep(role: &str, link_id: &str) -> PairingParticipantDependency {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{ name: "arm_link", tag: "v1", role: "{role}", link_id: "{link_id}", cardinality: "zero_or_one" }}"#
         ))
         .expect("valid optional pairing dependency")
@@ -1323,7 +1323,7 @@ mod tests {
 
     /// The same slot, declared to hold any number of pairs.
     fn multi_dep(role: &str, link_id: &str) -> PairingParticipantDependency {
-        serde_json5::from_str(&format!(
+        json5::from_str(&format!(
             r#"{{ name: "arm_link", tag: "v1", role: "{role}", link_id: "{link_id}", cardinality: "zero_or_more" }}"#
         ))
         .expect("valid multi pairing dependency")

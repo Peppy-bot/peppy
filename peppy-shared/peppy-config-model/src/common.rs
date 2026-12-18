@@ -1108,7 +1108,7 @@ mod tests {
     use std::assert_matches;
 
     fn json5<T: serde::de::DeserializeOwned>(s: &str) -> T {
-        serde_json5::from_str(s).unwrap()
+        json5::from_str(s).unwrap()
     }
 
     fn schema(s: &str) -> ParameterSchema {
@@ -1118,7 +1118,7 @@ mod tests {
     /// Parses `source` as a parameter spec, which must be rejected, and
     /// returns the error message.
     fn spec_error(source: &str) -> String {
-        serde_json5::from_str::<ParameterSpec>(source)
+        json5::from_str::<ParameterSpec>(source)
             .expect_err("the spec must be rejected")
             .to_string()
     }
@@ -1552,7 +1552,7 @@ mod tests {
             kind: TypeToken::U16,
             default: None,
         };
-        let serialized = serde_json5::to_string(&spec).unwrap();
+        let serialized = json5::to_string(&spec).unwrap();
         assert_eq!(serialized, r#""u16""#);
     }
 
@@ -1562,8 +1562,8 @@ mod tests {
             kind: TypeToken::String,
             default: Some(DefaultValue::String("hello".into())),
         };
-        let serialized = serde_json5::to_string(&spec).unwrap();
-        let reparsed: ParameterSpec = serde_json5::from_str(&serialized).unwrap();
+        let serialized = json5::to_string(&spec).unwrap();
+        let reparsed: ParameterSpec = json5::from_str(&serialized).unwrap();
         assert_eq!(spec, reparsed);
     }
 
