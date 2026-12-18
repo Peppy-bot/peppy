@@ -233,6 +233,7 @@ async fn assert_node_lints(node_dir: &Path) {
         .args([
             "clippy",
             "--offline",
+            "--color=never",
             "--all-targets",
             "--no-deps",
             "--",
@@ -242,7 +243,6 @@ async fn assert_node_lints(node_dir: &Path) {
         .env("CARGO_TARGET_DIR", node_dir.join("target"))
         .current_dir(node_dir);
 
-    let probe = node_dir.join("tests/clock.rs");
     let source = r"pub async fn bind(runner: &peppygen::NodeRunner) -> peppygen::Result<()> {
     peppygen::clock::init(runner).await?;
     let _ = peppylib::clock::subscribe;
@@ -250,7 +250,7 @@ async fn assert_node_lints(node_dir: &Path) {
     let _ = peppylib::testing::HarnessClock::Consumer;
     Ok(())
 }";
-    fs::write(&probe, source).unwrap();
+    fs::write(node_dir.join("tests/clock.rs"), source).unwrap();
     let clean = clippy.output().await.expect("lint the generated node");
     assert!(
         clean.status.success(),
@@ -258,16 +258,34 @@ async fn assert_node_lints(node_dir: &Path) {
         String::from_utf8_lossy(&clean.stderr)
     );
 
-    fs::write(
-        &probe,
-        source.replace("peppygen::clock::init", "peppylib::clock::for_node"),
-    )
-    .unwrap();
-    let bypass = clippy.output().await.expect("lint the direct clock call");
+    let direct = r#"use peppylib::messaging::{ConcurrentAction, SenderTarget, ServiceTarget};
+
+pub async fn bypass(runner: &peppygen::NodeRunner, target: SenderTarget) -> peppygen::Result<()> {
+    peppylib::clock::for_node(runner).await?;
+    let _ = peppylib::TopicMessenger::declare_publisher;
+    let _ = peppylib::runtime::subscribe_bound_set;
+    let _ = peppylib::ServiceMessenger::listen;
+    let _ = ConcurrentAction::expose;
+    peppylib::ServiceMessenger::poll(
+        runner.messenger(), "core", "instance", target, "status",
+        ServiceTarget::Any, peppylib::Payload::new(), None,
+    ).await?;
+    Ok(())
+}"#;
+    fs::write(node_dir.join("tests/direct.rs"), direct).unwrap();
+    let bypass = clippy.output().await.expect("lint direct runtime calls");
     assert!(!bypass.status.success());
     assert_contains_all(
         &String::from_utf8_lossy(&bypass.stderr),
-        &["disallowed_methods", "use peppygen::clock::init"],
+        &[
+            "disallowed_methods",
+            "peppygen::clock::init",
+            "peppygen::emitted_topics",
+            "peppygen::consumed_topics",
+            "peppygen::exposed_services",
+            "peppygen::consumed_services",
+            "peppygen::exposed_actions",
+        ],
     );
 }
 

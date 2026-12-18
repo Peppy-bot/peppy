@@ -1,8 +1,8 @@
 disallowed-methods = [
     { path = "peppylib::clock::for_node", reason = "use peppygen::clock::init to bind the instance clock for now and now_ns" },
-    { path = "peppylib::TopicMessenger::declare_publisher", reason = "use peppygen::emitted_topics::<topic>::declare_publisher" },
+    { path = "peppylib::TopicMessenger::declare_publisher", reason = "call declare_publisher in the topic module under peppygen::emitted_topics" },
     { path = "peppylib::runtime::subscribe_bound_set", reason = "use peppygen::consumed_topics::<link>::<topic>::subscribe" },
-    { path = "peppylib::ServiceMessenger::listen", reason = "use peppygen::exposed_services::<service>::handle_requests" },
+    { path = "peppylib::ServiceMessenger::listen", reason = "call handle_requests in the service module under peppygen::exposed_services" },
     { path = "peppylib::ServiceMessenger::poll", reason = "use peppygen::consumed_services::<link>::<service>::poll" },
-    { path = "peppylib::messaging::ConcurrentAction::expose", reason = "use peppygen::exposed_actions::<action>::ActionHandle::expose" },
+    { path = "peppylib::messaging::ConcurrentAction::expose", reason = "call ActionHandle::expose in the action module under peppygen::exposed_actions" },
 ]
