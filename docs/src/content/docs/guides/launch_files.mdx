@@ -704,13 +704,13 @@ producers. See [Federation](/advanced_guides/federation/).
 
 A plain name in `core_nodes` requires a placement. To run an instance on the
 coordinator unless you place it elsewhere, declare its link as
-`core_nodes: [{ optional: "waldo" }]` and set `core_node: "waldo"` on the
-instance. With `--place waldo@sim_host`, the instance runs on the daemon
-named `sim_host`. Without that flag, the launch reports the link and the
-coordinator it defaults to.
+`core_nodes: [{ optional: "recorder" }]` and set `core_node: "recorder"` on the
+instance. With `--place recorder@cn-storage-box`, the instance runs on the
+daemon named `cn-storage-box`. Without that flag, the launch reports the link
+and the coordinator it defaults to.
 
 You can mix both forms in one launcher or fragment. For example,
-`core_nodes: ["robot", { optional: "waldo" }]` still requires a placement
+`core_nodes: ["robot", { optional: "recorder" }]` still requires a placement
 for `robot`. If the launcher and its selected fragments declare the same
 link, they must agree on whether it is optional. `peppy stack resolve`
 preserves that choice in the flat launcher.
