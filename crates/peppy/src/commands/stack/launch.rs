@@ -94,7 +94,9 @@ pub struct PlacementArgs {
     /// `NAME@<core-node>`, with NAME a `core_nodes` placeholder the
     /// launcher declares or the name of a copy the file lists. A copy
     /// `--join` adds runs where its `--join` names. Repeatable, once per
-    /// link; `self` names the daemon this command is sent to.
+    /// link. `self` names the daemon this command is sent to. Optional
+    /// links default to that daemon. Each required link needs a placement
+    /// unless you use `--local`.
     #[arg(long = "place", value_name = "NAME@CORE_NODE", value_parser = parse_place)]
     pub places: Vec<(Name, CoreNodeTarget)>,
     /// Wire every declared core node link to this daemon, so a

@@ -1340,7 +1340,98 @@ fn core_nodes_union_base_first() {
         }"#,
     );
     let (flat, _) = compose(&parsed, &launcher, &words(&["on"])).expect("composes");
-    assert_eq!(flat.core_nodes, ["cloud", "base", "edge"]);
+    assert_eq!(
+        serde_json::to_value(flat.core_nodes).unwrap(),
+        serde_json::json!(["cloud", "base", "edge"])
+    );
+}
+
+#[test]
+fn optional_links_survive_selection_and_flattening() {
+    let dir = tempdir().unwrap();
+    write(
+        &dir.path().join("engine.json5"),
+        &fragment_file(
+            r#"
+            core_nodes: [{optional: "sim_host"}, {optional: "common"}],
+            deployments: [{source: {name: "engine", tag: "v1"},
+                instances: [{instance_id: "sim", core_node: "sim_host"}]}],
+        "#,
+        ),
+    );
+    let (path, parsed) = write_launcher(
+        dir.path(),
+        "stack.json5",
+        r#"{
+            peppy_schema: "launcher/v1",
+            description: ["A test launcher."],
+            core_nodes: [{optional: "common"}],
+            components: [{name: "simulation", cardinality: "zero_or_one",
+                options: { engine: "engine.json5", other: {core_nodes: ["common"]} }}],
+            deployments: [],
+        }"#,
+    );
+    let (bare, _) = compose(&parsed, &path, &[]).unwrap();
+    assert_eq!(bare.core_nodes.len(), 1);
+    let (flat, _) = compose(&parsed, &path, &words(&["engine"])).unwrap();
+    let printed = json5::to_string(&flat).unwrap();
+    let round_trip = parse_launcher(&printed);
+    assert_eq!(
+        round_trip.deployments[0].instances[0].core_node.as_deref(),
+        Some("sim_host")
+    );
+    assert_eq!(
+        serde_json::to_value(round_trip.core_nodes).unwrap(),
+        serde_json::json!([{"optional":"common"}, {"optional":"sim_host"}])
+    );
+
+    let error = compose(&parsed, &path, &words(&["other"]))
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "stack.json5",
+        "simulation.other",
+        "common",
+        "required",
+        "optional",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn conflicting_link_requirements_name_both_selected_fragments() {
+    let dir = tempdir().unwrap();
+    write(
+        &dir.path().join("required.json5"),
+        &fragment_file(r#"core_nodes: ["host"]"#),
+    );
+    write(
+        &dir.path().join("optional.json5"),
+        &fragment_file(r#"core_nodes: [{optional: "host"}]"#),
+    );
+    let (path, parsed) = write_launcher(
+        dir.path(),
+        "stack.json5",
+        r#"{
+        peppy_schema: "launcher/v1",
+        description: ["A test launcher."],
+        components: [
+            {name: "a", cardinality: "zero_or_one", options: {first: "optional.json5"}},
+            {name: "b", cardinality: "zero_or_one", options: {second: "required.json5"}},
+        ],
+        deployments: [],
+    }"#,
+    );
+    for option in ["first", "second"] {
+        compose(&parsed, &path, &words(&[option])).unwrap();
+    }
+    let error = compose(&parsed, &path, &words(&["first", "second"]))
+        .unwrap_err()
+        .to_string();
+    for part in ["required.json5", "optional.json5", "host"] {
+        assert!(error.contains(part), "{error}");
+    }
 }
 
 // -- selection resolution ------------------------------------------------

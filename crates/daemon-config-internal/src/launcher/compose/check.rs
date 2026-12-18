@@ -3,7 +3,7 @@
 //! checks a launch would run.
 
 use super::super::composition::{ArgumentOverrides, ComponentAxis, CopyEntry};
-use super::super::types::PeppyLauncher;
+use super::super::types::{CoreNodeLink, PeppyLauncher};
 use super::adjustments::Routed;
 use super::constraints::{
     ConstraintInPlay, ConstraintScope, constraint_satisfied, constraints_in_play, render_constraint,
@@ -54,7 +54,8 @@ pub(super) fn pick_checked_copy_name(bare: &Expanded) -> CopyName {
         })
         .find(|name| {
             let prefix = format!("{name}_");
-            !bare.core_nodes.contains(name) && !ids.iter().any(|id| id.starts_with(&prefix))
+            !bare.core_nodes.iter().any(|link| link.name() == name)
+                && !ids.iter().any(|id| id.starts_with(&prefix))
         })
         .map(|name| CopyName::new(name).expect("a plain identifier of a copy name's length"))
         .expect("the numbered names are unbounded")
@@ -365,7 +366,7 @@ fn check_file_copies_over(
                 // composes against the links taken before it.
                 let filled = attempts.len() == 1;
                 let taken_before = taken.clone();
-                let mut links: Option<Vec<String>> = None;
+                let mut links: Option<Vec<CoreNodeLink>> = None;
                 let admitted_here = admitted
                     .entry(instance.instance_id.to_string())
                     .or_insert(false);

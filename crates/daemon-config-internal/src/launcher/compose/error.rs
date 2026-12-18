@@ -351,6 +351,15 @@ pub enum CompositionError {
     },
 
     #[error(
+        "core node link `{name}` is required in {required} and optional in {optional}. Declare it the same way in both documents"
+    )]
+    CoreNodeLinkConflict {
+        name: String,
+        required: String,
+        optional: String,
+    },
+
+    #[error(
         "{origin} declares `core_nodes`, which a copy of `{axis}` cannot use; {COPY_PLACEMENT}"
     )]
     CopyFragmentCoreNodes { origin: String, axis: String },
