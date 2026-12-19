@@ -6,8 +6,11 @@ description: >-
   a change of the set, so that a change of honez and of its callers in peppy
   is tested before either merges. Every other run builds with the commit that
   the lockfiles of peppy hold: a push, a pull request from a fork or from an
-  integration branch, and a set that honez has no part in. The action reads
-  honez, a public repository, with the token of the job, and holds no secret.
+  integration branch, and a set that honez has no part in. The action fails a
+  run whose lockfiles do not hold one commit of honez, taken from its branch
+  `main`, that this branch holds: a release of peppy tags that commit in
+  honez. The action reads honez, a public repository, with the token of the
+  job, and holds no secret.
   It uploads the choice as the honez record of the run, named after the check
   run of its job: the merge-set bot (.github/merge-set/merge_set.py) reads it
   to tell whether the run built with the head of honez's branch of the set,
@@ -17,7 +20,7 @@ description: >-
 inputs:
   github-token:
     description: >-
-      The token for the GitHub REST API calls on the branch and the pull
+      The token for the GitHub REST API calls on the branches and the pull
       requests of honez.
     default: ${{ github.token }}
 

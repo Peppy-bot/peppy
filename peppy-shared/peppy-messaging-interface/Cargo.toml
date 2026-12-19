@@ -41,18 +41,20 @@ base64 = "0.23"
 thiserror = "2.0"
 
 # Optional deps
-# honez comes from a release of the fork Peppy-bot/honez, named by its tag
-# `<version>-<n>` (PEPPY.md of the fork), and Cargo.lock holds its commit. A
-# release tag never moves, so a node that gets this manifest from `peppy node
-# init` or `peppy node sync` builds with the same honez. The `honez-ext` below,
-# the [dev-dependencies] of peppylib and the `honez-keyexpr` of
-# peppy-config-model name the same release, so that one honez build serves the
-# whole tree: change the four together. The build script builds honezd from the
-# same commit (`build_honez`).
-honez = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-5", optional = true }
+# honez comes from the branch `main` of the fork Peppy-bot/honez, and the two
+# lockfiles of this repository hold its commit, the same one: run
+# `cargo update -p honez` in each of the two workspaces to take a newer one.
+# The build script builds honezd from that commit (`build_honez`). A release
+# of peppy puts the tag `peppy-release/<version>` on it in the fork, and a
+# node that gets this manifest from `peppy node init` or `peppy node sync` of
+# that release gets it with that tag in place of the branch, so the node
+# builds with the honez of its peppy. The `honez-ext` below, the
+# [dev-dependencies] of peppylib and the `honez-keyexpr` of peppy-config-model
+# name the same source, so that one honez build serves the whole tree.
+honez = { git = "https://github.com/Peppy-bot/honez", branch = "main", optional = true }
 # The publisher and subscriber of a retaining topic. Its `unstable` feature
 # also enables `honez/unstable` and `honez/internal` for the whole build.
-honez-ext = { git = "https://github.com/Peppy-bot/honez", tag = "1.10.2-5", features = [
+honez-ext = { git = "https://github.com/Peppy-bot/honez", branch = "main", features = [
     "unstable",
 ], optional = true }
 # Raw-TLS reachability probe (`probe_tls_reachable`): a real rustls handshake to

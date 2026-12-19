@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Choose the honez commit a run of the peppy CI builds with, and build with it.
 
-peppy takes honez, its transport, from the git repository Peppy-bot/honez, and
-its two lockfiles (LOCKFILES) hold one commit of it: the libraries are built
-from that commit, and so is the honezd that peppy bundles (the build script of
-peppy-messaging-interface reads the commit from the lockfiles). A change of
-honez and of its callers in peppy lands as two pull requests that share one
-head branch name, the set name (.github/merge-set/merge_set.py). The CI of the
-peppy pull request of such a set builds with honez's branch of the set, so the
-two changes are tested together before either merges. Every other run builds
-with the commit of the lockfiles. The branch is chosen here, in CI: no
-manifest of peppy names it.
+peppy takes honez, its transport, from the branch `main` of the git repository
+Peppy-bot/honez, and its two lockfiles (LOCKFILES) hold one commit of it: the
+libraries are built from that commit, and so is the honezd that peppy bundles
+(the build script of peppy-messaging-interface reads the commit from the
+lockfiles). A release of peppy tags that commit in honez
+(scripts/functions/release_honez.py), so `choose` refuses lockfiles whose
+commit `main` of honez does not hold.
+
+A change of honez and of its callers in peppy lands as two pull requests that
+share one head branch name, the set name (.github/merge-set/merge_set.py). The
+CI of the peppy pull request of such a set builds with honez's branch of the
+set, so the two changes are tested together before either merges. Every other
+run builds with the commit of the lockfiles. The branch is chosen here, in CI:
+no manifest and no lockfile of peppy names it.
 
 `choose` (the action honez-source/choose, in the first job of a run) decides
 the honez of the run:
@@ -82,23 +86,41 @@ class HonezSourceError(Exception):
 LOCKFILES = ("Cargo.lock", "peppy-shared/Cargo.lock")
 
 # The line of a lockfile that gives the source of a package of the honez
-# repository: `source = "git+<url>?<the branch or tag of the manifest>#<commit>"`.
+# repository: `source = "git+<url>?<reference>#<commit>"`, where the reference
+# is what the manifests name, a branch, a tag or a commit.
 HONEZ_SOURCE_LINE = re.compile(
     r'^(?P<before>source = "git\+https://github\.com/'
     + re.escape(HONEZ.full_name)
-    + r'(?:\.git)?(?:\?[^#"]*)?#)(?P<commit>[0-9a-f]{40})(?P<after>")$',
+    + r'(?:\.git)?(?:\?(?P<reference>[^#"]*))?#)'
+    r'(?P<commit>[0-9a-f]{40})(?P<after>")$',
     re.MULTILINE,
 )
+
+# The reference of honez that the manifests of peppy name, as a lockfile
+# writes it: the branch that holds each merged commit of honez.
+HONEZ_REFERENCE = f"branch={HONEZ.integration_branch}"
 
 
 def locked_honez_commit(path: str, text: str) -> str:
     """The commit of honez that the lockfile `text` holds: the one commit of
-    its packages of the honez repository."""
-    commits = sorted({match["commit"] for match in HONEZ_SOURCE_LINE.finditer(text)})
+    its packages of the honez repository, each taken from the branch `main`."""
+    sources = {
+        (match["reference"], match["commit"])
+        for match in HONEZ_SOURCE_LINE.finditer(text)
+    }
+    commits = sorted({commit for _, commit in sources})
     if len(commits) != 1:
         found = ", ".join(commits) or "none"
         raise HonezSourceError(
             f"{path} must hold one commit of {HONEZ.full_name}, and holds {found}"
+        )
+    others = sorted(
+        {reference or "no reference" for reference, _ in sources} - {HONEZ_REFERENCE}
+    )
+    if others:
+        raise HonezSourceError(
+            f"{path} must take {HONEZ.full_name} from `{HONEZ_REFERENCE}`, as "
+            f"the manifests of peppy name it, and takes it from {', '.join(others)}"
         )
     return commits[0]
 
@@ -198,6 +220,23 @@ def locked_honez(locked: str) -> HonezSource:
     return HonezSource(resolve.LOCKED_HONEZ_REF, locked)
 
 
+def require_merged(locked: str, main_head: str | None, holds: Holds) -> None:
+    """Refuse the commit `locked` of the lockfiles unless `main` of honez,
+    at `main_head`, holds it: a release of peppy tags that commit in honez,
+    and honez keeps no commit of a branch that does not merge."""
+    if main_head is not None and holds(main_head, locked):
+        return
+    branch = HONEZ.integration_branch
+    raise HonezSourceError(
+        f"the lockfiles hold the commit {locked} of {HONEZ.full_name}, which "
+        f"its branch `{branch}` does not hold. peppy builds with a merged "
+        "commit of honez: the CI takes a change of honez that is not merged "
+        "from honez's branch of the set, which no lockfile names. Run `cargo "
+        "update -p honez` in each of the two workspaces to take the head of "
+        f"`{branch}`."
+    )
+
+
 def rewritten_lockfiles(record: HonezRecord, locked: str) -> tuple[str, ...]:
     """The lockfiles that `apply` rewrites for the honez of the run: each one,
     when the run builds with another commit than the one they hold."""
@@ -282,25 +321,44 @@ def can_pass(error: merge_set.ApiError) -> bool:
     )
 
 
+def honez_of_the_run(
+    gateway: merge_set.GitHubGateway,
+    pull_request: PullRequest | None,
+    set_name: str | None,
+    locked: str,
+) -> HonezRecord:
+    """The honez of a run whose lockfiles hold the commit `locked`, a merged
+    one: the choice of a pull request of a set, and the commit of the
+    lockfiles for every other run."""
+
+    def holds(commit: str, ancestor: str) -> bool:
+        return gateway.holds(HONEZ, commit, ancestor)
+
+    require_merged(locked, gateway.branch_head(HONEZ, HONEZ.integration_branch), holds)
+    if pull_request is None or set_name is None:
+        return HonezRecord(locked_honez(locked), None)
+    return choose_honez(
+        pull_request,
+        set_name,
+        read_honez_of_the_set(gateway, set_name),
+        locked,
+        holds,
+    )
+
+
 def read_honez_record(
     gateway: merge_set.GitHubGateway,
-    pull_request: PullRequest,
-    set_name: str,
+    pull_request: PullRequest | None,
+    set_name: str | None,
     locked: str,
     sleep: Callable[[float], None],
 ) -> HonezRecord:
-    """The honez of the run of a pull request of a set, read from GitHub."""
+    """The honez of the run, read from GitHub."""
     attempts_left = READ_ATTEMPTS
     while True:
         attempts_left -= 1
         try:
-            return choose_honez(
-                pull_request,
-                set_name,
-                read_honez_of_the_set(gateway, set_name),
-                locked,
-                lambda commit, ancestor: gateway.holds(HONEZ, commit, ancestor),
-            )
+            return honez_of_the_run(gateway, pull_request, set_name, locked)
         except merge_set.ApiError as error:
             if attempts_left == 0 or not can_pass(error):
                 raise
@@ -345,11 +403,8 @@ def run_choose(root: Path, sleep: Callable[[float], None]) -> None:
         read_event_payload(required_environment("GITHUB_EVENT_PATH")),
     )
     set_name = set_name_of(pull_request)
-    if set_name is None:
-        record = HonezRecord(locked_honez(locked), None)
-    else:
-        gateway = github_reads(required_environment("INPUT_GITHUB_TOKEN"))
-        record = read_honez_record(gateway, pull_request, set_name, locked, sleep)
+    gateway = github_reads(required_environment("INPUT_GITHUB_TOKEN"))
+    record = read_honez_record(gateway, pull_request, set_name, locked, sleep)
     path = write_honez_record(Path(required_environment("RUNNER_TEMP")), record)
     print(f"honez: {resolve.compact_json(resolve.honez_record_document(record))}")
     resolve.append_to_runner_file(

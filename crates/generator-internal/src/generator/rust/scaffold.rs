@@ -1,3 +1,4 @@
+use super::honez_source::ReleasedHonez;
 use super::identifiers::rust_identifier_or;
 use crate::generator::common::{
     CodecApi, CrateDeployMode, EmbeddedBuildHelpers, EmbeddedConfig, EmbeddedCoreNodeApi,
@@ -42,7 +43,13 @@ pub(super) fn add_peppylib_dependencies(
         ))
     })?;
 
-    deploy_rust_crates_to_shared_cache(libs_dir, peppy_dirs, deploy_mode, codec_api)?;
+    deploy_rust_crates_to_shared_cache(
+        libs_dir,
+        peppy_dirs,
+        deploy_mode,
+        codec_api,
+        ReleasedHonez::of_this_build().as_ref(),
+    )?;
     generate_lib_structure(to_path, "../peppylib")?;
 
     Ok(())
@@ -138,9 +145,15 @@ fn symlink_dir(original: &Path, link: &Path) -> io::Result<()> {
 /// Normalizes a vendored crate's `Cargo.toml` for the flat `.peppy/libs` layout:
 /// replaces workspace-inherited fields (`version.workspace = true`, etc.) with
 /// concrete values, drops the lint table, renames the `peppylib-rs` source
-/// package back to `peppylib` (the name every generated node depends on), and
-/// flattens inter-crate `path` dependencies to flat siblings.
-fn localize_cargo_toml(cargo_toml_path: &Path, metadata: &WorkspacePackageMetadata) -> Result<()> {
+/// package back to `peppylib` (the name every generated node depends on),
+/// flattens inter-crate `path` dependencies to flat siblings, and names the
+/// tag of `released_honez`, the honez of a release build, in each dependency
+/// on the honez repository.
+fn localize_cargo_toml(
+    cargo_toml_path: &Path,
+    metadata: &WorkspacePackageMetadata,
+    released_honez: Option<&ReleasedHonez>,
+) -> Result<()> {
     if !cargo_toml_path.exists() {
         return Ok(());
     }
@@ -203,6 +216,9 @@ fn localize_cargo_toml(cargo_toml_path: &Path, metadata: &WorkspacePackageMetada
     }
 
     normalize_vendored_path_deps(&mut doc);
+    if let Some(honez) = released_honez {
+        honez.name_in(&mut doc);
+    }
 
     fs::write(cargo_toml_path, doc.to_string())?;
     Ok(())
@@ -225,7 +241,7 @@ fn inherits_from_workspace(package: &toml_edit::Table, key: &str) -> bool {
 struct VendoredCrate {
     dir_name: &'static str,
     hash_into: fn(&mut Sha256, &str),
-    copy_into: fn(&str, &Path, &WorkspacePackageMetadata) -> Result<()>,
+    copy_into: fn(&str, &Path, &WorkspacePackageMetadata, Option<&ReleasedHonez>) -> Result<()>,
     only_with_codec_api: bool,
 }
 
@@ -329,11 +345,12 @@ fn normalize_vendored_path_deps(doc: &mut DocumentMut) {
 }
 
 /// Copies all files from an embedded crate into `vendored_root/crate_dir`,
-/// then localizes the `Cargo.toml` to replace workspace inheritance.
+/// then localizes the `Cargo.toml` (see [`localize_cargo_toml`]).
 fn copy_embedded_crate<E: Embed>(
     crate_dir: &str,
     vendored_root: &Path,
     metadata: &WorkspacePackageMetadata,
+    released_honez: Option<&ReleasedHonez>,
 ) -> Result<()> {
     let destination_dir = vendored_root.join(crate_dir);
     if destination_dir.exists() {
@@ -366,7 +383,11 @@ fn copy_embedded_crate<E: Embed>(
         }
     }
 
-    localize_cargo_toml(&destination_dir.join("Cargo.toml"), metadata)?;
+    localize_cargo_toml(
+        &destination_dir.join("Cargo.toml"),
+        metadata,
+        released_honez,
+    )?;
     Ok(())
 }
 
@@ -407,10 +428,17 @@ fn hash_embedded_crate<E: Embed>(hasher: &mut Sha256, label: &str) {
 /// In release builds the embed is compile-time, so `get` returns the embedded
 /// bytes and this stays in lockstep with them (the build script's
 /// `rerun-if-changed` registration keeps those embedded bytes fresh).
-fn vendored_crates_cache_key() -> String {
+///
+/// The tag of `released_honez` is part of the key: the deployed manifests
+/// name it in place of the branch of the embedded ones.
+fn vendored_crates_cache_key(released_honez: Option<&ReleasedHonez>) -> String {
     let mut hasher = Sha256::new();
     for vendored in &VENDORED_CRATES {
         (vendored.hash_into)(&mut hasher, vendored.dir_name);
+    }
+    if let Some(honez) = released_honez {
+        hasher.update(honez.tag().as_bytes());
+        hasher.update([0u8]);
     }
     let hash = hasher.finalize();
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
@@ -429,19 +457,23 @@ fn vendored_crates_cache_key() -> String {
 /// The cache is keyed by a content hash of the embedded crate bytes
 /// ([`vendored_crates_cache_key`]) + version, and uses file locking with a
 /// staging directory for concurrent-safe deployment.
+///
+/// `released_honez` is the honez of a release build, whose tag the deployed
+/// manifests name (see [`localize_cargo_toml`]).
 fn deploy_rust_crates_to_shared_cache(
     node_libs_dir: &Path,
     peppy_dirs: &daemon_config::consts::PeppyDirs,
     deploy_mode: CrateDeployMode,
     codec_api: CodecApi,
+    released_honez: Option<&ReleasedHonez>,
 ) -> Result<()> {
-    let cache_key = vendored_crates_cache_key();
+    let cache_key = vendored_crates_cache_key(released_honez);
     let cache_dir = peppy_dirs.rust_libs_cache_dir(&cache_key);
 
     populate_cache_dir_once(&cache_dir, |staging_dir| {
         let metadata = WorkspacePackageMetadata::embedded();
         for vendored in &VENDORED_CRATES {
-            (vendored.copy_into)(vendored.dir_name, staging_dir, &metadata)?;
+            (vendored.copy_into)(vendored.dir_name, staging_dir, &metadata, released_honez)?;
         }
         Ok(())
     })?;
@@ -750,11 +782,12 @@ mod tests {
                 &peppy_dirs,
                 CrateDeployMode::Symlink,
                 CodecApi::Asked,
+                None,
             )
             .unwrap();
         }
 
-        let cache_dir = peppy_dirs.rust_libs_cache_dir(&vendored_crates_cache_key());
+        let cache_dir = peppy_dirs.rust_libs_cache_dir(&vendored_crates_cache_key(None));
         for vendored in &VENDORED_CRATES {
             let dest = node_libs_dir.join(vendored.dir_name);
             assert_eq!(
@@ -776,6 +809,7 @@ mod tests {
             &peppy_dirs,
             CrateDeployMode::Copy,
             CodecApi::Asked,
+            None,
         )
         .unwrap();
 
@@ -804,6 +838,7 @@ mod tests {
                 &peppy_dirs,
                 deploy_mode,
                 CodecApi::Asked,
+                None,
             )
             .unwrap();
             for name in codec_crates {
@@ -825,6 +860,7 @@ mod tests {
                 &peppy_dirs,
                 deploy_mode,
                 CodecApi::NotAsked,
+                None,
             )
             .unwrap();
             for name in codec_crates {
@@ -850,7 +886,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let cargo_toml = dir.path().join("Cargo.toml");
         fs::write(&cargo_toml, manifest).unwrap();
-        localize_cargo_toml(&cargo_toml, &TEST_METADATA).unwrap();
+        localize_cargo_toml(&cargo_toml, &TEST_METADATA, None).unwrap();
         fs::read_to_string(&cargo_toml).unwrap().parse().unwrap()
     }
 
@@ -953,8 +989,10 @@ mod tests {
     }
 
     /// The manifest of each vendored crate as `node init` and `node sync` give
-    /// it to a node, each with the directory of its crate.
-    fn vendored_manifests() -> Vec<(PathBuf, toml::Table)> {
+    /// it to a node, each with the directory of its crate. `released_honez`
+    /// is the honez of a release build, and `None` the build of any other
+    /// peppy.
+    fn vendored_manifests(released_honez: Option<&ReleasedHonez>) -> Vec<(PathBuf, toml::Table)> {
         let root = tempfile::TempDir::new().unwrap();
         let peppy_dirs = daemon_config::consts::PeppyDirs::new(root.path().join("peppy"));
         let node_libs_dir = root.path().join("node").join("libs");
@@ -965,6 +1003,7 @@ mod tests {
             &peppy_dirs,
             CrateDeployMode::Copy,
             CodecApi::Asked,
+            released_honez,
         )
         .unwrap();
 
@@ -983,7 +1022,7 @@ mod tests {
     /// it cannot find. So the manifest of each vendored crate takes none.
     #[test]
     fn no_vendored_manifest_takes_a_value_from_a_workspace() {
-        for (crate_dir, manifest) in vendored_manifests() {
+        for (crate_dir, manifest) in vendored_manifests(None) {
             let mut taken = Vec::new();
             collect_tables_taken_from_a_workspace(
                 &toml::Value::Table(manifest),
@@ -1000,73 +1039,6 @@ mod tests {
 
     /// The repository of honez for the shared crates: the fork of Peppy.
     const HONEZ_FORK: &str = "https://github.com/Peppy-bot/honez";
-
-    /// Whether `tag` names a release of the honez fork: `<version>-<n>`, with a
-    /// `<major>.<minor>.<patch>` version and a release number from 1.
-    fn is_honez_fork_release(tag: &str) -> bool {
-        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-        let Some((version, number)) = tag.rsplit_once('-') else {
-            return false;
-        };
-        let parts: Vec<&str> = version.split('.').collect();
-        parts.len() == 3
-            && parts.iter().all(|part| is_number(part))
-            && is_number(number)
-            && !number.starts_with('0')
-    }
-
-    #[test]
-    fn a_honez_fork_release_is_a_version_and_a_number_from_1() {
-        for release in ["1.10.2-1", "1.10.2-10", "2.0.0-3"] {
-            assert!(is_honez_fork_release(release), "{release}");
-        }
-        for other in [
-            "1.10.2",
-            "1.10.2-0",
-            "1.10.2-01",
-            "1.10.2-rc.1",
-            "1.10-1",
-            "main",
-            "1.10.2-",
-        ] {
-            assert!(!is_honez_fork_release(other), "{other}");
-        }
-    }
-
-    /// The release of the honez fork that `dependency` names: its `tag`, when
-    /// it takes the fork by a release tag alone. `None` for anything else:
-    /// another repository, a `branch` or a `rev`, a tag that is not a release,
-    /// a version of the registry.
-    fn release_of(dependency: &toml::Value) -> Option<String> {
-        let dependency = dependency.as_table()?;
-        let from_the_fork = dependency.get("git").and_then(toml::Value::as_str) == Some(HONEZ_FORK);
-        let moves = dependency.contains_key("branch") || dependency.contains_key("rev");
-        let tag = dependency.get("tag").and_then(toml::Value::as_str)?;
-        (from_the_fork && !moves && is_honez_fork_release(tag)).then(|| tag.to_string())
-    }
-
-    #[test]
-    fn only_a_release_tag_of_the_fork_names_a_release() {
-        let dependency = |toml: &str| toml::Value::Table(toml.parse().expect("a dependency table"));
-        assert_eq!(
-            release_of(&dependency(&format!(
-                "git = \"{HONEZ_FORK}\"\ntag = \"1.10.2-1\"\noptional = true"
-            ))),
-            Some("1.10.2-1".to_string())
-        );
-        for other in [
-            format!("git = \"{HONEZ_FORK}\"\nbranch = \"main\""),
-            format!("git = \"{HONEZ_FORK}\"\nrev = \"2e802a3c\""),
-            format!("git = \"{HONEZ_FORK}\"\ntag = \"1.10.2-1\"\nbranch = \"main\""),
-            format!("git = \"{HONEZ_FORK}\"\ntag = \"1.10.2\""),
-            format!("git = \"{HONEZ_FORK}\""),
-            "git = \"https://github.com/eclipse-zenoh/zenoh\"\ntag = \"1.10.2-1\"".to_string(),
-            "version = \"=1.10.2\"".to_string(),
-        ] {
-            assert_eq!(release_of(&dependency(&other)), None, "{other}");
-        }
-        assert_eq!(release_of(&toml::Value::String("1.10.2".to_string())), None);
-    }
 
     /// Each honez dependency of `manifest` (`dependencies`, `build-dependencies`
     /// and their target-specific tables), as its trail and its value.
@@ -1104,45 +1076,122 @@ mod tests {
             .collect()
     }
 
-    /// A node resolves the honez of its vendored crates at its first build,
-    /// and again at the build after a `node sync` that gives it new ones. A
-    /// release tag of the honez fork never moves, so the node gets the honez
-    /// that this peppy is built and tested with, and its daemon and honezd
-    /// run. A branch gives the commit that the branch holds at that build, and
-    /// a version of the registry gives upstream zenoh, not the fork.
+    /// The reference of the fork that `dependency` names: its one key among
+    /// `branch`, `tag` and `rev`, with its value. `None` for anything else:
+    /// another repository, no reference or two, a version of the registry.
+    fn fork_reference_of(dependency: &toml::Value) -> Option<(&str, &str)> {
+        let dependency = dependency.as_table()?;
+        if dependency.get("git").and_then(toml::Value::as_str) != Some(HONEZ_FORK) {
+            return None;
+        }
+        let mut references = ["branch", "tag", "rev"].into_iter().filter_map(|key| {
+            let name = dependency.get(key).and_then(toml::Value::as_str)?;
+            Some((key, name))
+        });
+        match (references.next(), references.next()) {
+            (Some(reference), None) => Some(reference),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn every_vendored_honez_dependency_names_one_release_of_the_fork() {
-        let mut releases = BTreeMap::new();
-        let mut violations = Vec::new();
-        for (crate_dir, manifest) in vendored_manifests() {
+    fn only_one_reference_of_the_fork_names_a_reference() {
+        let dependency = |toml: &str| toml::Value::Table(toml.parse().expect("a dependency table"));
+        assert_eq!(
+            fork_reference_of(&dependency(&format!(
+                "git = \"{HONEZ_FORK}\"\nbranch = \"main\"\noptional = true"
+            ))),
+            Some(("branch", "main"))
+        );
+        assert_eq!(
+            fork_reference_of(&dependency(&format!(
+                "git = \"{HONEZ_FORK}\"\ntag = \"peppy-release/v0.43.0\""
+            ))),
+            Some(("tag", "peppy-release/v0.43.0"))
+        );
+        for other in [
+            format!("git = \"{HONEZ_FORK}\"\ntag = \"peppy-release/v0.43.0\"\nbranch = \"main\""),
+            format!("git = \"{HONEZ_FORK}\""),
+            "git = \"https://github.com/eclipse-zenoh/zenoh\"\nbranch = \"main\"".to_string(),
+            "version = \"=1.10.2\"".to_string(),
+        ] {
+            assert_eq!(fork_reference_of(&dependency(&other)), None, "{other}");
+        }
+        assert_eq!(
+            fork_reference_of(&toml::Value::String("1.10.2".to_string())),
+            None
+        );
+    }
+
+    /// Requires each honez dependency of the vendored crates of a build to
+    /// name `expected`, a reference of the fork, and pmi to have one.
+    fn assert_every_vendored_honez_dependency_names(
+        released_honez: Option<&ReleasedHonez>,
+        expected: (&str, &str),
+    ) {
+        let mut named = BTreeMap::new();
+        for (crate_dir, manifest) in vendored_manifests(released_honez) {
             for (trail, dependency) in honez_dependencies(&manifest) {
-                let at = format!("{}: {trail}", crate_dir.display());
-                let Some(release) = release_of(&dependency) else {
-                    violations.push(format!("  {at} = {dependency}"));
-                    continue;
-                };
-                releases.insert(at, release);
+                let reference = fork_reference_of(&dependency)
+                    .map(|(key, name)| (key.to_string(), name.to_string()));
+                named.insert(format!("{}: {trail}", crate_dir.display()), reference);
             }
         }
         assert!(
-            violations.is_empty(),
-            "each honez dependency of a vendored crate names a release tag of \
-             {HONEZ_FORK} (`tag = \"<version>-<n>\"`), with no `branch` and no `rev`:\n{}",
-            violations.join("\n")
-        );
-        assert!(
-            releases
+            named
                 .keys()
                 .any(|at| at.starts_with("peppy-messaging-interface:")),
-            "pmi has a honez dependency, so this check reads the vendored manifests: {releases:?}"
+            "pmi has a honez dependency, so this check reads the vendored manifests: {named:?}"
         );
-        let distinct: std::collections::BTreeSet<&String> = releases.values().collect();
-        assert_eq!(
-            distinct.len(),
-            1,
-            "the vendored crates name one release of the fork, so that one honez \
-             build serves a node: {releases:?}"
+        let expected = Some((expected.0.to_string(), expected.1.to_string()));
+        let others: Vec<_> = named
+            .iter()
+            .filter(|(_, reference)| **reference != expected)
+            .collect();
+        assert!(
+            others.is_empty(),
+            "each honez dependency of a vendored crate names {expected:?} of {HONEZ_FORK}, \
+             so that one honez build serves a node: {others:?}"
         );
+    }
+
+    /// A node of a release resolves the honez of its vendored crates at its
+    /// first build, and again at the build after a `node sync` that gives it
+    /// new ones. The release puts its tag on the honez commit that it is
+    /// built from, and a tag of a release never moves, so the node gets the
+    /// honez of its peppy, which its daemon and honezd run. A branch gives
+    /// the commit that the branch holds at that build.
+    #[test]
+    fn every_vendored_honez_dependency_of_a_release_names_the_tag_of_the_release() {
+        let honez = super::super::honez_source::tests::released_from_this_build("v0.43.0");
+        assert_every_vendored_honez_dependency_names(
+            Some(&honez),
+            ("tag", "peppy-release/v0.43.0"),
+        );
+    }
+
+    /// A build that is no release has no tag in the honez repository: its
+    /// nodes take the branch that the manifests of this repository name, and
+    /// cargo holds the commit in the lockfile of each node.
+    #[test]
+    fn every_vendored_honez_dependency_of_a_build_that_is_no_release_names_the_branch_main() {
+        assert_every_vendored_honez_dependency_names(None, ("branch", "main"));
+    }
+
+    /// Two builds that give their nodes different manifests deploy them to
+    /// different directories of the shared cache.
+    #[test]
+    fn the_vendored_crates_of_each_release_have_their_own_cache() {
+        let release = super::super::honez_source::tests::released_from_this_build("v0.43.0");
+        let next_release = super::super::honez_source::tests::released_from_this_build("v0.43.1");
+        let keys = [
+            vendored_crates_cache_key(None),
+            vendored_crates_cache_key(Some(&release)),
+            vendored_crates_cache_key(Some(&next_release)),
+        ];
+        let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+        assert_eq!(keys[1], vendored_crates_cache_key(Some(&release)));
     }
 
     #[test]

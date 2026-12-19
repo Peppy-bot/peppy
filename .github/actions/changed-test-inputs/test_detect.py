@@ -152,12 +152,14 @@ class Detection(unittest.TestCase):
                 self.assertEqual(selected(selection).keys(), expected)
 
     def test_a_change_to_the_cargo_plumbing_runs_the_cargo_suites(self):
-        for path in (
-            ".github/actions/cargo-cache/action.yml",
-            ".github/actions/sticky-disk-report/report.py",
-            ".github/actions/cargo-suite/action.yml",
-            ".github/actions/honez-source/honez_source.py",
-            ".github/actions/honez-source/apply/action.yml",
+        # The release scripts load honez_source.py for the honez commit of a
+        # release, so it runs their mocked half too.
+        for path, scripts in (
+            (".github/actions/cargo-cache/action.yml", "false"),
+            (".github/actions/sticky-disk-report/report.py", "false"),
+            (".github/actions/cargo-suite/action.yml", "false"),
+            (".github/actions/honez-source/honez_source.py", "true"),
+            (".github/actions/honez-source/apply/action.yml", "false"),
         ):
             with self.subTest(path=path):
                 selection = select(path)
@@ -168,7 +170,7 @@ class Detection(unittest.TestCase):
                 self.assertEqual(selection["docs_integration"], "true")
                 self.assertEqual(selection["cross_check"], "true")
                 self.assertEqual(selection["lint"], "true")
-                self.assertEqual(selection["scripts"], "false")
+                self.assertEqual(selection["scripts"], scripts)
                 self.assertEqual(selection["install_script"], "false")
 
     def test_the_detection_and_the_release_plumbing_gate_no_suite(self):
@@ -198,6 +200,13 @@ class Detection(unittest.TestCase):
         # The release scripts load resolve.py for their model of the hubs.
         self.assertEqual(
             selected(select(".github/actions/hub-ci-peppy/resolve.py")),
+            {"scripts": "true"},
+        )
+
+    def test_the_merge_set_bot_runs_the_mocked_release_scripts(self):
+        # The release scripts load honez_source.py, which imports merge_set.py.
+        self.assertEqual(
+            selected(select(".github/merge-set/merge_set.py")),
             {"scripts": "true"},
         )
 

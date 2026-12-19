@@ -61,12 +61,19 @@ from .helpers import HUB_COMMITS, hub_set_document, unwrapped
 
 RELEASE_COMMIT = "1111111111111111111111111111111111111111"
 OTHER_COMMIT = "2222222222222222222222222222222222222222"
+# The commit of honez that the lockfiles of the release commit hold.
+HONEZ_COMMIT = "3333333333333333333333333333333333333333"
 CONTENT = ReleaseContent(
     title="Topics API hardening",
     description="Hardened the topics API against deadlocks.",
     notes="## What's Changed\n- Fixed topics public API\n",
 )
-PLAN = ReleasePlan(tag="v0.3.0", release_commit=RELEASE_COMMIT, content=CONTENT)
+PLAN = ReleasePlan(
+    tag="v0.3.0",
+    release_commit=RELEASE_COMMIT,
+    honez_commit=HONEZ_COMMIT,
+    content=CONTENT,
+)
 # What Claude drafts for the release of PLAN, after v0.2.0.
 DRAFT = DraftedRelease(version=ReleaseVersion(minor=3, patch=0), content=CONTENT)
 SLUG = RepoSlug(owner="test-owner", repo="test-repo")
@@ -142,12 +149,29 @@ def test_release_plan_rejects_a_missing_field(tmp_path: Path) -> None:
     payload = {
         "tag": "v0.3.0",
         "release_commit": RELEASE_COMMIT,
+        "honez_commit": HONEZ_COMMIT,
         "title": "T",
         "description": "D",
     }
     path.write_text(json.dumps(payload))
 
     with pytest.raises(ReleaseError, match="no usable 'notes'"):
+        ReleasePlan.load(path)
+
+
+@pytest.mark.parametrize("honez_commit", ["main", HONEZ_COMMIT[:12], "A" * 40])
+def test_release_plan_rejects_a_honez_commit_that_is_no_commit(
+    tmp_path: Path, honez_commit: str
+) -> None:
+    path = tmp_path / "release-plan.json"
+    ReleasePlan(
+        tag="v0.3.0",
+        release_commit=RELEASE_COMMIT,
+        honez_commit=honez_commit,
+        content=CONTENT,
+    ).write(path)
+
+    with pytest.raises(ReleaseError, match="as the commit of honez"):
         ReleasePlan.load(path)
 
 
@@ -161,9 +185,12 @@ def test_release_plan_rejects_a_file_that_is_not_json(tmp_path: Path) -> None:
 
 def test_release_plan_rejects_a_tag_no_release_publishes(tmp_path: Path) -> None:
     path = tmp_path / "release-plan.json"
-    ReleasePlan(tag="v0.3.0-rc1", release_commit=RELEASE_COMMIT, content=CONTENT).write(
-        path
-    )
+    ReleasePlan(
+        tag="v0.3.0-rc1",
+        release_commit=RELEASE_COMMIT,
+        honez_commit=HONEZ_COMMIT,
+        content=CONTENT,
+    ).write(path)
 
     with pytest.raises(ReleaseError, match="is not a peppy release version"):
         ReleasePlan.load(path)
@@ -317,6 +344,8 @@ class PrepareMocks:
     branch_state: MagicMock
     unused_tag: MagicMock
     client: MagicMock
+    merged_honez: MagicMock
+    honez_tag: MagicMock
     docs_gate: MagicMock
     latest_release: MagicMock
     fetch_tag: MagicMock
@@ -339,6 +368,10 @@ def prepare_mocks(tmp_path: Path) -> Iterator[PrepareMocks]:
         patch("functions.parallel_release._require_unused_tag") as unused_tag,
         patch("functions.parallel_release.github_repo_slug", return_value=SLUG),
         patch("functions.parallel_release.build_github_client") as client,
+        patch(
+            "functions.parallel_release.read_merged_honez", return_value=HONEZ_COMMIT
+        ) as merged_honez,
+        patch("functions.parallel_release.require_no_honez_tag_elsewhere") as honez_tag,
         patch("functions.parallel_release.verify_docs_gate") as docs_gate,
         patch(
             "functions.release_line.get_latest_release",
@@ -355,6 +388,8 @@ def prepare_mocks(tmp_path: Path) -> Iterator[PrepareMocks]:
             branch_state=branch_state,
             unused_tag=unused_tag,
             client=client,
+            merged_honez=merged_honez,
+            honez_tag=honez_tag,
             docs_gate=docs_gate,
             latest_release=latest_release,
             fetch_tag=fetch_tag,
@@ -371,6 +406,13 @@ def test_prepare_writes_the_plan_without_asking_anything(
     assert ReleasePlan.load(plan_path) == PLAN
     prepare_mocks.validate.assert_called_once_with(required_commands=("git", "claude"))
     prepare_mocks.unused_tag.assert_called_once_with("v0.3.0")
+    # The plan records the honez of the lockfiles, which `publish` tags.
+    prepare_mocks.merged_honez.assert_called_once_with(
+        prepare_mocks.client.return_value, SLUG.owner, tmp_path
+    )
+    prepare_mocks.honez_tag.assert_called_once_with(
+        prepare_mocks.client.return_value, SLUG.owner, HONEZ_COMMIT, "v0.3.0"
+    )
     prepare_mocks.docs_gate.assert_called_once_with(
         prepare_mocks.client.return_value,
         SLUG,
@@ -415,6 +457,34 @@ def test_prepare_stops_when_the_tag_of_the_version_exists(
     prepare_mocks.unused_tag.side_effect = ReleaseError("tag 'v0.3.0' already exists")
 
     with pytest.raises(ReleaseError, match="already exists"):
+        _prepare(tmp_path)
+
+    assert not (tmp_path / "out" / "release-plan.json").exists()
+
+
+def test_prepare_stops_before_the_docs_gate_on_a_honez_that_is_not_merged(
+    tmp_path: Path, prepare_mocks: PrepareMocks
+) -> None:
+    prepare_mocks.merged_honez.side_effect = ReleaseError(
+        "which its branch `main` does not hold"
+    )
+
+    with pytest.raises(ReleaseError, match="does not hold"):
+        _prepare(tmp_path)
+
+    prepare_mocks.docs_gate.assert_not_called()
+    prepare_mocks.draft.assert_not_called()
+    assert not (tmp_path / "out" / "release-plan.json").exists()
+
+
+def test_prepare_stops_when_honez_carries_the_tag_of_the_version_elsewhere(
+    tmp_path: Path, prepare_mocks: PrepareMocks
+) -> None:
+    prepare_mocks.honez_tag.side_effect = ReleaseError(
+        "honez already carries peppy-release/v0.3.0"
+    )
+
+    with pytest.raises(ReleaseError, match="already carries"):
         _prepare(tmp_path)
 
     assert not (tmp_path / "out" / "release-plan.json").exists()
@@ -848,6 +918,9 @@ def test_build_refuses_an_apptainer_archive_for_another_architecture(
 API_PATH = f"/repos/{SLUG.full}"
 NOTES_FILE = "docs/src/content/releases/v0.3.0.html"
 HUB_TAG = "peppy-release/v0.3.0"
+# The commit that a publish tags in each repository, in the order it tags
+# them: honez, then every hub.
+TAGGED_COMMITS = {"honez": HONEZ_COMMIT, **HUB_COMMITS}
 
 
 def _built_archives(directory: Path) -> Path:
@@ -993,8 +1066,9 @@ def _sha(text: str) -> str:
 
 
 class FakeGitHub:
-    """The releases API of test-owner/test-repo and the git API of the hubs of
-    test-owner, as the publish stage uses them.
+    """The releases API of test-owner/test-repo and the git API of the hubs
+    and of the honez of test-owner, as the publish stage uses them. honez
+    carries its tags as a hub does.
 
     The router mocks all of httpx, and any request this fake does not answer
     fails the test. Every request it answers is recorded in `events`, which
@@ -1174,7 +1248,10 @@ def github(mock_api: respx.MockRouter, events: list[str]) -> FakeGitHub:
 
 def _plan_of(repo: ReleaseRepo) -> ReleasePlan:
     return ReleasePlan(
-        tag=PLAN.tag, release_commit=repo.release_commit, content=CONTENT
+        tag=PLAN.tag,
+        release_commit=repo.release_commit,
+        honez_commit=HONEZ_COMMIT,
+        content=CONTENT,
     )
 
 
@@ -1367,18 +1444,18 @@ def test_publish_does_its_steps_in_order(
         publish()
 
     # Nothing is written before every check passed: the branches first, so a
-    # run that stops there tags no hub. Every hub is read before any is
-    # tagged, the install is checked once the hubs carry their tag and before
-    # the draft exists, and the git side waits for the release to be live:
-    # the notes are read from the published release. `dev` is read again
-    # right before the notes merge into it.
+    # run that stops there tags nothing. honez and every hub are read before
+    # any is tagged, the install is checked once the hubs carry their tag and
+    # before the draft exists, and the git side waits for the release to be
+    # live: the notes are read from the published release. `dev` is read
+    # again right before the notes merge into it.
     assert events == [
         "check the branches",
         "look up the notes commit",
         "look up the published release",
         "verify the archives",
-        *(f"read the tag of {hub}" for hub in HUB_COMMITS),
-        *(f"tag {hub}" for hub in HUB_COMMITS),
+        *(f"read the tag of {name}" for name in TAGGED_COMMITS),
+        *(f"tag {name}" for name in TAGGED_COMMITS),
         "check the install",
         "create the draft",
         *(f"upload {name}" for name in _uploaded_names()),
@@ -1613,12 +1690,12 @@ def test_publish_refuses_unpushed_dev_commits_before_any_request(
     assert release_repo.remote_commit("dev") == release_repo.release_commit
 
 
-def test_publish_tags_every_hub_at_its_recorded_commit(
+def test_publish_tags_honez_and_every_hub_at_its_recorded_commit(
     publish, github: FakeGitHub
 ) -> None:
     publish()
 
-    for hub, commit in HUB_COMMITS.items():
+    for hub, commit in TAGGED_COMMITS.items():
         target = github.hub_tags[hub][HUB_TAG]
         # An annotated tag, whose object names the recorded commit.
         assert target["type"] == "tag"
@@ -1641,13 +1718,52 @@ def test_publish_keeps_a_hub_tag_already_at_the_recorded_commit(
     publish()
 
     assert [event for event in events if event.startswith("tag ")] == [
-        f"tag {hub}" for hub in HUB_COMMITS if hub not in kept
+        f"tag {name}" for name in TAGGED_COMMITS if name not in kept
     ]
     for hub, tags in kept.items():
         assert github.hub_tags[hub] == tags
-    for hub, commit in HUB_COMMITS.items():
-        assert github.hub_tag_commit(hub, HUB_TAG) == commit
+    for name, commit in TAGGED_COMMITS.items():
+        assert github.hub_tag_commit(name, HUB_TAG) == commit
     assert len(github.published()) == 1
+
+
+def test_publish_keeps_a_honez_tag_already_at_the_planned_commit(
+    publish, github: FakeGitHub, events: list[str]
+) -> None:
+    # An earlier run of v0.3.0 tagged honez, then stopped.
+    github.add_hub_tag("honez", HUB_TAG, HONEZ_COMMIT, annotated=True)
+    kept = dict(github.hub_tags["honez"])
+
+    publish()
+
+    assert "tag honez" not in events
+    assert github.hub_tags["honez"] == kept
+    assert len(github.published()) == 1
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_publish_refuses_a_honez_tag_at_another_commit_and_tags_nothing(
+    publish,
+    release_repo: ReleaseRepo,
+    github: FakeGitHub,
+    events: list[str],
+    annotated: bool,
+) -> None:
+    github.add_hub_tag("honez", HUB_TAG, OTHER_COMMIT, annotated=annotated)
+
+    with pytest.raises(ReleaseError) as excinfo:
+        publish()
+
+    message = unwrapped(str(excinfo.value))
+    assert (
+        f"honez: tagged at {OTHER_COMMIT[:12]}, tested at {HONEZ_COMMIT[:12]}"
+    ) in message
+    assert "This publish tagged no repository and publishes nothing." in message
+    assert [event for event in events if event.startswith("tag ")] == []
+    assert github.hub_tag_commit("honez", HUB_TAG) == OTHER_COMMIT
+    assert "check the install" not in events
+    assert github.releases == {}
+    assert release_repo.remote_commit("dev") == release_repo.release_commit
 
 
 @pytest.mark.parametrize("annotated", [True, False])
@@ -1671,8 +1787,8 @@ def test_publish_refuses_a_hub_tag_at_another_commit_and_tags_no_hub(
         f"private-nodes-hub: tagged at {OTHER_COMMIT[:12]}, tested at "
         f"{HUB_COMMITS['private-nodes-hub'][:12]}"
     ) in message
-    assert "This publish tagged no hub and publishes nothing." in message
-    # Every hub was read, none tagged, and the tag that was there stays.
+    assert "This publish tagged no repository and publishes nothing." in message
+    # Every repository was read, none tagged, and the tag that was there stays.
     assert [event for event in events if event.startswith("tag ")] == []
     assert github.hub_tag_commit("private-nodes-hub", HUB_TAG) == OTHER_COMMIT
     assert "check the install" not in events
@@ -1704,9 +1820,9 @@ def test_publish_publishes_nothing_when_the_install_check_fails(
     with pytest.raises(ReleaseError, match="repo refresh --strict"):
         publish()
 
-    # The hubs carry their tag, which no published peppy reads.
+    # honez and the hubs carry their tag, which no published peppy reads.
     assert [event for event in events if event.startswith("tag ")] == [
-        f"tag {hub}" for hub in HUB_COMMITS
+        f"tag {name}" for name in TAGGED_COMMITS
     ]
     assert "create the draft" not in events
     assert github.releases == {}
