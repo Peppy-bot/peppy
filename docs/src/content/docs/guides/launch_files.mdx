@@ -279,13 +279,19 @@ instances: [
 
 Each name belongs to the file that declares it. Inline options, `set_arguments` and copy overrides use the names in the file where the reference appears. A fragment in another file declares its own values, even when its parent uses the same names. An override affects only its target.
 
-Declare each name once using letters, digits, `_` or `-`. Give it a literal value. To share an object or array, declare the whole value in `variables`. Peppy rejects `$var` inside an object field or array element. Peppy preserves the type and applies the usual node parameter checks. For example, `"100"` stays a string and fails an integer parameter check. Peppy leaves strings unchanged. Use [`env_from_launch`](#env_from_launch-optional) to forward shell variables.
+Declare each name once using letters, digits, `_` or `-`. Give it a literal value. To share an object or array, declare the whole value in `variables`. Peppy rejects `$var` inside an object field or array element. Peppy preserves the type and applies the usual node parameter checks. For example, `"100"` stays a string and fails an integer parameter check. Peppy leaves strings unchanged. Use [`env_from_launch`](#env_from_launch-optional) to take a value from the shell that launches.
 
 ### `env_vars` (optional)
 
 Environment variables for this instance's process.
 
-`peppy stack launch` forwards a filtered copy of your shell environment to the instances it starts on the machine you launch from, so a node there already sees your `PATH` and the rest. The filter drops `PWD`, `OLDPWD`, `TMPDIR`, `TEMP`, `TMP`, `PYTHONPATH`, and `PYTHONHOME`, plus any name that is not a shell identifier, any value with whitespace or shell metacharacters, and the injection-prone names listed below. `PYTHONPATH` and `PYTHONHOME` are stripped so a caller shell that exports them cannot displace a container node's vendored `peppylib`/`peppygen` path; a node that genuinely needs either sets it through its own `env_vars`. An instance placed on another machine receives only its declared `env_vars`. `env_vars` is layered on top of the forwarded set for what differs per instance (a device path, a board serial, a log level), and a name declared here replaces the forwarded value:
+An instance starts with an isolated environment. It holds three parts and nothing else:
+
+1. The [runtime environment](#the-runtime-environment) of the daemon that starts the instance.
+2. The launch variables that the instance names in [`env_from_launch`](#env_from_launch-optional).
+3. Its `env_vars`.
+
+No other variable reaches a node: not the rest of the shell that ran `peppy stack launch` or `peppy stack join`, and not the rest of the daemon's environment. Use `env_vars` for what differs per instance and can be written in a file (a device path, a board serial, a log level):
 
 ```json5
 {
@@ -307,83 +313,126 @@ Entries are checked when the launcher file is read, before the running stack is 
 The name and value rules exist because a container node receives its environment through Apptainer, which forwards each variable under the `APPTAINERENV_` prefix into a script the container sources at startup, where the shell expands the value. A name that is not a shell identifier would not parse as an assignment, and a value carrying `$`, a backtick or a quote would be expanded or run inside the container rather than arriving as written. The same rule applies to process nodes so that adding a `container` block to a node later cannot break the launchers that already deploy it.
 :::
 
-`env_vars` reach the instance when it starts. Fetching and building a node happen once for the node, not once per instance, so a variable your build needs (a registry token, a toolchain path) belongs in the shell you run `peppy stack launch` or `peppy stack build` from, where it is forwarded to build steps on that machine too, unless the launcher names it in an [`env_from_launch`](#env_from_launch-optional): such a variable reaches only the run of the instances that name it. A build on another machine sees none of your caller environment: your environment describes your machine, so it stays there.
-
 A value that must not be in a launcher file, such as the API key of a hosted model, goes in [`env_from_launch`](#env_from_launch-optional) instead.
+
+#### The runtime environment
+
+The runtime environment is what a program needs of its machine to find its tools, the files of its user and the network. The daemon reads it from its own environment, on the machine where the node runs: the coordinator's daemon for an instance on the coordinator, the peer's daemon for an instance on a peer.
+
+| Variables | What they give |
+|---|---|
+| `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR` | The programs, the files of the user and the scratch space |
+| `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` | The locale and the time zone |
+| `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | The XDG base directories |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that network access goes through |
+| `CARGO_HOME`, `RUSTUP_HOME` | The Rust toolchain that `PATH` names |
+| `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR` | The cache and the Python interpreters of uv, which builds a Python node |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and the same names in lowercase | The proxy |
+
+A process node and every `build_cmd` get each of these variables that the daemon's environment holds. A container node runs on the filesystem of its image, so it gets the proxy variables only, and its image's `%environment` gives the rest. No name of this table is an input of an application: a node takes those by name, from its launcher.
+
+To change a variable of the runtime environment, set it in the environment of the daemon (in its systemd unit, for example) and restart the daemon. To give one instance another value, write it in the `env_vars` of that instance, which replace a runtime variable of the same name.
+
+Fetching and building a node happen once for the node, not once per instance. So `peppy node add`, `peppy node build`, `peppy stack build`, and the add and build steps of a launch or a join run with the runtime environment and the build variables that Peppy sets, and with no `env_vars`, no launch variable and no variable of the shell that runs the command. A tool that a build needs is on the daemon's `PATH`. A credential that a build needs is in a file of the daemon's user, such as `~/.netrc`, or, for the registry of a container build, in the `APPTAINER_DOCKER_USERNAME` and `APPTAINER_DOCKER_PASSWORD` of the daemon's environment.
+
+`peppy node run` starts one instance with no launcher. That instance gets the runtime environment and the environment of the shell that runs the command, without `PWD`, `OLDPWD`, `TMPDIR`, `TEMP`, `TMP`, `PYTHONPATH` and `PYTHONHOME`, and without any entry that breaks the name and value rules above.
 
 ### `env_from_launch` (optional)
 
-Lists environment variable names that this instance inherits from the launching shell. Use `env_from_launch` for secrets or user-specific values that should never be committed to a launcher file (such as an API key for a hosted model). Use `env_vars` for non-secret values like device paths or log levels.
+Names the environment variables that this instance takes from the shell that runs `peppy stack launch`. Use `env_from_launch` for secrets or user-specific values that should never be committed to a launcher file (such as an API key for a hosted model). Use `env_vars` for non-secret values like device paths or log levels.
+
+```json5
+{ instance_id: "camera_inst",
+  env_from_launch: {
+    required: ["CAMERA_SERIAL"],
+    optional: ["UPLOAD_URL", "UPLOAD_TOKEN"],
+  } }
+```
+
+- **`required`**: The instance cannot run without these variables. A launch whose shell lacks one is refused before it changes anything.
+- **`optional`**: The instance gets each of these variables that the shell holds. The others stay absent from its environment, and the node decides what that means.
+
+Either list can be left out. This object is the one form of `env_from_launch`.
 
 <Code code={hostedBrainLauncher} lang="json5" title="hosted_brain_arm.json5" />
 
-`env_from_launch` also takes one of several sets of variables, `{ any_of: [[...], [...]] }`: the instance takes the variables of the first set that the environment holds complete, and no variable of the other sets. A brain that calls its models either through an OpenAI-compatible API or at the provider of each model names both ways:
+#### What Peppy checks and what the node checks
+
+Peppy checks the names of `required`, and nothing more. It knows no provider, no default, and no rule that ties two inputs together. The node owns those: it chooses its provider, validates the inputs that go together, and reports a configuration that is not complete.
+
+A brain that calls its models either at the provider of each model or through an OpenAI-compatible API names the inputs of both ways as optional:
 
 ```json5
 { instance_id: "brain_inst",
-  env_from_launch: { any_of: [
-    ["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"],
-    ["GEMINI_API_KEY"],
+  env_from_launch: { optional: [
+    "GEMINI_API_KEY",
+    "OPENAI_COMPATIBLE_API_BASE",
+    "OPENAI_COMPATIBLE_API_KEY",
   ] } }
 ```
 
-With both sets in the shell of the launch, the brain gets `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY`, and not `GEMINI_API_KEY`. With no set complete, the launch is refused, and the message names every set. A set held in part, some of its variables and not all, is refused too, also beside a complete set: with `OPENAI_COMPATIBLE_API_BASE` and `GEMINI_API_KEY` in the shell and no `OPENAI_COMPATIBLE_API_KEY`, the launch is refused, and the message names `OPENAI_COMPATIBLE_API_KEY`. So a shell that names an OpenAI-compatible API in part never gives the brain `GEMINI_API_KEY` in its place. An instance writes a list or an `any_of`, not both, and each variable is in one set only.
+| The shell that launches holds | The launch | The brain |
+|---|---|---|
+| `GEMINI_API_KEY` | Starts | Gets the key and calls the provider |
+| `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY` | Starts | Gets both and calls the API |
+| `OPENAI_COMPATIBLE_API_BASE` alone | Starts | Gets the address alone and reports the missing key itself |
+| None of them | Starts | Gets none, and runs with no provider or reports that it has none |
 
-A variable of a set of two variables or more belongs to that set: the launcher names it in no list and in no other set, of the same `any_of` or of another one. One shell serves every instance of a launch, so a shell that held `OPENAI_COMPATIBLE_API_KEY` for a list of another instance would hold the set of the brain in part, or complete, and then give the brain a key meant for the other instance. Two `any_of`s can share a whole set, and a variable of a set of one variable, such as `GEMINI_API_KEY`, can also be in a list.
+With optional inputs, these failures move from the launch check to the node: a missing key for the provider that the node's arguments select, one half of a pair, and a combination that the node does not accept. A node that refuses to start fails the launch at the start of that instance, after the builds and after the previous stack is replaced, and its error is in its run log. A node that starts anyway reports the problem when it first needs the provider. Write a name in `required` when the node cannot run at all without it and the refusal must come before the running stack is touched.
 
-How launch variables work:
+#### How launch variables work
 
-- **Isolated to named instances**: Any variable listed in `env_from_launch` (or added via [`set_env_from_launch`](#adjustments)) is delivered *only* to the runtime process of instances that take it: each variable of a list, and the variables of the chosen set of an `any_of`. Other instances, the other sets of an `any_of`, and add/build steps never receive it, even on the coordinator.
-- **Kept in daemon memory for later joins**: The daemon holds the launch variables in memory for the lifetime of the stack so later joins (including `stack.join` from MCP or an external client) can pass the same keys to newly joined instances without writing secrets to disk. `peppy stack reset`, a new launch, or a daemon stop clears them.
-- **Coordinator only**: Launch variables never leave the machine where you ran `peppy stack launch`. Placing an instance with `env_from_launch` on a remote peer is refused.
-- **A join takes a set whole from one source**: A join through `robot_membership:v1` forwards no shell environment, so an `any_of` takes the first set that the kept values hold complete, the set of the launch. A `peppy stack join` takes the first set that its own shell holds complete, also when the kept values hold an earlier set complete, else the first set that the kept values hold complete. Every value of the set comes from that one source: a key of the join shell never reaches a base address that the launch kept, and a base address of the join shell never receives the kept key. A set that the join shell holds in part refuses the join, also when the kept values hold that set or another one complete: export every variable of the set in the shell that joins, or none of them.
-- **The kept values hold no set in part**: A launch refuses a set held in part of each `any_of` of its launcher, also when no instance that it can start, or that a scope can join, takes that `any_of`, as it keeps the values for each later join. The refusal names the set, the variables that it lacks, and the `env_from_launch` or `set_env_from_launch` that names the `any_of`.
-- **Never logged**: Values never appear in logs, feedback lines, errors, `peppy stack list`, fleet listings, MCP responses, data root files, or process command lines (on macOS, container env vars are passed over stdin to Apptainer inside Lima).
+- **One snapshot for the life of the stack**: `peppy stack launch` sends the environment of its shell once. The daemon keeps the value of each name that the launcher and its fragments declare, in memory, and drops every other entry. Each instance that the stack starts reads that snapshot: in the launch, in a later `peppy stack join`, and in a `stack.join` from MCP or an external client.
+- **A join adds nothing**: A join sends no environment. A `peppy stack join` from a shell that holds another key, another endpoint, or no key gives its instances exactly the values that a `stack.join` through `robot_membership:v1` gives them: those of the launch. To change a value, launch the stack again.
+- **A new launch starts fresh**: `peppy stack reset`, a launch that replaces the stack, and a daemon stop discard the snapshot. A new launch keeps the values of its own shell and none of the previous stack.
+- **Isolated to the instances that name it**: A launch variable reaches only the process of the instances that name it. Other instances and the add and build steps never receive it, even on the coordinator.
+- **Coordinator only**: Launch variables never leave the machine where you ran `peppy stack launch`, so an instance on a remote peer gets none. Placing an instance with a `required` variable on a peer is refused. An instance whose variables are all `optional` starts on a peer without them, and takes its inputs there from its `env_vars` or from files of that machine.
+- **Never logged**: Values never appear in logs, feedback lines, errors, `peppy stack list`, fleet listings, MCP responses, data root files, or process command lines (on macOS, container env vars are passed over stdin to Apptainer inside Lima). A message names the variable, never its value.
 
-To add launch variables to an instance defined in a shared fragment, use a [`set_env_from_launch`](#adjustments) adjustment:
+To change the launch variables of an instance defined in a shared fragment, use a [`set_env_from_launch`](#adjustments) adjustment. It replaces the whole declaration of its target:
 
 ```json5
 { target: "brain_inst", when: { brain: "hosted_brain" },
   set_arguments: { model: "gemini-robotics-er-2-preview" },
-  set_env_from_launch: ["GEMINI_API_KEY"] },
+  set_env_from_launch: { required: ["GEMINI_API_KEY"] } },
 ```
 
-If a node can switch between multiple hosted models at runtime, list the API keys for all of them; switching to a model whose key was not provided fails inside the node.
+If a node can switch between multiple hosted models at runtime, name the API keys of all of them as optional; switching to a model whose key was not provided fails inside the node.
 
 Effective environment per start mode:
 
 | How the instance starts | Environment it receives |
 |---|---|
-| `peppy stack launch` (coordinator) | Forwarded shell env (minus all launch variables) + requested `env_from_launch` values + `env_vars`. Missing any requested variable of a list, an `any_of` with no complete set, or a set held in part of any `any_of` of the launcher aborts the launch. |
-| `peppy stack join` (coordinator) | Forwarded join shell env (minus launch variables) + requested `env_from_launch` values (join shell overrides kept launch values; for an `any_of`, the first set that the join shell holds complete, else the first set that the kept values hold complete, every value from that one source) + `env_vars`. A set held in part in the join shell aborts the join. |
-| Join via `robot_membership:v1` (MCP / API) | Kept launch values for requested `env_from_launch`, the first set of an `any_of` that they hold complete + `env_vars` (no shell env is forwarded). |
-| Any remote peer | `env_vars` only (instances with `env_from_launch` cannot run on peers). |
+| `peppy stack launch` (coordinator) | Runtime environment of the coordinator's daemon + the `env_from_launch` values that the launch holds + `env_vars`. A missing `required` variable refuses the launch. |
+| `peppy stack join` (coordinator) | The same, with the values that the launch of the stack kept. The shell that joins gives nothing. A missing `required` variable refuses the join. |
+| Join via `robot_membership:v1` (MCP / API) | The same as `peppy stack join`. |
+| Any remote peer | Runtime environment of the peer's daemon + `env_vars`. No launch variable: an instance with a `required` one cannot run on a peer, and `optional` ones stay absent. |
+| `peppy node run` | Runtime environment of the daemon + the filtered environment of the shell that runs the command. |
+| Add and build steps | Runtime environment of the daemon + the build variables that Peppy sets. |
 
 Validation rules:
 
-- **Allowed names**: Must follow `env_vars` naming rules and cannot be stripped shell vars (`PWD`, `OLDPWD`, `TMPDIR`, `TEMP`, `TMP`, `PYTHONPATH`, `PYTHONHOME`). Names form an unordered set (duplicates are refused; empty list equals omitted; `peppy stack resolve` sorts names).
-- **An `any_of`**: names two sets or more, in order. Each set names at least one variable, and each variable once. Each variable is in one set only: two equal sets, a set that holds another, and two sets that share a variable are refused, because the later set is never taken (when it is complete, the earlier set is complete too, or held in part). Each set writes back in name order, and the sets in the order written.
-- **A variable of a set of two or more stays in it**: When the launcher loads, every `env_from_launch` and `set_env_from_launch` of the launcher and of its fragments, selected or not, is read together. A variable of a set of two variables or more that another one names in a list, or in a set that is not the same set, is refused, and the refusal names both and where each is written.
-- **No overlap with `env_vars`**: Declaring the same variable in both `env_vars` and `env_from_launch` on one instance (after adjustments), a name of any set of an `any_of` included, is refused.
-- **Checked before touching the running stack**: `peppy stack launch` verifies that every variable of a list, and one complete set and no set held in part of each `any_of`, needed by its instances *and* by any copy a `robot_membership` scope can join (across all feature combinations, even with `--no-prebuild`) is present, non-empty, and free of forbidden characters. If any is missing, the existing stack stays untouched:
+- **One form**: `env_from_launch` and `set_env_from_launch` are an object with the keys `required` and `optional`, each a list of names. Any other value, such as a bare list, and any other key are refused when the file is read:
 
-```
-the launch needs `GEMINI_API_KEY`, and the launch environment does not hold it, or holds it empty or with characters that a node cannot receive: `brain_inst` of option `demo_arm` takes it from the launch, and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. Export `GEMINI_API_KEY` in the shell that launches. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
-```
+  ```text
+  instance `brain_inst`: invalid type: sequence, expected an object of two lists of variable names, `{ required: [...], optional: [...] }`, either of which can be left out
+  ```
+- **Allowed names**: Must follow `env_vars` naming rules and cannot be `PWD`, `OLDPWD`, `TMPDIR`, `TEMP`, `TMP`, `PYTHONPATH` or `PYTHONHOME`, which no launch environment holds.
+- **Each name once**: A list names a variable once, and no variable is in both lists. Each list is an unordered set (an object with no name equals an omitted one; `peppy stack resolve` sorts names).
+- **No overlap with `env_vars`**: Declaring the same variable in both `env_vars` and `env_from_launch` on one instance (after adjustments), in either list, is refused.
+- **Checked before touching the running stack**: `peppy stack launch` verifies that every `required` variable of its instances *and* of any copy a `robot_membership` scope can join (across all feature combinations, even with `--no-prebuild`) is present, non-empty, and free of forbidden characters. If any is missing, the launch builds nothing and the existing stack stays untouched:
 
-For an `any_of` with no complete set, the refusal names every set:
-
-```
-the launch needs one set of `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY`, or of `GEMINI_API_KEY`, and the launch environment holds no set complete, or holds a variable of it empty or with characters that a node cannot receive: `brain_inst` of option `demo_arm` takes the first complete set from the launch, and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. Export every variable of one set in the shell that launches. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+```text
+the launch needs `GEMINI_API_KEY`, and the launch environment does not hold it, or holds it empty or with characters that a node cannot receive: `brain_inst` of option `demo_arm` requires it, and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. Export `GEMINI_API_KEY` in the shell that launches. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
 ```
 
-For a set held in part, the refusal names the set and the variables that it lacks:
+Instances reachable only via manual CLI flags (not offered by any `robot_membership` scope) are checked when `peppy stack join` runs, before the join starts anything, against the same snapshot:
 
-```
-the launch needs one set of `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY`, or of `GEMINI_API_KEY`, and the launch environment holds the set of `OPENAI_COMPATIBLE_API_BASE` and `OPENAI_COMPATIBLE_API_KEY` in part, as it does not hold `OPENAI_COMPATIBLE_API_KEY`, or holds it empty or with characters that a node cannot receive: `brain_inst` of option `demo_arm` takes the first complete set from the launch, and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. A launch and a join refuse a set that their own environment holds in part, also when another set is complete, so that an instance never takes another set in its place: export every variable of such a set, or none of them, in the shell that launches. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+```text
+the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held it empty or with characters that a node cannot receive: `alpha_tool_inst` requires it, and the join starts it. A join takes each launch variable from the launch of its stack, and none from its own shell: launch the stack again from a shell that exports `TOOL_KEY`. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
 ```
 
-Instances reachable only via manual CLI flags (not offered by any `robot_membership` scope) are checked when `peppy stack join` runs instead of at launch; the launch still refuses a set held in part of their `any_of`, as it does for each `any_of` of the launcher. `peppy stack build` starts no instances, so it neither checks nor stores launch variables. Use [`peppy stack resolve`](#auditing-a-composed-launch) to see which variables a launch requires before running it.
+`peppy stack build` starts no instances, so it sends no environment and neither checks nor stores launch variables. Use [`peppy stack resolve`](#auditing-a-composed-launch) to see which variables a launch requires, which ones it takes when the shell holds them, and the instances that receive each one, before running it.
 
 ### `framework` (optional)
 
@@ -809,7 +858,7 @@ The launcher's own top-level `adjustments` list takes the same entries, guarded 
 | `add_links` | Appends targets to each named slot's array binding, creating the binding when the slot has no entry. Refused when the slot holds a scalar or a vacancy: replacing is `set_links`'s job. Appending is what lets independent options each contribute bindings to one multi-cardinality slot, and what lets a [copy](#copies) that joins add its own instances to a running instance's set. |
 | `unset_links` | Drops each named slot's entry entirely, returning the slot to absent. |
 | `set_daemon_scopes` | Replaces the [scope](#daemon_scopes-optional) of each named daemon target, creating it when absent. No operation removes a scope. Refused in the composition of a copy: write the scope of a stack instance at the top level, under an option of an axis that does not run as copies, or in the instance's own `daemon_scopes`, and the scope of an instance of a copy in its own `daemon_scopes`. |
-| `set_env_from_launch` | Replaces the target's [`env_from_launch`](#env_from_launch-optional) with the list or the `any_of`, so a launcher names exactly the keys of the models that its instances can use. An empty list is an operation: the target then takes no variable from the launch, for example an instance of a shared fragment whose model calls no service. |
+| `set_env_from_launch` | Replaces the whole [`env_from_launch`](#env_from_launch-optional) of the target with the object it gives, so a launcher names exactly the keys of the models that its instances can use. An object with no name, `{}`, is an operation: the target then takes no variable from the launch, for example an instance of a shared fragment whose model calls no service. |
 
 A fragment's adjustments run first (in file order), then option adjustments (in `components` axis order), and finally top-level launcher adjustments. Later writes win on the same field.
 
@@ -1083,7 +1132,7 @@ What the report checks (offline, using `~/.peppy/cache/`):
 1. **Selections and adjustments**: Every selected axis, copy, applied adjustment (old value -> new value and source file), and skipped adjustment (with unmet guard).
 2. **Clocks and restart policies**: Effective clock domain and restart policy (with origin) per instance.
 3. **Daemon scopes**: Validates exposure and cached node [`daemon_scopes`](#daemon_scopes-optional) (noting any uncached node manifests skipped).
-4. **Launch variables**: Lists every required [`env_from_launch`](#env_from_launch-optional) variable of a list, and every `any_of` with its sets (``launch variables: the launch needs one set of `A` and `B`, or of `C`, from the shell that launches: ...``), and flags any instance using launch variables placed off the coordinator.
+4. **Launch variables**: Lists every `required` [`env_from_launch`](#env_from_launch-optional) variable (``launch variables: the launch needs `A` from the shell that launches: ...``) and every `optional` one (``launch variables: the launch takes `B` from the shell that launches when that shell holds it: ...``), each with the instances that receive it, those that a `robot_membership` scope can join included, and flags any instance with launch variables placed off the coordinator: one that the launch refuses because it requires a variable, and one that starts there without its optional variables. The command reads no environment, so it never fails on a missing value.
 5. **Link rules**: Reads cached node manifests to validate slot keys, vacancies, pairing coverage, observation sources, and clock agreement (skipping with a notice if a manifest is missing from the cache; run `peppy repo refresh` to populate it). Contract-implementation matching stays launch-only.
 
 Because stdout is a valid flat `launcher/v1` file, you can redirect it, edit it by hand, and launch it directly (except launchers containing a `robot_membership` scope, which require dynamic copy axes and cannot run flat unless you remove that instance). Copy parts placed with `@machine` flatten onto their copy's `core_nodes` link in the flat file.

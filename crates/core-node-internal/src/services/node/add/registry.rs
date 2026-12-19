@@ -24,8 +24,7 @@ use std::path::PathBuf;
 
 /// Adds the node `pin` names, whose origin is an oci repository. `config` is
 /// its parsed `peppy.json5`, stored at `config_path`. `goal` carries the
-/// document pins of the batch, and for the root of a batch its environment
-/// and `--force`.
+/// document pins of the batch, and for the root of a batch its `--force`.
 pub(crate) async fn run_registry_node_add(
     goal: NodeAddGoal,
     pin: &PinnedItem,
@@ -70,8 +69,6 @@ async fn add_registry_node(
     config_path: PathBuf,
     ctx: &ProcessNodeAddContext,
 ) -> Result<NodeAddResult, AddStepFailure> {
-    super::super::validate_goal_env_vars(&goal.env_vars)
-        .map_err(|e| AddStepFailure::new(PeppyFailureKind::Rejected, e.to_string()))?;
     let node_name = config.manifest.name.as_str().to_owned();
     let node_tag = config.manifest.tag.clone();
     let EntryOrigin::Oci { url, platforms, .. } = &pin.origin else {

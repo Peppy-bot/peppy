@@ -177,9 +177,6 @@ impl StackJoinGoal {
         if let Some(client) = &self.client {
             client.write(goal.reborrow().init_client());
         }
-        self.budgets.write_env_vars(
-            goal.init_env_vars(capnp_list_len(self.budgets.env_vars.len(), "env_vars")?),
-        );
         encode_message(&message)
     }
 
@@ -211,7 +208,6 @@ impl StackJoinGoal {
             )));
         }
         let budgets = StackBudgets::decode(
-            goal.get_env_vars()?,
             goal.get_node_add_idle_timeout_secs(),
             goal.get_node_build_idle_timeout_secs(),
             goal.get_node_run_idle_timeout_secs(),
@@ -291,8 +287,7 @@ mod tests {
             "ai_brain_vla@cn-gpu-box".parse().unwrap(),
         ];
         goal.arguments = vec!["backbone_inst.speed=0.2".parse().unwrap()];
-        goal.budgets = StackBudgets::new(42, 900, 73, Some(1200))
-            .with_env_vars(vec![("PATH".into(), "/usr/bin".into())]);
+        goal.budgets = StackBudgets::new(42, 900, 73, Some(1200));
         assert_eq!(
             StackJoinGoal::decode(&goal.encode().unwrap()).unwrap(),
             goal

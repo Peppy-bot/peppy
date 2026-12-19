@@ -34,8 +34,7 @@ use core_node_api::encoding::{
     NodeBuildLogEntry, NodeLogs, NodeRunLogEntry,
 };
 use daemon_config::launcher::{
-    ClockIncarnations, CopyMembership, Deployment, ForwardedEnv, Joinable, LaunchValues,
-    Placements, ScopeCheck,
+    ClockIncarnations, CopyMembership, Deployment, Joinable, LaunchValues, Placements, ScopeCheck,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -92,11 +91,6 @@ impl<'a> PhaseChange<'a> {
 pub(super) struct PhaseGoal {
     pub(super) launch_id: String,
     pub(super) rebuild: bool,
-    /// The forwarded environment of the goal, parsed against the launch
-    /// variables of the stack. The adds and builds on this machine get its
-    /// other entries, and the run of each instance on this machine also gets
-    /// the value of each launch variable that it names.
-    pub(super) environment: ForwardedEnv,
     /// What `peppy stack build --publish` publishes: `None` for any other
     /// change.
     pub(super) publish: Option<PhasePublish>,
@@ -295,7 +289,7 @@ impl PlannedDeployment {
 /// A cancel of the change stops it at the step it reached, as a failure of
 /// that step does: before step 5 nothing has changed, from step 5 on the
 /// stack is torn down and cleared on every machine.
-pub(super) async fn process_launch(goal: LaunchGoal, ctx: StackChangeContext) -> ChangeEnd {
+pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext) -> ChangeEnd {
     let builds_only = ctx.action == StackAction::Build;
     // Step 1: Parse the launcher and bind its core node links to machines.
     let ParsedLaunch {
@@ -389,33 +383,37 @@ pub(super) async fn process_launch(goal: LaunchGoal, ctx: StackChangeContext) ->
         }
     };
 
-    // Step 2b: The forwarded environment of this launch, parsed against the
-    // launch variables of the launcher, so the value of each one reaches the
-    // run of the instances that name it and no other node. Each instance
-    // that the launch or a join through one of its scopes can start gets the
-    // value of each launch variable it takes from that environment, so a
-    // missing one refuses the launch here, while the running stack and its
-    // kept values stay as they are, and not when a join fails in the middle
-    // of a session. A set of an `any_of` of the launcher that the environment
-    // holds in part refuses the launch too, so the kept values never hold
-    // one. A build starts nothing, so it checks none and keeps none.
-    let environment = ForwardedEnv::parse(ctx.env_vars.clone(), &prepared.launch_variable_names());
+    // Step 2b: The values of this launch: the value of each launch variable
+    // of the launcher that the environment of the launching shell holds.
+    // Every other entry of that environment is dropped here, so it reaches
+    // no node, add or build. The values are the one source of the launch
+    // variables of every instance that the stack starts, in this launch and
+    // in each later join, so a variable that an instance of the launch, or
+    // of a copy that a join through one of its scopes can add, requires and
+    // that they do not hold refuses the launch here, while the running stack
+    // and its kept values stay as they are, and not when a join fails in the
+    // middle of a session. A build starts nothing, so it checks none and
+    // keeps none.
+    let launch_environment = std::mem::take(&mut goal.launch_environment);
     let launch_values = if builds_only {
         LaunchValues::default()
     } else {
+        let values = LaunchValues::parse(
+            launch_environment.into_entries(),
+            &prepared.launch_variable_names(),
+        );
         if let Err(reason) = variables::check_launch(
             flat.deployments
                 .iter()
                 .flat_map(|deployment| &deployment.instances),
             &placements,
             variable_needs,
-            &environment,
-            &prepared.written_launch_variables(),
+            &values,
         ) {
             publish_error(&ctx, reason.clone(), LaunchFeedbackStep::LauncherStep).await;
             return ChangeEnd::stopped(rejected(reason));
         }
-        environment.launch_values().clone()
+        values
     };
 
     // Step 2c: The clock every instance reads, with a fresh lifetime minted
@@ -655,7 +653,6 @@ pub(super) async fn process_launch(goal: LaunchGoal, ctx: StackChangeContext) ->
     let phase = PhaseGoal {
         launch_id: goal.launch_id.clone(),
         rebuild: goal.rebuild,
-        environment,
         publish,
     };
     let planned_by_key: HashMap<NodeKey, PlannedDeployment> =

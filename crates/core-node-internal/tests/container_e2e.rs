@@ -102,7 +102,6 @@ mod container_e2e_tests {
             NODE_TAG,
             Duration::from_secs(30),
             build_timeout,
-            Vec::new(),
             None,
         )
         .await
@@ -691,7 +690,6 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
             NODE_TAG,
             Duration::from_secs(30),
             Duration::from_secs(600),
-            Vec::new(),
             None,
         )
         .await
@@ -749,7 +747,6 @@ From: {DEFAULT_ALPINE_BASE_IMAGE}
                     NODE_TAG,
                     Duration::from_secs(30),
                     Duration::from_secs(600),
-                    Vec::new(),
                     None,
                 )
                 .await

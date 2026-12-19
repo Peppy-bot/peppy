@@ -48,8 +48,8 @@ pub use init::NodeInitBuilder;
 #[cfg(feature = "test-support")]
 pub use run::run_instance_async;
 pub use types::NodeName;
-// `stack launch` and `stack join` reach it through the `node::` path; nothing
-// outside the crate uses it.
+// `stack launch` reaches it through the `node::` path; nothing outside the
+// crate uses it.
 pub(crate) use env::caller_env_overrides;
 
 use core_node_api::encoding::DEFAULT_IDLE_TIMEOUT_SECS;

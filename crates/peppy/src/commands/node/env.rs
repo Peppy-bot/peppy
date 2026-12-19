@@ -1,11 +1,11 @@
 use daemon_config::env::{check_env_var, is_never_forwarded_env_name};
 
-/// Whether a caller env var should be forwarded to a spawned node: it must
-/// carry a name and a value a node can receive intact (see [`daemon_config::env`],
-/// which states why and is the same rule the launcher's `env_vars` are parsed
-/// against), must not be a code injection vector, and must not be a caller-only
-/// var that is wrong in the node's working directory
-/// ([`daemon_config::env::NEVER_FORWARDED_ENV_KEYS`]).
+/// Whether an entry of the caller environment can travel to the daemon: it
+/// must carry a name and a value a node can receive intact (see
+/// [`daemon_config::env`], which states why and is the same rule the
+/// launcher's `env_vars` are parsed against), must not be a code injection
+/// vector, and must not be a caller-only var that is wrong in the node's
+/// working directory ([`daemon_config::env::NEVER_FORWARDED_ENV_KEYS`]).
 ///
 /// This side filters rather than rejects. The caller environment is ambient and
 /// full of entries nobody asked a node to see, so a failing entry is dropped
@@ -15,15 +15,15 @@ fn should_forward_env(key: &str, value: &str) -> bool {
     check_env_var(key, value).is_ok() && !is_never_forwarded_env_name(key)
 }
 
-/// Collects environment variables from the caller's environment to pass to the daemon.
-/// Filters out forbidden env vars that could be used for code injection,
-/// caller-only vars that would be incorrect in the node's working directory,
-/// and vars whose name or value a node could not receive intact (see
+/// The entries of the caller's environment that can travel to the daemon (see
 /// [`should_forward_env`]).
 ///
-/// What is collected here reaches the daemon this process talks to and no
-/// further: these values describe this machine, so a launch that places an
-/// instance on a peer daemon dispatches its goals without them.
+/// Two commands send them. `peppy stack launch` sends them as the launch
+/// environment, of which the daemon keeps the launch variables its launcher
+/// declares. `peppy node run` sends them as the environment of the one
+/// instance it starts, whose settings are what its caller's shell holds.
+/// Every other command sends none: a join takes its launch variables from the
+/// launch of its stack, and an add or a build takes nothing from its caller.
 pub(crate) fn caller_env_overrides() -> Vec<(String, String)> {
     std::env::vars()
         .filter(|(key, value)| should_forward_env(key, value))

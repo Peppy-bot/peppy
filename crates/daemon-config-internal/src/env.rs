@@ -1,11 +1,21 @@
-//! Shape rules for the environment variables a spawned node receives.
+//! The environment a spawned node receives: the runtime environment of its
+//! machine, and the shape rules of the variables it is given beside it.
 //!
-//! Two callers share them. The CLI filters the caller environment it forwards
-//! with a launch or run goal, and the launcher parser rejects a per-instance
-//! `env_vars` entry a node could not receive intact, and an `env_from_launch`
-//! name that the forwarded environment can never hold. One definition keeps
-//! the two in step: what the CLI silently drops from the ambient environment is
-//! not something a launcher file can smuggle through, or wait for.
+//! Every program the daemon runs for a node (a `run_cmd`, a `build_cmd`, the
+//! container runtime) starts from the runtime environment of the daemon's
+//! machine ([`runtime_environment`]) and from no other variable of the
+//! daemon's environment. A node gets beside it only the variables the daemon
+//! sets and the ones it is given by name: the launch variables and the
+//! `env_vars` of its instance in a stack, the environment of the calling
+//! shell for `peppy node run`.
+//!
+//! Two callers share the shape rules. The CLI filters the caller environment
+//! it sends with a launch or run goal, and the launcher parser rejects a
+//! per-instance `env_vars` entry a node could not receive intact, and an
+//! `env_from_launch` name that the environment of a launch can never hold.
+//! One definition keeps the two in step: what the CLI silently drops from the
+//! ambient environment is not something a launcher file can smuggle through,
+//! or wait for.
 //!
 //! The rules follow the strictest consumer, a container node. A variable
 //! reaches one through the `APPTAINERENV_` prefix, and apptainer writes it into
@@ -18,7 +28,108 @@
 //! stays the same, so one rule covers both.
 
 use core_node_api::FORBIDDEN_ENV_KEYS;
+use std::ffi::OsString;
 use thiserror::Error;
+
+/// The variables of the runtime environment that describe the machine a
+/// program runs on: where its tools and the files of its user are, its
+/// locale, its certificates, and where the toolchains that build its nodes
+/// keep their files. With [`NETWORK_ENV_KEYS`] they are the whole runtime
+/// environment. No name here is an input of an application: a node takes
+/// those by name, from its launcher.
+pub const MACHINE_ENV_KEYS: [&str; 21] = [
+    // Where the programs, the files of the user and the scratch space are.
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    // The locale and the time zone.
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    // The XDG base directories.
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    // The certificates that network access goes through.
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    // Where the Rust toolchain that `PATH` names is installed.
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    // Where uv, which builds a Python node, keeps its cache and the Python
+    // interpreters it installs.
+    "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+];
+
+/// The variables of the runtime environment that describe the network of
+/// the machine: the proxy that its programs go through. They name no path
+/// of the machine, so a container node, which runs on the filesystem of its
+/// image, takes them too.
+pub const NETWORK_ENV_KEYS: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+/// Whether `name` is a variable of the runtime environment, as
+/// [`MACHINE_ENV_KEYS`] and [`NETWORK_ENV_KEYS`] write it.
+pub fn is_runtime_env_name(name: &str) -> bool {
+    MACHINE_ENV_KEYS.contains(&name) || NETWORK_ENV_KEYS.contains(&name)
+}
+
+/// The entries of `environment` that are part of the runtime environment
+/// ([`is_runtime_env_name`]).
+pub fn runtime_environment_of(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    environment
+        .into_iter()
+        .filter(|(name, _)| name.to_str().is_some_and(is_runtime_env_name))
+        .collect()
+}
+
+/// The runtime environment of this machine: what the environment of this
+/// process, the daemon, holds of it. A program the daemon runs for a node
+/// on this machine starts from these entries and from no other variable of
+/// the daemon's environment, so a variable that it happens to hold (an API
+/// key that a shell profile exports) reaches no node, add or build.
+pub fn runtime_environment() -> Vec<(OsString, OsString)> {
+    runtime_environment_of(std::env::vars_os())
+}
+
+/// The entries of `environment` that a container node takes of the runtime
+/// environment: those named in [`NETWORK_ENV_KEYS`] whose value a container
+/// can receive intact ([`check_env_var`]). The image of the node gives it
+/// every other part of its runtime environment.
+pub fn network_environment_of(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(String, String)> {
+    environment
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, value)| {
+            NETWORK_ENV_KEYS.contains(&name.as_str()) && check_env_var(name, value).is_ok()
+        })
+        .collect()
+}
+
+/// What a container node takes of the runtime environment of this machine
+/// ([`network_environment_of`]).
+pub fn network_environment() -> Vec<(String, String)> {
+    network_environment_of(std::env::vars_os())
+}
 
 /// Whether `name` is a valid POSIX shell identifier (`[A-Za-z_][A-Za-z0-9_]*`).
 ///
@@ -164,11 +275,11 @@ pub(crate) fn check_env_name(name: &str) -> Result<(), InvalidEnvVar> {
 }
 
 /// Checks the name of a variable that an instance takes from the launch
-/// environment: a name `check_env_name` accepts, which the forwarded
-/// environment of a launch can hold, so not one of the
-/// [`NEVER_FORWARDED_ENV_KEYS`]. The value is checked where it arrives: the
-/// CLI forwards only a value [`is_safe_env_value`] accepts, and the daemon
-/// counts an empty value as no value.
+/// environment: a name `check_env_name` accepts, which the environment of a
+/// launch can hold, so not one of the [`NEVER_FORWARDED_ENV_KEYS`]. The
+/// value is checked where it arrives: the CLI sends only a value
+/// [`is_safe_env_value`] accepts, and the daemon counts an empty value as no
+/// value.
 pub fn check_launch_variable_name(name: &str) -> Result<(), InvalidEnvVar> {
     check_env_name(name)?;
     if is_never_forwarded_env_name(name) {
@@ -182,6 +293,75 @@ pub fn check_launch_variable_name(name: &str) -> Result<(), InvalidEnvVar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runtime environment keeps the entries it names, with their
+    /// values, and drops every other one: an application input, a variable
+    /// of another case, and a name that is not text.
+    #[test]
+    fn the_runtime_environment_holds_its_names_and_no_other_entry() {
+        let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let environment = vec![
+            entry("PATH", "/usr/local/bin:/usr/bin"),
+            entry("GEMINI_API_KEY", "sentinel-daemon-key"),
+            entry("HOME", "/home/robot"),
+            entry("path", "/lowercase/is/another/variable"),
+            entry("AWS_SECRET_ACCESS_KEY", "sentinel-daemon-secret"),
+            entry("https_proxy", "http://proxy.lan:3128"),
+            entry("APPTAINERENV_GEMINI_API_KEY", "sentinel-daemon-key"),
+            entry("LD_LIBRARY_PATH", "/opt/lib"),
+        ];
+
+        assert_eq!(
+            runtime_environment_of(environment),
+            vec![
+                entry("PATH", "/usr/local/bin:/usr/bin"),
+                entry("HOME", "/home/robot"),
+                entry("https_proxy", "http://proxy.lan:3128"),
+            ]
+        );
+    }
+
+    /// No name of the runtime environment is one a launcher refuses or one
+    /// that turns an entry into code inside the node, and each is listed
+    /// once.
+    #[test]
+    fn the_runtime_environment_names_no_injection_hook() {
+        let names: Vec<&str> = MACHINE_ENV_KEYS
+            .into_iter()
+            .chain(NETWORK_ENV_KEYS)
+            .collect();
+        for name in &names {
+            assert!(is_runtime_env_name(name), "`{name}`");
+            assert!(is_valid_env_name(name), "`{name}`");
+            assert!(!is_forbidden_env_name(name), "`{name}`");
+        }
+        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len());
+    }
+
+    /// A container node takes the proxies of the machine and no other entry:
+    /// no path of the machine, no application input, and no proxy whose
+    /// value a container cannot receive intact.
+    #[test]
+    fn a_container_takes_the_network_entries_of_the_runtime_environment() {
+        let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let environment = vec![
+            entry("PATH", "/usr/local/bin:/usr/bin"),
+            entry("HTTPS_PROXY", "http://proxy.lan:3128"),
+            entry("GEMINI_API_KEY", "sentinel-daemon-key"),
+            entry("no_proxy", "localhost,127.0.0.1,.lan"),
+            entry("HTTP_PROXY", "http://proxy.lan:3128/$(id)"),
+            entry("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"),
+        ];
+
+        assert_eq!(
+            network_environment_of(environment),
+            vec![
+                ("HTTPS_PROXY".to_owned(), "http://proxy.lan:3128".to_owned()),
+                ("no_proxy".to_owned(), "localhost,127.0.0.1,.lan".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     fn env_names_must_be_shell_identifiers() {

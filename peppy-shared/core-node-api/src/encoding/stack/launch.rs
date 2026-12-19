@@ -104,11 +104,63 @@ pub enum LaunchGoalError {
     LocalWithMachine { word: String },
 }
 
+/// The environment of the shell that launches, as the launch goal carries
+/// it: `(name, value)` entries in the order the shell gave them. The debug
+/// output names the variables only.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LaunchEnvironment(Vec<(String, String)>);
+
+impl LaunchEnvironment {
+    pub fn new(entries: Vec<(String, String)>) -> Self {
+        Self(entries)
+    }
+
+    pub fn into_entries(self) -> Vec<(String, String)> {
+        self.0
+    }
+
+    fn write(&self, mut list: capnp::struct_list::Builder<'_, launch_capnp::env_var::Owned>) {
+        for (index, (key, value)) in (0_u32..).zip(self.0.iter()) {
+            let mut entry = list.reborrow().get(index);
+            entry.set_key(key);
+            entry.set_value(value);
+        }
+    }
+
+    /// The entries off the wire. A defaulted variable name is refused:
+    /// there is no variable called the empty string. An empty value is a
+    /// variable set to the empty string, which the environment of a shell
+    /// holds, so it survives.
+    fn read(list: capnp::struct_list::Reader<'_, launch_capnp::env_var::Owned>) -> Result<Self> {
+        list.iter()
+            .map(|entry| {
+                Ok((
+                    required_text(entry.get_key()?.to_str()?, "launch_environment.key")?,
+                    entry.get_value()?.to_str()?.to_owned(),
+                ))
+            })
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+}
+
+impl std::fmt::Debug for LaunchEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("LaunchEnvironment")
+            .field(&self.0.iter().map(|(key, _)| key).collect::<Vec<_>>())
+            .finish()
+    }
+}
+
 /// Goal message for the Launch action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchGoal {
     pub launcher_origin: LauncherOrigin,
     pub budgets: StackBudgets,
+    /// The environment of the shell that launches. The coordinator keeps
+    /// the value of each launch variable of the launcher that it holds, and
+    /// drops every other entry.
+    pub launch_environment: LaunchEnvironment,
     /// Identity of this launch, minted by the caller. Every participant
     /// records it with its slice, so the global stack is rediscoverable by
     /// query from any machine rather than remembered in a coordinator's RAM.
@@ -152,6 +204,7 @@ impl LaunchGoal {
         Self {
             launcher_origin,
             budgets,
+            launch_environment: LaunchEnvironment::default(),
             launch_id: launch_id.into(),
             placement: PlacementSpec::default(),
             selections: Vec::new(),
@@ -209,6 +262,12 @@ impl LaunchGoal {
     }
 
     #[must_use]
+    pub fn with_launch_environment(mut self, launch_environment: LaunchEnvironment) -> Self {
+        self.launch_environment = launch_environment;
+        self
+    }
+
+    #[must_use]
     pub fn with_rebuild(mut self, rebuild: bool) -> Self {
         self.rebuild = rebuild;
         self
@@ -243,9 +302,12 @@ impl LaunchGoal {
         {
             let mut goal = builder.init_root::<launch_capnp::launch_goal::Builder<'_>>();
 
-            let env_var_count = capnp_list_len(self.budgets.env_vars.len(), "LaunchGoal.env_vars")?;
-            self.budgets
-                .write_env_vars(goal.reborrow().init_env_vars(env_var_count));
+            let entry_count = capnp_list_len(
+                self.launch_environment.0.len(),
+                "LaunchGoal.launch_environment",
+            )?;
+            self.launch_environment
+                .write(goal.reborrow().init_launch_environment(entry_count));
             goal.reborrow()
                 .set_node_add_idle_timeout_secs(self.budgets.node_add_idle_timeout_secs);
             goal.reborrow()
@@ -317,8 +379,8 @@ impl LaunchGoal {
         let reader = decode_message(data)?;
         let goal = reader.get_root::<launch_capnp::launch_goal::Reader<'_>>()?;
 
+        let launch_environment = LaunchEnvironment::read(goal.get_launch_environment()?)?;
         let budgets = StackBudgets::decode(
-            goal.get_env_vars()?,
             goal.get_node_add_idle_timeout_secs(),
             goal.get_node_build_idle_timeout_secs(),
             goal.get_node_run_idle_timeout_secs(),
@@ -390,6 +452,7 @@ impl LaunchGoal {
             None
         };
         Self::new(launcher_origin, launch_id, budgets)
+            .with_launch_environment(launch_environment)
             .with_rebuild(goal.get_rebuild())
             .with_prebuild(goal.get_prebuild())
             .with_publish(publish)
@@ -923,9 +986,12 @@ mod tests {
         let goal = LaunchGoal::new(
             LauncherOrigin::Fs(PathBuf::from("/tmp/launcher.json5")),
             "launch-abc123",
-            StackBudgets::new(10, 20, 30, Some(99))
-                .with_env_vars(vec![("PATH".to_string(), "/usr/bin".to_string())]),
-        );
+            StackBudgets::new(10, 20, 30, Some(99)),
+        )
+        .with_launch_environment(LaunchEnvironment::new(vec![
+            ("GEMINI_API_KEY".to_owned(), "sentinel-value".to_owned()),
+            ("PEPPY_QUIET".to_owned(), String::new()),
+        ]));
 
         let bytes = goal.encode().expect("encode");
         let decoded = LaunchGoal::decode(&bytes).expect("decode");
@@ -951,6 +1017,34 @@ mod tests {
             decoded.prebuild,
             "a launch builds its joinable nodes by default"
         );
+    }
+
+    /// The debug output of a launch environment names its variables and
+    /// holds no value.
+    #[test]
+    fn the_debug_output_of_a_launch_environment_names_the_variables_only() {
+        let environment = LaunchEnvironment::new(vec![
+            ("GEMINI_API_KEY".to_owned(), "sentinel-value".to_owned()),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ]);
+        assert_eq!(
+            format!("{environment:?}"),
+            r#"LaunchEnvironment(["GEMINI_API_KEY", "PATH"])"#
+        );
+        let goal = repository_goal("fleet").with_launch_environment(environment);
+        assert!(!format!("{goal:?}").contains("sentinel-value"));
+    }
+
+    /// A defaulted key names no variable, so the decode refuses it.
+    #[test]
+    fn an_empty_launch_environment_key_is_refused() {
+        let goal =
+            repository_goal("fleet").with_launch_environment(LaunchEnvironment::new(vec![(
+                String::new(),
+                "/usr/bin".to_owned(),
+            )]));
+        let refusal = decoding_error(LaunchGoal::decode(&goal.encode().unwrap()));
+        assert!(refusal.contains("launch_environment.key"), "{refusal}");
     }
 
     /// `peppy stack build` sends the same bytes under its own action, so a

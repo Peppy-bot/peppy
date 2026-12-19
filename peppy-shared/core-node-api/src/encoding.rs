@@ -65,9 +65,9 @@ pub use stack::benchmark::{
 pub use stack::budgets::{DEFAULT_IDLE_TIMEOUT_SECS, StackBudgets};
 pub use stack::join::{ArgumentOverride, ArgumentOverrideError, GoalClient, StackJoinGoal};
 pub use stack::launch::{
-    InstanceEndpoints, LaunchFeedback, LaunchFeedbackStep, LaunchGoal, LaunchGoalError,
-    LaunchGoalResponse, LaunchOutput, LaunchResult, LauncherOrigin, NodeAddLogEntry,
-    NodeBuildLogEntry, NodeLogs, NodeRunLogEntry, PlacementSpec, StackBuildGoal,
+    InstanceEndpoints, LaunchEnvironment, LaunchFeedback, LaunchFeedbackStep, LaunchGoal,
+    LaunchGoalError, LaunchGoalResponse, LaunchOutput, LaunchResult, LauncherOrigin,
+    NodeAddLogEntry, NodeBuildLogEntry, NodeLogs, NodeRunLogEntry, PlacementSpec, StackBuildGoal,
 };
 pub use stack::links::{PairingTopic, StackLink, StackLinksRequest, StackLinksResponse};
 pub use stack::list::{

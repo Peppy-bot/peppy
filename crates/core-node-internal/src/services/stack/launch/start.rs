@@ -12,57 +12,43 @@ use core_node_api::encoding::{
     InstanceEndpoints, LaunchFeedbackStep, NodeRunGoal, NodeRunLogEntry, NodeRunResult,
     ObservationTarget, ObservationTargets, PairTarget, RemotePeerPairing,
 };
-use daemon_config::launcher::{DeploymentInstance, ForwardedEnv, LaunchValues};
+use daemon_config::launcher::{DeploymentInstance, LaunchValues};
 use node_stack::ActionLog;
 use std::collections::{BTreeMap, HashMap};
 
-/// The environment one launched instance is started with: the forwarded
-/// caller environment without its launch variables, when the instance runs
-/// on the coordinator's own machine, then the value of each launch variable
-/// the instance takes, then the instance's own `env_vars`, so a deployment
-/// can pin what differs per instance (a device path, a board id) without
-/// depending on whoever ran the launch. The instance takes each variable of
-/// its list, or the first set of its `any_of` that the forwarded environment
-/// holds complete, else the first set that the kept values hold complete
-/// ([`daemon_config::launcher::LaunchVariables::values_taken`]). A launch
-/// variable that the instance does not take does not reach it, a variable of
-/// another set of its `any_of` included: the launcher states which instances
-/// take each one. An instance placed on a peer starts from an empty forwarded
-/// set and no kept value, because the caller's environment describes the
-/// caller's machine and no other; a launch and a join refuse to place an
-/// instance with launch variables there.
+/// The environment variables one instance of a stack is started with,
+/// beside the runtime environment of its machine and the variables its
+/// daemon sets: the value of each launch variable the instance takes that
+/// `values`, the values of the launch of its stack, hold
+/// ([`daemon_config::launcher::LaunchVariables::values_taken`]), then the
+/// instance's own `env_vars`, so a deployment can pin what differs per
+/// instance (a device path, a board id). Nothing else of the launch, of a
+/// join or of a shell reaches the instance: a launch variable that the
+/// instance does not name does not reach it, and neither does a variable
+/// that no instance names.
 ///
-/// The forwarded value of a launch variable wins over the kept one, for a
-/// variable of a list and for a set of an `any_of`: the caller of a join
-/// gives the newer value, and every value of a set comes from the one
-/// source that holds the set complete. A key declared by the instance
-/// replaces the forwarded one rather than appearing twice: the spawn paths
-/// differ on duplicates (a process node's `Command::env` keeps the last,
-/// apptainer's `--env` flags are order-dependent in their own way), so the
-/// ambiguity is resolved here, once. Forwarded order is preserved, the launch
-/// variables follow in name order, and the instance's own entries follow in
-/// name order, which keeps the resulting command line stable for a given
-/// launcher file.
+/// An instance placed on a peer takes no launch variable: the values stay on
+/// the coordinator. A launch and a join refuse to place an instance that
+/// requires a launch variable there, and an instance that takes optional
+/// variables alone starts there without them.
+///
+/// A launcher never gives one key in both `env_from_launch` and `env_vars`,
+/// so each key appears once. The launch variables come in name order, then
+/// the instance's own entries in name order, which keeps the environment
+/// stable for a given launcher file.
 ///
 /// Only `node_run` takes this: `env_vars` and launch variables belong to an
 /// instance, while adding and building a node happen once for every instance
-/// that deploys it.
+/// that deploys it, with no variable of the launch.
 fn instance_environment(
-    forwarded: &ForwardedEnv,
-    kept: &LaunchValues,
+    values: &LaunchValues,
     instance: &DeploymentInstance,
 ) -> Vec<(String, String)> {
-    let from_launch = instance
+    instance
         .env_from_launch
-        .values_taken(forwarded.launch_values(), kept)
+        .values_taken(values)
         .into_iter()
-        .map(|(variable, value)| (variable.as_str().to_owned(), value.to_owned()));
-    forwarded
-        .common()
-        .iter()
-        .filter(|(key, _)| !instance.env_vars.contains_key(key))
-        .cloned()
-        .chain(from_launch)
+        .map(|(variable, value)| (variable.as_str().to_owned(), value.to_owned()))
         .chain(
             instance
                 .env_vars
@@ -101,9 +87,8 @@ pub(in crate::services::stack) async fn start_node_instances(
     // The launcher root's restart policy, which rides each goal with the
     // instance entry's own say for the spawning daemon to resolve.
     root_restart: Option<config::node::RestartDeclaration>,
-    // The values of the launch variables the launch kept, which an instance
-    // on this machine takes when the forwarded environment does not hold
-    // them.
+    // The values of the launch variables the launch of the stack kept, which
+    // each instance on this machine takes its launch variables from.
     launch_values: &LaunchValues,
 ) -> ChangeResult<()> {
     // Register the planned observations whose OBSERVER runs on this daemon,
@@ -287,16 +272,14 @@ pub(in crate::services::stack) async fn start_node_instances(
             );
 
             let local = core_node == ctx.bound_core_node;
-            // The caller's forwarded environment and the kept launch values
-            // apply to instances started on this machine, which they
-            // describe. An instance on a peer gets only the env_vars its
-            // launcher file declares for it.
-            let (no_environment, no_launch_values) =
-                (ForwardedEnv::default(), LaunchValues::default());
-            let (forwarded_env, kept) = if local {
-                (&phase.environment, launch_values)
+            // The launch values stay on this machine, the coordinator: an
+            // instance on a peer gets only the env_vars its launcher file
+            // declares for it.
+            let no_launch_values = LaunchValues::default();
+            let values = if local {
+                launch_values
             } else {
-                (&no_environment, &no_launch_values)
+                &no_launch_values
             };
             let node_run_goal = if local {
                 NodeRunGoal::for_internal_execution(
@@ -318,7 +301,7 @@ pub(in crate::services::stack) async fn start_node_instances(
             // runs: the daemon spawning it admits it as part of that launch,
             // and records that launch as the owner of a domain it publishes.
             .with_launch_id(&phase.launch_id)
-            .with_env_vars(instance_environment(forwarded_env, kept, instance))
+            .with_env_vars(instance_environment(values, instance))
             .with_restart(daemon_config::launcher::restart_request_of(
                 root_restart,
                 instance,
@@ -485,20 +468,24 @@ mod tests {
         LaunchVariable::try_from(name.to_owned()).unwrap()
     }
 
-    /// An instance with `env_vars` and the launch variables `variables`.
-    fn instance(env_vars: &[(&str, &str)], variables: &[&str]) -> DeploymentInstance {
+    fn variables(names: &[&str]) -> Vec<LaunchVariable> {
+        names.iter().map(|name| variable(name)).collect()
+    }
+
+    /// An instance with `env_vars` that requires the launch variables
+    /// `required` and takes `optional` when the launch holds them.
+    fn instance(
+        env_vars: &[(&str, &str)],
+        required: &[&str],
+        optional: &[&str],
+    ) -> DeploymentInstance {
         let mut instance = DeploymentInstance::empty(Name::new("brain_inst").unwrap());
         instance.env_vars = env_vars
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
-        instance.env_from_launch = LaunchVariables::try_from(
-            variables
-                .iter()
-                .map(|name| variable(name))
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
+        instance.env_from_launch =
+            LaunchVariables::new(variables(required), variables(optional)).unwrap();
         instance
     }
 
@@ -509,259 +496,100 @@ mod tests {
             .collect()
     }
 
-    /// `entries` as the forwarded environment of a launcher whose launch
-    /// variables are `GEMINI_API_KEY` and `OTHER_KEY`.
-    fn forwarded(forwarded: &[(&str, &str)]) -> ForwardedEnv {
-        ForwardedEnv::parse(
-            entries(forwarded),
-            &BTreeSet::from([variable("GEMINI_API_KEY"), variable("OTHER_KEY")]),
+    /// The values a launch whose environment is `environment` keeps, for a
+    /// launcher whose launch variables are `GEMINI_API_KEY`, `OTHER_KEY` and
+    /// `TRACE_KEY`.
+    fn kept(environment: &[(&str, &str)]) -> LaunchValues {
+        LaunchValues::parse(
+            entries(environment),
+            &BTreeSet::from([
+                variable("GEMINI_API_KEY"),
+                variable("OTHER_KEY"),
+                variable("TRACE_KEY"),
+            ]),
         )
     }
 
-    /// An instance's `env_vars` are added to the forwarded caller environment
-    /// and win on a shared key, leaving exactly one entry per key so the spawn
-    /// path has nothing to disambiguate.
+    /// An instance that names no launch variable and declares no `env_vars`
+    /// gets no variable of the launch: not a launch variable of a sibling,
+    /// and not an entry of the launching shell that no instance names.
     #[test]
-    fn instance_env_vars_override_the_forwarded_caller_environment() {
-        let caller = forwarded(&[("PATH", "/usr/bin"), ("ESP32_DEVICE", "/dev/from_caller")]);
-        let declared = instance(&[("ESP32_DEVICE", "/dev/ttyUSB0"), ("BOARD_ID", "3")], &[]);
-
-        let merged = instance_environment(&caller, &LaunchValues::default(), &declared);
+    fn an_instance_that_declares_nothing_gets_nothing_of_the_launch() {
+        let values = kept(&[
+            ("PATH", "/sentinel/launch/bin"),
+            ("UNDECLARED_KEY", "sentinel-undeclared"),
+            ("GEMINI_API_KEY", "sentinel-launch-key"),
+        ]);
 
         assert_eq!(
-            merged,
-            entries(&[
-                ("PATH", "/usr/bin"),
-                ("BOARD_ID", "3"),
-                ("ESP32_DEVICE", "/dev/ttyUSB0"),
-            ])
+            instance_environment(&values, &instance(&[], &[], &[])),
+            entries(&[])
         );
     }
 
-    /// An instance on a peer starts from no forwarded environment, so the
-    /// `env_vars` its launcher file declares are the whole environment its run
-    /// goal carries.
+    /// An instance gets the value of each variable that it requires or
+    /// takes as optional and that the launch holds, in name order, then its
+    /// `env_vars`, and no launch variable that only a sibling names. An
+    /// optional variable that the launch does not hold stays absent.
     #[test]
-    fn a_peer_instance_carries_only_its_declared_env_vars() {
-        let declared = instance(&[("ESP32_DEVICE", "/dev/ttyUSB0")], &[]);
+    fn an_instance_gets_the_launch_variables_it_names_and_its_env_vars() {
+        let values = kept(&[
+            ("OTHER_KEY", "sentinel-other"),
+            ("GEMINI_API_KEY", "sentinel-launch-key"),
+        ]);
+        let brain = instance(
+            &[("MODE", "fast"), ("BOARD_ID", "3")],
+            &["GEMINI_API_KEY"],
+            &["TRACE_KEY"],
+        );
 
         assert_eq!(
-            instance_environment(
-                &ForwardedEnv::default(),
-                &LaunchValues::default(),
-                &declared
-            ),
+            instance_environment(&values, &brain),
+            entries(&[
+                ("GEMINI_API_KEY", "sentinel-launch-key"),
+                ("BOARD_ID", "3"),
+                ("MODE", "fast"),
+            ])
+        );
+        assert_eq!(
+            instance_environment(&values, &instance(&[], &[], &["OTHER_KEY", "TRACE_KEY"])),
+            entries(&[("OTHER_KEY", "sentinel-other")])
+        );
+    }
+
+    /// An instance on a peer starts with no launch value, so the `env_vars`
+    /// its launcher file declares are the whole environment its run goal
+    /// carries.
+    #[test]
+    fn a_peer_instance_carries_only_its_declared_env_vars() {
+        let declared = instance(&[("ESP32_DEVICE", "/dev/ttyUSB0")], &[], &[]);
+
+        assert_eq!(
+            instance_environment(&LaunchValues::default(), &declared),
             entries(&[("ESP32_DEVICE", "/dev/ttyUSB0")])
         );
     }
 
-    /// An instance that declares nothing is started with the forwarded
-    /// environment unchanged, in the order it arrived.
+    /// The hosted brain gets what the launch holds of its providers, and the
+    /// node decides what it means: a direct provider key, an endpoint with
+    /// its key, an endpoint without its key, and no provider at all.
     #[test]
-    fn instance_without_env_vars_keeps_the_forwarded_environment() {
-        let caller = [("PATH", "/usr/bin"), ("HOME", "/home/user")];
-
-        assert_eq!(
-            instance_environment(
-                &forwarded(&caller),
-                &LaunchValues::default(),
-                &instance(&[], &[])
-            ),
-            entries(&caller)
-        );
-    }
-
-    /// A launch variable of the forwarded environment reaches the instance
-    /// that names it, and no instance that does not; every other entry
-    /// reaches both.
-    #[test]
-    fn a_forwarded_launch_variable_reaches_only_the_instances_that_name_it() {
-        let caller = forwarded(&[
-            ("PATH", "/usr/bin"),
-            ("GEMINI_API_KEY", "launch-key"),
-            ("OTHER_KEY", "other"),
-        ]);
-
-        assert_eq!(
-            instance_environment(
-                &caller,
-                &LaunchValues::default(),
-                &instance(&[], &["GEMINI_API_KEY"])
-            ),
-            entries(&[("PATH", "/usr/bin"), ("GEMINI_API_KEY", "launch-key")])
-        );
-        assert_eq!(
-            instance_environment(&caller, &LaunchValues::default(), &instance(&[], &[])),
-            entries(&[("PATH", "/usr/bin")])
-        );
-    }
-
-    /// A join through `robot_membership:v1` forwards nothing: the instance
-    /// gets the kept value of each variable it names, and no other kept
-    /// value.
-    #[test]
-    fn an_instance_takes_the_kept_values_of_the_variables_it_names() {
-        let kept = forwarded(&[("GEMINI_API_KEY", "kept-key"), ("OTHER_KEY", "other")])
-            .launch_values()
-            .clone();
-        let brain = instance(&[("MODE", "fast")], &["GEMINI_API_KEY"]);
-
-        assert_eq!(
-            instance_environment(&ForwardedEnv::default(), &kept, &brain),
-            entries(&[("GEMINI_API_KEY", "kept-key"), ("MODE", "fast")])
-        );
-    }
-
-    /// The value a CLI join forwards wins over the kept one, and an empty
-    /// value it forwards is no value, so the kept one applies.
-    #[test]
-    fn the_forwarded_value_of_a_launch_variable_wins_over_the_kept_one() {
-        let kept = forwarded(&[("GEMINI_API_KEY", "kept-key")])
-            .launch_values()
-            .clone();
-        let brain = instance(&[], &["GEMINI_API_KEY"]);
-
-        assert_eq!(
-            instance_environment(
-                &forwarded(&[("GEMINI_API_KEY", "joined-key")]),
-                &kept,
-                &brain
-            ),
-            entries(&[("GEMINI_API_KEY", "joined-key")])
-        );
-        assert_eq!(
-            instance_environment(&forwarded(&[("GEMINI_API_KEY", "")]), &kept, &brain),
-            entries(&[("GEMINI_API_KEY", "kept-key")])
-        );
-    }
-
-    /// With both sets in the shell of the launch, the brain takes the first
-    /// set alone: the key of the provider reaches neither the brain nor an
-    /// instance that names no launch variable.
-    #[test]
-    fn an_instance_takes_the_first_complete_set_of_its_any_of_alone() {
-        let launch = hosted_brain::forwarded(&[
-            ("PATH", "/usr/bin"),
-            (BASE, "http://127.0.0.1:8000/v1"),
-            (API_KEY, "api-key"),
-            (PROVIDER_KEY, "provider-key"),
-        ]);
-        let kept = launch.launch_values().clone();
-
-        assert_eq!(
-            instance_environment(&launch, &kept, &hosted_brain::brain("brain_inst")),
-            entries(&[
-                ("PATH", "/usr/bin"),
+    fn the_hosted_brain_gets_what_the_launch_holds_of_its_providers() {
+        let brain = hosted_brain::brain("brain_inst");
+        for held in [
+            &[(PROVIDER_KEY, "sentinel-provider-key")][..],
+            &[
                 (BASE, "http://127.0.0.1:8000/v1"),
-                (API_KEY, "api-key"),
-            ])
-        );
-        assert_eq!(
-            instance_environment(&launch, &kept, &instance(&[], &[])),
-            entries(&[("PATH", "/usr/bin")])
-        );
-    }
-
-    /// With the second set alone in the shell of the launch, the brain takes
-    /// the second set.
-    #[test]
-    fn an_instance_takes_the_second_set_when_it_is_the_one_complete() {
-        let launch =
-            hosted_brain::forwarded(&[("PATH", "/usr/bin"), (PROVIDER_KEY, "provider-key")]);
-
-        assert_eq!(
-            instance_environment(
-                &launch,
-                launch.launch_values(),
-                &hosted_brain::brain("brain_inst")
-            ),
-            entries(&[("PATH", "/usr/bin"), (PROVIDER_KEY, "provider-key")])
-        );
-    }
-
-    /// A join through `robot_membership:v1` forwards nothing, so the brain
-    /// it starts takes the set that the kept values complete: the set that
-    /// the launch took.
-    #[test]
-    fn a_join_through_a_scope_takes_the_set_of_the_kept_values() {
-        for (launch_shell, expected) in [
-            (
-                &[
-                    (BASE, "base"),
-                    (API_KEY, "api-key"),
-                    (PROVIDER_KEY, "provider-key"),
-                ][..],
-                &[(BASE, "base"), (API_KEY, "api-key")][..],
-            ),
-            (
-                &[(PROVIDER_KEY, "provider-key")][..],
-                &[(PROVIDER_KEY, "provider-key")][..],
-            ),
+                (API_KEY, "sentinel-api-key"),
+            ][..],
+            &[(BASE, "http://127.0.0.1:8000/v1")][..],
+            &[][..],
         ] {
-            let kept = hosted_brain::values(launch_shell);
             assert_eq!(
-                instance_environment(
-                    &ForwardedEnv::default(),
-                    &kept,
-                    &hosted_brain::brain("brain_inst")
-                ),
-                entries(expected)
+                instance_environment(&hosted_brain::values(held), &brain),
+                entries(held)
             );
         }
-    }
-
-    /// A CLI join takes the first set that its own shell holds complete,
-    /// before a set of the kept values, also an earlier one: a join shell
-    /// with the key of the provider alone gives the brain that key, and not
-    /// the API that the launch kept.
-    #[test]
-    fn a_cli_join_takes_a_complete_set_of_its_own_shell_before_the_kept_values() {
-        let kept_api = hosted_brain::values(&[(BASE, "kept-base"), (API_KEY, "kept-key")]);
-        assert_eq!(
-            instance_environment(
-                &hosted_brain::forwarded(&[(PROVIDER_KEY, "joined-provider-key")]),
-                &kept_api,
-                &hosted_brain::brain("brain_inst")
-            ),
-            entries(&[(PROVIDER_KEY, "joined-provider-key")])
-        );
-
-        let kept_provider_key = hosted_brain::values(&[(PROVIDER_KEY, "kept-provider-key")]);
-        assert_eq!(
-            instance_environment(
-                &hosted_brain::forwarded(&[(BASE, "joined-base"), (API_KEY, "joined-key")]),
-                &kept_provider_key,
-                &hosted_brain::brain("brain_inst")
-            ),
-            entries(&[(BASE, "joined-base"), (API_KEY, "joined-key")])
-        );
-    }
-
-    /// Every value of a set comes from one source: a join shell that holds
-    /// one variable of the set of the kept values adds nothing to it, so a
-    /// key never reaches a base address that it was not given with. The
-    /// join check refuses such a join shell before anything starts.
-    #[test]
-    fn a_set_never_takes_its_values_from_two_sources() {
-        let kept_api = hosted_brain::values(&[(BASE, "kept-base"), (API_KEY, "kept-key")]);
-        assert_eq!(
-            instance_environment(
-                &hosted_brain::forwarded(&[(API_KEY, "joined-key")]),
-                &kept_api,
-                &hosted_brain::brain("brain_inst")
-            ),
-            entries(&[(BASE, "kept-base"), (API_KEY, "kept-key")])
-        );
-
-        let kept_base = hosted_brain::values(&[(BASE, "kept-base")]);
-        assert_eq!(
-            instance_environment(
-                &hosted_brain::forwarded(&[(API_KEY, "joined-key")]),
-                &kept_base,
-                &hosted_brain::brain("brain_inst")
-            ),
-            entries(&[])
-        );
     }
 
     /// The plan of an instance carries what the launcher states for it: its
@@ -771,7 +599,7 @@ mod tests {
         let stated: config::rate::TopicRateOverrides =
             json5::from_str(r#"[{ link_id: "arm", name: "joint_state", rate_hz: 250 }]"#)
                 .expect("the rates of the launcher");
-        let mut with_rates = instance(&[], &[]);
+        let mut with_rates = instance(&[], &[], &[]);
         with_rates.framework.topic_rates = Some(stated.clone());
         with_rates.arguments = json5::from_str("{ fps: 30 }").expect("arguments");
         let plan = instance_plan(
@@ -785,7 +613,7 @@ mod tests {
         assert_eq!(plan.arguments, with_rates.arguments);
 
         let plain = instance_plan(
-            &instance(&[], &[]),
+            &instance(&[], &[], &[]),
             None,
             config::runtime::ClockBinding::default(),
             config::runtime::SlotBindings::default(),

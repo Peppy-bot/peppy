@@ -79,8 +79,7 @@ pub(in crate::services::stack) async fn add_node_directly(
     (result, Some(log_for_timeout.path()))
 }
 
-/// Builds one node the change added on this machine, with the forwarded
-/// environment of `phase` without its launch variables. Each line of its
+/// Builds one node the change added on this machine. Each line of its
 /// output reaches the launch feedback as `[<name>:<tag>] <line>`: a machine
 /// builds several nodes at once, and their lines interleave.
 pub(in crate::services::stack) async fn build_node_directly(
@@ -147,7 +146,6 @@ pub(in crate::services::stack) async fn build_node_directly(
         Box::pin(run_node_build_for_entity(
             node_name.clone(),
             node_tag.clone(),
-            phase.environment.common().to_vec(),
             phase.rebuild,
             publish,
             action_context,

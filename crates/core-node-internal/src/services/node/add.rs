@@ -1479,11 +1479,6 @@ async fn process_node_add_inner(
     cleanup_dir: Option<PathBuf>,
     ctx: &ProcessNodeAddContext,
 ) -> std::result::Result<NodeAddResult, AddStepFailure> {
-    // Reject any forbidden env vars early so the user gets a fast failure;
-    // the values themselves are not used by the add path (env vars are
-    // consumed by `node_build`'s `build_cmd` execution).
-    super::validate_goal_env_vars(&goal.env_vars)
-        .map_err(|e| AddStepFailure::new(PeppyFailureKind::Rejected, e.to_string()))?;
     let node_name = node_config.manifest.name.as_str().to_owned();
     let node_tag = node_config.manifest.tag.clone();
     let _cleanup_guard = CleanupDir::new(cleanup_dir);

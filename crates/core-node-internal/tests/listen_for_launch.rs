@@ -21,8 +21,8 @@ use config::node::NodeConfigParser;
 use config::runtime::Name;
 use core_node_api::DaemonFailureKind;
 use core_node_api::encoding::{
-    LaunchFeedback, LaunchGoal, LaunchGoalResponse, LaunchOutput, LaunchResult, LauncherOrigin,
-    NodeLogs, StackBudgets,
+    LaunchEnvironment, LaunchFeedback, LaunchGoal, LaunchGoalResponse, LaunchOutput, LaunchResult,
+    LauncherOrigin, NodeLogs, StackBudgets,
 };
 use daemon_config::consts::PEPPY_OUTPUT_DIR;
 use git2::{Repository, Signature};
@@ -544,11 +544,8 @@ async fn send_launch_origin_and_wait_observing(
     env_vars: Vec<(String, String)>,
     on_output: &mut (dyn FnMut(LaunchOutput) + Send),
 ) -> Result<StackGoalEnd, String> {
-    let goal = LaunchGoal::new(
-        launcher_origin,
-        TEST_LAUNCH_ID,
-        unreached_budgets().with_env_vars(env_vars),
-    );
+    let goal = LaunchGoal::new(launcher_origin, TEST_LAUNCH_ID, unreached_budgets())
+        .with_launch_environment(LaunchEnvironment::new(env_vars));
     run_stack_goal(
         messenger,
         core_node_name,
@@ -1730,12 +1727,12 @@ async fn listen_for_launch_configuration_fails_when_run_cmd_exits_with_error() {
     );
 }
 
+/// A node runs with the runtime environment of the daemon, and a launch
+/// changes none of it: the launch environment holds a `PATH` that leads to
+/// the program of the node, no instance names `PATH` as a launch variable,
+/// and the start of the node fails as it does with no launch environment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn listen_for_node_launch_uses_env_overrides_for_path() {
-    // Emulates a real case scenario where the caller environment differs from the already-running
-    // daemon environment. In practice, users often "install a tool then source it" (e.g.
-    // `. "$HOME/.cargo/env"`), but that only affects their shell, not the daemon. We model this by
-    // passing a PATH override in the goal on the second attempt.
+async fn a_path_of_the_launch_environment_reaches_no_node() {
     const NODE_NAME: &str = "node_b";
     const NODE_TAG: &str = "v1";
     const INSTANCE_ID: &str = "b1";
@@ -1743,12 +1740,7 @@ async fn listen_for_node_launch_uses_env_overrides_for_path() {
     let started_core_node = start_core_node_with_mock_messenger().await;
 
     let nodes_dir = tempdir().expect("failed to create nodes dir");
-    let node_path = write_node_config(
-        nodes_dir.path(),
-        NODE_NAME,
-        NODE_TAG,
-        &["printout", "60"], // run_cmd that sleeps via printout
-    );
+    let node_path = write_node_config(nodes_dir.path(), NODE_NAME, NODE_TAG, &["printout", "60"]);
     let launch_json5 = format!(
         r#"{{ peppy_schema: "launcher/v1", description: ["A test launcher."], deployments: [ {{ source: {{ name: "{NODE_NAME}:{NODE_TAG}" }}, instances: [ {{ instance_id: "{INSTANCE_ID}" }} ] }} ] }}"#
     );
@@ -1758,24 +1750,6 @@ async fn listen_for_node_launch_uses_env_overrides_for_path() {
         .fs_entry(NODE_NAME, NODE_TAG, &node_path)
         .write(&started_core_node.peppy_dirs);
 
-    // `printout` does not exist in the system when this is run
-    let launch_result = send_node_launch_and_wait(
-        &started_core_node.caller_handle,
-        &started_core_node.core_node_name,
-        &launch_file_path,
-        GOAL_TIMEOUT,
-        RESULT_TIMEOUT,
-    )
-    .await
-    .expect("launch request should complete");
-
-    // `printout` does not exist, so the start of the node fails.
-    launch_result.assert_failed(
-        PeppyFailureKind::AttemptFailed,
-        "failed to spawn `printout 60`",
-    );
-
-    // Create a temp bin directory with a `printout` script that sleeps
     let bin_dir = tempdir().expect("failed to create temp bin dir");
     write_executable_script(
         bin_dir.path(),
@@ -1785,32 +1759,30 @@ sleep \"${1:-60}\"
 ",
     );
 
-    // Set up ready/health responders for the instance
-    let _responders = answer_readiness(&started_core_node, NODE_NAME, INSTANCE_ID).await;
+    for launch_environment in [vec![], vec![path_env_with_dir_first(bin_dir.path())]] {
+        let launch_result = send_node_launch_and_wait_with_env(
+            &started_core_node.caller_handle,
+            &started_core_node.core_node_name,
+            &launch_file_path,
+            GOAL_TIMEOUT,
+            RESULT_TIMEOUT,
+            launch_environment,
+        )
+        .await
+        .expect("launch request should complete");
 
-    // Pass the bin directory in PATH via env overrides to simulate the caller having an updated
-    // PATH without restarting the daemon.
-    let env_vars = vec![path_env_with_dir_first(bin_dir.path())];
-
-    let launch_result = send_node_launch_and_wait_with_env(
-        &started_core_node.caller_handle,
-        &started_core_node.core_node_name,
-        &launch_file_path,
-        GOAL_TIMEOUT,
-        RESULT_TIMEOUT,
-        env_vars,
-    )
-    .await
-    .expect("launch request should complete");
-
-    // Now the launch should succeed, since `printout` is available in the PATH override
-    launch_result.assert_completed();
+        launch_result.assert_failed(
+            PeppyFailureKind::AttemptFailed,
+            "failed to spawn `printout 60`",
+        );
+    }
 }
 
-/// A launcher instance's `env_vars` reach the process the daemon spawns, and a
-/// key it declares wins over the caller environment the launch forwards. The
-/// node writes what it actually received to a file, so the assertion is on the
-/// value in the spawned process rather than on anything the daemon reports.
+/// A launcher instance's `env_vars` reach the process the daemon spawns, and
+/// the launch environment gives the instance no value of a key that it does
+/// not name as a launch variable. The node writes what it actually received
+/// to a file, so the assertion is on the value in the spawned process rather
+/// than on anything the daemon reports.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn listen_for_launch_applies_per_instance_env_vars() {
     const NODE_NAME: &str = "env_probe_node";
@@ -1847,7 +1819,7 @@ async fn listen_for_launch_applies_per_instance_env_vars() {
 
     let _responders = answer_readiness(&started_core_node, NODE_NAME, INSTANCE_ID).await;
 
-    // The caller environment carries the same key with a different value, so a
+    // The launch environment carries the same key with a different value, so a
     // matching probe can only come from the instance's own declaration.
     let result = send_node_launch_and_wait_with_env(
         &started_core_node.caller_handle,
@@ -1870,8 +1842,8 @@ async fn listen_for_launch_applies_per_instance_env_vars() {
     .await;
     assert_eq!(
         received, INSTANCE_DEVICE,
-        "the instance's `env_vars` value must reach the spawned process and \
-         override the forwarded caller environment"
+        "the instance's `env_vars` value must reach the spawned process, and the \
+         value of the launch environment must not"
     );
 }
 

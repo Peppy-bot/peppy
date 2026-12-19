@@ -91,7 +91,6 @@ fn buildable_working_dir(
 struct NodeBuildRun {
     node_name: String,
     node_tag: String,
-    env_vars: Vec<(String, String)>,
     entity_handle: node_stack::EntityHandle,
     working_dir_guard: Arc<node_stack::WorkingDirGuard>,
     captured_generation: u64,
@@ -196,7 +195,6 @@ async fn publish_built_node(run: PublishRun<'_>) -> Vec<core_node_api::encoding:
 pub(crate) async fn run_node_build_for_entity(
     node_name: String,
     node_tag: String,
-    env_vars: Vec<(String, String)>,
     rebuild: bool,
     publish: Option<super::publish::PublishTarget>,
     action_context: NodeBuildActionContext,
@@ -233,7 +231,6 @@ pub(crate) async fn run_node_build_for_entity(
     run_node_build(NodeBuildRun {
         node_name,
         node_tag,
-        env_vars,
         entity_handle,
         working_dir_guard,
         captured_generation,
@@ -479,7 +476,6 @@ impl NodeBuildGoalHandler {
             let work = run_node_build(NodeBuildRun {
                 node_name: goal.node_name,
                 node_tag: goal.node_tag,
-                env_vars: goal.env_vars,
                 entity_handle,
                 working_dir_guard,
                 captured_generation,
@@ -520,16 +516,14 @@ impl NodeBuildGoalHandler {
     }
 }
 
-/// Builds the entity of `run`, or gives the stop of the build: invalid
-/// environment variables are `rejected`, an entity that a concurrent add
-/// replaced is `precondition_failed`, and a build that fails is
-/// `attempt_failed`. A build that the cancel of `run` stops is
+/// Builds the entity of `run`, or gives the stop of the build: an entity
+/// that a concurrent add replaced is `precondition_failed`, and a build that
+/// fails is `attempt_failed`. A build that the cancel of `run` stops is
 /// [`WorkStop::Cancelled`].
 async fn run_node_build(run: NodeBuildRun) -> std::result::Result<NodeBuildResult, WorkStop> {
     let NodeBuildRun {
         node_name,
         node_tag,
-        env_vars: goal_env_vars,
         entity_handle,
         working_dir_guard,
         captured_generation,
@@ -548,17 +542,10 @@ async fn run_node_build(run: NodeBuildRun) -> std::result::Result<NodeBuildResul
     let working_dir_detached = std::sync::atomic::AtomicBool::new(false);
 
     match AssertUnwindSafe(async {
-        let mut env_vars = match super::validate_goal_env_vars(&goal_env_vars) {
-            Ok(v) => v,
-            Err(e) => {
-                return Err(WorkStop::Failed(record_build_failure(
-                    &log,
-                    PeppyFailureKind::Rejected,
-                    e.to_string(),
-                )));
-            }
-        };
-
+        // A build takes no variable of a goal, of a launch or of a shell:
+        // beside the runtime environment of this machine, it gets the
+        // variables the daemon sets here.
+        let mut env_vars = Vec::new();
         let language = entity_handle.read().config().execution.language;
         let sccache_injected = super::inject_rust_build_env(&mut env_vars, language);
         if sccache_injected {
@@ -807,7 +794,6 @@ mod tests {
         run_node_build_for_entity(
             name.to_owned(),
             tag.to_owned(),
-            Vec::new(),
             false,
             None,
             action_context,

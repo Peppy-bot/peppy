@@ -3724,7 +3724,7 @@ fn stack_resolve_prints_the_flat_launcher_and_report() {
 
 /// `peppy stack resolve` prints the `env_from_launch` of each instance after
 /// the adjustments, names only, so the flat file launches the same: here
-/// the list a launcher gives the brain of a shared fragment with the
+/// the declaration a launcher gives the brain of a shared fragment with the
 /// adjustment that sets its models. A name the launch environment cannot
 /// give is refused with the file, the instance and the variable.
 #[test]
@@ -3755,7 +3755,7 @@ fn stack_resolve_prints_the_launch_variables_after_the_adjustments() {
                 { target: "brain_inst", when: { brain: "vlm_router_brain" },
                   set_arguments: { perception_model: "gemini-robotics-er-2-preview",
                                    manipulation_model: "gemini-robotics-er-2-preview" },
-                  set_env_from_launch: ["GEMINI_API_KEY"] },
+                  set_env_from_launch: { required: ["GEMINI_API_KEY"] } },
             ],
             deployments: [{ brain: "vlm_router_brain" }],
         }"#,
@@ -3770,7 +3770,7 @@ fn stack_resolve_prints_the_launch_variables_after_the_adjustments() {
     assert_eq!(
         brain
             .env_from_launch
-            .iter()
+            .required()
             .map(LaunchVariable::as_str)
             .collect::<Vec<_>>(),
         ["GEMINI_API_KEY"],
@@ -3778,7 +3778,8 @@ fn stack_resolve_prints_the_launch_variables_after_the_adjustments() {
     );
     let report_text = report.join("\n");
     assert!(
-        report_text.contains(r#"brain_inst.env_from_launch: [] -> ["GEMINI_API_KEY"]"#),
+        report_text
+            .contains(r#"brain_inst.env_from_launch: {} -> {"required":["GEMINI_API_KEY"]}"#),
         "{report_text}"
     );
 
@@ -3800,11 +3801,14 @@ fn stack_resolve_prints_the_launch_variables_after_the_adjustments() {
     );
 }
 
-/// `peppy stack resolve` writes an `any_of` back in the flat file, its sets in
-/// order, and gives one report line for it, which names each set and the
-/// instance that takes a set of it.
+/// `peppy stack resolve` writes both lists of a declaration back in the flat
+/// file, and gives one report line for each name: a name that the launch
+/// needs, and a name that the launch takes when the shell that launches
+/// holds it, each with the instance that takes it. The command reads no
+/// environment, so it resolves a launcher whose required name no shell
+/// holds, and the flat file that it prints reports the same lines.
 #[test]
-fn stack_resolve_reports_the_sets_of_an_any_of() {
+fn stack_resolve_reports_the_required_and_the_optional_names_with_their_instances() {
     let dir = tempfile::tempdir().expect("temp dir");
     let launcher = dir.path().join("arm.json5");
     fs::write(
@@ -3817,9 +3821,13 @@ fn stack_resolve_reports_the_sets_of_an_any_of() {
                 {{ source: {{ name: "vlm_router_brain", tag: "v1" }}, instances: [
                     {{ instance_id: "brain_inst", env_from_launch: {} }},
                 ] }},
+                {{ source: {{ name: "camera", tag: "v1" }}, instances: [
+                    {{ instance_id: "camera_inst",
+                       env_from_launch: {{ required: ["CAMERA_SERIAL"], optional: ["GEMINI_API_KEY"] }} }},
+                ] }},
             ],
         }}"#,
-            hosted_brain::ANY_OF
+            hosted_brain::DECLARATION
         ),
     )
     .expect("launcher");
@@ -3829,34 +3837,48 @@ fn stack_resolve_reports_the_sets_of_an_any_of() {
     let flat = daemon_config::launcher::PeppyLauncherParser::from_content(&document)
         .expect("the flat document parses");
     let brain = &flat.deployments[0].instances[0];
+    assert_eq!(brain.env_from_launch.required().count(), 0, "{document}");
     assert_eq!(
         brain
             .env_from_launch
-            .sets()
-            .iter()
-            .map(|set| set.iter().map(LaunchVariable::as_str).collect::<Vec<_>>())
+            .optional()
+            .map(LaunchVariable::as_str)
             .collect::<Vec<_>>(),
         [
-            vec!["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"],
-            vec!["GEMINI_API_KEY"],
+            "GEMINI_API_KEY",
+            "OPENAI_COMPATIBLE_API_BASE",
+            "OPENAI_COMPATIBLE_API_KEY"
         ],
         "{document}"
     );
-    assert!(
-        report.contains(
-            &"launch variables: the launch needs one set of `OPENAI_COMPATIBLE_API_BASE` and \
-              `OPENAI_COMPATIBLE_API_KEY`, or of `GEMINI_API_KEY`, from the shell that launches: \
-              `brain_inst` takes the first complete set from the launch, and the launch starts it"
-                .to_owned()
-        ),
-        "{report:?}"
-    );
-    assert!(
-        !report
+    let variable_lines = |report: &[String]| -> Vec<String> {
+        report
             .iter()
-            .any(|line| line.starts_with("launch variables: the launch needs `")),
-        "an any_of is no list of required variables: {report:?}"
-    );
+            .filter(|line| line.starts_with("launch variables: "))
+            .cloned()
+            .collect()
+    };
+    let expected = [
+        "launch variables: the launch needs `CAMERA_SERIAL` from the shell that launches: \
+         `camera_inst` requires it, and the launch starts it",
+        "launch variables: the launch takes `GEMINI_API_KEY` from the shell that launches when \
+         that shell holds it: `brain_inst` takes it when the launch holds it, and the launch \
+         starts it; `camera_inst` takes it when the launch holds it, and the launch starts it",
+        "launch variables: the launch takes `OPENAI_COMPATIBLE_API_BASE` from the shell that \
+         launches when that shell holds it: `brain_inst` takes it when the launch holds it, and \
+         the launch starts it",
+        "launch variables: the launch takes `OPENAI_COMPATIBLE_API_KEY` from the shell that \
+         launches when that shell holds it: `brain_inst` takes it when the launch holds it, and \
+         the launch starts it",
+    ];
+    assert_eq!(variable_lines(&report), expected);
+
+    let flat_launcher = dir.path().join("flat.json5");
+    fs::write(&flat_launcher, &document).expect("flat launcher");
+    let (flat_document, flat_report) =
+        resolve_rendered(&dirs, flat_launcher, &[], &[]).expect("the flat launcher resolves");
+    assert_eq!(flat_document, document);
+    assert_eq!(variable_lines(&flat_report), expected);
 }
 
 /// A constraint refusal reaches `stack resolve` through the same `compose`

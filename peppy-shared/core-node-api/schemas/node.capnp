@@ -185,14 +185,14 @@ struct NodeAddGoal {
         # resolves the name against its own cache. The pin model lives in
         # peppy; it is opaque text here for the same reason
         # `ParticipantReserveRequest.deploymentPinsJson5` is.
-        pinned @8 :Text;
+        pinned @7 :Text;
         # Resolve a `name:tag` against the RECEIVING daemon's own repo cache
         # (`~/.peppy/cache/nodes.json5`), then continue exactly as a pinned
         # batch: that daemon resolves the transitive closure once, pins every
         # entry, and adds by pin. The entry arm for `peppy node add
         # <name>:<tag>`: the receiving daemon is the coordinator of its own
         # add.
-        resolveRef @10 :NodeAddResolveRefSource;
+        resolveRef @9 :NodeAddResolveRefSource;
         # The pins of the `mcp_exposure` documents the built-in MCP server
         # serves, one JSON5 pin per exposure, encoded the way `pinsJson5`
         # carries the contract pins they reference. The daemon materializes
@@ -200,30 +200,28 @@ struct NodeAddGoal {
         # registers the built-in node ready to start: nothing is fetched for
         # a node, generated or built. Opaque text here for the same reason
         # `pinned` is.
-        exposures @12 :List(Text);
+        exposures @11 :List(Text);
     }
     # Optional SHA256 checksum for HTTP sources
-    httpSha256 @6 :Text;
-    # Environment variables to apply when executing build_cmd (e.g. PATH)
-    envVars @4 :List(EnvVar);
+    httpSha256 @5 :Text;
     # Timeout in seconds for the add operation (used to report remaining time when busy)
-    timeoutSecs @5 :UInt64;
+    timeoutSecs @4 :UInt64;
     # When true, cancel any in-progress add action and start a new one
-    force @7 :Bool;
+    force @6 :Bool;
     # The federated launch this goal is one step of, when a coordinator
     # dispatched it. Empty for anything a user typed.
     #
     # A daemon reserved by a launch refuses node work that does not name that
     # launch, which is what stops a local `peppy node add` from racing a
     # coordinator that is halfway through replacing this machine's slice.
-    launchId @9 :Text;
+    launchId @8 :Text;
     # JSON5-encoded pins for the rest of a pinned batch: every transitive
     # node dependency of the `pinned` root, and every contract and pairing
     # document any manifest in the batch names. Populated exactly when the
     # source is `pinned` or `exposures` (for the latter: the contract pins
     # the exposures reference). The daemon refuses a batch whose closure
     # names an entry missing from this list rather than resolving it by name.
-    pinsJson5 @11 :List(Text);
+    pinsJson5 @10 :List(Text);
 }
 
 struct NodeAddResolveRefSource {
@@ -274,19 +272,18 @@ struct NodeAddResult {
 struct NodeBuildGoal {
     nodeName @0 :Text;
     nodeTag @1 :Text;
-    envVars @2 :List(EnvVar);
-    timeoutSecs @3 :UInt64;
-    force @4 :Bool;
+    timeoutSecs @2 :UInt64;
+    force @3 :Bool;
     # See `NodeAddGoal.launchId`.
-    launchId @5 :Text;
+    launchId @4 :Text;
     # Build from the staged sources even when storage already holds an
     # artifact built from byte-identical sources. Absent decodes as false,
     # which reuses such an artifact. Unrelated to `force`, which only cancels
     # an in-flight build of the same node.
-    rebuild @6 :Bool;
+    rebuild @5 :Bool;
     # Publish the .sif of the node to an OCI repository with its build.
     # Absent: the goal builds only.
-    publish @7 :NodePublishRequest;
+    publish @6 :NodePublishRequest;
 }
 
 # The publish a build goal asks for, of a container node.
@@ -436,7 +433,10 @@ struct NodeRunGoal {
     nodeName @1 :Text;
     # Tag of the node to run
     tag @2 :Text;
-    # Environment variables to apply when executing run_cmd (e.g. PATH)
+    # The environment variables of the instance, beside the runtime
+    # environment of the machine that runs it and the variables the daemon
+    # sets: the launch variables it takes and its `env_vars` for an instance
+    # of a stack, the environment of the calling shell for `peppy node run`.
     envVars @3 :List(EnvVar);
     # Timeout in seconds for the run operation (used to report remaining time when busy)
     timeoutSecs @4 :UInt64;

@@ -20,6 +20,7 @@ use crate::action_log::{ActionLog, Announcer, STDERR_TAIL_HEADER};
 use crate::archive::{ArchiveOrigin, extract_tar_zst};
 use crate::build_io::StderrTail;
 use crate::node_stack::container_scratch::ContainerScratch;
+use crate::node_stack::environment::{container_environment, isolated_environment, run_isolated};
 use crate::process_group::ProcessGroup;
 use crate::time_source::TimeSource;
 
@@ -275,8 +276,10 @@ struct ProcessSpec<'a> {
 
 /// The daemon's spawn contract for a process node, written once for every
 /// kind of process: the log header, the runtime config temp file, piped
-/// stdio, process-group leadership, the instance's environment plus the
-/// spec's, and `PWD` and `PEPPY_RUNTIME_CONFIG` set last.
+/// stdio, process-group leadership, and an environment that holds the
+/// runtime environment of this machine, the instance's environment, the
+/// spec's, `PWD` and `PEPPY_RUNTIME_CONFIG`, and no other variable of the
+/// daemon's environment.
 fn assemble_command(
     spec: ProcessSpec<'_>,
     working_dir: &Path,
@@ -299,13 +302,17 @@ fn assemble_command(
     // Process-group leader so the daemon's shutdown can kill the node and any
     // descendants it spawns (a Python child, a shell wrapper) in one signal.
     spawn_as_process_group_leader(&mut command);
-    for (key, value) in env_vars.iter().chain(spec.extra_env) {
-        command.env(key, value);
-    }
+    run_isolated(
+        command.as_std_mut(),
+        &isolated_environment(
+            env_vars
+                .iter()
+                .chain(spec.extra_env)
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        ),
+    );
     // Set PWD to match the actual working directory so tools that read this
-    // variable (e.g. capnproto's KJ) see a consistent value. The caller's
-    // PWD is stripped by caller_env_overrides() since it refers to the
-    // caller's directory, not the node's instance dir.
+    // variable (e.g. capnproto's KJ) see a consistent value.
     command.env("PWD", working_dir);
     command.env(RUNTIME_CONFIG_VAR_NAME, &runtime_config_path);
 
@@ -577,12 +584,12 @@ pub(super) async fn build_container_command(
     // Each variable rides the apptainer process environment under the
     // `APPTAINERENV_` prefix, which carries a value whole. See
     // `ApptainerCommand::apptainer_env`.
-    for (key, value) in env_vars {
+    for (key, value) in container_environment(env_vars) {
         // Apptainer manages HOME itself and refuses to have it overridden.
         if key.eq_ignore_ascii_case("HOME") {
             continue;
         }
-        apptainer_cmd = apptainer_cmd.apptainer_env(key, value);
+        apptainer_cmd = apptainer_cmd.apptainer_env(&key, &value);
     }
     let runtime_config_str = runtime_config_path
         .to_str()

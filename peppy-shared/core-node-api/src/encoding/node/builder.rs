@@ -49,7 +49,6 @@ impl FeedbackStream {
 pub struct NodeBuildGoal {
     pub node_name: String,
     pub node_tag: String,
-    pub env_vars: Vec<(String, String)>,
     pub timeout_secs: u64,
     pub force: bool,
     /// See [`crate::encoding::NodeAddGoal::launch_id`].
@@ -72,19 +71,12 @@ impl NodeBuildGoal {
         Self {
             node_name: node_name.into(),
             node_tag: node_tag.into(),
-            env_vars: Vec::new(),
             timeout_secs,
             force: false,
             launch_id: None,
             rebuild: false,
             publish: None,
         }
-    }
-
-    #[must_use]
-    pub fn with_env_vars(mut self, env_vars: Vec<(String, String)>) -> Self {
-        self.env_vars = env_vars;
-        self
     }
 
     #[must_use]
@@ -120,10 +112,6 @@ impl NodeBuildGoal {
             let mut goal = builder.init_root::<node_capnp::node_build_goal::Builder<'_>>();
             goal.set_node_name(&self.node_name);
             goal.set_node_tag(&self.node_tag);
-
-            let env_var_count = capnp_list_len(self.env_vars.len(), "NodeBuildGoal.env_vars")?;
-            super::write_env_vars(goal.reborrow().init_env_vars(env_var_count), &self.env_vars);
-
             goal.reborrow().set_timeout_secs(self.timeout_secs);
             goal.reborrow().set_force(self.force);
             if let Some(launch_id) = &self.launch_id {
@@ -141,12 +129,9 @@ impl NodeBuildGoal {
         let reader = decode_message(data)?;
         let goal = reader.get_root::<node_capnp::node_build_goal::Reader<'_>>()?;
 
-        let env_vars = super::read_env_vars(goal.get_env_vars()?)?;
-
         Ok(Self {
             node_name: goal.get_node_name()?.to_str()?.to_owned(),
             node_tag: goal.get_node_tag()?.to_str()?.to_owned(),
-            env_vars,
             timeout_secs: goal.get_timeout_secs(),
             force: goal.get_force(),
             launch_id: optional_text(goal.get_launch_id()?.to_str()?),
@@ -356,7 +341,6 @@ mod tests {
         let goal = NodeBuildGoal::new("node", "tag", 30);
         assert_eq!(goal.node_name, "node");
         assert_eq!(goal.node_tag, "tag");
-        assert!(goal.env_vars.is_empty());
         assert_eq!(goal.timeout_secs, 30);
         assert!(!goal.force);
         assert!(!goal.rebuild);
@@ -377,30 +361,11 @@ mod tests {
     }
 
     #[test]
-    fn node_build_goal_roundtrip_empty_env_vars() {
-        let goal = NodeBuildGoal::new("node", "tag", 30);
+    fn node_build_goal_roundtrips() {
+        let goal = NodeBuildGoal::new("node", "tag", 42).with_force(true);
         let encoded = goal.encode().expect("encode");
         let decoded = NodeBuildGoal::decode(&encoded).expect("decode");
         assert_eq!(decoded, goal);
-        assert!(decoded.env_vars.is_empty());
-    }
-
-    #[test]
-    fn node_build_goal_roundtrip_populated_env_vars() {
-        let goal = NodeBuildGoal::new("node", "tag", 42).with_env_vars(vec![
-            ("KEY1".to_owned(), "VAL1".to_owned()),
-            ("KEY2".to_owned(), "VAL2".to_owned()),
-        ]);
-        let encoded = goal.encode().expect("encode");
-        let decoded = NodeBuildGoal::decode(&encoded).expect("decode");
-        assert_eq!(decoded, goal);
-        assert_eq!(
-            decoded.env_vars,
-            vec![
-                ("KEY1".to_owned(), "VAL1".to_owned()),
-                ("KEY2".to_owned(), "VAL2".to_owned()),
-            ]
-        );
     }
 
     #[test]

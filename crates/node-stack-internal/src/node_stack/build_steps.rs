@@ -19,6 +19,7 @@ use crate::node_stack::container_build_cache::{
     self, SoleUvCacheUse, UvCachePruneOutcome, UvCacheUse,
 };
 use crate::node_stack::container_scratch::{self, ContainerScratch};
+use crate::node_stack::environment::{isolated_environment, run_isolated};
 use config::node::PeppygenLanguage;
 use containers::{BuildActivity, BuildActivityProbe};
 
@@ -706,6 +707,10 @@ pub(super) fn expand_env_vars(s: &str, env_vars: &[(String, String)]) -> String 
 /// the feedback channel. Returns Ok(()) if `build_cmd` is `None` or executes
 /// successfully. Used by [`super::entity::NodeEntity::build`] for process
 /// nodes after the entity has transitioned to `Building`.
+///
+/// The command runs with the runtime environment of this machine, the cargo
+/// progress settings and `env_vars`, the variables the daemon sets for the
+/// build, and with no other variable of the daemon's environment.
 pub(super) async fn run_build_cmd(
     build_cmd: Option<&[String]>,
     working_dir: &Path,
@@ -721,6 +726,16 @@ pub(super) async fn run_build_cmd(
         return Err("build_cmd is empty".to_string());
     }
 
+    // The cargo settings go first, so the values `env_vars` holds for them
+    // take precedence.
+    let environment = isolated_environment(
+        CARGO_PROGRESS_ENV.into_iter().chain(
+            env_vars
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        ),
+    );
+
     // Build a *display* form (with `${VAR}` references intact) for logs and
     // error messages, and a separate *expanded* form used only to actually
     // spawn the child. Without this split, anything referenced as
@@ -728,10 +743,10 @@ pub(super) async fn run_build_cmd(
     // every error string surfaced to clients.
     //
     // For the shell form (single string), do NOT pre-expand `${VAR}`
-    // references; let `sh -c` expand them at runtime against the env vars
-    // already set on the spawned command via `.env()`. Pre-expansion would
-    // splice user-supplied values straight into the shell command line,
-    // turning any metacharacters in env values into shell injection.
+    // references; let `sh -c` expand them at runtime against the
+    // environment of the spawned command. Pre-expansion would splice
+    // environment values straight into the shell command line, turning any
+    // metacharacters in them into shell injection.
     //
     // For the exec form (multi-element), we still expand because the child
     // is launched directly (not via a shell), so no shell will perform the
@@ -772,14 +787,7 @@ pub(super) async fn run_build_cmd(
     command.args(&args);
     command.current_dir(working_dir);
     command.stdin(Stdio::null());
-    // The cargo settings go first, so the goal's own values for them, set
-    // next, take precedence.
-    for (key, value) in CARGO_PROGRESS_ENV {
-        command.env(key, value);
-    }
-    for (key, value) in env_vars {
-        command.env(key, value);
-    }
+    run_isolated(&mut command, &environment);
     let child = spawn_piped(command)
         .map_err(|e| spawn_failure_message(&full_cmd_display, &program, working_dir, &e))?;
 
@@ -1120,10 +1128,9 @@ mod tests {
     }
 
     /// A PATH handed to the child through `env_vars` is what the spawned
-    /// program is looked up against. This is what makes the environment a
-    /// build goal carries decisive: a goal with no PATH of its own resolves
-    /// programs against the daemon's environment, and one that carries a
-    /// PATH resolves against that PATH alone.
+    /// program is looked up against: it replaces the PATH of the runtime
+    /// environment of this machine, which a build with no PATH of its own
+    /// resolves its programs against.
     ///
     /// The stub is a symlink to a script this repository carries rather than
     /// to one the test writes. A file this process has just written is still
@@ -1213,6 +1220,35 @@ mod tests {
         lines
     }
 
+    /// A `build_cmd` runs with the runtime environment of this machine, the
+    /// cargo progress settings and the variables it is given, and with no
+    /// other variable of the daemon's environment, whatever the daemon
+    /// holds.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_build_cmd_inherits_no_variable_outside_the_runtime_environment() {
+        let env_vars = vec![("PEPPY_NODE_NAME".to_string(), "camera".to_string())];
+        let lines = build_cmd_output("env", &env_vars).await;
+        let names: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, _)| name)
+            .collect();
+
+        assert!(names.contains(&"PEPPY_NODE_NAME"), "{names:?}");
+        // The shell that runs the command sets these itself.
+        let set_by_the_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
+        for name in names {
+            assert!(
+                name == "PEPPY_NODE_NAME"
+                    || CARGO_PROGRESS_ENV.iter().any(|(key, _)| *key == name)
+                    || daemon_config::env::is_runtime_env_name(name)
+                    || set_by_the_shell.contains(&name),
+                "`{name}` reached the build_cmd from the environment of the daemon"
+            );
+        }
+    }
+
     /// A `build_cmd` runs with [`CARGO_PROGRESS_ENV`], whatever the
     /// environment of the daemon says.
     #[cfg(unix)]
@@ -1225,17 +1261,17 @@ mod tests {
         );
     }
 
-    /// The environment a build goal carries wins over [`CARGO_PROGRESS_ENV`]:
-    /// a caller that sets one of the settings gets its own value, and the
-    /// other setting still applies.
+    /// The variables a build is given win over [`CARGO_PROGRESS_ENV`]: a
+    /// setting among them keeps its value, and the other setting still
+    /// applies.
     #[cfg(unix)]
     #[tokio::test]
-    async fn run_build_cmd_keeps_a_cargo_progress_setting_of_the_goal() {
+    async fn run_build_cmd_keeps_a_cargo_progress_setting_it_is_given() {
         let env_vars = vec![("CARGO_TERM_PROGRESS_WHEN".to_string(), "never".to_string())];
         let lines = build_cmd_output(PRINT_CARGO_PROGRESS_SETTINGS, &env_vars).await;
         assert!(
             lines.contains(&"progress: never 80".to_string()),
-            "the goal's own setting must win, got {lines:?}"
+            "the given setting must win, got {lines:?}"
         );
     }
 

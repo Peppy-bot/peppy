@@ -13,9 +13,9 @@ use daemon_config::launcher::DeploymentTargets;
 use daemon_config::launcher::{
     AlreadyPairedSlots, BindingValidationItem, ClockIncarnations, ComposedLaunch, CopyMembership,
     Deployment, DeploymentInstance, DeploymentSource, ExternallyCoveredSlots, MemberAddressing,
-    PairingValidationItem, PeppyLauncher, Placements, PreparedLauncher, ResolvedClocks, ScopeCheck,
-    Starter, UnitSelection, VariableNeeds, check_daemon_scopes, instance_restart, resolve_clocks,
-    resolve_restart, restart_request_of, validate_link_plan,
+    PairingValidationItem, PeppyLauncher, Placements, PreparedLauncher, Requirement,
+    ResolvedClocks, ScopeCheck, Starter, UnitSelection, VariableNeeds, check_daemon_scopes,
+    instance_restart, resolve_clocks, resolve_restart, restart_request_of, validate_link_plan,
 };
 use daemon_config::repository::EntryOrigin;
 use serde::{Deserialize, Serialize};
@@ -94,8 +94,9 @@ pub(super) fn resolve(launcher_config_path: PathBuf, input: ResolveInput) -> Res
 /// The flat plan is then held to the launch checks of daemon scopes, which
 /// read the exposure documents and the node manifests alone, so those of the
 /// exposure deployments run with a cold nodes cache too. The report then
-/// names the launch variables that the launch needs and each instance with
-/// launch variables that the launch can place off the coordinator (see
+/// names the launch variables that the launch needs, those that it takes
+/// when the shell that launches holds them, and each instance with launch
+/// variables that the launch can place off the coordinator (see
 /// [`report_launch_variables`]). The plan is then held to the
 /// launch-time link rules that need no daemon: slot-key and
 /// vacancy legality, and the pairing rules, coverage included, so a launcher that leaves a `zero_or_one` pairing slot neither
@@ -656,17 +657,19 @@ fn check_daemon_scope_rules(
     Ok(joinable.variable_needs)
 }
 
-/// Report the launch variables of the plan, as a launch checks them. First,
-/// one line for each variable of a list that the launch needs from the shell
-/// that launches: each instance that takes it and what can start that
+/// Report the launch variables of the plan, as a launch reads them. First,
+/// one line for each variable that the launch needs from the shell that
+/// launches: each instance that requires it and what can start that
 /// instance, the launch itself or a join through a scope of the launch
-/// (`scoped`). Then one line for each `any_of` of which the launch needs one
-/// complete set: its sets, in order, and each instance that takes a set of
-/// it and what can start that instance. A script reads the sets of the line
-/// between `needs one set of ` and `, from the shell that launches: `, each
-/// set after `, or of `, each name in backticks.
+/// (`scoped`). Then one line for each variable that the launch takes from
+/// that shell when the shell holds it, with each instance that takes it as
+/// optional. A script reads the name of a line between its first pair of
+/// backticks. This command reads no environment, so it reports the names and
+/// their recipients and never the absence of a value.
 /// Then one line for each instance with launch variables that a core node
-/// link or a word places off the coordinator, which the launch refuses: this
+/// link or a word places off the coordinator, where no launch variable
+/// reaches it: the launch refuses an instance that requires variables, and
+/// starts one that takes optional variables alone without them. This
 /// command reads no daemon and no `--place` wiring, so the line names the
 /// link or the machine as the file or the word writes it, and the condition
 /// under which the launch runs the instance on the coordinator.
@@ -688,83 +691,124 @@ fn report_launch_variables(
         needs.add_instance(instance.instance_id.as_str(), instance, &Starter::Launch);
     }
     needs.merge(scoped);
-    for (variable, reasons) in needs.reasons() {
+    for (variable, reasons) in needs.reasons(Requirement::Required) {
         report.push(format!(
             "launch variables: the launch needs `{variable}` from the shell that launches: \
              {reasons}"
         ));
     }
-    for (variables, reasons) in needs.choice_reasons() {
+    for (variable, reasons) in needs.reasons(Requirement::Optional) {
         report.push(format!(
-            "launch variables: the launch needs {}, from the shell that launches: {reasons}",
-            variables.describe()
+            "launch variables: the launch takes `{variable}` from the shell that launches \
+             when that shell holds it: {reasons}"
         ));
     }
     for instance in instances().filter(|instance| !instance.env_from_launch.is_empty()) {
-        let Some(placement) = placement_off_the_coordinator(composed, joins, instance) else {
+        let Some(placement) = OffTheCoordinator::of(composed, joins, instance) else {
             continue;
         };
-        report.push(format!(
-            "launch variables: `{}` takes {} from the launch and {placement}; an instance with \
-             launch variables runs on the coordinator only",
-            instance.instance_id,
-            instance.env_from_launch.describe(),
-        ));
-    }
-}
-
-/// Where the launch can place `instance` off the coordinator, as a clause of
-/// the report, or `None` when it runs on the coordinator. An instance with no
-/// `core_node` runs there. An instance of a copy runs on the machine of its
-/// part's word, else on the machine of the copy's `--join` word, else on the
-/// coordinator, unless `--place` names the copy, which this command does not
-/// read. An instance on any other core node link runs where `--place` wires
-/// that link, or on the coordinator by default when the link is optional.
-fn placement_off_the_coordinator(
-    composed: &ComposedLaunch,
-    joins: &[CopyReference],
-    instance: &DeploymentInstance,
-) -> Option<String> {
-    let link = instance.core_node.as_deref()?;
-    let Some(copy) = composed
-        .copies()
-        .iter()
-        .find(|copy| copy.name.as_str() == link)
-    else {
-        let is_optional = composed
-            .launcher
-            .core_nodes
-            .iter()
-            .any(|declared| declared.name() == link && declared.is_optional());
-        return Some(if is_optional {
+        let id = &instance.instance_id;
+        let variables = &instance.env_from_launch;
+        let (place, condition) = (placement.place(), placement.condition());
+        report.push(if variables.required().next().is_some() {
             format!(
-                "runs on optional core node link `{link}`, which defaults to the coordinator, \
-                 so the launch refuses it if `--place {link}@<core-node>` places that link off \
-                 the coordinator"
+                "launch variables: `{id}` requires {} from the launch and {place}, so the \
+                 launch refuses it {condition}; an instance that requires a launch variable \
+                 runs on the coordinator only",
+                variables.describe_required(),
             )
         } else {
             format!(
-                "runs on core node link `{link}`, so the launch refuses it unless `--place \
-                 {link}@self` or `--local` puts that link on the coordinator"
+                "launch variables: `{id}` takes {} from the launch as optional and {place}, so \
+                 it gets no launch variable {condition}; a launch variable reaches an instance \
+                 on the coordinator only",
+                variables.describe_optional(),
             )
         });
-    };
-    let own_axis = copy
-        .instances
-        .iter()
-        .find(|owned| owned.instance_id == instance.instance_id)
-        .and_then(|owned| owned.own_axis.as_ref());
-    let part_machine = own_axis.and_then(|axis| composed.part_machines_of(&copy.name).get(axis));
-    let copy_machine = joins
-        .iter()
-        .find(|join| join.name == copy.name)
-        .map(|join| &join.core_node);
-    match part_machine.or(copy_machine) {
-        Some(CoreNodeTarget::Named(machine)) => Some(format!(
-            "a word places it on `{machine}`, so the launch refuses it unless `{machine}` is the \
-             coordinator"
-        )),
-        Some(CoreNodeTarget::Coordinator) | None => None,
+    }
+}
+
+/// Where the launch can place an instance off the coordinator.
+enum OffTheCoordinator<'a> {
+    /// On a core node link that `--place` wires.
+    Link(&'a str),
+    /// On an optional core node link, which defaults to the coordinator.
+    OptionalLink(&'a str),
+    /// On the machine that a word names.
+    Word(&'a config::runtime::CoreNodeName),
+}
+
+impl<'a> OffTheCoordinator<'a> {
+    /// Where the launch can place `instance` off the coordinator, or `None`
+    /// when it runs on the coordinator. An instance with no `core_node` runs
+    /// there. An instance of a copy runs on the machine of its part's word,
+    /// else on the machine of the copy's `--join` word, else on the
+    /// coordinator, unless `--place` names the copy, which this command does
+    /// not read. An instance on any other core node link runs where
+    /// `--place` wires that link, or on the coordinator by default when the
+    /// link is optional.
+    fn of(
+        composed: &'a ComposedLaunch,
+        joins: &'a [CopyReference],
+        instance: &'a DeploymentInstance,
+    ) -> Option<Self> {
+        let link = instance.core_node.as_deref()?;
+        let Some(copy) = composed
+            .copies()
+            .iter()
+            .find(|copy| copy.name.as_str() == link)
+        else {
+            let is_optional = composed
+                .launcher
+                .core_nodes
+                .iter()
+                .any(|declared| declared.name() == link && declared.is_optional());
+            return Some(if is_optional {
+                Self::OptionalLink(link)
+            } else {
+                Self::Link(link)
+            });
+        };
+        let own_axis = copy
+            .instances
+            .iter()
+            .find(|owned| owned.instance_id == instance.instance_id)
+            .and_then(|owned| owned.own_axis.as_ref());
+        let part_machine =
+            own_axis.and_then(|axis| composed.part_machines_of(&copy.name).get(axis));
+        let copy_machine = joins
+            .iter()
+            .find(|join| join.name == copy.name)
+            .map(|join| &join.core_node);
+        match part_machine.or(copy_machine) {
+            Some(CoreNodeTarget::Named(machine)) => Some(Self::Word(machine)),
+            Some(CoreNodeTarget::Coordinator) | None => None,
+        }
+    }
+
+    /// Where the instance runs, as a clause of the report.
+    fn place(&self) -> String {
+        match self {
+            Self::Link(link) => format!("runs on core node link `{link}`"),
+            Self::OptionalLink(link) => format!(
+                "runs on optional core node link `{link}`, which defaults to the coordinator"
+            ),
+            Self::Word(machine) => format!("a word places it on `{machine}`"),
+        }
+    }
+
+    /// The condition under which the instance is off the coordinator, as
+    /// the end of a clause of the report: "unless ..." or "if ...".
+    fn condition(&self) -> String {
+        match self {
+            Self::Link(link) => format!(
+                "unless `--place {link}@self` or `--local` puts that link on the coordinator"
+            ),
+            Self::OptionalLink(link) => {
+                format!("if `--place {link}@<core-node>` places that link off the coordinator")
+            }
+            Self::Word(machine) => format!("unless `{machine}` is the coordinator"),
+        }
     }
 }
 

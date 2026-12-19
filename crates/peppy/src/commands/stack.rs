@@ -23,7 +23,7 @@ use tracing::info;
 
 use config::runtime::CopyName;
 use core_node_api::encoding::{
-    CopyReference, LaunchGoal, LaunchWord, SelectionWord, StackBuildGoal,
+    CopyReference, LaunchEnvironment, LaunchGoal, LaunchWord, SelectionWord, StackBuildGoal,
 };
 use stack_goal::DEFAULT_BUDGETS;
 
@@ -441,7 +441,7 @@ impl Command for StackCommand {
             }
             StackCommands::Launch(args) => {
                 info!("Launching stack...");
-                launch::launch::<LaunchGoal>(ctx, args, None)
+                launch::launch::<LaunchGoal>(ctx, args, None, launch::caller_launch_environment())
             }
             StackCommands::Build(StackBuildArgs {
                 launcher,
@@ -452,7 +452,12 @@ impl Command for StackCommand {
                 let publish = publish.then_some(core_node_api::encoding::StackPublish {
                     extra_platforms: platforms,
                 });
-                launch::launch::<StackBuildGoal>(ctx, launcher, publish)
+                launch::launch::<StackBuildGoal>(
+                    ctx,
+                    launcher,
+                    publish,
+                    LaunchEnvironment::default(),
+                )
             }
             StackCommands::Benchmark {
                 samples,

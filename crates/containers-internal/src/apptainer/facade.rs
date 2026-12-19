@@ -12,6 +12,7 @@ use super::system_programs::{AND_THEN, FailureSeverity, InstallSteps, Privilege,
 #[cfg(target_os = "linux")]
 use super::unprivileged_user_namespace::{self, UnprivilegedUserNamespace};
 use core_node_api::encoding::ArtifactPlatform;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -31,6 +32,36 @@ const LIMA_HOST_GATEWAY: &str = "host.lima.internal";
 
 /// Apptainer's env spelling of its hidden `--tmpdir` flag.
 const APPTAINER_TMPDIR_ENV: &str = "APPTAINER_TMPDIR";
+
+/// The prefixes of the variables that configure the container runtime
+/// itself: its cache, its scratch directory, its registry credentials.
+const CONTAINER_RUNTIME_SETTING_PREFIXES: [&str; 2] = ["APPTAINER_", "SINGULARITY_"];
+
+/// What apptainer gets of `environment`, the environment of the daemon: the
+/// runtime environment of the machine and the settings of the container
+/// runtime, in that order.
+///
+/// Apptainer runs the `%post` of a build with its own environment, and gives
+/// a container each variable it holds under the `APPTAINERENV_` or
+/// `SINGULARITYENV_` prefix. So a variable that is neither part of the
+/// runtime environment nor a setting of the container runtime would reach
+/// the build steps of a node, and a prefixed one the node itself: apptainer
+/// gets none of them.
+pub(super) fn container_runtime_environment(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    let (settings, others): (Vec<_>, Vec<_>) = environment.into_iter().partition(|(name, _)| {
+        name.to_str().is_some_and(|name| {
+            CONTAINER_RUNTIME_SETTING_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+    });
+    daemon_config::env::runtime_environment_of(others)
+        .into_iter()
+        .chain(settings)
+        .collect()
+}
 
 /// The flag that binds the host's NVIDIA driver into a container.
 const NV_FLAG: &str = "--nv";
@@ -1504,6 +1535,11 @@ impl Apptainer {
     /// [`lima::lima_guest_pgid_argv`]. The native backend ignores it (the host
     /// process group already covers the whole tree in the shared namespace).
     ///
+    /// On Linux apptainer starts from [`container_runtime_environment`] and
+    /// from no other variable of the daemon's environment. Under Lima it
+    /// runs in the guest, which the environment of the daemon does not
+    /// reach.
+    ///
     /// `apptainer_env` reaches apptainer as `APPTAINERENV_` variables: in the
     /// process environment on Linux, and under Lima on the standard input of
     /// the guest command, never on a command line (see
@@ -1526,6 +1562,8 @@ impl Apptainer {
                 ..
             } => {
                 let mut cmd = Command::new(apptainer_bin);
+                cmd.env_clear()
+                    .envs(container_runtime_environment(std::env::vars_os()));
                 cmd.env(APPTAINER_TMPDIR_ENV, scratch_dir.unwrap_or(tmp_dir));
                 for (key, value) in apptainer_env {
                     cmd.env(format!("APPTAINERENV_{key}"), value);

@@ -436,10 +436,8 @@ async fn run_single_batched_add(
     .with_pins(doc_pins_json5.to_vec());
 
     if node.is_root {
-        // Env vars / force only apply to the root entity.
-        sub_goal = sub_goal
-            .with_env_vars(batch_goal.env_vars.clone())
-            .with_force(batch_goal.force);
+        // Force only applies to the root entity.
+        sub_goal = sub_goal.with_force(batch_goal.force);
     }
 
     // Each sub-add gets its own log file derived from `{name}_{tag}`.

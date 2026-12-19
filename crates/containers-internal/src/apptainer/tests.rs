@@ -8,7 +8,10 @@ use super::facade::{
     ApparmorProfileRef, SetupFix, SetupVerdict, apparmor_profile_ref, check_setup_status,
     profile_file_names_programs, setup_fix, shell_escape_single_quoted, unmet_prerequisites_error,
 };
-use super::facade::{Apptainer, Backend, GuestSignal, is_uri, passes_contain, prepare_scratch_dir};
+use super::facade::{
+    Apptainer, Backend, GuestSignal, container_runtime_environment, is_uri, passes_contain,
+    prepare_scratch_dir,
+};
 #[cfg(target_os = "linux")]
 use super::image_files::UnpackedImages;
 use super::registry_auth::{RegistryAuth, RegistryAuthSource};
@@ -94,6 +97,7 @@ const NATIVE_FIXTURE_TMP_DIR: &str = "/opt/peppy-tmp/apptainer";
 /// test does not name has the value of [`native_facade`].
 struct NativeFacadeFixture {
     apptainer_dir: PathBuf,
+    apptainer_bin: PathBuf,
     registry_auth: RegistryAuth,
     l4t_manifest_dir: PathBuf,
     #[cfg(target_os = "linux")]
@@ -110,6 +114,7 @@ impl Default for NativeFacadeFixture {
         let scratch = native_fixture_scratch();
         Self {
             apptainer_dir: PathBuf::from("/opt/apptainer"),
+            apptainer_bin: PathBuf::from("/opt/apptainer/bin/apptainer"),
             registry_auth: RegistryAuth {
                 source: RegistryAuthSource::Named(scratch.join("no-such-auth-file.json")),
                 sanitized_file: scratch.join("registry-auth/docker-config.json"),
@@ -145,7 +150,7 @@ impl NativeFacadeFixture {
         Apptainer {
             apptainer_dir: self.apptainer_dir,
             backend: Backend::Native {
-                apptainer_bin: PathBuf::from("/opt/apptainer/bin/apptainer"),
+                apptainer_bin: self.apptainer_bin,
                 tmp_dir: PathBuf::from(NATIVE_FIXTURE_TMP_DIR),
                 registry_auth: self.registry_auth,
                 l4t_manifest_dir: self.l4t_manifest_dir,
@@ -2777,6 +2782,85 @@ fn command_env(cmd: &Command, key: &str) -> Option<PathBuf> {
         .find(|(name, _)| name.to_str() == Some(key))
         .and_then(|(_, value)| value)
         .map(PathBuf::from)
+}
+
+/// Apptainer gets the runtime environment of the machine and its own
+/// settings of the environment of the daemon, and no other variable of it:
+/// not an application input, and not a variable that apptainer would hand to
+/// a container.
+#[test]
+fn apptainer_gets_the_runtime_environment_and_its_own_settings() {
+    let entry = |name: &str, value: &str| {
+        (
+            std::ffi::OsString::from(name),
+            std::ffi::OsString::from(value),
+        )
+    };
+    let daemon = vec![
+        entry("GEMINI_API_KEY", "sentinel-daemon-key"),
+        entry("APPTAINER_CACHEDIR", "/var/cache/apptainer"),
+        entry("PATH", "/usr/bin"),
+        entry("APPTAINERENV_GEMINI_API_KEY", "sentinel-daemon-key"),
+        entry("SINGULARITYENV_GEMINI_API_KEY", "sentinel-daemon-key"),
+        entry("SINGULARITY_DOCKER_USERNAME", "robot"),
+        entry("HOME", "/home/robot"),
+        entry("APPTAINER", "no-setting"),
+    ];
+
+    assert_eq!(
+        container_runtime_environment(daemon),
+        vec![
+            entry("PATH", "/usr/bin"),
+            entry("HOME", "/home/robot"),
+            entry("APPTAINER_CACHEDIR", "/var/cache/apptainer"),
+            entry("SINGULARITY_DOCKER_USERNAME", "robot"),
+        ]
+    );
+}
+
+/// The native backend runs apptainer with the runtime environment of the
+/// machine, the settings of the container runtime and the variables of the
+/// command, and with no other variable of this process, whatever this
+/// process holds.
+#[cfg(unix)]
+#[test]
+fn native_apptainer_inherits_no_variable_outside_its_environment() {
+    let facade = NativeFacadeFixture {
+        apptainer_bin: Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("print_environment.sh"),
+        ..NativeFacadeFixture::default()
+    }
+    .build();
+    let output = facade
+        .run("image.sif")
+        .apptainer_env("GIVEN_SENTINEL", "given")
+        .into_std_command()
+        .expect("native command assembly should succeed")
+        .output()
+        .expect("the stand-in of apptainer runs");
+    assert!(output.status.success(), "{output:?}");
+    let printed = String::from_utf8(output.stdout).expect("the environment is text");
+    let names: Vec<&str> = printed
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name)
+        .collect();
+
+    assert!(names.contains(&"APPTAINERENV_GIVEN_SENTINEL"), "{names:?}");
+    // The shell that runs the stand-in sets these itself.
+    let set_by_the_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
+    for name in names {
+        assert!(
+            name == "APPTAINERENV_GIVEN_SENTINEL"
+                || name.starts_with("APPTAINER_")
+                || name.starts_with("SINGULARITY_")
+                || daemon_config::env::is_runtime_env_name(name)
+                || set_by_the_shell.contains(&name),
+            "`{name}` reached apptainer from the environment of this process"
+        );
+    }
 }
 
 /// The native backend exports its scratch directory as `APPTAINER_TMPDIR`, the

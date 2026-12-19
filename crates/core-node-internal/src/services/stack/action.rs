@@ -256,10 +256,8 @@ impl Drop for RemovalHold {
 }
 
 /// What a removal runs under. A removal adds, builds and starts no node, so
-/// it reads none of these phase budgets; it has no overall deadline and
-/// forwards no environment.
+/// it reads none of these phase budgets, and it has no overall deadline.
 const REMOVAL_BUDGETS: StackBudgets = StackBudgets {
-    env_vars: Vec::new(),
     node_add_idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
     node_build_idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
     node_run_idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
@@ -440,12 +438,6 @@ pub(super) struct StackChangeContext {
     pub(super) peppy_dirs: PeppyDirs,
     pub(super) feedback_publisher: ActionFeedbackPublisher,
     pub(super) log: ActionLog,
-    /// The caller's forwarded environment. It describes the machine the change
-    /// was typed on, so it reaches goals executed on this daemon and stays off
-    /// every goal dispatched to a peer. A launch and a join parse it against
-    /// the launch variables of the stack into the `environment` of their
-    /// phase goal, which is what their nodes get.
-    pub(super) env_vars: Vec<(String, String)>,
     pub(super) timeouts: StackChangeTimeouts,
     /// Whole-change deadline. `None` means the user did not opt into a max; only idle timeouts
     /// are enforced.
@@ -660,7 +652,6 @@ async fn handle_stack_request(
             peppy_dirs,
             feedback_publisher,
             log,
-            env_vars: budgets.env_vars,
             timeouts,
             change_deadline,
             idle_timeouts,

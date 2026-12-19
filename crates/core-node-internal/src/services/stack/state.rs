@@ -61,11 +61,10 @@ pub(crate) struct ActiveLaunch {
     /// The machines watching each source of this plan, as every machine of
     /// the launch was told them. A failed join puts these back.
     pub(super) watchers: LifecycleWatchers,
-    /// The values of the launch variables of the launcher that the forwarded
-    /// environment of the launch held. A join gives each instance that it
-    /// starts the value of each variable the instance names and the join's
-    /// own environment does not hold. They live as long as this record, in
-    /// memory only.
+    /// The values of the launch variables of the launcher that the
+    /// environment of the launch held. They are the one source of the launch
+    /// variables of every instance that the stack starts, in the launch and
+    /// in each later join. They live as long as this record, in memory only.
     pub(super) launch_values: LaunchValues,
 }
 
@@ -667,12 +666,11 @@ mod tests {
     fn the_debug_output_of_a_launch_names_its_launch_variables_only() {
         let key = daemon_config::launcher::LaunchVariable::try_from("GEMINI_API_KEY".to_owned())
             .expect("a launch variable");
-        let forwarded = daemon_config::launcher::ForwardedEnv::parse(
+        let values = LaunchValues::parse(
             vec![("GEMINI_API_KEY".to_owned(), "sentinel-value".to_owned())],
             &std::collections::BTreeSet::from([key]),
         );
-        let active =
-            launch_of_alpha_and_bravo().with_launch_values(forwarded.launch_values().clone());
+        let active = launch_of_alpha_and_bravo().with_launch_values(values);
 
         assert_eq!(
             active.launch_values.value_of("GEMINI_API_KEY"),

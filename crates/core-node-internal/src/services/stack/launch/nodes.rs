@@ -400,17 +400,12 @@ async fn add_locally(
     let GroupNode { key, item, purpose } = node;
     // The identical source and pins a peer would receive: a launch adds
     // one set of bytes wherever a deployment lands, so the local arm
-    // must not get to differ from the dispatched one. The environment is
-    // the one deliberate difference: the caller's env vars describe this
-    // machine, so they apply here and stay off the goals a peer receives.
-    // A launch variable reaches only the run of the instances that name it,
-    // so the add gets the other entries.
+    // must not get to differ from the dispatched one.
     let (source, pins) = pinned_source(key, item)
         .and_then(|source| encode_pins(&item.closure_pins).map(|pins| (source, pins)))
         .map_err(attempt_failed)?;
     let node_add_goal = NodeAddGoal::for_internal_execution(source, STACK_LAUNCH_GIT_HASH)
         .with_launch_id(&phase.launch_id)
-        .with_env_vars(phase.environment.common().to_vec())
         .with_pins(pins);
 
     let (result, log_path) = add_node_directly(ctx, node_add_goal).await;
@@ -578,11 +573,9 @@ where
 /// a file on that machine's filesystem. The peer's output is also relayed
 /// live into this launch's feedback stream, attributed to its core node.
 ///
-/// Neither goal carries the caller's forwarded environment. Those values
-/// (PATH first among them) describe the coordinator's machine, and a build
-/// that resolves its tools through another machine's PATH fails on hosts
-/// that have the toolchain installed. The peer's daemon supplies its own
-/// environment to whatever these goals spawn.
+/// Neither goal carries an environment, as an add and a build on the
+/// coordinator carry none: the peer's daemon gives whatever these goals
+/// spawn the runtime environment of its own machine.
 async fn add_and_build_remotely(
     ctx: &StackChangeContext,
     phase: &PhaseGoal,
@@ -684,7 +677,6 @@ async fn add_and_build_remotely(
 mod tests {
     use super::*;
     use core_node_api::encoding::LaunchGoal;
-    use daemon_config::launcher::ForwardedEnv;
     use std::assert_matches;
     use std::sync::Mutex;
     use tokio::sync::{mpsc, oneshot};
@@ -1126,7 +1118,6 @@ mod tests {
         let phase = |publish| PhaseGoal {
             launch_id: "launch-abc123".to_owned(),
             rebuild: false,
-            environment: ForwardedEnv::default(),
             publish,
         };
         let publishing = phase(Some(super::super::PhasePublish {
@@ -1197,7 +1188,6 @@ mod tests {
             &PhaseGoal {
                 launch_id: launch.launch_id.clone(),
                 rebuild: launch.rebuild,
-                environment: ForwardedEnv::default(),
                 publish: None,
             },
             "waldo".to_string(),
@@ -1220,7 +1210,6 @@ mod tests {
             &PhaseGoal {
                 launch_id: launch.launch_id,
                 rebuild: false,
-                environment: ForwardedEnv::default(),
                 publish: None,
             },
             "waldo".to_string(),

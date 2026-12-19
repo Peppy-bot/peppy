@@ -110,8 +110,8 @@ pub(crate) fn write_executable_script(dir: &Path, name: &str, contents: &str) {
     }
 }
 
-/// The `PATH` override that puts `dir` ahead of the `PATH` of the test
-/// process, as a caller whose `PATH` gained `dir` sends it to the daemon.
+/// A `PATH` that puts `dir` ahead of the `PATH` of the test process, as the
+/// shell of a caller whose `PATH` gained `dir` holds it.
 pub(crate) fn path_env_with_dir_first(dir: &Path) -> (String, String) {
     let current_path = std::env::var("PATH").unwrap_or_default();
     (
