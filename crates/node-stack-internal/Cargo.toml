@@ -15,6 +15,7 @@ daemon-config = { workspace = true }
 containers = { workspace = true }
 core-node-api = { workspace = true }
 log-export = { workspace = true }
+oci-registry = { workspace = true }
 petgraph = "0.8.3"
 thiserror = "2.0"
 rand = "0.10"

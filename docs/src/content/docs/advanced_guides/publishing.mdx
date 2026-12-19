@@ -105,7 +105,7 @@ Cross-architecture builds run inside a persistent [Lima](https://lima-vm.io/) VM
 | Fedora | `sudo dnf install qemu-system-aarch64-core edk2-aarch64` | `sudo dnf install qemu-system-x86-core edk2-ovmf` |
 | Arch Linux | `sudo pacman -S qemu-system-aarch64 edk2-aarch64` | `sudo pacman -S qemu-system-x86 edk2-ovmf` |
 
-Emulated builds are significantly slower than native builds. Each platform builds from its own copy of the staged tree with per-architecture [build caches](/advanced_guides/containers/#build-caches-inside-container-builds). Your definition file's base image must support the target platform (`peppybot/rust-cargo-base` and `peppybot/python-uv-base` support both).
+Emulated builds are significantly slower than native builds. Each platform builds from its own copy of the staged tree with per-architecture [build caches](/advanced_guides/containers/#build-caches-inside-container-builds). Your definition file's base image must support the target platform (`ghcr.io/peppy-bot/rust-cargo-base` and `ghcr.io/peppy-bot/python-uv-base` support both).
 
 ## Publish the nodes of a stack
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import subprocess
@@ -20,14 +19,10 @@ from functions.docker import (
     APT_SNAPSHOT_SCRIPT,
     BASE_IMAGES,
     BUILDX_BUILDER_NAME,
-    DOCKER_HUB_ACCOUNT,
-    DOCKER_HUB_REGISTRY,
     DOCKER_PLATFORMS,
     AptSnapshot,
     BaseImage,
     _ensure_buildx_builder,
-    _get_docker_hub_username,
-    _get_username_from_cred_store,
     _inspect_builder_platforms,
     _require_tag,
     _run_build,
@@ -60,140 +55,17 @@ def _flag_values(cmd: Sequence[str], flag: str) -> list[str]:
     return [cmd[index + 1] for index, arg in enumerate(cmd) if arg == flag]
 
 
-def _write_docker_config(tmp_path: Path, username: str, token: str = "tok") -> Path:
-    """Write a fake ~/.docker/config.json and return its path."""
-    docker_dir = tmp_path / ".docker"
-    docker_dir.mkdir()
-    config_path = docker_dir / "config.json"
-    auth = base64.b64encode(f"{username}:{token}".encode()).decode()
-    config_path.write_text(
-        json.dumps({"auths": {DOCKER_HUB_REGISTRY: {"auth": auth}}}),
-        encoding="utf-8",
-    )
-    return tmp_path
-
-
-# --- _get_docker_hub_username ---
-
-
-def test_get_docker_hub_username_success(tmp_path: Path) -> None:
-    home = _write_docker_config(tmp_path, "peppybot")
-    with patch("functions.docker.Path.home", return_value=home):
-        assert _get_docker_hub_username() == "peppybot"
-
-
-def test_get_docker_hub_username_no_config(tmp_path: Path) -> None:
-    with patch("functions.docker.Path.home", return_value=tmp_path):
-        assert _get_docker_hub_username() is None
-
-
-def test_get_docker_hub_username_no_auth_entry(tmp_path: Path) -> None:
-    docker_dir = tmp_path / ".docker"
-    docker_dir.mkdir()
-    (docker_dir / "config.json").write_text('{"auths": {}}', encoding="utf-8")
-    with patch("functions.docker.Path.home", return_value=tmp_path):
-        assert _get_docker_hub_username() is None
-
-
-def test_get_docker_hub_username_invalid_json(tmp_path: Path) -> None:
-    docker_dir = tmp_path / ".docker"
-    docker_dir.mkdir()
-    (docker_dir / "config.json").write_text("not json", encoding="utf-8")
-    with patch("functions.docker.Path.home", return_value=tmp_path):
-        assert _get_docker_hub_username() is None
-
-
-@pytest.mark.parametrize(
-    "auth",
-    [
-        "not-base64!",
-        "caf\u00e9",
-        base64.b64encode(b"\xff\xfe:tok").decode(),
-        12345,
-        ["peppybot:tok"],
-    ],
-    ids=["bad-padding", "not-ascii", "not-utf8", "number", "list"],
-)
-def test_get_docker_hub_username_undecodable_auth(tmp_path: Path, auth: object) -> None:
-    docker_dir = tmp_path / ".docker"
-    docker_dir.mkdir()
-    config = {"auths": {DOCKER_HUB_REGISTRY: {"auth": auth}}}
-    (docker_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
-    with patch("functions.docker.Path.home", return_value=tmp_path):
-        assert _get_docker_hub_username() is None
-
-
-def test_get_docker_hub_username_creds_store_fallback(tmp_path: Path) -> None:
-    """When auth entry is empty but credsStore is set, delegate to helper."""
-    docker_dir = tmp_path / ".docker"
-    docker_dir.mkdir()
-    config = {
-        "auths": {DOCKER_HUB_REGISTRY: {}},
-        "credsStore": "osxkeychain",
+def test_base_images_publish_only_to_ghcr() -> None:
+    assert {image.repo for image in BASE_IMAGES} == {
+        "ghcr.io/peppy-bot/python-uv-base",
+        "ghcr.io/peppy-bot/rust-cargo-base",
     }
-    (docker_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
-    with (
-        patch("functions.docker.Path.home", return_value=tmp_path),
-        patch(
-            "functions.docker._get_username_from_cred_store", return_value="peppybot"
-        ) as mock_helper,
-    ):
-        assert _get_docker_hub_username() == "peppybot"
-    mock_helper.assert_called_once_with("osxkeychain")
 
 
-def test_get_docker_hub_username_creds_store_no_registry_entry(tmp_path: Path) -> None:
-    """credsStore is set but registry not in auths -- returns None."""
-    docker_dir = tmp_path / ".docker"
-    docker_dir.mkdir()
-    config = {"auths": {}, "credsStore": "osxkeychain"}
-    (docker_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
-    with patch("functions.docker.Path.home", return_value=tmp_path):
-        assert _get_docker_hub_username() is None
-
-
-# --- _get_username_from_cred_store ---
-
-
-def test_get_username_from_cred_store_success() -> None:
-    with patch("functions.docker.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({"Username": "peppybot", "Secret": "tok"}),
-        )
-        assert _get_username_from_cred_store("osxkeychain") == "peppybot"
-
-    cmd = mock_run.call_args[0][0]
-    assert cmd == ["docker-credential-osxkeychain", "get"]
-    assert mock_run.call_args[1]["input"] == DOCKER_HUB_REGISTRY
-
-
-def test_get_username_from_cred_store_helper_not_found() -> None:
-    with patch("functions.docker.subprocess.run", side_effect=FileNotFoundError):
-        assert _get_username_from_cred_store("missing") is None
-
-
-def test_get_username_from_cred_store_nonzero_exit() -> None:
-    with patch("functions.docker.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=1, stdout="")
-        assert _get_username_from_cred_store("osxkeychain") is None
-
-
-def test_get_username_from_cred_store_invalid_json() -> None:
-    with patch("functions.docker.subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0, stdout="not json")
-        assert _get_username_from_cred_store("osxkeychain") is None
-
-
-# --- validate_docker_environment ---
-
-
-def test_validate_docker_environment_success(tmp_path: Path) -> None:
-    home = _write_docker_config(tmp_path, DOCKER_HUB_ACCOUNT)
+def test_validate_docker_environment_success() -> None:
     with (
         patch("functions.docker.need_cmd") as mock_need,
         patch("functions.docker.subprocess.run") as mock_run,
-        patch("functions.docker.Path.home", return_value=home),
         patch("functions.docker._ensure_buildx_builder"),
     ):
         mock_run.return_value = MagicMock(returncode=0)  # docker buildx version
@@ -221,29 +93,6 @@ def test_validate_docker_environment_no_buildx() -> None:
     ):
         mock_run.return_value = MagicMock(returncode=1)
         with pytest.raises(ReleaseError, match="docker buildx is not available"):
-            validate_docker_environment()
-
-
-def test_validate_docker_environment_not_logged_in(tmp_path: Path) -> None:
-    with (
-        patch("functions.docker.need_cmd"),
-        patch("functions.docker.subprocess.run") as mock_run,
-        patch("functions.docker.Path.home", return_value=tmp_path),
-    ):
-        mock_run.return_value = MagicMock(returncode=0)  # docker buildx version
-        with pytest.raises(ReleaseError, match="not logged into Docker Hub"):
-            validate_docker_environment()
-
-
-def test_validate_docker_environment_wrong_account(tmp_path: Path) -> None:
-    home = _write_docker_config(tmp_path, "wrong_user")
-    with (
-        patch("functions.docker.need_cmd"),
-        patch("functions.docker.subprocess.run") as mock_run,
-        patch("functions.docker.Path.home", return_value=home),
-    ):
-        mock_run.return_value = MagicMock(returncode=0)  # docker buildx version
-        with pytest.raises(ReleaseError, match="logged in as 'wrong_user'"):
             validate_docker_environment()
 
 
@@ -1178,7 +1027,10 @@ def test_build_and_push_base_image_builds_on_the_snapshot_under_the_tag_alone(
     assert flag_value(cmd, "--platform") == ",".join(DOCKER_PLATFORMS)
     assert "--push" in cmd
     assert _flag_values(cmd, "--build-arg") == [f"APT_SNAPSHOT={SNAPSHOT.id}"]
-    assert _flag_values(cmd, "--label") == [f"bot.peppy.apt-snapshot={SNAPSHOT.id}"]
+    assert _flag_values(cmd, "--label") == [
+        f"bot.peppy.apt-snapshot={SNAPSHOT.id}",
+        "org.opencontainers.image.source=https://github.com/Peppy-bot/peppy",
+    ]
     assert flag_value(cmd, "--file") == str(
         tmp_path / image.dockerfile_dir / "Dockerfile"
     )
@@ -1211,7 +1063,7 @@ def test_probe_base_image_runs_both_probes_on_each_platform(tmp_path: Path) -> N
     ]
     for cmd in commands:
         assert cmd[:3] == ["docker", "run", "--rm"]
-        # The image Docker Hub serves, not a copy this host holds.
+        # The image GHCR serves, not a copy this host holds.
         assert flag_value(cmd, "--pull") == "always"
         assert _flag_values(cmd, "--volume") == [
             f"{tmp_path / 'apt_snapshot.sh'}:/run/apt_snapshot.sh:ro"
@@ -1410,7 +1262,9 @@ def test_build_all_base_images_stops_on_a_rust_older_than_a_node_needs(
 
 
 def test_the_image_of_the_rust_nodes_holds_a_rust() -> None:
-    assert [image.repo for image in RUST_IMAGES] == ["peppybot/rust-cargo-base"]
+    assert [image.repo for image in RUST_IMAGES] == [
+        "ghcr.io/peppy-bot/rust-cargo-base"
+    ]
 
 
 def test_probe_rust_release_reads_the_rustc_of_each_platform() -> None:
@@ -1425,7 +1279,7 @@ def test_probe_rust_release_reads_the_rustc_of_each_platform() -> None:
     assert [flag_value(cmd, "--platform") for cmd in commands] == DOCKER_PLATFORMS
     for cmd in commands:
         assert cmd[:3] == ["docker", "run", "--rm"]
-        # The image Docker Hub serves, not a copy this host holds.
+        # The image GHCR serves, not a copy this host holds.
         assert flag_value(cmd, "--pull") == "always"
         assert cmd[-3:] == [f"{image.repo}:v0.1.0", "rustc", "--version"]
 
@@ -1511,7 +1365,7 @@ def test_read_apt_snapshot_reads_the_label_of_every_platform() -> None:
     ]
 
 
-def test_read_apt_snapshot_of_a_tag_docker_hub_does_not_have() -> None:
+def test_read_apt_snapshot_of_a_tag_ghcr_does_not_have() -> None:
     image = BASE_IMAGES[0]
     answer = MagicMock(returncode=1, stdout="", stderr="ERROR: v9: not found\n")
 

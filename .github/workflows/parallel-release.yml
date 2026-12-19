@@ -49,14 +49,14 @@ name: Parallel release
 # `dev` keeps every merge.
 #
 # The release does not publish the Docker base images that the definition
-# file of a container node starts from (peppybot/python-uv-base and
-# peppybot/rust-cargo-base): no job has a login to Docker Hub. apt in a base
-# image reads the Ubuntu archive as it was one hour before the build of the
-# image started, while the snapshot service answers (see
+# file of a container node starts from (ghcr.io/peppy-bot/python-uv-base and
+# ghcr.io/peppy-bot/rust-cargo-base). In a base image, apt reads the Ubuntu
+# archive as it was one hour before the build of the image started, while
+# the snapshot service answers (see
 # scripts/base_images/apt_snapshot.sh), so a node build gets the Ubuntu
 # security updates up to that day only. Publish the base images by hand with
-# each release, once live-check passes, from a machine logged in to Docker
-# Hub as peppybot:
+# each release, once live-check passes, with package write access after signing
+# in with `docker login ghcr.io`:
 #
 #   ./scripts/build_release.sh --base-images --tag <tag>
 #   ./scripts/build_release.sh --base-images-latest --tag <tag>

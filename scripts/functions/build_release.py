@@ -17,7 +17,7 @@ Outputs:
   - Tar.gz archives in ./dist/
 
 The workflow does not publish the Docker base images, which need a login to
-Docker Hub. `--base-images` and then `--base-images-latest` publish them from
+GHCR. `--base-images` and then `--base-images-latest` publish them from
 this host (see `docker`).
 """
 
@@ -74,7 +74,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "Build the Docker base images on the Ubuntu snapshot of one hour "
-            "ago, push them to Docker Hub under a tag of their own, and probe "
+            "ago, push them to GHCR under a tag of their own, and probe "
             "them. "
             "`latest` does not move."
         ),

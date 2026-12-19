@@ -60,7 +60,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use config::node::PeppygenLanguage;
-use daemon_config::consts::PeppyDirs;
+use daemon_config::consts::{DEFAULT_PYTHON_BASE_IMAGE, DEFAULT_RUST_BASE_IMAGE, PeppyDirs};
+use oci_registry::image::DefinitionHeader;
 use parking_lot::Mutex;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tracing::warn;
@@ -71,17 +72,8 @@ const NO_CONTAINER_BUILD_CACHE_ENV_VAR: &str = "PEPPY_NO_CONTAINER_BUILD_CACHE";
 /// Container-side mount point for the cache directory. Build-time binds
 /// cannot create their destination, so the image must already contain this
 /// directory: the peppy base images ship it, and custom base images opt in
-/// by creating it (see [`def_provides_cache_mount`]).
+/// by creating it (see [`cache_profile_for`]).
 pub(super) const BIND_DEST: &str = "/peppy-cache";
-
-/// Base images guaranteed to contain [`BIND_DEST`]: the directory has been
-/// part of these images since their first publication under this namespace.
-const CACHE_MOUNT_IMAGES: [&str; 2] = ["peppybot/rust-cargo-base", "peppybot/python-uv-base"];
-
-/// The base image that additionally ships the sccache executable, which is
-/// what allows `RUSTC_WRAPPER=sccache` to be set without any host-side
-/// provisioning.
-const SCCACHE_IMAGE: &str = "peppybot/rust-cargo-base";
 
 /// Subdirectory names inside the cache, shared by the host-side layout and
 /// the container-side environment so the two can never desynchronize.
@@ -148,11 +140,11 @@ enum CacheProfile {
 }
 
 impl CacheProfile {
-    fn new(language: PeppygenLanguage, def_contents: &str) -> Self {
-        let apt_cache_in_image = def_bootstraps_from_peppy_base_image(def_contents);
+    fn new(language: PeppygenLanguage, base: Option<PeppygenLanguage>) -> Self {
+        let apt_cache_in_image = base.is_some();
         match language {
             PeppygenLanguage::Rust => Self::Rust {
-                sccache_in_image: def_contents.contains(SCCACHE_IMAGE),
+                sccache_in_image: base == Some(PeppygenLanguage::Rust),
                 apt_cache_in_image,
             },
             PeppygenLanguage::Python => Self::Python { apt_cache_in_image },
@@ -301,14 +293,15 @@ fn cache_profile_for(
     def_contents: &str,
     apptainer_build_extra_args: &[String],
 ) -> Option<CacheProfile> {
-    if !def_provides_cache_mount(def_contents) {
+    let base = peppy_base_image(def_contents);
+    if base.is_none() && !def_contents.contains(BIND_DEST) {
         tracing::debug!(
             "container build cache disabled: the def file's base image is not \
              known to contain {BIND_DEST} (create it in the image to opt in)"
         );
         return None;
     }
-    let profile = CacheProfile::new(language, def_contents);
+    let profile = CacheProfile::new(language, base);
     if let Some(marker) = cache_conflict_marker(profile, def_contents, apptainer_build_extra_args) {
         warn!(
             "container build cache disabled: the def file or \
@@ -320,18 +313,25 @@ fn cache_profile_for(
     Some(profile)
 }
 
-/// Whether the build's image is known to contain [`BIND_DEST`]: it either
-/// bootstraps from a peppy base image, or the def file mentions the mount
-/// point itself, the documented opt-in for custom base images that create
-/// the directory.
-fn def_provides_cache_mount(def_contents: &str) -> bool {
-    def_bootstraps_from_peppy_base_image(def_contents) || def_contents.contains(BIND_DEST)
-}
-
-fn def_bootstraps_from_peppy_base_image(def_contents: &str) -> bool {
-    CACHE_MOUNT_IMAGES
-        .iter()
-        .any(|image| def_contents.contains(image))
+fn peppy_base_image(def_contents: &str) -> Option<PeppygenLanguage> {
+    let header = DefinitionHeader::parse(def_contents)?;
+    if header.bootstrap != "docker" {
+        return None;
+    }
+    let image = header.registry_image()?.ok()?;
+    let repository = format!(
+        "{}/{}",
+        image.repository.registry(),
+        image.repository.path()
+    );
+    [
+        (DEFAULT_RUST_BASE_IMAGE, PeppygenLanguage::Rust),
+        (DEFAULT_PYTHON_BASE_IMAGE, PeppygenLanguage::Python),
+    ]
+    .into_iter()
+    .find_map(|(default, language)| {
+        (default.strip_suffix(":latest") == Some(repository.as_str())).then_some(language)
+    })
 }
 
 /// Returns the first of the profile's markers that the def file or the extra
@@ -765,11 +765,11 @@ fn is_apptainer_note(line: &str) -> bool {
 mod tests {
     use super::*;
 
-    const PYTHON_DEF: &str = "Bootstrap: docker\nFrom: peppybot/python-uv-base:latest\n\
+    const PYTHON_DEF: &str = "Bootstrap: docker\nFrom: ghcr.io/peppy-bot/python-uv-base:latest\n\
         %post\n    export UV_PYTHON_INSTALL_DIR=/opt/uv-python\n    uv python install\n    \
         uv sync --no-editable --no-dev\n";
 
-    const RUST_DEF: &str = "Bootstrap: docker\nFrom: peppybot/rust-cargo-base:latest\n\
+    const RUST_DEF: &str = "Bootstrap: docker\nFrom: ghcr.io/peppy-bot/rust-cargo-base:latest\n\
         %post\n    cargo build --release\n";
 
     const NODE: NodeIdentity<'static> = NodeIdentity {
@@ -783,15 +783,38 @@ mod tests {
     }
 
     #[test]
-    fn cache_mount_detection_requires_a_known_image_or_explicit_mention() {
-        assert!(def_provides_cache_mount(RUST_DEF));
-        assert!(def_provides_cache_mount(PYTHON_DEF));
-        assert!(def_provides_cache_mount(
-            "From: myorg/custom\n# image ships /peppy-cache\n"
-        ));
-        assert!(!def_provides_cache_mount(
-            "Bootstrap: docker\nFrom: ubuntu:24.04\n%post\n    cargo build\n"
-        ));
+    fn cache_selection_uses_the_docker_header_and_exact_repository() {
+        for image in [
+            "peppybot/rust-cargo-base:latest",
+            "docker.io/peppybot/rust-cargo-base",
+            "peppybot/python-uv-base:latest",
+            "ghcr.io/peppy-bot/rust-cargo-base-fork",
+            "example.org/ghcr.io/peppy-bot/python-uv-base",
+        ] {
+            let def =
+                format!("Bootstrap: docker\nFrom: {image}\n%post\n# {DEFAULT_RUST_BASE_IMAGE}\n");
+            for language in [PeppygenLanguage::Rust, PeppygenLanguage::Python] {
+                assert_eq!(cache_profile_for(language, &def, &[]), None, "{image}");
+            }
+            let custom = format!("{def}# image ships {BIND_DEST}");
+            assert_eq!(
+                cache_profile_for(PeppygenLanguage::Rust, &custom, &[]),
+                Some(CacheProfile::Rust {
+                    sccache_in_image: false,
+                    apt_cache_in_image: false
+                })
+            );
+        }
+        assert_eq!(
+            peppy_base_image(&RUST_DEF.replace("docker", "localimage")),
+            None
+        );
+        let pinned = RUST_DEF.replace(":latest", &format!("@sha256:{}", "a".repeat(64)));
+        assert_eq!(peppy_base_image(&pinned), Some(PeppygenLanguage::Rust));
+        assert_eq!(
+            peppy_base_image(&PYTHON_DEF.replace(":latest", ":v1")),
+            Some(PeppygenLanguage::Python)
+        );
     }
 
     #[test]
@@ -886,7 +909,10 @@ mod tests {
 
     #[test]
     fn python_def_on_an_image_without_the_mount_point_gets_no_cache() {
-        let def = PYTHON_DEF.replace("peppybot/python-uv-base:latest", "python:3.12-slim");
+        let def = PYTHON_DEF.replace(
+            "ghcr.io/peppy-bot/python-uv-base:latest",
+            "python:3.12-slim",
+        );
         assert_eq!(cache_profile_for(PeppygenLanguage::Python, &def, &[]), None);
     }
 

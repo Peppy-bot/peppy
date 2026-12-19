@@ -3859,6 +3859,7 @@ dependencies = [
  "names-generator2",
  "nix 0.32.0",
  "node-stack",
+ "oci-registry",
  "parking_lot 0.13.0",
  "peppy-config-model",
  "petgraph",

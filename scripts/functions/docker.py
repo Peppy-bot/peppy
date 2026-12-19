@@ -1,4 +1,4 @@
-"""Docker buildx: build the base images, push them to Docker Hub, move `latest`.
+"""Docker buildx: build the base images, push them to GHCR, move `latest`.
 
 The base images are what the definition file of a container node starts from.
 apt in a base image, and so in every node build on top of it, installs the
@@ -23,7 +23,6 @@ images before every node build reads them:
 
 from __future__ import annotations
 
-import base64
 import json
 import subprocess
 from dataclasses import dataclass
@@ -33,7 +32,7 @@ from pathlib import Path
 from .cli import ReleaseError, console, need_cmd, prompt, run_with_error_handling
 from .rust_version import RustVersion, workspace_rust_version
 
-DOCKER_HUB_ACCOUNT = "peppybot"
+IMAGE_NAMESPACE = "ghcr.io/peppy-bot"
 DOCKER_PLATFORMS: list[str] = ["linux/amd64", "linux/arm64"]
 BUILDX_BUILDER_NAME = "peppy-multiplatform"
 LATEST_TAG = "latest"
@@ -154,12 +153,12 @@ BASE_IMAGES: list[BaseImage] = [
     BaseImage(
         name="python-uv",
         dockerfile_dir="python_uv",
-        repo=f"{DOCKER_HUB_ACCOUNT}/python-uv-base",
+        repo=f"{IMAGE_NAMESPACE}/python-uv-base",
     ),
     BaseImage(
         name="rust-cargo",
         dockerfile_dir="rust_cargo",
-        repo=f"{DOCKER_HUB_ACCOUNT}/rust-cargo-base",
+        repo=f"{IMAGE_NAMESPACE}/rust-cargo-base",
         holds_rust=True,
     ),
 ]
@@ -168,69 +167,6 @@ BASE_IMAGES: list[BaseImage] = [
 # node builds: a Rust node builds the peppylib of this workspace, and cargo
 # refuses to build it with a Rust older than its `rust-version`.
 NODE_CRATES_MANIFEST = Path("peppy-shared") / "Cargo.toml"
-
-
-DOCKER_HUB_REGISTRY = "https://index.docker.io/v1/"
-
-
-def _get_docker_hub_username() -> str | None:
-    """Extract the Docker Hub username from ~/.docker/config.json.
-
-    Supports both inline auth entries and external credential stores
-    (e.g. osxkeychain, desktop). Returns the username if found, or
-    None if not logged in.
-    """
-    config_path = Path.home() / ".docker" / "config.json"
-    if not config_path.is_file():
-        return None
-
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
-
-    auth_entry = config.get("auths", {}).get(DOCKER_HUB_REGISTRY, {}).get("auth")
-    if auth_entry:
-        try:
-            decoded = base64.b64decode(auth_entry).decode("utf-8")
-        except (TypeError, ValueError):
-            # TypeError: an entry that is not a string. ValueError: bad
-            # base64 (binascii.Error) or bytes that are not UTF-8.
-            return None
-        username, _, _ = decoded.partition(":")
-        return username or None
-
-    creds_store = config.get("credsStore")
-    if creds_store and DOCKER_HUB_REGISTRY in config.get("auths", {}):
-        return _get_username_from_cred_store(creds_store)
-
-    return None
-
-
-def _get_username_from_cred_store(creds_store: str) -> str | None:
-    """Query a Docker credential store helper for the Hub username."""
-    helper = f"docker-credential-{creds_store}"
-    try:
-        result = subprocess.run(
-            [helper, "get"],
-            input=DOCKER_HUB_REGISTRY,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-
-    if result.returncode != 0:
-        return None
-
-    try:
-        cred = json.loads(result.stdout)
-    except ValueError:
-        return None
-
-    return cred.get("Username") or None
 
 
 def _inspect_builder_platforms(builder_name: str) -> set[str]:
@@ -309,11 +245,7 @@ def _ensure_buildx_builder() -> None:
 
 
 def validate_docker_environment() -> None:
-    """Check that docker and buildx are available and the user is logged in.
-
-    Raises ReleaseError if docker/buildx is missing or the logged-in
-    Docker Hub account does not match DOCKER_HUB_ACCOUNT.
-    """
+    """Check Docker and buildx. GHCR authorizes the push with Docker's credentials."""
     need_cmd("docker")
 
     result = subprocess.run(
@@ -327,21 +259,6 @@ def validate_docker_environment() -> None:
             "docker buildx is not available. "
             "Install it or upgrade Docker: https://docs.docker.com/buildx/install/"
         )
-
-    logged_in_user = _get_docker_hub_username()
-    if logged_in_user is None:
-        raise ReleaseError("not logged into Docker Hub. Run 'docker login' first.")
-
-    if logged_in_user != DOCKER_HUB_ACCOUNT:
-        raise ReleaseError(
-            f"Docker Hub is logged in as '{logged_in_user}', "
-            f"expected '{DOCKER_HUB_ACCOUNT}'. "
-            f"Run 'docker login' with the correct account."
-        )
-
-    console.print(
-        f"[green]Docker Hub:[/green] logged in as [bold]{DOCKER_HUB_ACCOUNT}[/bold]"
-    )
 
     _ensure_buildx_builder()
     console.print(
@@ -374,6 +291,8 @@ def build_and_push_base_image(
         f"{APT_SNAPSHOT_BUILD_ARG}={snapshot.id}",
         "--label",
         f"{APT_SNAPSHOT_LABEL}={snapshot.id}",
+        "--label",
+        "org.opencontainers.image.source=https://github.com/Peppy-bot/peppy",
         "--file",
         str(base_images_dir / image.dockerfile_dir / "Dockerfile"),
         "-t",
@@ -401,7 +320,7 @@ def probe_base_image(
 ) -> None:
     """Check the apt sources of the published *image*:*tag* on *snapshot*.
 
-    On each platform, a container of the image pulled from Docker Hub runs
+    On each platform, a container of the image pulled from GHCR runs
     each probe of APT_PROBES. Each one checks that apt reads the mirror list
     alone, updates the index, checks that the update selected the source that
     is in reach, and installs a package. The probe with the regular Ubuntu
@@ -459,7 +378,7 @@ def probe_base_image(
 def probe_rust_release(image: BaseImage, tag: str, required: RustVersion) -> None:
     """Check that the Rust of the published *image*:*tag* builds a Rust node.
 
-    On each platform, a container of the image pulled from Docker Hub prints
+    On each platform, a container of the image pulled from GHCR prints
     the release of its rustc. Raises ReleaseError when a container does not
     print one, or prints one older than *required*.
     """
@@ -525,7 +444,7 @@ def build_all_base_images(
 
 
 def read_apt_snapshot(image: BaseImage, tag: str) -> AptSnapshot:
-    """Return the snapshot that *image*:*tag* on Docker Hub holds in its label.
+    """Return the snapshot that *image*:*tag* on GHCR holds in its label.
 
     Raises ReleaseError when the tag cannot be read, lacks a platform of
     DOCKER_PLATFORMS, holds no snapshot on one of them, or holds more than
