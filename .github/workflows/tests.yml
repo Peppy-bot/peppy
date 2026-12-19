@@ -32,8 +32,10 @@ env:
 # shares its branch name with a branch of Peppy-bot/honez builds with the head
 # of that branch, so a change of honez and of its callers here is tested, and
 # reaches the hubs in the dev build, before either merges (see
-# .github/merge-set/merge_set.py). No job of this workflow holds a secret or a
-# token that writes: the choice reads honez, a public repository.
+# .github/merge-set/merge_set.py). The choice stops a run whose lockfiles do
+# not hold one commit of honez, one that `main` of honez holds: a release tags
+# that commit in honez. No job of this workflow holds a secret or a token that
+# writes: the choice reads honez, a public repository.
 #
 # The docs site runs in a Playwright container on GitHub-hosted Linux.
 # The other jobs run on RunsOn runners, each on an EC2 instance of its own,
@@ -205,9 +207,9 @@ jobs:
       # Each job that runs cargo builds with one honez commit, chosen here
       # (the honez-source actions): the head of honez's branch of the set of
       # a pull request, where honez has a change of the set, else the commit
-      # that the lockfiles hold. Its cases need nothing but Python and git,
-      # and the hubs' CI and the merge-set bot read the record that the
-      # choice uploads, so they run on every change.
+      # that the lockfiles hold, a merged one. Its cases need nothing but
+      # Python and git, and the hubs' CI and the merge-set bot read the record
+      # that the choice uploads, so they run on every change.
       - name: Test the honez source
         run: |
           python3 -m unittest discover \

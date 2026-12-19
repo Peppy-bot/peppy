@@ -1107,20 +1107,24 @@ dependencies = [
         );
     }
 
-    /// The shared crates name honez by a release tag of its fork.
+    /// The shared crates name honez by a branch of its fork, and the crates
+    /// of a node of a release by the tag of the release.
     #[test]
-    fn the_locked_commit_of_a_package_named_by_a_tag_drops_the_tag() {
-        let lockfile = format!(
-            "version = 4\n\n[[package]]\nname = \"mytool\"\nversion = \"1.10.2\"\n\
-             source = \"git+{REPOSITORY}?tag=1.10.2-1#{COMMIT}\"\n"
-        );
-        assert_eq!(
-            locked_git_commit(&lockfile, "mytool"),
-            Ok(GitCommit {
-                repository: REPOSITORY.to_string(),
-                commit: COMMIT.to_string(),
-            })
-        );
+    fn the_locked_commit_of_a_package_named_by_a_reference_drops_the_reference() {
+        for reference in ["branch=main", "tag=peppy-release%2Fv0.43.0"] {
+            let lockfile = format!(
+                "version = 4\n\n[[package]]\nname = \"mytool\"\nversion = \"1.10.2\"\n\
+                 source = \"git+{REPOSITORY}?{reference}#{COMMIT}\"\n"
+            );
+            assert_eq!(
+                locked_git_commit(&lockfile, "mytool"),
+                Ok(GitCommit {
+                    repository: REPOSITORY.to_string(),
+                    commit: COMMIT.to_string(),
+                }),
+                "{reference}"
+            );
+        }
     }
 
     #[test]

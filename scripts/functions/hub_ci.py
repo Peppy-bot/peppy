@@ -24,19 +24,15 @@ from types import ModuleType
 
 from .cli import ReleaseError
 
-RESOLVE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / ".github"
-    / "actions"
-    / "hub-ci-peppy"
-    / "resolve.py"
-)
+ACTIONS_DIR = Path(__file__).resolve().parents[2] / ".github" / "actions"
+RESOLVE_PATH = ACTIONS_DIR / "hub-ci-peppy" / "resolve.py"
 
 
-def _load_resolve() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("hub_ci_resolve", RESOLVE_PATH)
+def load_script(name: str, path: Path) -> ModuleType:
+    """The script of the CI at *path*, loaded as the module *name*."""
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {RESOLVE_PATH}")
+        raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     # dataclasses look up the module of each class they make in sys.modules.
     sys.modules[spec.name] = module
@@ -44,7 +40,7 @@ def _load_resolve() -> ModuleType:
     return module
 
 
-resolve = _load_resolve()
+resolve = load_script("hub_ci_resolve", RESOLVE_PATH)
 
 
 @contextmanager

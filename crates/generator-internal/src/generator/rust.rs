@@ -6,6 +6,7 @@ mod context;
 mod deserialization;
 mod failures;
 mod fixtures;
+mod honez_source;
 pub(crate) mod identifiers;
 mod mock;
 mod parameters;
@@ -17,6 +18,17 @@ pub(crate) mod type_mapping;
 
 pub(crate) use parameters::join_parameter_path;
 pub(crate) use parameters::{generate_parameters_struct, validate_parameter_schema};
+
+/// Names the honez tag of this peppy in the `Cargo.lock` of the node at
+/// `node_dir`, when this peppy is a release build and the lockfile holds its
+/// honez commit (see [`honez_source`]). Any other build leaves the lockfile
+/// to cargo.
+pub(crate) fn name_released_honez_in_lockfile(node_dir: &Path) -> std::io::Result<()> {
+    match honez_source::ReleasedHonez::of_this_build() {
+        Some(honez) => honez.name_in_lockfile_of(node_dir),
+        None => Ok(()),
+    }
+}
 
 use super::types::{
     CapnpSchema, ConsumedActionMessage, ContractOrigin, DependencyContext, InterfaceArtifact,

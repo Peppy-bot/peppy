@@ -116,9 +116,9 @@ fn router_endpoints(section: &serde_json::Value) -> Vec<&str> {
 /// binary without file capabilities: `execve` of a setcap binary clears
 /// `PR_SET_PDEATHSIG`.
 ///
-/// The binary must be the honezd of the release of the fork Peppy-bot/honez
-/// that the `honez` dependency of pmi names, as the packaged and built
-/// candidates are. An upstream zenohd panics on the route query of
+/// The binary must be the honezd of the commit of the fork Peppy-bot/honez
+/// that the lockfiles of peppy hold, as the packaged and built candidates
+/// are. An upstream zenohd panics on the route query of
 /// [`super::RouterLinksProbe`], so each start of a router with `connect`
 /// endpoints then waits for the full bound of the probe.
 pub const HONEZD_PATH_VAR: &str = "PEPPY_HONEZD_PATH";
@@ -186,10 +186,10 @@ fn resolve_honezd_binary(
     }
 
     // Developer builds may use an explicitly installed honezd for fast
-    // iteration: the honezd of the release of the fork Peppy-bot/honez that
-    // pmi names, as for `HONEZD_PATH_VAR`. Release builds deliberately
-    // compile this branch out: a bare `honezd` picked up from PATH has no
-    // provenance and no guaranteed version relationship to the `honez`
+    // iteration: the honezd of the commit of the fork Peppy-bot/honez that
+    // the lockfiles of peppy hold, as for `HONEZD_PATH_VAR`. Release builds
+    // deliberately compile this branch out: a bare `honezd` picked up from
+    // PATH has no provenance and no guaranteed version relationship to the `honez`
     // library this binary links, while every candidate above is packaged or
     // built alongside it (or an explicit operator choice). Note that this
     // follows the Cargo profile's `debug-assertions` setting rather than the
@@ -567,9 +567,9 @@ impl HonezdFacade {
                  environment variable (unset), a `honezd` packaged beside the current \
                  executable, the exact artifact produced by pmi's `build_honez` feature, \
                  and a `honezd` beside the `peppy` binary on PATH. Fix: set \
-                 `{HONEZD_PATH_VAR}` to the honezd of the release of the fork \
-                 Peppy-bot/honez that pmi names, or install a peppy distribution \
-                 (which ships honezd next to `peppy`). A bare `honezd` on \
+                 `{HONEZD_PATH_VAR}` to the honezd of the commit of the fork \
+                 Peppy-bot/honez that the lockfiles of peppy hold, or install a peppy \
+                 distribution (which ships honezd next to `peppy`). A bare `honezd` on \
                  PATH is honored only in debug builds, because it has no guaranteed \
                  version relationship to the linked honez library."
             ))
