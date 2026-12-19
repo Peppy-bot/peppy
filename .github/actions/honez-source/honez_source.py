@@ -37,9 +37,12 @@ the lockfiles of its checkout hold the commit of the run. For another commit
 than the one they hold, it first proves that the lockfile is the one cargo
 resolves, so that the build still fails on a lockfile that the pull request
 left behind its manifests; then it writes the commit, lets cargo add what the
-manifests of honez at that commit ask for, and stages the result, which is
-then what the lockfile proof of the cargo-suite action compares with. A run
-that builds with the commit of the lockfiles changes nothing.
+manifests of honez at that commit ask for, and commits the result in the
+checkout of the job, which no step pushes. The checkout then has no
+uncommitted change, as the build of the release archive asks
+(scripts/functions/build_release.py), and the lockfile proof of the
+cargo-suite action compares with that commit. A run that builds with the
+commit of the lockfiles changes nothing.
 
 The decisions are functions of their inputs, tested in test_honez_source.py.
 Standard library only: it runs on the runner's python3.
@@ -363,18 +366,44 @@ def apply_to_lockfile(lockfile: Path, commit: str, run: Run) -> bool:
     return True
 
 
+# The author of the commit that holds the rewritten lockfiles in the checkout
+# of a job: the bot user of GitHub Actions. The checkout of a runner names no
+# author.
+COMMIT_AUTHOR = (
+    "-c",
+    "user.name=github-actions[bot]",
+    "-c",
+    "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+)
+
+
+def commit_lockfiles(paths: Sequence[str], commit: str) -> list[str]:
+    """The git command that commits the lockfiles `paths`, and nothing else,
+    in the checkout of the job."""
+    return [
+        "git",
+        *COMMIT_AUTHOR,
+        "commit",
+        "--quiet",
+        "--message",
+        f"Build with honez at {commit}",
+        "--",
+        *paths,
+    ]
+
+
 def apply(root: Path, commit: str, run: Run) -> list[str]:
     """Make each lockfile of the checkout at `root` hold `commit` of honez,
-    stage the ones it rewrote, and return them. A staged lockfile is the one
-    the build must consume as it is: `git diff` then tells whether cargo
-    changed it."""
+    commit the ones it rewrote, and return them. The checkout then has no
+    uncommitted change, and a committed lockfile is the one the build must
+    consume as it is: `git diff` then tells whether cargo changed it."""
     rewritten = [
         path
         for path in read_lockfiles(root)
         if apply_to_lockfile(root / path, commit, run)
     ]
     if rewritten:
-        run(["git", "add", "--", *rewritten], root)
+        run(commit_lockfiles(rewritten, commit), root)
     return rewritten
 
 

@@ -2,7 +2,7 @@
 
 The decisions run on fixed input data: lockfiles, the pull requests and the
 branch of honez, the event of a run. Nothing touches the network: GitHub is a
-stand-in, and so is cargo. The cases of the staged lockfile run the git of
+stand-in, and so is cargo. The cases of the committed lockfile run the git of
 the host on a repository of a temporary directory. The last cases hold the
 lockfiles of this repository to what the script reads in them, and the
 workflow and the actions to the names it uses, so the changes job of
@@ -590,9 +590,17 @@ class ChooseCommand(unittest.TestCase):
         self.assertEqual(gateway.api.token, "token")
 
 
+# The command that commits the rewritten lockfiles, before their paths.
+COMMIT = (
+    "git -c user.name=github-actions[bot] -c "
+    "user.email=41898282+github-actions[bot]@users.noreply.github.com commit "
+    f"--quiet --message Build with honez at {BRANCH_HEAD} --"
+)
+
+
 class FakeCargo:
     """A stand-in for the commands of `apply`. cargo resolves each lockfile
-    as it is unless the case says otherwise, and git stages nothing. It
+    as it is unless the case says otherwise, and git commits nothing. It
     records each command with its directory."""
 
     def __init__(self, root):
@@ -636,7 +644,7 @@ class Apply(unittest.TestCase):
         self.assertEqual(self.cargo.commands, [])
         self.assertEqual((self.root / "Cargo.lock").read_text(), lockfile())
 
-    def test_another_commit_is_written_to_each_lockfile_and_staged(self):
+    def test_another_commit_is_written_to_each_lockfile_and_committed(self):
         self.assertEqual(
             self.apply(BRANCH_HEAD), ["Cargo.lock", "peppy-shared/Cargo.lock"]
         )
@@ -652,7 +660,7 @@ class Apply(unittest.TestCase):
                 ("cargo metadata --format-version 1", "."),
                 ("cargo metadata --format-version 1 --locked", "peppy-shared"),
                 ("cargo metadata --format-version 1", "peppy-shared"),
-                ("git add -- Cargo.lock peppy-shared/Cargo.lock", "."),
+                (f"{COMMIT} Cargo.lock peppy-shared/Cargo.lock", "."),
             ],
         )
 
@@ -697,7 +705,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         (self.root / "Cargo.lock").unlink()
         self.assertEqual(self.apply(BRANCH_HEAD), ["peppy-shared/Cargo.lock"])
         self.assertEqual(
-            self.cargo.commands[-1], ("git add -- peppy-shared/Cargo.lock", ".")
+            self.cargo.commands[-1], (f"{COMMIT} peppy-shared/Cargo.lock", ".")
         )
 
     def test_a_checkout_without_a_lockfile_is_refused(self):
@@ -736,10 +744,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         self.assertIn("::error::the `commit` input is ``", log.getvalue())
 
 
-class StagedLockfile(unittest.TestCase):
-    """The lockfile proof of the cargo-suite action, `git diff --exit-code --
-    Cargo.lock`, on a repository of a temporary directory: git reads no
-    configuration of the host."""
+class CommittedLockfile(unittest.TestCase):
+    """The checkout of a job after `apply`, on a repository of a temporary
+    directory: git reads no configuration of the host, so the commit has no
+    author but the one `apply` names."""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -751,8 +759,11 @@ class StagedLockfile(unittest.TestCase):
         hermetic_git.start()
         self.addCleanup(hermetic_git.stop)
         self.git("init", "--quiet", "--initial-branch=main")
-        (self.root / "Cargo.lock").write_text(lockfile())
-        self.git("add", "Cargo.lock")
+        (self.root / "peppy-shared").mkdir()
+        for path in honez_source.LOCKFILES:
+            (self.root / path).write_text(lockfile())
+        (self.root / "README.md").write_text("peppy\n")
+        self.git("add", "--all")
         self.git(
             "-c",
             "user.name=test",
@@ -761,12 +772,17 @@ class StagedLockfile(unittest.TestCase):
             "commit",
             "--quiet",
             "--message",
-            "Add the lockfile",
+            "Add the lockfiles",
         )
+        self.base = self.git("rev-parse", "HEAD").stdout.strip()
 
     def git(self, *arguments):
         return subprocess.run(
-            ["git", *arguments], cwd=self.root, capture_output=True, check=False
+            ["git", *arguments],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     def run_git_alone(self, command, directory):
@@ -775,17 +791,63 @@ class StagedLockfile(unittest.TestCase):
         if command[0] == "git":
             honez_source.run_command(command, directory)
 
+    def apply(self):
+        return honez_source.apply(self.root, BRANCH_HEAD, self.run_git_alone)
+
     def lockfile_proof(self):
+        """The proof of the cargo-suite action."""
         return self.git("diff", "--exit-code", "--", "Cargo.lock").returncode
 
+    def has_uncommitted_changes(self):
+        """What the build of the release archive asks of its checkout
+        (has_uncommitted_changes of scripts/functions/repo.py)."""
+        staged = self.git("diff", "--cached", "--quiet").returncode
+        unstaged = self.git("diff", "--quiet").returncode
+        return staged != 0 or unstaged != 0
+
+    def test_the_rewritten_lockfiles_are_one_commit_of_the_checkout(self):
+        self.apply()
+        self.assertEqual(self.git("rev-parse", "HEAD^").stdout.strip(), self.base)
+        self.assertEqual(
+            self.git("show", "--format=%an <%ae>%n%s", "--name-only").stdout,
+            "github-actions[bot] "
+            "<41898282+github-actions[bot]@users.noreply.github.com>\n"
+            f"Build with honez at {BRANCH_HEAD}\n\n"
+            "Cargo.lock\npeppy-shared/Cargo.lock\n",
+        )
+        self.assertEqual(
+            self.git("show", "HEAD:Cargo.lock").stdout, lockfile(BRANCH_HEAD)
+        )
+
+    def test_the_checkout_has_no_uncommitted_change(self):
+        # The build of the release archive asks before it builds a checkout
+        # with one, and a job has nobody to answer.
+        self.apply()
+        self.assertFalse(self.has_uncommitted_changes())
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+
+    def test_a_change_of_another_file_stays_out_of_the_commit(self):
+        (self.root / "README.md").write_text("changed\n")
+        self.git("add", "README.md")
+        self.apply()
+        self.assertEqual(
+            self.git("show", "--format=", "--name-only").stdout,
+            "Cargo.lock\npeppy-shared/Cargo.lock\n",
+        )
+        self.assertEqual(self.git("status", "--porcelain").stdout, "M  README.md\n")
+
     def test_the_proof_passes_on_the_lockfile_that_the_run_builds_with(self):
-        honez_source.apply(self.root, BRANCH_HEAD, self.run_git_alone)
+        self.apply()
         self.assertEqual(self.lockfile_proof(), 0)
 
     def test_the_proof_fails_when_the_build_rewrites_the_lockfile(self):
-        honez_source.apply(self.root, BRANCH_HEAD, self.run_git_alone)
+        self.apply()
         (self.root / "Cargo.lock").write_text(lockfile(OTHER))
         self.assertEqual(self.lockfile_proof(), 1)
+
+    def test_lockfiles_that_hold_the_commit_of_the_run_get_no_commit(self):
+        self.assertEqual(honez_source.apply(self.root, LOCKED, self.run_git_alone), [])
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), self.base)
 
     def test_a_command_that_fails_stops_the_step(self):
         command = ["git", "rev-parse", "--verify", "--quiet", "absent"]
@@ -959,9 +1021,22 @@ class RepositoryFacts(unittest.TestCase):
                 with self.subTest(action=action, line=line):
                     self.assertIn(line, stripped)
 
-    def test_the_cargo_suite_proves_the_build_kept_the_staged_lockfile(self):
+    def test_the_cargo_suite_proves_the_build_kept_the_committed_lockfile(self):
         suite = REPOSITORY_ROOT / ".github/actions/cargo-suite/action.yml"
         self.assertIn("run: git diff --exit-code -- Cargo.lock", stripped_lines(suite))
+
+    def test_the_build_of_the_release_archive_asks_about_uncommitted_changes(self):
+        # install-archive builds with scripts/build_release.sh --local, which
+        # asks before it builds a checkout with a staged or an unstaged
+        # change: CommittedLockfile holds `apply` to the same two commands.
+        scripts = REPOSITORY_ROOT / "scripts/functions"
+        self.assertIn(
+            "if has_uncommitted_changes() and not prompt_yn(",
+            (scripts / "build_release.py").read_text(),
+        )
+        repo = (scripts / "repo.py").read_text()
+        self.assertIn('["git", "diff", "--cached", "--quiet"]', repo)
+        self.assertIn('["git", "diff", "--quiet"]', repo)
 
     def test_the_changes_job_runs_these_cases(self):
         changes = jobs_of(TESTS_WORKFLOW)["changes"]
