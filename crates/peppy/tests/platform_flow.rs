@@ -21,7 +21,7 @@ use httpmock::prelude::*;
 use secrecy::ExposeSecret;
 use serde_json::json;
 
-use auth::enrollment::{self, EnrollmentDocument, RouterEndpoint};
+use auth::enrollment::{self, EnrollmentDocument};
 use auth::selection::{self as platform_selection, Named, PlatformSelection};
 use auth::storage::{self, Credentials, ProfileCreds};
 use auth::test_support;
@@ -44,7 +44,6 @@ use peppy::context::AppContext;
 const WORKSPACE: &str = "4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4";
 const PROJECT: &str = "550e8400-e29b-41d4-a716-446655440000";
 const ZID: &str = "2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5";
-const ROUTER_HOST: &str = "rtr-p.us-east-1.robocloud.dev.peppy.bot";
 const PEERS_PATH: &str = "/api/workspace/4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4/projects/550e8400-e29b-41d4-a716-446655440000/router/peers";
 const ROUTER_PATH: &str = "/api/workspace/4f1b2e2c-9a71-4d0e-b3c8-0d2b9f6a11c4/projects/550e8400-e29b-41d4-a716-446655440000/router";
 
@@ -203,7 +202,7 @@ fn mock_enroll_in<'a>(
             "certificate": leaf,
             "chain": "-----BEGIN CERTIFICATE-----\nissuer\n-----END CERTIFICATE-----\n",
             "trust_anchor": "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n",
-            "address": { "host": ROUTER_HOST, "port": 7447 },
+            "endpoints": test_support::router_endpoints(),
             "honez_id": zid,
             "namespace": project,
             "honez_config": "{ mode: \"router\" }",
@@ -287,7 +286,6 @@ fn write_enrollment(dir: &tempfile::TempDir, peer_id: &str, zid: &str) {
             workspace_id: WORKSPACE.into(),
             peer_id: peer_id.into(),
             honez_id: pmi::RouterId::parse(zid).unwrap(),
-            router: RouterEndpoint::parse(ROUTER_HOST, 7447).unwrap(),
             ..test_support::enrollment_document()
         },
     );
@@ -359,8 +357,8 @@ fn enrollable_dir(server: &MockServer) -> tempfile::TempDir {
 }
 
 /// The reply of a daemon that came back federated with the project's router.
-const APPLIED_ROUTER_REPLY: &str =
-    "{\"status\":\"ok\",\"applied\":\"tls/rtr-p.us-east-1.robocloud.dev.peppy.bot:7447\"}\n";
+const APPLIED_ROUTER_REPLY: &str = "{\"status\":\"ok\",\"applied\":{\"verified\":[\"tls/rtr-a-p.example:7447\",\
+     \"tls/rtr-b-p.example:7447\"],\"failed\":[]}}\n";
 
 /// A stub daemon on the control socket under `dir`. It answers the first poke
 /// with `restarting`, then rewrites the daemon state to the identity the
@@ -1670,7 +1668,7 @@ fn enroll_writes_the_bundle_and_waits_for_the_daemon_to_restart() {
     assert_eq!(document.peer_name, "robot-7");
     assert_eq!(document.honez_id.as_str(), ZID);
     assert_eq!(document.namespace.as_str(), PROJECT);
-    assert_eq!(document.router.locator(), format!("tls/{ROUTER_HOST}:7447"));
+    assert_eq!(document.endpoints, test_support::router_endpoints());
     assert_eq!(document.api_url, server.base_url());
     assert_eq!(
         enrolled.certificate,
@@ -1916,29 +1914,44 @@ fn enroll_rejects_a_honez_id_the_router_would_refuse() {
     assert!(enrollment::load(&dirs(&dir)).unwrap().is_none());
 }
 
-/// The router address is a member of the answer. An answer with no address
-/// names no router to dial, so nothing is written.
+/// The router endpoints are a member of the answer. An answer without them, or
+/// with a list that is empty or holds an invalid entry, names no router to
+/// dial, so nothing is written.
 #[test]
-fn enroll_rejects_an_answer_with_no_router_address() {
-    let server = MockServer::start();
-    mock_workspaces_and_projects(&server);
-    server.mock(|when, then| {
-        when.method(POST).path(PEERS_PATH);
-        then.status(201).json_body(json!({
+fn enroll_rejects_an_answer_with_no_usable_router_endpoints() {
+    let invalid = json!([
+        { "host": "rtr-a-p.example", "port": 7447 },
+        { "host": "", "port": 7447 },
+    ]);
+    for (endpoints, reason) in [
+        (None, "endpoints"),
+        (Some(json!([])), "endpoints is empty"),
+        (Some(invalid), "invalid router endpoint"),
+    ] {
+        let server = MockServer::start();
+        mock_workspaces_and_projects(&server);
+        let mut answer = json!({
             "peer": { "id": "peer-1", "name": "robot-7", "certificate_cn": "robot-7",
                       "status": "unknown", "certificate_expires_at": "2027-01-01T00:00:00Z",
                       "created_at": "2026-10-03T00:00:00Z" },
             "certificate": "leaf", "chain": "issuer", "trust_anchor": "ca",
             "honez_id": ZID,
             "namespace": PROJECT,
-            "honez_config": format!("{{ connect: {{ endpoints: [\"tls/{ROUTER_HOST}:7447\"] }} }}"),
-        }));
-    });
-    let dir = enrollable_dir(&server);
+            "honez_config": "{ mode: \"router\" }",
+        });
+        if let Some(endpoints) = endpoints {
+            answer["endpoints"] = endpoints;
+        }
+        server.mock(|when, then| {
+            when.method(POST).path(PEERS_PATH);
+            then.status(201).json_body(answer);
+        });
+        let dir = enrollable_dir(&server);
 
-    let err = enroll_in(&server, &dir, false).expect_err("no address");
-    assert!(err.to_string().contains("address"), "{err}");
-    assert!(enrollment::load(&dirs(&dir)).unwrap().is_none());
+        let err = enroll_in(&server, &dir, false).expect_err(reason);
+        assert!(err.to_string().contains(reason), "{err}");
+        assert!(!dirs(&dir).peer_dir().exists(), "{reason}");
+    }
 }
 
 // ─── unenroll ────────────────────────────────────────────────────────────
@@ -2118,7 +2131,7 @@ fn peers_default_to_the_enrolled_project() {
 fn router_body(phase: &str, first_peer_status: &str) -> serde_json::Value {
     json!({
         "phase": phase, "desired_state": "running", "can_manage_infra": true,
-        "address": { "host": ROUTER_HOST, "port": 7447 },
+        "endpoints": test_support::router_endpoints(),
         "size": "micro", "entitled_sizes": ["micro"],
         "pending_changes": true,
         "pending_change_entries": [ { "kind": "peer",
@@ -2132,6 +2145,7 @@ fn router_body(phase: &str, first_peer_status: &str) -> serde_json::Value {
 fn router_after_a_peer_removal() -> serde_json::Value {
     json!({
         "phase": "running", "desired_state": "running", "can_manage_infra": true,
+        "endpoints": test_support::router_endpoints(),
         "size": "micro", "entitled_sizes": ["micro"], "pending_changes": true,
         "pending_change_entries": [], "peers": []
     })

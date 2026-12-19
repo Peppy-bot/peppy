@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::error::{Error, Result};
 use daemon_config::fs_perms::restrict_file;
@@ -21,9 +21,15 @@ pub(crate) trait Versioned {
     /// What the user does when the document at `path` cannot be read, so that
     /// a command writes it anew.
     fn remedy(path: &Path) -> String;
+}
 
-    /// The version the file carries; `0` when it carries none.
-    fn version(&self) -> u32;
+/// The version a file carries, `0` when it carries none. It is read before the
+/// rest of the document, so a file of another version is refused for its
+/// version and not for a member that this version adds.
+#[derive(Deserialize)]
+struct CarriedVersion {
+    #[serde(default)]
+    version: u32,
 }
 
 /// Reads the document at `path`. `Ok(None)` when the file is absent. An error
@@ -35,24 +41,30 @@ pub(crate) fn load<T: DeserializeOwned + Versioned>(path: &Path) -> Result<Optio
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::Io(e)),
     };
-    let document: T = json5::from_str(&content).map_err(|e| {
+    let CarriedVersion { version } = parse::<T, _>(path, &content)?;
+    if version != T::VERSION {
+        return Err(Error::Auth(format!(
+            "{} file {} is an unsupported format (v{}, expected v{}); {}",
+            T::WHAT,
+            path.display(),
+            version,
+            T::VERSION,
+            T::remedy(path)
+        )));
+    }
+    parse::<T, T>(path, &content).map(Some)
+}
+
+/// Parses `content`, the file of a document `T` at `path`, as `Parsed`. The
+/// message of a failure names the remedy of `T`.
+fn parse<T: Versioned, Parsed: DeserializeOwned>(path: &Path, content: &str) -> Result<Parsed> {
+    json5::from_str(content).map_err(|e| {
         Error::Auth(format!(
             "failed to parse {}: {e}; {}",
             path.display(),
             T::remedy(path)
         ))
-    })?;
-    if document.version() != T::VERSION {
-        return Err(Error::Auth(format!(
-            "{} file {} is an unsupported format (v{}, expected v{}); {}",
-            T::WHAT,
-            path.display(),
-            document.version(),
-            T::VERSION,
-            T::remedy(path)
-        )));
-    }
-    Ok(Some(document))
+    })
 }
 
 /// Writes `document` to `path` atomically and owner-only, as [`publish`] does.

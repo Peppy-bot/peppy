@@ -235,8 +235,8 @@ impl ServeCommandBuilder {
     }
 
     /// Builds the managed honez router: standalone under a per-boot id when
-    /// not enrolled; under the platform-minted id, dialing the project's cloud
-    /// router over mutual TLS, when enrolled. Records the router for
+    /// not enrolled; under the platform-minted id, dialing every endpoint of
+    /// the project's cloud router over mutual TLS, when enrolled. Records the router for
     /// [`Self::build`] to arm the federation task and the control socket.
     fn managed_router_adapter(
         &mut self,
@@ -254,11 +254,10 @@ impl ServeCommandBuilder {
                          enroll --replace` mints a new one"
                     );
                 }
-                let (locator, tls) = enrollment.federation_target();
                 (
                     enrollment.document.honez_id.clone(),
-                    vec![locator],
-                    Some(tls),
+                    enrollment.document.endpoints.locators(),
+                    Some(enrollment.federation_tls()),
                 )
             }
             None => (RouterId::generate(), Vec::new(), None),
@@ -754,7 +753,10 @@ mod tests {
             .blocking_lock()
             .router_links_probe()
             .expect("an enrolled router dials the cloud router");
-        assert_eq!(probe.endpoints(), ["tls/rtr-p.example:7447"]);
+        assert_eq!(
+            probe.endpoints(),
+            ["tls/rtr-a-p.example:7447", "tls/rtr-b-p.example:7447"]
+        );
     }
 
     /// An operator-run router: the federation is the operator's, and the peer

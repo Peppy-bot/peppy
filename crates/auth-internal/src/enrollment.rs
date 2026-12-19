@@ -23,6 +23,7 @@
 //! version, an id honez would refuse, a missing key file, or a leaf that is not
 //! a certificate fails the load rather than reaching a router.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use config::namespace::Namespace;
@@ -39,7 +40,7 @@ use daemon_config::fs_perms::restrict_dir;
 /// On-disk schema version of `enrollment.json5`. There is one reader, for
 /// this version. A file of another version is rejected by [`load`], and the
 /// machine enrolls again.
-pub const ENROLLMENT_VERSION: u32 = 1;
+pub const ENROLLMENT_VERSION: u32 = 2;
 const ENROLLMENT_FILE: &str = "enrollment.json5";
 const PEER_KEY_FILE: &str = "peer.key";
 pub const PEER_CERTIFICATE_FILE: &str = "peer.crt";
@@ -47,12 +48,12 @@ const TRUST_ANCHOR_FILE: &str = "ca.crt";
 const CHAIN_FILE: &str = "chain.crt";
 const PLATFORM_HONEZ_CONFIG_FILE: &str = "honezd.platform.json5";
 
-/// Where the enrolled machine's router dials: the project's cloud router.
+/// Where one instance of the project's cloud router answers.
 ///
 /// Constructed only through [`RouterEndpoint::parse`], which runs the pair
 /// through pmi's locator parser, the single source of what a `tls/` endpoint
 /// may look like, so [`RouterEndpoint::locator`] can never fail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "RawRouterEndpoint", into = "RawRouterEndpoint")]
 pub struct RouterEndpoint {
     host: String,
@@ -108,12 +109,57 @@ impl From<RouterEndpoint> for RawRouterEndpoint {
     }
 }
 
+/// Where the enrolled machine's router dials: every instance of the project's
+/// cloud router, in the order the platform lists them. Never empty, because a
+/// router with nothing to dial would run apart from the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<RouterEndpoint>", into = "Vec<RouterEndpoint>")]
+pub struct RouterEndpoints(Vec<RouterEndpoint>);
+
+impl RouterEndpoints {
+    pub fn parse(endpoints: Vec<RouterEndpoint>) -> Result<Self> {
+        if endpoints.is_empty() {
+            return Err(Error::Auth(
+                "the list of router endpoints is empty".to_string(),
+            ));
+        }
+        Ok(Self(endpoints))
+    }
+
+    pub fn as_slice(&self) -> &[RouterEndpoint] {
+        &self.0
+    }
+
+    /// The locator of each endpoint, for the router's `connect` block.
+    pub fn locators(&self) -> Vec<String> {
+        self.0.iter().map(RouterEndpoint::locator).collect()
+    }
+
+    /// Whether `other` lists the same endpoints, in any order: the router
+    /// dials all of them, so the order changes nothing for it.
+    fn same_as(&self, other: &Self) -> bool {
+        self.0.iter().collect::<BTreeSet<_>>() == other.0.iter().collect::<BTreeSet<_>>()
+    }
+}
+
+impl TryFrom<Vec<RouterEndpoint>> for RouterEndpoints {
+    type Error = Error;
+
+    fn try_from(endpoints: Vec<RouterEndpoint>) -> Result<Self> {
+        Self::parse(endpoints)
+    }
+}
+
+impl From<RouterEndpoints> for Vec<RouterEndpoint> {
+    fn from(endpoints: RouterEndpoints) -> Self {
+        endpoints.0
+    }
+}
+
 /// The persisted enrollment record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentDocument {
-    /// Schema version (see [`ENROLLMENT_VERSION`]). Defaults to `0` when absent
-    /// so an unversioned file is rejected rather than half-interpreted.
-    #[serde(default)]
+    /// Schema version (see [`ENROLLMENT_VERSION`]).
     pub version: u32,
     /// The platform API the peer was enrolled against.
     pub api_url: String,
@@ -130,7 +176,8 @@ pub struct EnrollmentDocument {
     /// The project's routing namespace, applied to every application session
     /// the daemon and its nodes open.
     pub namespace: Namespace,
-    pub router: RouterEndpoint,
+    /// Where the project's cloud router answers.
+    pub endpoints: RouterEndpoints,
     /// When this machine enrolled, unix seconds.
     pub enrolled_at: i64,
 }
@@ -185,10 +232,6 @@ impl Versioned for EnrollmentDocument {
     fn remedy(path: &Path) -> String {
         remedy_in(path.parent().unwrap_or(path))
     }
-
-    fn version(&self) -> u32 {
-        self.version
-    }
 }
 
 /// A loaded enrollment: the document, the validity of the leaf, and the
@@ -207,18 +250,15 @@ pub struct Enrollment {
 }
 
 impl Enrollment {
-    /// The upstream the daemon's router federates to: the cloud router's
-    /// locator and the mutual-TLS material to dial it with.
-    pub fn federation_target(&self) -> (String, TlsConfig) {
-        (
-            self.document.router.locator(),
-            TlsConfig::mtls_client(
-                self.trust_anchor.clone(),
-                ConnectIdentity {
-                    certificate: self.peer_certificate.clone(),
-                    private_key: self.peer_key.clone(),
-                },
-            ),
+    /// The mutual-TLS material the daemon's router dials each endpoint of the
+    /// cloud router with.
+    pub fn federation_tls(&self) -> TlsConfig {
+        TlsConfig::mtls_client(
+            self.trust_anchor.clone(),
+            ConnectIdentity {
+                certificate: self.peer_certificate.clone(),
+                private_key: self.peer_key.clone(),
+            },
         )
     }
 }
@@ -259,7 +299,7 @@ impl IssuedMaterial {
             peer_name: enrolled.peer.name.clone(),
             honez_id: enrolled.honez_id.clone(),
             namespace: enrolled.namespace.clone(),
-            router: enrolled.address.clone(),
+            endpoints: enrolled.endpoints.clone(),
             enrolled_at,
         };
         Self::with_document(document, enrolled)
@@ -267,14 +307,18 @@ impl IssuedMaterial {
 
     /// The material of a renewal of `enrolled`, from the platform's answer. A
     /// renewal gives a new leaf to the same peer: an answer that names a
-    /// different peer, honez id, namespace or router address is refused,
-    /// because the running daemon cannot take any of them without a restart.
+    /// different peer, honez id, namespace or set of router endpoints is
+    /// refused, because the running daemon cannot take any of them without a
+    /// restart.
     pub fn for_renewal(enrolled: &EnrollmentDocument, renewed: RouterPeerEnrolled) -> Result<Self> {
         let differences = [
             ("peer id", renewed.peer.id != enrolled.peer_id),
             ("honez id", renewed.honez_id != enrolled.honez_id),
             ("namespace", renewed.namespace != enrolled.namespace),
-            ("router address", renewed.address != enrolled.router),
+            (
+                "set of router endpoints",
+                !renewed.endpoints.same_as(&enrolled.endpoints),
+            ),
         ];
         if let Some((member, _)) = differences.iter().find(|(_, differs)| *differs) {
             return Err(Error::Auth(format!(
@@ -491,9 +535,10 @@ mod tests {
     use super::*;
     use crate::client::PeerStatus;
     use crate::storage::secret;
-    use crate::test_support::{EXPIRES_AT, ISSUED_AT, PROJECT, ZID, leaf_pem, router_peer};
+    use crate::test_support::{
+        EXPIRES_AT, ISSUED_AT, PROJECT, ROUTER_HOSTS, ZID, leaf_pem, router_endpoints, router_peer,
+    };
 
-    const ROUTER_HOST: &str = "rtr-p.us-east-1.robocloud.dev.peppy.bot";
     const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----\n";
     const DAY: i64 = 24 * 60 * 60;
 
@@ -501,12 +546,17 @@ mod tests {
         format!("-----BEGIN CERTIFICATE-----\n{label}\n-----END CERTIFICATE-----\n")
     }
 
+    fn endpoints(hosts: &[&str]) -> RouterEndpoints {
+        let endpoint = |host: &&str| RouterEndpoint::parse(host, 7447).unwrap();
+        RouterEndpoints::parse(hosts.iter().map(endpoint).collect()).unwrap()
+    }
+
     /// The answer to an enrollment: a leaf valid from [`ISSUED_AT`] to
     /// [`EXPIRES_AT`].
     fn enrolled() -> RouterPeerEnrolled {
         RouterPeerEnrolled {
             peer: router_peer("peer-1", "robot-7", PeerStatus::Unknown),
-            address: RouterEndpoint::parse(ROUTER_HOST, 7447).unwrap(),
+            endpoints: router_endpoints(),
             certificate: leaf_pem(ISSUED_AT, EXPIRES_AT),
             chain: certificate("issuer"),
             trust_anchor: certificate("ca"),
@@ -553,11 +603,10 @@ mod tests {
         assert_eq!(doc.peer_name, "robot-7");
         assert_eq!(doc.honez_id.as_str(), ZID);
         assert_eq!(doc.namespace.as_str(), PROJECT);
-        assert_eq!(doc.router.host(), ROUTER_HOST);
-        assert_eq!(doc.router.port(), 7447);
         assert_eq!(
-            doc.router.locator(),
-            "tls/rtr-p.us-east-1.robocloud.dev.peppy.bot:7447"
+            doc.endpoints.locators(),
+            ["tls/rtr-a-p.example:7447", "tls/rtr-b-p.example:7447"],
+            "every endpoint, in the order of the answer"
         );
         assert_eq!(doc.enrolled_at, ISSUED_AT);
         assert_eq!(
@@ -627,7 +676,7 @@ mod tests {
     fn a_renewal_answer_with_a_different_identity_is_refused() {
         let enrolled = bundle().issued.document;
         type Change = fn(&mut RouterPeerEnrolled);
-        let cases: [(&str, Change); 4] = [
+        let cases: [(&str, Change); 5] = [
             ("peer id", |answer| answer.peer.id = "peer-2".into()),
             ("honez id", |answer| {
                 answer.honez_id = RouterId::parse("7f3a9c1e").unwrap();
@@ -636,8 +685,11 @@ mod tests {
                 answer.namespace =
                     Namespace::parse("11111111-e29b-41d4-a716-446655440000").unwrap();
             }),
-            ("router address", |answer| {
-                answer.address = RouterEndpoint::parse("rtr-other.example", 7447).unwrap();
+            ("set of router endpoints", |answer| {
+                answer.endpoints = endpoints(&[ROUTER_HOSTS[0], "rtr-other.example"]);
+            }),
+            ("set of router endpoints", |answer| {
+                answer.endpoints = endpoints(&ROUTER_HOSTS[..1]);
             }),
         ];
         for (member, change) in cases {
@@ -649,6 +701,19 @@ mod tests {
             assert!(err.contains(&format!("a different {member}")), "{err}");
             assert!(err.contains("peppy platform enroll --replace"), "{err}");
         }
+    }
+
+    /// The router dials every endpoint, so an answer that lists the same ones
+    /// in another order changes nothing for it.
+    #[test]
+    fn a_renewal_answer_with_the_endpoints_in_another_order_is_accepted() {
+        let enrolled = bundle().issued.document;
+        let mut answer = renewed();
+        answer.endpoints = endpoints(&[ROUTER_HOSTS[1], ROUTER_HOSTS[0]]);
+
+        let issued = IssuedMaterial::for_renewal(&enrolled, answer).expect("the same endpoints");
+
+        assert_eq!(issued.document, enrolled);
     }
 
     #[test]
@@ -707,8 +772,7 @@ mod tests {
             }
         );
 
-        let (locator, tls) = loaded.federation_target();
-        assert_eq!(locator, "tls/rtr-p.us-east-1.robocloud.dev.peppy.bot:7447");
+        let tls = loaded.federation_tls();
         assert_eq!(tls.root_ca_certificate, Some(loaded.trust_anchor.clone()));
         assert_eq!(
             tls.connect_identity,
@@ -887,12 +951,12 @@ mod tests {
         assert_ne!(without_router_id, good, "the document names its honez_id");
 
         for (label, content) in [
-            ("version", good.replace("version: 1", "version: 2")),
-            ("unversioned", good.replace("version: 1,", "")),
+            ("version", good.replace("version: 2", "version: 3")),
+            ("unversioned", good.replace("version: 2,", "")),
             ("leading-zero zid", good.replace(ZID, "0abc")),
             ("uppercase zid", good.replace(ZID, "ABC")),
             ("namespace", good.replace(PROJECT, "**")),
-            ("host", good.replace(ROUTER_HOST, "")),
+            ("host", good.replace(ROUTER_HOSTS[0], "")),
             ("syntax", "{ not json5".to_string()),
             ("no honez_id", without_router_id),
         ] {
@@ -912,6 +976,34 @@ mod tests {
         std::fs::remove_file(dirs.peer_dir().join(PEER_KEY_FILE)).unwrap();
         let err = load(&dirs).expect_err("missing key");
         assert!(err.to_string().contains(PEER_KEY_FILE), "{err}");
+    }
+
+    /// The file of a machine that enrolled with version 1, which holds one
+    /// router address, is refused for its version, with the steps to enroll
+    /// again, and not for the endpoints it does not have.
+    #[test]
+    fn an_enrollment_of_version_1_is_refused_for_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = PeppyDirs::new(dir.path());
+        save(&dirs, &bundle()).unwrap();
+        std::fs::write(
+            dirs.peer_dir().join(ENROLLMENT_FILE),
+            format!(
+                r#"{{ version: 1, api_url: "https://api.example", workspace_id: "ws-1",
+                     project_id: "{PROJECT}", peer_id: "peer-1", peer_name: "robot-7",
+                     honez_id: "{ZID}", namespace: "{PROJECT}",
+                     router: {{ host: "rtr-p.example", port: 7447 }}, enrolled_at: 1 }}"#
+            ),
+        )
+        .unwrap();
+
+        let err = load(&dirs).expect_err("version 1").to_string();
+
+        assert!(
+            err.contains("unsupported format (v1, expected v2)"),
+            "{err}"
+        );
+        assert!(err.contains(&unreadable_remedy(&dirs)), "{err}");
     }
 
     /// A leaf file that cannot be read as text fails the load like a leaf
@@ -943,5 +1035,23 @@ mod tests {
         let endpoint: RouterEndpoint =
             serde_json::from_str(r#"{"host":"rtr.example","port":7447}"#).unwrap();
         assert_eq!(endpoint.locator(), "tls/rtr.example:7447");
+    }
+
+    #[test]
+    fn a_list_of_router_endpoints_is_never_empty_and_keeps_its_order() {
+        let err = serde_json::from_str::<RouterEndpoints>("[]").unwrap_err();
+        assert!(err.to_string().contains("endpoints is empty"), "{err}");
+        serde_json::from_str::<RouterEndpoints>(
+            r#"[{"host":"b.example","port":7447},{"host":"","port":7447}]"#,
+        )
+        .expect_err("one invalid entry refuses the list");
+
+        let json = r#"[{"host":"b.example","port":7447},{"host":"a.example","port":7448}]"#;
+        let endpoints: RouterEndpoints = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            endpoints.locators(),
+            ["tls/b.example:7447", "tls/a.example:7448"]
+        );
+        assert_eq!(serde_json::to_string(&endpoints).unwrap(), json);
     }
 }

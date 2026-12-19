@@ -103,10 +103,10 @@ fn credential_for(
 mod tests {
     use super::*;
     use crate::client::PeerStatus;
-    use crate::enrollment::{
-        CertificateValidity, EnrollmentBundle, PEER_CERTIFICATE_FILE, RouterEndpoint,
+    use crate::enrollment::{CertificateValidity, EnrollmentBundle, PEER_CERTIFICATE_FILE};
+    use crate::test_support::{
+        EXPIRES_AT, ISSUED_AT, PROJECT, ZID, leaf, leaf_pem, router_endpoints, router_peer,
     };
-    use crate::test_support::{EXPIRES_AT, ISSUED_AT, PROJECT, ZID, leaf, leaf_pem, router_peer};
     use config::namespace::Namespace;
     use pmi::RouterId;
     use std::assert_matches;
@@ -116,7 +116,7 @@ mod tests {
     fn answer(peer_id: &str, leaf: &str) -> RouterPeerEnrolled {
         RouterPeerEnrolled {
             peer: router_peer(peer_id, "robot-7", PeerStatus::Unknown),
-            address: RouterEndpoint::parse("rtr-p.example", 7447).unwrap(),
+            endpoints: router_endpoints(),
             certificate: leaf.into(),
             chain: "chain".into(),
             trust_anchor: "ca".into(),

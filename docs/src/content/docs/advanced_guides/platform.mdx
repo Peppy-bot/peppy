@@ -8,8 +8,8 @@ sidebar:
 `peppy platform` connects this machine to the Peppy platform. **Signing in**
 gives the CLI a session for the platform API. **Enrolling** joins this machine
 to a project's cloud messaging router: the CLI mints a private key and a
-certificate signing request, the platform signs it, and the daemon dials the
-project's router with that certificate from then on. `peppy platform login`
+certificate signing request, the platform signs it, and the daemon dials every
+endpoint of the project's router with that certificate from then on. `peppy platform login`
 does both, one after the other: it signs you in, then enrolls this machine in
 the project you select, unless you decline. `peppy platform enroll` enrolls a
 machine that already has a session.
@@ -121,7 +121,7 @@ and the enrollment follows:
 ✔ Project of Robotics lab to enroll this machine in: Field
 Enrolling cn-faithful-hare in project Field (ef2288ee-81d8-402e-922b-dbe4a4edbf25) in workspace Robotics lab.
 The platform signed the peer certificate. It expires on 2027-01-01, and the daemon renews it from 2026-12-02, while this machine has a session.
-Router link verified (tls/rtr-p.us-east-1.robocloud.dev.peppy.bot:7447).
+Router link verified (tls/rtr-a-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447, tls/rtr-b-ef2288ee-81d8-402e-922b-dbe4a4edbf25.us-east-1.robocloud.dev.peppy.bot:7447).
 ```
 
 `--no-enroll` signs in only. A machine that is enrolled already keeps its
@@ -244,8 +244,8 @@ What happens:
 2. It mints a P-256 key pair and a certificate signing request whose only
    subject is the peer name. The private key never leaves the machine.
 3. It posts the request to the project's `router/peers` endpoint. The platform
-   signs it and answers with the certificate, the project CA, the address of
-   the project router, the routing namespace (the project id), and the honez
+   signs it and answers with the certificate, the project CA, the
+   [endpoints](#router-endpoints) of the project router, the routing namespace (the project id), and the honez
    identity the daemon's router must run under.
 4. It writes the enrollment bundle under `~/.peppy/conf/peer/`:
    `enrollment.json5` (the record), `peer.key` (the private key, owner-only),
@@ -258,8 +258,10 @@ What happens:
    The daemon's router identity and session namespace cannot change while
    live, so the daemon restarts its generation under the new identity and the
    CLI waits for it to come back. A second poke then verifies the mutual-TLS
-   link to the cloud router with a real handshake; a link that does not
-   validate is reported with its reason, and the enrollment is kept.
+   link with a real handshake to each endpoint of the cloud router. One
+   endpoint that validates is enough, and the command names each one that does
+   not. When none validates, the command fails with the reasons, and the
+   enrollment is kept.
 
 The restart wipes the running node stack. When a daemon is running with user
 nodes on a terminal, the command asks for confirmation first; `--yes` skips
@@ -279,6 +281,19 @@ reason. Two refusals come with a remedy:
   `pending_restart` is a slot that a restart frees.
 - **The platform could not sign the certificate in time.** The command prints
   the delay the platform asks for. Run it again after that delay.
+
+### Router endpoints
+
+A project's cloud router runs as two instances, and each one has its own
+endpoint, a host and a port. `enrollment.json5` holds both, and the daemon's
+router keeps a link to each. When one instance is down, the machine stays on
+the network through the other one, and the router dials the missing instance
+until it answers. Allow outgoing TCP connections to both endpoints in a
+firewall; `peppy platform status` lists them.
+
+A renewal of the certificate keeps the endpoints. When the platform answers a
+renewal with different endpoints, the daemon refuses the answer and writes
+nothing, and the log names `peppy platform enroll --replace`.
 
 ### The local listener
 
@@ -355,18 +370,27 @@ authority.
 peppy platform status
 ```
 
-The report has these parts: the enrollment on disk (project, peer, router,
-certificate expiry and renewal, files), the daemon (running, under the enrolled
-identity, and whether a fresh handshake to the cloud router validates), the
-selection, and, when you are signed in, the platform's view (the router's
-phase, the changes that wait for a restart, and this peer's connection status). `peppy platform peers` lists
+The report has these parts: the enrollment on disk (project, peer, router
+endpoints, certificate expiry and renewal, files), the daemon (running, under the enrolled
+identity, and whether a fresh handshake to each endpoint of the cloud router
+validates), the selection, and, when you are signed in, the platform's view (the
+router's phase, the endpoints where it answers, the changes that wait for a restart, and this peer's connection status). `peppy platform peers` lists
 every peer of the project as the platform sees them, marking this machine.
 
 A peer reads `connected`, `pending_restart`, or "not reported by the platform".
 The last one is not a failure: the platform could not read the sessions of the
 router, so it has nothing to say about the peer. The daemon part of `status`
-answers from this machine: it makes a TLS handshake with the router and says
-if the link is good.
+answers from this machine: it makes a TLS handshake with each endpoint of the
+router. The link is verified when one of them validates, and each one that does
+not has its own line with the reason:
+
+```
+  link      : verified (tls/rtr-a-<project-id>.<router-domain>:7447)
+              no link through tls/rtr-b-<project-id>.<router-domain>:7447: <reason>
+```
+
+The platform part reads `does not serve` next to the phase while the router has
+no endpoint, for example when it is stopped.
 
 ## Unenrolling
 
@@ -380,7 +404,8 @@ session; a machine that cannot sign in can delete only its local enrollment
 with `--local-only` and have the peer removed from the web app. The same
 restart prompt and `--yes` bypass apply as for `enroll`.
 
-When the enrollment of this machine cannot be read, the daemon does not start,
+When the enrollment of this machine cannot be read, or its file is of a format
+that this release does not support, the daemon does not start,
 and `unenroll` and `enroll` stop, because each reads the enrollment first. The
 error then gives the steps of `unenroll` by hand: remove the peer of this
 machine on the router page of its project in the web app, delete

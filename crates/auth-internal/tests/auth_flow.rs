@@ -13,11 +13,11 @@ use secrecy::ExposeSecret;
 use serde_json::json;
 
 use auth::client::{PeerRemoval, PeerStatus, PlatformApi, RouterPhase};
-use auth::enrollment::{
-    self, CertificateValidity, EnrollmentBundle, IssuedMaterial, RouterEndpoint,
-};
+use auth::enrollment::{self, CertificateValidity, EnrollmentBundle, IssuedMaterial};
 use auth::storage::{self, Credentials, ProfileCreds};
-use auth::test_support::{EXPIRES_AT, ISSUED_AT, PROJECT, ROUTER_HOST, WORKSPACE, ZID, leaf_pem};
+use auth::test_support::{
+    EXPIRES_AT, ISSUED_AT, PROJECT, WORKSPACE, ZID, leaf_pem, router_endpoints,
+};
 use auth::{AuthError, ProblemKind};
 use auth::{http::HttpClient, renewal, resolver};
 use daemon_config::consts::PeppyDirs;
@@ -281,8 +281,8 @@ fn enrolling_a_peer_posts_the_csr_and_parses_the_material() {
             "trust_anchor": "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n",
             "honez_id": ZID,
             "namespace": PROJECT,
-            "address": { "host": ROUTER_HOST, "port": 7447 },
-            "honez_config": "{ connect: { endpoints: [\"tls/rtr-p.example:7447\"] } }",
+            "endpoints": router_endpoints(),
+            "honez_config": "{ connect: { endpoints: [\"tls/rtr-a-p.example:7447\", \"tls/rtr-b-p.example:7447\"] } }",
         }));
     });
     let (_dir, mut api) = seeded_api(&server);
@@ -301,7 +301,7 @@ fn enrolling_a_peer_posts_the_csr_and_parses_the_material() {
         "2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5"
     );
     assert_eq!(enrolled.namespace.as_str(), PROJECT);
-    assert_eq!(enrolled.address.locator(), "tls/rtr-p.example:7447");
+    assert_eq!(enrolled.endpoints, router_endpoints());
     assert!(enrolled.certificate.contains("leaf"));
 }
 
@@ -367,6 +367,7 @@ fn a_refusal_carries_the_retry_after_delay() {
 fn router_status_body(phase: &str) -> serde_json::Value {
     json!({
         "phase": phase, "desired_state": "running", "can_manage_infra": true,
+        "endpoints": [],
         "size": "micro", "entitled_sizes": ["micro"],
         "pending_changes": true,
         "pending_change_entries": [ { "kind": "peer",
@@ -444,7 +445,7 @@ fn peers_and_router_status_parse_the_contract() {
         when.method(GET).path(router_path(""));
         then.status(200).json_body(json!({
             "phase": "running", "desired_state": "running", "can_manage_infra": true,
-            "address": { "host": ROUTER_HOST, "port": 7447 },
+            "endpoints": router_endpoints(),
             "size": "micro", "entitled_sizes": ["micro"],
             "pending_changes": false, "pending_change_entries": [],
             "peers": [ { "id": "peer-1", "status": "connected",
@@ -463,10 +464,7 @@ fn peers_and_router_status_parse_the_contract() {
 
     let router = api.router_status(WORKSPACE, PROJECT).expect("router");
     assert_eq!(router.phase, RouterPhase::Running);
-    assert_eq!(
-        router.address,
-        Some(RouterEndpoint::parse("rtr-p.example", 7447).unwrap())
-    );
+    assert_eq!(router.endpoints, Vec::from(router_endpoints()));
     assert_eq!(router.peers[0].id, "peer-1");
     assert!(!router.pending_changes);
 }
@@ -478,6 +476,7 @@ fn removing_a_peer_is_staged_and_a_missing_peer_is_already_removed() {
         when.method(DELETE).path(router_path("/peers/peer-1"));
         then.status(202).json_body(json!({
             "phase": "running", "desired_state": "running", "can_manage_infra": true,
+            "endpoints": router_endpoints(),
             "size": "micro", "entitled_sizes": ["micro"],
             "pending_changes": true,
             "pending_change_entries": [ { "kind": "peer_removed",
@@ -516,7 +515,7 @@ fn peer_material(leaf: &str) -> serde_json::Value {
         "peer": { "id": "peer-1", "name": "robot-7", "certificate_cn": "robot-7",
                   "status": "connected", "certificate_expires_at": "2027-01-01T00:00:00Z",
                   "created_at": "2026-10-03T00:00:00Z" },
-        "address": { "host": ROUTER_HOST, "port": 7447 },
+        "endpoints": router_endpoints(),
         "certificate": leaf,
         "chain": "chain",
         "trust_anchor": "ca",
@@ -593,14 +592,53 @@ fn a_renewal_posts_no_body_and_writes_the_new_leaf() {
     );
     assert_eq!(renewed.document.enrolled_at, ISSUED_AT);
     assert_eq!(renewed.document.honez_id.as_str(), ZID);
-    assert_eq!(
-        renewed.document.router,
-        RouterEndpoint::parse("rtr-p.example", 7447).unwrap()
-    );
+    assert_eq!(renewed.document.endpoints, router_endpoints());
     assert_eq!(leaf_on_disk(&dirs), second_leaf);
     let on_disk = enrollment::load(&dirs).unwrap().expect("enrolled");
     assert_eq!(on_disk, renewed);
     assert_eq!(std::fs::read_to_string(&on_disk.peer_key).unwrap(), "key");
+}
+
+/// A renewal answer whose endpoints are absent, empty, invalid or different
+/// is refused, and every file of the enrollment stays as it is.
+#[test]
+fn a_renewal_with_unusable_endpoints_writes_nothing() {
+    let endpoint = |host: &str| json!({ "host": host, "port": 7447 });
+    for (label, endpoints, reason) in [
+        ("absent", None, "endpoints"),
+        ("empty", Some(json!([])), "endpoints is empty"),
+        (
+            "invalid",
+            Some(json!([endpoint("rtr-a-p.example"), endpoint("")])),
+            "invalid router endpoint",
+        ),
+        (
+            "different",
+            Some(json!([endpoint("rtr-other.example")])),
+            "peppy platform enroll --replace",
+        ),
+    ] {
+        let server = MockServer::start();
+        let mut answer = peer_material(&leaf_pem(ISSUED_AT + DAY, EXPIRES_AT + DAY));
+        let members = answer.as_object_mut().expect("an object");
+        members.remove("endpoints");
+        if let Some(endpoints) = endpoints {
+            members.insert("endpoints".to_string(), endpoints);
+        }
+        server.mock(|when, then| {
+            when.method(POST).path(router_path("/peers/peer-1/renew"));
+            then.status(200).json_body(answer);
+        });
+        let session = seeded_creds(&server, storage::now_unix() + 3600);
+        let (_dir, dirs, first_leaf) = enrolled_machine(&server.base_url(), Some(session));
+        let before = enrollment::load(&dirs).unwrap();
+
+        let err = renewal::renew(&dirs, &HttpClient::new()).expect_err(label);
+
+        assert!(err.to_string().contains(reason), "{label}: {err}");
+        assert_eq!(leaf_on_disk(&dirs), first_leaf, "{label}");
+        assert_eq!(enrollment::load(&dirs).unwrap(), before, "{label}");
+    }
 }
 
 #[test]

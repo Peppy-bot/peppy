@@ -491,8 +491,11 @@ fn poll_until_back_under(
 /// outcome returns an actionable [`Error::Auth`] (the enrollment is kept).
 fn report_enroll(outcome: PokeOutcome) -> Result<()> {
     match outcome {
-        PokeOutcome::Applied(Some(locator)) => {
-            println!("Router link verified ({locator}).");
+        PokeOutcome::Applied(Some(link)) => {
+            println!("Router link verified ({}).", link.verified.join(", "));
+            for endpoint in &link.failed {
+                println!("Note: {endpoint}. The router keeps retrying.");
+            }
             Ok(())
         }
         PokeOutcome::Pinned => {
@@ -540,8 +543,11 @@ fn report_enroll(outcome: PokeOutcome) -> Result<()> {
 fn report_unenroll(outcome: PokeOutcome) {
     match outcome {
         PokeOutcome::Applied(None) => println!("The daemon runs standalone again."),
-        PokeOutcome::Applied(Some(locator)) => {
-            println!("Note: the daemon still reports a project link ({locator}).");
+        PokeOutcome::Applied(Some(link)) => {
+            println!(
+                "Note: the daemon still reports a project link ({}).",
+                link.verified.join(", ")
+            );
         }
         PokeOutcome::Pinned => println!("{PINNED_NOTE}"),
         PokeOutcome::Unreachable(msg) | PokeOutcome::DaemonError(msg) => {
@@ -774,7 +780,7 @@ mod tests {
     use core_node_api::{
         InstanceState, NodeStage, SerializedInstance, SerializedNode, SerializedNodeGraph,
     };
-    use daemon::control::PokeOutcome;
+    use daemon::control::{FailedEndpoint, PokeOutcome, VerifiedLink};
     use daemon::state::DaemonState;
     use daemon_config::consts::PeppyDirs;
     use daemon_config::peppy_config::{
@@ -980,10 +986,20 @@ mod tests {
         assert!(stack_has_user_nodes(&graph));
     }
 
+    fn link_through_one_endpoint() -> VerifiedLink {
+        VerifiedLink {
+            verified: vec!["tls/rtr-a:7447".to_string()],
+            failed: vec![FailedEndpoint {
+                locator: "tls/rtr-b:7447".to_string(),
+                reason: "refused".to_string(),
+            }],
+        }
+    }
+
     #[test]
     fn enroll_is_ok_for_a_verified_link_a_pinned_router_and_no_daemon() {
         for outcome in [
-            PokeOutcome::Applied(Some("tls/rtr:7447".to_string())),
+            PokeOutcome::Applied(Some(link_through_one_endpoint())),
             PokeOutcome::Pinned,
             PokeOutcome::DaemonNotRunning,
         ] {
@@ -1025,7 +1041,7 @@ mod tests {
     fn unenroll_is_always_best_effort() {
         for outcome in [
             PokeOutcome::Applied(None),
-            PokeOutcome::Applied(Some("tls/rtr:7447".to_string())),
+            PokeOutcome::Applied(Some(link_through_one_endpoint())),
             PokeOutcome::Pinned,
             PokeOutcome::Unreachable("x".to_string()),
             PokeOutcome::DaemonError("y".to_string()),

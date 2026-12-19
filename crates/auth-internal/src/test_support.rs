@@ -8,7 +8,7 @@ use daemon_config::consts::PeppyDirs;
 use crate::client::{PeerStatus, RouterPeer};
 use crate::enrollment::{
     CertificateValidity, ENROLLMENT_VERSION, Enrollment, EnrollmentBundle, EnrollmentDocument,
-    IssuedMaterial, RouterEndpoint, save,
+    IssuedMaterial, RouterEndpoint, RouterEndpoints, save,
 };
 use crate::error::{Problem, ProblemKind};
 use crate::selection::{Named, PlatformSelection, SELECTION_VERSION};
@@ -19,9 +19,16 @@ pub const PROJECT: &str = "550e8400-e29b-41d4-a716-446655440000";
 pub const PEER_ID: &str = "peer-1";
 pub const PEER_NAME: &str = "robot-7";
 pub const ZID: &str = "2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5";
-pub const ROUTER_HOST: &str = "rtr-p.example";
+/// The hosts of the two instances of the router of [`PROJECT`].
+pub const ROUTER_HOSTS: [&str; 2] = ["rtr-a-p.example", "rtr-b-p.example"];
 pub const ISSUED_AT: i64 = 1_700_000_000;
 pub const EXPIRES_AT: i64 = 2_000_000_000;
+
+/// The endpoints at [`ROUTER_HOSTS`], port 7447.
+pub fn router_endpoints() -> RouterEndpoints {
+    let endpoint = |host| RouterEndpoint::parse(host, 7447).expect("a valid endpoint");
+    RouterEndpoints::parse(ROUTER_HOSTS.map(endpoint).to_vec()).expect("not empty")
+}
 
 /// The record of a machine enrolled in [`PROJECT`] as [`PEER_ID`], under
 /// [`ZID`].
@@ -35,7 +42,7 @@ pub fn enrollment_document() -> EnrollmentDocument {
         peer_name: PEER_NAME.into(),
         honez_id: pmi::RouterId::parse(ZID).expect("a valid router id"),
         namespace: config::namespace::Namespace::parse(PROJECT).expect("a valid namespace"),
-        router: RouterEndpoint::parse(ROUTER_HOST, 7447).expect("a valid endpoint"),
+        endpoints: router_endpoints(),
         enrolled_at: ISSUED_AT,
     }
 }

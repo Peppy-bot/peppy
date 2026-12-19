@@ -34,7 +34,7 @@ use crate::serve::{ServeAsyncCommand, ServeAsyncHandle};
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the daemon waits for the federation task to answer a poke. It
-/// covers the enrollment read and the TLS probe
+/// covers the enrollment read and the TLS probes, which run at the same time
 /// ([`super::router_federation::PROBE_TIMEOUT`]) with headroom, and is kept
 /// smaller than the client's read timeout ([`crate::control::POKE_READ_TIMEOUT`])
 /// so the daemon always replies a definite outcome before the client gives up
@@ -272,7 +272,7 @@ async fn write_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{FEDERATION_CONTROL_SOCK, PokeOutcome, poke_refederate};
+    use crate::control::{FEDERATION_CONTROL_SOCK, PokeOutcome, VerifiedLink, poke_refederate};
     use tokio::sync::mpsc;
 
     /// The daemon ack budget must cover the poke's TLS probe, and the client
@@ -317,12 +317,15 @@ mod tests {
         let socket = dir.path().join(FEDERATION_CONTROL_SOCK);
         let (trigger_tx, mut trigger_rx) = mpsc::channel::<RefederateRequest>(8);
 
+        let link = VerifiedLink {
+            verified: vec!["tls/cap-a:7447".to_string(), "tls/cap-b:7447".to_string()],
+            failed: Vec::new(),
+        };
+        let acked = link.clone();
         // Stand in for the federation loop: ack a canned applied outcome.
         let consumer = tokio::spawn(async move {
             if let Some(req) = trigger_rx.recv().await {
-                let _ = req
-                    .ack
-                    .send(FederationOutcome::Applied(Some("tls/cap:7443".to_string())));
+                let _ = req.ack.send(FederationOutcome::Applied(Some(acked)));
             }
         });
 
@@ -343,10 +346,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(
-            outcome,
-            PokeOutcome::Applied(Some("tls/cap:7443".to_string()))
-        );
+        assert_eq!(outcome, PokeOutcome::Applied(Some(link)));
 
         control.abort();
         consumer.abort();

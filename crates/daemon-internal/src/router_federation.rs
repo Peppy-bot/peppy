@@ -13,13 +13,15 @@
 //! and only then raises the restart, so the CLI always reads it.
 //!
 //! When nothing changed, a poke verifies the link instead: a real TLS
-//! handshake to the cloud router, presenting the enrolled certificate
-//! ([`pmi::probe_tls_reachable`]), so an expired leaf, an unknown issuer or an
-//! unreachable router is reported as [`FederationOutcome::Unreachable`] rather
-//! than as a silent reconnect loop. There is no timer and no HTTP here: the
-//! router holds its own link open (`reconnect: true`), and the certificate is
-//! kept valid by [`super::certificate_renewal`].
+//! handshake to each endpoint of the cloud router, presenting the enrolled
+//! certificate ([`pmi::probe_tls_reachable`]). The link is verified when one
+//! endpoint validates, and the outcome names each one that does not. When none
+//! does, an expired leaf, an unknown issuer or an unreachable router is
+//! reported as [`FederationOutcome::Unreachable`] rather than as a silent
+//! reconnect loop. There is no timer and no HTTP here: the router holds its
+//! own links open (`reconnect: true`), and the certificate is kept valid by [`super::certificate_renewal`].
 
+use crate::control::{FailedEndpoint, VerifiedLink};
 use crate::serve::{ServeAsyncCommand, ServeAsyncHandle};
 use auth::{AuthError, Enrollment, FederationIdentity};
 use daemon_config::consts::PeppyDirs;
@@ -30,7 +32,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-/// How long a poke waits for the cloud router's TLS handshake to validate.
+/// How long a poke waits for the TLS handshake of each endpoint of the cloud
+/// router to validate. The handshakes run at the same time, so this bounds all
+/// of them together.
 /// A healthy handshake is sub-second, so a tight bound keeps the whole poke
 /// inside the daemon's ack budget ([`super::federation_control`]'s
 /// `ACK_BUDGET`); an unreachable or firewalled router fails the probe within
@@ -98,19 +102,19 @@ fn real_prober() -> Prober {
 /// tell the user the daemon's federation state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FederationOutcome {
-    /// The router runs what the enrollment prescribes: `Some(locator)` dialing
-    /// the cloud router at `locator`, with the mutual-TLS link verified;
-    /// `None` not enrolled, so a standalone router under `local`.
-    Applied(Option<String>),
+    /// The router runs what the enrollment prescribes: `Some` dialing the
+    /// cloud router, with the mutual-TLS link verified through at least one
+    /// endpoint; `None` not enrolled, so a standalone router under `local`.
+    Applied(Option<VerifiedLink>),
     /// The managed router uses an operator-pinned `ZENOH_CONFIG`, so its
     /// federation belongs to the operator and was neither rendered nor probed.
     Pinned,
     /// The enrollment on disk could not be read (present but malformed, or
     /// missing its material), so nothing can be said about the link.
     Failed(String),
-    /// The router is enrolled, but the mutual-TLS link to the cloud router does
-    /// not validate: an expired leaf, an issuer the router does not trust, or
-    /// a router that is down or unreachable.
+    /// The router is enrolled, but the mutual-TLS link validates through no
+    /// endpoint of the cloud router: an expired leaf, an issuer the router does
+    /// not trust, or a router that is down or unreachable.
     Unreachable(String),
     /// The enrollment on disk prescribes a different identity (namespace or
     /// pinned id) than this generation booted under. Neither can change on a
@@ -274,32 +278,70 @@ async fn reconcile(
         ));
     }
 
-    let (locator, tls) = enrollment.federation_target();
-    let host = enrollment.document.router.host().to_string();
-    let port = enrollment.document.router.port();
-    match (deps.prober)(host, port, tls, PROBE_TIMEOUT).await {
-        Ok(()) => FederationOutcome::Applied(Some(locator)),
-        Err(reason) => {
-            warn!(
-                upstream = %locator, reason = %reason,
-                "router federation: the mutual-TLS link to the project's cloud router could not \
-                 be established; the router keeps retrying"
+    let link = probe_endpoints(&deps.prober, &enrollment).await;
+    for endpoint in &link.failed {
+        warn!(
+            upstream = %endpoint.locator, reason = %endpoint.reason,
+            "router federation: the mutual-TLS link to this endpoint of the project's cloud \
+             router could not be established; the router keeps retrying"
+        );
+    }
+    if link.verified.is_empty() {
+        let failures: Vec<String> = link.failed.iter().map(ToString::to_string).collect();
+        return FederationOutcome::Unreachable(failures.join("; "));
+    }
+    FederationOutcome::Applied(Some(link))
+}
+
+/// Probes every endpoint of `enrollment` at the same time, so that one that
+/// stalls does not use up the time of the others. The answer keeps the order
+/// of the enrollment.
+async fn probe_endpoints(prober: &Prober, enrollment: &Enrollment) -> VerifiedLink {
+    let tls = enrollment.federation_tls();
+    let probes = enrollment
+        .document
+        .endpoints
+        .as_slice()
+        .iter()
+        .map(|endpoint| {
+            let probe = prober(
+                endpoint.host().to_string(),
+                endpoint.port(),
+                tls.clone(),
+                PROBE_TIMEOUT,
             );
-            FederationOutcome::Unreachable(reason)
+            async move { (endpoint.locator(), probe.await) }
+        });
+    let mut link = VerifiedLink {
+        verified: Vec::new(),
+        failed: Vec::new(),
+    };
+    for (locator, result) in futures::future::join_all(probes).await {
+        match result {
+            Ok(()) => link.verified.push(locator),
+            Err(reason) => link.failed.push(FailedEndpoint { locator, reason }),
         }
     }
+    link
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use auth::enrollment::EnrollmentDocument;
-    use auth::test_support::{self, EXPIRES_AT, ZID};
+    use auth::test_support::{self, EXPIRES_AT, ROUTER_HOSTS, ZID};
     use pmi::RouterId;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const LOCATOR: &str = "tls/rtr-p.example:7447";
+    const LOCATORS: [&str; 2] = ["tls/rtr-a-p.example:7447", "tls/rtr-b-p.example:7447"];
+
+    fn fully_verified() -> FederationOutcome {
+        FederationOutcome::Applied(Some(VerifiedLink {
+            verified: LOCATORS.map(str::to_string).to_vec(),
+            failed: Vec::new(),
+        }))
+    }
 
     /// The enrollment under `zid`. The reader is injected, so nothing opens
     /// its material.
@@ -350,62 +392,113 @@ mod tests {
 
         let outcome = reconcile(&deps, &enrolled_generation(), false).await;
 
+        assert_eq!(outcome, fully_verified());
         assert_eq!(
-            outcome,
-            FederationOutcome::Applied(Some(LOCATOR.to_string()))
+            calls.load(Ordering::SeqCst),
+            2,
+            "each endpoint is probed once"
         );
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the link is probed once");
+    }
+
+    /// One endpoint that validates puts the machine on the network, whichever
+    /// it is, and the outcome names the other one with its reason.
+    #[tokio::test]
+    async fn one_failing_endpoint_keeps_the_link_verified_and_is_named() {
+        for (down, up) in [(0, 1), (1, 0)] {
+            let prober: Prober = Arc::new(move |host, _port, _tls, _timeout| -> ProbeFuture {
+                let result = if host == ROUTER_HOSTS[down] {
+                    Err("connection refused".to_string())
+                } else {
+                    Ok(())
+                };
+                Box::pin(async move { result })
+            });
+            let deps = FederationDeps { prober, ..deps() };
+
+            assert_eq!(
+                reconcile(&deps, &enrolled_generation(), false).await,
+                FederationOutcome::Applied(Some(VerifiedLink {
+                    verified: vec![LOCATORS[up].to_string()],
+                    failed: vec![FailedEndpoint {
+                        locator: LOCATORS[down].to_string(),
+                        reason: "connection refused".to_string(),
+                    }],
+                }))
+            );
+        }
+    }
+
+    /// The probes run at the same time: each one here ends only once both have
+    /// started, so probes in sequence would never end.
+    #[tokio::test]
+    async fn the_endpoints_are_probed_at_the_same_time() {
+        let both_started = Arc::new(tokio::sync::Barrier::new(2));
+        let prober: Prober = Arc::new(move |_host, _port, _tls, _timeout| -> ProbeFuture {
+            let both_started = Arc::clone(&both_started);
+            Box::pin(async move {
+                both_started.wait().await;
+                Ok(())
+            })
+        });
+        let deps = FederationDeps { prober, ..deps() };
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            reconcile(&deps, &enrolled_generation(), false),
+        )
+        .await
+        .expect("the probes do not wait for each other");
+        assert_eq!(outcome, fully_verified());
     }
 
     #[tokio::test]
-    async fn a_failing_probe_reports_unreachable() {
+    async fn a_link_that_fails_through_every_endpoint_reports_unreachable() {
         let reason = "received fatal alert: UnknownCA";
         let (prober, calls) = counting_prober(Err(reason.to_string()));
         let deps = FederationDeps { prober, ..deps() };
 
         let outcome = reconcile(&deps, &enrolled_generation(), false).await;
 
-        assert_eq!(outcome, FederationOutcome::Unreachable(reason.to_string()));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let [first, second] = LOCATORS;
+        assert_eq!(
+            outcome,
+            FederationOutcome::Unreachable(format!(
+                "no link through {first}: {reason}; no link through {second}: {reason}"
+            ))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    /// The probe dials the enrolled router with the enrolled material: the
-    /// project CA as trust and the peer certificate and key as identity, under
-    /// the bounded `PROBE_TIMEOUT`.
+    /// The probes dial every endpoint of the enrollment with the enrolled
+    /// material, each under the bounded `PROBE_TIMEOUT`.
     #[tokio::test]
-    async fn the_probe_receives_the_enrollments_identity_and_bound() {
-        let seen: Arc<Mutex<Option<(String, u16, pmi::TlsConfig)>>> = Arc::new(Mutex::new(None));
-        let timeout_millis = Arc::new(AtomicU64::new(0));
-        let (record, millis) = (Arc::clone(&seen), Arc::clone(&timeout_millis));
+    async fn the_probes_receive_the_enrollments_identity_and_bound() {
+        type Dial = (String, u16, pmi::TlsConfig, Duration);
+        let seen: Arc<Mutex<Vec<Dial>>> = Arc::default();
+        let record = Arc::clone(&seen);
         let prober: Prober = Arc::new(move |host, port, tls, timeout| -> ProbeFuture {
-            *record.lock().unwrap() = Some((host, port, tls));
-            millis.store(
-                u64::try_from(timeout.as_millis()).unwrap(),
-                Ordering::SeqCst,
-            );
+            record.lock().unwrap().push((host, port, tls, timeout));
             Box::pin(async { Ok(()) })
         });
         let deps = FederationDeps { prober, ..deps() };
 
         reconcile(&deps, &enrolled_generation(), false).await;
 
-        let (host, port, tls) = seen.lock().unwrap().clone().expect("probed");
-        assert_eq!((host.as_str(), port), ("rtr-p.example", 7447));
         let enrolled = enrollment(ZID);
-        assert_eq!(tls, enrolled.federation_target().1);
-        assert_eq!(tls.root_ca_certificate, Some(enrolled.trust_anchor.clone()));
+        let tls = enrolled.federation_tls();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ROUTER_HOSTS.map(|host| (host.to_string(), 7447, tls.clone(), PROBE_TIMEOUT))
+        );
+        assert_eq!(tls.root_ca_certificate, Some(enrolled.trust_anchor));
         assert_eq!(
             tls.connect_identity,
             Some(pmi::ConnectIdentity {
-                certificate: enrolled.peer_certificate.clone(),
+                certificate: enrolled.peer_certificate,
                 private_key: enrolled.peer_key,
             })
         );
         assert!(tls.verify_name_on_connect);
-        assert_eq!(
-            timeout_millis.load(Ordering::SeqCst),
-            u64::try_from(PROBE_TIMEOUT.as_millis()).unwrap()
-        );
     }
 
     #[tokio::test]
@@ -567,12 +660,13 @@ mod tests {
                 .await
                 .expect("the poke is serviced immediately")
                 .expect("ack sender not dropped");
-            assert_eq!(
-                outcome,
-                FederationOutcome::Applied(Some(LOCATOR.to_string()))
-            );
+            assert_eq!(outcome, fully_verified());
         }
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "every poke probes");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "every poke probes each endpoint"
+        );
 
         drop(trigger_tx);
         tokio::time::timeout(Duration::from_secs(1), task)

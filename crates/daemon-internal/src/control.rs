@@ -19,6 +19,7 @@
 //! is refused or finds no socket simply means "no daemon running"; the
 //! enrollment then takes effect the next time `serve` starts.
 
+use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -51,18 +52,42 @@ pub fn federation_control_socket_path(peppy_dirs: &PeppyDirs) -> PathBuf {
         .join(FEDERATION_CONTROL_SOCK)
 }
 
+/// A link to the project's cloud router that the daemon verified. The router
+/// dials every endpoint of the cloud router, and one that validates is enough
+/// to put the machine on the network of the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedLink {
+    /// The locators of the endpoints whose link validates, at least one.
+    pub verified: Vec<String>,
+    /// The other endpoints, each with the reason its link does not validate.
+    pub failed: Vec<FailedEndpoint>,
+}
+
+/// An endpoint of the cloud router whose mutual-TLS link does not validate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedEndpoint {
+    pub locator: String,
+    pub reason: String,
+}
+
+impl fmt::Display for FailedEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "no link through {}: {}", self.locator, self.reason)
+    }
+}
+
 /// The daemon's one-line JSON reply to a [`REFEDERATE_VERB`] request. Shared by
 /// the daemon (which writes it) and this client (which parses it).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum ControlResponse {
-    /// The router runs what the enrollment prescribes: `Some(locator)` dialing
-    /// the project's cloud router with the link verified, `None` not enrolled.
-    Ok { applied: Option<String> },
+    /// The router runs what the enrollment prescribes: `Some` dialing the
+    /// project's cloud router with the link verified, `None` not enrolled.
+    Ok { applied: Option<VerifiedLink> },
     /// An operator-pinned `ZENOH_CONFIG` owns the router config; not auto-managed.
     Pinned,
-    /// The router is enrolled, but the mutual-TLS link to the project's cloud
-    /// router could not be established or validated.
+    /// The router is enrolled, but the mutual-TLS link validates through no
+    /// endpoint of the project's cloud router.
     Unreachable { message: String },
     /// The daemon could not answer (the enrollment on disk is unreadable, or
     /// the reconcile timed out).
@@ -86,16 +111,16 @@ impl ControlResponse {
 /// What [`poke_refederate`] could determine about the daemon's federation state.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PokeOutcome {
-    /// The daemon acked: `Some(locator)` enrolled with the link verified,
-    /// `None` not enrolled.
-    Applied(Option<String>),
+    /// The daemon acked: `Some` enrolled with the link verified, `None` not
+    /// enrolled.
+    Applied(Option<VerifiedLink>),
     /// Operator-pinned `ZENOH_CONFIG` owns the router config (not auto-managed).
     Pinned,
     /// The daemon acked an error (the enrollment is unreadable, or the
     /// reconcile timed out).
     DaemonError(String),
-    /// The router is enrolled but the mutual-TLS link to the project's cloud
-    /// router does not validate (an expired certificate, an untrusted issuer,
+    /// The router is enrolled but the mutual-TLS link validates through no
+    /// endpoint of the project's cloud router (an expired certificate, an untrusted issuer,
     /// an unreachable router).
     Unreachable(String),
     /// No running daemon to poke (no socket, or the connection was refused).
@@ -182,7 +207,10 @@ mod tests {
         let path = dir.path().join(FEDERATION_CONTROL_SOCK);
         let handle = stub_daemon(&path, |_req, stream| {
             stream
-                .write_all(b"{\"status\":\"ok\",\"applied\":\"tls/cap.example:7443\"}\n")
+                .write_all(
+                    b"{\"status\":\"ok\",\"applied\":{\"verified\":[\"tls/a.example:7447\"],\
+                      \"failed\":[{\"locator\":\"tls/b.example:7447\",\"reason\":\"refused\"}]}}\n",
+                )
                 .unwrap();
         });
 
@@ -192,7 +220,13 @@ mod tests {
         assert_eq!(request, REFEDERATE_VERB);
         assert_eq!(
             outcome,
-            PokeOutcome::Applied(Some("tls/cap.example:7443".to_string()))
+            PokeOutcome::Applied(Some(VerifiedLink {
+                verified: vec!["tls/a.example:7447".to_string()],
+                failed: vec![FailedEndpoint {
+                    locator: "tls/b.example:7447".to_string(),
+                    reason: "refused".to_string(),
+                }],
+            }))
         );
     }
 

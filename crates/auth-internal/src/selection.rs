@@ -56,9 +56,7 @@ impl From<&Project> for Named {
 /// The persisted selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformSelection {
-    /// Schema version (see [`SELECTION_VERSION`]). Defaults to `0` when absent
-    /// so an unversioned file is rejected.
-    #[serde(default)]
+    /// Schema version (see [`SELECTION_VERSION`]).
     pub version: u32,
     /// The origin of the platform API the selection was made against, as
     /// [`crate::profile::normalize_api_origin`] spells it.
@@ -113,10 +111,6 @@ impl Versioned for PlatformSelection {
 
     fn remedy(_path: &Path) -> String {
         "run `peppy platform project use` again".to_owned()
-    }
-
-    fn version(&self) -> u32 {
-        self.version
     }
 }
 
