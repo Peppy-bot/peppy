@@ -5,20 +5,27 @@ A change that spans several repositories lands as pull requests that share one
 head branch name, the set name (see .github/actions/hub-ci-peppy/resolve.py).
 The CI of each hub pull request tests it with the branches of the set in peppy
 and in the other hubs, so the pull requests of a set are green together and
-merge together. Three other repositories are part of a set too, so that their
-`main` and the `main` of the hubs change together: public-peppy-libs, the
-libraries that the nodes of the hubs build on, platform, whose simulation
-chat drives a stack through the MCP endpoints that peppy and the hubs serve and
-shows the viewer page of the simulation, and peppy-superproject, which holds
-what spans the repositories: each of them as a submodule, the scripts and the
-documentation of the developer workflow, and the OpenCodeReview review. No hub
-CI reads their branches of a set: a hub builds the libraries at the commits
-that its lockfiles pin, and reads nothing of the platform or of
-peppy-superproject.
+merge together. honez, the transport that peppy builds on, is part of a set
+too: the CI of the peppy pull request of a set builds peppy, and the honezd
+that it bundles, with the head of honez's branch of the set
+(.github/actions/honez-source), so a change of the transport and of its
+callers is tested before either merges, and the hubs of the set run that
+build. Without a branch of the set in honez, the CI of peppy builds with the
+honez commit that the lockfiles of peppy hold. Three other repositories are
+part of a set too, so that their `main` and the `main` of the hubs change
+together: public-peppy-libs, the libraries that the nodes of the hubs build
+on, platform, whose simulation chat drives a stack through the MCP endpoints
+that peppy and the hubs serve and shows the viewer page of the simulation,
+and peppy-superproject, which holds what spans the repositories: each of them
+as a submodule, the scripts and the documentation of the developer workflow,
+and the OpenCodeReview review. No hub CI reads their branches of a set: a hub
+builds the libraries at the commits that its lockfiles pin, and reads nothing
+of the platform or of peppy-superproject.
 
 The `merge-set` commit status is a required check of peppy `dev` and of the
 `main` of each other repository of a set, and only the merge-set GitHub App
-reports it:
+reports it. Each repository keeps its own other required checks, its
+visibility and the review of its code owners:
 
 - A pull request that is alone, because no other repository has a change on
   its branch, gets a green status, and its own merge button merges it.
@@ -27,8 +34,8 @@ reports it:
   Public dashboards list public members and summarize the whole set. Private
   dashboards include all members and the detailed blockers. Each holds a
   "Merge" box, an "Approve" box while a pull request needs an approval the
-  bot can give, and a "Re-run the out-of-date CI" box while a hub run of
-  the set is out of date.
+  bot can give, and a "Re-run the out-of-date CI" box while a run of peppy
+  or of a hub of the set is out of date.
 
 A pull request of the set that merged before the rest of it, by its own merge
 button or by a merge of the set that stopped part way, stays in the set as
@@ -41,14 +48,15 @@ of the same name.
 
 Ticking "Merge" asks the bot to merge the set. The bot checks every pull
 request of the set, sets the status green on each, checks that GitHub merges
-each one, and merges them one after the other, peppy first and
-peppy-superproject last. It squashes a platform pull request into one commit
-titled as the pull request, as the platform merges each one, and merges the
-pull request of each other repository with a merge commit.
-GitHub commits each merge separately. The bot rechecks the set and every
-gate before the first merge. A transient refusal gets one retry after the
-remaining set passes the same checks. On failure the bot restores the gates
-of the remaining pull requests, reports the outcome and fails the run.
+each one, and merges them one after the other, honez first, then peppy, and
+peppy-superproject last: the honez commit that peppy was tested with is on
+honez `main` before peppy merges. It squashes a platform pull request into one
+commit titled as the pull request, as the platform merges each one, and merges
+the pull request of each other repository with a merge commit. GitHub commits
+each merge separately. The bot rechecks the set and every gate before the first
+merge. A transient refusal gets one retry after the remaining set passes the
+same checks. On failure the bot restores the gates of the remaining pull
+requests, reports the outcome and fails the run.
 
 The bot acts on Merge and Re-run only for the user who opened every pull
 request of the set and has write access to every repository of it, or for a
@@ -79,39 +87,54 @@ itself, and such an admin merges the set without it. A check that a ruleset
 requires and the App does not bypass, such as the `test` of the CI, blocks
 every user.
 
-A hub run is out of date when a job of it ran with another commit of a branch
-of the set than the head of that branch, unless that head differs from the
-commit by a clean merge of its base alone. The head of a branch that merged is
-the head of the pull request that merged it. GitHub deletes that branch, and a
-job then reads the base of its repository in its place: a job that ran that
-base at a commit that holds the head that merged ran the change of the branch,
-so it is not out of date. A job that ran the branch of the set of a repository
-that is no longer part of the set, because that branch was deleted (as when its
-pull request closed without a merge), is out of date: the set merges with the
-base of that repository, which the job did not run, and a re-run reads that
-base. A branch left behind by an earlier set makes no job out of date: it
-merged before the set opened, and a re-run reads it all the same. The bot does
-not ask a pull request to be up to date with its base, so a branch that merges
-its base in does not ask a re-run either: the merge of the set takes in that
-base all the same. The bot asks git to merge the commit and the base again, in
-a scratch repository (GitMerges), and compares the result with the head, so a
-conflict resolved by hand or any other change of the branch counts. A job reads
-the branches of peppy and the hubs alone, so a change of the public-peppy-libs,
-platform or peppy-superproject branch of a set makes no hub run out of date.
-The job of a public hub reads no private hub, so a change of the branch of a
-private hub makes no run of a public hub out of date. Every job that runs
-the hub-ci-peppy action uploads the set it ran with, its set record, named
-after the check run of the job. A job that does not run the action reads no
-other repository, so it has no record and is never out of date; nor has the
+A run of the CI of peppy or of a hub is out of date when a job of it ran with
+another commit of a branch of the set than the head of that branch, unless that
+head differs from the commit by a clean merge of its base alone. A run of peppy
+reads honez alone: each of its jobs builds with the honez commit that its first
+job chose and recorded. A run of a hub reads peppy and the other hubs, and
+reads honez through the peppy dev build of the branch of the set, which carries
+the honez it was built with: a new commit of honez's branch makes the run of
+peppy out of date, and each hub run that ran its build, a clean merge of honez
+`main` into that branch too: a hub job takes no dev build whose run chose its
+honez before honez's branch moved. The dev build of `dev`, which a hub runs
+when peppy has no branch of the set, reads no branch of honez. The head of a
+branch that merged is the head of the pull request that merged it. GitHub
+deletes that branch, and a job then reads the base of its repository in its
+place: a job that ran that base at a commit that holds the head that merged ran
+the change of the branch, so it is not out of date. A run of peppy that starts
+once honez's branch merged builds with the head that merged, or with the commit
+that the lockfiles of peppy hold when that commit holds it, so it is not out of
+date either. A job that ran the branch of the set of a repository that is no
+longer part of the set, because that branch was deleted (as when its pull
+request closed without a merge), is out of date: the set merges with the base
+of that repository, which the job did not run, and a re-run reads that base. A
+branch left behind by an earlier set makes no job out of date: it merged before
+the set opened, and a re-run reads it all the same. The bot does not ask a pull
+request to be up to date with its base, so a branch that merges its base in
+does not ask a re-run either: the merge of the set takes in that base all the
+same. The bot asks git to merge the commit and the base again, in a scratch
+repository (GitMerges), and compares the result with the head, so a conflict
+resolved by hand or any other change of the branch counts. A job reads the
+branches of honez, peppy and the hubs alone, so a change of the
+public-peppy-libs, platform or peppy-superproject branch of a set makes no run
+out of date. The job of a public hub reads no private hub, so a change of the
+branch of a private hub makes no run of a public hub out of date. Every job
+that runs the hub-ci-peppy action uploads the set it ran with, its set record,
+named after the check run of the job. A job that does not run the action reads
+no other repository, so it has no record and is never out of date; nor has the
 first job of each hub run, which runs the action with `wait-only` to wait for
-the peppy dev build of the set and installs nothing.
+the peppy dev build of the set and installs nothing. The first job of each run
+of the CI of peppy uploads the honez record of the run, named after its check
+run too.
 
-Ticking "Re-run" merges the base into each hub pull request with out-of-date
+Ticking "Re-run" merges the base into each pull request with out-of-date
 CI. A push starts CI on the new head. On a conflict, the restricted Claude
 CLI of resolve_conflicts.py proposes replacements for the conflicting text.
 If the merge cannot be completed safely, the bot reports it and leaves that
 branch alone. For a branch that already holds its base, the bot re-runs the
-finished stale runs and reports any that are still running.
+finished stale runs and reports any that are still running. A hub job that
+starts while the run of peppy builds again waits for the new dev build (see
+resolve.py of the hub-ci-peppy action).
 
 The OpenCodeReview review (in peppy-superproject) reviews the pull
 requests of a set in one run. Its GitHub App, the reviewer, keeps one summary
@@ -145,9 +168,9 @@ ticked, the relay also answers at once on that pull request, with a link to the
 run it started. The Merge set workflow runs `sync`, one run at a time for each
 set. `sync` holds no state of its own: it reads the whole set from GitHub on
 every run (the branches, the pull requests, their checks, CI runs and reviews,
-the set records of the hub runs, the dashboards and the user who last edited
-each one), so a run that GitHub drops from its queue loses nothing: the next
-run of the set finds the same ticked box.
+the records of the runs of peppy and of the hubs, the dashboards and the user
+who last edited each one), so a run that GitHub drops from its queue loses
+nothing: the next run of the set finds the same ticked box.
 
 The decisions are pure functions of their inputs, tested in test_merge_set.py.
 The I/O around them is kept thin, in GitHubGateway and GitMerges. Standard
@@ -246,9 +269,13 @@ class Repository:
     def public(self) -> bool:
         if self.hub is not None:
             return self.hub.visibility is resolve.Visibility.PUBLIC
-        return self in (PEPPY, PUBLIC_PEPPY_LIBS)
+        return self in (HONEZ, PEPPY, PUBLIC_PEPPY_LIBS)
 
 
+# honez, the transport that peppy builds on. It is no hub: no daemon reads it
+# as a repository of nodes. The CI of peppy builds with its branch of a set,
+# and the hubs run that build.
+HONEZ = Repository("honez", resolve.HONEZ_MAIN_BRANCH, None)
 PEPPY = Repository("peppy", resolve.PEPPY_DEV_BRANCH, None)
 # The libraries that the nodes of the hubs build on. No hub CI reads its branch
 # of a set.
@@ -264,12 +291,14 @@ PLATFORM = Repository("platform", "main", None, MergeMethod.SQUASH)
 # and the OpenCodeReview review. No hub CI reads it.
 SUPERPROJECT = Repository("peppy-superproject", "main", None)
 
-# Every repository a set can span, in the order the bot merges them: peppy
-# first, then public-peppy-libs, which the hubs build on, then the hubs in the
-# order of their repository ids, then platform, which uses what they serve,
-# then peppy-superproject, which describes them all. The order is fixed, so
-# every report of a merge reads the same way.
+# Every repository a set can span, in the order the bot merges them: honez
+# first, so that peppy never merges a change tested with a honez commit that
+# is not on honez `main`, then peppy, then public-peppy-libs, which the hubs
+# build on, then the hubs in the order of their repository ids, then platform,
+# which uses what they serve, then peppy-superproject, which describes them
+# all. The order is fixed, so every report of a merge reads the same way.
 REPOSITORIES = (
+    HONEZ,
     PEPPY,
     PUBLIC_PEPPY_LIBS,
     *(Repository(hub.name, resolve.HUB_MAIN_BRANCH, hub) for hub in resolve.HUBS),
@@ -666,14 +695,6 @@ class PullRequest:
         return f"[{self.label}]({self.url})"
 
 
-# The form of a time in the REST API, `2026-10-28T08:13:47Z`.
-GITHUB_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
-
-
-def parse_github_time(text: str) -> datetime:
-    return datetime.strptime(text, GITHUB_TIME_FORMAT)
-
-
 def parse_pull_request(repository: Repository, item: Mapping) -> PullRequest:
     """A pull request as the REST API returns it, in a list or alone."""
     head_repository = (item["head"].get("repo") or {}).get("full_name")
@@ -685,8 +706,8 @@ def parse_pull_request(repository: Repository, item: Mapping) -> PullRequest:
         title=item["title"],
         author=(item.get("user") or {}).get("login"),
         is_open=item["state"] == "open",
-        created_at=parse_github_time(item["created_at"]),
-        merged_at=None if merged_at is None else parse_github_time(merged_at),
+        created_at=resolve.parse_github_time(item["created_at"]),
+        merged_at=None if merged_at is None else resolve.parse_github_time(merged_at),
         draft=bool(item.get("draft")),
         head_commit=item["head"]["sha"],
         head_branch=item["head"]["ref"],
@@ -1203,7 +1224,7 @@ def latest_ci_run(
     )
 
 
-# The set records of the hub runs ---------------------------------------------
+# The set records of the runs --------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -1214,12 +1235,27 @@ class TestedRef:
 
 @dataclass(frozen=True)
 class TestedSet:
-    """What one job of a hub run ran with, as its set record says."""
+    """What one job of a run of a hub or of peppy ran with, as its record
+    says: the set record of a hub job, or the honez record of a run of
+    peppy."""
 
     hubs: Mapping[str, TestedRef]
     # The peppy branch and commit of the dev build it ran; None for any other
-    # peppy, which no branch of a set gives.
+    # peppy, which no branch of a set gives, and for a job of peppy itself.
     peppy: TestedRef | None
+    # The honez that a job of peppy built with, or that the peppy dev build
+    # of a hub job was built with; None when no record names it.
+    honez: TestedRef | None = None
+
+    def honez_of_the_set(self, set_name: str) -> TestedRef | None:
+        """The honez the job ran, when it reads honez's branch of the set: a
+        job of peppy does, and a hub job does through the dev build of
+        peppy's branch of the set. The dev build of another branch, `dev`,
+        is built with the honez that the lockfiles of peppy hold, whatever
+        the set."""
+        if self.peppy is not None and self.peppy.ref != set_name:
+            return None
+        return self.honez
 
 
 def parse_tested_ref(owner: str, entry: object) -> TestedRef:
@@ -1249,6 +1285,7 @@ def parse_tested_set(text: str) -> TestedSet:
     ):
         raise MergeSetError(f"the set record has no `hubs` and `peppy`: {text}")
     peppy = document["peppy"]
+    honez = peppy.get("honez")
     return TestedSet(
         hubs={
             name: parse_tested_ref(name, entry)
@@ -1259,6 +1296,17 @@ def parse_tested_set(text: str) -> TestedSet:
             if peppy.get("build") == resolve.PeppyBuildKind.DEV_BUILD.value
             else None
         ),
+        honez=None if honez is None else parse_tested_ref("honez", honez),
+    )
+
+
+def tested_set_of_honez_record(record: resolve.HonezRecord) -> TestedSet:
+    """What each job of a run of peppy ran with, as the honez record of the
+    run says: honez alone."""
+    return TestedSet(
+        hubs={},
+        peppy=None,
+        honez=TestedRef(record.source.ref, record.source.commit),
     )
 
 
@@ -1270,9 +1318,10 @@ class JobRecord:
 
 
 @dataclass(frozen=True)
-class HubRun:
-    """The latest run of one workflow of the head commit of a hub pull
-    request, with the set record of each of its latest jobs that has one."""
+class RecordedRun:
+    """The latest run of one workflow of the head commit of a pull request of
+    a hub or of peppy, with the record of each of its latest jobs that has
+    one."""
 
     repository: Repository
     id: int
@@ -1302,15 +1351,18 @@ def latest_run_of_each_workflow(runs: Sequence[Mapping]) -> list[Mapping]:
 
 
 def recorded_jobs(
-    jobs: Sequence[Mapping], artifacts: Sequence[Artifact]
+    jobs: Sequence[Mapping],
+    artifacts: Sequence[Artifact],
+    artifact_name: Callable[[int], str],
 ) -> list[tuple[str, Artifact]]:
-    """Each latest job of a run that uploaded a set record, with its record.
-    A job re-run in a later attempt gets a new id, so the id of each latest
-    job names the record of the attempt whose result counts."""
+    """Each latest job of a run that uploaded a record, with its record.
+    `artifact_name` names the record of a job by the id of its check run. A
+    job re-run in a later attempt gets a new id, so the id of each latest job
+    names the record of the attempt whose result counts."""
     by_name = {artifact.name: artifact for artifact in artifacts}
     recorded = []
     for job in jobs:
-        artifact = by_name.get(resolve.set_record_artifact_name(job["id"]))
+        artifact = by_name.get(artifact_name(job["id"]))
         if artifact is not None:
             recorded.append((job["name"], artifact))
     return recorded
@@ -1339,6 +1391,40 @@ def set_record_of_bundle(bundle: bytes) -> str:
 
 
 @dataclass(frozen=True)
+class RunRecords:
+    """How the CI of a repository records what its jobs ran with of the other
+    repositories of the set."""
+
+    # The name of the record of a job, by the id of its check run.
+    artifact_name: Callable[[int], str]
+    # What the job ran with, from the zip GitHub serves its record as.
+    tested_set: Callable[[bytes], TestedSet]
+
+
+# A hub job that runs the hub-ci-peppy action uploads its set record.
+HUB_RUN_RECORDS = RunRecords(
+    resolve.set_record_artifact_name,
+    lambda bundle: parse_tested_set(set_record_of_bundle(bundle)),
+)
+# The first job of a run of peppy uploads the honez record of the run.
+PEPPY_RUN_RECORDS = RunRecords(
+    resolve.honez_record_artifact_name,
+    lambda bundle: tested_set_of_honez_record(resolve.honez_record_of_bundle(bundle)),
+)
+
+
+def run_records_of(repository: Repository) -> RunRecords | None:
+    """The records of the CI of a repository; None for a repository whose CI
+    reads no branch of a set: honez, public-peppy-libs, platform and
+    peppy-superproject."""
+    if repository.hub is not None:
+        return HUB_RUN_RECORDS
+    if repository == PEPPY:
+        return PEPPY_RUN_RECORDS
+    return None
+
+
+@dataclass(frozen=True)
 class Mismatch:
     """A member of the set a job ran at another commit than the head of its
     branch. A job that ran `main` at the commit a branch of the set still
@@ -1364,34 +1450,49 @@ class DepartedBranch:
 
 @dataclass(frozen=True)
 class StaleJob:
-    run: HubRun
+    run: RecordedRun
     job: str
     mismatches: tuple[Mismatch, ...]
     departed: tuple[DepartedBranch, ...]
     record_expired: bool
 
 
-def tested_ref_of(tested: TestedSet, repository: Repository) -> TestedRef | None:
-    """What a job ran of `repository`; None when it did not read it (the job
-    of a public hub, which reads no private hub, or a job with no peppy dev
-    build), and always None for a repository that is neither peppy nor a hub,
-    whose branch of a set no job reads."""
+def tested_ref_of(
+    tested: TestedSet, repository: Repository, set_name: str
+) -> TestedRef | None:
+    """What a job ran of `repository` in the set `set_name`; None when it did
+    not read it (the job of a public hub, which reads no private hub, a job
+    with no peppy dev build, or a hub job whose dev build is not the build of
+    peppy's branch of the set, for honez), and always None for a repository
+    that is neither honez, peppy nor a hub, whose branch of a set no job
+    reads."""
     if repository.hub is not None:
         return tested.hubs.get(repository.name)
     if repository == PEPPY:
         return tested.peppy
+    if repository == HONEZ:
+        return tested.honez_of_the_set(set_name)
     return None
 
 
 def mismatch_of(
-    tested: TestedSet, repository: Repository, head: str, merged: bool
+    tested: TestedSet, repository: Repository, set_name: str, head: str, merged: bool
 ) -> Mismatch | None:
     """What a job ran of a repository of the set, when it ran another commit
     than `head`."""
-    recorded = tested_ref_of(tested, repository)
+    recorded = tested_ref_of(tested, repository, set_name)
     if recorded is None or recorded.commit == head:
         return None
     return Mismatch(repository, recorded, head, merged)
+
+
+def ref_read_after_a_merge(repository: Repository) -> str:
+    """What a job reads of a repository in place of its branch of the set,
+    once that branch merged and GitHub deleted it: its integration branch,
+    or, for honez, the commit that the lockfiles of peppy hold."""
+    if repository == HONEZ:
+        return resolve.LOCKED_HONEZ_REF
+    return repository.integration_branch
 
 
 # Whether a commit of a repository holds another one: (repository, commit,
@@ -1400,13 +1501,14 @@ Holds = Callable[[Repository, str, str], bool]
 
 
 def ran_the_base_after_the_merge(mismatch: Mismatch, holds: Holds) -> bool:
-    """Whether a job ran the integration branch of a merged member at a
-    commit that holds the head that merged: GitHub deleted the branch of the
-    set, and the job read the integration branch in its place."""
+    """Whether a job ran a merged member at a commit that holds the head that
+    merged: GitHub deleted the branch of the set, and the job read, in its
+    place, the integration branch of the member, or the honez commit that the
+    lockfiles of peppy hold."""
     repository = mismatch.repository
     return (
         mismatch.merged
-        and mismatch.tested.ref == repository.integration_branch
+        and mismatch.tested.ref == ref_read_after_a_merge(repository)
         and holds(repository, mismatch.tested.commit, mismatch.current)
     )
 
@@ -1420,12 +1522,14 @@ def mismatches_of(
 ) -> tuple[Mismatch, ...]:
     found = [
         *(
-            mismatch_of(tested, member.repository, member.head, merged=False)
+            mismatch_of(
+                tested, member.repository, state.name, member.head, merged=False
+            )
             for member in state.members
             if member.repository is not under_test
         ),
         *(
-            mismatch_of(tested, merged.repository, merged.head, merged=True)
+            mismatch_of(tested, merged.repository, state.name, merged.head, merged=True)
             for merged in state.merged
         ),
     ]
@@ -1434,8 +1538,20 @@ def mismatches_of(
         for mismatch in found
         if mismatch is not None
         and not ran_the_base_after_the_merge(mismatch, holds)
-        and not is_clean_base_merge(mismatch)
+        and not moved_by_a_clean_base_merge(mismatch, is_clean_base_merge)
     )
+
+
+def moved_by_a_clean_base_merge(
+    mismatch: Mismatch, is_clean_base_merge: Callable[[Mismatch], bool]
+) -> bool:
+    """Whether the branch of a mismatch differs from the commit the job ran
+    by a clean merge of its base alone, which leaves the job current. A move
+    of honez's branch never does: a hub job takes no dev build of peppy
+    whose run chose its honez before honez's branch moved, whatever the move
+    (honez_moved_reason of resolve.py), so each move of that branch makes the
+    run of peppy out of date, and the Re-run box builds peppy again."""
+    return mismatch.repository != HONEZ and is_clean_base_merge(mismatch)
 
 
 def branch_left_the_set(state: SetState, repository: Repository) -> bool:
@@ -1458,7 +1574,7 @@ def departed_branches_of(
     branch then left the set, in the order of REPOSITORIES."""
     departed = []
     for repository in REPOSITORIES:
-        recorded = tested_ref_of(tested, repository)
+        recorded = tested_ref_of(tested, repository, state.name)
         if recorded is None or recorded.ref != state.name:
             continue
         if branch_left_the_set(state, repository):
@@ -1468,17 +1584,17 @@ def departed_branches_of(
 
 def stale_jobs(
     state: SetState,
-    runs: Sequence[HubRun],
+    runs: Sequence[RecordedRun],
     is_clean_base_merge: Callable[[Mismatch], bool],
     holds: Holds,
 ) -> list[StaleJob]:
-    """The jobs of the runs of a hub pull request that did not run with the
-    head of every branch of the set, or that ran a branch that then left the
-    set. A job that ran a branch at an older commit is not stale when
-    `is_clean_base_merge` tells that the head differs from that commit by a
-    clean merge of its base alone, nor, for a merged member, when `holds`
-    tells that the job ran its integration branch at a commit that holds the
-    head that merged."""
+    """The jobs of the runs of a pull request of a hub or of peppy that did
+    not run with the head of every branch of the set, or that ran a branch
+    that then left the set. A job that ran a branch at an older commit is not
+    stale when `is_clean_base_merge` tells that the head differs from that
+    commit by a clean merge of its base alone, nor, for a merged member, when
+    `holds` tells that the job ran, in place of its branch, a commit that
+    holds the head that merged."""
     stale = []
     for run in runs:
         for record in run.records:
@@ -1554,9 +1670,9 @@ class BlockerKind(Enum):
     # bypasses require, so an admin of every repository of the set merges
     # without it.
     WAIVABLE_CHECK = "waivable check"
-    # A hub job that ran with another commit of a branch of the set, or with a
-    # branch that left the set, or whose set record expired: a re-run of its
-    # run clears it.
+    # A job of peppy or of a hub that ran with another commit of a branch of
+    # the set, or with a branch that left the set, or whose record expired: a
+    # re-run of its run clears it.
     OUT_OF_DATE_CI = "out-of-date CI"
 
 
@@ -1585,7 +1701,7 @@ def short(commit: str) -> str:
     return commit[:7]
 
 
-def run_link(run: HubRun) -> str:
+def run_link(run: RecordedRun) -> str:
     return f"[{run.name}]({run.url})"
 
 
@@ -1770,10 +1886,10 @@ def blockers_for(blockers: Sequence[Blocker], admin: bool) -> list[Blocker]:
     ]
 
 
-def stale_runs(reports: Mapping[str, PullRequestReport]) -> list[HubRun]:
+def stale_runs(reports: Mapping[str, PullRequestReport]) -> list[RecordedRun]:
     """Every run with an out-of-date job, each once, in the order of the
     reports."""
-    runs: dict[tuple[str, int], HubRun] = {}
+    runs: dict[tuple[str, int], RecordedRun] = {}
     for report in reports.values():
         for stale in report.stale:
             runs.setdefault((stale.run.repository.name, stale.run.id), stale.run)
@@ -1890,7 +2006,8 @@ def render_set_dashboard(
         "",
         (
             f"These pull requests share the branch name `{state.name}`, so they "
-            "merge together: the CI of each hub pull request tests it with the "
+            "merge together: the CI of peppy builds it with the branch of the "
+            "set in honez, the CI of each hub pull request tests it with the "
             "branches of the set in peppy and in the other hubs, and the "
             "`merge-set` check keeps the merge button of each one blocked. Tick "
             "the first box below to merge all of them. The bot acts on Merge "
@@ -2008,13 +2125,15 @@ def member_state(repository: Repository, blockers: Sequence[Blocker]) -> str:
 
 
 ADMIN_WAIVER = "An admin of every repository of the set merges it without them."
-# What makes the hub runs of a set current, as the dashboard and the reports
-# word it.
-CURRENT_HUB_RUNS = (
-    "each hub run ran with the head of every branch of the set that it reads, "
-    "or with a commit that differs from that head by a clean merge of its base "
-    "alone, or, for a branch that merged, with a commit of its base that holds "
-    "that head, and with no branch that is no longer in the set"
+# What makes the runs of peppy and of the hubs of a set current, as the
+# dashboard and the reports word it.
+CURRENT_RUNS = (
+    "each run of peppy and of a hub ran with the head of every branch of the "
+    "set that it reads, "
+    "or, for a branch other than honez's, with a commit that differs from that "
+    "head by a clean merge of its base alone, or, for a branch that merged, "
+    "with a commit of its base that holds that head, and with no branch that "
+    "is no longer in the set"
 )
 
 
@@ -2041,11 +2160,11 @@ def admin_readiness(waived: Sequence[Blocker]) -> str:
     it lacks."""
     kinds = {blocker.kind for blocker in waived}
     if BlockerKind.MISSING_APPROVAL not in kinds:
-        met = f"each pull request is approved and {CURRENT_HUB_RUNS}"
+        met = f"each pull request is approved and {CURRENT_RUNS}"
     elif BlockerKind.WAIVABLE_CHECK not in kinds:
-        met = f"each required check passed and {CURRENT_HUB_RUNS}"
+        met = f"each required check passed and {CURRENT_RUNS}"
     else:
-        met = CURRENT_HUB_RUNS
+        met = CURRENT_RUNS
     return (
         f"**Ready to merge for an admin.** {sentence_start(met)}, but "
         f"{waived_clause(waived)}. {ADMIN_WAIVER}"
@@ -2059,7 +2178,7 @@ def readiness_lines(blockers: Sequence[Blocker], *, summary: bool = False) -> li
         return [
             (
                 "**Ready to merge.** Each pull request is approved, its required "
-                f"checks passed, and {CURRENT_HUB_RUNS}."
+                f"checks passed, and {CURRENT_RUNS}."
             )
         ]
     hard = blockers_for(blockers, admin=True)
@@ -2691,8 +2810,8 @@ def render_approval_report(
 def render_rerun_report(
     requesters: Sequence[str],
     set_name: str,
-    rerun: Sequence[HubRun],
-    running: Sequence[HubRun],
+    rerun: Sequence[RecordedRun],
+    running: Sequence[RecordedRun],
     updates: Sequence[str],
 ) -> str:
     lines = [f"{mention(requesters)}, the out-of-date CI of the set `{set_name}`:", ""]
@@ -2714,7 +2833,7 @@ def render_rerun_report(
 def render_nothing_to_rerun(requesters: Sequence[str], set_name: str) -> str:
     return (
         f"{mention(requesters)}, no CI of the set `{set_name}` is out of date: "
-        f"{CURRENT_HUB_RUNS}.\n"
+        f"{CURRENT_RUNS}.\n"
     )
 
 
@@ -3126,31 +3245,39 @@ class GitHubGateway:
             key="workflow_runs",
         )
 
-    def hub_runs(self, pull_request: PullRequest) -> list[HubRun]:
+    def recorded_runs(
+        self, pull_request: PullRequest, records: RunRecords
+    ) -> list[RecordedRun]:
         runs = latest_run_of_each_workflow(self.pull_request_runs(pull_request))
-        return [self.hub_run(pull_request.repository, run) for run in runs]
+        return [
+            self.recorded_run(pull_request.repository, run, records) for run in runs
+        ]
 
-    def hub_run(self, repository: Repository, run: Mapping) -> HubRun:
+    def recorded_run(
+        self, repository: Repository, run: Mapping, records: RunRecords
+    ) -> RecordedRun:
         path = f"/repos/{repository.full_name}/actions/runs/{run['id']}"
         jobs = self.api.pages(f"{path}/jobs", {"filter": "latest"}, key="jobs")
         artifacts = parse_artifacts(
             self.api.pages(f"{path}/artifacts", key="artifacts")
         )
-        return HubRun(
+        return RecordedRun(
             repository=repository,
             id=run["id"],
             name=f"{run['name']} #{run['run_number']}",
             url=run["html_url"],
             completed=run["status"] == "completed",
             records=tuple(
-                JobRecord(job, None if artifact.expired else self.tested_set(artifact))
-                for job, artifact in recorded_jobs(jobs, artifacts)
+                JobRecord(
+                    job,
+                    None
+                    if artifact.expired
+                    else records.tested_set(self.api.download(artifact.download_url)),
+                )
+                for job, artifact in recorded_jobs(
+                    jobs, artifacts, records.artifact_name
+                )
             ),
-        )
-
-    def tested_set(self, artifact: Artifact) -> TestedSet:
-        return parse_tested_set(
-            set_record_of_bundle(self.api.download(artifact.download_url))
         )
 
     # The gate.
@@ -3340,7 +3467,7 @@ class GitHubGateway:
 
         return self.git.merge_base_into_branch(pr, base, check_tips)
 
-    def rerun(self, run: HubRun) -> None:
+    def rerun(self, run: RecordedRun) -> None:
         self.api.request(
             "POST", f"/repos/{run.repository.full_name}/actions/runs/{run.id}/rerun"
         )
@@ -3691,24 +3818,31 @@ def read_report(
         behind=rules.strict and gateway.is_behind(pull_request),
         stale=previous.stale
         if previous is not None
-        else (
-            tuple(
-                stale_jobs(
-                    state,
-                    gateway.hub_runs(pull_request),
-                    gateway.is_clean_base_merge,
-                    gateway.holds,
-                )
-            )
-            if repository.hub is not None
-            else ()
-        ),
+        else read_stale_jobs(gateway, state, pull_request),
         unbypassed_approval_rulesets=(
             unbypassed_approval_rulesets(gateway, repository, rules)
             if review is ReviewDecision.REVIEW_REQUIRED
             else ()
         ),
         waivable_checks=waivable_checks(gateway, repository, rules, checks),
+    )
+
+
+def read_stale_jobs(
+    gateway: GitHubGateway, state: SetState, pull_request: PullRequest
+) -> tuple[StaleJob, ...]:
+    """The out-of-date jobs of the runs of a pull request of peppy or of a
+    hub. The CI of every other repository reads no branch of a set."""
+    records = run_records_of(pull_request.repository)
+    if records is None:
+        return ()
+    return tuple(
+        stale_jobs(
+            state,
+            gateway.recorded_runs(pull_request, records),
+            gateway.is_clean_base_merge,
+            gateway.holds,
+        )
     )
 
 

@@ -13,6 +13,13 @@ inputs:
     description: Commit the branch's changes are diffed against (the PR
       base sha, or the previously pushed sha for push events).
     required: true
+  also-changed:
+    description: >-
+      Files that the run itself changes before it builds, separated by
+      spaces, which count as changed with the files of the diff: the
+      lockfiles that the honez-source/apply action rewrites when the run
+      builds with honez's branch of a set.
+    default: ""
 outputs:
   workspace:
     description: >-
@@ -78,3 +85,4 @@ runs:
       run: python3 "$GITHUB_ACTION_PATH/detect.py"
       env:
         INPUT_BASE: ${{ inputs.base }}
+        INPUT_ALSO_CHANGED: ${{ inputs.also-changed }}

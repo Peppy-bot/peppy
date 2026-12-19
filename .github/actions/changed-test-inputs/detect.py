@@ -160,7 +160,8 @@ JOBS = {
 }
 
 # The plumbing the cargo suites build and run through, on top of CI_INPUTS:
-# the sticky-disk-report action is a step of the cargo-cache action. The
+# the sticky-disk-report action is a step of the cargo-cache action, and the
+# honez-source actions give each suite the honez commit it builds with. The
 # suites of TREE_SUITES never touch it. The lint suite builds through the
 # cargo cache and never through cargo-suite; it is gated on the whole list, as
 # the other suites of the workspaces are.
@@ -168,6 +169,7 @@ CARGO_CI_INPUTS = [
     ".github/actions/cargo-cache/**",
     ".github/actions/sticky-disk-report/**",
     ".github/actions/cargo-suite/**",
+    ".github/actions/honez-source/**",
 ]
 
 # What the `peppy` workspace resolves itself from: an input of the suites that
@@ -199,6 +201,17 @@ ROOT = repository_root()
 def repo_path(absolute: str) -> str:
     """`absolute` as git spells it: relative to the repository root."""
     return os.path.relpath(absolute, ROOT)
+
+
+def with_files_the_run_changes(
+    files: list[str] | None, also_changed: str
+) -> list[str] | None:
+    """The change set of the run: the files of the diff, and the files that
+    the run itself changes before it builds (`also_changed`, separated by
+    whitespace). An unknowable diff stays unknowable."""
+    if files is None:
+        return None
+    return [*files, *(path for path in also_changed.split() if path not in files)]
 
 
 def changed_files(base: str) -> list[str] | None:
@@ -442,7 +455,9 @@ def report(selection: Mapping[str, str], base: str) -> None:
 def main() -> None:
     base = os.environ.get("INPUT_BASE", "")
     try:
-        files = changed_files(base)
+        files = with_files_the_run_changes(
+            changed_files(base), os.environ.get("INPUT_ALSO_CHANGED", "")
+        )
         if files is None:
             print("changed file set unknowable; running every suite")
             selection = select_everything()

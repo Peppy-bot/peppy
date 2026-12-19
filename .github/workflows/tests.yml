@@ -27,6 +27,14 @@ env:
 # slowest suite rather than the sum of them. Every suite is gated on its inputs
 # by the changes job and waits for that job alone, never for another suite.
 #
+# The changes job also chooses the honez commit of the run, and each job that
+# runs cargo builds with it (the honez-source actions): a pull request that
+# shares its branch name with a branch of Peppy-bot/honez builds with the head
+# of that branch, so a change of honez and of its callers here is tested, and
+# reaches the hubs in the dev build, before either merges (see
+# .github/merge-set/merge_set.py). No job of this workflow holds a secret or a
+# token that writes: the choice reads honez, a public repository.
+#
 # The docs site runs in a Playwright container on GitHub-hosted Linux.
 # The other jobs run on RunsOn runners, each on an EC2 instance of its own,
 # booted for the job and discarded after it. Each RunsOn label names a
@@ -108,6 +116,7 @@ jobs:
       install_script: ${{ steps.changes.outputs.install_script }}
       peppy_shared_packages: ${{ steps.changes.outputs.peppy_shared_packages }}
       peppy_shared_peppylib_py: ${{ steps.changes.outputs.peppy_shared_peppylib_py }}
+      honez_commit: ${{ steps.honez.outputs.commit }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -193,11 +202,31 @@ jobs:
             --start-directory .github/actions/open-code-review \
             --pattern 'test_*.py' --verbose
 
+      # Each job that runs cargo builds with one honez commit, chosen here
+      # (the honez-source actions): the head of honez's branch of the set of
+      # a pull request, where honez has a change of the set, else the commit
+      # that the lockfiles hold. Its cases need nothing but Python and git,
+      # and the hubs' CI and the merge-set bot read the record that the
+      # choice uploads, so they run on every change.
+      - name: Test the honez source
+        run: |
+          python3 -m unittest discover \
+            --start-directory .github/actions/honez-source \
+            --pattern 'test_*.py' --verbose
+
+      - name: Choose the honez of this run
+        id: honez
+        uses: $/.github/actions/honez-source/choose
+
+      # A run that builds with honez's branch of a set rewrites the lockfiles
+      # in each job, so the suites that build from them run as for a change
+      # of the lockfiles.
       - name: Detect changed test inputs
         id: changes
         uses: $/.github/actions/changed-test-inputs
         with:
           base: ${{ github.event.pull_request.base.sha || github.event.before }}
+          also-changed: ${{ steps.honez.outputs.lockfiles }}
 
   # The unit and integration tests of every default member of the workspace:
   # `crates/*`, with the docs integration tests left to their own job below.
@@ -223,6 +252,10 @@ jobs:
         with:
           suite: workspace-tests
 
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
+
       - uses: $/.github/actions/cargo-suite
         with:
           command: cargo test --locked
@@ -246,6 +279,10 @@ jobs:
       - uses: $/.github/actions/cargo-cache
         with:
           suite: container-e2e
+
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
 
       - uses: $/.github/actions/cargo-suite
         with:
@@ -281,6 +318,10 @@ jobs:
       - uses: $/.github/actions/cargo-cache
         with:
           suite: registry-e2e
+
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
 
       - name: Install the CNCF distribution registry
         run: |
@@ -324,6 +365,10 @@ jobs:
         with:
           suite: multi-daemon-e2e
 
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
+
       # The suite builds its daemon image through `docker buildx build` (see
       # build_e2e_daemon_image), which resolves the default builder of the
       # runner's own Docker daemon. The runner starts with an empty layer
@@ -351,6 +396,10 @@ jobs:
       - uses: $/.github/actions/cargo-cache
         with:
           suite: docs-integration
+
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
 
       # The snippet node tests run cargo offline
       # (snippet_runner::run_cargo_node_tests) and resolve against the registry
@@ -506,7 +555,9 @@ jobs:
   # It runs on every pull request and on every push to dev: the action finds
   # the dev build of a peppy branch by the commit at its head, and takes the
   # one of the head of dev for a set that has no peppy branch. A push to main
-  # builds it for install-script alone, when scripts/install.sh changed.
+  # builds it for install-script alone, when scripts/install.sh changed. The
+  # build holds the honez of the run, in peppy and in the honezd it bundles:
+  # the action reads it from the honez record that the changes job uploaded.
   install-archive:
     needs: changes
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || needs.changes.outputs.install_script == 'true'
@@ -525,6 +576,10 @@ jobs:
       - uses: $/.github/actions/cargo-cache
         with:
           suite: install-archive
+
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
 
       # The version names the head commit of a pull request, the commit its
       # branch is at, which is what the action looks the build up by. For a
@@ -592,6 +647,10 @@ jobs:
       - uses: $/.github/actions/cargo-cache
         with:
           suite: install-archive-aarch64
+
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
 
       - name: Build the release archive of this runner's platform
         env:
@@ -684,6 +743,12 @@ jobs:
           suite: peppy-shared
           target-dir: sealed/peppy-shared/target
 
+      # The sealed checkout holds the lockfile of its workspace alone.
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
+          root: sealed
+
       # peppylib-py is never in the selection: its cdylib build and
       # tests/python_tests.rs only wrap `pixi run test`, which the step below
       # runs directly. The lockfile is workspace-global, so `--locked` still
@@ -773,6 +838,10 @@ jobs:
         with:
           suite: cross-check
 
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
+
       # The linker matters even though `cargo check` itself never links:
       # pmi's build script cargo-installs honezd for the target, a real
       # release build that links. Without the cross gcc as the target's
@@ -817,6 +886,10 @@ jobs:
       - uses: $/.github/actions/cargo-cache
         with:
           suite: lint
+
+      - uses: $/.github/actions/honez-source/apply
+        with:
+          commit: ${{ needs.changes.outputs.honez_commit }}
 
       - name: Lint the peppy workspace
         uses: $/.github/actions/cargo-lint

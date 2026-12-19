@@ -1,0 +1,64 @@
+name: Choose the honez source
+description: >-
+  Chooses the honez commit that every job of a run of the peppy CI builds
+  with (honez_source.py choose), in the first job of the run. A pull request
+  of a set builds with the head of honez's branch of the set, where honez has
+  a change of the set, so that a change of honez and of its callers in peppy
+  is tested before either merges. Every other run builds with the commit that
+  the lockfiles of peppy hold: a push, a pull request from a fork or from an
+  integration branch, and a set that honez has no part in. The action reads
+  honez, a public repository, with the token of the job, and holds no secret.
+  It uploads the choice as the honez record of the run, named after the check
+  run of its job: the merge-set bot (.github/merge-set/merge_set.py) reads it
+  to tell whether the run built with the head of honez's branch of the set,
+  and the hub-ci-peppy action reads it for the honez of the dev build of the
+  run. A job runs it once, after its checkout.
+
+inputs:
+  github-token:
+    description: >-
+      The token for the GitHub REST API calls on the branch and the pull
+      requests of honez.
+    default: ${{ github.token }}
+
+outputs:
+  commit:
+    description: >-
+      The honez commit of the run, which each job that runs cargo gives to
+      honez-source/apply.
+    value: ${{ steps.choose.outputs.commit }}
+  ref:
+    description: "Where the commit comes from: honez's branch of the set, or `Cargo.lock`."
+    value: ${{ steps.choose.outputs.ref }}
+  lockfiles:
+    description: >-
+      The lockfiles that honez-source/apply rewrites in the jobs of the run,
+      separated by spaces: each lockfile of peppy when the run builds with
+      another commit than the one they hold, else none. They count as changed
+      inputs of the suites that build from them.
+    value: ${{ steps.choose.outputs.lockfiles }}
+
+runs:
+  using: composite
+  steps:
+    # Every value reaches the script through the environment rather than a
+    # `${{ }}` expansion in its source, so it is data the script parses.
+    - name: Choose the honez of this run
+      id: choose
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../honez_source.py" choose
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+
+    # The record is kept 90 days, the longest GitHub keeps an artifact of this
+    # repository: the merge-set bot reads it for as long as the pull request
+    # of the run is open, and counts a run whose record expired as out of
+    # date. The hubs' CI reads it with the dev build of the run, which can
+    # expire before it.
+    - name: Record the honez of this run
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: peppy-ci-honez-${{ job.check_run_id }}
+        path: ${{ steps.choose.outputs.record }}
+        if-no-files-found: error
+        retention-days: 90

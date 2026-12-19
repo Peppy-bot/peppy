@@ -5,7 +5,10 @@ description: >-
   branch name, the set name: each sibling hub runs at the head of its branch of
   that name, or at the head of main when it has none, next to the checkout of
   the hub under test. The peppy is the latest release or a peppy dev build (see
-  PEPPY_BUILD_POLICY in resolve.py). The action unpacks that peppy under
+  PEPPY_BUILD_POLICY in resolve.py). The dev build of peppy's branch of the
+  set is built with the head of honez's branch of the set, where honez has
+  one: the action reports the honez of the build, and takes no build whose
+  run chose its honez before that branch moved. The action unpacks that peppy under
   RUNNER_TEMP and puts its bin on PATH, exports PEPPY_HOME, and writes the
   repositories.json5 there that pins every hub of the set. It starts no
   daemon. The job of a public hub reads the public hubs alone and needs no
@@ -43,8 +46,9 @@ inputs:
       record, and gives no output. It looks again DEV_BUILD_POLL_SECONDS after
       each look, with conditional requests that cost the rate limit of the
       token only when an answer changed. It follows each new push to the peppy
-      branch, and goes on after a look that a server error or a network
-      failure stops. It fails after DEV_BUILD_WAIT_SECONDS (see resolve.py), or
+      branch and each re-run of the peppy CI run that a push to honez's branch
+      of the set asks for, and goes on after a look that a server error or a
+      network failure stops. It fails after DEV_BUILD_WAIT_SECONDS (see resolve.py), or
       at once when the peppy CI run ends without the build or when GitHub
       refuses a request. Thus a small job can do the wait, and the jobs
       that install peppy can start after it, so that no large runner waits.
@@ -58,8 +62,10 @@ outputs:
       {"build": "latest-release" | "dev-build", "version":
       "<peppy --version>", "source": "<download URL or run URL>", "ref":
       <peppy branch of a dev build or null>, "commit": <40 hex of a dev build
-      or null>}, "hubs": {"<hub>": {"ref": "<branch or checkout>",
-      "commit": "<40 hex>"}}}.
+      or null>, "honez": <{"ref": "<honez branch or Cargo.lock>", "commit":
+      "<40 hex>"} of a dev build whose run recorded its honez, or null>},
+      "hubs": {"<hub>": {"ref": "<branch or checkout>", "commit":
+      "<40 hex>"}}}.
     value: ${{ steps.resolve.outputs.set }}
   peppy-version:
     description: What the installed `peppy --version` prints.
