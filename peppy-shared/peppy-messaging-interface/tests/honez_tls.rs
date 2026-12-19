@@ -188,12 +188,20 @@ mod honez_tls_tests {
     /// enrolled in a platform project: local nodes speak plaintext loopback, and
     /// only the inter-router hop is encrypted.
     async fn start_federated_router(remote_port: u16, upstream_tls: TlsConfig) -> (Messenger, u16) {
-        start_router(
-            HonezNetProtocol::Tcp,
-            vec![format!("tls/127.0.0.1:{remote_port}")],
-            upstream_tls,
-        )
-        .await
+        start_router_federated_to(&[remote_port], upstream_tls).await
+    }
+
+    /// [`start_federated_router`] with one remote router at each of
+    /// `remote_ports`, as the platform runs two instances of a project router.
+    async fn start_router_federated_to(
+        remote_ports: &[u16],
+        upstream_tls: TlsConfig,
+    ) -> (Messenger, u16) {
+        let endpoints = remote_ports
+            .iter()
+            .map(|port| format!("tls/127.0.0.1:{port}"))
+            .collect();
+        start_router(HonezNetProtocol::Tcp, endpoints, upstream_tls).await
     }
 
     /// Positive path: a TLS router + two TLS clients complete the handshake and
@@ -345,7 +353,19 @@ mod honez_tls_tests {
         topic: &str,
         payload: &'static [u8],
     ) -> Bytes {
-        let subscriber = open_peer("127.0.0.1", federation.local_port, None).await;
+        let ports = (federation.remote_port, federation.local_port);
+        relay_between(ports, publisher_tls, topic, payload).await
+    }
+
+    /// [`relay`] from the remote router at `remote_port` to the local router
+    /// at `local_port`.
+    async fn relay_between(
+        (remote_port, local_port): (u16, u16),
+        publisher_tls: &TlsConfig,
+        topic: &str,
+        payload: &'static [u8],
+    ) -> Bytes {
+        let subscriber = open_peer("127.0.0.1", local_port, None).await;
         let subscription = subscriber
             .subscribe_topic(
                 &receiver(topic),
@@ -356,7 +376,7 @@ mod honez_tls_tests {
             .await
             .expect("subscribe on the local router");
 
-        let mut publisher = open_tls_client(federation.remote_port, publisher_tls).await;
+        let mut publisher = open_tls_client(remote_port, publisher_tls).await;
         // The subscription propagates local router -> (tls federation) ->
         // remote router -> publisher before the publish can reach it.
         wait_for_subscriber(&publisher, &sender(topic)).await;
@@ -715,6 +735,110 @@ mod honez_tls_tests {
         )
         .await;
         assert_eq!(received, Bytes::from_static(b"across-mtls"));
+    }
+
+    /// An instance of a project router: a router that requires a client
+    /// certificate, on a port that stays held after the router stops.
+    struct Instance {
+        router: Messenger,
+        id: RouterId,
+        port: u16,
+        _port_holder: tokio::net::TcpSocket,
+    }
+
+    async fn start_instance(certs: &Certs) -> Instance {
+        let (port_holder, port) = hold_dead_loopback_port();
+        let id = RouterId::generate();
+        let router = start_router_on(
+            port,
+            HonezNetProtocol::Tls,
+            Vec::new(),
+            mtls_server_tls(certs),
+            id.clone(),
+        )
+        .await;
+        Instance {
+            router,
+            id,
+            port,
+            _port_holder: port_holder,
+        }
+    }
+
+    /// The enrolled machine dials both instances of its project router. When
+    /// either one stops, the machine stays connected through the other one,
+    /// and traffic passes. The instances do not know each other here, so the
+    /// traffic has no path but the direct link to the instance that stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_stays_connected_when_either_router_instance_stops() {
+        let _lock = HONEZ_SERIAL.lock().await;
+        let certs = write_certs();
+        let identity = identified_client_tls(&certs);
+        for stopped_index in [0, 1] {
+            let mut instances = vec![start_instance(&certs).await, start_instance(&certs).await];
+            let ports: Vec<u16> = instances.iter().map(|instance| instance.port).collect();
+            let (local, local_port) = start_router_federated_to(&ports, identity.clone()).await;
+            assert!(
+                local
+                    .router_links_probe()
+                    .expect("a federated router dials its upstreams")
+                    .wait_established(LINK_TIMEOUT)
+                    .await,
+                "the machine linked to both instances"
+            );
+
+            let stopped = instances.remove(stopped_index);
+            let stays = instances.remove(0);
+            drop(stopped.router);
+
+            assert!(
+                the_remote_trees_reach(local_port, &stays.id).await,
+                "the machine is connected through the instance that stays"
+            );
+            let received = relay_between(
+                (stays.port, local_port),
+                &identity,
+                "instance_loss",
+                b"through-the-other-instance",
+            )
+            .await;
+            assert_eq!(received, Bytes::from_static(b"through-the-other-instance"));
+        }
+    }
+
+    /// A machine that starts while one instance is down, first or last in its
+    /// list, connects through the instance that is up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_that_starts_with_one_router_instance_down_connects_through_the_other() {
+        let _lock = HONEZ_SERIAL.lock().await;
+        let certs = write_certs();
+        let identity = identified_client_tls(&certs);
+        // Held until the end: nothing listens on this port.
+        let (_down_holder, down_port) = hold_dead_loopback_port();
+        for down_is_first in [true, false] {
+            let up = start_instance(&certs).await;
+            let ports = if down_is_first {
+                [down_port, up.port]
+            } else {
+                [up.port, down_port]
+            };
+            let (_local, local_port) = start_router_federated_to(&ports, identity.clone()).await;
+            assert!(
+                the_remote_trees_reach(local_port, &up.id).await,
+                "the machine is connected through the instance that is up, of {ports:?}"
+            );
+            let received = relay_between(
+                (up.port, local_port),
+                &identity,
+                "start_with_one_instance",
+                b"through-the-instance-that-is-up",
+            )
+            .await;
+            assert_eq!(
+                received,
+                Bytes::from_static(b"through-the-instance-that-is-up")
+            );
+        }
     }
 
     /// Negative path for mutual TLS: a local router that trusts the remote CA

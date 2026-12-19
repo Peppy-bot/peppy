@@ -17,7 +17,7 @@ use crate::commands::platform::{PlatformSession, date_of, federation_is_managed}
 use crate::context::AppContext;
 use crate::error::Result;
 use auth::client::{PeerStatus, RouterPhase, RouterStatus};
-use auth::enrollment::Enrollment;
+use auth::enrollment::{Enrollment, RouterEndpoint};
 use auth::{CertificateValidity, FederationIdentity, storage};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
@@ -197,9 +197,15 @@ fn renewal_lines(certificate: &CertificateValidity, now: i64, means: RenewalMean
         .collect()
 }
 
-fn link_line(link: &PokeOutcome) -> String {
-    match link {
-        PokeOutcome::Applied(Some(locator)) => format!("verified ({locator})"),
+/// The link lines: what the daemon found, then each endpoint that does not
+/// validate next to one that does.
+fn link_lines(link: &PokeOutcome) -> Vec<String> {
+    let found = match link {
+        PokeOutcome::Applied(Some(link)) => {
+            return std::iter::once(format!("verified ({})", link.verified.join(", ")))
+                .chain(link.failed.iter().map(ToString::to_string))
+                .collect();
+        }
         PokeOutcome::Applied(None) => "standalone (not enrolled)".to_string(),
         PokeOutcome::Pinned => "operator-pinned ZENOH_CONFIG (not managed)".to_string(),
         PokeOutcome::Unreachable(reason) => format!("unreachable: {reason}"),
@@ -207,6 +213,29 @@ fn link_line(link: &PokeOutcome) -> String {
         PokeOutcome::DaemonNotRunning => "no daemon answered".to_string(),
         PokeOutcome::TimedOut => "the daemon did not answer within the timeout".to_string(),
         PokeOutcome::Restarting => "the daemon is restarting to apply the enrollment".to_string(),
+    };
+    vec![found]
+}
+
+/// The router lines: its phase, then each endpoint where it answers.
+fn router_lines(router: &RouterStatus) -> Vec<String> {
+    if router.endpoints.is_empty() {
+        return vec![format!("{}, does not serve", router.phase)];
+    }
+    std::iter::once(router.phase.to_string())
+        .chain(router.endpoints.iter().map(RouterEndpoint::locator))
+        .collect()
+}
+
+/// Writes `lines` under one `label`, the first beside it and the others
+/// aligned below.
+fn write_lines(out: &mut String, label: &str, lines: &[String]) {
+    for (index, line) in lines.iter().enumerate() {
+        let _ = if index == 0 {
+            writeln!(out, "  {label:<10}: {line}")
+        } else {
+            writeln!(out, "{:14}{line}", "")
+        };
     }
 }
 
@@ -246,7 +275,7 @@ fn enrollment_section(
         d.project_id, d.workspace_id
     );
     let _ = writeln!(out, "  peer      : {} ({})", d.peer_name, d.peer_id);
-    let _ = writeln!(out, "  router    : {}", d.router.locator());
+    write_lines(&mut out, "router", &d.endpoints.locators());
     let _ = writeln!(out, "  honez id  : {}", d.honez_id);
     let _ = writeln!(
         out,
@@ -254,17 +283,11 @@ fn enrollment_section(
         certificate_line(&enrollment.certificate, now)
     );
     let means = RenewalMeans::of(daemon, platform);
-    for (index, line) in renewal_lines(&enrollment.certificate, now, means)
-        .iter()
-        .enumerate()
-    {
-        let label = if index == 0 {
-            "renewal   :"
-        } else {
-            "           "
-        };
-        let _ = writeln!(out, "  {label} {line}");
-    }
+    write_lines(
+        &mut out,
+        "renewal",
+        &renewal_lines(&enrollment.certificate, now, means),
+    );
     let _ = writeln!(out, "  backend   : {}", d.api_url);
     let _ = writeln!(out, "  files     : {}", session.dirs.peer_dir().display());
     out
@@ -297,7 +320,7 @@ fn daemon_section(daemon: &DaemonReport) -> String {
             };
             out.push_str("  running   : yes\n");
             let _ = writeln!(out, "  identity  : {identity}");
-            let _ = writeln!(out, "  link      : {}", link_line(link));
+            write_lines(&mut out, "link", &link_lines(link));
         }
     }
     out
@@ -353,12 +376,7 @@ fn platform_section(platform: &Result<Option<PlatformReport>>) -> String {
             return out;
         }
     };
-    let address = report
-        .router
-        .address
-        .as_ref()
-        .map_or_default(|address| format!(" at {}:{}", address.host(), address.port()));
-    let _ = writeln!(out, "  router    : {}{address}", report.router.phase);
+    write_lines(&mut out, "router", &router_lines(&report.router));
     if report.router.phase == RouterPhase::Stopped {
         out.push_str("              start it with `peppy platform router start`\n");
     }
@@ -394,7 +412,7 @@ fn json_document(
             "peer_name": d.peer_name,
             "honez_id": d.honez_id.as_str(),
             "namespace": d.namespace.as_str(),
-            "router": d.router.locator(),
+            "endpoints": d.endpoints,
             "certificate_not_before": certificate.not_before,
             "certificate_not_after": certificate.not_after,
             "certificate_expired": certificate.is_expired(now),
@@ -424,9 +442,7 @@ fn json_document(
             "router": {
                 "phase": report.router.phase,
                 "desired_state": report.router.desired_state,
-                "address": report.router.address.as_ref().map(|address| {
-                    serde_json::json!({ "host": address.host(), "port": address.port() })
-                }),
+                "endpoints": report.router.endpoints,
                 "pending_changes": report.router.pending_changes,
             },
             "this_peer_status": report.peer_status,
@@ -448,7 +464,12 @@ fn json_document(
 
 fn link_json(link: &PokeOutcome) -> serde_json::Value {
     let (state, detail) = match link {
-        PokeOutcome::Applied(Some(locator)) => ("verified", Some(locator.clone())),
+        PokeOutcome::Applied(Some(link)) => {
+            return serde_json::json!({
+                "state": "verified", "detail": null,
+                "verified": link.verified, "failed": link.failed,
+            });
+        }
         PokeOutcome::Applied(None) => ("standalone", None),
         PokeOutcome::Pinned => ("pinned", None),
         PokeOutcome::Unreachable(reason) => ("unreachable", Some(reason.clone())),
@@ -611,7 +632,7 @@ mod tests {
         RouterStatus {
             phase,
             desired_state: String::new(),
-            address: None,
+            endpoints: Vec::new(),
             pending_changes: false,
             pending_change_entries: Vec::new(),
             peers: Vec::new(),
@@ -672,7 +693,8 @@ mod tests {
             "Enrollment",
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
-            "  router    : tls/rtr-p.example:7447",
+            "  router    : tls/rtr-a-p.example:7447",
+            "              tls/rtr-b-p.example:7447",
             "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
@@ -722,7 +744,8 @@ mod tests {
             "Enrollment",
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
-            "  router    : tls/rtr-p.example:7447",
+            "  router    : tls/rtr-a-p.example:7447",
+            "              tls/rtr-b-p.example:7447",
             "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
@@ -735,7 +758,7 @@ mod tests {
             "Selection",
             "  workspace Robotics lab (ws-2); no project is selected",
             "Platform",
-            "  router    : stopped",
+            "  router    : stopped, does not serve",
             "              start it with `peppy platform router start`",
             "  this peer : not listed (removed?)",
             "",
@@ -744,7 +767,7 @@ mod tests {
         assert_eq!(text, expected);
     }
 
-    /// A running router with its address, a change that waits for a restart
+    /// A running router with its endpoints, a change that waits for a restart
     /// and this peer's status; an identity that differs; a selection that
     /// cannot be read.
     #[test]
@@ -762,10 +785,7 @@ mod tests {
         let enrollment = auth::test_support::enrollment();
         let staged_at = jiff::Timestamp::from_second(ISSUED_AT).expect("a time");
         let running = RouterStatus {
-            address: Some(
-                auth::enrollment::RouterEndpoint::parse("rtr-p.example", 7447)
-                    .expect("an endpoint"),
-            ),
+            endpoints: auth::test_support::router_endpoints().into(),
             pending_changes: true,
             pending_change_entries: vec![auth::client::PendingChange {
                 description: "Peer robot-8 was removed".to_string(),
@@ -794,7 +814,8 @@ mod tests {
             "Enrollment",
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
-            "  router    : tls/rtr-p.example:7447",
+            "  router    : tls/rtr-a-p.example:7447",
+            "              tls/rtr-b-p.example:7447",
             "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",
@@ -807,13 +828,89 @@ mod tests {
             "Selection",
             &format!("  unavailable: {unreadable}"),
             "Platform",
-            "  router    : running at rtr-p.example:7447",
+            "  router    : running",
+            "              tls/rtr-a-p.example:7447",
+            "              tls/rtr-b-p.example:7447",
             "  pending   : Peer robot-8 was removed (staged 2023-11-14)",
             "  this peer : connected",
             "",
         ]
         .join("\n");
         assert_eq!(text, expected);
+    }
+
+    fn verified_through_one_endpoint() -> PokeOutcome {
+        PokeOutcome::Applied(Some(daemon_control::VerifiedLink {
+            verified: vec!["tls/rtr-a-p.example:7447".to_string()],
+            failed: vec![daemon_control::FailedEndpoint {
+                locator: "tls/rtr-b-p.example:7447".to_string(),
+                reason: "connection refused".to_string(),
+            }],
+        }))
+    }
+
+    #[test]
+    fn the_link_lines_name_the_endpoint_that_does_not_validate() {
+        assert_eq!(
+            link_lines(&verified_through_one_endpoint()),
+            [
+                "verified (tls/rtr-a-p.example:7447)",
+                "no link through tls/rtr-b-p.example:7447: connection refused",
+            ]
+        );
+    }
+
+    /// The JSON output gives every endpoint of the enrollment, of the link and
+    /// of the platform, and an empty list for a router that does not serve.
+    #[test]
+    fn the_json_status_gives_every_endpoint() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let session = session_in(&dir);
+        let enrollment = auth::test_support::enrollment();
+        let document = |endpoints: Vec<RouterEndpoint>| {
+            let report = PlatformReport {
+                router: RouterStatus {
+                    endpoints,
+                    ..router(RouterPhase::Running)
+                },
+                peer_status: None,
+            };
+            let daemon = DaemonReport::Managed {
+                identity_matches: true,
+                link: verified_through_one_endpoint(),
+            };
+            json_document(
+                &session,
+                Some(&enrollment),
+                &daemon,
+                &Ok(Some(report)),
+                ISSUED_AT,
+            )
+        };
+        let both = serde_json::json!([
+            { "host": "rtr-a-p.example", "port": 7447 },
+            { "host": "rtr-b-p.example", "port": 7447 },
+        ]);
+
+        let serving = document(auth::test_support::router_endpoints().into());
+        assert_eq!(serving["enrollment"]["endpoints"], both);
+        assert_eq!(serving["platform"]["router"]["endpoints"], both);
+        assert_eq!(
+            serving["daemon"]["link"],
+            serde_json::json!({
+                "state": "verified",
+                "detail": null,
+                "verified": ["tls/rtr-a-p.example:7447"],
+                "failed": [{
+                    "locator": "tls/rtr-b-p.example:7447",
+                    "reason": "connection refused",
+                }],
+            })
+        );
+        assert_eq!(
+            document(Vec::new())["platform"]["router"]["endpoints"],
+            serde_json::json!([])
+        );
     }
 
     /// A platform view that failed says so in the platform section, and a
@@ -838,7 +935,8 @@ mod tests {
             "Enrollment",
             "  project   : 550e8400-e29b-41d4-a716-446655440000 (workspace ws-1)",
             "  peer      : robot-7 (peer-1)",
-            "  router    : tls/rtr-p.example:7447",
+            "  router    : tls/rtr-a-p.example:7447",
+            "              tls/rtr-b-p.example:7447",
             "  honez id  : 2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5",
             "  cert      : expires on 2033-05-18 (in 3471 days)",
             "  renewal   : automatic, from 2030-03-17",

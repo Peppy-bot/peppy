@@ -31,9 +31,7 @@ pub const CREDENTIALS_VERSION: u32 = 2;
 /// OAuth session, or empty (just the current version) when not logged in.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Credentials {
-    /// Schema version (see [`CREDENTIALS_VERSION`]). Defaults to `0` when absent
-    /// so an unversioned file is rejected rather than half-interpreted.
-    #[serde(default)]
+    /// Schema version (see [`CREDENTIALS_VERSION`]).
     pub version: u32,
     #[serde(default)]
     pub session: Option<ProfileCreds>,
@@ -56,10 +54,6 @@ impl Versioned for Credentials {
 
     fn remedy(_path: &Path) -> String {
         "run `peppy platform login` again".to_owned()
-    }
-
-    fn version(&self) -> u32 {
-        self.version
     }
 }
 

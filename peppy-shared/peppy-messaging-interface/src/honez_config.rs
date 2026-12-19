@@ -1042,13 +1042,17 @@ mod tests {
     /// when it loads a config file.
     #[test]
     fn enrolled_daemon_router_config_matches_the_platform_peer_shape() {
+        const ENDPOINTS: [&str; 2] = [
+            "tls/rtr-a-p.us-east-1.robocloud.dev.peppy.bot:7447",
+            "tls/rtr-b-p.us-east-1.robocloud.dev.peppy.bot:7447",
+        ];
         let id = RouterId::parse("2f6c1d8e9a0b4c5d6e7f8091a2b3c4d5").expect("a platform-shaped id");
         let rendered = render_router_config(
             HonezNetProtocol::Tcp,
             "0.0.0.0",
             7448,
             true,
-            vec!["tls/rtr-p.us-east-1.robocloud.dev.peppy.bot:7447".to_string()],
+            ENDPOINTS.map(str::to_string).to_vec(),
             Some(TlsConfig::mtls_client(
                 PathBuf::from("/peer/ca.crt"),
                 ConnectIdentity {
@@ -1062,10 +1066,7 @@ mod tests {
 
         assert_eq!(cfg["mode"], "router");
         assert_eq!(cfg["id"], id.as_str());
-        assert_eq!(
-            cfg["connect"]["endpoints"],
-            serde_json::json!(["tls/rtr-p.us-east-1.robocloud.dev.peppy.bot:7447"])
-        );
+        assert_eq!(cfg["connect"]["endpoints"], serde_json::json!(ENDPOINTS));
         assert_eq!(cfg["connect"]["timeout_ms"], -1);
         assert_eq!(cfg["connect"]["exit_on_failure"], false);
         assert_eq!(cfg["connect"]["retry"]["period_init_ms"], 1000);

@@ -129,7 +129,7 @@ mod tests {
         let staged = PeerRemoval::Staged(RouterStatus {
             phase: RouterPhase::Running,
             desired_state: "running".into(),
-            address: None,
+            endpoints: Vec::new(),
             pending_changes: true,
             pending_change_entries: vec![PendingChange {
                 description: "peer robot-7 removed".into(),
@@ -154,7 +154,7 @@ mod tests {
         let staged = PeerRemoval::Staged(RouterStatus {
             phase: RouterPhase::Stopped,
             desired_state: "stopped".into(),
-            address: None,
+            endpoints: Vec::new(),
             pending_changes: true,
             pending_change_entries: Vec::new(),
             peers: Vec::new(),

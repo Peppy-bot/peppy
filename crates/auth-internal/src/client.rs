@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::http::{HttpClient, HttpResponse};
 use super::resolver::{Credential, refresh_and_persist, session_credential};
 use super::storage::{self, ProfileCreds};
-use crate::enrollment::RouterEndpoint;
+use crate::enrollment::{RouterEndpoint, RouterEndpoints};
 use crate::error::{Error, Problem, ProblemKind, Result};
 
 /// The identity the backend reports for the current token (`GET /me`).
@@ -194,13 +194,13 @@ pub struct RouterPeer {
 
 /// The answer to an enrollment and to each renewal: the signed material and
 /// the identity the daemon's router must run under. `honez_id`, `namespace`
-/// and `address` are parsed here, at the boundary, so a value honez would
+/// and `endpoints` are parsed here, at the boundary, so a value honez would
 /// refuse fails the call before anything is written.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterPeerEnrolled {
     pub peer: RouterPeer,
-    /// Where the project's cloud router answers when it runs.
-    pub address: RouterEndpoint,
+    /// Where each instance of the project's cloud router answers when it runs.
+    pub endpoints: RouterEndpoints,
     /// The leaf certificate, PEM.
     pub certificate: String,
     /// The issuing chain (peer issuer, then project CA), PEM.
@@ -238,9 +238,9 @@ pub struct RouterStatus {
     pub phase: RouterPhase,
     #[serde(default)]
     pub desired_state: String,
-    /// Where the router answers, present only while it runs.
-    #[serde(default)]
-    pub address: Option<RouterEndpoint>,
+    /// Where each instance of the router answers, empty while the router does
+    /// not serve.
+    pub endpoints: Vec<RouterEndpoint>,
     /// Whether a change (a removed peer, a new size) waits for a restart.
     #[serde(default)]
     pub pending_changes: bool,
@@ -650,7 +650,7 @@ mod tests {
         );
         let router = format!(
             r#"{{"phase":"running","desired_state":"running","can_manage_infra":true,
-                "address":{{"host":"h","port":7447,{NEW}}},
+                "endpoints":[{{"host":"h","port":7447,{NEW}}}],
                 "pending_changes":true,
                 "pending_change_entries":[{{"kind":"peer","description":"d",
                     "staged_at":"2026-10-03T00:00:00Z",{NEW}}}],
@@ -667,7 +667,7 @@ mod tests {
         serde_json::from_str::<RouterPeer>(&peer).expect("RouterPeer");
         serde_json::from_str::<RouterStatus>(&router).expect("RouterStatus");
         serde_json::from_str::<RouterPeerEnrolled>(&format!(
-            r#"{{"peer":{peer},"address":{{"host":"h","port":7447,{NEW}}},
+            r#"{{"peer":{peer},"endpoints":[{{"host":"h","port":7447,{NEW}}}],
                 "certificate":"c","chain":"","trust_anchor":"t",
                 "honez_id":"7f3a9c1e","namespace":"550e8400-e29b-41d4-a716-446655440000",
                 "honez_config":"{{}}",{NEW}}}"#
@@ -740,35 +740,62 @@ mod tests {
         );
     }
 
-    fn enrolled_json(zid: &str, host: &str) -> String {
+    fn enrolled_json(zid: &str, endpoints: &str) -> String {
         format!(
             r#"{{"peer":{{"id":"p","name":"n","certificate_cn":"n","status":"unknown",
                 "certificate_expires_at":"2027-01-01T00:00:00Z",
                 "created_at":"2026-10-03T00:00:00Z"}},
-                "address":{{"host":"{host}","port":7447}},
+                {endpoints}
                 "certificate":"c","chain":"","trust_anchor":"t","honez_id":"{zid}",
                 "namespace":"550e8400-e29b-41d4-a716-446655440000","honez_config":"{{}}",
                 "some_future_field":1}}"#
         )
     }
 
+    const TWO_ENDPOINTS: &str = r#""endpoints":[{"host":"rtr-a.example","port":7447},
+        {"host":"rtr-b.example","port":7447}],"#;
+
     #[test]
     fn an_enrollment_response_rejects_an_id_honez_would_refuse() {
         let ok: RouterPeerEnrolled =
-            serde_json::from_str(&enrolled_json("7f3a9c1e", "rtr.example")).expect("parses");
+            serde_json::from_str(&enrolled_json("7f3a9c1e", TWO_ENDPOINTS)).expect("parses");
         assert_eq!(ok.honez_id.as_str(), "7f3a9c1e");
-        serde_json::from_str::<RouterPeerEnrolled>(&enrolled_json("0abc", "rtr.example"))
+        serde_json::from_str::<RouterPeerEnrolled>(&enrolled_json("0abc", TWO_ENDPOINTS))
             .unwrap_err();
     }
 
     #[test]
-    fn an_enrollment_response_carries_the_router_address_as_an_endpoint() {
+    fn an_enrollment_response_carries_every_router_endpoint() {
         let ok: RouterPeerEnrolled =
-            serde_json::from_str(&enrolled_json("7f3a9c1e", "rtr.example")).expect("parses");
-        assert_eq!(ok.address.locator(), "tls/rtr.example:7447");
-        assert!(
-            serde_json::from_str::<RouterPeerEnrolled>(&enrolled_json("7f3a9c1e", "")).is_err(),
-            "an address with no host is refused"
+            serde_json::from_str(&enrolled_json("7f3a9c1e", TWO_ENDPOINTS)).expect("parses");
+        assert_eq!(
+            ok.endpoints.locators(),
+            ["tls/rtr-a.example:7447", "tls/rtr-b.example:7447"]
         );
+        for (endpoints, reason) in [
+            ("", "missing field `endpoints`"),
+            (r#""endpoints":[],"#, "endpoints is empty"),
+            (
+                r#""endpoints":[{"host":"rtr-a.example","port":7447},{"host":"","port":7447}],"#,
+                "invalid router endpoint",
+            ),
+        ] {
+            let err =
+                serde_json::from_str::<RouterPeerEnrolled>(&enrolled_json("7f3a9c1e", endpoints))
+                    .expect_err(reason)
+                    .to_string();
+            assert!(err.contains(reason), "{endpoints}: {err}");
+        }
+    }
+
+    /// The platform always sends the list of a router, and an empty one says
+    /// that the router does not serve.
+    #[test]
+    fn a_router_status_requires_the_list_of_endpoints_and_accepts_an_empty_one() {
+        let stopped: RouterStatus =
+            serde_json::from_str(r#"{"phase":"stopped","endpoints":[]}"#).expect("parses");
+        assert!(stopped.endpoints.is_empty());
+        let err = serde_json::from_str::<RouterStatus>(r#"{"phase":"stopped"}"#).unwrap_err();
+        assert!(err.to_string().contains("endpoints"), "{err}");
     }
 }

@@ -267,7 +267,7 @@ mod tests {
         RouterStatus {
             phase: RouterPhase::Running,
             desired_state: "running".into(),
-            address: None,
+            endpoints: Vec::new(),
             pending_changes: !pending.is_empty(),
             pending_change_entries: pending,
             peers: peers
