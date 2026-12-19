@@ -56,6 +56,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -263,6 +264,54 @@ def read_honez_of_the_set(
     )
 
 
+# The choice gates every job of the run, so a read of GitHub that fails for a
+# cause that can pass (a server error, a rate limit, a failure of the network)
+# is made again, READ_RETRY_SECONDS later, READ_ATTEMPTS times in all.
+READ_ATTEMPTS = 3
+READ_RETRY_SECONDS = 10
+RATE_LIMITED = 429
+SERVER_ERROR = 500
+
+
+def can_pass(error: merge_set.ApiError) -> bool:
+    """Whether a later call can get the answer that this one did not."""
+    return (
+        error.status is None
+        or error.status == RATE_LIMITED
+        or error.status >= SERVER_ERROR
+    )
+
+
+def read_honez_record(
+    gateway: merge_set.GitHubGateway,
+    pull_request: PullRequest,
+    set_name: str,
+    locked: str,
+    sleep: Callable[[float], None],
+) -> HonezRecord:
+    """The honez of the run of a pull request of a set, read from GitHub."""
+    attempts_left = READ_ATTEMPTS
+    while True:
+        attempts_left -= 1
+        try:
+            return choose_honez(
+                pull_request,
+                set_name,
+                read_honez_of_the_set(gateway, set_name),
+                locked,
+                lambda commit, ancestor: gateway.holds(HONEZ, commit, ancestor),
+            )
+        except merge_set.ApiError as error:
+            if attempts_left == 0 or not can_pass(error):
+                raise
+            print(
+                f"A read of GitHub failed ({error}); reading again in "
+                f"{READ_RETRY_SECONDS} s.",
+                flush=True,
+            )
+            sleep(READ_RETRY_SECONDS)
+
+
 def required_environment(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
@@ -289,7 +338,7 @@ def write_honez_record(runner_temp: Path, record: HonezRecord) -> Path:
     return path
 
 
-def run_choose(root: Path) -> None:
+def run_choose(root: Path, sleep: Callable[[float], None]) -> None:
     locked = agreed_honez_commit(read_lockfiles(root))
     pull_request = parse_peppy_pull_request(
         required_environment("GITHUB_EVENT_NAME"),
@@ -300,13 +349,7 @@ def run_choose(root: Path) -> None:
         record = HonezRecord(locked_honez(locked), None)
     else:
         gateway = github_reads(required_environment("INPUT_GITHUB_TOKEN"))
-        record = choose_honez(
-            pull_request,
-            set_name,
-            read_honez_of_the_set(gateway, set_name),
-            locked,
-            lambda commit, ancestor: gateway.holds(HONEZ, commit, ancestor),
-        )
+        record = read_honez_record(gateway, pull_request, set_name, locked, sleep)
     path = write_honez_record(Path(required_environment("RUNNER_TEMP")), record)
     print(f"honez: {resolve.compact_json(resolve.honez_record_document(record))}")
     resolve.append_to_runner_file(
@@ -457,7 +500,7 @@ def main(argv: Sequence[str]) -> int:
     try:
         match arguments.command:
             case "choose":
-                run_choose(arguments.root)
+                run_choose(arguments.root, time.sleep)
             case "apply":
                 run_apply(arguments.root)
     except (HonezSourceError, merge_set.MergeSetError, resolve.ResolveError) as error:

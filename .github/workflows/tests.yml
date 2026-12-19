@@ -214,13 +214,9 @@ jobs:
             --start-directory .github/actions/honez-source \
             --pattern 'test_*.py' --verbose
 
-      # The record is kept as long as the dev build of the run (see
-      # install-archive), which the hubs' CI reads it with.
       - name: Choose the honez of this run
         id: honez
         uses: $/.github/actions/honez-source/choose
-        with:
-          retention-days: ${{ github.ref == 'refs/heads/dev' && 90 || 14 }}
 
       # A run that builds with honez's branch of a set rewrites the lockfiles
       # in each job, so the suites that build from them run as for a change

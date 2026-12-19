@@ -94,36 +94,38 @@ reads honez alone: each of its jobs builds with the honez commit that its first
 job chose and recorded. A run of a hub reads peppy and the other hubs, and
 reads honez through the peppy dev build of the branch of the set, which carries
 the honez it was built with: a new commit of honez's branch makes the run of
-peppy out of date, and each hub run that ran its build. The dev build of `dev`,
-which a hub runs when peppy has no branch of the set, reads no branch of honez.
-The head of a branch that merged is the head of the pull request that merged
-it. GitHub deletes that branch, and a job then reads the base of its repository
-in its place: a job that ran that base at a commit that holds the head that
-merged ran the change of the branch, so it is not out of date. A run of peppy
-that starts once honez's branch merged builds with the head that merged, or
-with the commit that the lockfiles of peppy hold when that commit holds it, so
-it is not out of date either. A job that ran the branch of the set of a
-repository that is no longer part of the set, because that branch was deleted
-(as when its pull request closed without a merge), is out of date: the set
-merges with the base of that repository, which the job did not run, and a
-re-run reads that base. A branch left behind by an earlier set makes no job out
-of date: it merged before the set opened, and a re-run reads it all the same.
-The bot does not ask a pull request to be up to date with its base, so a branch
-that merges its base in does not ask a re-run either: the merge of the set
-takes in that base all the same. The bot asks git to merge the commit and the
-base again, in a scratch repository (GitMerges), and compares the result with
-the head, so a conflict resolved by hand or any other change of the branch
-counts. A job reads the branches of honez, peppy and the hubs alone, so a
-change of the public-peppy-libs, platform or peppy-superproject branch of a set
-makes no run out of date. The job of a public hub reads no private hub, so a
-change of the branch of a private hub makes no run of a public hub out of date.
-Every job that runs the hub-ci-peppy action uploads the set it ran with, its
-set record, named after the check run of the job. A job that does not run the
-action reads no other repository, so it has no record and is never out of date;
-nor has the first job of each hub run, which runs the action with `wait-only`
-to wait for the peppy dev build of the set and installs nothing. The first job
-of each run of the CI of peppy uploads the honez record of the run, named after
-its check run too.
+peppy out of date, and each hub run that ran its build, a clean merge of honez
+`main` into that branch too: a hub job takes no dev build whose run chose its
+honez before honez's branch moved. The dev build of `dev`, which a hub runs
+when peppy has no branch of the set, reads no branch of honez. The head of a
+branch that merged is the head of the pull request that merged it. GitHub
+deletes that branch, and a job then reads the base of its repository in its
+place: a job that ran that base at a commit that holds the head that merged ran
+the change of the branch, so it is not out of date. A run of peppy that starts
+once honez's branch merged builds with the head that merged, or with the commit
+that the lockfiles of peppy hold when that commit holds it, so it is not out of
+date either. A job that ran the branch of the set of a repository that is no
+longer part of the set, because that branch was deleted (as when its pull
+request closed without a merge), is out of date: the set merges with the base
+of that repository, which the job did not run, and a re-run reads that base. A
+branch left behind by an earlier set makes no job out of date: it merged before
+the set opened, and a re-run reads it all the same. The bot does not ask a pull
+request to be up to date with its base, so a branch that merges its base in
+does not ask a re-run either: the merge of the set takes in that base all the
+same. The bot asks git to merge the commit and the base again, in a scratch
+repository (GitMerges), and compares the result with the head, so a conflict
+resolved by hand or any other change of the branch counts. A job reads the
+branches of honez, peppy and the hubs alone, so a change of the
+public-peppy-libs, platform or peppy-superproject branch of a set makes no run
+out of date. The job of a public hub reads no private hub, so a change of the
+branch of a private hub makes no run of a public hub out of date. Every job
+that runs the hub-ci-peppy action uploads the set it ran with, its set record,
+named after the check run of the job. A job that does not run the action reads
+no other repository, so it has no record and is never out of date; nor has the
+first job of each hub run, which runs the action with `wait-only` to wait for
+the peppy dev build of the set and installs nothing. The first job of each run
+of the CI of peppy uploads the honez record of the run, named after its check
+run too.
 
 Ticking "Re-run" merges the base into each pull request with out-of-date
 CI. A push starts CI on the new head. On a conflict, the restricted Claude
@@ -1544,8 +1546,20 @@ def mismatches_of(
         for mismatch in found
         if mismatch is not None
         and not ran_the_base_after_the_merge(mismatch, holds)
-        and not is_clean_base_merge(mismatch)
+        and not moved_by_a_clean_base_merge(mismatch, is_clean_base_merge)
     )
+
+
+def moved_by_a_clean_base_merge(
+    mismatch: Mismatch, is_clean_base_merge: Callable[[Mismatch], bool]
+) -> bool:
+    """Whether the branch of a mismatch differs from the commit the job ran
+    by a clean merge of its base alone, which leaves the job current. A move
+    of honez's branch never does: a hub job takes no dev build of peppy
+    whose run chose its honez before honez's branch moved, whatever the move
+    (honez_moved_reason of resolve.py), so each move of that branch makes the
+    run of peppy out of date, and the Re-run box builds peppy again."""
+    return mismatch.repository != HONEZ and is_clean_base_merge(mismatch)
 
 
 def branch_left_the_set(state: SetState, repository: Repository) -> bool:

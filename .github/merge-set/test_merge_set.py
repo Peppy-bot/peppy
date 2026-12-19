@@ -2311,10 +2311,44 @@ class FreshnessOfHonez(unittest.TestCase):
             merge_set.stale_job_text("peppy#1", stale),
         )
 
-    def test_a_head_of_honez_that_merged_its_base_alone_keeps_the_run_fresh(self):
+    def test_a_clean_merge_of_main_into_the_branch_of_honez_makes_the_run_stale(
+        self,
+    ):
+        # A hub job takes no dev build whose run chose its honez before
+        # honez's branch moved, whatever the move: the bot offers the re-run
+        # that builds peppy again.
+        asked = []
+
+        def is_clean_base_merge(mismatch):
+            asked.append(mismatch)
+            return True
+
+        (stale,) = self.stale_of_peppy(self.old, is_clean_base_merge)
         self.assertEqual(
-            self.stale_of_peppy(self.old, is_clean_base_merge=lambda mismatch: True),
-            [],
+            stale.mismatches,
+            (merge_set.Mismatch(HONEZ, self.old, commit(HONEZ), False),),
+        )
+        self.assertEqual(asked, [])
+
+    def test_a_clean_merge_of_its_base_still_keeps_a_hub_branch_current(self):
+        state = set_state(
+            *self.state.members, member(CONTRACTS_HUB, pull_request(CONTRACTS_HUB))
+        )
+        old_hub = TestedRef(SET_NAME, commit(CONTRACTS_HUB, "old"))
+        tested = tested_set(
+            hubs={
+                "nodes-hub": TestedRef("checkout", commit(NODES_HUB)),
+                "contracts-hub": old_hub,
+            },
+            peppy=TestedRef(SET_NAME, commit(PEPPY)),
+            honez=self.old,
+        )
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        (stale,) = merge_set.stale_jobs(
+            state, [run], lambda mismatch: True, holds_nothing
+        )
+        self.assertEqual(
+            [mismatch.repository for mismatch in stale.mismatches], [HONEZ]
         )
 
     def test_a_hub_job_that_ran_the_build_of_the_head_of_honez_is_fresh(self):
@@ -5823,6 +5857,15 @@ class SyncHonez(unittest.TestCase):
             body,
         )
         self.assertIn("(2 runs)", body)
+
+    def test_a_clean_merge_of_main_into_the_branch_of_honez_offers_the_re_run(self):
+        self.github.clean_base_merges.add(("honez", self.honez.head_commit))
+        self.push_to_honez()
+        body = self.github.dashboard_body(self.peppy)
+        self.assertIn("ran with honez at", body)
+        self.assertIn("- [ ] <!-- merge-set:rerun -->", body)
+        self.tick(Action.RERUN)
+        self.assertEqual(self.github.reruns, [("peppy", 30), ("nodes-hub", 40)])
 
     def test_out_of_date_ci_stops_the_merge_of_the_set(self):
         self.push_to_honez()

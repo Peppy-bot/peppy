@@ -448,14 +448,18 @@ class Summaries(unittest.TestCase):
 class FakeGateway:
     """GitHub for the choice: the branch and the pull requests of honez."""
 
-    def __init__(self, branch_head=None, pull_requests=(), held=()):
+    def __init__(self, branch_head=None, pull_requests=(), held=(), failures=()):
         self.head = branch_head
         self.pull_requests = list(pull_requests)
         self.held = set(held)
+        # The errors of the first reads of the branch, in turn.
+        self.failures = list(failures)
         self.read = []
 
     def branch_head(self, repository, branch):
         self.read.append(("branch", repository.name, branch))
+        if self.failures:
+            raise self.failures.pop(0)
         return self.head
 
     def pull_requests_from(self, repository, branch):
@@ -481,7 +485,9 @@ class ChooseCommand(unittest.TestCase):
         self.runner.mkdir()
 
     def run_choose(self, event_name, payload, gateway=None, token="token"):
-        """The exit code, the outputs of the step, its summary and its log."""
+        """The exit code, the outputs of the step, its summary, its log and
+        the tokens of its reads of GitHub. A wait between two reads is
+        recorded in `self.sleeps`, never slept."""
         event = self.runner / "event.json"
         event.write_text(json.dumps(payload))
         output = self.runner / "output"
@@ -503,9 +509,11 @@ class ChooseCommand(unittest.TestCase):
             return gateway
 
         log = io.StringIO()
+        self.sleeps = []
         with (
             patch.dict(os.environ, environment),
             patch.object(honez_source, "github_reads", side_effect=github_reads),
+            patch.object(honez_source.time, "sleep", side_effect=self.sleeps.append),
             redirect_stdout(log),
         ):
             code = honez_source.main(["choose", "--root", str(self.root)])
@@ -577,6 +585,47 @@ class ChooseCommand(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("::error::INPUT_GITHUB_TOKEN is not set", log)
+
+    def test_a_read_that_fails_for_a_cause_that_can_pass_is_made_again(self):
+        for error in (
+            merge_set.ApiError("GET branch", 502, "Bad Gateway"),
+            merge_set.ApiError("GET branch", 429, "Too Many Requests"),
+            merge_set.ApiError("GET branch", None, "timed out"),
+        ):
+            with self.subTest(error=str(error)):
+                gateway = FakeGateway(
+                    BRANCH_HEAD, [pull_request(HONEZ, 21)], failures=[error, error]
+                )
+                code, outputs, _, log, _ = self.run_choose(
+                    "pull_request", self.pull_request_event(), gateway
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(outputs["commit"], BRANCH_HEAD)
+                self.assertEqual(self.sleeps, [honez_source.READ_RETRY_SECONDS] * 2)
+                self.assertEqual(
+                    log.count(f"A read of GitHub failed ({error}); reading again"), 2
+                )
+
+    def test_a_read_that_keeps_failing_stops_the_run_after_three_attempts(self):
+        error = merge_set.ApiError("GET branch", 502, "Bad Gateway")
+        gateway = FakeGateway(BRANCH_HEAD, failures=[error] * 3)
+        code, outputs, _, log, _ = self.run_choose(
+            "pull_request", self.pull_request_event(), gateway
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(outputs, {})
+        self.assertEqual(self.sleeps, [honez_source.READ_RETRY_SECONDS] * 2)
+        self.assertIn(f"::error::{error}", log)
+
+    def test_a_read_that_github_refuses_is_not_made_again(self):
+        error = merge_set.ApiError("GET branch", 401, "Bad credentials")
+        gateway = FakeGateway(BRANCH_HEAD, failures=[error])
+        code, _, _, log, _ = self.run_choose(
+            "pull_request", self.pull_request_event(), gateway
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(self.sleeps, [])
+        self.assertIn(f"::error::{error}", log)
 
     def test_lockfiles_that_disagree_stop_the_run(self):
         (self.root / "peppy-shared/Cargo.lock").write_text(lockfile(OTHER))
@@ -956,10 +1005,16 @@ class RepositoryFacts(unittest.TestCase):
         # The choice comes before the detection that reads its lockfiles.
         self.assertLess(changes.index("id: honez"), changes.index("also-changed:"))
 
-    def test_the_honez_record_lasts_as_long_as_the_dev_build(self):
-        lines = stripped_lines(TESTS_WORKFLOW)
-        retention = "retention-days: ${{ github.ref == 'refs/heads/dev' && 90 || 14 }}"
-        self.assertEqual(lines.count(retention), 2)
+    def test_the_honez_record_outlives_the_dev_build_of_a_pull_request(self):
+        # The merge-set bot counts a run of peppy whose record expired as out
+        # of date, in every set: the record is kept 90 days, and the dev
+        # build of a pull request 14.
+        lines = stripped_lines(ACTION_DIR / "choose/action.yml")
+        self.assertIn("retention-days: 90", lines)
+        self.assertIn(
+            "retention-days: ${{ github.ref == 'refs/heads/dev' && 90 || 14 }}",
+            stripped_lines(TESTS_WORKFLOW),
+        )
 
     def test_the_workflow_that_builds_with_a_branch_of_honez_holds_no_secret(self):
         # A branch of honez changes what each job builds and runs, so no job
@@ -985,7 +1040,6 @@ class RepositoryFacts(unittest.TestCase):
         )
         self.assertIn("path: ${{ steps.choose.outputs.record }}", lines)
         self.assertIn("if-no-files-found: error", lines)
-        self.assertIn("retention-days: ${{ inputs.retention-days }}", lines)
 
     def test_the_choice_forwards_every_output_the_workflow_reads(self):
         action = (ACTION_DIR / "choose/action.yml").read_text()
