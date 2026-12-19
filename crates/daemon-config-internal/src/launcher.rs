@@ -36,8 +36,8 @@ pub use joinable::{Joinable, JoinableNode, JoinableNodes};
 pub use launch_variables::hosted_brain;
 pub use launch_variables::{
     InvalidLaunchVariables, LaunchValues, LaunchVariable, LaunchVariables, MissingLaunchVariables,
-    Requirement, Starter, VariableChange, VariableGivenTwoValues, VariableNeed, VariableNeeds,
-    VariablesGivenTwoValues, refuse_peer_placements,
+    Requirement, Starter, UnusableLaunchVariables, VariableChange, VariableGivenTwoValues,
+    VariableNeed, VariableNeeds, VariablesGivenTwoValues, refuse_peer_placements,
 };
 pub use links::validate_link_plan;
 pub use observations::PlannedObservation;

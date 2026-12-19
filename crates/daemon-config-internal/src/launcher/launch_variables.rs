@@ -740,31 +740,45 @@ pub fn refuse_peer_placements<'a>(
 pub struct LaunchValues(BTreeMap<LaunchVariable, String>);
 
 impl LaunchValues {
-    /// Parses `entries`, the environment that the CLI forwarded with a
-    /// launch, in the order it arrived, against `launch_variables`, every
-    /// launch variable of the launcher. An entry that is no launch variable
-    /// is dropped: it reaches no node, add or build. An empty value counts
-    /// as no value: a shell that sources a `.env` template with an unset key
-    /// exports one, and a node cannot use it. So does a value that a node
-    /// cannot receive as written ([`is_safe_env_value`]). The CLI forwards
-    /// each key once; when a goal gives a launch variable two times, the
-    /// later entry wins, as it does in a process environment.
-    pub fn parse(
+    /// Reads `entries`, the environment that the CLI sent with a launch, in
+    /// the order it arrived, against `launch_variables`, every launch
+    /// variable of the launcher: the values that the launch keeps, and the
+    /// launch variables that the environment holds with no value that a
+    /// node can use. An entry that is no launch variable is dropped: it
+    /// reaches no node, add or build. An empty value is no value: a shell
+    /// that sources a `.env` template with an unset key exports one, and
+    /// the CLI sends one for a value that it cannot send as written. So is
+    /// a value that a node cannot receive as written
+    /// ([`is_safe_env_value`]). The CLI sends each key once; when a goal
+    /// gives a launch variable two times, the later entry wins, as it does
+    /// in a process environment.
+    pub fn read(
         entries: impl IntoIterator<Item = (String, String)>,
         launch_variables: &BTreeSet<LaunchVariable>,
-    ) -> Self {
+    ) -> (Self, UnusableLaunchVariables) {
         let mut values = BTreeMap::new();
+        let mut unusable = BTreeSet::new();
         for (key, value) in entries {
             let Some(variable) = launch_variables.get(key.as_str()) else {
                 continue;
             };
             if value.is_empty() || !is_safe_env_value(&value) {
                 values.remove(variable);
+                unusable.insert(variable.clone());
             } else {
+                unusable.remove(variable);
                 values.insert(variable.clone(), value);
             }
         }
-        Self(values)
+        (Self(values), UnusableLaunchVariables(unusable))
+    }
+
+    /// The values alone of [`Self::read`].
+    pub fn parse(
+        entries: impl IntoIterator<Item = (String, String)>,
+        launch_variables: &BTreeSet<LaunchVariable>,
+    ) -> Self {
+        Self::read(entries, launch_variables).0
     }
 
     /// The value of the variable `name`.
@@ -789,6 +803,39 @@ impl std::fmt::Debug for LaunchValues {
                     .collect::<Vec<_>>(),
             )
             .finish()
+    }
+}
+
+/// The launch variables that the environment of a launch holds with no value
+/// that a node can use: empty, or with characters that a node cannot receive
+/// as written. The launch keeps no value of them, so no instance gets one.
+/// A launch that goes on names them, as a required one refuses the launch
+/// and an optional one would else be absent with no word.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnusableLaunchVariables(BTreeSet<LaunchVariable>);
+
+impl UnusableLaunchVariables {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The variables, in name order.
+    pub fn iter(&self) -> impl Iterator<Item = &LaunchVariable> {
+        self.0.iter()
+    }
+}
+
+impl std::fmt::Display for UnusableLaunchVariables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variables: Vec<&LaunchVariable> = self.0.iter().collect();
+        let them = if variables.len() == 1 { "it" } else { "them" };
+        write!(
+            f,
+            "the shell that launches holds {} empty or with characters that a node cannot \
+             receive, so the launch keeps no value of {them} and no instance gets {them}. A \
+             value must not be empty, and must hold {SAFE_ENV_VALUE_CHARACTERS} only",
+            quoted_series(&variables, "and"),
+        )
     }
 }
 
@@ -1520,6 +1567,66 @@ mod tests {
             );
             assert!(!after_a_value.holds("GEMINI_API_KEY"), "`{unusable}`");
         }
+    }
+
+    /// A launch variable that the environment holds with no usable value is
+    /// named, and no other entry is: not a variable with a usable value, not
+    /// one that a later entry gives a usable value, and not an entry that
+    /// is no launch variable.
+    #[test]
+    fn a_launch_variable_held_with_no_usable_value_is_named() {
+        let launch_variables = BTreeSet::from([
+            variable("GEMINI_API_KEY"),
+            variable("OPENAI_COMPATIBLE_API_BASE"),
+            variable("OPENAI_COMPATIBLE_API_KEY"),
+            variable("TRACE_KEY"),
+        ]);
+        let (values, unusable) = LaunchValues::read(
+            entries(&[
+                ("GEMINI_API_KEY", "provider-key"),
+                ("OPENAI_COMPATIBLE_API_BASE", ""),
+                ("OPENAI_COMPATIBLE_API_KEY", "two words"),
+                ("TRACE_KEY", ""),
+                ("TRACE_KEY", "trace"),
+                ("UNDECLARED", ""),
+            ]),
+            &launch_variables,
+        );
+
+        assert!(values.holds("GEMINI_API_KEY"));
+        assert!(values.holds("TRACE_KEY"));
+        assert!(!values.holds("OPENAI_COMPATIBLE_API_BASE"));
+        assert_eq!(
+            unusable
+                .iter()
+                .map(LaunchVariable::as_str)
+                .collect::<Vec<_>>(),
+            ["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"]
+        );
+        assert_eq!(
+            unusable.to_string(),
+            "the shell that launches holds `OPENAI_COMPATIBLE_API_BASE` and \
+             `OPENAI_COMPATIBLE_API_KEY` empty or with characters that a node cannot receive, \
+             so the launch keeps no value of them and no instance gets them. A value must \
+             not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only"
+        );
+
+        let (_, one) = LaunchValues::read(
+            entries(&[("GEMINI_API_KEY", "key~with-tilde")]),
+            &launch_variables,
+        );
+        assert_eq!(
+            one.to_string(),
+            "the shell that launches holds `GEMINI_API_KEY` empty or with characters that a \
+             node cannot receive, so the launch keeps no value of it and no instance gets it. \
+             A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + \
+             %` only"
+        );
+        assert!(
+            LaunchValues::read(entries(&[("GEMINI_API_KEY", "key")]), &launch_variables)
+                .1
+                .is_empty()
+        );
     }
 
     /// The debug output of the launch values names the variables only.

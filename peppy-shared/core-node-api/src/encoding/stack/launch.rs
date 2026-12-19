@@ -128,9 +128,9 @@ impl LaunchEnvironment {
     }
 
     /// The entries off the wire. A defaulted variable name is refused:
-    /// there is no variable called the empty string. An empty value is a
-    /// variable set to the empty string, which the environment of a shell
-    /// holds, so it survives.
+    /// there is no variable called the empty string. An empty value names a
+    /// variable that the shell holds with no value that a launch can use,
+    /// so it survives.
     fn read(list: capnp::struct_list::Reader<'_, launch_capnp::env_var::Owned>) -> Result<Self> {
         list.iter()
             .map(|entry| {

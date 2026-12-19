@@ -50,7 +50,7 @@ pub use run::run_instance_async;
 pub use types::NodeName;
 // `stack launch` reaches it through the `node::` path; nothing outside the
 // crate uses it.
-pub(crate) use env::caller_env_overrides;
+pub(crate) use env::caller_launch_entries;
 
 use core_node_api::encoding::DEFAULT_IDLE_TIMEOUT_SECS;
 use stack_goal::DEFAULT_BUILD_IDLE_TIMEOUT_SECS;

@@ -11,7 +11,9 @@ struct LaunchGoal {
     # The environment of the shell that launches. The coordinator keeps the
     # value of each launch variable of the launcher that it holds, in memory,
     # for the life of the stack, and drops every other entry: no node, add
-    # or build receives one. A build sends none.
+    # or build receives one. An entry with an empty value names a variable
+    # that the shell holds with no value that a launch can use, so the
+    # coordinator can name it. A build sends none.
     launchEnvironment @0 :List(EnvVar);
     # Idle timeout in seconds for the node add phase (resets on git/http progress or sub-process output)
     nodeAddIdleTimeoutSecs @1 :UInt64;

@@ -383,6 +383,11 @@ With optional inputs, these failures move from the launch check to the node: a m
 #### How launch variables work
 
 - **One snapshot for the life of the stack**: `peppy stack launch` sends the environment of its shell once. The daemon keeps the value of each name that the launcher and its fragments declare, in memory, and drops every other entry. Each instance that the stack starts reads that snapshot: in the launch, in a later `peppy stack join`, and in a `stack.join` from MCP or an external client.
+- **An unusable value is named**: A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only, so that every node receives it as written. A `required` variable that the shell holds with another value refuses the launch. An `optional` one stays absent, and the launch warns with its name:
+
+  ```text
+  launch variables: the shell that launches holds `UPLOAD_URL` empty or with characters that a node cannot receive, so the launch keeps no value of it and no instance gets it. A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only
+  ```
 - **A join adds nothing**: A join sends no environment. A `peppy stack join` from a shell that holds another key, another endpoint, or no key gives its instances exactly the values that a `stack.join` through `robot_membership:v1` gives them: those of the launch. To change a value, launch the stack again.
 - **A new launch starts fresh**: `peppy stack reset`, a launch that replaces the stack, and a daemon stop discard the snapshot. A new launch keeps the values of its own shell and none of the previous stack.
 - **Isolated to the instances that name it**: A launch variable reaches only the process of the instances that name it. Other instances and the add and build steps never receive it, even on the coordinator.

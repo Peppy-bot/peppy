@@ -12,7 +12,7 @@ pub(super) mod variables;
 pub(super) mod watchers;
 
 use self::clock::{announce_clock_domains, plan_clocks};
-use self::feedback::{publish_error, publish_stdout};
+use self::feedback::{publish_error, publish_stdout, publish_warning};
 use self::joinable::{JoinableBuild, resolve_joinable_nodes};
 use self::nodes::add_nodes_to_stack;
 use self::orchestrate::{
@@ -392,13 +392,16 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
     // of a copy that a join through one of its scopes can add, requires and
     // that they do not hold refuses the launch here, while the running stack
     // and its kept values stay as they are, and not when a join fails in the
-    // middle of a session. A build starts nothing, so it checks none and
-    // keeps none.
+    // middle of a session. A launch variable that the shell holds with no
+    // value that a node can use is named, by a refusal when an instance
+    // requires it and by a warning else, so an optional one is never absent
+    // with no word. A build starts nothing, so it checks none and keeps
+    // none.
     let launch_environment = std::mem::take(&mut goal.launch_environment);
     let launch_values = if builds_only {
         LaunchValues::default()
     } else {
-        let values = LaunchValues::parse(
+        let (values, unusable) = LaunchValues::read(
             launch_environment.into_entries(),
             &prepared.launch_variable_names(),
         );
@@ -412,6 +415,14 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
         ) {
             publish_error(&ctx, reason.clone(), LaunchFeedbackStep::LauncherStep).await;
             return ChangeEnd::stopped(rejected(reason));
+        }
+        if !unusable.is_empty() {
+            publish_warning(
+                &ctx,
+                format!("launch variables: {unusable}"),
+                LaunchFeedbackStep::LauncherStep,
+            )
+            .await;
         }
         values
     };

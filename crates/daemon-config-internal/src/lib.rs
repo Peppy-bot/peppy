@@ -120,11 +120,12 @@ pub mod launcher {
         PeppyLauncherParser, Placements, PlannedObservation, PlannedPairEndpoint, PlannedPairing,
         PreparedLauncher, Requirement, ResolvedClocks, RunningStack, SETS_READ_WHOLE, ScopeCheck,
         Selection, SkipReason, SkippedAdjustment, Starter, TrialCopy, TrialStack, UnitSelection,
-        VacantReason, VariableChange, VariableGivenTwoValues, VariableNeed, VariableNeeds,
-        VariablesGivenTwoValues, WALL_CLOCK, WrittenWord, check_composition, check_daemon_scopes,
-        instance_restart, mint_incarnation, participant_vacancies, refuse_peer_placements,
-        resolve_clocks, resolve_restart, restart_request_of, split_link_target, validate_bindings,
-        validate_clock_connections, validate_link_plan, validate_pairings,
+        UnusableLaunchVariables, VacantReason, VariableChange, VariableGivenTwoValues,
+        VariableNeed, VariableNeeds, VariablesGivenTwoValues, WALL_CLOCK, WrittenWord,
+        check_composition, check_daemon_scopes, instance_restart, mint_incarnation,
+        participant_vacancies, refuse_peer_placements, resolve_clocks, resolve_restart,
+        restart_request_of, split_link_target, validate_bindings, validate_clock_connections,
+        validate_link_plan, validate_pairings,
     };
 }
 

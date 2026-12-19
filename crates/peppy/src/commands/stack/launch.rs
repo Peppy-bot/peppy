@@ -10,7 +10,7 @@ use tracing::info;
 
 use super::LauncherArgs;
 use super::goal::drive_stack_goal;
-use crate::commands::node::caller_env_overrides;
+use crate::commands::node::caller_launch_entries;
 use crate::context::AppContext;
 use crate::error::{Error, Result};
 
@@ -202,7 +202,7 @@ fn remote_machines<'a>(goal: &'a LaunchGoal, coordinator: &str) -> BTreeSet<&'a 
 /// launch variables of the stack from. The daemon keeps the entries its
 /// launcher declares and drops every other one.
 pub(super) fn caller_launch_environment() -> LaunchEnvironment {
-    LaunchEnvironment::new(caller_env_overrides())
+    LaunchEnvironment::new(caller_launch_entries())
 }
 
 /// Sends the launch `args` describes to the daemon as `G` and follows it to

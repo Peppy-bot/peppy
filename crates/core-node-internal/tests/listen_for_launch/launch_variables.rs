@@ -652,3 +652,58 @@ async fn a_brain_with_optional_inputs_starts_with_what_the_launch_holds() {
         );
     }
 }
+
+/// A launch names, in a warning, an optional variable that its shell holds
+/// with no value that a node can use, and starts: the brain gets the
+/// variables that the launch holds and not that one. The warning names the
+/// variable and holds no value. A launch that holds a usable value for each
+/// variable warns of none.
+#[tokio::test]
+async fn a_launch_names_an_optional_variable_that_its_shell_holds_unusable() {
+    let started = start_core_node_with_mock_messenger().await;
+    let fleet = Fleet::write_with_brain(&started, BRAIN_TAKES_ITS_PROVIDERS);
+    let mut responders = answer_readiness(&started, "manager", MANAGER).await;
+    responders.extend(answer_readiness(&started, "brain_probe", "alpha_brain_inst").await);
+    let warnings = |feedback: &[LaunchOutput]| -> Vec<String> {
+        feedback
+            .iter()
+            .filter(|output| output.line.starts_with("launch variables: "))
+            .map(|output| output.line.clone())
+            .collect()
+    };
+
+    let (end, feedback) = execute_reporting(
+        &started,
+        &fleet.launch("address-unusable", &[(OTHER, ""), (PAIRED, "api-key")]),
+    )
+    .await;
+    end.assert_completed();
+    assert_eq!(
+        warnings(&feedback),
+        [
+            "launch variables: the shell that launches holds `OTHER_KEY` empty or with \
+             characters that a node cannot receive, so the launch keeps no value of it and no \
+             instance gets it. A value must not be empty, and must hold letters, digits and \
+             `_ - . / : , = @ + %` only"
+        ]
+    );
+    assert_eq!(
+        join_through_the_scope(&started, "alpha").await,
+        GoalOutcome::Completed(json!({}))
+    );
+    assert_eq!(
+        probe_lines(&fleet.brain_runs, 1).await,
+        [brain_line("unset", "unset", "unset", "api-key")]
+    );
+
+    let (end, feedback) = execute_reporting(
+        &started,
+        &fleet.launch(
+            "address-usable",
+            &[(OTHER, "api-base"), (PAIRED, "api-key")],
+        ),
+    )
+    .await;
+    end.assert_completed();
+    assert_eq!(warnings(&feedback), Vec::<String>::new());
+}

@@ -750,7 +750,8 @@ pub(super) async fn run_build_cmd(
     //
     // For the exec form (multi-element), we still expand because the child
     // is launched directly (not via a shell), so no shell will perform the
-    // expansion for us.
+    // expansion for us. The references resolve against the environment of
+    // the child, as a shell would resolve them.
     let (display_program, display_args, program, args) = if cmd.len() == 1 {
         let shell_args = vec!["-c".to_string(), cmd[0].clone()];
         (
@@ -760,7 +761,13 @@ pub(super) async fn run_build_cmd(
             shell_args,
         )
     } else {
-        let expanded_cmd: Vec<String> = cmd.iter().map(|s| expand_env_vars(s, env_vars)).collect();
+        let visible: Vec<(String, String)> = environment
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.to_str()?.to_owned(), value.to_str()?.to_owned()))
+            })
+            .collect();
+        let expanded_cmd: Vec<String> = cmd.iter().map(|s| expand_env_vars(s, &visible)).collect();
         (
             cmd[0].clone(),
             cmd[1..].to_vec(),
@@ -1201,11 +1208,17 @@ mod tests {
     /// the lines that reached the feedback channel.
     #[cfg(unix)]
     async fn build_cmd_output(script: &str, env_vars: &[(String, String)]) -> Vec<String> {
+        build_cmd_lines(&[script.to_string()], env_vars).await
+    }
+
+    /// Runs `cmd` as a `build_cmd` with `env_vars`, and returns the lines
+    /// that reached the feedback channel.
+    #[cfg(unix)]
+    async fn build_cmd_lines(cmd: &[String], env_vars: &[(String, String)]) -> Vec<String> {
         let working_dir = tempfile::tempdir().expect("tempdir should succeed");
         let (feedback_tx, mut feedback_rx) = mpsc::unbounded_channel();
-        let cmd = [script.to_string()];
         run_build_cmd(
-            Some(cmd.as_slice()),
+            Some(cmd),
             working_dir.path(),
             env_vars,
             &Announcer::new(scratch_log(), feedback_tx),
@@ -1247,6 +1260,28 @@ mod tests {
                 "`{name}` reached the build_cmd from the environment of the daemon"
             );
         }
+    }
+
+    /// An exec-form `build_cmd` resolves a `${NAME}` against the environment
+    /// that the command runs with, as the shell of the shell form does: a
+    /// variable that the build is given and a cargo progress setting both
+    /// resolve, and a name that the environment does not hold stays as
+    /// written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_build_cmd_expands_the_exec_form_against_its_environment() {
+        let env_vars = vec![("PEPPY_NODE_NAME".to_string(), "camera".to_string())];
+        let cmd = [
+            "echo",
+            "${PEPPY_NODE_NAME}",
+            "${CARGO_TERM_PROGRESS_WIDTH}",
+            "${NO_VARIABLE_OF_A_BUILD}",
+        ]
+        .map(str::to_string);
+        assert_eq!(
+            build_cmd_lines(&cmd, &env_vars).await,
+            ["camera 80 ${NO_VARIABLE_OF_A_BUILD}"]
+        );
     }
 
     /// A `build_cmd` runs with [`CARGO_PROGRESS_ENV`], whatever the

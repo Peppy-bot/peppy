@@ -1,4 +1,7 @@
-use daemon_config::env::{check_env_var, is_never_forwarded_env_name};
+use daemon_config::env::{
+    check_env_var, check_launch_variable_name, is_never_forwarded_env_name, is_safe_env_value,
+};
+use std::ffi::OsString;
 
 /// Whether an entry of the caller environment can travel to the daemon: it
 /// must carry a name and a value a node can receive intact (see
@@ -16,18 +19,47 @@ fn should_forward_env(key: &str, value: &str) -> bool {
 }
 
 /// The entries of the caller's environment that can travel to the daemon (see
-/// [`should_forward_env`]).
-///
-/// Two commands send them. `peppy stack launch` sends them as the launch
-/// environment, of which the daemon keeps the launch variables its launcher
-/// declares. `peppy node run` sends them as the environment of the one
-/// instance it starts, whose settings are what its caller's shell holds.
-/// Every other command sends none: a join takes its launch variables from the
-/// launch of its stack, and an add or a build takes nothing from its caller.
+/// [`should_forward_env`]). `peppy node run` sends them as the environment
+/// of the one instance it starts, whose settings are what its caller's shell
+/// holds.
 pub(crate) fn caller_env_overrides() -> Vec<(String, String)> {
     std::env::vars()
         .filter(|(key, value)| should_forward_env(key, value))
         .collect()
+}
+
+/// The launch environment that `environment`, the environment of a shell,
+/// gives: one entry for each variable that a launcher can name as a launch
+/// variable ([`check_launch_variable_name`]), with its value when a node can
+/// receive it intact, and with an empty value else. The daemon keeps the
+/// value of each launch variable that its launcher declares, and an empty
+/// value tells it that the shell holds the variable with a value that the
+/// launch cannot use, so it can name the variable: the value itself stays
+/// in the shell.
+fn launch_environment_of(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(String, String)> {
+    environment
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            check_launch_variable_name(&name).ok()?;
+            let value = value
+                .into_string()
+                .ok()
+                .filter(|value| is_safe_env_value(value))
+                .unwrap_or_default();
+            Some((name, value))
+        })
+        .collect()
+}
+
+/// The entries of the launch environment of the caller's shell
+/// ([`launch_environment_of`]), which `peppy stack launch` sends. No other
+/// command sends one: a join takes its launch variables from the launch of
+/// its stack, and an add or a build takes nothing from its caller.
+pub(crate) fn caller_launch_entries() -> Vec<(String, String)> {
+    launch_environment_of(std::env::vars_os())
 }
 
 #[cfg(test)]
@@ -78,6 +110,35 @@ mod tests {
         assert!(should_forward_env("TMPDIR_OVERRIDE", "/opt/scratch"));
         assert!(should_forward_env("PEPPY_TMP", "/opt/scratch"));
         assert!(should_forward_env("PYTHONPATH_EXTRA", "/opt/plugins"));
+    }
+
+    /// The launch environment holds the value of a variable that a node can
+    /// receive, names with an empty value a variable whose value it cannot,
+    /// and holds no variable that a launcher cannot name.
+    #[test]
+    fn the_launch_environment_names_a_variable_it_cannot_send_the_value_of() {
+        let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let environment = vec![
+            entry("GEMINI_API_KEY", "provider-key"),
+            entry("OPENAI_COMPATIBLE_API_BASE", "https://api.lan/v1?version=2"),
+            entry("OAUTH_SCOPES", "read write admin"),
+            entry("EMPTY_KEY", ""),
+            entry("BASH_FUNC_demo%%", "() { :; }"),
+            entry("LD_PRELOAD", "/evil.so"),
+            entry("PWD", "/home/user"),
+            entry("PYTHONPATH", "/opt/ros/lib"),
+        ];
+
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(
+            launch_environment_of(environment),
+            vec![
+                pair("GEMINI_API_KEY", "provider-key"),
+                pair("OPENAI_COMPATIBLE_API_BASE", ""),
+                pair("OAUTH_SCOPES", ""),
+                pair("EMPTY_KEY", ""),
+            ]
+        );
     }
 
     #[test]
