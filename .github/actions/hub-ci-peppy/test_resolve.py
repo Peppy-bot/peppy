@@ -29,6 +29,7 @@ import urllib.request
 import urllib.response
 import zipfile
 from contextlib import redirect_stdout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import PropertyMock, patch
@@ -114,8 +115,19 @@ def ci_run(status, conclusion=None, run_id=7):
     return resolve.CiRun(run_id, status, conclusion, run_url(run_id))
 
 
+def created_at(seconds):
+    """The time of an artifact that GitHub created `seconds` after the start
+    of its run, as the REST API spells it."""
+    time = datetime(2026, 10, 28, 8, 0, tzinfo=UTC) + timedelta(seconds=seconds)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def artifacts_response(name, *artifacts):
-    """An artifact list response of (id, expired) pairs named `name`."""
+    """An artifact list response of (id, expired) pairs named `name`, or of
+    (id, expired, seconds) triples. GitHub created each artifact `seconds`
+    after the start of its run, and as many seconds after it as its id
+    counts when the case names none: the ids of a case then follow the order
+    of creation."""
     return {
         "total_count": len(artifacts),
         "artifacts": [
@@ -125,8 +137,9 @@ def artifacts_response(name, *artifacts):
                 "expired": expired,
                 "archive_download_url": "https://api.github.com/repos/"
                 f"Peppy-bot/peppy/actions/artifacts/{artifact_id}/zip",
+                "created_at": created_at(seconds[0] if seconds else artifact_id),
             }
-            for artifact_id, expired in artifacts
+            for artifact_id, expired, *seconds in artifacts
         ],
     }
 
@@ -541,15 +554,14 @@ def dev_build_artifacts(*artifacts):
 
 
 def honez_record_artifacts(*artifacts):
-    """Honez record artifacts of (id, expired) pairs, each named after a
-    check run of its own."""
+    """Honez record artifacts of (id, expired) pairs or (id, expired,
+    seconds) triples, each named after a check run of its own."""
     return [
         artifact
-        for artifact_id, expired in artifacts
+        for found in artifacts
         for artifact in resolve.parse_artifacts(
             artifacts_response(
-                resolve.honez_record_artifact_name(artifact_id * 1000),
-                (artifact_id, expired),
+                resolve.honez_record_artifact_name(found[0] * 1000), found
             )
         )
     ]
@@ -609,6 +621,24 @@ class DevBuild(unittest.TestCase):
             ci_run("completed", "success"), (70, True), (71, False)
         )
         self.assertEqual(artifact.id, 71)
+
+    def test_the_build_of_the_last_attempt_is_the_one_github_created_last(self):
+        # The ids of the artifacts do not follow the order of their creation.
+        artifact = self.dev_build_artifact(
+            ci_run("completed", "success"), (71, False, 100), (70, False, 900)
+        )
+        self.assertEqual(artifact.id, 70)
+
+    def test_two_builds_of_one_second_give_the_same_build_on_every_look(self):
+        for artifacts in (
+            ((70, False, 100), (71, False, 100)),
+            ((71, False, 100), (70, False, 100)),
+        ):
+            with self.subTest(artifacts=artifacts):
+                artifact = self.dev_build_artifact(
+                    ci_run("completed", "success"), *artifacts
+                )
+                self.assertEqual(artifact.id, 71)
 
     def test_a_run_that_has_not_finished_is_pending(self):
         url = run_url(7)
@@ -1050,12 +1080,30 @@ class HonezRecords(unittest.TestCase):
             "the honez record artifact holds other.json, not peppy-ci-honez.json",
         )
 
-    def record_of(self, dev_build_id, *records):
-        (dev_build,) = dev_build_artifacts((dev_build_id, False))
+    def record_of(self, dev_build, *records):
+        """The id of the record of the dev build `dev_build`, an id or an
+        (id, seconds) pair, among `records`."""
+        build_id, *seconds = dev_build if isinstance(dev_build, tuple) else [dev_build]
+        (build,) = dev_build_artifacts((build_id, False, *seconds))
         found = resolve.honez_record_of(
-            dev_build, [dev_build, *honez_record_artifacts(*records)]
+            build, [build, *honez_record_artifacts(*records)]
         )
         return None if found is None else found.id
+
+    def test_the_ids_of_the_artifacts_do_not_order_them(self):
+        # As GitHub numbered the artifacts of a run of peppy: the record,
+        # which the first job uploaded 517 seconds before the dev build, has
+        # the higher id.
+        self.assertEqual(
+            self.record_of((17315499265, 537), (17316405377, False, 20)),
+            17316405377,
+        )
+        # A record that GitHub created after the build is the record of a
+        # later attempt, whatever its id.
+        self.assertIsNone(self.record_of((70, 500), (60, False, 900)))
+        self.assertEqual(
+            self.record_of((70, 500), (90, False, 100), (60, False, 900)), 90
+        )
 
     def test_the_record_of_a_build_is_the_newest_one_older_than_the_build(self):
         # Attempt 1 uploaded the record 60 then the build 70, and attempt 2

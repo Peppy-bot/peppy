@@ -695,14 +695,6 @@ class PullRequest:
         return f"[{self.label}]({self.url})"
 
 
-# The form of a time in the REST API, `2026-10-28T08:13:47Z`.
-GITHUB_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
-
-
-def parse_github_time(text: str) -> datetime:
-    return datetime.strptime(text, GITHUB_TIME_FORMAT)
-
-
 def parse_pull_request(repository: Repository, item: Mapping) -> PullRequest:
     """A pull request as the REST API returns it, in a list or alone."""
     head_repository = (item["head"].get("repo") or {}).get("full_name")
@@ -714,8 +706,8 @@ def parse_pull_request(repository: Repository, item: Mapping) -> PullRequest:
         title=item["title"],
         author=(item.get("user") or {}).get("login"),
         is_open=item["state"] == "open",
-        created_at=parse_github_time(item["created_at"]),
-        merged_at=None if merged_at is None else parse_github_time(merged_at),
+        created_at=resolve.parse_github_time(item["created_at"]),
+        merged_at=None if merged_at is None else resolve.parse_github_time(merged_at),
         draft=bool(item.get("draft")),
         head_commit=item["head"]["sha"],
         head_branch=item["head"]["ref"],
@@ -2138,9 +2130,10 @@ ADMIN_WAIVER = "An admin of every repository of the set merges it without them."
 CURRENT_RUNS = (
     "each run of peppy and of a hub ran with the head of every branch of the "
     "set that it reads, "
-    "or with a commit that differs from that head by a clean merge of its base "
-    "alone, or, for a branch that merged, with a commit of its base that holds "
-    "that head, and with no branch that is no longer in the set"
+    "or, for a branch other than honez's, with a commit that differs from that "
+    "head by a clean merge of its base alone, or, for a branch that merged, "
+    "with a commit of its base that holds that head, and with no branch that "
+    "is no longer in the set"
 )
 
 

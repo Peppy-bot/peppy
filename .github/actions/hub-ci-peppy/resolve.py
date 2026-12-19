@@ -75,6 +75,7 @@ import urllib.request
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from http import HTTPStatus
 from pathlib import Path
@@ -283,6 +284,11 @@ API_TIMEOUT_SECONDS = 30
 DOWNLOAD_TIMEOUT_SECONDS = 300
 
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}")
+
+
+def parse_github_time(text: str) -> datetime:
+    """A time as the REST API spells it, `2026-10-28T08:13:47Z`."""
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S%z")
 
 
 class Arch(Enum):
@@ -898,6 +904,9 @@ class Artifact:
     name: str
     expired: bool
     download_url: str
+    # When GitHub created it, which orders the artifacts of a run: their ids
+    # do not follow the order of their creation.
+    created_at: datetime
 
 
 def parse_artifacts(artifacts_response: Mapping) -> list[Artifact]:
@@ -908,9 +917,21 @@ def parse_artifacts(artifacts_response: Mapping) -> list[Artifact]:
             name=artifact["name"],
             expired=artifact["expired"],
             download_url=artifact["archive_download_url"],
+            created_at=parse_github_time(artifact["created_at"]),
         )
         for artifact in artifacts_response["artifacts"]
     ]
+
+
+def newest(artifacts: Sequence[Artifact]) -> Artifact | None:
+    """The artifact that GitHub created last; None of no artifact. Two
+    artifacts of one second, which no two uploads of a run share, are told
+    apart by their ids, so the choice is the same on every look."""
+    return max(
+        artifacts,
+        key=lambda artifact: (artifact.created_at, artifact.id),
+        default=None,
+    )
 
 
 def dev_builds(artifacts: Sequence[Artifact]) -> list[Artifact]:
@@ -922,25 +943,25 @@ def honez_record_of(
     dev_build: Artifact, artifacts: Sequence[Artifact]
 ) -> Artifact | None:
     """The honez record of the build `dev_build` among the artifacts of its
-    run: the newest record uploaded before the build. The first job of a run
-    attempt uploads the record, and the job that builds starts after it, so
-    the record of a build is older than the build and newer than the record
-    of each attempt before it. An attempt that runs the build again without
-    its first job builds with the honez of that newest record, as the outputs
-    of the first job stand. The ids of the artifacts grow with every artifact
-    GitHub creates. None for a build whose run uploaded no record before it,
-    as a run of a workflow that records none, and for a record that
-    expired."""
-    records = [
-        artifact
-        for artifact in artifacts
-        if artifact.name.startswith(HONEZ_RECORD_ARTIFACT_PREFIX)
-        and artifact.id < dev_build.id
-    ]
-    newest = max(records, key=lambda artifact: artifact.id, default=None)
-    if newest is None or newest.expired:
+    run: the newest record that GitHub created before the build. The first
+    job of a run attempt uploads the record, and the job that builds starts
+    after it, so the record of a build is older than the build and newer than
+    the record of each attempt before it. An attempt that runs the build
+    again without its first job builds with the honez of that newest record,
+    as the outputs of the first job stand. None for a build whose run
+    uploaded no record before it, as a run of a workflow that records none,
+    and for a record that expired."""
+    record = newest(
+        [
+            artifact
+            for artifact in artifacts
+            if artifact.name.startswith(HONEZ_RECORD_ARTIFACT_PREFIX)
+            and artifact.created_at < dev_build.created_at
+        ]
+    )
+    if record is None or record.expired:
         return None
-    return newest
+    return record
 
 
 def honez_moved_reason(
@@ -977,9 +998,8 @@ def honez_moved_reason(
 
 def newest_usable(artifacts: Sequence[Artifact]) -> Artifact | None:
     """The newest artifact that has not expired. A re-run uploads a new
-    artifact beside the expired one of the attempt before it."""
-    usable = [artifact for artifact in artifacts if not artifact.expired]
-    return max(usable, key=lambda artifact: artifact.id) if usable else None
+    artifact beside the one of the attempt before it."""
+    return newest([artifact for artifact in artifacts if not artifact.expired])
 
 
 @dataclass(frozen=True)
