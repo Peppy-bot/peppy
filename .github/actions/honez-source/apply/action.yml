@@ -1,0 +1,31 @@
+name: Apply the honez source
+description: >-
+  Makes the lockfiles of a checkout of peppy hold the honez commit of the run
+  (honez_source.py apply), in each job that runs cargo, so that cargo builds
+  the honez libraries, and the build script of peppy-messaging-interface
+  builds honezd, from that commit. A run that builds with the commit that
+  the lockfiles hold changes nothing. For another commit, the action first
+  proves with cargo that the lockfile is the one the manifests of the
+  checkout resolve to, then rewrites the lockfile and stages it. Must come
+  after the Rust toolchain and the cargo cache are in place and before every
+  cargo step of the job. Each later `--locked` build consumes the staged
+  lockfile, and the cargo-suite action proves that the build left it as
+  staged.
+
+inputs:
+  commit:
+    description: The honez commit of the run, the `commit` output of honez-source/choose.
+    required: true
+  root:
+    description: The checkout of peppy whose lockfiles hold the commit, relative to the workspace.
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Build with the honez of this run
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../honez_source.py" apply --root "$INPUT_ROOT"
+      env:
+        INPUT_COMMIT: ${{ inputs.commit }}
+        INPUT_ROOT: ${{ inputs.root }}

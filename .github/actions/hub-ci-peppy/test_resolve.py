@@ -27,6 +27,7 @@ import unittest
 import urllib.error
 import urllib.request
 import urllib.response
+import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import ClassVar
@@ -51,6 +52,16 @@ SET_NAME = "feat/gripper-force"
 CHECKOUT_COMMIT = "c" * 40
 PEPPY_BRANCH_COMMIT = "a" * 40
 PEPPY_DEV_COMMIT = "d" * 40
+HONEZ_BRANCH_COMMIT = "e" * 40
+HONEZ_LOCKED_COMMIT = "f" * 40
+# The honez of a run of the peppy CI that built with honez's branch of the
+# set, and of a run that built with the commit of the lockfiles of peppy.
+HONEZ_OF_THE_SET = resolve.HonezRecord(
+    resolve.HonezSource(SET_NAME, HONEZ_BRANCH_COMMIT), HONEZ_BRANCH_COMMIT
+)
+LOCKED_HONEZ = resolve.HonezRecord(
+    resolve.HonezSource(resolve.LOCKED_HONEZ_REF, HONEZ_LOCKED_COMMIT), None
+)
 
 
 def commit_of(hub, branch):
@@ -156,19 +167,23 @@ def installed_peppy():
             description="the latest release",
             ref=None,
             commit=None,
+            honez=None,
         ),
         version="peppy v0.31.3",
     )
 
 
-def installed_dev_build():
+def installed_dev_build(honez=None):
     return resolve.InstalledPeppy(
         build=resolve.PeppyBuild(
             kind=PeppyBuildKind.DEV_BUILD,
             source=run_url(7),
-            description=f"the dev build of peppy branch `{SET_NAME}`",
+            description=resolve.dev_build_description(
+                SET_NAME, PEPPY_BRANCH_COMMIT, honez
+            ),
             ref=SET_NAME,
             commit=PEPPY_BRANCH_COMMIT,
+            honez=honez,
         ),
         version="peppy dev-aaaaaaaaaaaa",
     )
@@ -521,17 +536,40 @@ class PeppyBranch(unittest.TestCase):
 def dev_build_artifacts(*artifacts):
     """Dev build artifacts of (id, expired) pairs."""
     return resolve.parse_artifacts(
-        artifacts_response(resolve.DEV_BUILD_ARTIFACT, *artifacts),
-        resolve.DEV_BUILD_ARTIFACT,
+        artifacts_response(resolve.DEV_BUILD_ARTIFACT, *artifacts)
     )
 
 
-def uploaded_dev_build(commit=PEPPY_BRANCH_COMMIT, run_id=7):
+def honez_record_artifacts(*artifacts):
+    """Honez record artifacts of (id, expired) pairs, each named after a
+    check run of its own."""
+    return [
+        artifact
+        for artifact_id, expired in artifacts
+        for artifact in resolve.parse_artifacts(
+            artifacts_response(
+                resolve.honez_record_artifact_name(artifact_id * 1000),
+                (artifact_id, expired),
+            )
+        )
+    ]
+
+
+def honez_record_bundle(record, name=resolve.HONEZ_RECORD_FILE):
+    """The zip GitHub serves the honez record `record` as."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(name, json.dumps(resolve.honez_record_document(record)))
+    return buffer.getvalue()
+
+
+def uploaded_dev_build(commit=PEPPY_BRANCH_COMMIT, run_id=7, honez=None):
     return resolve.UploadedDevBuild(
         SET_NAME,
         commit,
         ci_run("completed", "success", run_id),
         dev_build_artifacts((run_id * 10, False))[0],
+        honez,
     )
 
 
@@ -643,22 +681,22 @@ class DevBuild(unittest.TestCase):
 
     def test_only_artifacts_of_the_name_count(self):
         response = artifacts_response("install-archive", (70, False))
-        self.assertEqual(
-            resolve.parse_artifacts(response, resolve.DEV_BUILD_ARTIFACT), []
-        )
+        self.assertEqual(resolve.dev_builds(resolve.parse_artifacts(response)), [])
 
-    def peppy_ci(self, heads, runs_by_commit, artifacts_by_run):
-        """Stand-ins for the reads of peppy: the branch heads of each look in
-        turn, and the GitHub API with the CI runs of each commit on each
-        branch and the dev build artifacts, (id, expired) pairs, of each
-        run."""
+    def peppy_ci(
+        self, heads, runs_by_commit, artifacts_by_run, honez_heads=(), records=None
+    ):
+        """Stand-ins for the reads of peppy and of honez: the branch heads of
+        peppy of each look in turn, the head of honez's branch of the set of
+        each look that reads it in turn (None where honez has none), and the
+        GitHub API with the CI runs of each commit on each branch and the
+        dev build artifacts, (id, expired) pairs, of each run. `records`
+        gives the honez records of each run, by artifact id."""
         return (
             patch.object(
-                resolve,
-                "ls_remote",
-                side_effect=[ls_remote_output(look) for look in heads],
+                resolve, "ls_remote", side_effect=FakeLsRemote(heads, honez_heads)
             ),
-            FakePeppyApi(runs_by_commit, artifacts_by_run),
+            FakePeppyApi(runs_by_commit, artifacts_by_run, records or {}),
         )
 
     def test_the_dev_build_names_the_peppy_branch_and_commit_it_is_the_build_of(
@@ -672,6 +710,7 @@ class DevBuild(unittest.TestCase):
                 }
             },
             {7: [(70, False)]},
+            honez_heads=[None],
         )
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -690,6 +729,7 @@ class DevBuild(unittest.TestCase):
         self.assertEqual(fetched.build.ref, SET_NAME)
         self.assertEqual(fetched.build.commit, PEPPY_BRANCH_COMMIT)
         self.assertEqual(fetched.build.source, run_url(7))
+        self.assertIsNone(fetched.build.honez)
 
     def test_a_job_that_installs_a_pending_dev_build_fails_with_the_way_on(self):
         heads, api = self.peppy_ci(
@@ -732,6 +772,7 @@ class DevBuild(unittest.TestCase):
                 pushed: {SET_NAME: runs_response((8, "in_progress", None))},
             },
             {7: [], 8: [(80, False)]},
+            honez_heads=[None],
         )
         with heads:
             first = resolve.look_for_dev_build(SET_NAME, api)
@@ -745,6 +786,7 @@ class DevBuild(unittest.TestCase):
                 pushed,
                 ci_run("in_progress", run_id=8),
                 dev_build_artifacts((80, False))[0],
+                None,
             ),
         )
 
@@ -787,6 +829,7 @@ class DevBuild(unittest.TestCase):
                 PEPPY_DEV_COMMIT,
                 ci_run("completed", "success", run_id=7),
                 dev_build_artifacts((70, False))[0],
+                None,
             ),
         )
 
@@ -802,11 +845,280 @@ class DevBuild(unittest.TestCase):
         self.assertEqual(str(refused.exception), str(failed))
 
 
+class HonezOfADevBuild(unittest.TestCase):
+    """peppy has a branch of the set, whose run 7 uploaded the dev build 70.
+    The first job of the run uploaded the honez record 60 before it."""
+
+    RUNS: ClassVar = {
+        PEPPY_BRANCH_COMMIT: {SET_NAME: runs_response((7, "completed", "success"))}
+    }
+
+    def look(self, honez_heads, records, set_name=SET_NAME, runs=None, heads=None):
+        """What a look finds, the artifacts it downloaded, and the URLs
+        `git ls-remote` read."""
+        ls_remote = FakeLsRemote(
+            [heads or {SET_NAME: PEPPY_BRANCH_COMMIT, "dev": PEPPY_DEV_COMMIT}],
+            honez_heads,
+        )
+        api = FakePeppyApi(runs or self.RUNS, {7: [(70, False)]}, {7: records})
+        with patch.object(resolve, "ls_remote", side_effect=ls_remote):
+            found = resolve.look_for_dev_build(set_name, api)
+        return found, api.downloads, ls_remote.urls
+
+    def test_the_build_carries_the_honez_record_of_its_run(self):
+        found, downloads, _ = self.look([HONEZ_BRANCH_COMMIT], {60: HONEZ_OF_THE_SET})
+        self.assertEqual(found, uploaded_dev_build(honez=HONEZ_OF_THE_SET))
+        self.assertEqual(downloads, [60])
+
+    def test_a_build_of_before_a_push_to_honez_is_not_the_build_of_the_set(self):
+        pushed = "9" * 40
+        found, _, _ = self.look([pushed], {60: HONEZ_OF_THE_SET})
+        self.assertEqual(
+            found,
+            resolve.DevBuildPending(
+                PEPPY_BRANCH_COMMIT,
+                f"run `{run_url(7)}` chose its honez when honez's branch of the set "
+                f"was at `{HONEZ_BRANCH_COMMIT}`, and that branch is now at "
+                f"`{pushed}`; re-run that run, which the Re-run box of the "
+                "merge-set comment does",
+            ),
+        )
+
+    def test_a_build_of_before_the_branch_of_honez_is_not_the_build_of_the_set(self):
+        found, _, _ = self.look([HONEZ_BRANCH_COMMIT], {60: LOCKED_HONEZ})
+        self.assertIsInstance(found, resolve.DevBuildPending)
+        self.assertIn(
+            "chose its honez when honez had no branch of the set, and that branch "
+            f"is now at `{HONEZ_BRANCH_COMMIT}`",
+            found.reason,
+        )
+
+    def test_a_build_whose_run_recorded_no_honez_waits_for_a_run_that_does(self):
+        found, downloads, _ = self.look([HONEZ_BRANCH_COMMIT], {})
+        self.assertEqual(
+            found,
+            resolve.DevBuildPending(
+                PEPPY_BRANCH_COMMIT,
+                f"run `{run_url(7)}` uploaded no honez record, and honez has a "
+                f"branch of the set at `{HONEZ_BRANCH_COMMIT}`; merge `dev` into "
+                "the peppy branch, whose CI then builds with honez's branch",
+            ),
+        )
+        self.assertEqual(downloads, [])
+
+    def test_a_set_without_a_branch_of_honez_takes_the_build_as_it_is(self):
+        # The lockfiles of peppy give its honez, or honez's branch merged and
+        # is gone: the build holds the head that merged.
+        for record in (LOCKED_HONEZ, HONEZ_OF_THE_SET, None):
+            with self.subTest(record=record):
+                records = {} if record is None else {60: record}
+                found, _, _ = self.look([None], records)
+                self.assertEqual(found, uploaded_dev_build(honez=record))
+
+    def test_a_branch_of_honez_left_behind_by_an_earlier_set_moves_nothing(self):
+        # The run found the branch at this head and built with the commit of
+        # the lockfiles: the branch is no change of the set.
+        left_behind = resolve.HonezRecord(LOCKED_HONEZ.source, HONEZ_BRANCH_COMMIT)
+        found, _, _ = self.look([HONEZ_BRANCH_COMMIT], {60: left_behind})
+        self.assertEqual(found, uploaded_dev_build(honez=left_behind))
+
+    def test_the_build_of_dev_reads_no_branch_of_honez(self):
+        # peppy has no branch of the set: the job installs the build of
+        # `dev`, which honez's branch of the set does not change.
+        found, _, urls = self.look(
+            [],
+            {60: LOCKED_HONEZ},
+            runs={
+                PEPPY_DEV_COMMIT: {"dev": runs_response((7, "completed", "success"))}
+            },
+            heads={"dev": PEPPY_DEV_COMMIT},
+        )
+        self.assertEqual(
+            found,
+            resolve.UploadedDevBuild(
+                "dev",
+                PEPPY_DEV_COMMIT,
+                ci_run("completed", "success"),
+                dev_build_artifacts((70, False))[0],
+                LOCKED_HONEZ,
+            ),
+        )
+        self.assertEqual(urls, [resolve.PEPPY_CLONE_URL])
+
+    def test_a_failed_read_of_the_honez_refs_is_transient(self):
+        failed = ResolveError("git ls-remote … failed: fatal: unable to access")
+
+        def ls_remote(url, patterns):
+            if url == resolve.HONEZ_CLONE_URL:
+                raise failed
+            return ls_remote_output({SET_NAME: PEPPY_BRANCH_COMMIT})
+
+        api = FakePeppyApi(self.RUNS, {7: [(70, False)]}, {7: {60: HONEZ_OF_THE_SET}})
+        with (
+            patch.object(resolve, "ls_remote", side_effect=ls_remote),
+            self.assertRaises(resolve.TransientError) as refused,
+        ):
+            resolve.look_for_dev_build(SET_NAME, api)
+        self.assertEqual(str(refused.exception), str(failed))
+
+    def test_a_job_installs_the_build_with_the_honez_of_its_record(self):
+        ls_remote = FakeLsRemote(
+            [{SET_NAME: PEPPY_BRANCH_COMMIT, "dev": PEPPY_DEV_COMMIT}],
+            [HONEZ_BRANCH_COMMIT],
+        )
+        api = FakePeppyApi(self.RUNS, {7: [(70, False)]}, {7: {60: HONEZ_OF_THE_SET}})
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(resolve, "ls_remote", side_effect=ls_remote),
+            patch.object(resolve, "GitHubReader", return_value=api),
+            patch.object(
+                resolve,
+                "download_artifact_archive",
+                return_value=Path(directory) / Arch.X86_64.archive_name,
+            ),
+        ):
+            fetched = resolve.fetch_dev_build(SET_NAME, "token", Path(directory))
+        self.assertEqual(fetched.build.honez, HONEZ_OF_THE_SET.source)
+        self.assertEqual(
+            fetched.build.description,
+            f"the dev build of peppy branch `{SET_NAME}` at `{PEPPY_BRANCH_COMMIT}`, "
+            f"built with honez at `{SET_NAME}` `{HONEZ_BRANCH_COMMIT}`",
+        )
+
+
+class HonezRecords(unittest.TestCase):
+    def test_a_record_reads_back_as_it_was_written(self):
+        for record in (HONEZ_OF_THE_SET, LOCKED_HONEZ):
+            with self.subTest(record=record):
+                text = json.dumps(resolve.honez_record_document(record))
+                self.assertEqual(resolve.parse_honez_record(text), record)
+
+    def test_the_record_names_a_ref_a_commit_and_the_head_the_run_found(self):
+        self.assertEqual(
+            resolve.honez_record_document(HONEZ_OF_THE_SET),
+            {
+                "ref": SET_NAME,
+                "commit": HONEZ_BRANCH_COMMIT,
+                "set_branch_head": HONEZ_BRANCH_COMMIT,
+            },
+        )
+        self.assertEqual(
+            resolve.honez_record_document(LOCKED_HONEZ),
+            {
+                "ref": "Cargo.lock",
+                "commit": HONEZ_LOCKED_COMMIT,
+                "set_branch_head": None,
+            },
+        )
+
+    def test_a_record_of_a_later_peppy_ci_can_hold_more(self):
+        document = {**resolve.honez_record_document(LOCKED_HONEZ), "later": True}
+        self.assertEqual(resolve.parse_honez_record(json.dumps(document)), LOCKED_HONEZ)
+
+    def test_a_malformed_record_is_refused(self):
+        whole = resolve.honez_record_document(HONEZ_OF_THE_SET)
+        for text in (
+            "not json",
+            json.dumps([whole]),
+            json.dumps({"ref": SET_NAME, "commit": HONEZ_BRANCH_COMMIT}),
+            json.dumps({**whole, "ref": ""}),
+            json.dumps({**whole, "ref": None}),
+            json.dumps({**whole, "commit": "short"}),
+            json.dumps({**whole, "commit": HONEZ_BRANCH_COMMIT.upper()}),
+            json.dumps({**whole, "set_branch_head": "short"}),
+        ):
+            with self.subTest(text=text), self.assertRaises(ResolveError):
+                resolve.parse_honez_record(text)
+
+    def test_the_record_is_named_after_the_check_run_of_its_job(self):
+        self.assertEqual(
+            resolve.honez_record_artifact_name(51725241954),
+            "peppy-ci-honez-51725241954",
+        )
+
+    def test_the_record_is_read_from_the_artifact_zip(self):
+        self.assertEqual(
+            resolve.honez_record_of_bundle(honez_record_bundle(LOCKED_HONEZ)),
+            LOCKED_HONEZ,
+        )
+        with self.assertRaises(ResolveError) as refused:
+            resolve.honez_record_of_bundle(
+                honez_record_bundle(LOCKED_HONEZ, name="other.json")
+            )
+        self.assertEqual(
+            str(refused.exception),
+            "the honez record artifact holds other.json, not peppy-ci-honez.json",
+        )
+
+    def record_of(self, dev_build_id, *records):
+        (dev_build,) = dev_build_artifacts((dev_build_id, False))
+        found = resolve.honez_record_of(
+            dev_build, [dev_build, *honez_record_artifacts(*records)]
+        )
+        return None if found is None else found.id
+
+    def test_the_record_of_a_build_is_the_newest_one_older_than_the_build(self):
+        # Attempt 1 uploaded the record 60 then the build 70, and attempt 2
+        # the record 80 then the build 90.
+        self.assertEqual(self.record_of(70, (60, False), (80, False)), 60)
+        self.assertEqual(self.record_of(90, (60, False), (80, False)), 80)
+
+    def test_a_build_of_an_attempt_without_its_first_job_keeps_the_record(self):
+        # Attempt 2 ran the build again and not the first job: it built with
+        # the honez of the record of attempt 1.
+        self.assertEqual(self.record_of(90, (60, False)), 60)
+
+    def test_a_build_without_an_older_record_has_none(self):
+        self.assertIsNone(self.record_of(70))
+        self.assertIsNone(self.record_of(70, (80, False)))
+
+    def test_an_expired_record_tells_nothing(self):
+        self.assertIsNone(self.record_of(70, (60, True)))
+        # The record of the attempt of the build expired: an older one is
+        # not its record.
+        self.assertIsNone(self.record_of(90, (60, False), (80, True)))
+
+    def test_only_honez_records_are_records(self):
+        (dev_build,) = dev_build_artifacts((70, False))
+        other = resolve.parse_artifacts(artifacts_response("sticky-disk", (60, False)))
+        self.assertIsNone(resolve.honez_record_of(dev_build, [dev_build, *other]))
+
+    def test_a_branch_that_is_where_the_run_found_it_moves_nothing(self):
+        run = ci_run("completed", "success")
+        self.assertIsNone(
+            resolve.honez_moved_reason(HONEZ_OF_THE_SET, HONEZ_BRANCH_COMMIT, run)
+        )
+        for record in (HONEZ_OF_THE_SET, LOCKED_HONEZ, None):
+            with self.subTest(record=record):
+                self.assertIsNone(resolve.honez_moved_reason(record, None, run))
+
+
+class FakeLsRemote:
+    """A stand-in for `git ls-remote`: the branch heads of peppy of each read
+    of peppy in turn, and the head of honez's branch of the set of each read
+    of honez in turn, None where honez has no such branch. It records the URL
+    of each read."""
+
+    def __init__(self, peppy_heads, honez_heads=()):
+        self.peppy_heads = iter(peppy_heads)
+        self.honez_heads = iter(honez_heads)
+        self.urls = []
+
+    def __call__(self, url, patterns):
+        self.urls.append(url)
+        if url == resolve.PEPPY_CLONE_URL:
+            return ls_remote_output(next(self.peppy_heads))
+        assert url == resolve.HONEZ_CLONE_URL, url
+        assert patterns == [f"refs/heads/{SET_NAME}"], patterns
+        head = next(self.honez_heads)
+        return "" if head is None else ls_remote_output({SET_NAME: head})
+
+
 class FakePeppyApi:
-    """A stand-in for the GitHubReader of a job, which answers the two reads
-    of a look: the CI runs of a commit, on the branch the query names or on
-    every branch as GitHub gives them, and the dev build artifacts of a
-    run."""
+    """A stand-in for the GitHubReader of a job, which answers the reads of a
+    look: the CI runs of a commit, on the branch the query names or on every
+    branch as GitHub gives them, the artifacts of a run (its dev builds, and
+    its honez records by artifact id), and the zip of a honez record."""
 
     RUNS_PATH = (
         f"/repos/{resolve.PEPPY_REPOSITORY}/actions/workflows/"
@@ -816,9 +1128,11 @@ class FakePeppyApi:
         rf"/repos/{resolve.PEPPY_REPOSITORY}/actions/runs/(\d+)/artifacts"
     )
 
-    def __init__(self, runs_by_commit, artifacts_by_run):
+    def __init__(self, runs_by_commit, artifacts_by_run, records=None):
         self.runs_by_commit = runs_by_commit
         self.artifacts_by_run = artifacts_by_run
+        self.records = records or {}
+        self.downloads = []
 
     def get_json(self, path, query):
         if path == self.RUNS_PATH:
@@ -832,7 +1146,28 @@ class FakePeppyApi:
             ]
             return {"total_count": len(runs), "workflow_runs": runs}
         run_id = int(self.ARTIFACTS_PATH.fullmatch(path).group(1))
-        return artifacts_response(query["name"], *self.artifacts_by_run[run_id])
+        assert query == {"per_page": 100}, query
+        dev_builds = artifacts_response(
+            resolve.DEV_BUILD_ARTIFACT, *self.artifacts_by_run[run_id]
+        )
+        records = [
+            artifact
+            for artifact_id in self.records.get(run_id, {})
+            for artifact in artifacts_response(
+                resolve.honez_record_artifact_name(artifact_id * 1000),
+                (artifact_id, False),
+            )["artifacts"]
+        ]
+        return {"artifacts": [*dev_builds["artifacts"], *records]}
+
+    def artifact(self, artifact):
+        self.downloads.append(artifact.id)
+        records = {
+            artifact_id: record
+            for by_id in self.records.values()
+            for artifact_id, record in by_id.items()
+        }
+        return honez_record_bundle(records[artifact.id])
 
 
 class FakeClock:
@@ -1662,6 +1997,7 @@ class JobFiles(unittest.TestCase):
                 "source": "https://peppy.bot/latest/peppy-x86_64-unknown-linux-gnu.tgz",
                 "ref": None,
                 "commit": None,
+                "honez": None,
             },
         )
         self.assertEqual(list(output["hubs"]), [hub.name for hub in resolve.HUBS])
@@ -1683,6 +2019,30 @@ class JobFiles(unittest.TestCase):
         self.assertEqual(output["peppy"]["build"], "dev-build")
         self.assertEqual(output["peppy"]["ref"], SET_NAME)
         self.assertEqual(output["peppy"]["commit"], PEPPY_BRANCH_COMMIT)
+        self.assertIsNone(output["peppy"]["honez"])
+
+    def test_the_set_output_names_the_honez_of_a_dev_build(self):
+        # The merge-set bot reads it to tell whether the job ran the build of
+        # the head of honez's branch of the set.
+        output = resolve.set_output(
+            choose_by_branch(), installed_dev_build(HONEZ_OF_THE_SET.source)
+        )
+        self.assertEqual(
+            output["peppy"]["honez"], {"ref": SET_NAME, "commit": HONEZ_BRANCH_COMMIT}
+        )
+
+    def test_the_summary_names_the_honez_of_a_dev_build(self):
+        summary = resolve.summary_markdown(
+            choose_by_branch(),
+            installed_dev_build(HONEZ_OF_THE_SET.source),
+            "the head branch of this pull request",
+            (),
+        )
+        self.assertIn(
+            f"the dev build of peppy branch `{SET_NAME}` at `{PEPPY_BRANCH_COMMIT}`, "
+            f"built with honez at `{SET_NAME}` `{HONEZ_BRANCH_COMMIT}`",
+            summary,
+        )
 
     def test_the_set_record_holds_the_set_output_on_one_line(self):
         resolved_set = resolve.compact_json(
@@ -2343,6 +2703,49 @@ class ConditionalRequests(unittest.TestCase):
         answers = self.get_each(urlopen, "/x", "/x")
         self.assertEqual([answer["answer"] for answer in answers], [1, 2])
         self.assertEqual(urlopen.sent_etags, [None, None])
+
+
+class ArtifactDownloads(unittest.TestCase):
+    """The zip of a honez record, which every look of a wait reads."""
+
+    def setUp(self):
+        (self.record,) = honez_record_artifacts((60, False))
+        self.bundle = honez_record_bundle(HONEZ_OF_THE_SET)
+
+    def test_an_artifact_is_downloaded_once_with_the_token(self):
+        requests = []
+
+        def urlopen(request, timeout):
+            requests.append(request)
+            return urllib.response.addinfourl(
+                io.BytesIO(self.bundle), http.client.HTTPMessage(), request.full_url
+            )
+
+        github = resolve.GitHubReader("token")
+        with patch.object(resolve.urllib.request, "urlopen", side_effect=urlopen):
+            first = github.artifact(self.record)
+            second = github.artifact(self.record)
+        self.assertEqual(first, self.bundle)
+        self.assertEqual(second, self.bundle)
+        (request,) = requests
+        self.assertEqual(request.full_url, self.record.download_url)
+        # The storage that the download redirects to refuses a second
+        # credential, so the token is not carried across the redirect.
+        self.assertEqual(request.unredirected_hdrs, {"Authorization": "Bearer token"})
+
+    def test_a_download_that_fails_for_a_cause_that_can_pass_is_transient(self):
+        github = resolve.GitHubReader("token")
+        with (
+            patch.object(
+                resolve.urllib.request, "urlopen", side_effect=TimeoutError("timed out")
+            ),
+            self.assertRaises(resolve.TransientError) as refused,
+        ):
+            github.artifact(self.record)
+        self.assertEqual(
+            str(refused.exception),
+            f"downloading {self.record.download_url} failed: timed out",
+        )
 
 
 class Io(unittest.TestCase):

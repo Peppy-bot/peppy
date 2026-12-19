@@ -1,11 +1,11 @@
 ---
 name: pr-review
-description: Review a pull request set (changes sharing one branch name across peppy, public-peppy-libs, the hubs, platform, and peppy-superproject) as a single change, reporting blocking findings and notes. Use before pushing or when asked to review a branch, pull request, or set.
+description: Review a pull request set (changes sharing one branch name across honez, peppy, public-peppy-libs, the hubs, platform, and peppy-superproject) as a single change, reporting blocking findings and notes. Use before pushing or when asked to review a branch, pull request, or set.
 ---
 
 # Reviewing a pull request set
 
-You review a set: all changes sharing one branch name across the `Peppy-bot` repositories (`peppy`, `public-peppy-libs`, the hubs, `platform`, and `peppy-superproject`). A standalone pull request is a set of one. Read the code and report findings. Do not edit, build, or run code; CI handles verification and tests.
+You review a set: all changes sharing one branch name across the `Peppy-bot` repositories (`honez`, `peppy`, `public-peppy-libs`, the hubs, `platform`, and `peppy-superproject`). A standalone pull request is a set of one. Read the code and report findings. Do not edit, build, or run code; CI handles verification and tests.
 
 ## Finding the changes
 
@@ -24,7 +24,7 @@ Changes to `AGENTS.md`, `.claude/`, `.agents/`, or `.github/` inside the set are
 
 ## How to review the set
 
-- Review the entire set as one coherent change. Contracts and the nodes using them, libraries and consumer pins, MCP endpoints and their descriptions: a mismatch between one repository and another is a finding.
+- Review the entire set as one coherent change. Contracts and the nodes using them, libraries and consumer pins, the honez transport and its callers in `peppy`, MCP endpoints and their descriptions: a mismatch between one repository and another is a finding.
 - Read surrounding context rather than just the diff: callers of changed functions, tests for changed behavior, and documentation for changed interfaces.
 - Verify every claim in the pull request (title, description, commit messages, and replies to findings) against the actual code. Comments, docstrings, test names, and log strings are not proof of behavior; when they disagree with the code, trust the code.
 

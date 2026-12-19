@@ -156,6 +156,8 @@ class Detection(unittest.TestCase):
             ".github/actions/cargo-cache/action.yml",
             ".github/actions/sticky-disk-report/report.py",
             ".github/actions/cargo-suite/action.yml",
+            ".github/actions/honez-source/honez_source.py",
+            ".github/actions/honez-source/apply/action.yml",
         ):
             with self.subTest(path=path):
                 selection = select(path)
@@ -481,6 +483,80 @@ class ChangedFiles(unittest.TestCase):
         # quoted form matches no glob and no crate directory.
         self.commit_new_file("docs/café.md")
         self.assertEqual(self.changed_files(), ["docs/café.md"])
+
+
+class FilesTheRunChanges(unittest.TestCase):
+    """The files that the run itself changes before it builds: the lockfiles
+    that the honez-source/apply action rewrites when the run builds with
+    honez's branch of a set."""
+
+    LOCKFILES = "Cargo.lock peppy-shared/Cargo.lock"
+
+    def test_they_join_the_files_of_the_diff(self):
+        self.assertEqual(
+            detect.with_files_the_run_changes(["docs/index.md"], self.LOCKFILES),
+            ["docs/index.md", "Cargo.lock", "peppy-shared/Cargo.lock"],
+        )
+
+    def test_a_file_of_the_diff_counts_once(self):
+        self.assertEqual(
+            detect.with_files_the_run_changes(["Cargo.lock"], self.LOCKFILES),
+            ["Cargo.lock", "peppy-shared/Cargo.lock"],
+        )
+
+    def test_a_run_that_changes_no_file_keeps_the_diff(self):
+        self.assertEqual(
+            detect.with_files_the_run_changes(["docs/index.md"], ""),
+            ["docs/index.md"],
+        )
+
+    def test_an_unknowable_diff_stays_unknowable(self):
+        # Every suite then runs.
+        self.assertIsNone(detect.with_files_the_run_changes(None, self.LOCKFILES))
+
+    def test_the_lockfiles_run_every_suite_that_builds_from_them(self):
+        # A pull request that changes the docs alone, in a set with a change
+        # of honez, still builds and tests peppy with that honez.
+        docs_alone = select("docs/src/content/docs/index.mdx")
+        self.assertEqual(docs_alone[detect.WORKSPACE_SUITE], "false")
+        selection = detect.select(
+            detect.with_files_the_run_changes(
+                ["docs/src/content/docs/index.mdx"], self.LOCKFILES
+            )
+        )
+        for suite in (detect.WORKSPACE_SUITE, detect.LINT_SUITE, *detect.SUITES):
+            with self.subTest(suite=suite):
+                self.assertEqual(selection[suite], "true")
+        self.assertEqual(selection["peppy_shared_peppylib_py"], "true")
+        self.assertTrue(selection["peppy_shared_packages"])
+        self.assertEqual(selection[detect.INSTALL_SCRIPT_SUITE], "false")
+
+    def test_the_action_gives_the_script_the_files(self):
+        action = (Path(detect.__file__).parent / "action.yml").read_text()
+        self.assertIn("INPUT_ALSO_CHANGED: ${{ inputs.also-changed }}", action)
+
+    def test_the_run_reads_the_files_from_its_environment(self):
+        selections = []
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"INPUT_BASE": "b" * 40, "INPUT_ALSO_CHANGED": self.LOCKFILES},
+            ),
+            mock.patch.dict(os.environ, clear=False) as environment,
+            mock.patch.object(detect, "changed_files", return_value=["README.md"]),
+            mock.patch.object(
+                detect,
+                "select",
+                side_effect=lambda files: selections.append(files) or {},
+            ),
+            mock.patch.object(detect, "report"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            environment.pop("GITHUB_OUTPUT", None)
+            detect.main()
+        self.assertEqual(
+            selections, [["README.md", "Cargo.lock", "peppy-shared/Cargo.lock"]]
+        )
 
 
 class Report(unittest.TestCase):

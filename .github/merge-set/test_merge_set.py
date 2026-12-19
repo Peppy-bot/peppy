@@ -28,6 +28,7 @@ from unittest.mock import patch
 import merge_set
 import resolve_conflicts
 from merge_set import (
+    HONEZ,
     PEPPY,
     PLATFORM,
     PUBLIC_PEPPY_LIBS,
@@ -40,7 +41,7 @@ from merge_set import (
     CheckState,
     CommitStatus,
     Gate,
-    HubRun,
+    RecordedRun,
     JobRecord,
     MergeCommit,
     MergeMethod,
@@ -139,8 +140,8 @@ def set_state(*members, merged=(), left_behind=()):
     )
 
 
-def tested_set(hubs=None, peppy=None):
-    return TestedSet(hubs=hubs or {}, peppy=peppy)
+def tested_set(hubs=None, peppy=None, honez=None):
+    return TestedSet(hubs=hubs or {}, peppy=peppy, honez=honez)
 
 
 def no_clean_base_merge(mismatch):
@@ -157,8 +158,8 @@ def run_url(repository, run_id):
     return f"https://github.com/Peppy-bot/{repository.name}/actions/runs/{run_id}"
 
 
-def hub_run(repository, run_id=10, completed=True, records=()):
-    return HubRun(
+def recorded_run(repository, run_id=10, completed=True, records=()):
+    return RecordedRun(
         repository=repository,
         id=run_id,
         name=f"Tests #{run_id}",
@@ -241,10 +242,11 @@ def set_record_text(hubs, peppy=None):
 
 
 class Repositories(unittest.TestCase):
-    def test_peppy_merges_first_and_the_superproject_last(self):
+    def test_honez_merges_first_then_peppy_and_the_superproject_last(self):
         self.assertEqual(
             [repository.name for repository in merge_set.REPOSITORIES],
             [
+                "honez",
                 "peppy",
                 "public-peppy-libs",
                 *(hub.name for hub in resolve.HUBS),
@@ -254,6 +256,7 @@ class Repositories(unittest.TestCase):
         )
 
     def test_each_repository_merges_into_its_integration_branch(self):
+        self.assertEqual(HONEZ.integration_branch, "main")
         self.assertEqual(PEPPY.integration_branch, "dev")
         self.assertEqual(PUBLIC_PEPPY_LIBS.integration_branch, "main")
         self.assertEqual(PLATFORM.integration_branch, "main")
@@ -275,9 +278,36 @@ class Repositories(unittest.TestCase):
             ],
             list(resolve.HUBS),
         )
-        for repository in (PEPPY, PUBLIC_PEPPY_LIBS, PLATFORM, SUPERPROJECT):
+        for repository in (HONEZ, PEPPY, PUBLIC_PEPPY_LIBS, PLATFORM, SUPERPROJECT):
             with self.subTest(repository=repository.name):
                 self.assertIsNone(repository.hub)
+
+    def test_honez_is_no_hub_that_a_job_or_a_daemon_reads(self):
+        # honez is a source that peppy builds with: no hub job and no daemon
+        # reads it as a repository of nodes.
+        self.assertNotIn("honez", resolve.HUBS_BY_NAME)
+        self.assertEqual(HONEZ.full_name, resolve.HONEZ_REPOSITORY)
+
+    def test_the_public_repositories_are_honez_peppy_the_libs_and_the_public_hubs(
+        self,
+    ):
+        self.assertEqual(
+            [
+                repository.name
+                for repository in merge_set.REPOSITORIES
+                if repository.public
+            ],
+            [
+                "honez",
+                "peppy",
+                "public-peppy-libs",
+                "nodes-hub",
+                "launchers-hub",
+                "contracts-hub",
+                "mcp-hub",
+                "pairings-hub",
+            ],
+        )
 
     def test_the_review_runs_in_the_superproject(self):
         self.assertIs(merge_set.REVIEW_REPOSITORY, SUPERPROJECT)
@@ -307,7 +337,7 @@ class Repositories(unittest.TestCase):
     def test_the_token_reaches_every_repository_of_a_set_and_no_other(self):
         self.assertEqual(
             merge_set.repository_list(),
-            "peppy,public-peppy-libs,nodes-hub,launchers-hub,contracts-hub,"
+            "honez,peppy,public-peppy-libs,nodes-hub,launchers-hub,contracts-hub,"
             "mcp-hub,pairings-hub,private-nodes-hub,private-launchers-hub,"
             "private-contracts-hub,private-mcp-hub,private-pairings-hub,platform,"
             "peppy-superproject",
@@ -325,6 +355,7 @@ class Repositories(unittest.TestCase):
             PUBLIC_PEPPY_LIBS,
         )
         self.assertIs(merge_set.repository_of_full_name("Peppy-bot/platform"), PLATFORM)
+        self.assertIs(merge_set.repository_of_full_name("Peppy-bot/honez"), HONEZ)
         self.assertIsNone(merge_set.repository_of_full_name("Peppy-bot/sim-chat"))
         self.assertIsNone(merge_set.repository_of_full_name("someone/peppy"))
         self.assertIsNone(merge_set.repository_of_full_name("Peppy-bot/landing-page"))
@@ -576,12 +607,19 @@ class Relay(unittest.TestCase):
                 )
 
     def test_an_open_code_review_run_of_a_repository_of_no_set_is_dropped(self):
-        for name in ("infraops", "landing-page", "honez", "elsewhere"):
+        for name in ("infraops", "landing-page", "elsewhere"):
             with self.subTest(name=name):
                 self.assert_dropped(
                     "workflow_run",
                     open_code_review_run_event(title=f"OpenCodeReview of {name}#7"),
                 )
+
+    def test_an_open_code_review_run_names_a_pull_request_of_honez(self):
+        self.assert_relayed(
+            "workflow_run",
+            open_code_review_run_event(title="OpenCodeReview of honez#7"),
+            merge_set.RelaySubject(7, None, None, HONEZ),
+        )
 
     def test_an_open_code_review_run_names_a_pull_request_of_the_review_repository(
         self,
@@ -827,6 +865,42 @@ class Relay(unittest.TestCase):
         text, calls = self.relay("pull_request", payload)
         self.assertEqual(calls, [])
         self.assertEqual(text, "No set spans the repository `Peppy-bot/landing-page`.")
+
+    def honez_dispatch(self, head_repository="Peppy-bot/honez"):
+        """The start of the sync of the branch of pull request 7 of honez."""
+        token, method, path, body = self.DISPATCH
+        inputs = {
+            **body["inputs"],
+            "repository": "honez",
+            "head-repository": head_repository,
+        }
+        return (token, method, path, {**body, "inputs": inputs})
+
+    def test_an_event_of_honez_starts_the_sync_of_its_branch(self):
+        # The webhook of the App gets the events of honez as of every
+        # repository it is installed on: a pull request and the CI of honez
+        # change its set.
+        honez = "Peppy-bot/honez"
+        for event_name, payload in (
+            ("pull_request", pull_request_event("synchronize", head_repository=honez)),
+            (
+                "pull_request_review",
+                pull_request_event("submitted", head_repository=honez),
+            ),
+            ("workflow_run", ci_run_event("completed", head_repository=honez)),
+        ):
+            with self.subTest(event=event_name):
+                payload["repository"]["full_name"] = honez
+                text, calls = self.relay(event_name, payload)
+                self.assertEqual(calls, [self.honez_dispatch()])
+                self.assertTrue(text.startswith("Started merge-set.yml of peppy for"))
+
+    def test_a_pull_request_of_a_fork_of_honez_names_its_fork_to_the_sync(self):
+        # The sync then gives it the status of a pull request of no set.
+        payload = pull_request_event("opened", head_repository="someone/honez")
+        payload["repository"]["full_name"] = "Peppy-bot/honez"
+        _, calls = self.relay("pull_request", payload)
+        self.assertEqual(calls, [self.honez_dispatch("someone/honez")])
 
     def test_a_dispatch_that_names_no_run_is_refused(self):
         self.assertEqual(
@@ -1709,6 +1783,90 @@ class SetRecords(unittest.TestCase):
     def test_a_record_of_any_other_peppy_names_none(self):
         tested = merge_set.parse_tested_set(set_record_text({}))
         self.assertIsNone(tested.peppy)
+        self.assertIsNone(tested.honez)
+
+    def dev_build(self, **honez):
+        return {
+            "build": "dev-build",
+            "version": "peppy dev-aaaaaaaaaaaa",
+            "source": "https://github.com/Peppy-bot/peppy/actions/runs/7",
+            "ref": SET_NAME,
+            "commit": commit(PEPPY),
+            **honez,
+        }
+
+    def test_a_record_of_a_dev_build_names_the_honez_it_was_built_with(self):
+        built_with = {"ref": SET_NAME, "commit": commit(HONEZ)}
+        tested = merge_set.parse_tested_set(
+            set_record_text({}, peppy=self.dev_build(honez=built_with))
+        )
+        self.assertEqual(tested.honez, TestedRef(SET_NAME, commit(HONEZ)))
+
+    def test_a_record_of_a_dev_build_whose_run_recorded_no_honez_names_none(self):
+        # The record of a job that ran an action from before the honez record
+        # has no `honez`, and the record of a build whose run uploaded no
+        # honez record has a null one.
+        for peppy in (self.dev_build(), self.dev_build(honez=None)):
+            with self.subTest(peppy=peppy):
+                tested = merge_set.parse_tested_set(set_record_text({}, peppy=peppy))
+                self.assertIsNone(tested.honez)
+
+    def test_a_record_that_names_honez_without_a_commit_is_refused(self):
+        for honez in ("main", {"ref": SET_NAME}, {"ref": SET_NAME, "commit": "short"}):
+            with self.subTest(honez=honez), self.assertRaises(MergeSetError):
+                merge_set.parse_tested_set(
+                    set_record_text({}, peppy=self.dev_build(honez=honez))
+                )
+
+    def test_the_honez_record_of_a_run_of_peppy_names_honez_alone(self):
+        record = resolve.HonezRecord(
+            resolve.HonezSource(SET_NAME, commit(HONEZ)), commit(HONEZ)
+        )
+        bundle = record_bundle(
+            json.dumps(resolve.honez_record_document(record)),
+            name=resolve.HONEZ_RECORD_FILE,
+        )
+        self.assertEqual(
+            merge_set.PEPPY_RUN_RECORDS.tested_set(bundle),
+            tested_set(honez=TestedRef(SET_NAME, commit(HONEZ))),
+        )
+
+    def test_the_set_record_of_a_hub_job_is_read_from_its_artifact(self):
+        text = set_record_text(
+            {"nodes-hub": {"ref": "checkout", "commit": commit(NODES_HUB)}}
+        )
+        self.assertEqual(
+            merge_set.HUB_RUN_RECORDS.tested_set(record_bundle(text)),
+            tested_set(hubs={"nodes-hub": TestedRef("checkout", commit(NODES_HUB))}),
+        )
+
+    def test_the_runs_of_peppy_and_of_the_hubs_alone_have_records(self):
+        for repository in merge_set.REPOSITORIES:
+            with self.subTest(repository=repository.name):
+                records = merge_set.run_records_of(repository)
+                if repository.hub is not None:
+                    self.assertIs(records, merge_set.HUB_RUN_RECORDS)
+                elif repository is PEPPY:
+                    self.assertIs(records, merge_set.PEPPY_RUN_RECORDS)
+                else:
+                    self.assertIsNone(records)
+
+    def test_the_first_job_of_a_run_of_peppy_finds_the_honez_record_of_its_check_run(
+        self,
+    ):
+        artifacts = [
+            merge_set.Artifact("peppy-ci-honez-100", False, "u100"),
+            merge_set.Artifact("peppy-ci-honez-200", False, "u200"),
+            merge_set.Artifact("peppy-dev-x86_64-unknown-linux-gnu", False, "u"),
+        ]
+        # Job 200 ran `changes` again in a later attempt.
+        jobs = [{"id": 200, "name": "changes"}, {"id": 300, "name": "lint"}]
+        self.assertEqual(
+            merge_set.recorded_jobs(
+                jobs, artifacts, merge_set.PEPPY_RUN_RECORDS.artifact_name
+            ),
+            [("changes", artifacts[1])],
+        )
 
     def test_a_malformed_record_is_refused(self):
         for text in (
@@ -1745,7 +1903,8 @@ class SetRecords(unittest.TestCase):
         # are listed, so the record of the first attempt no longer counts.
         jobs = [{"id": 200, "name": "check-index"}, {"id": 300, "name": "discover"}]
         self.assertEqual(
-            merge_set.recorded_jobs(jobs, artifacts), [("check-index", artifacts[1])]
+            merge_set.recorded_jobs(jobs, artifacts, resolve.set_record_artifact_name),
+            [("check-index", artifacts[1])],
         )
 
 
@@ -1768,7 +1927,7 @@ class Freshness(unittest.TestCase):
         )
 
     def stale_of(self, tested):
-        run = hub_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
         return merge_set.stale_jobs(
             self.state(), [run], no_clean_base_merge, holds_nothing
         )
@@ -1791,7 +1950,7 @@ class Freshness(unittest.TestCase):
     def test_a_job_that_ran_a_commit_its_head_merges_its_base_into_is_fresh(self):
         tested = self.fresh_record()
         old = TestedRef(SET_NAME, commit(CONTRACTS_HUB, "old"))
-        run = hub_run(
+        run = recorded_run(
             NODES_HUB,
             records=[
                 JobRecord(
@@ -1852,7 +2011,7 @@ class Freshness(unittest.TestCase):
         tested = tested_set(
             hubs={"nodes-hub": TestedRef("checkout", commit(NODES_HUB))}
         )
-        run = hub_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
         self.assertEqual(
             merge_set.stale_jobs(state, [run], no_clean_base_merge, holds_nothing), []
         )
@@ -1864,7 +2023,7 @@ class Freshness(unittest.TestCase):
             member(PUBLIC_PEPPY_LIBS, pull_request(PUBLIC_PEPPY_LIBS)),
             member(PLATFORM, pull_request(PLATFORM)),
         )
-        run = hub_run(
+        run = recorded_run(
             NODES_HUB, records=[JobRecord("check-index", self.fresh_record())]
         )
         self.assertEqual(
@@ -1873,7 +2032,7 @@ class Freshness(unittest.TestCase):
         for repository in (PUBLIC_PEPPY_LIBS, PLATFORM):
             with self.subTest(repository=repository.name):
                 self.assertIsNone(
-                    merge_set.tested_ref_of(self.fresh_record(), repository)
+                    merge_set.tested_ref_of(self.fresh_record(), repository, SET_NAME)
                 )
 
     def test_an_expired_record_is_stale(self):
@@ -1887,7 +2046,7 @@ class Freshness(unittest.TestCase):
         tested = replace(
             self.fresh_record(), peppy=TestedRef("dev", commit(PEPPY, "dev"))
         )
-        run = hub_run(
+        run = recorded_run(
             NODES_HUB,
             records=[JobRecord("check-index", tested), JobRecord("discover", tested)],
         )
@@ -1935,7 +2094,7 @@ class FreshnessOfMergedBranches(unittest.TestCase):
                 **hubs,
             }
         )
-        run = hub_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
         return merge_set.stale_jobs(self.state, [run], is_clean_base_merge, self.holds)
 
     def test_a_job_that_ran_the_head_that_merged_is_fresh(self):
@@ -2015,7 +2174,7 @@ class FreshnessOfDepartedBranches(unittest.TestCase):
             },
             peppy=peppy,
         )
-        run = hub_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
         return merge_set.stale_jobs(
             self.state, [run], no_clean_base_merge, holds_nothing
         )
@@ -2090,6 +2249,223 @@ class FreshnessOfDepartedBranches(unittest.TestCase):
         )
 
 
+LOCKED_HONEZ = TestedRef(resolve.LOCKED_HONEZ_REF, commit(HONEZ, "locked"))
+
+
+class FreshnessOfHonez(unittest.TestCase):
+    """honez#1, peppy#1 and nodes-hub#1 are open. Each job of a run of peppy
+    builds with the honez that the first job of the run recorded, and a hub
+    job reads honez through the dev build of peppy's branch of the set."""
+
+    def setUp(self):
+        self.state = set_state(
+            member(HONEZ, pull_request(HONEZ)),
+            member(PEPPY, pull_request(PEPPY)),
+            member(NODES_HUB, pull_request(NODES_HUB)),
+        )
+        self.at_head = TestedRef(SET_NAME, commit(HONEZ))
+        self.old = TestedRef(SET_NAME, commit(HONEZ, "old"))
+
+    def stale_of_peppy(self, honez, is_clean_base_merge=no_clean_base_merge):
+        run = recorded_run(
+            PEPPY, records=[JobRecord("changes", tested_set(honez=honez))]
+        )
+        return merge_set.stale_jobs(
+            self.state, [run], is_clean_base_merge, holds_nothing
+        )
+
+    def stale_of_the_hub(self, honez, peppy=None, state=None):
+        tested = tested_set(
+            hubs={"nodes-hub": TestedRef("checkout", commit(NODES_HUB))},
+            peppy=peppy or TestedRef(SET_NAME, commit(PEPPY)),
+            honez=honez,
+        )
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        return merge_set.stale_jobs(
+            state or self.state, [run], no_clean_base_merge, holds_nothing
+        )
+
+    def test_a_run_of_peppy_that_built_with_the_head_of_honez_is_fresh(self):
+        self.assertEqual(self.stale_of_peppy(self.at_head), [])
+
+    def test_a_new_commit_of_honez_makes_the_run_of_peppy_stale(self):
+        (stale,) = self.stale_of_peppy(self.old)
+        self.assertEqual(
+            stale.mismatches,
+            (merge_set.Mismatch(HONEZ, self.old, commit(HONEZ), False),),
+        )
+        self.assertEqual(
+            merge_set.stale_job_text("peppy#1", stale),
+            f"The job `changes` of [Tests #10]({run_url(PEPPY, 10)}) of peppy#1 ran "
+            f"with honez at `{SET_NAME}` `{self.old.commit[:7]}`, and its branch of "
+            f"the set is now at `{commit(HONEZ)[:7]}`: re-run it.",
+        )
+
+    def test_a_run_of_peppy_from_before_the_branch_of_honez_is_stale(self):
+        # It built with the commit of the lockfiles: honez had no branch of
+        # the set yet.
+        (stale,) = self.stale_of_peppy(LOCKED_HONEZ)
+        self.assertEqual(stale.mismatches[0].tested, LOCKED_HONEZ)
+        self.assertIn(
+            f"ran with honez at `Cargo.lock` `{LOCKED_HONEZ.commit[:7]}`",
+            merge_set.stale_job_text("peppy#1", stale),
+        )
+
+    def test_a_head_of_honez_that_merged_its_base_alone_keeps_the_run_fresh(self):
+        self.assertEqual(
+            self.stale_of_peppy(self.old, is_clean_base_merge=lambda mismatch: True),
+            [],
+        )
+
+    def test_a_hub_job_that_ran_the_build_of_the_head_of_honez_is_fresh(self):
+        self.assertEqual(self.stale_of_the_hub(self.at_head), [])
+
+    def test_a_new_commit_of_honez_makes_the_hub_job_of_its_build_stale(self):
+        (stale,) = self.stale_of_the_hub(self.old)
+        self.assertEqual(
+            stale.mismatches,
+            (merge_set.Mismatch(HONEZ, self.old, commit(HONEZ), False),),
+        )
+
+    def test_a_hub_job_that_ran_the_build_of_dev_reads_no_branch_of_honez(self):
+        # peppy has no branch of the set: the job ran the dev build of `dev`,
+        # built with the commit of the lockfiles, which no branch of honez
+        # changes.
+        state = set_state(
+            member(HONEZ, pull_request(HONEZ)),
+            member(NODES_HUB, pull_request(NODES_HUB)),
+        )
+        at_dev = TestedRef("dev", commit(PEPPY, "dev"))
+        self.assertEqual(
+            self.stale_of_the_hub(LOCKED_HONEZ, peppy=at_dev, state=state), []
+        )
+        self.assertIsNone(
+            merge_set.tested_ref_of(
+                tested_set(peppy=at_dev, honez=LOCKED_HONEZ), HONEZ, SET_NAME
+            )
+        )
+
+    def test_a_hub_job_whose_build_names_no_honez_is_not_stale_for_it(self):
+        self.assertEqual(self.stale_of_the_hub(None), [])
+
+    def test_a_job_of_honez_reads_no_branch_of_the_set(self):
+        self.assertIsNone(merge_set.run_records_of(HONEZ))
+
+
+class FreshnessOfMergedHonez(unittest.TestCase):
+    """peppy#1 and nodes-hub#1 are open, and honez#4 merged before them, as
+    the bot merges it. Its branch is gone, so a run of peppy that starts now
+    builds with the head that merged, or with the commit of its lockfiles."""
+
+    def setUp(self):
+        self.merged = pull_request(HONEZ, 4, is_open=False, merged_at=MERGED_AT)
+        self.state = set_state(
+            member(PEPPY, pull_request(PEPPY)),
+            member(NODES_HUB, pull_request(NODES_HUB)),
+            merged=(merged_member(HONEZ, self.merged),),
+        )
+        self.held = set()
+        self.asked = []
+
+    def holds(self, repository, commit, ancestor):
+        self.asked.append((repository.name, commit, ancestor))
+        return (repository.name, commit, ancestor) in self.held
+
+    def stale_of_peppy(self, honez):
+        run = recorded_run(
+            PEPPY, records=[JobRecord("changes", tested_set(honez=honez))]
+        )
+        return merge_set.stale_jobs(self.state, [run], no_clean_base_merge, self.holds)
+
+    def test_a_run_that_built_with_the_head_that_merged_is_fresh(self):
+        at_head = TestedRef(SET_NAME, self.merged.head_commit)
+        self.assertEqual(self.stale_of_peppy(at_head), [])
+        self.assertEqual(self.asked, [])
+
+    def test_a_hub_job_that_ran_the_build_of_the_head_that_merged_is_fresh(self):
+        tested = tested_set(
+            hubs={"nodes-hub": TestedRef("checkout", commit(NODES_HUB))},
+            peppy=TestedRef(SET_NAME, commit(PEPPY)),
+            honez=TestedRef(SET_NAME, self.merged.head_commit),
+        )
+        run = recorded_run(NODES_HUB, records=[JobRecord("check-index", tested)])
+        self.assertEqual(
+            merge_set.stale_jobs(self.state, [run], no_clean_base_merge, self.holds),
+            [],
+        )
+
+    def test_a_run_that_built_with_a_locked_commit_that_holds_the_merge_is_fresh(
+        self,
+    ):
+        self.held.add(("honez", LOCKED_HONEZ.commit, self.merged.head_commit))
+        self.assertEqual(self.stale_of_peppy(LOCKED_HONEZ), [])
+        self.assertEqual(
+            self.asked, [("honez", LOCKED_HONEZ.commit, self.merged.head_commit)]
+        )
+
+    def test_a_run_that_built_with_a_locked_commit_from_before_the_merge_is_stale(
+        self,
+    ):
+        (stale,) = self.stale_of_peppy(LOCKED_HONEZ)
+        self.assertEqual(
+            stale.mismatches,
+            (merge_set.Mismatch(HONEZ, LOCKED_HONEZ, self.merged.head_commit, True),),
+        )
+
+    def test_only_the_lockfiles_are_read_in_place_of_the_merged_branch_of_honez(
+        self,
+    ):
+        at_main = TestedRef("main", commit(HONEZ, "main"))
+        self.held.add(("honez", at_main.commit, self.merged.head_commit))
+        self.assertEqual(len(self.stale_of_peppy(at_main)), 1)
+        self.assertEqual(self.asked, [])
+
+    def test_the_hubs_and_peppy_are_read_at_their_integration_branch(self):
+        self.assertEqual(
+            merge_set.ref_read_after_a_merge(HONEZ), resolve.LOCKED_HONEZ_REF
+        )
+        self.assertEqual(merge_set.ref_read_after_a_merge(PEPPY), "dev")
+        self.assertEqual(merge_set.ref_read_after_a_merge(NODES_HUB), "main")
+
+
+class FreshnessOfDepartedHonez(unittest.TestCase):
+    """peppy#1 and nodes-hub#1 are open. The pull request of honez closed
+    without a merge, and its branch was deleted."""
+
+    def setUp(self):
+        self.state = set_state(
+            member(PEPPY, pull_request(PEPPY)),
+            member(NODES_HUB, pull_request(NODES_HUB)),
+        )
+
+    def stale_of_peppy(self, honez):
+        run = recorded_run(
+            PEPPY, records=[JobRecord("changes", tested_set(honez=honez))]
+        )
+        return merge_set.stale_jobs(
+            self.state, [run], no_clean_base_merge, holds_nothing
+        )
+
+    def test_a_run_that_built_with_the_departed_branch_of_honez_is_stale(self):
+        departed = TestedRef(SET_NAME, commit(HONEZ))
+        (stale,) = self.stale_of_peppy(departed)
+        self.assertEqual(stale.departed, (merge_set.DepartedBranch(HONEZ, departed),))
+        self.assertIn(
+            f"ran with honez at `{SET_NAME}` `{departed.commit[:7]}`, whose branch "
+            "is no longer in the set: re-run it.",
+            merge_set.stale_job_text("peppy#1", stale),
+        )
+
+    def test_a_run_that_built_with_the_locked_commit_is_fresh(self):
+        self.assertEqual(self.stale_of_peppy(LOCKED_HONEZ), [])
+
+    def test_a_branch_of_honez_left_behind_by_an_earlier_set_makes_no_run_stale(
+        self,
+    ):
+        self.state = replace(self.state, left_behind=(HONEZ,))
+        self.assertEqual(self.stale_of_peppy(LOCKED_HONEZ), [])
+
+
 class Blockers(unittest.TestCase):
     def two_member_state(self, nodes=None):
         return set_state(
@@ -2112,7 +2488,7 @@ class Blockers(unittest.TestCase):
 
     def test_each_reason_a_pull_request_cannot_merge(self):
         stale = merge_set.StaleJob(
-            hub_run(NODES_HUB),
+            recorded_run(NODES_HUB),
             "check-index",
             (
                 merge_set.Mismatch(
@@ -2497,7 +2873,7 @@ class Dashboards(unittest.TestCase):
             left_behind=(LAUNCHERS_HUB,),
         )
         stale = merge_set.StaleJob(
-            hub_run(NODES_HUB), "check-index", (), (), record_expired=True
+            recorded_run(NODES_HUB), "check-index", (), (), record_expired=True
         )
         body = merge_set.render_set_dashboard(
             state,
@@ -2552,7 +2928,7 @@ class Dashboards(unittest.TestCase):
         )
         self.assertIn(
             "**Ready to merge for an admin.** Each required check passed and "
-            f"{merge_set.CURRENT_HUB_RUNS}, but approvals are missing. An admin of "
+            f"{merge_set.CURRENT_RUNS}, but approvals are missing. An admin of "
             "every repository of the set merges it without them.",
             body,
         )
@@ -2577,7 +2953,7 @@ class Dashboards(unittest.TestCase):
         )
         self.assertIn(
             "**Ready to merge for an admin.** Each pull request is approved and "
-            f"{merge_set.CURRENT_HUB_RUNS}, but required checks have not passed. "
+            f"{merge_set.CURRENT_RUNS}, but required checks have not passed. "
             f"{merge_set.ADMIN_WAIVER}\n\n"
             "- The required check `open-code-review` of platform#52 failed.",
             body,
@@ -2598,7 +2974,7 @@ class Dashboards(unittest.TestCase):
             ),
             NO_APPROVAL,
         )
-        current = merge_set.CURRENT_HUB_RUNS
+        current = merge_set.CURRENT_RUNS
         self.assertIn(
             f"**Ready to merge for an admin.** {current[0].upper()}{current[1:]}, but "
             "approvals are missing and required checks have not passed. "
@@ -2647,7 +3023,7 @@ class Dashboards(unittest.TestCase):
 
     def test_the_state_of_a_member_names_a_re_run_when_it_alone_clears_it(self):
         stale = merge_set.StaleJob(
-            hub_run(NODES_HUB), "check-index", (), (), record_expired=True
+            recorded_run(NODES_HUB), "check-index", (), (), record_expired=True
         )
         nodes = pull_request(NODES_HUB)
         cases = [
@@ -3287,7 +3663,8 @@ class FakeGitHub:
     def holds(self, repository, commit, ancestor):
         return (repository.name, commit, ancestor) in self.held
 
-    def hub_runs(self, pr):
+    def recorded_runs(self, pr, records):
+        self.test.assertIs(records, merge_set.run_records_of(pr.repository))
         return self.runs.get(pr.label, [])
 
     def gate(self, pr):
@@ -4339,7 +4716,7 @@ class SyncLibsAndPlatform(unittest.TestCase):
             peppy=TestedRef("dev", commit(PEPPY, "dev")),
         )
         self.github.runs[self.nodes.label] = [
-            hub_run(NODES_HUB, 10, records=[JobRecord("check-index", tested)])
+            recorded_run(NODES_HUB, 10, records=[JobRecord("check-index", tested)])
         ]
         sync(self.github)
 
@@ -4460,7 +4837,9 @@ class MixedVisibility(unittest.TestCase):
             hubs={hub.repository.name: TestedRef("checkout", hub.head_commit)},
             peppy=TestedRef(SET_NAME, commit(PEPPY, "old")),
         )
-        run = hub_run(hub.repository, 84, records=[JobRecord("check-index", tested)])
+        run = recorded_run(
+            hub.repository, 84, records=[JobRecord("check-index", tested)]
+        )
         self.github.runs[hub.label] = [run]
         sync(self.github)
         return hub, run
@@ -4763,7 +5142,7 @@ class SyncMergedOnItsOwn(unittest.TestCase):
             peppy=TestedRef(SET_NAME, self.peppy.head_commit),
         )
         self.github.runs[self.nodes.label] = [
-            hub_run(NODES_HUB, 10, records=[JobRecord("check-index", tested)])
+            recorded_run(NODES_HUB, 10, records=[JobRecord("check-index", tested)])
         ]
         sync(self.github)
         body = self.github.dashboard_body(self.nodes)
@@ -4782,7 +5161,7 @@ class SyncMergedOnItsOwn(unittest.TestCase):
         self.github.held.add(("launchers-hub", main.commit, self.launchers.head_commit))
         rerun = replace(tested, hubs={**tested.hubs, "launchers-hub": main})
         self.github.runs[self.nodes.label] = [
-            hub_run(NODES_HUB, 10, records=[JobRecord("check-index", rerun)])
+            recorded_run(NODES_HUB, 10, records=[JobRecord("check-index", rerun)])
         ]
         sync(self.github)
         self.assertIn("**Ready to merge.**", self.github.dashboard_body(self.nodes))
@@ -5050,7 +5429,7 @@ class SyncApprove(unittest.TestCase):
 
     def test_rerun_approve_and_merge_together_still_stops_merge_on_stale_ci(self):
         self.github.add_team_member("peppy-core-devs", "bob")
-        stale_run = hub_run(
+        stale_run = recorded_run(
             NODES_HUB,
             records=(JobRecord("test", tested_set(peppy=TestedRef(SET_NAME, commit(PEPPY, "old")))),),
         )
@@ -5092,10 +5471,10 @@ class SyncRerun(unittest.TestCase):
             hubs={"nodes-hub": TestedRef("checkout", self.nodes.head_commit)},
             peppy=TestedRef(SET_NAME, commit(PEPPY, "old")),
         )
-        self.stale_run = hub_run(
+        self.stale_run = recorded_run(
             NODES_HUB, 10, records=[JobRecord("check-index", old_peppy)]
         )
-        self.running_run = hub_run(
+        self.running_run = recorded_run(
             NODES_HUB, 11, completed=False, records=[JobRecord("discover", old_peppy)]
         )
         self.github.runs[self.nodes.label] = [self.stale_run, self.running_run]
@@ -5170,7 +5549,7 @@ class SyncRerun(unittest.TestCase):
         sync(self.github)
         body = self.github.dashboard_body(self.peppy)
         self.assertIn("**Ready to merge.**", body)
-        self.assertIn(merge_set.CURRENT_HUB_RUNS, body)
+        self.assertIn(merge_set.CURRENT_RUNS, body)
         self.assertNotIn("merge-set:rerun", body)
 
     def test_one_update_per_stale_pr_starts_ci_on_the_new_head(self):
@@ -5284,7 +5663,7 @@ class SyncDepartedBranch(unittest.TestCase):
             },
             peppy=TestedRef(SET_NAME, self.peppy.head_commit),
         )
-        run = hub_run(NODES_HUB, 10, records=[JobRecord("check-index", tested)])
+        run = recorded_run(NODES_HUB, 10, records=[JobRecord("check-index", tested)])
         self.github.runs[self.nodes.label] = [run]
         return run
 
@@ -5333,6 +5712,297 @@ class SyncDepartedBranch(unittest.TestCase):
         body = self.github.dashboard_body(self.peppy)
         self.assertIn("**Ready to merge.**", body)
         self.assertNotIn("merge-set:rerun", body)
+
+
+class SyncHonez(unittest.TestCase):
+    """honez#21, peppy#512 and nodes-hub#88 share the branch of the set: a
+    change of the transport, of its callers in peppy, and of a hub that runs
+    them."""
+
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.honez = self.github.open_pull_request(HONEZ, 21)
+        self.peppy = self.github.open_pull_request(PEPPY, 512)
+        self.nodes = self.github.open_pull_request(NODES_HUB, 88)
+        self.record(self.honez.head_commit)
+        sync(self.github, repository=HONEZ)
+
+    def record(self, honez_commit):
+        """The run of peppy built with honez's branch of the set at
+        `honez_commit`, and the hub job ran the dev build of that run."""
+        honez = TestedRef(SET_NAME, honez_commit)
+        self.peppy_run = recorded_run(
+            PEPPY, 30, records=[JobRecord("changes", tested_set(honez=honez))]
+        )
+        self.nodes_run = recorded_run(
+            NODES_HUB,
+            40,
+            records=[
+                JobRecord(
+                    "check-index",
+                    tested_set(
+                        hubs={
+                            "nodes-hub": TestedRef("checkout", self.nodes.head_commit)
+                        },
+                        peppy=TestedRef(SET_NAME, self.peppy.head_commit),
+                        honez=honez,
+                    ),
+                )
+            ],
+        )
+        self.github.runs[self.peppy.label] = [self.peppy_run]
+        self.github.runs[self.nodes.label] = [self.nodes_run]
+
+    def tick(self, action, pr=None, login="alice"):
+        (comment,) = [
+            comment
+            for comment in self.github.comments_on(pr or self.peppy)
+            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
+        ]
+        self.github.tick(comment, action, login)
+        sync(self.github, repository=PEPPY)
+
+    def push_to_honez(self):
+        """A new commit of honez's branch of the set, and the pull request
+        of honez at it."""
+        pushed = commit(HONEZ, "pushed")
+        pulls = self.github.pulls["honez"]
+        moved = replace(self.honez, head_commit=pushed)
+        pulls[pulls.index(self.honez)] = moved
+        self.github.heads[("honez", SET_NAME)] = pushed
+        self.github.check_runs_of[("honez", pushed)] = [
+            CheckRun(1, "test", 15368, True, "success")
+        ]
+        self.honez = moved
+        sync(self.github, repository=HONEZ)
+
+    def test_a_paired_change_is_one_set_in_the_dashboards_of_honez_and_peppy(self):
+        for pr in (self.honez, self.peppy, self.nodes):
+            with self.subTest(pr=pr.label):
+                body = self.github.dashboard_body(pr)
+                self.assertIn("**Ready to merge.**", body)
+                self.assertIn(f"| honez | [#21]({self.honez.url}) |", body)
+                self.assertIn(f"| peppy | [#512]({self.peppy.url}) |", body)
+                self.assertIn("Merge the 3 pull requests of this set together", body)
+                (comment,) = self.github.comments_on(pr)
+                self.assertEqual(
+                    self.github.gates(pr),
+                    [merge_set.member_gate(SET_NAME, comment.url)],
+                )
+
+    def test_the_dashboard_lists_honez_first(self):
+        body = self.github.dashboard_body(self.peppy)
+        self.assertLess(body.index("| honez |"), body.index("| peppy |"))
+        self.assertLess(body.index("| peppy |"), body.index("| nodes-hub |"))
+
+    def test_a_new_commit_of_honez_makes_the_ci_of_peppy_and_of_the_hub_out_of_date(
+        self,
+    ):
+        built_with = self.honez.head_commit
+        self.push_to_honez()
+        body = self.github.dashboard_body(self.honez)
+        self.assertIn(
+            f"The job `changes` of [Tests #30]({self.peppy_run.url}) of peppy#512 "
+            f"ran with honez at `{SET_NAME}` `{built_with[:7]}`, and its branch of "
+            f"the set is now at `{self.honez.head_commit[:7]}`: re-run it.",
+            body,
+        )
+        self.assertIn(
+            f"The job `check-index` of [Tests #40]({self.nodes_run.url}) of "
+            f"nodes-hub#88 ran with honez at `{SET_NAME}` `{built_with[:7]}`",
+            body,
+        )
+        self.assertIn(
+            f"| `{self.peppy.head_commit[:7]}` | [passed]({run_url(PEPPY, 10)}) "
+            "| CI out of date |",
+            body,
+        )
+        self.assertIn(
+            f"| `{self.nodes.head_commit[:7]}` | [passed]({run_url(NODES_HUB, 10)}) "
+            "| CI out of date |",
+            body,
+        )
+        self.assertIn("(2 runs)", body)
+
+    def test_out_of_date_ci_stops_the_merge_of_the_set(self):
+        self.push_to_honez()
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+        (refusal,) = self.github.reports_on(self.peppy)
+        self.assertIn("ran with honez at", refusal)
+
+    def test_the_re_run_re_runs_the_run_of_peppy_before_the_run_of_the_hub(self):
+        # The run of peppy builds with the new head of honez, and the hub job
+        # of the re-run waits for its dev build (resolve.py of hub-ci-peppy).
+        self.push_to_honez()
+        self.tick(Action.RERUN)
+        self.assertEqual(self.github.reruns, [("peppy", 30), ("nodes-hub", 40)])
+
+    def test_runs_that_built_with_the_new_head_of_honez_make_the_set_ready(self):
+        self.push_to_honez()
+        self.record(self.honez.head_commit)
+        sync(self.github, repository=PEPPY)
+        self.assertIn("**Ready to merge.**", self.github.dashboard_body(self.peppy))
+
+    def test_the_set_merges_honez_before_peppy_and_the_hub(self):
+        self.tick(Action.MERGE)
+        self.assertEqual(
+            [label for label, _ in self.github.merged],
+            ["honez#21", "peppy#512", "nodes-hub#88"],
+        )
+        self.assertIn(
+            "Merged together with the set `feat/gripper-force`: Peppy-bot/peppy#512, "
+            "Peppy-bot/nodes-hub#88.",
+            self.github.merged[0][1].message,
+        )
+        self.assertIs(self.github.merged[0][1].method, MergeMethod.MERGE)
+
+    def test_a_failed_check_of_honez_stops_the_set_before_any_merge(self):
+        self.github.check_runs_of[("honez", self.honez.head_commit)] = [
+            CheckRun(2, "test", 15368, True, "failure")
+        ]
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+        (refusal,) = self.github.reports_on(self.peppy)
+        self.assertIn("The required check `test` of honez#21 failed.", refusal)
+        for pr in (self.honez, self.peppy, self.nodes):
+            self.assertEqual(self.github.gates(pr)[-1].state, "pending")
+
+    def test_a_conflict_of_honez_stops_the_set_before_any_merge(self):
+        self.github.merge_states[self.honez.label] = [(False, "dirty")]
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+        (refusal,) = self.github.reports_on(self.peppy)
+        self.assertIn("honez#21 has conflicts with `main`: resolve them.", refusal)
+
+    def test_a_conflict_of_peppy_stops_the_set_before_honez_merges(self):
+        self.github.merge_states[self.peppy.label] = [(False, "dirty")]
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+
+    def test_a_merge_that_stops_at_peppy_resumes_once_the_branch_of_honez_is_gone(
+        self,
+    ):
+        self.github.merge_refusals[self.peppy.label] = "Bad Gateway"
+        with patch("sys.stdout", io.StringIO()), self.assertRaises(MergeSetError):
+            self.tick(Action.MERGE)
+        self.assertEqual([label for label, _ in self.github.merged], ["honez#21"])
+        # GitHub deleted the branch of honez, and no run started since: the
+        # runs of peppy and of the hub built with the head that merged.
+        self.assertNotIn(("honez", SET_NAME), self.github.heads)
+        del self.github.merge_refusals[self.peppy.label]
+        sync(self.github, repository=PEPPY)
+        body = self.github.dashboard_body(self.peppy)
+        self.assertIn(f"| honez | [#21]({self.honez.url}) ", body)
+        self.assertIn("| merged |", body)
+        self.assertIn("**Ready to merge.**", body)
+        self.assertIn("Merge the 2 pull requests of this set together", body)
+        self.tick(Action.MERGE)
+        self.assertEqual(
+            [label for label, _ in self.github.merged],
+            ["honez#21", "peppy#512", "nodes-hub#88"],
+        )
+
+    def test_a_run_of_peppy_after_the_merge_of_honez_builds_with_what_merged(self):
+        merged = self.github.merge_on_its_own(self.honez)
+        # A run that starts once the branch is gone builds with the head that
+        # merged, under the name of the branch of the set.
+        self.record(merged.head_commit)
+        sync(self.github, repository=PEPPY)
+        self.assertIn("**Ready to merge.**", self.github.dashboard_body(self.peppy))
+
+    def test_the_branch_of_honez_that_left_the_set_makes_the_runs_out_of_date(self):
+        self.github.close_and_delete_the_branch(self.honez)
+        sync(self.github, repository=HONEZ)
+        body = self.github.dashboard_body(self.peppy)
+        self.assertNotIn("| honez |", body)
+        self.assertIn(
+            f"ran with honez at `{SET_NAME}` `{self.honez.head_commit[:7]}`, whose "
+            "branch is no longer in the set: re-run it.",
+            body,
+        )
+
+
+class SyncHonezAlone(unittest.TestCase):
+    def test_a_pull_request_of_honez_alone_keeps_its_own_merge_button(self):
+        github = FakeGitHub(self)
+        honez = github.open_pull_request(HONEZ, 21)
+        sync(github, repository=HONEZ)
+        self.assertEqual(github.gates(honez), [merge_set.alone_gate(SET_NAME)])
+        self.assertEqual(github.comments, [])
+
+    def test_a_pull_request_of_honez_from_a_fork_is_in_no_set(self):
+        # peppy has a branch of the same name: the fork is no part of its set.
+        github = FakeGitHub(self)
+        fork = github.open_pull_request(HONEZ, 21, from_fork=True)
+        del github.heads[("honez", SET_NAME)]
+        peppy = github.open_pull_request(PEPPY, 512)
+        sync(
+            github,
+            repository=HONEZ,
+            head_repository="someone/honez",
+            pull_request=fork.number,
+        )
+        self.assertEqual(
+            github.gates(fork),
+            [Gate("success", "From a fork, so not part of a set", None)],
+        )
+        sync(github, repository=PEPPY)
+        self.assertEqual(github.gates(peppy), [merge_set.alone_gate(SET_NAME)])
+        self.assertEqual(github.comments, [])
+
+    def test_a_pull_request_of_peppy_without_a_branch_of_honez_is_alone(self):
+        github = FakeGitHub(self)
+        peppy = github.open_pull_request(PEPPY, 512)
+        github.runs[peppy.label] = [
+            recorded_run(
+                PEPPY, records=[JobRecord("changes", tested_set(honez=LOCKED_HONEZ))]
+            )
+        ]
+        sync(github, repository=PEPPY)
+        self.assertEqual(github.gates(peppy), [merge_set.alone_gate(SET_NAME)])
+
+
+class SyncHonezWithAPrivateHub(unittest.TestCase):
+    """honez#21 and peppy#512 are public, and private-nodes-hub#64 is not."""
+
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.honez = self.github.open_pull_request(HONEZ, 21)
+        self.peppy = self.github.open_pull_request(PEPPY, 512)
+        self.private = self.github.open_pull_request(PRIVATE_NODES_HUB, 64)
+        sync(self.github, repository=HONEZ)
+
+    def test_the_dashboard_of_honez_lists_the_public_members_alone(self):
+        for pr in (self.honez, self.peppy):
+            with self.subTest(pr=pr.label):
+                body = self.github.dashboard_body(pr)
+                self.assertIn("| honez |", body)
+                self.assertIn("| peppy |", body)
+                self.assertIn("1 private repository is part of this set.", body)
+                for hidden in (
+                    "private-nodes-hub",
+                    "#64",
+                    self.private.head_commit[:7],
+                ):
+                    self.assertNotIn(hidden, body)
+
+    def test_the_dashboard_of_the_private_hub_lists_every_member(self):
+        body = self.github.dashboard_body(self.private)
+        for row in ("| honez |", "| peppy |", "| private-nodes-hub |"):
+            self.assertIn(row, body)
+
+    def test_the_merge_commit_of_honez_names_no_private_pull_request(self):
+        (comment,) = self.github.comments_on(self.honez)
+        self.github.tick(comment, Action.MERGE)
+        sync(self.github, repository=HONEZ)
+        (_, honez), (_, peppy), (_, private) = self.github.merged
+        for public in (honez, peppy):
+            self.assertNotIn(self.private.reference, public.message)
+        self.assertIn(self.honez.reference, private.message)
+        text = "".join(c.body for c in self.github.comments_on(self.honez))
+        self.assertNotIn("private-nodes-hub", text)
+        self.assertIn("The set merged.", text)
 
 
 class SyncReviewerApprovals(unittest.TestCase):
@@ -5968,7 +6638,7 @@ class Gateway(unittest.TestCase):
             },
             downloads={"a70": record_bundle(tested)},
         )
-        (run,) = gateway_of(api).hub_runs(pr)
+        (run,) = gateway_of(api).recorded_runs(pr, merge_set.HUB_RUN_RECORDS)
         self.assertEqual((run.id, run.name, run.completed), (7, "Tests #4", False))
         self.assertEqual(
             run.records,
@@ -5979,6 +6649,73 @@ class Gateway(unittest.TestCase):
         )
         self.assertEqual(
             api.calls[0][2], {"head_sha": pr.head_commit, "event": "pull_request"}
+        )
+
+    def test_the_run_of_a_peppy_pull_request_carries_the_honez_record_of_its_first_job(
+        self,
+    ):
+        pr = pull_request(PEPPY, 512)
+        runs_path = "/repos/Peppy-bot/peppy/actions/runs"
+        record = resolve.HonezRecord(
+            resolve.HonezSource(SET_NAME, commit(HONEZ)), commit(HONEZ)
+        )
+        api = FakeApi(
+            {
+                ("GET", runs_path): {
+                    "workflow_runs": [
+                        {
+                            "id": 7,
+                            "workflow_id": 1,
+                            "name": "Tests",
+                            "run_number": 4,
+                            "html_url": "u7",
+                            "status": "completed",
+                        }
+                    ]
+                },
+                # `changes` ran again in the second attempt of the run, and
+                # `lint` in the first alone.
+                ("GET", f"{runs_path}/7/jobs"): {
+                    "jobs": [
+                        {"id": 80, "name": "changes"},
+                        {"id": 71, "name": "lint"},
+                    ]
+                },
+                ("GET", f"{runs_path}/7/artifacts"): {
+                    "artifacts": [
+                        {
+                            "name": "peppy-ci-honez-70",
+                            "expired": False,
+                            "archive_download_url": "a70",
+                        },
+                        {
+                            "name": "peppy-dev-x86_64-unknown-linux-gnu",
+                            "expired": False,
+                            "archive_download_url": "dev",
+                        },
+                        {
+                            "name": "peppy-ci-honez-80",
+                            "expired": False,
+                            "archive_download_url": "a80",
+                        },
+                    ]
+                },
+            },
+            downloads={
+                "a80": record_bundle(
+                    json.dumps(resolve.honez_record_document(record)),
+                    name=resolve.HONEZ_RECORD_FILE,
+                )
+            },
+        )
+        (run,) = gateway_of(api).recorded_runs(pr, merge_set.PEPPY_RUN_RECORDS)
+        self.assertEqual(
+            run.records,
+            (
+                JobRecord(
+                    "changes", tested_set(honez=TestedRef(SET_NAME, commit(HONEZ)))
+                ),
+            ),
         )
 
     def test_the_ci_of_a_pull_request_is_the_newest_run_of_the_ci_workflow(self):

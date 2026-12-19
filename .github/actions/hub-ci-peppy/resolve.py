@@ -5,7 +5,11 @@ A change that spans several repositories lands as pull requests that share one
 head branch name, the set name. A hub's CI job tests its own checkout with the
 other hubs (its siblings) at the head of their branch of that name where they
 have one, and at the head of `main` where they do not. The peppy it runs is
-the latest release or a peppy dev build (PEPPY_BUILD_POLICY).
+the latest release or a peppy dev build (PEPPY_BUILD_POLICY). A set can span
+honez too, which is no hub: the CI of peppy builds peppy's branch of the set
+with the head of honez's branch of the set, and records that commit, so the
+dev build of that branch brings the honez of the set to the job, in the
+daemon and the honezd that it bundles.
 
 Run without arguments, as the action runs it, the script installs that peppy
 (unpacked whole under RUNNER_TEMP, its `bin` on the job's PATH), gives the job
@@ -30,7 +34,10 @@ With the action's `wait-only` input, the script instead waits until the peppy
 dev build that the job would install is uploaded, and installs nothing. Thus a
 small job can wait for the build, and the jobs that install peppy can start
 after that job. The build is not ready while its peppy CI run is in progress:
-a push to peppy and a push to a hub at the same time start the CI of both.
+a push to peppy and a push to a hub at the same time start the CI of both. Nor
+is the build of peppy's branch of the set ready while honez's branch of the
+set is not where the run of the build found it: a re-run of that run builds
+with the new head of honez.
 
 The peppy release (.github/workflows/parallel-release.yml) runs its
 subcommand `release-set --tag <version> --output <file>`, which records the
@@ -54,6 +61,7 @@ from __future__ import annotations
 import argparse
 import base64
 import http.client
+import io
 import json
 import os
 import re
@@ -242,9 +250,16 @@ class PeppyBuildKind(Enum):
 PEPPY_REPOSITORY = f"{ORGANISATION}/peppy"
 PEPPY_CLONE_URL = f"https://github.com/{PEPPY_REPOSITORY}.git"
 PEPPY_DEV_BRANCH = "dev"
-# The integration branches of the hubs and of peppy. A pull request from one
-# of them is not part of a set.
-BRANCHES_WITHOUT_SET_NAME = frozenset({HUB_MAIN_BRANCH, PEPPY_DEV_BRANCH})
+# honez, the transport that peppy builds on: a public repository that is no
+# hub, and that a set can span.
+HONEZ_REPOSITORY = f"{ORGANISATION}/honez"
+HONEZ_CLONE_URL = f"https://github.com/{HONEZ_REPOSITORY}.git"
+HONEZ_MAIN_BRANCH = "main"
+# The integration branches of the hubs, of honez and of peppy. A pull request
+# from one of them is not part of a set.
+BRANCHES_WITHOUT_SET_NAME = frozenset(
+    {HUB_MAIN_BRANCH, HONEZ_MAIN_BRANCH, PEPPY_DEV_BRANCH}
+)
 # The workflow whose install-archive job builds and uploads the dev build of
 # every pull request and of every push to `dev`.
 PEPPY_CI_WORKFLOW = "tests.yml"
@@ -687,6 +702,115 @@ def hub_names(hub_set: HubSet) -> str:
     return ",".join(resolved.hub.name for resolved in hub_set.hubs)
 
 
+# The honez of a peppy build --------------------------------------------------
+
+# Every job of a run of the peppy CI builds with one honez commit, which the
+# first job of the run chooses (.github/actions/honez-source): for a pull
+# request of a set, the head of honez's branch of the set, and for every
+# other run the commit that the lockfiles of peppy hold. That job uploads the
+# choice, the honez record of the run, as the artifact
+# `peppy-ci-honez-<the check run id of the job>`. The merge-set bot reads it
+# to tell whether the run built with the head of honez's branch of the set,
+# and this action reads it to tell the honez of the dev build a hub job
+# installs.
+HONEZ_RECORD_ARTIFACT_PREFIX = "peppy-ci-honez-"
+HONEZ_RECORD_FILE = "peppy-ci-honez.json"
+# The ref a honez record names for the commit that the lockfiles of peppy
+# hold.
+LOCKED_HONEZ_REF = "Cargo.lock"
+HONEZ_RECORD_SHAPE = (
+    '{"ref": "<branch or Cargo.lock>", "commit": "<40 hex>", '
+    '"set_branch_head": "<40 hex>" or null}'
+)
+
+
+@dataclass(frozen=True)
+class HonezSource:
+    """The honez commit a run of the peppy CI builds with."""
+
+    # honez's branch of the set, or LOCKED_HONEZ_REF.
+    ref: str
+    commit: str
+
+
+@dataclass(frozen=True)
+class HonezRecord:
+    """The honez record of a run of the peppy CI."""
+
+    source: HonezSource
+    # The head of honez's branch of the set when the run chose its honez;
+    # None for a run with no set, and when honez had no such branch.
+    set_branch_head: str | None
+
+
+def honez_record_artifact_name(check_run_id: int) -> str:
+    return f"{HONEZ_RECORD_ARTIFACT_PREFIX}{check_run_id}"
+
+
+def honez_source_document(source: HonezSource) -> dict:
+    return {"ref": source.ref, "commit": source.commit}
+
+
+def honez_record_document(record: HonezRecord) -> dict:
+    return {
+        **honez_source_document(record.source),
+        "set_branch_head": record.set_branch_head,
+    }
+
+
+def is_commit(value: object) -> bool:
+    return isinstance(value, str) and COMMIT_PATTERN.fullmatch(value) is not None
+
+
+def parse_honez_source(owner: str, entry: object) -> HonezSource:
+    """The honez that `owner` names as `entry`, a ref and a commit."""
+    if (
+        not isinstance(entry, Mapping)
+        or not isinstance(entry.get("ref"), str)
+        or not entry["ref"]
+        or not is_commit(entry.get("commit"))
+    ):
+        raise ResolveError(
+            f"{owner} names honez as {json.dumps(entry)}, not as "
+            '{"ref": "<branch or Cargo.lock>", "commit": "<40 hex>"}'
+        )
+    return HonezSource(entry["ref"], entry["commit"])
+
+
+def parse_honez_record(text: str) -> HonezRecord:
+    """A honez record as the peppy CI writes it. A key that this script does
+    not read is left alone: a later peppy CI can record more."""
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ResolveError(f"the honez record is not JSON: {error}") from error
+    if (
+        not isinstance(document, Mapping)
+        or "set_branch_head" not in document
+        or not (
+            document["set_branch_head"] is None
+            or is_commit(document["set_branch_head"])
+        )
+    ):
+        raise ResolveError(
+            f"the honez record must have the shape {HONEZ_RECORD_SHAPE}, got {text}"
+        )
+    return HonezRecord(
+        parse_honez_source("the honez record", document), document["set_branch_head"]
+    )
+
+
+def honez_record_of_bundle(bundle: bytes) -> HonezRecord:
+    """The honez record in the zip GitHub serves its artifact as."""
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        if HONEZ_RECORD_FILE not in archive.namelist():
+            raise ResolveError(
+                "the honez record artifact holds "
+                f"{', '.join(archive.namelist()) or 'nothing'}, not {HONEZ_RECORD_FILE}"
+            )
+        return parse_honez_record(archive.read(HONEZ_RECORD_FILE).decode())
+
+
 # The choice of the peppy build -----------------------------------------------
 
 
@@ -771,21 +895,84 @@ def latest_ci_run(runs_response: Mapping) -> CiRun | None:
 @dataclass(frozen=True)
 class Artifact:
     id: int
+    name: str
     expired: bool
     download_url: str
 
 
-def parse_artifacts(artifacts_response: Mapping, name: str) -> list[Artifact]:
-    """The artifacts named `name` in a run's artifact list."""
+def parse_artifacts(artifacts_response: Mapping) -> list[Artifact]:
+    """The artifacts of a run's artifact list."""
     return [
         Artifact(
             id=artifact["id"],
+            name=artifact["name"],
             expired=artifact["expired"],
             download_url=artifact["archive_download_url"],
         )
         for artifact in artifacts_response["artifacts"]
-        if artifact["name"] == name
     ]
+
+
+def dev_builds(artifacts: Sequence[Artifact]) -> list[Artifact]:
+    """The dev builds among the artifacts of a run."""
+    return [artifact for artifact in artifacts if artifact.name == DEV_BUILD_ARTIFACT]
+
+
+def honez_record_of(
+    dev_build: Artifact, artifacts: Sequence[Artifact]
+) -> Artifact | None:
+    """The honez record of the build `dev_build` among the artifacts of its
+    run: the newest record uploaded before the build. The first job of a run
+    attempt uploads the record, and the job that builds starts after it, so
+    the record of a build is older than the build and newer than the record
+    of each attempt before it. An attempt that runs the build again without
+    its first job builds with the honez of that newest record, as the outputs
+    of the first job stand. The ids of the artifacts grow with every artifact
+    GitHub creates. None for a build whose run uploaded no record before it,
+    as a run of a workflow that records none, and for a record that
+    expired."""
+    records = [
+        artifact
+        for artifact in artifacts
+        if artifact.name.startswith(HONEZ_RECORD_ARTIFACT_PREFIX)
+        and artifact.id < dev_build.id
+    ]
+    newest = max(records, key=lambda artifact: artifact.id, default=None)
+    if newest is None or newest.expired:
+        return None
+    return newest
+
+
+def honez_moved_reason(
+    record: HonezRecord | None, set_branch_head: str | None, run: CiRun
+) -> str | None:
+    """Why a dev build of peppy's branch of the set is not the build of the
+    honez of the set; None when it is. `record` is the honez record of the
+    build, and `set_branch_head` the head of honez's branch of the set now.
+    The build stands while that branch is where the run found it. A branch
+    that is gone moves nothing: honez's pull request merged, and the build
+    holds the head that merged, or the branch left the set, which the
+    merge-set bot tells from the pull requests of honez."""
+    if set_branch_head is None:
+        return None
+    if record is None:
+        return (
+            f"run `{run.url}` uploaded no honez record, and honez has a branch "
+            f"of the set at `{set_branch_head}`; merge `{PEPPY_DEV_BRANCH}` into "
+            "the peppy branch, whose CI then builds with honez's branch"
+        )
+    if record.set_branch_head == set_branch_head:
+        return None
+    found = (
+        "honez had no branch of the set"
+        if record.set_branch_head is None
+        else f"honez's branch of the set was at `{record.set_branch_head}`"
+    )
+    return (
+        f"run `{run.url}` chose its honez when {found}, and that branch is now "
+        f"at `{set_branch_head}`; re-run that run, which the Re-run box of the "
+        "merge-set comment does"
+    )
 
 
 def newest_usable(artifacts: Sequence[Artifact]) -> Artifact | None:
@@ -804,6 +991,8 @@ class UploadedDevBuild:
     commit: str
     run: CiRun
     artifact: Artifact
+    # The honez record of the build; None when its run uploaded none.
+    honez: HonezRecord | None
 
 
 @dataclass(frozen=True)
@@ -883,6 +1072,10 @@ class PeppyBuild:
     # release, which no branch of a set gives.
     ref: str | None
     commit: str | None
+    # The honez a dev build was built with, as the honez record of its run
+    # names it; None for the latest release, and for a dev build whose run
+    # uploaded no record.
+    honez: HonezSource | None
 
 
 @dataclass(frozen=True)
@@ -1007,6 +1200,11 @@ def set_output(hub_set: HubSet, peppy: InstalledPeppy) -> dict:
             "source": peppy.build.source,
             "ref": peppy.build.ref,
             "commit": peppy.build.commit,
+            "honez": (
+                None
+                if peppy.build.honez is None
+                else honez_source_document(peppy.build.honez)
+            ),
         },
         "hubs": hubs_document(hub_set),
     }
@@ -1333,11 +1531,13 @@ class GitHubReader:
 
     It keeps each answer with its ETag, and sends that ETag with the next GET
     of the same URL. GitHub then answers 304 when the answer did not change,
-    and a 304 does not count against the rate limit of the token."""
+    and a 304 does not count against the rate limit of the token. It keeps
+    each artifact it downloads whole, as an artifact never changes."""
 
     def __init__(self, token: str):
         self.token = token
         self.known_answers: dict[str, KnownAnswer] = {}
+        self.artifacts: dict[str, bytes] = {}
 
     def get_json(self, path: str, query: Mapping[str, object]) -> dict:
         url = f"{GITHUB_API}{path}"
@@ -1364,6 +1564,21 @@ class GitHubReader:
             self.known_answers[url] = KnownAnswer(etag, answer)
         return answer
 
+    def artifact(self, artifact: Artifact) -> bytes:
+        """The zip GitHub serves `artifact` as, downloaded once: a small one,
+        which every look of a wait reads."""
+        url = artifact.download_url
+        if url not in self.artifacts:
+            request = github_request(url, self.token)
+            try:
+                with urllib.request.urlopen(
+                    request, timeout=DOWNLOAD_TIMEOUT_SECONDS
+                ) as response:
+                    self.artifacts[url] = response.read()
+            except REQUEST_ERRORS as error:
+                raise request_failure(f"downloading {url}", error) from error
+        return self.artifacts[url]
+
 
 def download(request: urllib.request.Request, destination: Path) -> None:
     try:
@@ -1378,12 +1593,14 @@ def download(request: urllib.request.Request, destination: Path) -> None:
         raise request_failure(f"downloading {request.full_url}", error) from error
 
 
-def run_artifacts(run_id: int, name: str, github: GitHubReader) -> list[Artifact]:
+def run_artifacts(run_id: int, github: GitHubReader) -> list[Artifact]:
+    """The artifacts of a run of the peppy CI: the dev build and the honez
+    record of each of its attempts."""
     response = github.get_json(
         f"/repos/{PEPPY_REPOSITORY}/actions/runs/{run_id}/artifacts",
-        {"name": name, "per_page": 100},
+        {"per_page": 100},
     )
-    return parse_artifacts(response, name)
+    return parse_artifacts(response)
 
 
 def download_artifact_archive(
@@ -1421,6 +1638,7 @@ def fetch_latest_release(arch: Arch, work_dir: Path) -> FetchedPeppy:
             "the latest release",
             ref=None,
             commit=None,
+            honez=None,
         ),
         archive,
     )
@@ -1436,6 +1654,28 @@ def peppy_heads(set_name: str | None) -> dict[str, str]:
         raise TransientError(str(error)) from error
 
 
+def honez_branch_head(set_name: str) -> str | None:
+    """The head of honez's branch of the set; None when honez has none. honez
+    is public, so a read that fails is a failure of the network or of
+    GitHub."""
+    try:
+        heads = parse_ls_remote(ls_remote(HONEZ_CLONE_URL, head_patterns([set_name])))
+    except ResolveError as error:
+        raise TransientError(str(error)) from error
+    return heads.get(set_name)
+
+
+def read_honez_record(
+    dev_build: Artifact, artifacts: Sequence[Artifact], github: GitHubReader
+) -> HonezRecord | None:
+    """The honez record of the build `dev_build` among the artifacts of its
+    run; None when it has none."""
+    record = honez_record_of(dev_build, artifacts)
+    if record is None:
+        return None
+    return honez_record_of_bundle(github.artifact(record))
+
+
 def look_for_dev_build(
     set_name: str | None, github: GitHubReader
 ) -> UploadedDevBuild | DevBuildPending:
@@ -1447,6 +1687,11 @@ def look_for_dev_build(
     the head of `dev`. The run of that push to `main` is newer than the run
     of `dev`, and it builds the dev build only when the install inputs
     changed (install-archive in tests.yml).
+
+    The build of peppy's branch of the set is built with honez's branch of
+    the set, so it is not there yet while that branch is not where the run of
+    the build found it: a re-run of that run builds with the new head. The
+    build of `dev` reads no branch of honez.
     """
     branch, commit = choose_peppy_branch(set_name, peppy_heads(set_name))
     runs = github.get_json(
@@ -1454,11 +1699,16 @@ def look_for_dev_build(
         {"head_sha": commit, "branch": branch, "per_page": 100},
     )
     run = latest_ci_run(runs)
-    artifacts = [] if run is None else run_artifacts(run.id, DEV_BUILD_ARTIFACT, github)
-    found = dev_build_artifact(run, artifacts, branch, commit)
+    artifacts = [] if run is None else run_artifacts(run.id, github)
+    found = dev_build_artifact(run, dev_builds(artifacts), branch, commit)
     if isinstance(found, DevBuildPending):
         return found
-    return UploadedDevBuild(branch, commit, run, found)
+    honez = read_honez_record(found, artifacts, github)
+    if branch == set_name:
+        moved = honez_moved_reason(honez, honez_branch_head(set_name), run)
+        if moved is not None:
+            return DevBuildPending(commit, moved)
+    return UploadedDevBuild(branch, commit, run, found, honez)
 
 
 def wait_for_dev_build(
@@ -1500,16 +1750,26 @@ def fetch_dev_build(set_name: str | None, token: str, work_dir: Path) -> Fetched
     if isinstance(found, DevBuildPending):
         raise ResolveError(f"{found.not_ready()}; re-run this job when it is uploaded.")
     archive = download_artifact_archive(found.artifact, Arch.X86_64, token, work_dir)
+    honez = None if found.honez is None else found.honez.source
     return FetchedPeppy(
         PeppyBuild(
             PeppyBuildKind.DEV_BUILD,
             found.run.url,
-            f"the dev build of peppy branch `{found.branch}` at `{found.commit}`",
+            dev_build_description(found.branch, found.commit, honez),
             ref=found.branch,
             commit=found.commit,
+            honez=honez,
         ),
         archive,
     )
+
+
+def dev_build_description(branch: str, commit: str, honez: HonezSource | None) -> str:
+    """What a dev build is, for the job summary."""
+    description = f"the dev build of peppy branch `{branch}` at `{commit}`"
+    if honez is None:
+        return description
+    return f"{description}, built with honez at `{honez.ref}` `{honez.commit}`"
 
 
 def unpack_peppy(archive: Path, destination: Path) -> Path:
