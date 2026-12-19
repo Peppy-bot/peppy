@@ -23,6 +23,29 @@ use std::collections::{BTreeMap, HashSet};
 
 pub use crate::internal::source::DeploymentSource;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "a link name or { optional: <link name> }"
+)]
+pub enum CoreNodeLink {
+    Required(String),
+    Optional { optional: String },
+}
+
+impl CoreNodeLink {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Required(name) | Self::Optional { optional: name } => name,
+        }
+    }
+
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Self::Optional { .. })
+    }
+}
+
 /// The rule a slot's link targets keep, whatever kind of slot names them:
 /// every surface that refuses a repeated target ends its message with it.
 pub(super) const EACH_TARGET_ONCE: &str = "a slot lists each target once";
@@ -47,7 +70,7 @@ pub struct PeppyLauncher {
     ///
     /// Empty for a single-machine launcher, in which case no instance may name
     /// a `core_node`.
-    pub core_nodes: Vec<String>,
+    pub core_nodes: Vec<CoreNodeLink>,
     /// The node entries of `deployments`.
     pub deployments: Vec<Deployment>,
     /// The option entries of `deployments`: the options the launcher deploys
@@ -293,7 +316,7 @@ impl<'de> Deserialize<'de> for PeppyLauncher {
             peppy_schema: PeppySchema,
             description: DocumentDescription,
             #[serde(default)]
-            core_nodes: Vec<String>,
+            core_nodes: Vec<CoreNodeLink>,
             #[serde(default)]
             variables: ArgumentVariables,
             #[serde(default)]
@@ -382,12 +405,12 @@ impl<'de> Deserialize<'de> for PeppyLauncher {
 /// defer exactly these checks to the flattened document.
 fn cross_check_flat_document(
     deployments: &[Deployment],
-    core_nodes: &[String],
+    core_nodes: &[CoreNodeLink],
 ) -> Result<(), String> {
     // A `core_node` must name a declared link. Checking it here, once the
     // whole document is parsed, is what lets the error say WHICH links
     // were available instead of just that this one was not one of them.
-    let declared: HashSet<&str> = core_nodes.iter().map(String::as_str).collect();
+    let declared: HashSet<&str> = core_nodes.iter().map(CoreNodeLink::name).collect();
     for instance in deployments
         .iter()
         .flat_map(|deployment| &deployment.instances)
@@ -467,11 +490,14 @@ fn check_instance_links(
 
 /// A copy's name is its placement link, so it cannot also be one the
 /// launcher declares under `core_nodes`.
-fn validate_copy_names(entries: &[OptionDeployment], core_nodes: &[String]) -> Result<(), String> {
+fn validate_copy_names(
+    entries: &[OptionDeployment],
+    core_nodes: &[CoreNodeLink],
+) -> Result<(), String> {
     for copy in entries.iter().flat_map(|entry| &entry.instances) {
         if core_nodes
             .iter()
-            .any(|link| link == copy.instance_id.as_str())
+            .any(|link| link.name() == copy.instance_id.as_str())
         {
             return Err(format!(
                 "copy `{}` shares its name with a `core_nodes` link; a copy is placed with \
@@ -496,9 +522,9 @@ fn validate_copy_names(entries: &[OptionDeployment], core_nodes: &[String]) -> R
 /// name carrying a space, a `/`, or an `@` would be unwireable from the very
 /// surface it exists for, and the two halves having different rules is a
 /// distinction no author could guess.
-fn validate_core_node_links(core_nodes: &[String]) -> Result<(), String> {
+pub(super) fn validate_core_node_links(core_nodes: &[CoreNodeLink]) -> Result<(), String> {
     let mut seen = HashSet::with_capacity(core_nodes.len());
-    for link_id in core_nodes {
+    for link_id in core_nodes.iter().map(CoreNodeLink::name) {
         if link_id.is_empty() {
             return Err("`core_nodes` contains an empty core node link name".to_owned());
         }
@@ -509,9 +535,9 @@ fn validate_core_node_links(core_nodes: &[String]) -> Result<(), String> {
                  link and wire it with `--place <name>@{SELF_CORE_NODE}` instead."
             ));
         }
-        CoreNodeName::new(link_id.as_str())
+        CoreNodeName::new(link_id)
             .map_err(|reason| format!("`core_nodes` declares `{link_id}`, which {reason}"))?;
-        if !seen.insert(link_id.as_str()) {
+        if !seen.insert(link_id) {
             return Err(format!(
                 "`core_nodes` declares `{link_id}` more than once; core node link names must \
                  be unique"
@@ -525,7 +551,11 @@ fn validate_core_node_links(core_nodes: &[String]) -> Result<(), String> {
 /// what it could have named. The two failure shapes are different problems: a
 /// document with no `core_nodes` at all is single-machine and the field simply
 /// does not apply, while one with a list has a typo or a missing entry.
-fn undeclared_core_node_message(instance_id: &str, core_node: &str, declared: &[String]) -> String {
+fn undeclared_core_node_message(
+    instance_id: &str,
+    core_node: &str,
+    declared: &[CoreNodeLink],
+) -> String {
     if declared.is_empty() {
         return format!(
             "instance `{instance_id}` sets `core_node: \"{core_node}\"`, but this launcher \
@@ -537,7 +567,7 @@ fn undeclared_core_node_message(instance_id: &str, core_node: &str, declared: &[
     format!(
         "instance `{instance_id}` sets `core_node: \"{core_node}\"`, which is not a declared \
          core node link. This launcher declares: {}",
-        crate::error::format_quoted_list(declared)
+        crate::error::format_quoted_list(declared.iter().map(CoreNodeLink::name))
     )
 }
 

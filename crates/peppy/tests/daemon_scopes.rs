@@ -633,14 +633,21 @@ fn resolve_reports_the_launch_variables_and_where_their_instances_run() {
         r#"{ source: { name: "planner", tag: "v1" }, instances: [
             { instance_id: "planner_inst", env_from_launch: ["PLANNER_KEY"] },
             { instance_id: "relay_inst", core_node: "robot_pc", env_from_launch: ["RELAY_KEY"] },
+            { instance_id: "recorder_inst", core_node: "recorder", env_from_launch: ["RECORDER_KEY"] },
         ] }"#,
     );
     fs::write(
         &path,
-        fs::read_to_string(&path).unwrap().replace(
-            r#"{ instance_id: "arm_inst" }"#,
-            r#"{ instance_id: "arm_inst", env_from_launch: ["ARM_KEY"] }"#,
-        ),
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                r#"core_nodes: ["robot_pc"],"#,
+                r#"core_nodes: ["robot_pc", { optional: "recorder" }],"#,
+            )
+            .replace(
+                r#"{ instance_id: "arm_inst" }"#,
+                r#"{ instance_id: "arm_inst", env_from_launch: ["ARM_KEY"] }"#,
+            ),
     )
     .unwrap();
     let joins = [
@@ -662,10 +669,16 @@ fn resolve_reports_the_launch_variables_and_where_their_instances_run() {
          `planner_inst` takes it from the launch, and the launch starts it",
         "launch variables: the launch needs `RELAY_KEY` from the shell that launches: \
          `relay_inst` takes it from the launch, and the launch starts it",
+        "launch variables: the launch needs `RECORDER_KEY` from the shell that launches: \
+         `recorder_inst` takes it from the launch, and the launch starts it",
         "launch variables: `relay_inst` takes `RELAY_KEY` from the launch and runs on core node \
          link `robot_pc`, so the launch refuses it unless `--place robot_pc@self` or `--local` \
          puts that link on the coordinator; an instance with launch variables runs on the \
          coordinator only",
+        "launch variables: `recorder_inst` takes `RECORDER_KEY` from the launch and runs on \
+         optional core node link `recorder`, which defaults to the coordinator, so the launch \
+         refuses it if `--place recorder@<core-node>` places that link off the coordinator; an \
+         instance with launch variables runs on the coordinator only",
         "launch variables: `alpha_arm_inst` takes `ARM_KEY` from the launch and a word places it \
          on `cn-gpu`, so the launch refuses it unless `cn-gpu` is the coordinator; an instance \
          with launch variables runs on the coordinator only",

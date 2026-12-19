@@ -5,8 +5,8 @@
 use super::super::composition::OriginatedAdjustment;
 use super::super::launch_variables::{VariableGivenTwoValues, VariablesGivenTwoValues};
 use super::super::types::{
-    ClockDeclaration, Deployment, DeploymentInstance, LauncherFramework, LinkTargets, LinkValue,
-    Selection, WALL_CLOCK,
+    ClockDeclaration, CoreNodeLink, Deployment, DeploymentInstance, LauncherFramework, LinkTargets,
+    LinkValue, Selection, WALL_CLOCK,
 };
 use super::constraints::{guard_holds, render_guard};
 use super::error::{ClockDomainConflict, CompositionError};
@@ -44,7 +44,7 @@ pub(super) struct Unit<'a> {
 #[derive(Debug, Clone)]
 pub(super) struct Expanded {
     pub deployments: Vec<Deployment>,
-    pub core_nodes: Vec<String>,
+    pub core_nodes: Vec<CoreNodeLink>,
     pub applied: Vec<AppliedAdjustment>,
     pub skipped: Vec<SkippedAdjustment>,
 }
@@ -56,12 +56,13 @@ pub(super) struct Expanded {
 /// is recorded.
 pub(super) fn expand_unit(
     unit: &Unit<'_>,
-    core_nodes: &[String],
+    base_origin: &str,
+    core_nodes: &[CoreNodeLink],
 ) -> Result<Expanded, CompositionError> {
     let collected = collect_deployments(unit);
     let defined = defined_once(&collected)?;
     let mut merged = merge_by_source(&collected);
-    let links = union_core_nodes(unit, core_nodes);
+    let links = union_core_nodes(unit, base_origin, core_nodes)?;
     let (running, skipped) = plan_adjustments(unit, &defined);
     let mut applied = Vec::new();
     for step in &running {
@@ -216,24 +217,42 @@ pub(super) fn merge_deployment(deployments: &mut Vec<Deployment>, deployment: &D
     }
 }
 
-/// Core node links: base first, then fragments in collection order; a link
-/// declared by both is one link.
-fn union_core_nodes(unit: &Unit<'_>, core_nodes: &[String]) -> Vec<String> {
-    let mut links: Vec<String> = core_nodes.to_vec();
-    for fragment in &unit.fragments {
-        for link in &fragment.body.core_nodes {
-            add_core_node_link(&mut links, link);
+fn union_core_nodes(
+    unit: &Unit<'_>,
+    base_origin: &str,
+    core_nodes: &[CoreNodeLink],
+) -> Result<Vec<CoreNodeLink>, CompositionError> {
+    let documents =
+        std::iter::once((base_origin, core_nodes)).chain(unit.fragments.iter().map(|fragment| {
+            (
+                fragment.origin.as_str(),
+                fragment.body.core_nodes.as_slice(),
+            )
+        }));
+    let mut links = Vec::new();
+    let mut origins = HashMap::new();
+    for (origin, declarations) in documents {
+        for link in declarations {
+            let Some(&(previous, other)) = origins.get(link.name()) else {
+                origins.insert(link.name(), (origin, link));
+                links.push(link.clone());
+                continue;
+            };
+            if link != other {
+                let (required, optional) = if link.is_optional() {
+                    (previous, origin)
+                } else {
+                    (origin, previous)
+                };
+                return Err(CompositionError::CoreNodeLinkConflict {
+                    name: link.name().to_owned(),
+                    required: required.to_owned(),
+                    optional: optional.to_owned(),
+                });
+            }
         }
     }
-    links
-}
-
-/// Adds `link` to `links` unless it is there already: a core node link
-/// declared twice is one link.
-pub(super) fn add_core_node_link(links: &mut Vec<String>, link: &str) {
-    if !links.iter().any(|known| known == link) {
-        links.push(link.to_owned());
-    }
+    Ok(links)
 }
 
 /// The adjustments that run, in order, and the ones skipped with their

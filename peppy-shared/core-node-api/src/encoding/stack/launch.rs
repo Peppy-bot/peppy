@@ -67,10 +67,9 @@ pub enum PlacementSpec {
     /// the launcher's `core_nodes` list or by the name of a copy the file
     /// lists. `self` travels as [`CoreNodeTarget::Coordinator`].
     ///
-    /// Empty means no placement flag was given at all, which only a launcher
-    /// declaring no `core_nodes` can satisfy: the coordinator refuses a
-    /// declared-but-unwired link rather than quietly collapsing it onto
-    /// itself. A copy of the file that no key names runs on the coordinator.
+    /// An empty map means no placement flag was given. The coordinator
+    /// rejects missing required links. Optional links and copies listed
+    /// in the file default to the coordinator when omitted from the map.
     ///
     /// A `BTreeMap` rather than a list because the caller has already rejected
     /// repeats, so "at most one target per placeholder" is a property of the

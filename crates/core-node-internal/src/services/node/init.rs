@@ -88,6 +88,8 @@ fn scaffold_node(
     let attempt_failed = |message: String| failure(PeppyFailureKind::AttemptFailed, message);
     std::fs::create_dir_all(&node_dir)
         .map_err(|e| attempt_failed(format!("Failed to create node directory: {e}")))?;
+    templates::copy_embedded_static_files("node_init/common", &node_dir)
+        .map_err(|e| attempt_failed(format!("Failed to create shared node files: {e}")))?;
 
     // Create language-specific configuration (must be done before peppygen generation
     // since generate_peppygen_lib requires peppy.json5 to exist)

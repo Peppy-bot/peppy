@@ -305,11 +305,24 @@ pub(super) async fn process_launch(goal: LaunchGoal, ctx: StackChangeContext) ->
             LaunchPlacements {
                 placements,
                 copy_core_nodes,
+                defaulted_links,
             },
     } = match parse_launcher_config(&ctx, &goal).await {
         Ok(result) => result,
         Err(reason) => return ChangeEnd::stopped(rejected(reason)),
     };
+
+    for link in defaulted_links {
+        publish_stdout(
+            &ctx,
+            format!(
+                "Optional core node link `{link}` defaults to coordinator `{}`",
+                placements.coordinator()
+            ),
+            LaunchFeedbackStep::LauncherStep,
+        )
+        .await;
+    }
 
     // Step 1b: `peppy stack build --publish` checks, before any build, that
     // this daemon names a publish repository, that this peppy has a release

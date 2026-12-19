@@ -719,7 +719,7 @@ fn report_launch_variables(
 /// part's word, else on the machine of the copy's `--join` word, else on the
 /// coordinator, unless `--place` names the copy, which this command does not
 /// read. An instance on any other core node link runs where `--place` wires
-/// that link.
+/// that link, or on the coordinator by default when the link is optional.
 fn placement_off_the_coordinator(
     composed: &ComposedLaunch,
     joins: &[CopyReference],
@@ -731,10 +731,23 @@ fn placement_off_the_coordinator(
         .iter()
         .find(|copy| copy.name.as_str() == link)
     else {
-        return Some(format!(
-            "runs on core node link `{link}`, so the launch refuses it unless `--place \
-             {link}@self` or `--local` puts that link on the coordinator"
-        ));
+        let is_optional = composed
+            .launcher
+            .core_nodes
+            .iter()
+            .any(|declared| declared.name() == link && declared.is_optional());
+        return Some(if is_optional {
+            format!(
+                "runs on optional core node link `{link}`, which defaults to the coordinator, \
+                 so the launch refuses it if `--place {link}@<core-node>` places that link off \
+                 the coordinator"
+            )
+        } else {
+            format!(
+                "runs on core node link `{link}`, so the launch refuses it unless `--place \
+                 {link}@self` or `--local` puts that link on the coordinator"
+            )
+        });
     };
     let own_axis = copy
         .instances

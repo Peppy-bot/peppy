@@ -3,6 +3,9 @@ name = "{{ node_name }}"
 version = "0.1.0"
 edition = "2024"
 
+[lints.clippy]
+disallowed_methods = "warn"
+
 [dependencies]
 peppygen = { path = "{{ peppygen_path }}" }
 peppylib = { path = "{{ peppylib_path }}" }

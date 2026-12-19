@@ -4,15 +4,15 @@
 
 use super::super::composition::{ArgumentOverrides, OriginatedAdjustment};
 use super::super::types::{
-    Deployment, DeploymentInstance, LauncherFramework, LinkTargets, LinkValue, PeppyLauncher,
-    Placements, Selection, split_link_target,
+    CoreNodeLink, Deployment, DeploymentInstance, LauncherFramework, LinkTargets, LinkValue,
+    PeppyLauncher, Placements, Selection, split_link_target,
 };
 use super::adjustments::Routed;
 use super::constraints::{self, ConstraintInPlay, ConstraintScope};
 use super::error::CompositionError;
 use super::expand::{
-    Expanded, OriginatedDeployment, Unit, add_core_node_link, append_links, expand_unit,
-    instance_named_mut, merge_deployment, refuse_fragment_restart,
+    Expanded, OriginatedDeployment, Unit, append_links, expand_unit, instance_named_mut,
+    merge_deployment, refuse_fragment_restart,
 };
 use super::load::{LoadedFragment, LoadedOption, node_ids};
 use super::prepared::PreparedLauncher;
@@ -120,7 +120,7 @@ pub(super) struct ComposedCopy {
     /// The fields the copy's adjustments wrote on stack instances, as they
     /// must run for the copy to be what its fragments say.
     pub stack_writes: Vec<StackWriteEntry>,
-    pub core_nodes: Vec<String>,
+    pub core_nodes: Vec<CoreNodeLink>,
     /// The machine of each part the copy's words place, by the own axis
     /// that brings it. The launch and the join turn it into the placements
     /// of the part's instances; the record keeps none of it.
@@ -301,7 +301,7 @@ pub(super) fn compose_copy(
     stack: &UnitSelection,
     bare: &Expanded,
     request: CopyRequest<'_>,
-    taken: &[String],
+    taken: &[CoreNodeLink],
 ) -> Result<ComposedCopy, CompositionError> {
     let CopyRequest {
         axis,
@@ -314,7 +314,7 @@ pub(super) fn compose_copy(
         routed,
         origin,
     } = request;
-    if taken.iter().any(|link| link == name.as_str()) {
+    if taken.iter().any(|link| link.name() == name.as_str()) {
         return Err(CompositionError::NameIsCoreNodeLink {
             name: name.to_string(),
         });
@@ -387,7 +387,7 @@ pub(super) fn compose_copy(
         copy_adjustments: adjustments.to_vec(),
         selection,
     };
-    let mut expanded = expand_unit(&unit, &[])?;
+    let mut expanded = expand_unit(&unit, &prepared.label, &[])?;
     apply_overrides(name, &mut expanded, &owned, arguments)?;
 
     // Mint the owned ids under the name; every link naming one follows it.
@@ -449,8 +449,8 @@ pub(super) fn compose_copy(
             });
         }
     }
-    let mut core_nodes: Vec<String> = expanded.core_nodes;
-    core_nodes.push(name.to_string());
+    let mut core_nodes: Vec<CoreNodeLink> = expanded.core_nodes;
+    core_nodes.push(CoreNodeLink::Required(name.to_string()));
     let owns = |target: &str| minted.values().any(|id| id.as_str() == target);
     let applied: Vec<AppliedAdjustment> =
         rewrite_report(name, expanded.applied, &minted, &rewrite)?;
@@ -1079,7 +1079,7 @@ pub(super) fn detach(
         .retain(|deployment| !deployment.instances.is_empty());
     remaining
         .core_nodes
-        .retain(|link| link != copy.name.as_str());
+        .retain(|link| link.name() != copy.name.as_str());
     for member in &copy.set_members {
         // A copy composes over the bare stack, and a removal drops only the
         // copy's own instances, so the instance a member joined is still here.
@@ -1158,9 +1158,7 @@ fn add_copy(flat: &mut PeppyLauncher, copy: &ComposedCopy) -> Result<(), Composi
     for deployment in &copy.deployments {
         merge_deployment(&mut flat.deployments, deployment);
     }
-    for link in &copy.core_nodes {
-        add_core_node_link(&mut flat.core_nodes, link);
-    }
+    flat.core_nodes.extend_from_slice(&copy.core_nodes);
     Ok(())
 }
 
@@ -1169,7 +1167,7 @@ fn add_copy(flat: &mut PeppyLauncher, copy: &ComposedCopy) -> Result<(), Composi
 pub(super) fn flat_document(
     launcher: &PeppyLauncher,
     deployments: Vec<Deployment>,
-    core_nodes: Vec<String>,
+    core_nodes: Vec<CoreNodeLink>,
     framework: LauncherFramework,
 ) -> PeppyLauncher {
     PeppyLauncher {

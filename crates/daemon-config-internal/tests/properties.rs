@@ -49,8 +49,8 @@
 
 use core_node_api::encoding::{CopyReference, LaunchWord};
 use daemon_config::launcher::{
-    AppliedChange, ComposedLaunch, CompositionError, CopyRecord, DeploymentInstance, JoinRequest,
-    PeppyLauncher, PeppyLauncherParser, PreparedLauncher, RunningStack, SkipReason,
+    AppliedChange, ComposedLaunch, CompositionError, CopyRecord, CoreNodeLink, DeploymentInstance,
+    JoinRequest, PeppyLauncher, PeppyLauncherParser, PreparedLauncher, RunningStack, SkipReason,
     split_link_target,
 };
 use daemon_config::{DaemonConfigError, ParsingError};
@@ -2072,7 +2072,7 @@ fn running_of(instance: &DeploymentInstance) -> Running {
 /// The core node links and the deployments of a flat launcher.
 #[derive(Debug, PartialEq)]
 struct Stack {
-    core_nodes: Vec<String>,
+    core_nodes: Vec<CoreNodeLink>,
     deployments: Vec<(String, Vec<Running>)>,
 }
 
@@ -2296,7 +2296,10 @@ impl Fleet {
             })
         });
         Stack {
-            core_nodes: copies.iter().map(|(_, name)| (*name).to_owned()).collect(),
+            core_nodes: copies
+                .iter()
+                .map(|(_, name)| CoreNodeLink::Required((*name).to_owned()))
+                .collect(),
             deployments: merged(stack.chain(copied)),
         }
     }
