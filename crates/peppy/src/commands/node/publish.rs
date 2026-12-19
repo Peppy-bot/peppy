@@ -9,7 +9,6 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use super::TimeoutConfig;
-use super::env::caller_env_overrides;
 use crate::commands::action_poll::AfterGoal;
 use crate::commands::{CALLER_INSTANCE_ID, GOAL_TIMEOUT};
 use crate::context::AppContext;
@@ -49,7 +48,6 @@ async fn publish_node_async(ctx: &Arc<AppContext>, params: PublishNodeParams) ->
         ..timeouts
     };
     let goal = NodeBuildGoal::new(&node_name, &node_tag, timeouts.max_secs)
-        .with_env_vars(caller_env_overrides())
         .with_force(force)
         .with_publish(NodePublishRequest {
             repository: None,

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use tracing::info;
 
 use super::TimeoutConfig;
-use super::env::caller_env_overrides;
 use crate::commands::action_poll::AfterGoal;
 use crate::commands::{CALLER_INSTANCE_ID, GOAL_TIMEOUT};
 use crate::context::AppContext;
@@ -99,7 +98,6 @@ pub(crate) async fn build_node_on(
     info!("Building node {}:{}...", node_name, node_tag);
 
     let goal = NodeBuildGoal::new(node_name, node_tag, timeouts.max_secs)
-        .with_env_vars(caller_env_overrides())
         .with_force(options.force)
         .with_rebuild(options.rebuild);
 

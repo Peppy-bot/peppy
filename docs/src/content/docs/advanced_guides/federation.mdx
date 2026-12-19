@@ -197,20 +197,23 @@ replaces them. And the `[cn-atlas-h100]` prefix: the peer's own output is
 relayed into this one stream and attributed, because a launch that ran half its
 work somewhere you cannot see is not one you can debug.
 
-Each machine builds and runs its slice with its own environment. Nothing from
-the machine the launch was typed on crosses over: not its `PATH`, not its
-shell environment. A node's `build_cmd` names its toolchain (`uv` for the
-default Python template, or whatever the node declares), and every machine a
-launch places that node on must have that toolchain installed where its daemon
-can find it; a machine that lacks it fails the launch with an error naming the
-missing program. The one way to hand a value to a remote instance is the
-`env_vars` of that instance in the launcher file, which apply wherever the
-instance is placed.
+Each machine builds and runs its slice with the
+[runtime environment](/guides/launch_files/#the-runtime-environment) of its own
+daemon. Nothing from the machine the launch was typed on crosses over: not its
+`PATH`, not its shell environment. A node's `build_cmd` names its toolchain
+(`uv` for the default Python template, or whatever the node declares), and
+every machine a launch places that node on must have that toolchain installed
+where its daemon can find it; a machine that lacks it fails the launch with an
+error naming the missing program. The one way to hand a value to a remote
+instance is the `env_vars` of that instance in the launcher file, which apply
+wherever the instance is placed.
 
-An instance with [`env_from_launch`](/guides/launch_files/#env_from_launch-optional)
-runs on the coordinator's machine only: a value of the launching shell stays on
-the machine where you typed it. A launch or a join that places such an instance
-on a peer is refused, naming the instance and the peer.
+A value of the launching shell stays on the machine where you typed it, so an
+instance on a peer gets no [`env_from_launch`](/guides/launch_files/#env_from_launch-optional)
+value. An instance that requires a launch variable runs on the coordinator's
+machine only: a launch or a join that places it on a peer is refused, naming
+the instance and the peer. An instance whose launch variables are all optional
+starts on a peer without them.
 
 ## Verifying placement
 

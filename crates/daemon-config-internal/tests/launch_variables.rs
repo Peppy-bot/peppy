@@ -4,26 +4,23 @@
 //! report of the instances that a join can start.
 
 use daemon_config::launcher::{
-    AppliedChange, ChangeValues, CompositionError, CopyMembership, Deployment, DeploymentInstance,
+    AppliedChange, CompositionError, CopyMembership, Deployment, DeploymentInstance,
     DeploymentSource, DeploymentTargets, JoinRequest, Joinable, LaunchValues, LaunchVariable,
-    PeppyLauncher, PeppyLauncherParser, PreparedLauncher, RunningStack, ScopeCheck, Starter,
-    VariableNeed, check_composition, check_daemon_scopes, hosted_brain,
+    PeppyLauncher, PeppyLauncherParser, PreparedLauncher, Requirement, RunningStack, ScopeCheck,
+    Starter, VariableChange, VariableNeed, check_daemon_scopes, hosted_brain,
 };
 use std::assert_matches;
 use std::path::Path;
 
 mod common;
-use common::{
-    BinaryAxes, COMBINATION_CEILING, binary_axes, copy_name, exposure_targets, fragment_file,
-    join_words, name, words, write,
-};
+use common::{copy_name, exposure_targets, fragment_file, join_words, name, words, write};
 
 /// The brain of the example arm, as the launcher of the work item writes it.
 const BRAIN: &str = r#"{
     instance_id: "brain_inst",
     arguments: { model: "gemini-robotics-er-2-preview" },
     links: { limb_motion: "backbone_inst" },
-    env_from_launch: ["GEMINI_API_KEY"],
+    env_from_launch: { required: ["GEMINI_API_KEY"] },
 }"#;
 
 /// A launcher in the shape of the example: the framework's endpoint, whose
@@ -140,7 +137,7 @@ const HOSTED_MODEL: &str = r#"{ feature: "hosted_model", axis: "model", option: 
 /// The adjustment of `demo_arm` that gives the brain the key of the hosted
 /// model, when the copy selects it.
 const HOSTED_KEY: &str = r#"{ target: "brain_inst", when: { model: "hosted" },
-    set_env_from_launch: ["GEMINI_API_KEY"] }"#;
+    set_env_from_launch: { required: ["GEMINI_API_KEY"] } }"#;
 
 fn load(document: &str) -> PreparedLauncher {
     let parsed = PeppyLauncherParser::from_content(document).expect("the launcher parses");
@@ -158,7 +155,23 @@ fn instance<'a>(flat: &'a PeppyLauncher, id: &str) -> &'a DeploymentInstance {
 fn names(instance: &DeploymentInstance) -> Vec<&str> {
     instance
         .env_from_launch
-        .iter()
+        .names()
+        .map(LaunchVariable::as_str)
+        .collect()
+}
+
+fn required(instance: &DeploymentInstance) -> Vec<&str> {
+    instance
+        .env_from_launch
+        .required()
+        .map(LaunchVariable::as_str)
+        .collect()
+}
+
+fn optional(instance: &DeploymentInstance) -> Vec<&str> {
+    instance
+        .env_from_launch
+        .optional()
         .map(LaunchVariable::as_str)
         .collect()
 }
@@ -191,9 +204,15 @@ fn joinable(prepared: &PreparedLauncher, launch_words: &[&str]) -> Result<Joinab
     .map_err(|refusals| refusals.to_string())
 }
 
-fn scoped_need(variable: &str, instance: &str, features: &[&str]) -> VariableNeed {
+fn scoped_need(
+    variable: &str,
+    requirement: Requirement,
+    instance: &str,
+    features: &[&str],
+) -> VariableNeed {
     VariableNeed {
         variable: LaunchVariable::try_from(variable.to_owned()).unwrap(),
+        requirement,
         instance: instance.to_owned(),
         starter: Starter::ScopedJoin {
             option: name("demo_arm"),
@@ -206,7 +225,7 @@ fn scoped_need(variable: &str, instance: &str, features: &[&str]) -> VariableNee
 // -- what a join can start -----------------------------------------------
 
 /// The launch of the example starts no arm, and a join through the
-/// framework's endpoint can add one whose brain takes the key: the launch
+/// framework's endpoint can add one whose brain requires the key: the launch
 /// needs the key, and the refusal names the variable, the instance, the
 /// option and the instance whose scope offers it.
 #[test]
@@ -215,20 +234,25 @@ fn the_example_needs_the_key_of_the_brain_that_a_join_can_add() {
     let joinable = joinable(&prepared, &[]).expect("the scopes hold");
     assert_eq!(
         joinable.variable_needs.iter().cloned().collect::<Vec<_>>(),
-        [scoped_need("GEMINI_API_KEY", "brain_inst", &[])]
+        [scoped_need(
+            "GEMINI_API_KEY",
+            Requirement::Required,
+            "brain_inst",
+            &[]
+        )]
     );
     let refusal = joinable
         .variable_needs
-        .check(ChangeValues::launch(&LaunchValues::default()))
+        .check(VariableChange::Launch, &LaunchValues::default())
         .expect_err("an empty launch environment holds no key")
         .to_string();
     assert_eq!(
         refusal,
         "the launch needs `GEMINI_API_KEY`, and the launch environment does not hold it, or \
          holds it empty or with characters that a node cannot receive: `brain_inst` of option \
-         `demo_arm` takes it from the launch, and stack.join through `framework_controls_inst` \
-         can add a copy of `demo_arm`. Export `GEMINI_API_KEY` in the shell that launches. A \
-         value must not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only"
+         `demo_arm` requires it, and stack.join through `framework_controls_inst` can add a copy \
+         of `demo_arm`. Export `GEMINI_API_KEY` in the shell that launches. A value must not be \
+         empty, and must hold letters, digits and `_ - . / : , = @ + %` only"
     );
 }
 
@@ -261,13 +285,14 @@ fn a_need_under_a_feature_names_the_feature() {
         joinable.variable_needs.iter().cloned().collect::<Vec<_>>(),
         [scoped_need(
             "GEMINI_API_KEY",
+            Requirement::Required,
             "brain_inst",
             &["hosted_model"]
         )]
     );
     let refusal = joinable
         .variable_needs
-        .check(ChangeValues::launch(&LaunchValues::default()))
+        .check(VariableChange::Launch, &LaunchValues::default())
         .expect_err("no key")
         .to_string();
     assert!(
@@ -315,8 +340,8 @@ fn an_instance_that_only_a_cli_word_selects_makes_no_launch_need_its_variable() 
     );
 }
 
-/// A copy the launch starts carries its brain's list in the flat document,
-/// which `peppy stack resolve` prints with the names only.
+/// A copy the launch starts carries its brain's declaration in the flat
+/// document, which `peppy stack resolve` prints with the names only.
 #[test]
 fn a_copy_the_launch_starts_carries_the_names_in_the_flat_document() {
     let prepared = load(&demo_launcher());
@@ -335,14 +360,14 @@ fn a_copy_the_launch_starts_carries_the_names_in_the_flat_document() {
 
 // -- set_env_from_launch -------------------------------------------------
 
-/// `set_env_from_launch` replaces the list of its target under its `when`,
-/// and the report gives the list before and after.
+/// `set_env_from_launch` replaces the whole declaration of its target under
+/// its `when`, and the report gives the declaration before and after.
 #[test]
-fn set_env_from_launch_replaces_the_list_under_its_guard() {
+fn set_env_from_launch_replaces_the_declaration_under_its_guard() {
     let prepared = load(
         &Demo {
             adjustments: r#"{ target: "brain_inst", when: { simulation: "waldo" },
-                set_env_from_launch: ["OPENROUTER_API_KEY", "GEMINI_API_KEY"] },"#,
+                set_env_from_launch: { optional: ["OPENROUTER_API_KEY", "GEMINI_API_KEY"] } },"#,
             ..Demo::default()
         }
         .document(),
@@ -350,10 +375,15 @@ fn set_env_from_launch_replaces_the_list_under_its_guard() {
     let composed = prepared
         .launch(&[], &["demo_arm:alpha".parse().unwrap()])
         .expect("composes");
+    let brain = instance(&composed.launcher, "alpha_brain_inst");
     assert_eq!(
-        names(instance(&composed.launcher, "alpha_brain_inst")),
+        optional(brain),
         ["GEMINI_API_KEY", "OPENROUTER_API_KEY"],
         "a list is a set, in name order"
+    );
+    assert!(
+        required(brain).is_empty(),
+        "the adjustment replaces the list that the instance wrote too"
     );
     let written: Vec<(&str, &AppliedChange)> = composed
         .report
@@ -367,7 +397,7 @@ fn set_env_from_launch_replaces_the_list_under_its_guard() {
     let rendered = composed.report.render_lines().join("\n");
     assert!(
         rendered.contains(
-            r#"alpha_brain_inst.env_from_launch: ["GEMINI_API_KEY"] -> ["GEMINI_API_KEY","OPENROUTER_API_KEY"]"#
+            r#"alpha_brain_inst.env_from_launch: {"required":["GEMINI_API_KEY"]} -> {"optional":["GEMINI_API_KEY","OPENROUTER_API_KEY"]}"#
         ),
         "{rendered}"
     );
@@ -376,19 +406,28 @@ fn set_env_from_launch_replaces_the_list_under_its_guard() {
     assert_eq!(
         joinable.variable_needs.iter().cloned().collect::<Vec<_>>(),
         [
-            scoped_need("GEMINI_API_KEY", "brain_inst", &[]),
-            scoped_need("OPENROUTER_API_KEY", "brain_inst", &[]),
+            scoped_need("GEMINI_API_KEY", Requirement::Optional, "brain_inst", &[]),
+            scoped_need(
+                "OPENROUTER_API_KEY",
+                Requirement::Optional,
+                "brain_inst",
+                &[]
+            ),
         ]
     );
+    joinable
+        .variable_needs
+        .check(VariableChange::Launch, &LaunchValues::default())
+        .expect("a launch that holds no optional variable is not refused");
 }
 
-/// An empty `set_env_from_launch` is an operation: it clears the list, so
-/// the launch needs no key and a joined brain takes none.
+/// A `set_env_from_launch` with no name is an operation: it clears the
+/// declaration, so the launch needs no key and a joined brain takes none.
 #[test]
-fn an_empty_set_env_from_launch_clears_the_list() {
+fn a_set_env_from_launch_with_no_name_clears_the_declaration() {
     let prepared = load(
         &Demo {
-            adjustments: r#"{ target: "brain_inst", set_env_from_launch: [] },"#,
+            adjustments: r#"{ target: "brain_inst", set_env_from_launch: {} },"#,
             ..Demo::default()
         }
         .document(),
@@ -406,8 +445,8 @@ fn an_empty_set_env_from_launch_clears_the_list() {
 }
 
 /// The names a launch keeps the values of: every name of the launcher and of
-/// the fragments of its options, selected or not, in an instance or in an
-/// adjustment.
+/// the fragments of its options, required or optional, selected or not, in
+/// an instance or in an adjustment.
 #[test]
 fn the_kept_names_are_every_name_of_the_launcher_and_its_fragments() {
     let dir = tempfile::tempdir().unwrap();
@@ -416,8 +455,9 @@ fn the_kept_names_are_every_name_of_the_launcher_and_its_fragments() {
         &fragment_file(
             r#"deployments: [
                 { source: { name: "brain", tag: "v1" }, instances: [
-                    { instance_id: "fragment_brain_inst", env_from_launch: ["FRAGMENT_KEY"] } ] } ],
-               adjustments: [{ target: "fragment_brain_inst", set_env_from_launch: ["FRAGMENT_ADJUSTED_KEY"] }]"#,
+                    { instance_id: "fragment_brain_inst", env_from_launch: { required: ["FRAGMENT_KEY"] } } ] } ],
+               adjustments: [{ target: "fragment_brain_inst",
+                               set_env_from_launch: { optional: ["FRAGMENT_ADJUSTED_KEY"] } }]"#,
         ),
     );
     let launcher = write(
@@ -430,17 +470,20 @@ fn the_kept_names_are_every_name_of_the_launcher_and_its_fragments() {
                     hosted: "fragments/brain.json5",
                     inline: {
                         deployments: [{ source: { name: "brain", tag: "v1" }, instances: [
-                            { instance_id: "inline_brain_inst", env_from_launch: ["INLINE_KEY"] } ] }],
-                        adjustments: [{ target: "inline_brain_inst", set_env_from_launch: ["OPTION_KEY"] }],
+                            { instance_id: "inline_brain_inst", env_from_launch: { optional: ["INLINE_KEY"] } } ] }],
+                        adjustments: [{ target: "inline_brain_inst",
+                                        set_env_from_launch: { required: ["OPTION_KEY"] } }],
                     },
                 } },
             ],
             deployments: [
                 { source: { name: "planner", tag: "v1" }, instances: [
-                    { instance_id: "planner_inst", env_from_launch: ["PLANNER_KEY"] } ] },
+                    { instance_id: "planner_inst",
+                      env_from_launch: { required: ["PLANNER_KEY"], optional: ["PLANNER_ENDPOINT"] } } ] },
                 { brain: "hosted" },
             ],
-            adjustments: [{ target: "planner_inst", when: { brain: "inline" }, set_env_from_launch: ["TOP_KEY"] }],
+            adjustments: [{ target: "planner_inst", when: { brain: "inline" },
+                            set_env_from_launch: { required: ["TOP_KEY"] } }],
         }"#,
     );
     let parsed = PeppyLauncherParser::from_path(&launcher).unwrap();
@@ -456,6 +499,7 @@ fn the_kept_names_are_every_name_of_the_launcher_and_its_fragments() {
             "FRAGMENT_KEY",
             "INLINE_KEY",
             "OPTION_KEY",
+            "PLANNER_ENDPOINT",
             "PLANNER_KEY",
             "TOP_KEY"
         ]
@@ -466,12 +510,12 @@ fn the_kept_names_are_every_name_of_the_launcher_and_its_fragments() {
 
 /// An instance that takes a variable from the launch and gives it a value
 /// in `env_vars` after the adjustments is refused at the launch, naming the
-/// instance, the variable and the adjustment that set the list.
+/// instance, the variable and the adjustment that set the declaration.
 #[test]
-fn a_variable_in_env_vars_and_the_list_is_refused_at_the_launch() {
+fn a_variable_in_env_vars_and_the_declaration_is_refused_at_the_launch() {
     let prepared = load(
         &Demo {
-            adjustments: r#"{ target: "simulation_inst", set_env_from_launch: ["SIM_KEY"] },"#,
+            adjustments: r#"{ target: "simulation_inst", set_env_from_launch: { optional: ["SIM_KEY"] } },"#,
             ..Demo::default()
         }
         .document()
@@ -559,7 +603,7 @@ fn a_variable_given_two_values_is_refused_at_a_join_and_in_a_flat_file() {
             description: ["A flat launcher."],
             deployments: [{ source: { name: "brain", tag: "v1" }, instances: [
                 { instance_id: "brain_inst", env_vars: { GEMINI_API_KEY: "written" },
-                  env_from_launch: ["GEMINI_API_KEY"] } ] }],
+                  env_from_launch: { required: ["GEMINI_API_KEY"] } } ] }],
         }"#,
     )
     .expect_err("two values")
@@ -574,13 +618,14 @@ fn a_variable_given_two_values_is_refused_at_a_join_and_in_a_flat_file() {
 }
 
 /// One refusal names every variable that an instance of the stack would get
-/// two values of, each with the adjustment that wrote its list.
+/// two values of, required or optional, each with the adjustment that wrote
+/// its declaration.
 #[test]
 fn every_variable_given_two_values_is_refused_at_once() {
     let prepared = load(
         &Demo {
             adjustments: r#"{ target: "simulation_inst",
-                set_env_from_launch: ["SIM_KEY", "OTHER_KEY", "FREE_KEY"] },"#,
+                set_env_from_launch: { required: ["SIM_KEY"], optional: ["OTHER_KEY", "FREE_KEY"] } },"#,
             ..Demo::default()
         }
         .document()
@@ -610,8 +655,10 @@ fn a_flat_file_names_every_instance_given_two_values() {
             peppy_schema: "launcher/v1",
             description: ["A flat launcher."],
             deployments: [{ source: { name: "brain", tag: "v1" }, instances: [
-                { instance_id: "alpha_inst", env_vars: { A_KEY: "a" }, env_from_launch: ["A_KEY"] },
-                { instance_id: "bravo_inst", env_vars: { B_KEY: "b" }, env_from_launch: ["B_KEY"] },
+                { instance_id: "alpha_inst", env_vars: { A_KEY: "a" },
+                  env_from_launch: { required: ["A_KEY"] } },
+                { instance_id: "bravo_inst", env_vars: { B_KEY: "b" },
+                  env_from_launch: { optional: ["B_KEY"] } },
             ] }],
         }"#,
     )
@@ -627,25 +674,26 @@ fn a_flat_file_names_every_instance_given_two_values() {
     }
 }
 
-// -- copies that write the list of a stack instance ----------------------
+// -- copies that write the declaration of a stack instance ---------------
 
 /// A launcher whose stack instance `simulation_inst` takes `A_KEY` and
 /// `B_KEY` from the launch, and whose `demo_arm` writes the same two names
 /// on it in another order; with the feature `hosted_model`, a later
 /// adjustment writes them in the first order again.
-fn copies_write_the_simulation_list() -> PreparedLauncher {
+fn copies_write_the_simulation_declaration() -> PreparedLauncher {
     load(
         &Demo {
             own_axes: MODEL_AXIS,
-            option_adjustments: r#"{ target: "simulation_inst", set_env_from_launch: ["B_KEY", "A_KEY"] },
+            option_adjustments: r#"{ target: "simulation_inst",
+                  set_env_from_launch: { required: ["B_KEY", "A_KEY"] } },
                 { target: "simulation_inst", when: { model: "hosted" },
-                  set_env_from_launch: ["A_KEY", "B_KEY"] }"#,
+                  set_env_from_launch: { required: ["A_KEY", "B_KEY"] } }"#,
             ..Demo::default()
         }
         .document()
         .replace(
             r#"{ instance_id: "simulation_inst" }"#,
-            r#"{ instance_id: "simulation_inst", env_from_launch: ["A_KEY", "B_KEY"] }"#,
+            r#"{ instance_id: "simulation_inst", env_from_launch: { required: ["A_KEY", "B_KEY"] } }"#,
         ),
     )
 }
@@ -654,7 +702,7 @@ fn copies_write_the_simulation_list() -> PreparedLauncher {
 /// order changes nothing on it, so it is no change to a running instance.
 #[test]
 fn a_join_that_writes_the_same_names_in_another_order_changes_nothing() {
-    let prepared = copies_write_the_simulation_list();
+    let prepared = copies_write_the_simulation_declaration();
     let composed = prepared.launch(&[], &[]).expect("composes");
     let joined = prepared
         .join(
@@ -680,7 +728,7 @@ fn a_join_that_writes_the_same_names_in_another_order_changes_nothing() {
 /// instance agree.
 #[test]
 fn two_copies_that_write_the_same_names_in_another_order_agree() {
-    let prepared = copies_write_the_simulation_list();
+    let prepared = copies_write_the_simulation_declaration();
     let composed = prepared
         .launch(
             &words(&["bravo.model=hosted"]),
@@ -698,142 +746,207 @@ fn two_copies_that_write_the_same_names_in_another_order_agree() {
 
 // -- parse errors --------------------------------------------------------
 
-/// A flat launcher whose one instance writes `env_from_launch: list`.
-fn flat_with(list: &str) -> String {
+/// A flat launcher whose one instance writes `env_from_launch: declaration`.
+fn flat_with(declaration: &str) -> String {
     format!(
         r#"{{
             peppy_schema: "launcher/v1",
             description: ["A flat launcher."],
             deployments: [{{ source: {{ name: "brain", tag: "v1" }}, instances: [
-                {{ instance_id: "brain_inst", env_from_launch: {list} }} ] }}],
+                {{ instance_id: "brain_inst", env_from_launch: {declaration} }} ] }}],
         }}"#
     )
 }
 
-/// Each name of a list is a shell identifier, no forbidden key, no name the
-/// CLI never forwards, and named once; each refusal names the instance and
-/// the variable.
+/// The refusal of a flat launcher whose instance writes `declaration`.
+fn flat_refusal(declaration: &str) -> String {
+    PeppyLauncherParser::from_content(&flat_with(declaration))
+        .expect_err(declaration)
+        .to_string()
+}
+
+/// Either list can be left out, and a declaration with no name is no
+/// declaration.
 #[test]
-fn a_list_refuses_a_name_the_launch_environment_cannot_give() {
-    let mut cases = vec![
+fn a_declaration_holds_either_list_both_or_none() {
+    for (declaration, required_names, optional_names) in [
         (
-            r#"["has-dash"]"#.to_owned(),
-            "`has-dash` is not a valid shell identifier".to_owned(),
+            r#"{ required: ["CAMERA_SERIAL"], optional: ["UPLOAD_URL", "UPLOAD_TOKEN"] }"#,
+            vec!["CAMERA_SERIAL"],
+            vec!["UPLOAD_TOKEN", "UPLOAD_URL"],
         ),
         (
-            r#"["LD_PRELOAD"]"#.to_owned(),
-            "`LD_PRELOAD` is reserved".to_owned(),
+            r#"{ required: ["CAMERA_SERIAL"] }"#,
+            vec!["CAMERA_SERIAL"],
+            vec![],
         ),
         (
-            r#"["GEMINI_API_KEY", "GEMINI_API_KEY"]"#.to_owned(),
-            "names `GEMINI_API_KEY` two times".to_owned(),
+            r#"{ optional: ["UPLOAD_TOKEN"] }"#,
+            vec![],
+            vec!["UPLOAD_TOKEN"],
         ),
-    ];
-    for never in daemon_config::env::NEVER_FORWARDED_ENV_KEYS {
-        cases.push((
-            format!(r#"["{never}"]"#),
-            format!("`{never}` is never forwarded by the CLI"),
-        ));
+        ("{}", vec![], vec![]),
+        ("{ required: [], optional: [] }", vec![], vec![]),
+    ] {
+        let flat = PeppyLauncherParser::from_content(&flat_with(declaration)).expect(declaration);
+        let brain = instance(&flat, "brain_inst");
+        assert_eq!(required(brain), required_names, "{declaration}");
+        assert_eq!(optional(brain), optional_names, "{declaration}");
+        assert_eq!(
+            brain.env_from_launch.is_empty(),
+            required_names.is_empty() && optional_names.is_empty(),
+            "{declaration}"
+        );
     }
-    for (list, expected) in cases {
-        let refusal = PeppyLauncherParser::from_content(&flat_with(&list))
-            .expect_err(&list)
-            .to_string();
+}
+
+/// Each name of either list is a shell identifier, no forbidden key and no
+/// name the CLI never forwards. A list names a variable once, and no
+/// variable is in both lists. Each refusal names the instance and the
+/// variable.
+#[test]
+fn a_declaration_refuses_a_name_the_launch_environment_cannot_give() {
+    let mut cases = Vec::new();
+    for list in ["required", "optional"] {
+        cases.push((
+            format!(r#"{{ {list}: ["has-dash"] }}"#),
+            "`has-dash` is not a valid shell identifier".to_owned(),
+        ));
+        cases.push((
+            format!(r#"{{ {list}: ["LD_PRELOAD"] }}"#),
+            "`LD_PRELOAD` is reserved".to_owned(),
+        ));
+        cases.push((
+            format!(r#"{{ {list}: ["GEMINI_API_KEY", "GEMINI_API_KEY"] }}"#),
+            format!("`{list}` names `GEMINI_API_KEY` two times"),
+        ));
+        for never in daemon_config::env::NEVER_FORWARDED_ENV_KEYS {
+            cases.push((
+                format!(r#"{{ {list}: ["{never}"] }}"#),
+                format!("`{never}` is never forwarded by the CLI"),
+            ));
+        }
+    }
+    cases.push((
+        r#"{ required: ["GEMINI_API_KEY"], optional: ["UPLOAD_URL", "GEMINI_API_KEY"] }"#
+            .to_owned(),
+        "`GEMINI_API_KEY` is in `required` and in `optional`".to_owned(),
+    ));
+    for (declaration, expected) in cases {
+        let refusal = flat_refusal(&declaration);
         assert!(
             refusal.contains("instance `brain_inst`: ") && refusal.contains(&expected),
-            "{list}: {refusal}"
+            "{declaration}: {refusal}"
         );
     }
-    PeppyLauncherParser::from_content(&flat_with("[]")).expect("an empty list is no list");
 }
 
-/// An adjustment's list is held to the same rules, and the refusal names
-/// where the adjustment is written.
+/// A declaration is an object of the two lists and nothing else: a bare
+/// list, a bare name and a key that is neither list are each refused, and
+/// the refusal names the instance and the form that a declaration takes.
+#[test]
+fn a_declaration_in_another_form_is_refused_with_the_form_to_write() {
+    const FORM: &str = "expected an object of two lists of variable names, \
+                        `{ required: [...], optional: [...] }`, either of which can be left out";
+    for (declaration, expected) in [
+        (
+            r#"["GEMINI_API_KEY"]"#,
+            format!("invalid type: sequence, {FORM}"),
+        ),
+        ("[]", format!("invalid type: sequence, {FORM}")),
+        (
+            r#""GEMINI_API_KEY""#,
+            format!(r#"invalid type: string "GEMINI_API_KEY", {FORM}"#),
+        ),
+        (
+            r#"{ any_of: [["OPENAI_COMPATIBLE_API_BASE", "OPENAI_COMPATIBLE_API_KEY"], ["GEMINI_API_KEY"]] }"#,
+            "unknown field `any_of`, expected `required` or `optional`".to_owned(),
+        ),
+        (
+            r#"{ required: ["GEMINI_API_KEY"], any_of: [["A_KEY"], ["B_KEY"]] }"#,
+            "unknown field `any_of`, expected `required` or `optional`".to_owned(),
+        ),
+    ] {
+        let refusal = flat_refusal(declaration);
+        assert!(
+            refusal.contains("instance `brain_inst`: ") && refusal.contains(&expected),
+            "{declaration}: {refusal}"
+        );
+        let adjustment =
+            format!(r#"{{ target: "brain_inst", set_env_from_launch: {declaration} }},"#);
+        let document = Demo {
+            adjustments: &adjustment,
+            ..Demo::default()
+        }
+        .document();
+        let refusal = PeppyLauncherParser::from_content(&document)
+            .expect_err(declaration)
+            .to_string();
+        assert!(
+            refusal.contains("adjustments[1].set_env_from_launch") && refusal.contains(&expected),
+            "{declaration}: {refusal}"
+        );
+    }
+}
+
+/// An adjustment's declaration is held to the same rules, and the refusal
+/// names where the adjustment is written.
 #[test]
 fn set_env_from_launch_refuses_a_name_the_launch_environment_cannot_give() {
-    for (list, expected) in [
-        (r#"["PWD"]"#, "`PWD` is never forwarded by the CLI"),
-        (r#"["A", "A"]"#, "names `A` two times"),
-    ] {
-        let adjustment = format!(r#"{{ target: "brain_inst", set_env_from_launch: {list} }},"#);
-        let document = Demo {
-            adjustments: &adjustment,
-            ..Demo::default()
-        }
-        .document();
-        let refusal = PeppyLauncherParser::from_content(&document)
-            .expect_err(list)
-            .to_string();
-        assert!(
-            refusal.contains("adjustments[1].set_env_from_launch") && refusal.contains(expected),
-            "{list}: {refusal}"
-        );
-    }
-}
-
-// -- any_of --------------------------------------------------------------
-
-/// An `any_of` parses on an instance and in an adjustment, and a broken one
-/// is refused naming the instance or the adjustment, and the set.
-#[test]
-fn an_any_of_is_held_to_its_rules_on_an_instance_and_in_an_adjustment() {
-    let flat = PeppyLauncherParser::from_content(&flat_with(hosted_brain::ANY_OF)).expect("parses");
-    assert_eq!(
-        names(instance(&flat, "brain_inst")),
-        [
-            "GEMINI_API_KEY",
-            "OPENAI_COMPATIBLE_API_BASE",
-            "OPENAI_COMPATIBLE_API_KEY"
-        ]
-    );
-    for (written, expected) in [
-        (r#"{ any_of: [["A_KEY"]] }"#, "`any_of` names one set"),
+    for (declaration, expected) in [
         (
-            r#"{ any_of: [["A_KEY"], []] }"#,
-            "set 2 of `any_of` is empty",
-        ),
-        (
-            r#"{ any_of: [["A_KEY", "A_KEY"], ["B_KEY"]] }"#,
-            "set 1 of `any_of` names `A_KEY` two times",
-        ),
-        (
-            r#"{ any_of: [["A_KEY"], ["A_KEY", "B_KEY"]] }"#,
-            "sets 1 and 2 of `any_of` both name `A_KEY`",
-        ),
-        (
-            r#"{ any_of: [["PWD"], ["B_KEY"]] }"#,
+            r#"{ required: ["PWD"] }"#,
             "`PWD` is never forwarded by the CLI",
         ),
+        (
+            r#"{ optional: ["A", "A"] }"#,
+            "`optional` names `A` two times",
+        ),
+        (
+            r#"{ required: ["A"], optional: ["A"] }"#,
+            "`A` is in `required` and in `optional`",
+        ),
     ] {
-        let refusal = PeppyLauncherParser::from_content(&flat_with(written))
-            .expect_err(written)
-            .to_string();
-        assert!(
-            refusal.contains("instance `brain_inst`: ") && refusal.contains(expected),
-            "{written}: {refusal}"
-        );
-        let adjustment = format!(r#"{{ target: "brain_inst", set_env_from_launch: {written} }},"#);
+        let adjustment =
+            format!(r#"{{ target: "brain_inst", set_env_from_launch: {declaration} }},"#);
         let document = Demo {
             adjustments: &adjustment,
             ..Demo::default()
         }
         .document();
         let refusal = PeppyLauncherParser::from_content(&document)
-            .expect_err(written)
+            .expect_err(declaration)
             .to_string();
         assert!(
             refusal.contains("adjustments[1].set_env_from_launch") && refusal.contains(expected),
-            "{written}: {refusal}"
+            "{declaration}: {refusal}"
         );
     }
 }
 
-/// A name of any set of an `any_of` that `env_vars` also gives is refused,
-/// as a name of a list is: whichever set is taken, no variable gets two
-/// values.
+// -- optional variables --------------------------------------------------
+
+/// The brain of the example with the declaration of the hosted brain: every
+/// input of its providers is optional.
+fn hosted_brain_launcher() -> PreparedLauncher {
+    let brain = BRAIN.replace(
+        r#"{ required: ["GEMINI_API_KEY"] }"#,
+        hosted_brain::DECLARATION,
+    );
+    load(
+        &Demo {
+            brain: &brain,
+            ..Demo::default()
+        }
+        .document(),
+    )
+}
+
+/// A name of an optional list that `env_vars` also gives is refused, as a
+/// required one is: no variable gets two values.
 #[test]
-fn a_name_of_an_any_of_that_env_vars_also_gives_is_refused() {
-    let document = flat_with(hosted_brain::ANY_OF).replace(
+fn an_optional_name_that_env_vars_also_gives_is_refused() {
+    let document = flat_with(hosted_brain::DECLARATION).replace(
         r#"instance_id: "brain_inst","#,
         r#"instance_id: "brain_inst", env_vars: { GEMINI_API_KEY: "a" },"#,
     );
@@ -849,18 +962,15 @@ fn a_name_of_an_any_of_that_env_vars_also_gives_is_refused() {
     );
 }
 
-/// `set_env_from_launch` with an `any_of` replaces the list of its target,
-/// the report gives the list before and the `any_of` after, and the flat
-/// file writes the `any_of` back.
+/// The flat file writes a declaration of both lists back, each in name
+/// order, and reads it again as the same declaration.
 #[test]
-fn set_env_from_launch_with_an_any_of_replaces_the_list() {
-    let adjustment = format!(
-        r#"{{ target: "brain_inst", set_env_from_launch: {} }},"#,
-        hosted_brain::ANY_OF
-    );
+fn the_flat_file_writes_both_lists_back() {
+    let adjustment = r#"{ target: "brain_inst", set_env_from_launch: {
+        optional: ["UPLOAD_URL", "UPLOAD_TOKEN"], required: ["CAMERA_SERIAL"] } },"#;
     let prepared = load(
         &Demo {
-            adjustments: &adjustment,
+            adjustments: adjustment,
             ..Demo::default()
         }
         .document(),
@@ -869,12 +979,10 @@ fn set_env_from_launch_with_an_any_of_replaces_the_list() {
         .launch(&[], &["demo_arm:alpha".parse().unwrap()])
         .expect("composes");
     let brain = instance(&composed.launcher, "alpha_brain_inst");
-    assert_eq!(brain.env_from_launch.required().count(), 0);
-    assert_eq!(brain.env_from_launch.sets().len(), 2);
     let rendered = composed.report.render_lines().join("\n");
     assert!(
         rendered.contains(
-            r#"alpha_brain_inst.env_from_launch: ["GEMINI_API_KEY"] -> {"any_of":[["OPENAI_COMPATIBLE_API_BASE","OPENAI_COMPATIBLE_API_KEY"],["GEMINI_API_KEY"]]}"#
+            r#"alpha_brain_inst.env_from_launch: {"required":["GEMINI_API_KEY"]} -> {"required":["CAMERA_SERIAL"],"optional":["UPLOAD_TOKEN","UPLOAD_URL"]}"#
         ),
         "{rendered}"
     );
@@ -886,20 +994,12 @@ fn set_env_from_launch_with_an_any_of_replaces_the_list() {
     );
 }
 
-/// Every name of every set of an `any_of` is a launch variable of the
-/// launcher: the launch keeps its value, and no instance that does not name
-/// it gets it from the forwarded environment.
+/// Every name of both lists is a launch variable of the launcher: the
+/// launch keeps its value, and no instance that does not name it gets it.
 #[test]
-fn every_name_of_every_set_is_a_launch_variable() {
-    let prepared = load(
-        &Demo {
-            brain: &BRAIN.replace(r#"["GEMINI_API_KEY"]"#, hosted_brain::ANY_OF),
-            ..Demo::default()
-        }
-        .document(),
-    );
+fn every_optional_name_is_a_launch_variable() {
     assert_eq!(
-        prepared
+        hosted_brain_launcher()
             .launch_variable_names()
             .iter()
             .map(LaunchVariable::as_str)
@@ -912,141 +1012,64 @@ fn every_name_of_every_set_is_a_launch_variable() {
     );
 }
 
-/// A launcher of one binary axis more than the ceiling of the
-/// cross-combination check admits, whose one instance takes `variables`.
-fn axes_above_the_ceiling_with(variables: &str) -> String {
-    let BinaryAxes {
-        components,
-        deployments,
-    } = binary_axes(COMBINATION_CEILING.ilog2() + 1);
-    format!(
-        r#"{{
-            peppy_schema: "launcher/v1",
-            description: ["A launcher above the ceiling."],
-            components: [{components}],
-            deployments: [
-                {deployments},
-                {{ source: {{ name: "brain", tag: "v1" }}, instances: [
-                    {{ instance_id: "brain_inst", env_from_launch: {variables} }} ] }},
-            ],
-        }}"#
-    )
-}
-
-/// An `any_of` adds no axis and no combination: the check of a launcher above
-/// the ceiling names the same count with a list as with an `any_of`.
+/// The brain of the example takes every input of its providers as optional:
+/// a join through the scope can add it, the report of the launch names each
+/// input with the instance that takes it, and the launch is refused for
+/// none of them, whatever it holds: no provider, a key with no address, or
+/// a provider complete.
 #[test]
-fn an_any_of_adds_no_combination() {
-    let count = |variables: &str| {
-        let launcher = PeppyLauncherParser::from_content(&axes_above_the_ceiling_with(variables))
-            .expect("the launcher parses");
-        check_composition(&launcher, Path::new("above.json5"))
-    };
-    let with_list = count(r#"["GEMINI_API_KEY"]"#);
-    let with_any_of = count(hosted_brain::ANY_OF);
-    assert_eq!(with_list, with_any_of);
-    let space = format!(
-        "the selection space has {} combinations",
-        2 * COMBINATION_CEILING
+fn optional_inputs_of_a_brain_that_a_join_can_add_refuse_no_launch() {
+    let joinable = joinable(&hosted_brain_launcher(), &[]).expect("the scopes hold");
+    assert_eq!(
+        joinable.variable_needs.iter().cloned().collect::<Vec<_>>(),
+        [
+            scoped_need(
+                hosted_brain::PROVIDER_KEY,
+                Requirement::Optional,
+                "brain_inst",
+                &[]
+            ),
+            scoped_need(hosted_brain::BASE, Requirement::Optional, "brain_inst", &[]),
+            scoped_need(
+                hosted_brain::API_KEY,
+                Requirement::Optional,
+                "brain_inst",
+                &[]
+            ),
+        ]
     );
     assert!(
-        with_list.iter().any(|problem| problem.contains(&space)),
-        "{with_list:?}"
-    );
-}
-
-/// The brain of the example takes an `any_of`: a join through the scope can
-/// add it, so the launch needs one complete set, and the refusal names every
-/// set, the instance, the option and the instance whose scope offers it.
-#[test]
-fn the_example_needs_one_set_of_the_brain_that_a_join_can_add() {
-    let prepared = load(
-        &Demo {
-            brain: &BRAIN.replace(r#"["GEMINI_API_KEY"]"#, hosted_brain::ANY_OF),
-            ..Demo::default()
-        }
-        .document(),
-    );
-    let joinable = joinable(&prepared, &[]).expect("the scopes hold");
-    assert_eq!(joinable.variable_needs.iter().count(), 0);
-    let choices: Vec<_> = joinable.variable_needs.choices().cloned().collect();
-    assert_eq!(choices.len(), 1, "{choices:?}");
-    assert_eq!(choices[0].instance, "brain_inst");
-    assert_eq!(
-        choices[0].starter,
-        Starter::ScopedJoin {
-            option: name("demo_arm"),
-            features: vec![],
-            scopes: vec!["framework_controls_inst".to_owned()],
-        }
-    );
-    assert_eq!(
         joinable
             .variable_needs
-            .check(ChangeValues::launch(&LaunchValues::default()))
-            .expect_err("an empty launch environment holds no set")
-            .to_string(),
-        "the launch needs one set of `OPENAI_COMPATIBLE_API_BASE` and \
-         `OPENAI_COMPATIBLE_API_KEY`, or of `GEMINI_API_KEY`, and the launch environment holds no \
-         set complete, or holds a variable of it empty or with characters that a node cannot \
-         receive: `brain_inst` of option `demo_arm` takes the first complete set from the launch, \
-         and stack.join through `framework_controls_inst` can add a copy of `demo_arm`. Export \
-         every variable of one set in the shell that launches. A value must not be empty, and \
-         must hold letters, digits and `_ - . / : , = @ + %` only"
+            .reasons(Requirement::Required)
+            .is_empty()
     );
-    joinable
-        .variable_needs
-        .check(ChangeValues::launch(&hosted_brain::values(&[(
+    let taken = joinable.variable_needs.reasons(Requirement::Optional);
+    assert_eq!(
+        taken.keys().map(LaunchVariable::as_str).collect::<Vec<_>>(),
+        [
             hosted_brain::PROVIDER_KEY,
-            "value",
-        )])))
-        .expect("the second set is complete");
-}
-
-/// A launcher whose adjustment gives an instance a list that names a
-/// variable of a set of two variables of the `any_of` of the brain is
-/// refused when it loads, also when no selection runs the two together: the
-/// launch keeps the values for every join. The refusal names the variable,
-/// the set and where each one is written.
-#[test]
-fn a_launcher_that_names_a_variable_of_a_set_outside_it_is_refused() {
-    let adjustment =
-        r#"{ target: "simulation_inst", set_env_from_launch: ["OPENAI_COMPATIBLE_API_KEY"] },"#;
-    let document = Demo {
-        brain: &BRAIN.replace(r#"["GEMINI_API_KEY"]"#, hosted_brain::ANY_OF),
-        adjustments: adjustment,
-        ..Demo::default()
+            hosted_brain::BASE,
+            hosted_brain::API_KEY
+        ]
+    );
+    assert_eq!(
+        taken[hosted_brain::PROVIDER_KEY],
+        "`brain_inst` of option `demo_arm` takes it when the launch holds it, and stack.join \
+         through `framework_controls_inst` can add a copy of `demo_arm`"
+    );
+    for held in [
+        &[][..],
+        &[(hosted_brain::API_KEY, "key")][..],
+        &[(hosted_brain::PROVIDER_KEY, "key")][..],
+        &[
+            (hosted_brain::BASE, "http://127.0.0.1:1"),
+            (hosted_brain::API_KEY, "key"),
+        ][..],
+    ] {
+        joinable
+            .variable_needs
+            .check(VariableChange::Launch, &hosted_brain::values(held))
+            .unwrap_or_else(|refusal| panic!("{held:?}: {refusal}"));
     }
-    .document();
-    let parsed = PeppyLauncherParser::from_content(&document).expect("the launcher parses");
-    let refusal = PreparedLauncher::load(&parsed, Path::new("demo.json5"))
-        .expect_err("a variable of the set of the API in a list");
-    assert_matches!(refusal, CompositionError::VariableOutsideItsSet(_));
-    let refusal = refusal.to_string();
-    assert!(
-        refusal.starts_with(
-            "`OPENAI_COMPATIBLE_API_KEY` is in the set of `OPENAI_COMPATIBLE_API_BASE` and \
-             `OPENAI_COMPATIBLE_API_KEY` of an `any_of` (the `env_from_launch` of `brain_inst` in "
-        ) && refusal.contains(
-            ") and in a list (the `set_env_from_launch` of `simulation_inst` in demo.json5): "
-        ),
-        "{refusal}"
-    );
-    assert!(
-        check_composition(&parsed, Path::new("demo.json5"))
-            .iter()
-            .any(|problem| problem.contains("`OPENAI_COMPATIBLE_API_KEY` is in the set of")),
-        "the index check of a repository refuses it too"
-    );
-
-    let shared_provider_key =
-        r#"{ target: "simulation_inst", set_env_from_launch: ["GEMINI_API_KEY"] },"#;
-    load(
-        &Demo {
-            brain: &BRAIN.replace(r#"["GEMINI_API_KEY"]"#, hosted_brain::ANY_OF),
-            adjustments: shared_provider_key,
-            ..Demo::default()
-        }
-        .document(),
-    );
 }

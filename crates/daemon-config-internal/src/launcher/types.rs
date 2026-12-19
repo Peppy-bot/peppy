@@ -1018,22 +1018,21 @@ pub struct DeploymentInstance {
     pub instance_id: Name,
     #[serde(default)]
     pub arguments: BTreeMap<String, AnyType>,
-    /// Environment variables handed to this instance's process, layered over
-    /// the caller environment the daemon forwards to every node (the instance
-    /// wins on a shared key). Validated at parse time against [`crate::env`],
+    /// Environment variables handed to this instance's process, with the
+    /// launch variables that the instance takes and the runtime environment
+    /// of the daemon that starts it ([`crate::env::is_runtime_env_name`]), and
+    /// with nothing else. Validated at parse time against [`crate::env`],
     /// so a launcher that parses carries only entries a node can actually
     /// receive.
     #[serde(default, deserialize_with = "deserialize_env_vars")]
     pub env_vars: BTreeMap<String, String>,
     /// The variables this instance takes from the environment of the launch,
     /// by name, so no launcher file holds a value: an API key, for example.
-    /// The instance takes each variable of a list, or the variables of the
-    /// first complete set of an `any_of`. The launch gives this instance the
-    /// value of each variable that it takes; the daemon keeps them, in
-    /// memory. A later join that starts this instance gives it each variable
-    /// of a list that the join's own forwarded environment does not hold,
-    /// and for an `any_of`, the first set that the kept values hold complete
-    /// when the join's own forwarded environment holds none complete
+    /// The instance requires each variable of `required`, and takes each
+    /// variable of `optional` that the launch holds. The daemon keeps the
+    /// values of the launch, in memory, for the life of the stack, and
+    /// gives this instance the value of each variable that it names, in the
+    /// launch and in each later join that starts it
     /// ([`LaunchVariables::values_taken`]). A name is never also a key of
     /// `env_vars`, which would give the variable two values.
     #[serde(default, skip_serializing_if = "LaunchVariables::is_empty")]

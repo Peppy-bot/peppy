@@ -3,10 +3,9 @@ mod common;
 use common::{
     GOAL_TIMEOUT, GoalEnd, NodeAddSource, RESULT_TIMEOUT, acquire_container_test_guard,
     archive_contains_entry, assert_failure, entity_artifact_path, has_log_extension,
-    path_env_with_dir_first, read_file_from_archive, send_logged_node_build,
-    send_node_add_and_wait, send_node_build_and_wait, send_node_build_and_wait_forced,
-    start_core_node_with_mock_messenger, start_core_node_with_mock_messenger_outside_home,
-    write_executable_script, write_peppy_json5,
+    read_file_from_archive, send_logged_node_build, send_node_add_and_wait,
+    send_node_build_and_wait, send_node_build_and_wait_forced, start_core_node_with_mock_messenger,
+    start_core_node_with_mock_messenger_outside_home, write_peppy_json5,
 };
 use config::failure_kind::PeppyFailureKind;
 use core_node_api::encoding::{NodeBuildFeedback, NodeBuildResult};
@@ -95,7 +94,6 @@ async fn build_node_and_wait(
         node_tag,
         GOAL_TIMEOUT,
         result_timeout,
-        Vec::new(),
         None,
     )
     .await
@@ -454,7 +452,6 @@ async fn force_build_cancels_inflight_and_reuses_working_dir_then_succeeds() {
                 &node_tag,
                 GOAL_TIMEOUT,
                 RESULT_TIMEOUT,
-                Vec::new(),
                 None,
             )
             .await
@@ -478,7 +475,6 @@ async fn force_build_cancels_inflight_and_reuses_working_dir_then_succeeds() {
                 &node_tag,
                 GOAL_TIMEOUT,
                 RESULT_TIMEOUT,
-                Vec::new(),
                 None,
             )
             .await
@@ -591,7 +587,6 @@ async fn listen_for_node_build_cmd_streams_stdout_and_stderr() {
         &node_tag,
         GOAL_TIMEOUT,
         RESULT_TIMEOUT,
-        Vec::new(),
         Some(feedback_tx),
     )
     .await
@@ -732,12 +727,21 @@ async fn listen_for_node_build_copies_files_to_storage() {
     );
 }
 
+/// A build runs with the runtime environment of the daemon and no other
+/// variable of it. Cargo gives every test process `CARGO_MANIFEST_DIR`,
+/// which is no name of the runtime environment, so the daemon of this test
+/// holds it and the build command must not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn listen_for_node_build_uses_env_overrides_for_path() {
+async fn listen_for_node_build_inherits_no_daemon_variable_outside_the_runtime_environment() {
     const TARGET_NODE_NAME: &str = "the_node";
     const TARGET_NODE_TAG: &str = "v1";
-    const STDOUT_MARKER: &str = "peppy_logfile_stdout_marker";
-    const STDERR_MARKER: &str = "peppy_logfile_stderr_marker";
+    const DAEMON_ONLY: &str = "CARGO_MANIFEST_DIR";
+
+    assert!(
+        std::env::var_os(DAEMON_ONLY).is_some(),
+        "the test process, which is the daemon, holds {DAEMON_ONLY}"
+    );
+    assert!(!daemon_config::env::is_runtime_env_name(DAEMON_ONLY));
 
     let started_core_node = start_core_node_with_mock_messenger().await;
 
@@ -745,50 +749,16 @@ async fn listen_for_node_build_uses_env_overrides_for_path() {
     let peppy_json5 = node_config_with_build_cmd(
         TARGET_NODE_NAME,
         TARGET_NODE_TAG,
-        &format!(r#"["printout {STDOUT_MARKER}; printout {STDERR_MARKER} 1>&2"]"#),
+        &format!(r#"["sh", "-c", "test -z \"${{{DAEMON_ONLY}+held}}\" && test -n \"$PATH\""]"#),
     );
     write_peppy_json5(source_dir.path(), &peppy_json5);
 
     let (node_name, node_tag) =
         stage_node_for_build(&started_core_node, source_dir.path(), RESULT_TIMEOUT).await;
 
-    // First build attempt: should fail because `printout` is not on PATH.
-    let build_result =
-        build_node_and_wait(&started_core_node, &node_name, &node_tag, RESULT_TIMEOUT).await;
-    assert_failure(
-        build_result.failed(),
-        PeppyFailureKind::AttemptFailed,
-        "printout",
-    );
-
-    // Create a temp bin directory with a `printout` script.
-    let bin_dir = tempfile::tempdir().expect("failed to create temp bin dir");
-    write_executable_script(
-        bin_dir.path(),
-        "printout",
-        "#!/bin/sh
-echo \"$@\"
-",
-    );
-    let env_vars = vec![path_env_with_dir_first(bin_dir.path())];
-
-    // Re-stage the node and rebuild with the PATH override.
-    stage_node_for_build(&started_core_node, source_dir.path(), RESULT_TIMEOUT).await;
-
-    let build_result = send_node_build_and_wait(
-        &started_core_node.caller_handle,
-        &started_core_node.core_node_name,
-        &node_name,
-        &node_tag,
-        GOAL_TIMEOUT,
-        RESULT_TIMEOUT,
-        env_vars,
-        None,
-    )
-    .await
-    .expect("node_build request should succeed");
-
-    build_result.completed();
+    build_node_and_wait(&started_core_node, &node_name, &node_tag, RESULT_TIMEOUT)
+        .await
+        .completed();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1206,7 +1176,6 @@ async fn stack_reset_cancels_a_running_build_and_allows_a_new_add() {
                 &tag,
                 GOAL_TIMEOUT,
                 RESULT_TIMEOUT,
-                Vec::new(),
                 None,
             )
             .await

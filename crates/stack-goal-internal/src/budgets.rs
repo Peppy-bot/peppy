@@ -22,12 +22,11 @@ pub const DEFAULT_BUILD_IDLE_TIMEOUT_SECS: u64 = 180;
 
 /// The budgets of a launch, a build or a join whose caller sets none: 600 s
 /// of silence for the add phase, [`DEFAULT_BUILD_IDLE_TIMEOUT_SECS`] for the
-/// build phase, 600 s for the run phase, no overall deadline and no
-/// environment. These are the only defaults of these budgets: the flags of
+/// build phase, 600 s for the run phase and no overall deadline. These are
+/// the only defaults of these budgets: the flags of
 /// `peppy stack launch`, `build` and `join` default to them, and the daemon
 /// has none of its own, because every goal carries its budgets.
 pub const DEFAULT_BUDGETS: StackBudgets = StackBudgets {
-    env_vars: Vec::new(),
     node_add_idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
     node_build_idle_timeout_secs: DEFAULT_BUILD_IDLE_TIMEOUT_SECS,
     node_run_idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
@@ -64,7 +63,6 @@ mod tests {
             StackBudgets::new(600, 180, 600, None),
             "add 600 s, build 180 s, run 600 s, no overall deadline"
         );
-        assert!(DEFAULT_BUDGETS.env_vars.is_empty());
     }
 
     #[test]

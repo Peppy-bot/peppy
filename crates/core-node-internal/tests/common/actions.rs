@@ -753,10 +753,6 @@ async fn send_node_add_and_wait_internal<'a>(
     .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a test helper takes each value that a test varies as one argument"
-)]
 pub(crate) async fn send_node_build_and_wait(
     messenger: &MessengerHandle,
     core_node_name: &str,
@@ -764,7 +760,6 @@ pub(crate) async fn send_node_build_and_wait(
     node_tag: &str,
     goal_timeout: Duration,
     result_timeout: Duration,
-    env_vars: Vec<(String, String)>,
     feedback_tx: Option<UnboundedSender<NodeBuildFeedback>>,
 ) -> Result<GoalEnd<NodeBuildResult>, String> {
     send_node_build_and_wait_internal(
@@ -774,7 +769,6 @@ pub(crate) async fn send_node_build_and_wait(
         node_tag,
         goal_timeout,
         result_timeout,
-        env_vars,
         feedback_tx,
         false,
     )
@@ -783,10 +777,6 @@ pub(crate) async fn send_node_build_and_wait(
 
 /// Like [`send_node_build_and_wait`] but sets the `--force` flag, which cancels
 /// any in-flight build for the node and supersedes it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a test helper takes each value that a test varies as one argument"
-)]
 pub(crate) async fn send_node_build_and_wait_forced(
     messenger: &MessengerHandle,
     core_node_name: &str,
@@ -794,7 +784,6 @@ pub(crate) async fn send_node_build_and_wait_forced(
     node_tag: &str,
     goal_timeout: Duration,
     result_timeout: Duration,
-    env_vars: Vec<(String, String)>,
     feedback_tx: Option<UnboundedSender<NodeBuildFeedback>>,
 ) -> Result<GoalEnd<NodeBuildResult>, String> {
     send_node_build_and_wait_internal(
@@ -804,7 +793,6 @@ pub(crate) async fn send_node_build_and_wait_forced(
         node_tag,
         goal_timeout,
         result_timeout,
-        env_vars,
         feedback_tx,
         true,
     )
@@ -822,13 +810,10 @@ async fn send_node_build_and_wait_internal(
     node_tag: &str,
     goal_timeout: Duration,
     result_timeout: Duration,
-    env_vars: Vec<(String, String)>,
     feedback_tx: Option<UnboundedSender<NodeBuildFeedback>>,
     force: bool,
 ) -> Result<GoalEnd<NodeBuildResult>, String> {
-    let goal = NodeBuildGoal::new(node_name, node_tag, result_timeout.as_secs())
-        .with_env_vars(env_vars)
-        .with_force(force);
+    let goal = NodeBuildGoal::new(node_name, node_tag, result_timeout.as_secs()).with_force(force);
     let mut action_handle = send_daemon_goal(messenger, core_node_name, &goal, goal_timeout)
         .await
         .map_err(|e| format!("Failed to send build goal: {e}"))?;
@@ -964,7 +949,6 @@ pub(crate) async fn build_staged_node(started: &StartedCoreNode, node_name: &str
         node_tag,
         GOAL_TIMEOUT,
         RESULT_TIMEOUT,
-        Vec::new(),
         None,
     )
     .await
@@ -1008,7 +992,6 @@ pub(crate) async fn send_node_add_then_build<'a>(
         &node_tag,
         GOAL_TIMEOUT,
         RESULT_TIMEOUT,
-        Vec::new(),
         None,
     )
     .await?;

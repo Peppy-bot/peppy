@@ -4,6 +4,7 @@ mod build_steps;
 mod container_build_cache;
 pub mod container_scratch;
 mod entity;
+mod environment;
 mod pairing;
 mod pypi_mirror;
 mod run_steps;

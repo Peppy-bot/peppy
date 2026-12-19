@@ -47,8 +47,9 @@
                   links: { limb_motion: "backbone_inst" },
                   // The key of the provider of the model: the daemon takes it
                   // from the launch environment and gives it to this instance
-                  // in the launch and in each later join.
-                  env_from_launch: ["GEMINI_API_KEY"],
+                  // in the launch and in each later join. The brain cannot
+                  // run without it, so a launch without it is refused.
+                  env_from_launch: { required: ["GEMINI_API_KEY"] },
                 },
               ],
             },

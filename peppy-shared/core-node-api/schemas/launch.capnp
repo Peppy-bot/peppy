@@ -8,8 +8,13 @@ struct EnvVar {
 }
 
 struct LaunchGoal {
-    # Environment variables to apply when executing build_cmd and run_cmd (e.g. PATH)
-    envVars @0 :List(EnvVar);
+    # The environment of the shell that launches. The coordinator keeps the
+    # value of each launch variable of the launcher that it holds, in memory,
+    # for the life of the stack, and drops every other entry: no node, add
+    # or build receives one. An entry with an empty value names a variable
+    # that the shell holds with no value that a launch can use, so the
+    # coordinator can name it. A build sends none.
+    launchEnvironment @0 :List(EnvVar);
     # Idle timeout in seconds for the node add phase (resets on git/http progress or sub-process output)
     nodeAddIdleTimeoutSecs @1 :UInt64;
     # Idle timeout in seconds for the node run-startup phase (resets on subprocess output until the node signals ready)
@@ -172,16 +177,17 @@ struct StackJoinGoal {
     # Argument overrides for the copy's instances, each `(instanceId,
     # argument)` pair named at most once.
     arguments @2 :List(ArgumentOverride);
-    # The same budgets a LaunchGoal carries.
-    envVars @3 :List(EnvVar);
-    nodeAddIdleTimeoutSecs @4 :UInt64;
-    nodeBuildIdleTimeoutSecs @5 :UInt64;
-    nodeRunIdleTimeoutSecs @6 :UInt64;
-    maxTimeoutSecs @7 :UInt64;
+    # The same time budgets a LaunchGoal carries. A join carries no
+    # environment: each instance it starts takes its launch variables from
+    # the values the launch of the stack kept.
+    nodeAddIdleTimeoutSecs @3 :UInt64;
+    nodeBuildIdleTimeoutSecs @4 :UInt64;
+    nodeRunIdleTimeoutSecs @5 :UInt64;
+    maxTimeoutSecs @6 :UInt64;
     # The client of a daemon interface that a daemon sends the goal for, or
     # absent when the sender of the goal asks for itself. The leases of the
     # robots read it in place of the sender.
-    client @8 :GoalClient;
+    client @7 :GoalClient;
 }
 
 # The client of a daemon interface that a daemon sends a stack goal for.

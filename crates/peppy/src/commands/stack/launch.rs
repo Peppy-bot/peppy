@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use config::runtime::{CoreNodeTarget, Name};
-use core_node_api::encoding::{LaunchGoal, LauncherOrigin, PlacementSpec};
+use core_node_api::encoding::{LaunchEnvironment, LaunchGoal, LauncherOrigin, PlacementSpec};
 use daemon_config::launcher::{PeppyLauncher, PeppyLauncherParser, PreparedLauncher};
 use stack_goal::StackGoal;
 use tracing::info;
 
 use super::LauncherArgs;
 use super::goal::drive_stack_goal;
-use crate::commands::node::caller_env_overrides;
+use crate::commands::node::caller_launch_entries;
 use crate::context::AppContext;
 use crate::error::{Error, Result};
 
@@ -198,25 +198,35 @@ fn remote_machines<'a>(goal: &'a LaunchGoal, coordinator: &str) -> BTreeSet<&'a 
         .collect()
 }
 
+/// The environment of the shell that launches, for the daemon to take the
+/// launch variables of the stack from. The daemon keeps the entries its
+/// launcher declares and drops every other one.
+pub(super) fn caller_launch_environment() -> LaunchEnvironment {
+    LaunchEnvironment::new(caller_launch_entries())
+}
+
 /// Sends the launch `args` describes to the daemon as `G` and follows it to
 /// its result: a [`LaunchGoal`] runs the stack, a
 /// [`core_node_api::encoding::StackBuildGoal`] stops once every node is
-/// built.
+/// built. `launch_environment` is what the stack takes its launch variables
+/// from, and a build takes none.
 pub(super) fn launch<G>(
     ctx: &Arc<AppContext>,
     args: LauncherArgs,
     publish: Option<core_node_api::encoding::StackPublish>,
+    launch_environment: LaunchEnvironment,
 ) -> Result<()>
 where
     G: StackGoal + From<LaunchGoal>,
 {
-    crate::commands::block_on(launch_async::<G>(ctx, args, publish))
+    crate::commands::block_on(launch_async::<G>(ctx, args, publish, launch_environment))
 }
 
 async fn launch_async<G>(
     ctx: &Arc<AppContext>,
     args: LauncherArgs,
     publish: Option<core_node_api::encoding::StackPublish>,
+    launch_environment: LaunchEnvironment,
 ) -> Result<()>
 where
     G: StackGoal + From<LaunchGoal>,
@@ -237,11 +247,12 @@ where
 
     let goal = launch_goal(
         launcher_origin.clone(),
-        timeouts.budgets().with_env_vars(caller_env_overrides()),
+        timeouts.budgets(),
         &placement,
         words,
         joins,
     )?
+    .with_launch_environment(launch_environment)
     .with_rebuild(rebuild)
     .with_prebuild(!no_prebuild)
     .with_publish(publish);

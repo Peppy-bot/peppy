@@ -6,7 +6,6 @@ use core_node_api::encoding::{ArgumentOverride, CopyReference, SelectionWord, St
 
 use super::StackTimeouts;
 use super::goal::drive_stack_goal;
-use crate::commands::node::caller_env_overrides;
 use crate::context::AppContext;
 use crate::error::Result;
 
@@ -19,11 +18,10 @@ pub(super) fn join(
     arguments: Vec<ArgumentOverride>,
     timeouts: &StackTimeouts,
 ) -> Result<()> {
-    let budgets = timeouts.budgets().with_env_vars(caller_env_overrides());
     let goal = StackJoinGoal {
         selections: words,
         arguments,
-        ..StackJoinGoal::new(copy, budgets)
+        ..StackJoinGoal::new(copy, timeouts.budgets())
     };
     crate::commands::block_on(async {
         let conn = ctx.connect_to_daemon().await?;

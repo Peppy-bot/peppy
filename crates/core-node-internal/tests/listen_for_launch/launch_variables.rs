@@ -1,9 +1,11 @@
 //! Launch variables end to end: a launch keeps the value of each variable
 //! its launcher names, refuses to start when an instance that it or a join
-//! through its scope can start lacks one, and a later join gives the kept
-//! value to the run of each instance that names it, and to nothing else. A
-//! forwarded launch variable reaches no build and no instance that does not
-//! name it.
+//! through its scope can start requires one that it does not hold, and
+//! gives each instance the values of the variables that the instance names,
+//! and nothing else of the launch environment or of the environment of the
+//! daemon. A later join, through a scope or from the CLI, carries no
+//! environment: it reads the values that the launch of its stack kept. No
+//! build gets a launch variable.
 //! The probe nodes write what their processes received to files outside
 //! the data root, so each assertion reads the environment of a real process.
 
@@ -19,31 +21,42 @@ use serde_json::json;
 
 /// The manager, a client of `robot_membership:v1` whose scope offers `arm`.
 const MANAGER: &str = "manager_inst";
-/// The variable the brain of each arm takes from the launch.
+/// The variable the brain of each arm requires from the launch. The brain of
+/// the tests of optional variables takes it as the key of a provider that it
+/// calls directly.
 const KEY: &str = "PROBE_KEY";
-/// A variable of the launch environment that no list names. The brain of
-/// the `any_of` tests takes it in the first set of its `any_of`.
+/// A variable of the launch environment that no instance of [`Fleet::write`]
+/// names. The brain of the tests of optional variables takes it as the
+/// address of an API.
 const OTHER: &str = "OTHER_KEY";
-/// The variable the tool of an arm takes, a part only a CLI word selects.
+/// The variable the tool of an arm requires, a part only a CLI word selects.
 const TOOL_KEY: &str = "TOOL_KEY";
-/// The variable that the brain of the `any_of` tests takes beside
-/// `OTHER_KEY`, in the first set of its `any_of`.
+/// The variable that the brain of the tests of optional variables takes as
+/// the key of the API at `OTHER_KEY`.
 const PAIRED: &str = "PAIRED_KEY";
-/// The `any_of` of the brain of the `any_of` tests: `OTHER_KEY` and
-/// `PAIRED_KEY`, else `PROBE_KEY`.
-const BRAIN_ANY_OF: &str = r#"{ any_of: [["OTHER_KEY", "PAIRED_KEY"], ["PROBE_KEY"]] }"#;
+/// A variable of the environment of the daemon, which is the test process:
+/// Cargo gives it to every test, and it is no name of the runtime
+/// environment, so no node and no build holds it.
+const DAEMON_ONLY: &str = "CARGO_MANIFEST_DIR";
+/// The declaration of the brain of [`Fleet::write`].
+const BRAIN_REQUIRES_THE_KEY: &str = r#"{ required: ["PROBE_KEY"] }"#;
+/// The declaration of a brain that takes every input of its providers as
+/// optional: a key that it uses directly, or the address of an API and the
+/// key of that API.
+const BRAIN_TAKES_ITS_PROVIDERS: &str = r#"{ optional: ["PROBE_KEY", "OTHER_KEY", "PAIRED_KEY"] }"#;
 
 /// The fleet of these tests: its directory, its launcher, and the files the
 /// probes append to, one line per process.
 struct Fleet {
     _directory: tempfile::TempDir,
     launcher: PathBuf,
-    /// `<PROBE_KEY>|<OTHER_KEY>|<TOOL_KEY>|<PAIRED_KEY>` of each run of a
-    /// brain, `unset` for a variable its environment does not hold.
+    /// `<PROBE_KEY>|<OTHER_KEY>|<TOOL_KEY>|<PAIRED_KEY>|<DAEMON_ONLY>` of each
+    /// run of a brain, `unset` for a variable its environment does not hold
+    /// ([`brain_line`]).
     brain_runs: PathBuf,
-    /// `<PROBE_KEY>` of each build of the brain node.
+    /// `<PROBE_KEY>|<DAEMON_ONLY>` of each build of the brain node.
     brain_builds: PathBuf,
-    /// `<TOOL_KEY>` of each run of a tool.
+    /// `<TOOL_KEY>|<PROBE_KEY>|<DAEMON_ONLY>` of each run of a tool.
     tool_runs: PathBuf,
 }
 
@@ -52,16 +65,21 @@ impl Fleet {
     /// directory and records the nodes in the nodes cache of `started`: the
     /// axis `control`, whose option `manager` deploys the manager and
     /// `none` nothing, and the axis `robot`, whose option `arm` deploys the
-    /// brain `brain_inst`, which takes `PROBE_KEY` from the launch, and whose
-    /// own axis `tool` deploys, under `gripper`, the tool `tool_inst`, which
-    /// takes `TOOL_KEY`. The scope offers `arm` with no feature.
+    /// brain `brain_inst`, which requires `PROBE_KEY` from the launch, and
+    /// whose own axis `tool` deploys, under `gripper`, the tool `tool_inst`,
+    /// which requires `TOOL_KEY`. The scope offers `arm` with no feature.
     fn write(started: &StartedCoreNode) -> Self {
-        Self::write_with_brain(started, &format!(r#"["{KEY}"]"#))
+        Self::write_with_brain(started, BRAIN_REQUIRES_THE_KEY)
     }
 
     /// The fleet of [`Self::write`], whose brain takes `brain_variables`
-    /// from the launch: a list or an `any_of`, as `env_from_launch` writes it.
+    /// from the launch, as `env_from_launch` writes them.
     fn write_with_brain(started: &StartedCoreNode, brain_variables: &str) -> Self {
+        assert!(
+            std::env::var_os(DAEMON_ONLY).is_some(),
+            "the test process, which is the daemon, holds {DAEMON_ONLY}"
+        );
+        assert!(!daemon_config::env::is_runtime_env_name(DAEMON_ONLY));
         let directory = tempdir().unwrap();
         let probes = directory.path().join("probes");
         fs::create_dir_all(&probes).unwrap();
@@ -87,12 +105,13 @@ impl Fleet {
             },
         );
         let brain_run = format!(
-            "printf '%s|%s|%s|%s\\n' \"${{{KEY}-unset}}\" \"${{{OTHER}-unset}}\" \"${{{TOOL_KEY}-unset}}\" \
-             \"${{{PAIRED}-unset}}\" >> {}; exec sleep 300",
+            "printf '%s|%s|%s|%s|%s\\n' \"${{{KEY}-unset}}\" \"${{{OTHER}-unset}}\" \
+             \"${{{TOOL_KEY}-unset}}\" \"${{{PAIRED}-unset}}\" \"${{{DAEMON_ONLY}-unset}}\" >> {}; \
+             exec sleep 300",
             brain_runs.display()
         );
         let brain_build = format!(
-            "printf '%s\\n' \"${{{KEY}-unset}}\" >> {}",
+            "printf '%s|%s\\n' \"${{{KEY}-unset}}\" \"${{{DAEMON_ONLY}-unset}}\" >> {}",
             brain_builds.display()
         );
         let brain = write_node_config_with_options(
@@ -106,7 +125,8 @@ impl Fleet {
             },
         );
         let tool_run = format!(
-            "printf '%s\\n' \"${{{TOOL_KEY}-unset}}\" >> {}; exec sleep 300",
+            "printf '%s|%s|%s\\n' \"${{{TOOL_KEY}-unset}}\" \"${{{KEY}-unset}}\" \
+             \"${{{DAEMON_ONLY}-unset}}\" >> {}; exec sleep 300",
             tool_runs.display()
         );
         let tool = write_node_config(&nodes, "tool_probe", "v1", &["sh", "-c", &tool_run]);
@@ -139,7 +159,7 @@ impl Fleet {
                         ] }}],
                         components: [{{ name: "tool", cardinality: "zero_or_one", options: {{
                             gripper: {{ deployments: [{{ source: {{ name: "tool_probe", tag: "v1" }}, instances: [
-                                {{ instance_id: "tool_inst", env_from_launch: ["{TOOL_KEY}"] }}
+                                {{ instance_id: "tool_inst", env_from_launch: {{ required: ["{TOOL_KEY}"] }} }}
                             ] }}] }},
                         }} }}],
                     }},
@@ -159,21 +179,44 @@ impl Fleet {
         }
     }
 
-    /// A launch of the fleet under `launch_id` whose forwarded environment
-    /// is `env`.
+    /// A launch of the fleet under `launch_id` whose launch environment is
+    /// `env`.
     fn launch(&self, launch_id: &str, env: &[(&str, &str)]) -> LaunchGoal {
         LaunchGoal::new(
             LauncherOrigin::Fs(self.launcher.clone()),
             launch_id,
-            unreached_budgets().with_env_vars(entries(env)),
+            unreached_budgets(),
         )
+        .with_launch_environment(LaunchEnvironment::new(
+            env.iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+        ))
     }
 }
 
-fn entries(env: &[(&str, &str)]) -> Vec<(String, String)> {
-    env.iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect()
+/// The line that a run of a brain writes when its environment holds `key`,
+/// `other`, `tool` and `paired` for `PROBE_KEY`, `OTHER_KEY`, `TOOL_KEY` and
+/// `PAIRED_KEY`, and no variable of the daemon.
+fn brain_line(key: &str, other: &str, tool: &str, paired: &str) -> String {
+    format!("{key}|{other}|{tool}|{paired}|unset")
+}
+
+/// The line that a run of a brain writes when its environment holds `key`
+/// for `PROBE_KEY` and no other variable of the probe.
+fn brain_line_with_the_key(key: &str) -> String {
+    brain_line(key, "unset", "unset", "unset")
+}
+
+/// The line that a build of the brain node writes: no launch variable and
+/// no variable of the daemon.
+const BUILD_LINE: &str = "unset|unset";
+
+/// The line that a run of a tool writes when its environment holds `tool`
+/// for `TOOL_KEY`: neither the key of the brain nor a variable of the
+/// daemon.
+fn tool_line(tool: &str) -> String {
+    format!("{tool}|unset|unset")
 }
 
 /// The lines of the probe file `path`, once it holds `count` of them.
@@ -194,7 +237,7 @@ async fn probe_lines(path: &Path, count: usize) -> Vec<String> {
 }
 
 /// A join of a copy `name` of `arm` by the manager, through
-/// `robot_membership:v1`, which forwards no environment, run to its end.
+/// `robot_membership:v1`, run to its end.
 async fn join_through_the_scope(started: &StartedCoreNode, name: &str) -> GoalOutcome {
     let manager = InterfaceClient::of(started, DaemonInterface::RobotMembership, MANAGER).await;
     let goal = manager
@@ -212,26 +255,21 @@ async fn join_through_the_scope(started: &StartedCoreNode, name: &str) -> GoalOu
     manager.end_of(&goal).await
 }
 
-/// A CLI join of a copy `name` of `arm`, whose forwarded environment is
-/// `env`.
-fn cli_join(name: &str, env: &[(&str, &str)]) -> StackJoinGoal {
-    StackJoinGoal::new(
-        format!("arm:{name}").parse().unwrap(),
-        unreached_budgets().with_env_vars(entries(env)),
-    )
+/// A CLI join of a copy `name` of `arm`.
+fn cli_join(name: &str) -> StackJoinGoal {
+    StackJoinGoal::new(format!("arm:{name}").parse().unwrap(), unreached_budgets())
 }
 
-/// A CLI join of a copy `name` of `arm` with the tool, whose forwarded
-/// environment is `env`.
-fn cli_join_with_the_tool(name: &str, env: &[(&str, &str)]) -> StackJoinGoal {
+/// A CLI join of a copy `name` of `arm` with the tool.
+fn cli_join_with_the_tool(name: &str) -> StackJoinGoal {
     StackJoinGoal {
         selections: vec!["tool=gripper".parse().unwrap()],
-        ..cli_join(name, env)
+        ..cli_join(name)
     }
 }
 
 /// A launch of `fleet` with `control=none`, which no scope serves, under
-/// `launch_id`, whose forwarded environment is `env`.
+/// `launch_id`, whose launch environment is `env`.
 fn launch_without_scope(fleet: &Fleet, launch_id: &str, env: &[(&str, &str)]) -> LaunchGoal {
     fleet
         .launch(launch_id, env)
@@ -283,10 +321,10 @@ fn files_holding(root: &Path, value: &str) -> Vec<PathBuf> {
 }
 
 /// A launch with `--no-prebuild` and the key, then a join through the
-/// scope: the brain's run reads the launch's value and no variable the
-/// brain does not name, its build reads none, and the value is in no
-/// feedback, no listing, no answer of the scope and no file of the data
-/// root.
+/// scope: the brain's run reads the launch's value, no variable of the
+/// launch environment that the brain does not name and no variable of the
+/// daemon, its build reads none, and the value is in no feedback, no
+/// listing, no answer of the scope and no file of the data root.
 #[tokio::test]
 async fn a_join_through_the_scope_gives_the_run_of_the_brain_the_kept_value() {
     const SENTINEL: &str = "sentinel-7f3e9a";
@@ -310,13 +348,13 @@ async fn a_join_through_the_scope_gives_the_run_of_the_brain_the_kept_value() {
 
     assert_eq!(
         probe_lines(&fleet.brain_runs, 1).await,
-        [format!("{SENTINEL}|unset|unset|unset")],
+        [brain_line_with_the_key(SENTINEL)],
         "the run takes the kept value of the variable it names, and no other"
     );
     assert_eq!(
         probe_lines(&fleet.brain_builds, 1).await,
-        ["unset"],
-        "the build of a join through the scope gets no environment"
+        [BUILD_LINE],
+        "the build of a join through the scope gets no launch variable"
     );
 
     assert!(
@@ -364,7 +402,7 @@ async fn a_launch_without_the_key_is_refused_and_the_running_stack_keeps_its_val
     let builds = probe_lines(&fleet.brain_builds, 1).await;
     assert_eq!(
         builds,
-        ["unset"],
+        [BUILD_LINE],
         "the build of the launch gets no launch variable"
     );
 
@@ -377,8 +415,8 @@ async fn a_launch_without_the_key_is_refused_and_the_running_stack_keeps_its_val
                 PeppyFailureKind::Rejected,
                 "the launch needs `PROBE_KEY`, and the launch environment does not hold it, or \
                  holds it empty or with characters that a node cannot receive: `brain_inst` of \
-                 option `arm` takes it from the launch, and stack.join through `manager_inst` can \
-                 add a copy of `arm`. Export `PROBE_KEY` in the shell that launches",
+                 option `arm` requires it, and stack.join through `manager_inst` can add a copy \
+                 of `arm`. Export `PROBE_KEY` in the shell that launches",
             );
     }
     assert_eq!(
@@ -398,8 +436,8 @@ async fn a_launch_without_the_key_is_refused_and_the_running_stack_keeps_its_val
     assert_eq!(
         probe_lines(&fleet.brain_runs, 2).await,
         [
-            "first-value|unset|unset|unset",
-            "first-value|unset|unset|unset"
+            brain_line_with_the_key("first-value"),
+            brain_line_with_the_key("first-value")
         ]
     );
 }
@@ -420,23 +458,24 @@ async fn a_launch_that_no_join_can_add_a_brain_to_and_a_build_need_no_key() {
     execute(&started, &build).await.assert_completed();
 }
 
-/// A tool that only a CLI word selects makes no launch need its key. A CLI
-/// join that does not forward the key is refused while the launch kept no
-/// value, and one that forwards it starts the tool with it, and not the
-/// brain, which does not name it. After a launch with the key, a CLI join
-/// that forwards none starts the tool with the kept value, and one that
-/// forwards another value starts it with that one.
+/// A tool that only a CLI word selects makes no launch need its key, and a
+/// CLI join carries no environment: it reads the values of the launch of
+/// its stack. While that launch holds no key of the tool, a CLI join that
+/// starts the tool is refused before it starts anything, and the refusal
+/// says to launch again. After a launch that holds it, a CLI join starts
+/// the tool with the kept value, and a CLI join and a join through the
+/// scope give their brains the same kept value. The brain gets no key of
+/// the tool, and the tool no key of the brain.
 #[tokio::test]
-async fn a_cli_join_reads_its_own_value_then_the_one_the_launch_kept() {
+async fn a_cli_join_and_a_join_through_the_scope_read_the_values_of_the_launch() {
     let started = start_core_node_with_mock_messenger().await;
     let fleet = Fleet::write(&started);
     let mut responders = answer_readiness(&started, "manager", MANAGER).await;
-    for copy in ["alpha", "bravo", "charlie", "delta"] {
+    for copy in ["bravo", "charlie"] {
         responders
             .extend(answer_readiness(&started, "brain_probe", &format!("{copy}_brain_inst")).await);
-        responders
-            .extend(answer_readiness(&started, "tool_probe", &format!("{copy}_tool_inst")).await);
     }
+    responders.extend(answer_readiness(&started, "tool_probe", "bravo_tool_inst").await);
 
     execute(
         &started,
@@ -444,29 +483,20 @@ async fn a_cli_join_reads_its_own_value_then_the_one_the_launch_kept() {
     )
     .await
     .assert_completed();
-    execute(
-        &started,
-        &cli_join_with_the_tool("alpha", &[(KEY, "brain-value")]),
-    )
-    .await
-    .assert_failed(
-        PeppyFailureKind::Rejected,
-        "the join needs `TOOL_KEY`, and neither the join environment nor the launch environment \
-         holds it, or they hold it empty or with characters that a node cannot receive: \
-         `alpha_tool_inst` takes it from the launch, and the join starts it",
-    );
-    execute(
-        &started,
-        &cli_join_with_the_tool("bravo", &[(TOOL_KEY, "joined-value"), (OTHER, "other")]),
-    )
-    .await
-    .assert_completed();
-    assert_eq!(probe_lines(&fleet.tool_runs, 1).await, ["joined-value"]);
-    assert_eq!(
-        probe_lines(&fleet.brain_runs, 1).await,
-        ["brain-value|other|unset|unset"],
-        "the brain of the CLI join takes the kept value and the other entries of the join, \
-         and not the launch variable of the tool"
+    execute(&started, &cli_join_with_the_tool("alpha"))
+        .await
+        .assert_failed(
+            PeppyFailureKind::Rejected,
+            "the join needs `TOOL_KEY`, and the launch of the stack did not hold it, or held it \
+             empty or with characters that a node cannot receive: `alpha_tool_inst` requires it, \
+             and the join starts it. A join takes each launch variable from the launch of its \
+             stack, and none from its own shell: launch the stack again from a shell that exports \
+             `TOOL_KEY`",
+        );
+    assert_eq!(copies_on_the_stack(&started).await, Vec::<String>::new());
+    assert!(
+        !fleet.brain_runs.exists() && !fleet.tool_runs.exists(),
+        "the refused join starts nothing"
     );
 
     execute(
@@ -478,25 +508,32 @@ async fn a_cli_join_reads_its_own_value_then_the_one_the_launch_kept() {
     )
     .await
     .assert_completed();
-    execute(&started, &cli_join_with_the_tool("charlie", &[]))
+    execute(&started, &cli_join_with_the_tool("bravo"))
         .await
         .assert_completed();
+    assert_eq!(
+        probe_lines(&fleet.tool_runs, 1).await,
+        [tool_line("kept-value")]
+    );
     // A join ends when its instances answer readiness, which can come
-    // before a tool writes its line: the next join waits for that line, so
+    // before a brain writes its line: the next join waits for that line, so
     // the order of the lines is the order of the joins.
     assert_eq!(
-        probe_lines(&fleet.tool_runs, 2).await,
-        ["joined-value", "kept-value"]
+        probe_lines(&fleet.brain_runs, 1).await,
+        [brain_line_with_the_key("brain-value")],
+        "the brain of the CLI join takes the kept value of its key, and not the key of the tool"
     );
-    execute(
-        &started,
-        &cli_join_with_the_tool("delta", &[(TOOL_KEY, "newer-value")]),
-    )
-    .await
-    .assert_completed();
     assert_eq!(
-        probe_lines(&fleet.tool_runs, 3).await,
-        ["joined-value", "kept-value", "newer-value"]
+        join_through_the_scope(&started, "charlie").await,
+        GoalOutcome::Completed(json!({}))
+    );
+    assert_eq!(
+        probe_lines(&fleet.brain_runs, 2).await,
+        [
+            brain_line_with_the_key("brain-value"),
+            brain_line_with_the_key("brain-value")
+        ],
+        "a CLI join and a join through the scope give the same values"
     );
 }
 
@@ -522,181 +559,151 @@ async fn a_new_launch_after_a_reset_gives_its_own_value() {
     );
     assert_eq!(
         probe_lines(&fleet.brain_runs, 1).await,
-        ["new-value|unset|unset|unset"]
+        [brain_line_with_the_key("new-value")]
     );
 }
 
-/// A brain that takes an `any_of`, the set of `OTHER_KEY` and `PAIRED_KEY`,
-/// else `PROBE_KEY`: a launch that holds no set complete, and a launch that
-/// holds the first set in part beside the complete second set, are refused
-/// before they build anything. The first refusal names every set, the
-/// second names the variable that the set held in part lacks. A launch that
-/// holds both sets keeps them, and a join through the scope, which forwards
-/// nothing, gives the run of the brain the first set alone, and not the
-/// variable of the second.
+/// A launch that replaces a running stack keeps its own values and none of
+/// the stack it replaces: a join after it reads the new value of the key,
+/// and a CLI join that starts the tool is refused, since only the replaced
+/// launch held the key of the tool.
 #[tokio::test]
-async fn a_join_through_the_scope_gives_the_brain_the_first_complete_set_of_its_any_of() {
+async fn a_launch_that_replaces_a_stack_keeps_no_value_of_the_stack_it_replaces() {
     let started = start_core_node_with_mock_messenger().await;
-    let fleet = Fleet::write_with_brain(&started, BRAIN_ANY_OF);
+    let fleet = Fleet::write(&started);
     let mut responders = answer_readiness(&started, "manager", MANAGER).await;
     responders.extend(answer_readiness(&started, "brain_probe", "alpha_brain_inst").await);
 
-    execute(&started, &fleet.launch("none", &[]))
-        .await
-        .assert_failed(
-            PeppyFailureKind::Rejected,
-            "the launch needs one set of `OTHER_KEY` and `PAIRED_KEY`, or of `PROBE_KEY`, and the \
-             launch environment holds no set complete, or holds a variable of it empty or with \
-             characters that a node cannot receive: `brain_inst` of option `arm` takes the \
-             first complete set from the launch, and stack.join through `manager_inst` can add \
-             a copy of `arm`. Export every variable of one set in the shell that launches",
-        );
     execute(
         &started,
-        &fleet.launch("part", &[(OTHER, "api-base"), (KEY, "provider-key")]),
-    )
-    .await
-    .assert_failed(
-        PeppyFailureKind::Rejected,
-        "the launch needs one set of `OTHER_KEY` and `PAIRED_KEY`, or of `PROBE_KEY`, and the \
-         launch environment holds the set of `OTHER_KEY` and `PAIRED_KEY` in part, as it does \
-         not hold `PAIRED_KEY`, or holds it empty or with characters that a node cannot \
-         receive: `brain_inst` of option `arm` takes the first complete set from the launch, \
-         and stack.join through `manager_inst` can add a copy of `arm`. A launch and a join \
-         refuse a set that their own environment holds in part, also when another set is \
-         complete",
-    );
-    assert!(
-        !fleet.brain_builds.exists(),
-        "the refused launches build nothing"
-    );
-
-    execute(
-        &started,
-        &fleet.launch(
-            "both",
-            &[
-                (KEY, "provider-key"),
-                (OTHER, "api-base"),
-                (PAIRED, "api-key"),
-            ],
-        ),
+        &fleet.launch("old", &[(KEY, "old-value"), (TOOL_KEY, "old-tool-value")]),
     )
     .await
     .assert_completed();
+    execute(&started, &fleet.launch("new", &[(KEY, "new-value")]))
+        .await
+        .assert_completed();
+
+    execute(&started, &cli_join_with_the_tool("bravo"))
+        .await
+        .assert_failed(
+            PeppyFailureKind::Rejected,
+            "the join needs `TOOL_KEY`, and the launch of the stack did not hold it",
+        );
     assert_eq!(
         join_through_the_scope(&started, "alpha").await,
         GoalOutcome::Completed(json!({}))
     );
     assert_eq!(
         probe_lines(&fleet.brain_runs, 1).await,
-        ["unset|api-base|unset|api-key"],
-        "the run takes the kept values of the first set, and not the variable of the second"
+        [brain_line_with_the_key("new-value")]
     );
 }
 
-/// A CLI join takes a set whole from one source. A join shell that holds a
-/// set in part is refused, also when the launch kept another set, and the
-/// refusal says to export every variable of the set, or none of them, in
-/// the shell that joins. A join shell that holds the first set complete
-/// gives it to the brain, before the second set that the launch kept.
+/// A brain that takes every input of its providers as optional starts with
+/// what the launch holds, and no launch is refused for an input: with no
+/// provider the brain starts with none, with the key of a provider that it
+/// calls directly it gets that key, with the address of an API and its key
+/// it gets both, and with the address alone it gets the address, so that
+/// the node, and not the launch, reports the pair that is not complete.
 #[tokio::test]
-async fn a_cli_join_takes_a_set_of_its_own_shell_whole_before_the_kept_set() {
+async fn a_brain_with_optional_inputs_starts_with_what_the_launch_holds() {
     let started = start_core_node_with_mock_messenger().await;
-    let fleet = Fleet::write_with_brain(&started, BRAIN_ANY_OF);
+    let fleet = Fleet::write_with_brain(&started, BRAIN_TAKES_ITS_PROVIDERS);
     let mut responders = answer_readiness(&started, "manager", MANAGER).await;
-    responders.extend(answer_readiness(&started, "brain_probe", "bravo_brain_inst").await);
+    responders.extend(answer_readiness(&started, "brain_probe", "alpha_brain_inst").await);
 
-    execute(&started, &fleet.launch("provider", &[(KEY, "kept-key")]))
-        .await
-        .assert_completed();
-    execute(&started, &cli_join("alpha", &[(OTHER, "joined-base")]))
-        .await
-        .assert_failed(
-            PeppyFailureKind::Rejected,
-            "the join needs one set of `OTHER_KEY` and `PAIRED_KEY`, or of `PROBE_KEY`, and the \
-             join environment holds the set of `OTHER_KEY` and `PAIRED_KEY` in part, as it does \
-             not hold `PAIRED_KEY`, or holds it empty or with characters that a node cannot \
-             receive: `alpha_brain_inst` takes the first complete set from the launch, and the \
-             join starts it. A launch and a join refuse a set that their own environment holds \
-             in part, also when another set is complete, so that an instance never takes another \
-             set in its place: export every variable of such a set, or none of them, in the \
-             shell that joins",
+    let mut expected = Vec::new();
+    for (launch_id, environment, line) in [
+        (
+            "no-provider",
+            &[][..],
+            brain_line("unset", "unset", "unset", "unset"),
+        ),
+        (
+            "direct-key",
+            &[(KEY, "provider-key")][..],
+            brain_line("provider-key", "unset", "unset", "unset"),
+        ),
+        (
+            "address-and-key",
+            &[(OTHER, "api-base"), (PAIRED, "api-key")][..],
+            brain_line("unset", "api-base", "unset", "api-key"),
+        ),
+        (
+            "address-alone",
+            &[(OTHER, "api-base")][..],
+            brain_line("unset", "api-base", "unset", "unset"),
+        ),
+    ] {
+        execute(&started, &fleet.launch(launch_id, environment))
+            .await
+            .assert_completed();
+        assert_eq!(
+            join_through_the_scope(&started, "alpha").await,
+            GoalOutcome::Completed(json!({})),
+            "{launch_id}"
         );
-    assert_eq!(copies_on_the_stack(&started).await, Vec::<String>::new());
+        expected.push(line);
+        assert_eq!(
+            probe_lines(&fleet.brain_runs, expected.len()).await,
+            expected,
+            "{launch_id}"
+        );
+    }
+}
 
-    execute(
+/// A launch names, in a warning, an optional variable that its shell holds
+/// with no value that a node can use, and starts: the brain gets the
+/// variables that the launch holds and not that one. The warning names the
+/// variable and holds no value. A launch that holds a usable value for each
+/// variable warns of none.
+#[tokio::test]
+async fn a_launch_names_an_optional_variable_that_its_shell_holds_unusable() {
+    let started = start_core_node_with_mock_messenger().await;
+    let fleet = Fleet::write_with_brain(&started, BRAIN_TAKES_ITS_PROVIDERS);
+    let mut responders = answer_readiness(&started, "manager", MANAGER).await;
+    responders.extend(answer_readiness(&started, "brain_probe", "alpha_brain_inst").await);
+    let warnings = |feedback: &[LaunchOutput]| -> Vec<String> {
+        feedback
+            .iter()
+            .filter(|output| output.line.starts_with("launch variables: "))
+            .map(|output| output.line.clone())
+            .collect()
+    };
+
+    let (end, feedback) = execute_reporting(
         &started,
-        &cli_join("bravo", &[(OTHER, "joined-base"), (PAIRED, "joined-key")]),
+        &fleet.launch("address-unusable", &[(OTHER, ""), (PAIRED, "api-key")]),
     )
-    .await
-    .assert_completed();
+    .await;
+    end.assert_completed();
+    assert_eq!(
+        warnings(&feedback),
+        [
+            "launch variables: the shell that launches holds `OTHER_KEY` empty or with \
+             characters that a node cannot receive, so the launch keeps no value of it and no \
+             instance gets it. A value must not be empty, and must hold letters, digits and \
+             `_ - . / : , = @ + %` only"
+        ]
+    );
+    assert_eq!(
+        join_through_the_scope(&started, "alpha").await,
+        GoalOutcome::Completed(json!({}))
+    );
     assert_eq!(
         probe_lines(&fleet.brain_runs, 1).await,
-        ["unset|joined-base|unset|joined-key"],
-        "the brain takes the complete set of the join shell, and not the kept key"
+        [brain_line("unset", "unset", "unset", "api-key")]
     );
-}
 
-/// A launch that no join through a scope can add a brain to still keeps
-/// its values for a CLI join, so it is refused when it holds a set of the
-/// `any_of` of the brain in part, also beside the complete second set: the
-/// refusal names the set, its missing variable and where the launcher
-/// writes the `any_of`. With the second set alone, it starts.
-#[tokio::test]
-async fn a_launch_refuses_a_set_held_in_part_that_it_would_keep_for_a_cli_join() {
-    let started = start_core_node_with_mock_messenger().await;
-    let fleet = Fleet::write_with_brain(&started, BRAIN_ANY_OF);
-
-    let refused = execute(
+    let (end, feedback) = execute_reporting(
         &started,
-        &launch_without_scope(
-            &fleet,
-            "part",
-            &[(OTHER, "stray-base"), (KEY, "provider-key")],
+        &fleet.launch(
+            "address-usable",
+            &[(OTHER, "api-base"), (PAIRED, "api-key")],
         ),
     )
     .await;
-    refused.assert_failed(
-        PeppyFailureKind::Rejected,
-        "the launch environment holds the set of `OTHER_KEY` and `PAIRED_KEY` in part, as it \
-         does not hold `PAIRED_KEY`, or holds it empty or with characters that a node cannot \
-         receive: the `env_from_launch` of `brain_inst` in ",
-    );
-    refused.assert_failed(
-        PeppyFailureKind::Rejected,
-        " names it in one set of `OTHER_KEY` and `PAIRED_KEY`, or of `PROBE_KEY`, and the launch \
-         keeps the value of each launch variable of its launcher for the joins",
-    );
-
-    execute(
-        &started,
-        &launch_without_scope(&fleet, "provider", &[(KEY, "provider-key")]),
-    )
-    .await
-    .assert_completed();
-}
-
-/// A launcher whose tool takes, in a list, a variable of the set of two
-/// variables of the `any_of` of the brain is refused before the launch
-/// builds anything: a shell that holds the variable for the tool would hold
-/// the set of the brain in part, or give the value of the tool to the brain.
-#[tokio::test]
-async fn a_launcher_whose_tool_takes_a_variable_of_a_set_of_the_brain_is_refused() {
-    let started = start_core_node_with_mock_messenger().await;
-    let fleet = Fleet::write_with_brain(
-        &started,
-        r#"{ any_of: [["OTHER_KEY", "TOOL_KEY"], ["PROBE_KEY"]] }"#,
-    );
-
-    execute(&started, &fleet.launch("shared", &[(KEY, "provider-key")]))
-        .await
-        .assert_failed(
-            PeppyFailureKind::Rejected,
-            "`TOOL_KEY` is in the set of `OTHER_KEY` and `TOOL_KEY` of an `any_of`",
-        );
-    assert!(
-        !fleet.brain_builds.exists(),
-        "the refused launch builds nothing"
-    );
+    end.assert_completed();
+    assert_eq!(warnings(&feedback), Vec::<String>::new());
 }

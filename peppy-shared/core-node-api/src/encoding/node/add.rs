@@ -157,7 +157,6 @@ fn validate_repo_node_tag(tag: &str, label: &str) -> Result<()> {
 pub struct NodeAddGoal {
     pub source: NodeSource,
     pub git_hash: String,
-    pub env_vars: Vec<(String, String)>,
     pub timeout_secs: u64,
     pub force: bool,
     /// The federated launch this goal is one step of, when a coordinator
@@ -180,7 +179,6 @@ impl NodeAddGoal {
         Self {
             source,
             git_hash: git_hash.into(),
-            env_vars: Vec::new(),
             timeout_secs,
             force: false,
             launch_id: None,
@@ -244,12 +242,6 @@ impl NodeAddGoal {
     /// this path, so it is zero by construction.
     pub fn for_internal_execution(source: NodeSource, git_hash: impl Into<String>) -> Self {
         Self::from_source(source, git_hash, 0)
-    }
-
-    #[must_use]
-    pub fn with_env_vars(mut self, env_vars: Vec<(String, String)>) -> Self {
-        self.env_vars = env_vars;
-        self
     }
 
     #[must_use]
@@ -331,9 +323,6 @@ impl NodeAddGoal {
                 }
             }
 
-            let env_var_count = capnp_list_len(self.env_vars.len(), "NodeAddGoal.env_vars")?;
-            super::write_env_vars(goal.reborrow().init_env_vars(env_var_count), &self.env_vars);
-
             goal.reborrow().set_timeout_secs(self.timeout_secs);
             goal.reborrow().set_force(self.force);
             if let Some(launch_id) = &self.launch_id {
@@ -379,12 +368,9 @@ impl NodeAddGoal {
             }
         };
 
-        let env_vars = super::read_env_vars(goal.get_env_vars()?)?;
-
         Ok(Self {
             source,
             git_hash: goal.get_git_hash()?.to_str()?.to_owned(),
-            env_vars,
             timeout_secs: goal.get_timeout_secs(),
             force: goal.get_force(),
             launch_id: optional_text(goal.get_launch_id()?.to_str()?),
@@ -585,7 +571,6 @@ mod tests {
         let goal = NodeAddGoal {
             source: NodeSource::Fs(PathBuf::from("")),
             git_hash: "hash".to_owned(),
-            env_vars: vec![],
             timeout_secs: 30,
             force: false,
             launch_id: None,
@@ -760,13 +745,8 @@ mod tests {
     }
 
     #[test]
-    fn node_add_goal_with_env_vars_and_force_roundtrips() {
-        let goal = NodeAddGoal::new("/some/node", "git-hash", 42)
-            .with_env_vars(vec![
-                ("KEY1".to_owned(), "VAL1".to_owned()),
-                ("KEY2".to_owned(), "VAL2".to_owned()),
-            ])
-            .with_force(true);
+    fn node_add_goal_with_force_roundtrips() {
+        let goal = NodeAddGoal::new("/some/node", "git-hash", 42).with_force(true);
         assert!(goal.force);
         let encoded = goal.encode().expect("encoding should succeed");
         let decoded = NodeAddGoal::decode(&encoded).expect("decoding should succeed");
@@ -775,13 +755,6 @@ mod tests {
         assert_eq!(decoded.git_hash, "git-hash");
         assert_eq!(decoded.timeout_secs, 42);
         assert!(decoded.force);
-        assert_eq!(
-            decoded.env_vars,
-            vec![
-                ("KEY1".to_owned(), "VAL1".to_owned()),
-                ("KEY2".to_owned(), "VAL2".to_owned()),
-            ]
-        );
     }
 
     #[test]

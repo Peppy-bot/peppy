@@ -14,7 +14,6 @@ use std::time::Duration;
 use tracing::info;
 
 use super::TimeoutConfig;
-use super::env::caller_env_overrides;
 use super::run::validate_and_run_instance;
 use super::source::parse_node_source;
 use crate::commands::action_poll::AfterGoal;
@@ -216,9 +215,8 @@ async fn add_node_async(ctx: &Arc<AppContext>, params: AddNodeParams) -> Result<
 
     // Create and send the goal to start the add action
     // Pass max timeout as the goal timeout for daemon-side busy reporting
-    let add_goal = NodeAddGoal::from_source(node_source, conn.git_hash, timeouts.max_secs)
-        .with_env_vars(caller_env_overrides())
-        .with_force(force);
+    let add_goal =
+        NodeAddGoal::from_source(node_source, conn.git_hash, timeouts.max_secs).with_force(force);
     let mut action_handle = send_goal(
         &add_goal,
         conn.messenger,
