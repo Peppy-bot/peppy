@@ -90,11 +90,13 @@ class TreeSuite(NamedTuple):
 
 # The mocked half of the release scripts runs the whole tree in about a
 # second, and the tests of the base images in Docker add seconds, so it is
-# gated on the whole tree, and on the two files outside it
-# that the release scripts read: the resolve.py of the hub-ci-peppy action,
-# which they load for their model of the hubs (scripts/functions/hub_ci.py),
-# and the pixi manifest of the concepts video, whose tasks the docs gate runs
-# (scripts/functions/concepts_video.py).
+# gated on the whole tree, and on the files outside it that the release
+# scripts read: the resolve.py of the hub-ci-peppy action, which they load
+# for their model of the hubs (scripts/functions/hub_ci.py), the
+# honez_source.py of the honez-source actions, which they load for the honez
+# commit of a release (scripts/functions/release_honez.py), with the
+# merge_set.py that it imports, and the pixi manifest of the concepts video,
+# whose tasks the docs gate runs (scripts/functions/concepts_video.py).
 TREE_SUITES = {
     # pixi run test-fast
     "scripts": TreeSuite(
@@ -102,6 +104,8 @@ TREE_SUITES = {
             *CI_INPUTS,
             "scripts/**",
             ".github/actions/hub-ci-peppy/resolve.py",
+            ".github/actions/honez-source/honez_source.py",
+            ".github/merge-set/merge_set.py",
             "docs/concepts_video/pixi.toml",
         ]
     ),

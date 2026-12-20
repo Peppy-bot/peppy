@@ -2973,15 +2973,19 @@ class RepositoryFacts(unittest.TestCase):
             workflow, f"path: dist/{Arch.X86_64.archive_name}"
         )
 
-    def test_the_release_publish_token_covers_peppy_and_every_hub_of_the_set(self):
-        # publish tags every hub of the recorded set, whose names release-set
-        # writes to its `hubs` output and the hub-set job passes on.
+    def test_the_release_publish_token_covers_peppy_honez_and_every_hub_of_the_set(
+        self,
+    ):
+        # publish tags honez and every hub of the recorded set, whose names
+        # release-set writes to its `hubs` output and the hub-set job passes
+        # on.
         self.assert_workflow_has_line(
             "parallel-release.yml", "hubs: ${{ steps.record.outputs.hubs }}"
         )
+        honez = resolve.HONEZ_REPOSITORY.removeprefix(f"{resolve.ORGANISATION}/")
         self.assert_workflow_has_line(
             "parallel-release.yml",
-            "repositories: ${{ github.event.repository.name }},"
+            f"repositories: ${{{{ github.event.repository.name }}}},{honez},"
             "${{ needs.hub-set.outputs.hubs }}",
         )
 

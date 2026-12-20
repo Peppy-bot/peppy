@@ -25,8 +25,8 @@
 //! tables. So once the route is in the admin space, the local router routes
 //! across the link and has sent its declarations to the remote router.
 //!
-//! The route query needs the honezd of the release of the fork Peppy-bot/honez
-//! that the `honez` dependency of pmi names. An upstream zenohd 1.10.2 panics
+//! The route query needs the honezd of the commit of the fork Peppy-bot/honez
+//! that the lockfiles of peppy hold. An upstream zenohd 1.10.2 panics
 //! on that query while its trees do not cover the new router. The panic ends
 //! the task that receives on the link of the probe session, so each later
 //! query of the probe gets no reply and waits for its full bound.

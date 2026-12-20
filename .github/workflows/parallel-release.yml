@@ -38,6 +38,18 @@ name: Parallel release
 # the MuJoCo simulation among them. Before it publishes the release, publish
 # tags each hub `peppy-release/<tag>` at its recorded commit: that tag is
 # where a peppy of this version reads its default hubs.
+#
+# The release is built from one commit of honez, the transport of peppy: the
+# one that the two lockfiles of the release commit hold, which `main` of
+# honez holds (see scripts/functions/release_honez.py). prepare records it in
+# the release plan and names it in its job summary, and publish tags it
+# `peppy-release/<tag>` in honez with the hubs. A Rust node of a peppy of this
+# version takes honez at that tag, and the Peppy Platform reads the honez of
+# a release of peppy there. The tests of the release build the nodes of the
+# hubs before the tag is there: the lockfile of each one holds that commit,
+# and a release build names the tag for it in that lockfile. A node whose
+# lockfile holds another commit of honez does not build until publish, as
+# cargo then asks honez for the tag.
 # Nothing is published when a job before publish fails, or when publish fails
 # before its release step. Once publish ends, live-check reads the sites users
 # get the release from until they serve it.
@@ -128,9 +140,9 @@ concurrency:
 #
 # - prepare: this repository, contents and pull requests, for the docs pull
 #   requests and the comment that asks for a render of the concepts video.
-# - publish: this repository and every hub of the hub set, contents and
-#   workflows, for the release, the pushes to `dev` and `main`, and the hub
-#   tags.
+# - publish: this repository, honez and every hub of the hub set, contents
+#   and workflows, for the release, the pushes to `dev` and `main`, and the
+#   tags of the release in honez and in the hubs.
 #
 # A token lasts an hour from the step that makes it, so a job's writes have to
 # fit in that hour, and it is revoked when its job ends.
@@ -149,12 +161,14 @@ defaults:
     shell: bash
 
 jobs:
-  # Checks that `dev` can be released at the commit this run builds, runs the
-  # docs gate (the docs against the code, then the concepts video against the
-  # docs) and drafts the notes and the version they give the release, all
-  # recorded in the release plan. Its release token pushes the branches of the
-  # docs pull requests, opens them and comments on them, so it writes contents
-  # and pull requests; the checkout keeps it for those pushes.
+  # Checks that `dev` can be released at the commit this run builds, reads the
+  # commit of honez that its lockfiles hold, runs the docs gate (the docs
+  # against the code, then the concepts video against the docs) and drafts
+  # the notes and the version they give the release, all recorded in the
+  # release plan. Its release token pushes the branches of the docs pull
+  # requests, opens them and comments on them, so it writes contents and pull
+  # requests; the checkout keeps it for those pushes. It reads honez, a public
+  # repository, which that token does not cover.
   prepare:
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
     environment: release
@@ -218,15 +232,18 @@ jobs:
             < /dev/null
 
       # The tag of the plan, which hub-set and live-check read through the
-      # job's `tag` output; each of them parses it again.
+      # job's `tag` output; each of them parses it again. The summary also
+      # names the commit of honez of the plan, which publish tags.
       - name: Name the version of the release
         id: version
         env:
           PLAN: ${{ runner.temp }}/release-plan/release-plan.json
         run: |
-          tag="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"])' "$PLAN")"
+          read -r tag honez_commit < <(python3 -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(plan["tag"], plan["honez_commit"])' "$PLAN")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Claude gave this release the version \`$tag\` from the notes it drafted (see the log of the prepare job)." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "The release is built from honez at \`$honez_commit\`, which publish tags \`peppy-release/$tag\` in honez." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -472,36 +489,39 @@ jobs:
   #
   # 1. `dev` must still hold the commit the builds built, and `main` must be
   #    able to fast-forward to that commit's notes. A failed check stops the
-  #    release here, before any hub is tagged. A `dev` that took merges
+  #    release here, before anything is tagged. A `dev` that took merges
   #    since the build passes it.
-  # 2. Each hub gets the tag `peppy-release/<tag>` at the commit of the hub
-  #    set. A tag already there at that commit stays; a tag at another commit
-  #    stops the release. No tag is ever moved or deleted.
+  # 2. honez gets the tag `peppy-release/<tag>` at the commit of the release
+  #    plan, and each hub at the commit of the hub set. A tag already there
+  #    at that commit stays; a tag at another commit stops the release
+  #    before it tags anything. No tag is ever moved or deleted.
   # 3. The x86_64 archive, installed with a PEPPY_HOME of its own, must read
   #    every default hub at that tag (`peppy repo refresh --strict`).
   # 4. The release is published. Its notes are committed on top of the
   #    commit the builds built and merged into `dev` (a fast-forward when
   #    `dev` did not move), and `main` is fast-forwarded to the notes commit.
   #
-  # A failure in step 1, 2 or 3 publishes nothing. A hub tag without a
-  # published release is read by no peppy, and a new run of the same version
-  # tests that hub at the tagged commit.
+  # A failure in step 1, 2 or 3 publishes nothing. A tag of the release
+  # without a published release is read by no peppy. A new run of the same
+  # version tests a hub at the commit its tag names, and prepare stops it
+  # while the lockfiles hold another commit of honez than its tag names.
   #
   # The peppy-release-bot App is the bypass actor of the branch rulesets on
   # `dev` and `main`, which is what lets its two direct pushes land; the
-  # checkout keeps its token for them. The token covers this repository and
-  # every hub of the hub set, which hub-set names in its `hubs` output. It
-  # writes contents (the release, its archives, both pushes and the hub tags)
-  # and workflows: the fast-forward of `main` carries every commit of the
-  # release since the last one, and GitHub refuses a push that changes a file
-  # under .github/workflows/ from an App token without that permission.
+  # checkout keeps its token for them. The token covers this repository,
+  # honez, and every hub of the hub set, which hub-set names in its `hubs`
+  # output. It writes contents (the release, its archives, both pushes and
+  # the tags of the release in honez and in the hubs) and workflows: the
+  # fast-forward of `main` carries every commit of the release since the last
+  # one, and GitHub refuses a push that changes a file under
+  # .github/workflows/ from an App token without that permission.
   #
   # A publish that fails is started again with "Re-run failed jobs" while the
   # run's artifacts exist (one day). The re-run finds what the failed attempt
-  # finished (the hub tags, the release published, the notes merged into
-  # `dev`, `main` fast-forwarded) and does only the rest. Past that day, a
-  # publish that failed before the release went live is cut again from a new
-  # run.
+  # finished (the tags of the release, the release published, the notes
+  # merged into `dev`, `main` fast-forwarded) and does only the rest. Past
+  # that day, a publish that failed before the release went live is cut again
+  # from a new run.
   publish:
     needs: [prepare, build, install-test, install-test-macos, hub-set]
     runs-on: runs-on=${{ github.run_id }}/runner=ci-small/spot=false  # custom Peppy AMI
@@ -515,7 +535,7 @@ jobs:
           client-id: ${{ secrets.PEPPY_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PEPPY_RELEASE_BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }},${{ needs.hub-set.outputs.hubs }}
+          repositories: ${{ github.event.repository.name }},honez,${{ needs.hub-set.outputs.hubs }}
           permission-contents: write
           permission-workflows: write
 

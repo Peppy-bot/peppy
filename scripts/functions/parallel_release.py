@@ -4,12 +4,13 @@
 separate runners, so each archive builds natively on a runner of its own
 platform, all three at once, and no stage starts a VM:
 
-- `prepare` (Linux x86_64): the branch check, the docs gate (the docs against
-  the code, and the concepts video against the docs; see
-  release_docs_gate.py), the drafted release notes, and the version they give
-  the release (see release_version.py), whose tag must be new, written to a
-  release plan that every later stage reads. The check of the concepts video
-  runs in the pixi workspace of the video, which has that one platform; with
+- `prepare` (Linux x86_64): the branch check, the honez commit the release is
+  built from (see release_honez.py), the docs gate (the docs against the
+  code, and the concepts video against the docs; see release_docs_gate.py),
+  the drafted release notes, and the version they give the release (see
+  release_version.py), whose tag must be new, written to a release plan that
+  every later stage reads. The check of the concepts video runs in the pixi
+  workspace of the video, which has that one platform; with
   `--skip-video-check` the stage runs on any host.
 - `bindings` (macOS ARM64): the peppylib native bindings for every platform.
 - `apptainer` (Linux): apptainer for the host's architecture.
@@ -17,13 +18,13 @@ platform, all three at once, and no stage starts a VM:
 - `hub-check` (Linux): every hub of the hub set the release recorded, read at
   its commit by the daemon of the host's archive, installed, and its
   repository index checked there (see release_install_check.py).
-- `publish` (Linux): the tag of the release on every hub of the set, a check
-  that the archive of the host, installed, reads the default hubs at that
-  tag, the GitHub release from the three archives, then the notes committed
-  on top of the release commit and merged into `dev`, and `main`
-  fast-forwarded to them. Merges into `dev` since the build go into the next
-  release. A publish started again after a failure does only the steps the
-  failure left undone.
+- `publish` (Linux): the tag of the release on honez and on every hub of the
+  set, a check that the archive of the host, installed, reads the default
+  hubs at that tag, the GitHub release from the three archives, then the
+  notes committed on top of the release commit and merged into `dev`, and
+  `main` fast-forwarded to them. Merges into `dev` since the build go into
+  the next release. A publish started again after a failure does only the
+  steps the failure left undone.
 - `live-check` (any host): peppy.bot and docs.peppy.bot read until they serve
   the published release: install.sh, every archive, and the notes on the
   changelog page (see release_live_check.py).
@@ -105,7 +106,12 @@ from .lima import (
     require_prebuilt_peppylib_so,
 )
 from .release_docs_gate import verify_docs_gate
-from .release_hubs import tag_release_hubs
+from .release_honez import (
+    honez_tag_target,
+    read_merged_honez,
+    require_no_honez_tag_elsewhere,
+)
+from .release_hubs import hub_tag_targets
 from .release_install_check import check_hub_set, check_release_install
 from .release_line import (
     ALIGNED_BRANCH,
@@ -130,6 +136,7 @@ from .release_summary import (
     collect_release_changes,
     generate_release_draft,
 )
+from .release_tags import tag_release
 from .release_version import ReleaseVersion
 from .repo import (
     commit_paths,
@@ -161,10 +168,12 @@ def apptainer_archive_name(arch: str) -> str:
 @dataclass(frozen=True)
 class ReleasePlan:
     """What every stage after `prepare` builds and publishes: the tag, the
-    commit the archives are built from, and the drafted release content."""
+    commit the archives are built from, the commit of honez that the
+    lockfiles of that commit hold, and the drafted release content."""
 
     tag: str
     release_commit: str
+    honez_commit: str
     content: ReleaseContent
 
     def write(self, path: Path) -> None:
@@ -172,6 +181,7 @@ class ReleasePlan:
         payload = {
             "tag": self.tag,
             "release_commit": self.release_commit,
+            "honez_commit": self.honez_commit,
             "title": self.content.title,
             "description": self.content.description,
             "notes": self.content.notes,
@@ -187,14 +197,28 @@ class ReleasePlan:
         if not isinstance(payload, dict):
             raise ReleaseError(f"the release plan {path} is not a JSON object")
         fields: dict[str, str] = {}
-        for name in ("tag", "release_commit", "title", "description", "notes"):
+        for name in (
+            "tag",
+            "release_commit",
+            "honez_commit",
+            "title",
+            "description",
+            "notes",
+        ):
             value = payload.get(name)
             if not isinstance(value, str) or not value.strip():
                 raise ReleaseError(f"the release plan {path} has no usable '{name}'")
             fields[name] = value
+        if not resolve.is_commit(fields["honez_commit"]):
+            raise ReleaseError(
+                f"the release plan {path} names `{fields['honez_commit']}` as "
+                f"the commit of honez, which is no 40-character lowercase hex "
+                f"commit"
+            )
         return cls(
             tag=parse_release_version(fields["tag"]),
             release_commit=fields["release_commit"],
+            honez_commit=fields["honez_commit"],
             content=ReleaseContent(
                 title=fields["title"],
                 description=fields["description"],
@@ -380,7 +404,10 @@ def run_prepare(
     its plan.
 
     The version of the release is the one its drafted notes give it after the
-    latest published release, and its tag must be new.
+    latest published release, and its tag must be new. The release is built
+    from the commit of honez that the lockfiles hold, which `main` of honez
+    must hold, and honez must not carry the tag of the release at another
+    commit: the plan records that commit, which `publish` tags.
     """
     token = validate_release_environment(required_commands=("git", "claude"))
     repo_root = get_repo_root()
@@ -397,6 +424,7 @@ def run_prepare(
     slug = github_repo_slug()
     client = build_github_client(token)
     previous = _latest_release_version(client, slug)
+    honez_commit = read_merged_honez(client, slug.owner, repo_root)
 
     if skip_docs_check:
         console.print(
@@ -424,9 +452,13 @@ def run_prepare(
     draft = _draft_release(previous, release_commit, repo_root)
     tag = draft.version.tag
     _require_unused_tag(tag)
-    ReleasePlan(tag=tag, release_commit=release_commit, content=draft.content).write(
-        plan_path
-    )
+    require_no_honez_tag_elsewhere(client, slug.owner, honez_commit, tag)
+    ReleasePlan(
+        tag=tag,
+        release_commit=release_commit,
+        honez_commit=honez_commit,
+        content=draft.content,
+    ).write(plan_path)
     console.print(f"Wrote the release plan for [bold]{tag}[/bold]: {plan_path}")
 
 
@@ -782,10 +814,10 @@ def _publish_release_unless_published(
     """The published GitHub release of *plan*, published from the archives in
     *archives_dir* unless an earlier attempt already published it.
 
-    Before it publishes, it tags every hub of *hub_set* and checks that the
-    installed archive reads the default hubs at that tag; a failure in either
-    publishes nothing. A release already published skips both: its hubs were
-    tagged and checked before it went live.
+    Before it publishes, it tags honez and every hub of *hub_set*, and checks
+    that the installed archive reads the default hubs at that tag; a failure
+    in either publishes nothing. A release already published skips both: its
+    honez and its hubs were tagged and checked before it went live.
 
     Notes committed on `dev` without a published release are refused: only a
     publish commits them, and only once the release they describe is live.
@@ -794,8 +826,8 @@ def _publish_release_unless_published(
     if release is not None:
         console.print(
             f"[yellow]{plan.tag} is already published ({release.html_url}); "
-            f"its hubs are not tagged again and its archives are not uploaded "
-            f"again.[/yellow]",
+            f"its honez and its hubs are not tagged again and its archives are "
+            f"not uploaded again.[/yellow]",
             soft_wrap=True,
         )
         return release
@@ -812,7 +844,14 @@ def _publish_release_unless_published(
     verify_all_releases(dist_dir, ships_other_platform=True)
     console.print("[green]All release archives verified successfully.[/green]")
     install_archive = _host_archive(artifacts)
-    tag_release_hubs(client, slug.owner, hub_set, plan.tag)
+    tag_release(
+        client,
+        [
+            honez_tag_target(slug.owner, plan.honez_commit),
+            *hub_tag_targets(slug.owner, hub_set),
+        ],
+        plan.tag,
+    )
     check_release_install(install_archive)
     draft = _create_draft_release(client, slug, plan)
     return _upload_archives_and_publish(client, slug, draft, artifacts)
@@ -1005,11 +1044,11 @@ def run_publish(*, plan_path: Path, archives_dir: Path, hub_set_path: Path) -> N
        `origin/main` must be able to fast-forward to its notes commit. `dev`
        may have taken merges since the build: the release is the plan's commit
        all the same. A failed check stops the stage before it writes anything,
-       a hub tag included.
-    2. The tag of the release, `peppy-release/<tag>`, is put on every hub of
-       the hub set at the commit the set records (`tag_release_hubs`). A tag
-       already there at that commit stays; one at another commit stops the
-       stage.
+       a tag of the release included.
+    2. The tag of the release, `peppy-release/<tag>`, is put on honez at the
+       commit the plan records, and on every hub of the hub set at the commit
+       the set records (`tag_release`). A tag already there at that commit
+       stays; one at another commit stops the stage before it tags anything.
     3. The archive of this host's platform, the x86_64 Linux one on the
        publish job's runner, is installed and must read every default hub at
        that tag (`check_release_install`).
@@ -1024,8 +1063,10 @@ def run_publish(*, plan_path: Path, archives_dir: Path, hub_set_path: Path) -> N
 
     Steps 2 to 4 are skipped when a published release of the tag exists and
     its tag points at the plan's commit. A failure in step 1, 2 or 3 publishes
-    nothing; a hub tag without a published binary is read by no peppy, and a
-    new run of the same version tests that hub at the tagged commit.
+    nothing; a tag of the release without a published binary is read by no
+    peppy. A new run of the same version tests a hub at the commit its tag
+    names, and stops in `prepare` while the lockfiles hold another commit of
+    honez than its tag names.
 
     A publish that fails is started again with "Re-run failed jobs" while the
     run's artifacts exist, and the steps the failed attempt finished are then
@@ -1238,7 +1279,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     publish = stages.add_parser(
         "publish",
-        help="Tag the hubs, check the install, and publish the release.",
+        help="Tag honez and the hubs, check the install, and publish the release.",
     )
     publish.add_argument("--plan", required=True, type=Path, help="The release plan.")
     publish.add_argument(

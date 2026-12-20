@@ -1182,6 +1182,34 @@ fn embed_ruff_binary() {
     build_helpers::write_if_changed(&generated, content.as_bytes());
 }
 
+/// Gives the crate the honez that this build of peppy is built with: the
+/// repository and the commit that the lockfiles of the workspaces that build
+/// pmi from its path hold. The build script of pmi builds honezd from the same
+/// commit, so the honez that the generator gives a node is the one of its
+/// daemon.
+fn embed_honez_source() {
+    let pmi_dir = build_helpers::peppy_shared_dir().join("peppy-messaging-interface");
+    let lockfiles = build_helpers::lockfiles_building_path_package(&pmi_dir, "pmi");
+    for lockfile in &lockfiles {
+        println!("cargo::rerun-if-changed={}", lockfile.path.display());
+    }
+    let honez =
+        build_helpers::agreed_locked_git_commit(&lockfiles, "honez").unwrap_or_else(|err| {
+            panic!(
+                "Cannot tell the honez of the nodes from the `honez` package of the lockfiles of \
+                 the workspaces that build pmi from {}: {err}. Each of these lockfiles holds one \
+                 commit of honez, the same one: run `cargo update -p honez` in each workspace \
+                 that holds a different one.",
+                pmi_dir.display()
+            )
+        });
+    println!(
+        "cargo::rustc-env=PEPPY_HONEZ_REPOSITORY={}",
+        honez.repository
+    );
+    println!("cargo::rustc-env=PEPPY_HONEZ_COMMIT={}", honez.commit);
+}
+
 fn main() {
     // Single source of truth for the shared crate sources generator embeds: the
     // `peppy-shared` dir located via build-helpers. The rust-embed
@@ -1191,6 +1219,7 @@ fn main() {
         "cargo::rustc-env=PEPPY_SHARED_DIR={}",
         build_helpers::peppy_shared_dir().display()
     );
+    embed_honez_source();
 
     ruff_build::run();
     embed_ruff_binary();

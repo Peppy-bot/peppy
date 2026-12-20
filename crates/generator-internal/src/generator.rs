@@ -48,6 +48,9 @@ use types::{DeploymentInterface, LanguageGenerator};
 ///   the `peppygen` and `peppylib` path dependencies (overwriting any stale paths), and the
 ///   `peppy-codec` path dependency when the manifest sets `execution.codec_api: true` (removing
 ///   it otherwise);
+/// - **(Rust only, release build)** names the honez tag of the vendored crates in the node's own
+///   `node_dir/Cargo.lock`, when it holds the honez commit of this peppy (see
+///   `rust::name_released_honez_in_lockfile`);
 /// - **(Rust only)** deploys five vendored crates (`peppylib`, `peppy-messaging-interface`,
 ///   `config`, `core-node-api`, `build-helpers`) into `node_dir/.peppy/libs/` (a sibling of
 ///   `peppygen`), and the two crates of the codec API (`peppy-codec`, `peppy-mcp-catalog`)
@@ -134,6 +137,7 @@ pub fn generate_peppygen_lib(
             )?;
             // Create or update the node's Cargo.toml with peppygen dependency
             ensure_node_cargo_toml(node_dir, node_config.manifest.name.as_str(), codec_api)?;
+            rust::name_released_honez_in_lockfile(node_dir)?;
         }
         PeppygenLanguage::Python => {
             let mut python_generator = PythonGenerator::new();
