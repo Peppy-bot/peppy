@@ -698,3 +698,46 @@ async fn list_gives_the_launch_copies_of_the_scope_as_join_goals() {
         "{listing}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn list_surfaces_optional_capabilities_json_per_option() {
+    let caps = json!({
+        "locomotion": { "kind": "fixed", "mount": "table_clamped" },
+        "arms": [{ "name": "arm", "dof": 5, "has_gripper": true }],
+        "sensors": [],
+    });
+    let scope = json!({
+        "max_copies": 2,
+        "options": [
+            {
+                "option": "with_caps",
+                "model": "m1",
+                "description": "An option with capabilities.",
+                "capabilities": caps,
+            },
+            {
+                "option": "without_caps",
+                "model": "m2",
+                "description": "An option without capabilities.",
+            },
+        ],
+    });
+    let mesh = mesh_of(active_launch_with_daemon_targets(
+        MANAGER,
+        &[("stack", DaemonInterface::RobotMembership, scope)],
+    ))
+    .await;
+    let listing = list(&mesh).await;
+    let options = listing["options"].as_array().expect("options array");
+    assert_eq!(options.len(), 2);
+    let raw = options[0]["capabilities_json"]
+        .as_str()
+        .expect("capabilities_json returned for option with capabilities");
+    let parsed: Value = serde_json::from_str(raw).expect("valid JSON");
+    assert_eq!(parsed, caps);
+    assert!(
+        options[1].get("capabilities_json").is_none(),
+        "capabilities_json omitted when absent: {}",
+        options[1]
+    );
+}

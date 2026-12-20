@@ -21,7 +21,8 @@ use std::sync::LazyLock;
 
 use robot_leases::RobotLeasesScope;
 pub use robot_membership::{
-    Description, MAX_DESCRIPTION_CHARS, MAX_FEATURES, PlacedFeature, RobotMembershipMember,
+    CapabilitiesJson, Description, MAX_CAPABILITIES_BYTES, MAX_CAPABILITIES_DEPTH,
+    MAX_DESCRIPTION_CHARS, MAX_FEATURES, PlacedFeature, RobotMembershipMember,
     RobotMembershipScope, ScopedFeature, ScopedOption,
 };
 

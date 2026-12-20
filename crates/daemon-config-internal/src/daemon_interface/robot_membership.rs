@@ -65,6 +65,88 @@ pub const MAX_DESCRIPTION_CHARS: usize = 200;
 /// feature sets of each option.
 pub const MAX_FEATURES: usize = 6;
 
+/// The most bytes a serialized `capabilities` JSON object holds.
+pub const MAX_CAPABILITIES_BYTES: usize = 16 * 1024;
+
+/// The deepest nesting of objects and arrays a `capabilities` JSON object holds.
+pub const MAX_CAPABILITIES_DEPTH: usize = 8;
+
+/// Validated compact JSON text of an option's `capabilities` object: a
+/// non-empty JSON object within [`MAX_CAPABILITIES_DEPTH`] container nesting
+/// levels and [`MAX_CAPABILITIES_BYTES`] serialized bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilitiesJson(String);
+
+impl CapabilitiesJson {
+    fn new(value: &Value, option: &Name) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err(format!(
+                "`capabilities` of option `{option}` must be a JSON object"
+            ));
+        };
+        if object.is_empty() {
+            return Err(format!(
+                "`capabilities` of option `{option}` is empty; leave `capabilities` out for an \
+                 option with none"
+            ));
+        }
+        check_depth(value, 0, option)?;
+        let serialized = serde_json::to_string(value).map_err(|error| {
+            format!("`capabilities` of option `{option}` does not serialize: {error}")
+        })?;
+        if serialized.len() > MAX_CAPABILITIES_BYTES {
+            return Err(format!(
+                "`capabilities` of option `{option}` is at most {MAX_CAPABILITIES_BYTES} bytes \
+                 when serialized, and this one is {} bytes",
+                serialized.len()
+            ));
+        }
+        Ok(Self(serialized))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn check_depth(value: &Value, depth: usize, option: &Name) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            let next = depth + 1;
+            if next > MAX_CAPABILITIES_DEPTH {
+                return Err(format!(
+                    "`capabilities` of option `{option}` is nested deeper than \
+                     {MAX_CAPABILITIES_DEPTH} levels"
+                ));
+            }
+            for child in map.values() {
+                check_depth(child, next, option)?;
+            }
+        }
+        Value::Array(items) => {
+            let next = depth + 1;
+            if next > MAX_CAPABILITIES_DEPTH {
+                return Err(format!(
+                    "`capabilities` of option `{option}` is nested deeper than \
+                     {MAX_CAPABILITIES_DEPTH} levels"
+                ));
+            }
+            for child in items {
+                check_depth(child, next, option)?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    Ok(())
+}
+
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// One line for the model about an option or a feature: not blank, one
 /// line, at most [`MAX_DESCRIPTION_CHARS`] characters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +201,7 @@ pub struct ScopedOption {
     model: Name,
     description: Description,
     features: Vec<ScopedFeature>,
+    capabilities_json: Option<CapabilitiesJson>,
 }
 
 /// One feature of a scoped option: a name, the one option of one own axis
@@ -157,6 +240,8 @@ struct RawScopedOption {
     description: String,
     #[serde(default)]
     features: Option<Vec<RawScopedFeature>>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    capabilities: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -263,11 +348,17 @@ impl TryFrom<RawScopedOption> for ScopedOption {
                 }
             }
         }
+        let capabilities_json = raw
+            .capabilities
+            .as_ref()
+            .map(|value| CapabilitiesJson::new(value, &option))
+            .transpose()?;
         Ok(Self {
             option,
             model: raw.model,
             description,
             features,
+            capabilities_json,
         })
     }
 }
@@ -291,6 +382,13 @@ impl ScopedOption {
     /// The features a copy of the option may hold, in the scope's order.
     pub fn features(&self) -> &[ScopedFeature] {
         &self.features
+    }
+
+    /// Compact JSON text of the option's `capabilities` object, if declared.
+    pub fn capabilities_json(&self) -> Option<&str> {
+        self.capabilities_json
+            .as_ref()
+            .map(CapabilitiesJson::as_str)
     }
 
     /// The feature named `name`, if the option offers it.

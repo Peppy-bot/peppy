@@ -37,6 +37,7 @@
                 },
               },
               kind: { $type: "string", $enum: ["simulated", "physical"], $description: "simulated when every instance that the option and its features can bring reads the clock of a simulation, else physical." },
+              capabilities_json: { $type: "string", $optional: true, $description: "JSON object of capability metadata the scope gives the option; absent when the scope gives none." },
             },
           },
           core_nodes: { $type: "array", $items: "string", $description: "This machine and every live daemon of the same workspace or project, each once, in name order, read on every call." },

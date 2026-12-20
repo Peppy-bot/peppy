@@ -143,6 +143,8 @@ struct ListedOption {
     description: String,
     features: Vec<ListedFeature>,
     kind: RobotKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities_json: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -250,6 +252,7 @@ pub(super) async fn answer(
                     })
                     .collect(),
                 kind: kind_of(entry.option().as_str()),
+                capabilities_json: entry.capabilities_json().map(str::to_owned),
             })
             .collect(),
         core_nodes: machines,
