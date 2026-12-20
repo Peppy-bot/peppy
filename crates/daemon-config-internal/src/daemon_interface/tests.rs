@@ -943,3 +943,100 @@ fn the_runtime_validator_refuses_input_outside_the_narrowed_schema() {
         );
     }
 }
+
+#[test]
+fn a_scoped_option_accepts_a_bounded_capabilities_object_and_refuses_invalid_ones() {
+    let valid = json!({
+        "max_copies": 4,
+        "options": [
+            {
+                "option": "openarm_sim",
+                "model": "openarm_v2",
+                "description": "A simulated arm robot",
+                "capabilities": {
+                    "locomotion": { "kind": "fixed", "mount": "floor_standing" },
+                    "arms": [{ "name": "left_arm", "dof": 7, "has_gripper": true }],
+                    "sensors": [],
+                },
+            },
+            {
+                "option": "so101_sim",
+                "model": "so101",
+                "description": "A tabletop arm robot",
+            },
+        ],
+    });
+    let parsed = scope(&valid).expect("valid capabilities object parses");
+    let caps_json = parsed
+        .option("openarm_sim")
+        .unwrap()
+        .capabilities_json()
+        .expect("capabilities_json is present")
+        .as_str();
+    let decoded: serde_json::Value = serde_json::from_str(caps_json).expect("valid JSON");
+    assert_eq!(decoded["locomotion"]["kind"], "fixed");
+    assert_eq!(decoded["arms"][0]["dof"], 7);
+    assert_eq!(
+        parsed.option("so101_sim").unwrap().capabilities_json(),
+        None
+    );
+
+    let with_caps = |capabilities: serde_json::Value| {
+        json!({
+            "max_copies": 2,
+            "options": [{
+                "option": "opt",
+                "model": "mod_a",
+                "description": "An option.",
+                "capabilities": capabilities,
+            }],
+        })
+    };
+
+    for non_object in [
+        json!(null),
+        json!(true),
+        json!(42),
+        json!("fixed"),
+        json!(["a"]),
+    ] {
+        let error = scope(&with_caps(non_object.clone())).unwrap_err();
+        assert!(
+            error.contains("`capabilities` of option `opt` must be a JSON object"),
+            "{non_object}: {error}"
+        );
+    }
+
+    let empty_err = scope(&with_caps(json!({}))).unwrap_err();
+    assert!(
+        empty_err.contains("`capabilities` of option `opt` is empty"),
+        "{empty_err}"
+    );
+
+    let mut exact = json!({ "leaf": 1 });
+    for _ in 1..MAX_CAPABILITIES_DEPTH {
+        exact = json!({ "nested": exact });
+    }
+    scope(&with_caps(exact)).expect("exact depth bound parses");
+
+    let mut deep_obj = json!({});
+    for _ in 0..MAX_CAPABILITIES_DEPTH {
+        deep_obj = json!({ "nested": deep_obj });
+    }
+    let depth_err = scope(&with_caps(deep_obj)).unwrap_err();
+    assert!(depth_err.contains("nested deeper than"), "{depth_err}");
+
+    let mut deep_arr = json!([]);
+    for _ in 1..MAX_CAPABILITIES_DEPTH {
+        deep_arr = json!([deep_arr]);
+    }
+    let arr_depth_err = scope(&with_caps(json!({ "nested": deep_arr }))).unwrap_err();
+    assert!(
+        arr_depth_err.contains("nested deeper than"),
+        "{arr_depth_err}"
+    );
+
+    let oversized = json!({ "blob": "x".repeat(MAX_CAPABILITIES_BYTES) });
+    let size_err = scope(&with_caps(oversized)).unwrap_err();
+    assert!(size_err.contains("when serialized"), "{size_err}");
+}

@@ -135,9 +135,10 @@ pub mod launcher {
 // scope type, schema narrowing and launch checks.
 pub mod daemon_interface {
     pub use crate::internal::daemon_interface::{
-        DaemonInterface, DaemonScope, Description, MAX_DESCRIPTION_CHARS, MAX_FEATURES,
-        PlacedFeature, RobotMembershipMember, RobotMembershipScope, ScopedFeature, ScopedOption,
-        TargetScope, UnservedInterface, served_interfaces, served_targets,
+        CapabilitiesJson, DaemonInterface, DaemonScope, Description, MAX_CAPABILITIES_BYTES,
+        MAX_CAPABILITIES_DEPTH, MAX_DESCRIPTION_CHARS, MAX_FEATURES, PlacedFeature,
+        RobotMembershipMember, RobotMembershipScope, ScopedFeature, ScopedOption, TargetScope,
+        UnservedInterface, served_interfaces, served_targets,
     };
 
     /// `robot_leases:v1`: its members, its scope and its messages.
