@@ -385,10 +385,8 @@ impl ScopedOption {
     }
 
     /// Compact JSON text of the option's `capabilities` object, if declared.
-    pub fn capabilities_json(&self) -> Option<&str> {
-        self.capabilities_json
-            .as_ref()
-            .map(CapabilitiesJson::as_str)
+    pub fn capabilities_json(&self) -> Option<&CapabilitiesJson> {
+        self.capabilities_json.as_ref()
     }
 
     /// The feature named `name`, if the option offers it.

@@ -252,7 +252,9 @@ pub(super) async fn answer(
                     })
                     .collect(),
                 kind: kind_of(entry.option().as_str()),
-                capabilities_json: entry.capabilities_json().map(str::to_owned),
+                capabilities_json: entry
+                    .capabilities_json()
+                    .map(|json| json.as_str().to_owned()),
             })
             .collect(),
         core_nodes: machines,

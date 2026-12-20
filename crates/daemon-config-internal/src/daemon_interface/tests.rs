@@ -971,7 +971,8 @@ fn a_scoped_option_accepts_a_bounded_capabilities_object_and_refuses_invalid_one
         .option("openarm_sim")
         .unwrap()
         .capabilities_json()
-        .expect("capabilities_json is present");
+        .expect("capabilities_json is present")
+        .as_str();
     let decoded: serde_json::Value = serde_json::from_str(caps_json).expect("valid JSON");
     assert_eq!(decoded["locomotion"]["kind"], "fixed");
     assert_eq!(decoded["arms"][0]["dof"], 7);
