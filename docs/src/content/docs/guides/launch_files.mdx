@@ -408,8 +408,8 @@ Effective environment per start mode:
 
 | How the instance starts | Environment it receives |
 |---|---|
-| `peppy stack launch` (coordinator) | Runtime environment of the coordinator's daemon + the `env_from_launch` values that the launch holds + `env_vars`. A missing `required` variable refuses the launch. |
-| `peppy stack join` (coordinator) | The same, with the values that the launch of the stack kept. The shell that joins gives nothing. A missing `required` variable refuses the join. |
+| `peppy stack launch` (coordinator) | Runtime environment of the coordinator's daemon + the `env_from_launch` values that the launch holds + `env_vars` + each `optional` launch variable that the launch leaves out and that the coordinator's daemon holds under `launch_variables_from_environment`. A missing `required` variable refuses the launch. |
+| `peppy stack join` (coordinator) | The same, with the values that the launch of the stack kept and those that the coordinator's daemon holds. The shell that joins gives nothing. A missing `required` variable refuses the join. |
 | Join via `robot_membership:v1` (MCP / API) | The same as `peppy stack join`. |
 | Any remote peer | Runtime environment of the peer's daemon + `env_vars` + each `optional` launch variable that the peer's daemon holds under `launch_variables_from_environment`. No value of the launch: an instance with a `required` one cannot run on a peer, and an `optional` one that the peer's daemon does not hold stays absent. |
 | `peppy node run` | Runtime environment of the daemon + the filtered environment of the shell that runs the command. |

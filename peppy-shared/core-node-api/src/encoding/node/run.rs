@@ -1786,6 +1786,7 @@ mod tests {
         )))
         .with_planned_observations(observed("alpha"));
         goal.env_vars = vec![("SPEED".to_owned(), "3".to_owned())];
+        goal.launch_variables = vec!["GEMINI_API_KEY".to_owned()];
         goal.lifecycle_watchers = vec!["cn-b".to_owned()];
         goal.requested_pairs = BTreeMap::from([(
             "controller".to_owned(),
@@ -1798,6 +1799,7 @@ mod tests {
         assert_eq!(respawn.instance_plan.slot_bindings, bound("bravo"));
         assert_eq!(respawn.planned_observations, observed("bravo"));
         assert_eq!(respawn.lifecycle_watchers, ["cn-c"]);
+        assert_eq!(respawn.launch_variables, ["GEMINI_API_KEY"]);
         assert!(respawn.requested_pairs.is_empty());
         assert!(respawn.covered_pairs.is_empty());
         assert!(respawn.vacant_pairs.is_empty());
