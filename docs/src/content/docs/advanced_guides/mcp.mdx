@@ -161,7 +161,7 @@ Every MCP server automatically gets a `robot_leases:v1` slot (named `fleet` unle
 
 **`robot_membership:v1` members:**
 
-- **`list` (service, no request)**: Returns `options` (allowed `{ option, model, description, features, kind }`), `core_nodes` (all live federated daemons), `this_core_node`, active `copies` (`{ name, option, core_node, features, running }`), `max_copies`, active `change` (`{ action, name, option }` while a join/remove is in flight), `launcher`, and `launch_copies` (initial copies started by the launch).
+- **`list` (service, no request)**: Returns `options` (allowed `{ option, model, description, features, kind, capabilities_json }`, where `capabilities_json` is the compact JSON text of an option's declared `capabilities` and is present only when the option declares one), `core_nodes` (all live federated daemons), `this_core_node`, active `copies` (`{ name, option, core_node, features, running }`), `max_copies`, active `change` (`{ action, name, option }` while a join/remove is in flight), `launcher`, and `launch_copies` (initial copies started by the launch).
 - **`join` (action)**: Request `{ name, option, core_node, features: [{ feature, core_node }] }`. Streams `{ step, line }` feedback (`launch`, `add`, `build`, `run`) and completes with an empty result (or fails with a failure kind, reason, and log paths). Equivalent to `peppy stack join OPTION:NAME@CORE_NODE --with ...`.
 - **`remove` (action)**: Request `{ name }`. Streams `{ step, line }` feedback as instances stop and completes with an empty result. Equivalent to `peppy stack remove NAME`.
 
@@ -173,7 +173,7 @@ The launcher configures each daemon target's permissions in [`daemon_scopes`](/g
 
 <Code code={frameworkControlsLauncher} lang="json5" title="launchers/mcp_framework_controls.json5" />
 
-- **`options`**: Non-empty list of unique copy-axis options, each with `model` (model ID, e.g. `openarm_v2`), `description` (up to 200 chars), and optional `features` (1 to 6 items; `features: []` is refused; unique names and unique axes per option; each maps `feature` -> `{ axis, option, description }`).
+- **`options`**: Non-empty list of unique copy-axis options, each with `model` (model ID, e.g. `openarm_v2`), `description` (up to 200 chars), optional `features` (1 to 6 items; `features: []` is refused; unique names and unique axes per option; each maps `feature` -> `{ axis, option, description }`), and optional `capabilities` (a non-empty JSON object of capability metadata, at most 16 KB serialized and nested at most 8 levels).
 - **`max_copies`**: Integer `1` to `65535` capping concurrent copies of these options.
 
 At launch and during [`peppy stack resolve`](/guides/launch_files/#auditing-a-composed-launch), Peppy validates the scope in three gated stages:
