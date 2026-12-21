@@ -6,6 +6,7 @@
 use crate::{Error, Result};
 use config::node::PeppygenLanguage;
 use core_node_api::FORBIDDEN_ENV_KEYS;
+use daemon_config::launcher::LaunchValues;
 use std::sync::LazyLock;
 
 pub(crate) const PEPPY_APPTAINER_BIN_ENV_VAR: &str = "PEPPY_APPTAINER_BIN";
@@ -47,6 +48,22 @@ pub(crate) fn validate_goal_env_vars(
         result.push((trimmed.to_string(), value.clone()));
     }
     Ok(result)
+}
+
+/// Adds to `env_vars` the value that `held`, the launch variables of this
+/// daemon, gives for each of `launch_variables`, the names a goal says its
+/// instance takes, that `env_vars` leaves out. A value the goal gives wins,
+/// and a name the instance does not take reaches nothing.
+pub(crate) fn add_held_launch_values(
+    env_vars: &mut Vec<(String, String)>,
+    launch_variables: &[String],
+    held: &LaunchValues,
+) {
+    for name in launch_variables {
+        if let Some(value) = held.value_of(name) {
+            push_env_if_missing(env_vars, name, value.to_owned());
+        }
+    }
 }
 
 static SCCACHE_AVAILABLE: LazyLock<bool> = LazyLock::new(|| {

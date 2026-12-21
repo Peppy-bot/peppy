@@ -16,6 +16,26 @@ use tokio::sync::{Mutex, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+/// The values of the launch variables `launch_variables_from_environment`
+/// names, read once from the environment of the daemon. Each one it gives no
+/// usable value of is logged by name, never with a value.
+fn held_launch_values(
+    peppy_config: &daemon_config::peppy_config::PeppyConfig,
+) -> daemon_config::launcher::LaunchValues {
+    let (values, unheld) = daemon_config::launcher::LaunchValues::held(
+        &peppy_config.launch_variables_from_environment,
+        |name| std::env::var(name).ok(),
+    );
+    for variable in unheld {
+        warn!(
+            "launch_variables_from_environment names `{variable}`, and the environment of the \
+             daemon does not hold it, or holds it empty or with characters that a node cannot \
+             receive: no instance gets it from this daemon"
+        );
+    }
+    values
+}
+
 /// How long an instance may answer no health check before the daemon kills
 /// it, under a policy that restarts after a failure.
 const KILL_AFTER_UNANSWERED: Duration = Duration::from_mins(1);
@@ -192,6 +212,7 @@ impl CoreNodeRunner {
         // The publishers select on this token; the runner cancels it at the
         // start of shutdown so they stop before the session is closed.
         let shutdown_token = CancellationToken::new();
+        let held_launch_values = held_launch_values(&peppy_config);
         let core_node = CoreNode::new(CoreNodeConfig {
             messenger: Arc::clone(&messenger),
             node_name: core_node_name,
@@ -204,6 +225,7 @@ impl CoreNodeRunner {
             shutdown_token: shutdown_token.clone(),
             log_exporter: log_export.exporter(),
             machine_certificate,
+            held_launch_values,
         });
         Self {
             core_node,

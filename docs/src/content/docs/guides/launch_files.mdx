@@ -391,7 +391,7 @@ With optional inputs, these failures move from the launch check to the node: a m
 - **A join adds nothing**: A join sends no environment. A `peppy stack join` from a shell that holds another key, another endpoint, or no key gives its instances exactly the values that a `stack.join` through `robot_membership:v1` gives them: those of the launch. To change a value, launch the stack again.
 - **A new launch starts fresh**: `peppy stack reset`, a launch that replaces the stack, and a daemon stop discard the snapshot. A new launch keeps the values of its own shell and none of the previous stack.
 - **Isolated to the instances that name it**: A launch variable reaches only the process of the instances that name it. Other instances and the add and build steps never receive it, even on the coordinator.
-- **Coordinator only**: Launch variables never leave the machine where you ran `peppy stack launch`, so an instance on a remote peer gets none. Placing an instance with a `required` variable on a peer is refused. An instance whose variables are all `optional` starts on a peer without them, and takes its inputs there from its `env_vars` or from files of that machine.
+- **Coordinator only**: Launch variables never leave the machine where you ran `peppy stack launch`, so an instance on a remote peer gets none of their values. Placing an instance with a `required` variable on a peer is refused. An instance whose variables are all `optional` starts on a peer with the ones that the peer's daemon holds under [`launch_variables_from_environment`](/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds), and without the others.
 - **Never logged**: Values never appear in logs, feedback lines, errors, `peppy stack list`, fleet listings, MCP responses, data root files, or process command lines (on macOS, container env vars are passed over stdin to Apptainer inside Lima). A message names the variable, never its value.
 
 To change the launch variables of an instance defined in a shared fragment, use a [`set_env_from_launch`](#adjustments) adjustment. It replaces the whole declaration of its target:
@@ -411,7 +411,7 @@ Effective environment per start mode:
 | `peppy stack launch` (coordinator) | Runtime environment of the coordinator's daemon + the `env_from_launch` values that the launch holds + `env_vars`. A missing `required` variable refuses the launch. |
 | `peppy stack join` (coordinator) | The same, with the values that the launch of the stack kept. The shell that joins gives nothing. A missing `required` variable refuses the join. |
 | Join via `robot_membership:v1` (MCP / API) | The same as `peppy stack join`. |
-| Any remote peer | Runtime environment of the peer's daemon + `env_vars`. No launch variable: an instance with a `required` one cannot run on a peer, and `optional` ones stay absent. |
+| Any remote peer | Runtime environment of the peer's daemon + `env_vars` + each `optional` launch variable that the peer's daemon holds under `launch_variables_from_environment`. No value of the launch: an instance with a `required` one cannot run on a peer, and an `optional` one that the peer's daemon does not hold stays absent. |
 | `peppy node run` | Runtime environment of the daemon + the filtered environment of the shell that runs the command. |
 | Add and build steps | Runtime environment of the daemon + the build variables that Peppy sets. |
 

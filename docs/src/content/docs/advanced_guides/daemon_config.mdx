@@ -5,7 +5,7 @@ sidebar:
   order: 11
 ---
 
-By default, the Peppy daemon reads one global configuration file, `~/.peppy/conf/peppy_config.json5`. It sets the daemon's core-node name, selects either a Peppy-managed or operator-run Honez router, controls the managed router's messaging behavior, defines the grace periods that govern node lifecycle, can name a PyPI mirror for Python builds, can name the OCI repository that container nodes are published to, and can name an OpenTelemetry endpoint the daemon exports its log files to. The daemon applies it to its own core-node session and to every node it spawns. The same file also records the backend resource-server URL the `peppy platform` commands talk to; that block is read by the CLI, not the daemon. [`PEPPY_CONFIG`](#override-with-peppy_config) can supply a read-only alternative source.
+By default, the Peppy daemon reads one global configuration file, `~/.peppy/conf/peppy_config.json5`. It sets the daemon's core-node name, selects either a Peppy-managed or operator-run Honez router, controls the managed router's messaging behavior, defines the grace periods that govern node lifecycle, can name a PyPI mirror for Python builds, can name the OCI repository that container nodes are published to, can name an OpenTelemetry endpoint the daemon exports its log files to, and can name launch variables the daemon gives its nodes from its own environment. The daemon applies it to its own core-node session and to every node it spawns. The same file also records the backend resource-server URL the `peppy platform` commands talk to; that block is read by the CLI, not the daemon. [`PEPPY_CONFIG`](#override-with-peppy_config) can supply a read-only alternative source.
 
 :::note
 The daemon reads its settings (`core_node_name`, `honez`, `lifecycle`, `pypi_mirror`, `publish_repository`, `otlp_endpoint`, `otlp_min_severity`) from the active source **once, at daemon startup**. Editing them has no effect on a running stack; restart the daemon (`peppy service serve`, or `systemctl restart` your service) to apply changes. The `resource_servers` block in the active source is read fresh by each `peppy platform` command, so an edit there takes effect on the next one without a daemon restart.
@@ -135,6 +135,14 @@ PEPPY_CONFIG="$(cat ./deploy/peppy_config.json5)" peppy service serve
   // "/etc/peppy/machine.crt", private_key: "/etc/peppy/machine.key" }.
   machine_certificate: null,
 
+  // Launch variables this daemon gives the instances it runs, by name, from its
+  // own environment at start, or [] for none. An instance gets the value of
+  // each one that it takes and that its launch does not give it, so a node
+  // on a machine other than the coordinator can still get its key. Nothing
+  // else of the daemon's environment reaches a node. Example:
+  // ["GEMINI_API_KEY"].
+  launch_variables_from_environment: [],
+
   // Backend resource-server URL the `peppy platform` commands talk to. Baked in
   // at compile time (the dev backend in debug builds, prod in release);
   // --api-url / PEPPY_API_URL override it at runtime.
@@ -263,6 +271,18 @@ All paths must be absolute:
 
 Unreadable or invalid certificates prevent the daemon from starting. Leaving `machine_certificate` as `null` uses the platform enrollment certificate (an unenrolled daemon with `null` refuses all remote daemon calls).
 
+## `launch_variables_from_environment`: launch variables this daemon holds
+
+The [launch variables](/guides/launch_files/#env_from_launch-optional) of a stack stay on the coordinator, so an instance placed on a peer gets none of them. A daemon can hold its own values instead: list their names here, and set them in the environment of the daemon itself, such as the environment of its service or container.
+
+```json5
+launch_variables_from_environment: ["GEMINI_API_KEY"],
+```
+
+The daemon reads each named variable once, when it starts. An instance that this daemon runs gets the value of each launch variable that it takes in `env_from_launch` and that its launch does not give it. A value of the launch wins on the coordinator. Nothing else of the daemon's environment reaches a node: not a variable that this list leaves out, and not a held variable that the instance does not name. The add and build steps get none.
+
+Each name must be a valid launch variable name, or the daemon does not start. A named variable that the daemon's environment does not hold, or holds empty or with characters that a node cannot receive, is logged by name when the daemon starts, and no instance gets it from this daemon. An instance that requires a launch variable still runs on the coordinator only.
+
 ## `lifecycle`: grace periods
 
 The `lifecycle` block tunes the two windows Peppy uses to guarantee that no node outlives the daemon. The full mechanics are described in [Daemon shutdown and orphan prevention](/guides/node_stack/#daemon-shutdown-and-orphan-prevention).
@@ -326,6 +346,7 @@ The URL is resolved in precedence order: `--api-url`, then `PEPPY_API_URL`, then
 | `honez.managed.subscriber_buffers.high_throughput_buffer_size` | `1024` | `> 0` | Local Peppy subscriber queue capacity (messages) for high-throughput-QoS topics such as sensor-data streams. |
 | `honez.external.endpoint` | No default | Required inside `external`; `tcp/<dial-host>:<port>`; no wildcard host | Network endpoint of the operator-run router. Peppy dials it without changing its federation or managing its lifecycle. |
 | `machine_certificate` | `null` (the platform certificate of an enrolled machine) | `null`, or a block of the absolute paths `trust_anchor`, `certificate` and `private_key` | The certificate of this machine from a CA of the operator, which proves the calls of this machine to the daemons of the other machines and gives the CA that the daemon checks their calls against. |
+| `launch_variables_from_environment` | `[]` (none) | A list of launch variable names | Launch variables this daemon reads from its own environment at start and gives each instance it runs that takes one and gets no value of it from its launch. |
 | `lifecycle.daemon_grace_secs` | `180` | `>= 30` | Seconds without a daemon heartbeat before a spawned node self-terminates (unclean daemon death only). |
 | `lifecycle.shutdown_grace_secs` | `5` | `>= 1` | Seconds a clean shutdown and `peppy node stop` wait for cooperative exit (plus a fixed runtime-teardown allowance) before force-killing. |
 | `pypi_mirror` | `null` (PyPI) | `null`, or an `https` URL whose path ends with `packages/`, with no credentials, query, or fragment | Packages base URL of the PyPI mirror Python builds download the PyPI files of their `uv.lock` from; a file the mirror does not have comes from PyPI. |

@@ -27,10 +27,12 @@ use std::collections::{BTreeMap, HashMap};
 /// instance does not name does not reach it, and neither does a variable
 /// that no instance names.
 ///
-/// An instance placed on a peer takes no launch variable: the values stay on
-/// the coordinator. A launch and a join refuse to place an instance that
-/// requires a launch variable there, and an instance that takes optional
-/// variables alone starts there without them.
+/// An instance placed on a peer takes no value of the launch: the values stay
+/// on the coordinator. A launch and a join refuse to place an instance that
+/// requires a launch variable there. An instance that takes optional
+/// variables alone starts there with the value of each one that the daemon
+/// of the peer holds under `launch_variables_from_environment`
+/// ([`launch_variable_names`]), and without the others.
 ///
 /// A launcher never gives one key in both `env_from_launch` and `env_vars`,
 /// so each key appears once. The launch variables come in name order, then
@@ -55,6 +57,17 @@ fn instance_environment(
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         )
+        .collect()
+}
+
+/// The names of the launch variables `instance` takes, in name order: the
+/// daemon that starts it fills each one that its goal leaves out from the
+/// values that daemon holds, which reaches an instance on a peer.
+fn launch_variable_names(instance: &DeploymentInstance) -> Vec<String> {
+    instance
+        .env_from_launch
+        .names()
+        .map(|variable| variable.as_str().to_owned())
         .collect()
 }
 
@@ -273,8 +286,9 @@ pub(in crate::services::stack) async fn start_node_instances(
 
             let local = core_node == ctx.bound_core_node;
             // The launch values stay on this machine, the coordinator: an
-            // instance on a peer gets only the env_vars its launcher file
-            // declares for it.
+            // instance on a peer gets the env_vars its launcher file declares
+            // for it, and the daemon of the peer fills the launch variables it
+            // names from what that daemon holds.
             let no_launch_values = LaunchValues::default();
             let values = if local {
                 launch_values
@@ -302,6 +316,7 @@ pub(in crate::services::stack) async fn start_node_instances(
             // and records that launch as the owner of a domain it publishes.
             .with_launch_id(&phase.launch_id)
             .with_env_vars(instance_environment(values, instance))
+            .with_launch_variables(launch_variable_names(instance))
             .with_restart(daemon_config::launcher::restart_request_of(
                 root_restart,
                 instance,
@@ -508,6 +523,23 @@ mod tests {
                 variable("TRACE_KEY"),
             ]),
         )
+    }
+
+    /// A goal names every launch variable its instance takes, required and
+    /// optional, in name order, and none of its `env_vars`: the daemon that
+    /// starts it fills only those, whichever machine it runs on.
+    #[test]
+    fn a_goal_names_the_launch_variables_of_its_instance() {
+        let brain = instance(
+            &[("MODE", "fast")],
+            &["OTHER_KEY"],
+            &["TRACE_KEY", "GEMINI_API_KEY"],
+        );
+        assert_eq!(
+            launch_variable_names(&brain),
+            ["GEMINI_API_KEY", "OTHER_KEY", "TRACE_KEY"]
+        );
+        assert!(launch_variable_names(&instance(&[("MODE", "fast")], &[], &[])).is_empty());
     }
 
     /// An instance that names no launch variable and declares no `env_vars`

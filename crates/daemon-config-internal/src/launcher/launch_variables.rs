@@ -773,6 +773,27 @@ impl LaunchValues {
         (Self(values), UnusableLaunchVariables(unusable))
     }
 
+    /// The value of each of `variables` that `look_up` gives, as a daemon
+    /// reads the variables it holds from its own environment, and the
+    /// variables it gives no value of that a node can use: absent, empty, or
+    /// with characters that a node cannot receive as written.
+    pub fn held(
+        variables: &BTreeSet<LaunchVariable>,
+        look_up: impl Fn(&str) -> Option<String>,
+    ) -> (Self, Vec<&LaunchVariable>) {
+        let values = Self::parse(
+            variables.iter().filter_map(|variable| {
+                Some((variable.as_str().to_owned(), look_up(variable.as_str())?))
+            }),
+            variables,
+        );
+        let unheld = variables
+            .iter()
+            .filter(|variable| !values.holds(variable.as_str()))
+            .collect();
+        (values, unheld)
+    }
+
     /// The values alone of [`Self::read`].
     pub fn parse(
         entries: impl IntoIterator<Item = (String, String)>,
@@ -1550,6 +1571,36 @@ mod tests {
         for dropped in ["PATH", "UNDECLARED_KEY"] {
             assert!(!held.holds(dropped), "`{dropped}` is no launch variable");
         }
+    }
+
+    /// A daemon holds the value of each variable that its environment gives
+    /// with a usable value, and names each other one: absent, empty, or with
+    /// characters that a node cannot receive. It reads no other variable.
+    #[test]
+    fn a_daemon_holds_the_usable_values_of_its_variables_and_names_the_others() {
+        let variables = BTreeSet::from([
+            variable("GEMINI_API_KEY"),
+            variable("ABSENT_KEY"),
+            variable("EMPTY_KEY"),
+            variable("UNSAFE_KEY"),
+        ]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (held, unheld) = LaunchValues::held(&variables, |name| {
+            asked.borrow_mut().push(name.to_owned());
+            match name {
+                "GEMINI_API_KEY" => Some("sentinel-key".to_owned()),
+                "EMPTY_KEY" => Some(String::new()),
+                "UNSAFE_KEY" => Some("$(whoami)".to_owned()),
+                _ => None,
+            }
+        });
+
+        assert_eq!(held.value_of("GEMINI_API_KEY"), Some("sentinel-key"));
+        assert_eq!(names(unheld), ["ABSENT_KEY", "EMPTY_KEY", "UNSAFE_KEY"]);
+        assert_eq!(
+            asked.into_inner(),
+            ["ABSENT_KEY", "EMPTY_KEY", "GEMINI_API_KEY", "UNSAFE_KEY"]
+        );
     }
 
     /// An empty value and a value that a node cannot receive as written are

@@ -202,6 +202,11 @@ pub struct CoreNodeConfig {
     /// gives the CA that the daemon checks their calls against. `None`: the
     /// daemon takes no call of another machine.
     pub machine_certificate: Option<auth::machine_proof::MachineCertificate>,
+    /// The values of the launch variables this daemon holds by name
+    /// (`launch_variables_from_environment`), read once at its start. An
+    /// instance it runs gets each one that it takes and that its launch
+    /// leaves out.
+    pub held_launch_values: daemon_config::launcher::LaunchValues,
 }
 
 #[derive(Debug)]
@@ -233,6 +238,8 @@ pub struct CoreNode {
     /// Where this daemon reads its machine's addresses, which every started
     /// instance's endpoints expand against.
     host_addresses: HostAddressSource,
+    /// See [`CoreNodeConfig::held_launch_values`].
+    held_launch_values: Arc<daemon_config::launcher::LaunchValues>,
     /// Cancelled on shutdown to stop the clock + heartbeat publishers cleanly.
     /// Cloned into each publisher task in [`CoreNode::start_with_ready`].
     shutdown_token: CancellationToken,
@@ -407,6 +414,7 @@ impl CoreNode {
             host_addresses,
             log_exporter,
             machine_certificate,
+            held_launch_values,
         } = config;
 
         let manifest_name = match node_name {
@@ -509,6 +517,7 @@ impl CoreNode {
             peppy_config,
             namespace,
             host_addresses,
+            held_launch_values: Arc::new(held_launch_values),
             shutdown_token,
             presence_token: std::sync::Mutex::new(None),
             slice_ownership,
@@ -916,6 +925,7 @@ impl CoreNode {
                         self.namespace.clone(),
                         self.host_addresses.clone(),
                         Arc::clone(&self.keys),
+                        Arc::clone(&self.held_launch_values),
                     ),
                     shutdown_token: self.shutdown_token.clone(),
                     topic_monitoring: self.topic_monitoring.clone(),
@@ -977,6 +987,7 @@ impl CoreNode {
                         self.namespace.clone(),
                         self.host_addresses.clone(),
                         Arc::clone(&self.keys),
+                        Arc::clone(&self.held_launch_values),
                     ),
                     shutdown_token: self.shutdown_token.clone(),
                     relationships: ctx.relationships.clone(),

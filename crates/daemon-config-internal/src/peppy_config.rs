@@ -43,6 +43,7 @@ pub use severity::{OtlpMinSeverity, Severity};
 
 use crate::consts::PeppyDirs;
 use crate::error::{Error, ParsingError, Result};
+use crate::launcher::LaunchVariable;
 use config::atomic_write::publish_atomic;
 use config::consts::{ALLOWED_CONFIG_CHARS, PEPPY_CONFIG_ENV};
 use config::peppy_config::{
@@ -52,7 +53,7 @@ use config::peppy_config::{
 use config::runtime::MAX_CORE_NODE_NAME_LEN;
 use core_node_api::encoding::OciRepository;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -249,6 +250,18 @@ const MACHINE_CERTIFICATE_SECTION_SNIPPET: &str = r#"  // The certificate of thi
   machine_certificate: null,
 "#;
 
+/// The `launch_variables_from_environment` entry with its explanatory comment.
+/// Spelled out as an explicit empty list, the default, for the same reason as
+/// [`CORE_NODE_NAME_SECTION_SNIPPET`].
+const LAUNCH_VARIABLES_FROM_ENVIRONMENT_SECTION_SNIPPET: &str = r#"  // Launch variables this daemon gives the instances it runs, by name, from its
+  // own environment at start, or [] for none. An instance gets the value of
+  // each one that it takes and that its launch does not give it, so a node
+  // on a machine other than the coordinator can still get its key. Nothing
+  // else of the daemon's environment reaches a node. Example:
+  // ["GEMINI_API_KEY"].
+  launch_variables_from_environment: [],
+"#;
+
 /// The `otlp_min_severity` entry with its explanatory comment. Spelled out as
 /// an explicit `null` (parsed as `None`, every line) for the same reason as
 /// [`CORE_NODE_NAME_SECTION_SNIPPET`].
@@ -324,6 +337,8 @@ const DEFAULT_PEPPY_CONFIG_TEMPLATE: &str = const_format::concatcp!(
     OTLP_MIN_SEVERITY_SECTION_SNIPPET,
     "\n",
     MACHINE_CERTIFICATE_SECTION_SNIPPET,
+    "\n",
+    LAUNCH_VARIABLES_FROM_ENVIRONMENT_SECTION_SNIPPET,
     "\n",
     RESOURCE_SERVERS_SECTION_SNIPPET,
     "}\n"
@@ -877,6 +892,13 @@ pub struct PeppyConfig {
     /// enrolled no certificate.
     #[serde(default, deserialize_with = "deserialize_machine_certificate")]
     pub machine_certificate: Option<MachineCertificatePaths>,
+    /// The launch variables this daemon gives the instances it runs from its
+    /// own environment, by name: an instance gets the value of each one that
+    /// it takes and that its launch leaves out. Empty (the default) gives
+    /// none. Each name is checked as a launch variable is, so a name that no
+    /// launch can give fails the load.
+    #[serde(default)]
+    pub launch_variables_from_environment: BTreeSet<LaunchVariable>,
     #[serde(default)]
     pub resource_servers: ResourceServers,
 }
@@ -2450,6 +2472,10 @@ mod tests {
                 certificate: "/etc/peppy/machine.crt".into(),
                 private_key: "/etc/peppy/machine.key".into(),
             }),
+            launch_variables_from_environment: BTreeSet::from([LaunchVariable::try_from(
+                "GEMINI_API_KEY".to_owned(),
+            )
+            .unwrap()]),
             resource_servers: ResourceServers {
                 api: "http://localhost:9000".to_string(),
             },
@@ -2457,6 +2483,31 @@ mod tests {
         let serialized = json5::to_string(&custom).unwrap();
         let reparsed: PeppyConfig = json5::from_str(&serialized).unwrap();
         assert_eq!(reparsed, custom);
+    }
+
+    /// The setting names launch variables as a launcher does: a name that no
+    /// launch can give fails the load with that name.
+    #[test]
+    fn launch_variables_from_environment_parse_as_launch_variables() {
+        let (_tmp, peppy_dirs, _) =
+            dirs_with_config(r#"{ launch_variables_from_environment: ["GEMINI_API_KEY"] }"#);
+        assert_eq!(
+            load_or_create(&peppy_dirs)
+                .unwrap()
+                .launch_variables_from_environment
+                .iter()
+                .map(LaunchVariable::as_str)
+                .collect::<Vec<_>>(),
+            ["GEMINI_API_KEY"]
+        );
+
+        for refused in ["LD_PRELOAD", "not a name"] {
+            let (_tmp, peppy_dirs, _) = dirs_with_config(&format!(
+                r#"{{ launch_variables_from_environment: ["{refused}"] }}"#
+            ));
+            let error = load_or_create(&peppy_dirs).unwrap_err().to_string();
+            assert!(error.contains(refused), "{refused}: {error}");
+        }
     }
 
     #[test]

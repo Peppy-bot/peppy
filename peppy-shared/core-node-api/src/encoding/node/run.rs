@@ -336,6 +336,10 @@ pub struct NodeRunGoal {
     /// The launcher's or the flag's say on the instance's restart policy;
     /// the daemon resolves it against the node's own manifest.
     pub restart: RestartRequest,
+    /// The names of the launch variables the instance takes, in name order.
+    /// The spawning daemon gives the instance the value of each one that
+    /// `env_vars` leaves out and that the daemon itself holds by name.
+    pub launch_variables: Vec<String>,
 }
 
 impl NodeRunGoal {
@@ -359,6 +363,7 @@ impl NodeRunGoal {
             launch_id: None,
             lifecycle_watchers: Vec::new(),
             restart: RestartRequest::Unset,
+            launch_variables: Vec::new(),
         }
     }
 
@@ -425,6 +430,12 @@ impl NodeRunGoal {
     #[must_use]
     pub fn with_restart(mut self, restart: RestartRequest) -> Self {
         self.restart = restart;
+        self
+    }
+
+    #[must_use]
+    pub fn with_launch_variables(mut self, launch_variables: Vec<String>) -> Self {
+        self.launch_variables = launch_variables;
         self
     }
 
@@ -521,6 +532,13 @@ impl NodeRunGoal {
                 &self.planned_observations,
             )?;
             write_restart_request(goal.reborrow().init_restart(), self.restart);
+
+            let variable_count =
+                capnp_list_len(self.launch_variables.len(), "NodeRunGoal.launch_variables")?;
+            write_text_list(
+                goal.reborrow().init_launch_variables(variable_count),
+                &self.launch_variables,
+            );
         }
         encode_message(&builder)
     }
@@ -561,6 +579,7 @@ impl NodeRunGoal {
             covered_pairs: read_pair_requests(goal.get_covered_pairs()?)?,
             planned_observations: read_observation_requests(goal.get_planned_observations()?)?,
             restart: read_restart_request(goal.get_restart()?)?,
+            launch_variables: read_text_list(goal.get_launch_variables()?)?,
         })
     }
 }
@@ -1683,6 +1702,28 @@ mod tests {
             "a goal nobody dispatched must not claim a launch"
         );
         assert!(decoded.lifecycle_watchers.is_empty());
+    }
+
+    /// The names of the launch variables an instance takes survive the wire,
+    /// so the daemon that spawns it on another machine knows which of its own
+    /// values the instance takes; a goal that names none decodes with none.
+    #[test]
+    fn node_run_goal_round_trips_the_launch_variables_it_names() {
+        let named =
+            NodeRunGoal::new(plan("inst_1"), "node", "tag", 30).with_launch_variables(vec![
+                "GEMINI_API_KEY".to_owned(),
+                "OPENAI_COMPATIBLE_API_BASE".to_owned(),
+            ]);
+        let decoded = NodeRunGoal::decode(&named.encode().expect("encode")).expect("decode");
+        assert_eq!(
+            decoded.launch_variables,
+            ["GEMINI_API_KEY", "OPENAI_COMPATIBLE_API_BASE"]
+        );
+        assert_eq!(decoded, named);
+
+        let unnamed = NodeRunGoal::new(plan("inst_1"), "node", "tag", 30);
+        let decoded = NodeRunGoal::decode(&unnamed.encode().expect("encode")).expect("decode");
+        assert!(decoded.launch_variables.is_empty());
     }
 
     #[test]
