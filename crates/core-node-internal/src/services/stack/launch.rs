@@ -386,9 +386,9 @@ pub(super) async fn process_launch(mut goal: LaunchGoal, ctx: StackChangeContext
     // Step 2b: The values of this launch: the value of each launch variable
     // of the launcher that the environment of the launching shell holds.
     // Every other entry of that environment is dropped here, so it reaches
-    // no node, add or build. The values are the one source of the launch
-    // variables of every instance that the stack starts, in this launch and
-    // in each later join, so a variable that an instance of the launch, or
+    // no node, add or build. Every instance that the stack starts, in this
+    // launch and in each later join, takes the values of the launch from
+    // these alone, so a variable that an instance of the launch, or
     // of a copy that a join through one of its scopes can add, requires and
     // that they do not hold refuses the launch here, while the running stack
     // and its kept values stay as they are, and not when a join fails in the
