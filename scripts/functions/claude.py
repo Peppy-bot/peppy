@@ -38,7 +38,7 @@ from .cli import ReleaseError, console
 # Use the full model id (not the "opus" alias) so the pin does not follow the
 # moving "latest" pointer. "xhigh" is a high effort tier, just below "max" (the
 # "ultracode" tier).
-CLAUDE_MODEL = "claude-opus-4-8"
+CLAUDE_MODEL = "claude-opus-5-6"
 CLAUDE_EFFORT = "xhigh"
 
 # How often, while ``claude`` runs, the log says it is still at work. A run

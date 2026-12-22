@@ -115,6 +115,14 @@ jobs:
       id-token: write
 
     steps:
+      # The action bundles a CLI that does not recognize the model.
+      - name: Install Claude Code
+        id: claude-cli
+        run: |
+          curl -fsSL --retry 3 https://claude.ai/install.sh -o "$RUNNER_TEMP/install-claude.sh"
+          bash "$RUNNER_TEMP/install-claude.sh" 2.1.354
+          echo "executable=$HOME/.local/bin/claude" >> "$GITHUB_OUTPUT"
+
       # The lockfile (actions.lock) holds the commit of each action below, and
       # the runner runs that commit only. Tags are mutable, and this job holds
       # contents: write plus the Claude credential, so a retagged release must
@@ -127,6 +135,7 @@ jobs:
 
       - uses: anthropics/claude-code-action@v1.0.243
         with:
+          path_to_claude_code_executable: ${{ steps.claude-cli.outputs.executable }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The job-level `actions: read` above scopes GITHUB_TOKEN, which this
           # action does not use: it works through an App token minted by the OIDC
@@ -134,14 +143,7 @@ jobs:
           # log-reading grant lands on a token nothing reads logs with.
           additional_permissions: |
             actions: read
-          # The `[1m]` suffix selects the 1M-context variant of Opus 5. Without
-          # it the model runs at its standard context window, which matters here
-          # because the checkout is a full-history clone of a large Rust repo.
-          #
-          # `xhigh` rather than `high`: this job reviews and edits Rust, and
-          # xhigh is the recommended level for coding and agentic work on Opus 5.
-          # Both are pinned for the same reason, so a change in either default
-          # does not silently change what CI runs.
+          # Request the 1M context window for the full-history checkout.
           claude_args: >-
-            --model claude-opus-5[1m]
+            --model claude-opus-5-6[1m]
             --effort xhigh

@@ -50,7 +50,7 @@ class Claude(unittest.TestCase):
         install, first, second = self.process.call_args_list
         self.assertTrue(conflicts.INSTALLER.is_file())
         self.assertEqual(
-            install.args[0][-2:], ["https://claude.ai/install.sh", "2.1.327"]
+            install.args[0][-2:], ["https://claude.ai/install.sh", "2.1.354"]
         )
         self.assertEqual(set(install.kwargs["env"]), {"HOME", "PATH"})
         self.assertNotEqual(first.kwargs["cwd"], second.kwargs["cwd"])
@@ -81,7 +81,7 @@ class Claude(unittest.TestCase):
         ):
             self.assertIn(flag, args)
         for option, expected in (
-            ("--model", "claude-opus-5-5"),
+            ("--model", "claude-opus-5-6"),
             ("--effort", "xhigh"),
             ("--tools", ""),
             ("--permission-mode", "dontAsk"),

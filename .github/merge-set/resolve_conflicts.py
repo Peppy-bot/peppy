@@ -17,8 +17,8 @@ import time
 from pathlib import Path
 
 # The pinned CLI, model and effort of OpenCodeReview.
-CLAUDE_CLI_VERSION = "2.1.327"
-CLAUDE_MODEL = "claude-opus-5-5"
+CLAUDE_CLI_VERSION = "2.1.354"
+CLAUDE_MODEL = "claude-opus-5-6"
 CLAUDE_EFFORT = "xhigh"
 INSTALLER = Path(__file__).resolve().parents[2] / "scripts" / "run_installer.sh"
 # Leave time in the 15-minute sync for GitHub, Git and the dashboard.

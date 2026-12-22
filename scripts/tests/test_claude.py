@@ -306,8 +306,5 @@ def test_run_claude_stops_the_heartbeat_when_the_cli_fails(
 
 
 def test_claude_model_is_pinned_to_exact_id() -> None:
-    # A bare alias ("opus") would follow the moving "latest" pointer and
-    # defeat the reproducibility pin; require a full versioned id.
-    assert CLAUDE_MODEL.startswith("claude-")
-    assert CLAUDE_MODEL not in ("opus", "sonnet", "haiku")
+    assert CLAUDE_MODEL == "claude-opus-5-6"
     assert CLAUDE_EFFORT == "xhigh"
