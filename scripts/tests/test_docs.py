@@ -1225,7 +1225,7 @@ def test_update_docs_invokes_claude_with_edit_permissions(tmp_path: Path) -> Non
     assert "Write" in allowed
 
 
-# --- pinned model / effort (reproducibility) ---
+# --- Claude model and effort ---
 
 
 def _capture_claude_cmd(fn, tmp_path: Path, structured: object) -> list[str]:
@@ -1246,7 +1246,7 @@ def _capture_claude_cmd(fn, tmp_path: Path, structured: object) -> list[str]:
     return capture["cmd"]
 
 
-def test_check_docs_pins_model_and_effort(tmp_path: Path) -> None:
+def test_check_docs_uses_the_shared_model_and_effort(tmp_path: Path) -> None:
     cmd = _capture_claude_cmd(
         lambda: check_docs("BASE", "HEAD"),
         tmp_path,
@@ -1256,7 +1256,7 @@ def test_check_docs_pins_model_and_effort(tmp_path: Path) -> None:
     assert flag_value(cmd, "--effort") == CLAUDE_EFFORT
 
 
-def test_update_docs_pins_model_and_effort(tmp_path: Path) -> None:
+def test_update_docs_uses_the_shared_model_and_effort(tmp_path: Path) -> None:
     cmd = _capture_claude_cmd(
         lambda: update_docs("BASE", "HEAD", (_blocking(),)),
         tmp_path,

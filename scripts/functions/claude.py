@@ -1,11 +1,8 @@
 """Shared helper for driving the ``claude`` CLI from the release scripts.
 
-Both the docs freshness pipeline (``docs.py``) and the release-notes
-generator (``release_summary.py``) invoke Claude the same way: run
-``claude -p`` with a pinned model and effort, a JSON Schema for the response,
-and capture the schema-validated structured output from the JSON envelope.
-This module is the single source of truth for that invocation so the model pin
-and response parsing live in one place.
+The docs and concepts video checks and the release notes generator run
+``claude -p`` with the Opus alias, an explicit effort and a JSON Schema.
+They read the structured output from the CLI's JSON envelope.
 
 The run starts no MCP server (``--strict-mcp-config``): a ``claude -p`` run
 starts each server of a ``.mcp.json`` in its working directory with no
@@ -24,21 +21,7 @@ from pathlib import Path
 
 from .cli import ReleaseError, console
 
-# Pinned for reproducibility. The prompt and its inputs are already
-# deterministic for a given input, so the only sources of run-to-run drift are
-# which model answers and at what effort. Pinning both removes that systematic
-# drift: the same input feeds the same model at the same effort every time,
-# instead of silently changing behaviour whenever the CLI's default model or
-# effort is bumped.
-#
-# This is not bit-for-bit determinism (unattainable with an LLM: sampling is
-# never fully reproducible and temperature is not configurable on Opus 4.7+).
-# Callers are built to tolerate the residual variance.
-#
-# Use the full model id (not the "opus" alias) so the pin does not follow the
-# moving "latest" pointer. "xhigh" is a high effort tier, just below "max" (the
-# "ultracode" tier).
-CLAUDE_MODEL = "claude-opus-4-8"
+CLAUDE_MODEL = "opus"
 CLAUDE_EFFORT = "xhigh"
 
 # How often, while ``claude`` runs, the log says it is still at work. A run
