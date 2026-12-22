@@ -85,7 +85,7 @@ def test_run_claude_returns_structured_output(tmp_path: Path) -> None:
     assert out == {"ok": True}
 
 
-def test_run_claude_pins_model_effort_and_pipes_prompt_via_stdin(
+def test_run_claude_sets_model_and_effort_and_pipes_prompt_via_stdin(
     tmp_path: Path,
 ) -> None:
     capture: dict[str, Any] = {}
@@ -302,9 +302,6 @@ def test_run_claude_stops_the_heartbeat_when_the_cli_fails(
     assert thread.joined
 
 
-# --- pinned model / effort (reproducibility) ---
-
-
-def test_claude_model_is_pinned_to_exact_id() -> None:
-    assert CLAUDE_MODEL == "claude-opus-5-6"
+def test_claude_defaults_to_the_opus_alias_with_xhigh_effort() -> None:
+    assert CLAUDE_MODEL == "opus"
     assert CLAUDE_EFFORT == "xhigh"
