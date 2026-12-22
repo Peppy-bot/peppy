@@ -7,23 +7,26 @@
 //!
 //! A launch parses the environment that the CLI forwarded with it against
 //! the launch variables of the launcher ([`LaunchValues::parse`]), and the
-//! daemon keeps these values, in memory, for the life of the stack. They are
-//! the one source of the launch variables of every instance that the stack
-//! starts, in the launch and in each later join: an instance takes the value
-//! of each variable that it names and that the launch holds
+//! daemon keeps these values, in memory, for the life of the stack. Every
+//! instance that the stack starts, in the launch and in each later join,
+//! takes the value of each variable that it names and that the launch holds
 //! ([`LaunchVariables::values_taken`]), and no other node, add or build
-//! receives it. A join reads no environment of its own.
+//! receives it. A join reads no environment of its own. The daemon that runs
+//! the instance gives it each named variable that the launch leaves out and
+//! that this daemon holds under `launch_variables_from_environment`
+//! ([`LaunchValues::held`]).
 //!
 //! The launch is refused when an instance that it starts, or that a join
 //! through a `robot_membership` scope can start, requires a variable that
 //! the launch does not hold; a join, when an instance that it starts
 //! requires one ([`VariableNeeds::check`]). A variable that an instance
-//! takes as optional stays absent from the instance when the launch does not
-//! hold it: the node decides what it does without it. The values stay on
-//! the coordinator's machine: an instance on a peer takes none of them, so
-//! an instance that requires a launch variable runs on the coordinator only
+//! takes as optional stays absent from the instance when neither the launch
+//! nor the daemon that runs it holds it: the node decides what it does
+//! without it. The values of the launch stay on the coordinator's machine:
+//! an instance on a peer takes none of them, so an instance that requires a
+//! launch variable runs on the coordinator only
 //! ([`refuse_peer_placements`]), and one that takes optional variables
-//! alone starts on a peer without them.
+//! alone starts on a peer with those that the daemon of the peer holds.
 
 use super::types::{DeploymentInstance, Placements};
 use crate::internal::env::{
@@ -699,7 +702,7 @@ impl std::error::Error for MissingLaunchVariables {}
 /// where the user typed it, the coordinator's, so the instance could not
 /// get it. `None` when no such instance runs off the coordinator. An
 /// instance that takes optional variables alone refuses nothing: on a peer
-/// it starts without them.
+/// it starts with those that the daemon of the peer holds.
 pub fn refuse_peer_placements<'a>(
     instances: impl IntoIterator<Item = &'a DeploymentInstance>,
     placements: &Placements,
