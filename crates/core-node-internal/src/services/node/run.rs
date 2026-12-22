@@ -32,7 +32,7 @@ use core_node_api::encoding::{
     InstanceEnd, NodeRunFeedback, NodeRunGoal, NodeRunGoalResponse, NodeRunResult,
 };
 use daemon_config::consts::PeppyDirs;
-use daemon_config::launcher::VacantReason;
+use daemon_config::launcher::{LaunchValues, VacantReason};
 use daemon_config::peppy_config::PeppyConfig;
 use futures::FutureExt;
 use node_stack::{
@@ -233,6 +233,9 @@ pub(crate) struct DaemonDefaults {
     /// The keys of this daemon, which give each start of an instance the key
     /// file that the instance signs its calls to a daemon with.
     pub(crate) keys: Arc<DaemonKeys>,
+    /// The launch variables this daemon holds by name, which fill each one
+    /// that a started instance takes and that its goal leaves out.
+    pub(crate) held_launch_values: Arc<LaunchValues>,
 }
 
 impl DaemonDefaults {
@@ -246,6 +249,7 @@ impl DaemonDefaults {
         namespace: config::namespace::Namespace,
         host_addresses: HostAddressSource,
         keys: Arc<DaemonKeys>,
+        held_launch_values: Arc<LaunchValues>,
     ) -> Self {
         Self {
             gossip: config.honez.gossip(),
@@ -255,6 +259,7 @@ impl DaemonDefaults {
             namespace,
             host_addresses,
             keys,
+            held_launch_values,
         }
     }
 }
@@ -1229,6 +1234,7 @@ async fn process_node_run(
         lifecycle_watchers,
         launch_id,
         restart: restart_request,
+        launch_variables,
         ..
     } = (*goal).clone();
     let mut env_vars = match super::validate_goal_env_vars(&env_vars) {
@@ -1238,6 +1244,11 @@ async fn process_node_run(
             return refuse(&ctx, PeppyFailureKind::Rejected, msg);
         }
     };
+    super::add_held_launch_values(
+        &mut env_vars,
+        &launch_variables,
+        &ctx.action.daemon_defaults.held_launch_values,
+    );
 
     let instance_id = runtime_config.node_instance.instance_id.clone();
     let instance_id_str = runtime_config.node_instance.instance_id.as_str();
@@ -3272,6 +3283,7 @@ mod tests {
             namespace: config::namespace::Namespace::local(),
             host_addresses: Some(Vec::new()),
             keys: DaemonKeys::unwritten(),
+            held_launch_values: Arc::default(),
         }
     }
 
@@ -3362,6 +3374,7 @@ mod tests {
             config::namespace::Namespace::local(),
             Some(Vec::new()),
             DaemonKeys::unwritten(),
+            Arc::default(),
         );
 
         assert!(!defaults.gossip);

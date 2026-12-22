@@ -213,7 +213,10 @@ instance on a peer gets no [`env_from_launch`](/guides/launch_files/#env_from_la
 value. An instance that requires a launch variable runs on the coordinator's
 machine only: a launch or a join that places it on a peer is refused, naming
 the instance and the peer. An instance whose launch variables are all optional
-starts on a peer without them.
+starts on a peer with the ones that the peer's daemon holds under
+[`launch_variables_from_environment`](/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds),
+and without the others. The coordinator and the peer both need a Peppy release
+that reads that setting: an older peer starts the instance without them.
 
 ## Verifying placement
 

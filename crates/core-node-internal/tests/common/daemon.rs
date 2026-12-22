@@ -11,6 +11,7 @@ use core_node::{
     RestartBackoff, SliceOwnership, TimeSource, TopicMonitorPolicy,
 };
 use daemon_config::consts::PeppyDirs;
+use daemon_config::launcher::LaunchValues;
 use node_stack::NodeStack;
 use peppylib::messaging::{MessengerHandle, ServiceAnswer, ServiceRequestContext};
 use peppylib::runtime::spawn;
@@ -545,6 +546,7 @@ pub(crate) async fn start_core_node_with_log_export(
         peppy_dirs,
         daemon_config::peppy_config::PeppyConfig::default(),
         log_exporter,
+        LaunchValues::default(),
     )
     .await;
     (started, records)
@@ -581,6 +583,24 @@ async fn start_core_node_with_messenger(
         peppy_dirs,
         peppy_config,
         log_export::LogExporter::disabled(),
+        LaunchValues::default(),
+    )
+    .await
+}
+
+/// Boots the core node on a mock messenger with `held` as the launch
+/// variables the daemon holds by name, as its start reads them from its
+/// environment under `launch_variables_from_environment`.
+pub(crate) async fn start_core_node_holding_launch_values(held: LaunchValues) -> StartedCoreNode {
+    let (data_dir, peppy_dirs) = init_test_data_dir();
+    start_core_node(
+        create_mock_messenger().await,
+        default_node_arguments(),
+        data_dir,
+        peppy_dirs,
+        daemon_config::peppy_config::PeppyConfig::default(),
+        log_export::LogExporter::disabled(),
+        held,
     )
     .await
 }
@@ -592,6 +612,7 @@ async fn start_core_node(
     peppy_dirs: PeppyDirs,
     peppy_config: daemon_config::peppy_config::PeppyConfig,
     log_exporter: log_export::LogExporter,
+    held_launch_values: LaunchValues,
 ) -> StartedCoreNode {
     let root_dir = std::env::current_dir().expect("failed to get current directory");
     let shutdown_token = tokio_util::sync::CancellationToken::new();
@@ -621,6 +642,7 @@ async fn start_core_node(
         shutdown_token: shutdown_token.clone(),
         log_exporter,
         machine_certificate: Some(machine_certificate),
+        held_launch_values,
     });
     let core_node_name = core_node.node_name().to_string();
     let core_node_tag = core_node.node_config().manifest.tag.clone();

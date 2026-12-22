@@ -494,6 +494,12 @@ struct NodeRunGoal {
     lifecycleWatchers @11 :List(Text);
     # The restart policy the launcher or the flag wrote for this instance.
     restart @12 :RestartRequest;
+    # The names of the launch variables the instance takes, required and
+    # optional, in name order; names only, never a value. The spawning daemon
+    # gives the instance the value of each one that `envVars` leaves out and
+    # that the daemon holds under its `launch_variables_from_environment`
+    # setting. Empty for an instance that takes none and for `peppy node run`.
+    launchVariables @13 :List(Text);
 }
 
 # One instance, addressed the way the whole mesh addresses instances: by the

@@ -138,6 +138,7 @@ fn test_core_node_config(
         shutdown_token: CancellationToken::new(),
         log_exporter: log_export::LogExporter::disabled(),
         machine_certificate: None,
+        held_launch_values: daemon_config::launcher::LaunchValues::default(),
     }
 }
 

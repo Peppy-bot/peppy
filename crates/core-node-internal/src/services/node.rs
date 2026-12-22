@@ -93,7 +93,9 @@ use archive::{
 use common::{
     encode_hex, encode_response_or_err, generate_random_id, panic_message, parse_node_config_file,
 };
-use env::{inject_node_runtime_env, inject_rust_build_env, validate_goal_env_vars};
+use env::{
+    add_held_launch_values, inject_node_runtime_env, inject_rust_build_env, validate_goal_env_vars,
+};
 use feedback::spawn_feedback_forwarder;
 use git_utils::sanitize_repo_path;
 
@@ -526,6 +528,41 @@ mod tests {
         let env_vars = vec![("ld_preload".to_string(), "evil.so".to_string())];
         let err = validate_goal_env_vars(&env_vars).unwrap_err();
         assert!(err.to_string().contains("LD_PRELOAD"));
+    }
+
+    /// An instance gets the held value of each variable its goal names and
+    /// leaves out; a value the goal gives wins, and a held variable the goal
+    /// does not name reaches nothing.
+    #[test]
+    fn add_held_launch_values_fills_only_the_named_variables_the_goal_leaves_out() {
+        let held = daemon_config::launcher::LaunchValues::parse(
+            [
+                ("GEMINI_API_KEY".to_owned(), "held-key".to_owned()),
+                ("OTHER_KEY".to_owned(), "held-other".to_owned()),
+                ("UNNAMED_KEY".to_owned(), "held-unnamed".to_owned()),
+            ],
+            &["GEMINI_API_KEY", "OTHER_KEY", "UNNAMED_KEY"]
+                .into_iter()
+                .map(|name| name.to_owned().try_into().unwrap())
+                .collect(),
+        );
+        let mut env_vars = vec![("OTHER_KEY".to_owned(), "from-launch".to_owned())];
+        add_held_launch_values(
+            &mut env_vars,
+            &[
+                "GEMINI_API_KEY".to_owned(),
+                "OTHER_KEY".to_owned(),
+                "NOT_HELD".to_owned(),
+            ],
+            &held,
+        );
+        assert_eq!(
+            env_vars,
+            [
+                ("OTHER_KEY".to_owned(), "from-launch".to_owned()),
+                ("GEMINI_API_KEY".to_owned(), "held-key".to_owned()),
+            ]
+        );
     }
 
     #[test]

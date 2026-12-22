@@ -5,10 +5,11 @@ use common::{
     acquire_container_test_guard, answer_health_probes, answer_readiness, answer_ready_probe,
     assert_failure, create_test_node_with_name, fast_health_monitor, has_log_extension, never,
     path_env_with_dir_first, poll_until, send_node_add_then_build, send_node_run_and_wait,
-    send_node_run_and_wait_with_env, start_core_node_with_health_monitor,
-    start_core_node_with_mock_messenger, start_core_node_with_real_messenger, wait_for_state,
-    wait_for_supervision_end, wait_until_action_completes, wait_until_process_exits,
-    write_executable_script, write_peppy_json5,
+    send_node_run_and_wait_with_env, start_core_node_holding_launch_values,
+    start_core_node_with_health_monitor, start_core_node_with_mock_messenger,
+    start_core_node_with_real_messenger, wait_for_state, wait_for_supervision_end,
+    wait_until_action_completes, wait_until_process_exits, write_executable_script,
+    write_peppy_json5,
 };
 use config::failure_kind::PeppyFailureKind;
 use config::runtime::Name as NodeName;
@@ -859,6 +860,110 @@ async fn listen_for_node_run_injects_runtime_env_vars() {
 
     // The start succeeds when the runtime env vars are injected
     run_result(&start_response);
+}
+
+/// A start goal that names a launch variable and gives it no value, as a
+/// coordinator sends the start of an instance it places on a peer, gets the
+/// value the daemon holds; a value the goal gives wins; a sibling whose goal
+/// names no launch variable gets none of what the daemon holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listen_for_node_run_fills_the_named_launch_variables_the_daemon_holds() {
+    const NODE_NAME: &str = "held_variable_node";
+    const NODE_TAG: &str = "v1";
+    const HELD: &str = "held-sentinel-4c1d";
+
+    let held = daemon_config::launcher::LaunchValues::parse(
+        [
+            ("GEMINI_API_KEY".to_owned(), HELD.to_owned()),
+            ("UNNAMED_KEY".to_owned(), "unnamed-sentinel".to_owned()),
+        ],
+        &["GEMINI_API_KEY", "UNNAMED_KEY"]
+            .into_iter()
+            .map(|name| name.to_owned().try_into().unwrap())
+            .collect(),
+    );
+    let started = start_core_node_holding_launch_values(held).await;
+
+    let probe_dir = tempfile::tempdir().expect("failed to create the probe directory");
+    let runs = probe_dir.path().join("runs");
+    let source_dir = tempfile::tempdir().expect("failed to create temp source dir");
+    let peppy_json5 = r#"{
+            peppy_schema: "node/v1",
+            manifest: {
+                name: "{NODE_NAME}",
+                tag: "{NODE_TAG}",
+                description: ["A test node."],
+            },
+            execution: {
+                language: "rust",
+                run_cmd: [
+                    "sh",
+                    "-c",
+                    "echo \"${GEMINI_API_KEY-unset}|${UNNAMED_KEY-unset}\" >> '{RUNS}' && sleep 300"
+                ]
+            }
+        }"#
+    .replace("{NODE_NAME}", NODE_NAME)
+    .replace("{NODE_TAG}", NODE_TAG)
+    .replace("{RUNS}", &runs.display().to_string());
+    write_peppy_json5(source_dir.path(), &peppy_json5);
+    send_node_add_then_build(
+        &started.caller_handle,
+        &started.core_node_name,
+        source_dir.path(),
+    )
+    .await
+    .expect("node_add should succeed");
+
+    let names_the_key = vec!["GEMINI_API_KEY".to_owned()];
+    let goals = [
+        ("named_inst", names_the_key.clone(), Vec::new()),
+        ("sibling_inst", Vec::new(), Vec::new()),
+        (
+            "given_inst",
+            names_the_key,
+            vec![("GEMINI_API_KEY".to_owned(), "from-goal".to_owned())],
+        ),
+    ];
+    for (instance_id, launch_variables, env_vars) in goals {
+        let _responders = answer_readiness(&started, NODE_NAME, instance_id).await;
+        let goal = common::node_run_goal(
+            common::default_instance_plan(instance_id),
+            NODE_NAME,
+            NODE_TAG,
+            &TIMEOUTS,
+        )
+        .with_env_vars(env_vars)
+        .with_launch_variables(launch_variables);
+        let response = common::send_node_run_goal_and_wait(
+            &started.caller_handle,
+            &started.core_node_name,
+            goal,
+            &TIMEOUTS,
+        )
+        .await
+        .expect("node_run request should complete");
+        run_result(&response);
+    }
+
+    let mut lines = poll_until(RESULT_TIMEOUT, "each run should write its line", || {
+        let lines: Vec<String> = std::fs::read_to_string(&runs)
+            .ok()?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        (lines.len() >= 3).then_some(lines)
+    })
+    .await;
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "from-goal|unset".to_owned(),
+            format!("{HELD}|unset"),
+            "unset|unset".to_owned(),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
