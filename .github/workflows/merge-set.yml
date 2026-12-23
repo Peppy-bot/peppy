@@ -11,7 +11,9 @@ run-name: Merge set ${{ github.run_number }}
 # One sync at a time for each set. The active sync can be in the
 # middle of a merge. GitHub keeps one job of a group waiting and cancels the
 # one that waited before it. Each sync reads the whole set
-# again, the ticked boxes and the user who ticked them included.
+# again, the ticked boxes and the user who ticked them included. An event of no
+# set is about one pull request or one integration branch, so each of those has
+# a queue of its own.
 #
 # The key of the merge-set App is a secret of the `merge-set` environment,
 # which only runs from `dev` reach, so a branch cannot run a changed copy of
@@ -59,7 +61,16 @@ jobs:
           from pathlib import Path
 
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          key = hashlib.sha256(event["inputs"]["branch"].encode()).hexdigest()
+          fields = {"head-repository": "", "pull-request": "", **event["inputs"]}
+          repository, branch = fields["repository"], fields["branch"]
+          own = f"Peppy-bot/{repository}"
+          from_fork = fields["head-repository"].casefold() != own.casefold()
+          subject = [branch]
+          # The events that are in no set, as `set_name_of` of merge_set.py
+          # tells them.
+          if from_fork or branch in ("main", "dev"):
+              subject += [repository, fields["pull-request"]]
+          key = hashlib.sha256(json.dumps(subject).encode()).hexdigest()
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"key={key}", file=output)
 

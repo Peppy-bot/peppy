@@ -188,11 +188,13 @@ for a pull request of a set, so it follows the `open-code-review` status that
 the OpenCodeReview review of the set sets. When the event is a box that a user
 ticked, the relay also answers at once on that pull request, with a link to the
 run it started. The Merge set workflow runs `sync`, one run at a time for each
-set. `sync` holds no state of its own: it reads the whole set from GitHub on
+set, and for each pull request and each integration branch that is in no set.
+`sync` holds no state of its own: it reads the whole set from GitHub on
 every run (the branches, the pull requests, their checks, CI runs and reviews,
 the records of the runs of peppy and of the hubs, the dashboards and the user
 who last edited each one), so a run that GitHub drops from its queue loses
-nothing: the next run of the set finds the same ticked box.
+nothing: the next run of the same queue does its work, and finds the same
+ticked box.
 
 The decisions are pure functions of their inputs, tested in test_merge_set.py.
 The I/O around them is kept thin, in GitHubGateway and GitMerges. Standard
@@ -5152,9 +5154,18 @@ def sync_in_no_set(gateway: GitHubGateway, pull_request: PullRequest) -> None:
 def sync_each_open_pull_request(gateway: GitHubGateway, repository: Repository) -> None:
     """Start a sync for each open pull request into an integration branch that
     moved. Each one waits in the queue of its own set, so it changes nothing
-    under a sync that merges that set."""
+    under a sync that merges that set. No later event repeats this refresh, so
+    a sync that does not start keeps no other from its own, and then fails this
+    run, which a user can re-run."""
+    failures = 0
     for subject in gateway.open_pull_requests_into_the_base(repository):
-        gateway.start_sync(repository, subject)
+        try:
+            gateway.start_sync(repository, subject)
+        except MERGE_ERRORS as error:
+            warn(f"Could not start the sync of a pull request ({public_error(error)}).")
+            failures += 1
+    if failures:
+        raise MergeSetError(f"{failures} syncs of open pull requests did not start")
 
 
 def no_set_gate(pull_request: PullRequest) -> Gate:

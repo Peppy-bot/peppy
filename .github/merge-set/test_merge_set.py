@@ -3556,8 +3556,10 @@ class FakeGitHub:
         # The answers of base_changes for a pull request, by label, in order;
         # the last one repeats.
         self.base_changes_of = {}
-        # The (repository name, subject) of each sync that the sync started.
+        # The (repository name, subject) of each sync that the sync started,
+        # and the error of each one that does not start, by its branch.
         self.syncs_started = []
+        self.sync_errors = {}
         # The (repository name, tested commit) pairs whose branch head differs
         # from that commit by a clean merge of its base alone.
         self.clean_base_merges = set()
@@ -3747,6 +3749,8 @@ class FakeGitHub:
         ]
 
     def start_sync(self, repository, subject):
+        if subject.branch in self.sync_errors:
+            raise self.sync_errors[subject.branch]
         self.syncs_started.append((repository.name, subject))
 
     def is_clean_base_merge(self, mismatch):
@@ -4232,6 +4236,29 @@ class SyncOfAMovedBase(unittest.TestCase):
             ],
         )
         self.assertEqual(github.statuses_of, {})
+
+    def test_a_sync_that_does_not_start_keeps_no_other_from_its_own(self):
+        for error in (
+            ApiError("POST /secret", 502, "secret"),
+            merge_set.MergeSetError("secret"),
+            TimeoutError("secret"),
+        ):
+            with (
+                self.subTest(error=type(error).__name__),
+                patch("sys.stdout", io.StringIO()) as log,
+            ):
+                github = FakeGitHub(self)
+                for number, branch in ((1, "feat/a"), (2, "feat/b"), (3, "feat/c")):
+                    github.open_pull_request(NODES_HUB, number, head_branch=branch)
+                github.sync_errors["feat/a"] = error
+                with self.assertRaisesRegex(merge_set.MergeSetError, "1 syncs of"):
+                    sync(github, branch="main")
+                self.assertEqual(
+                    [subject.branch for _, subject in github.syncs_started],
+                    ["feat/b", "feat/c"],
+                )
+                self.assertTrue(log.getvalue().startswith("::warning::Could not start"))
+                self.assertNotIn("secret", log.getvalue())
 
     def test_the_branch_main_of_a_fork_moves_no_base(self):
         github = FakeGitHub(self)
@@ -8250,19 +8277,16 @@ class RepositoryFacts(unittest.TestCase):
         self.assertIn("group: merge-set-${{ needs.queue.outputs.key }}", lines)
         self.assertIn("cancel-in-progress: false", lines)
 
-    def test_the_queue_key_is_stable_across_repositories_and_hides_the_branch(self):
+    def queue_key(self, inputs):
+        """The key that the queue job derives from the inputs of a sync."""
         workflow = (WORKFLOWS / merge_set.SYNC_WORKFLOW).read_text()
         queue = workflow.split("  sync:", 1)[0]
         self.assertIn("permissions: {}", queue)
         script = textwrap.dedent(queue.split("        run: |\n", 1)[1])
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        event = Path(directory) / "event"
-        output = Path(directory) / "output"
-
-        def key(repository, branch):
-            inputs = {"repository": repository.name, "branch": branch}
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / "event"
+            output = Path(directory) / "output"
             event.write_text(json.dumps({"inputs": inputs}))
-            output.write_text("")
             run = subprocess.run(
                 ["python3", "-c", script],
                 env={**os.environ, "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output)},
@@ -8271,12 +8295,35 @@ class RepositoryFacts(unittest.TestCase):
             )
             self.assertEqual((run.stdout, run.stderr), (b"", b""))
             value = output.read_text()
-            self.assertRegex(value, r"^key=[a-f0-9]{64}\n$")
-            return value
+        self.assertRegex(value, r"^key=[a-f0-9]{64}\n$")
+        return value
 
-        private = key(PLATFORM, SET_NAME)
-        self.assertEqual(private, key(NODES_HUB, SET_NAME))
-        self.assertNotEqual(private, key(PLATFORM, SET_NAME + "-other"))
+    def test_a_set_has_one_queue_and_each_other_subject_its_own(self):
+        """The queue job derives its key without a checkout, so this case holds
+        its rule equal to the one of the sync."""
+        branches = (SET_NAME, f"{SET_NAME}-other", *resolve.BRANCHES_WITHOUT_SET_NAME)
+        queues = {}
+        for repository in (NODES_HUB, PRIVATE_NODES_HUB, PLATFORM):
+            own = repository.full_name
+            for branch in branches:
+                for head_repository, number in (
+                    (own, ""), (own.lower(), "7"), ("someone/fork", "8"), ("", "9"),
+                ):
+                    inputs = {
+                        "repository": repository.name,
+                        "branch": branch,
+                        "head-repository": head_repository,
+                        "pull-request": number,
+                    }
+                    event = merge_set.parse_event(
+                        repository.name, branch, head_repository, number
+                    )
+                    subject = event.set_name or (repository.name, branch, number)
+                    queues.setdefault(subject, set()).add(self.queue_key(inputs))
+        for subject, keys in queues.items():
+            with self.subTest(subject=subject):
+                self.assertEqual(len(keys), 1)
+        self.assertEqual(len(set.union(*queues.values())), len(queues))
 
     def test_the_key_of_the_app_is_in_the_environment_of_the_sync(self):
         text = (WORKFLOWS / merge_set.SYNC_WORKFLOW).read_text()
