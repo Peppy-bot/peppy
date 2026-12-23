@@ -11,7 +11,9 @@ run-name: Merge set ${{ github.run_number }}
 # One sync at a time for each set. The active sync can be in the
 # middle of a merge. GitHub keeps one job of a group waiting and cancels the
 # one that waited before it. Each sync reads the whole set
-# again, the ticked boxes and the user who ticked them included.
+# again, the ticked boxes and the user who ticked them included. An event of no
+# set is about one pull request or one integration branch, so each of those has
+# a queue of its own.
 #
 # The key of the merge-set App is a secret of the `merge-set` environment,
 # which only runs from `dev` reach, so a branch cannot run a changed copy of
@@ -26,7 +28,7 @@ on:
         required: true
         type: string
       branch:
-        description: The head branch of the pull request of the event, or the branch the event deleted
+        description: The head branch of the pull request of the event, the branch the event deleted, or the `main` of a hub that a push moved, which starts a sync for each open pull request into it
         required: true
         type: string
       head-repository:
@@ -59,7 +61,16 @@ jobs:
           from pathlib import Path
 
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          key = hashlib.sha256(event["inputs"]["branch"].encode()).hexdigest()
+          fields = {"head-repository": "", "pull-request": "", **event["inputs"]}
+          repository, branch = fields["repository"], fields["branch"]
+          own = f"Peppy-bot/{repository}"
+          from_fork = fields["head-repository"].casefold() != own.casefold()
+          subject = [branch]
+          # The events that are in no set, as `set_name_of` of merge_set.py
+          # tells them.
+          if from_fork or branch in ("main", "dev"):
+              subject += [repository, fields["pull-request"]]
+          key = hashlib.sha256(json.dumps(subject).encode()).hexdigest()
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"key={key}", file=output)
 
@@ -100,7 +111,8 @@ jobs:
       # pull requests for the merge-set comments, the reviews, the approvals
       # of a set and the dismissal of a stale approval of the reviewer;
       # statuses for the gate; checks for the required checks; actions for the
-      # set records and the re-runs; and workflows because GitHub refuses an
+      # set records, the re-runs and the syncs of the pull requests of a hub
+      # whose `main` moved; and workflows because GitHub refuses an
       # App the merge of a pull request that changes .github/workflows/ without
       # it.
       - name: Make the merge-set token

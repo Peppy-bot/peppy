@@ -28,7 +28,9 @@ reports it. Each repository keeps its own other required checks, its
 visibility and the review of its code owners:
 
 - A pull request that is alone, because no other repository has a change on
-  its branch, gets a green status, and its own merge button merges it.
+  its branch, gets a green status, and its own merge button merges it. While
+  its CI is out of date with its base (see below), its status is pending, and
+  its dashboard holds a "Re-run the out-of-date CI" box.
 - A pull request of a set gets a pending status, so its merge button stays
   blocked, and a comment, the dashboard, that shows CI and merge readiness.
   Public dashboards list public members and summarize the whole set. Private
@@ -112,7 +114,8 @@ branch left behind by an earlier set makes no job out of date: it merged before
 the set opened, and a re-run reads it all the same. The bot does not ask a pull
 request to be up to date with its base, so a branch that merges its base in
 does not ask a re-run either: the merge of the set takes in that base all the
-same. The bot asks git to merge the commit and the base again, in a scratch
+same. A hub that tests by project is the exception, as the next paragraph
+says. The bot asks git to merge the commit and the base again, in a scratch
 repository (GitMerges), and compares the result with the head, so a conflict
 resolved by hand or any other change of the branch counts. A job reads the
 branches of honez, peppy and the hubs alone, so a change of the
@@ -126,6 +129,25 @@ first job of each hub run, which runs the action with `wait-only` to wait for
 the peppy dev build of the set and installs nothing. The first job of each run
 of the CI of peppy uploads the honez record of the run, named after its check
 run too.
+
+The CI of nodes-hub and of private-nodes-hub (PROJECT_HUBS) tests the head of
+a pull request alone, without the commits of `main` that its branch lacks. Git
+merges two changes of different files without a conflict, even when the code
+of one no longer builds with the other. So the CI of a pull request of these
+hubs is out of date too when `main` holds commits that the branch lacks, and
+they and the pull request reach a common project. This holds for a pull request
+that is alone, and for one from a fork, whose status alone tells it. A project
+is a node, a cargo workspace or the libraries of the hub, and the script
+project_reach.py of the hub (PROJECT_REACH_SCRIPT) tells which ones a change
+reaches. The CI of the hub chooses the tests of a pull request with the same
+script. The bot runs the copy on `main`, which has a code owner as this file
+does, and never the copy of a pull request. It gives the script the files that
+the merge would hold, so a change of a library on `main` reaches a node that
+the pull request gives a copy of that library. When the bot cannot compare the
+two, it counts them as a common project. The start of the CI run of a push to
+`main` of these hubs starts a sync for each open pull request into it, and the
+bot compares a pull request with the newest `main` again right before it merges
+its set.
 
 Ticking "Re-run" merges the base into each pull request with out-of-date
 CI. A push starts CI on the new head. On a conflict, the restricted Claude
@@ -166,11 +188,13 @@ for a pull request of a set, so it follows the `open-code-review` status that
 the OpenCodeReview review of the set sets. When the event is a box that a user
 ticked, the relay also answers at once on that pull request, with a link to the
 run it started. The Merge set workflow runs `sync`, one run at a time for each
-set. `sync` holds no state of its own: it reads the whole set from GitHub on
+set, and for each pull request and each integration branch that is in no set.
+`sync` holds no state of its own: it reads the whole set from GitHub on
 every run (the branches, the pull requests, their checks, CI runs and reviews,
 the records of the runs of peppy and of the hubs, the dashboards and the user
 who last edited each one), so a run that GitHub drops from its queue loses
-nothing: the next run of the set finds the same ticked box.
+nothing: the next run of the same queue does its work, and finds the same
+ticked box.
 
 The decisions are pure functions of their inputs, tested in test_merge_set.py.
 The I/O around them is kept thin, in GitHubGateway and GitMerges. Standard
@@ -195,7 +219,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
@@ -266,11 +290,29 @@ class Repository:
         return f"{resolve.ORGANISATION}/{self.name}"
 
     @property
+    def url(self) -> str:
+        return f"https://github.com/{self.full_name}"
+
+    @property
+    def tests_by_project(self) -> bool:
+        """Whether the CI of a pull request tests only the projects that the
+        pull request reaches, as PROJECT_REACH_SCRIPT of the repository tells
+        them."""
+        return self.name in PROJECT_HUBS
+
+    @property
     def public(self) -> bool:
         if self.hub is not None:
             return self.hub.visibility is resolve.Visibility.PUBLIC
         return self in (HONEZ, PEPPY, PUBLIC_PEPPY_LIBS)
 
+
+# The hubs that hold PROJECT_REACH_SCRIPT.
+PROJECT_HUBS = frozenset({"nodes-hub", "private-nodes-hub"})
+# The one definition, in each of PROJECT_HUBS, of the projects of the hub and
+# of the projects that a change reaches. The CI of the hub chooses the tests of
+# a pull request with it. It has a code owner, so the bot can run it.
+PROJECT_REACH_SCRIPT = ".github/scripts/project_reach.py"
 
 # honez, the transport that peppy builds on. It is no hub: no daemon reads it
 # as a repository of nodes. The CI of peppy builds with its branch of a set,
@@ -387,6 +429,27 @@ def member_gate(set_name: str, dashboard_url: str) -> Gate:
     )
 
 
+def out_of_date_gate(
+    pull_request: PullRequest, changes: BaseChanges, dashboard_url: str | None
+) -> Gate:
+    """The gate of a pull request that its own merge button merges, while its
+    CI is out of date with its base."""
+    base = pull_request.base_branch
+    if changes.projects is None:
+        reason = f"{base} holds commits that it lacks"
+    else:
+        projects = named([project_name(name) for name in changes.projects], "project")
+        commits = named([commit.name for commit in changes.commits], "commit")
+        reason = f"{base} changed {projects}" + (f" ({commits})" if commits else "")
+    return Gate(
+        "pending",
+        status_description(
+            f"CI out of date: merge {base} into the branch, since {reason}"
+        ),
+        dashboard_url,
+    )
+
+
 def merging_gate(set_name: str, requester: str, run_url: str) -> Gate:
     return Gate(
         "success",
@@ -410,6 +473,17 @@ class Event:
     @property
     def set_name(self) -> str | None:
         return set_name_of(self.branch, self.from_fork)
+
+    @property
+    def moves_the_base(self) -> bool:
+        """Whether the event is a push to the integration branch of a hub that
+        tests by project (base_push_subject)."""
+        return (
+            self.repository.tests_by_project
+            and self.branch == self.repository.integration_branch
+            and self.pull_request is None
+            and not self.from_fork
+        )
 
 
 def set_name_of(branch: str, from_fork: bool) -> str | None:
@@ -583,10 +657,29 @@ def workflow_run_subject(payload: Mapping) -> RelaySubject | None:
     return None
 
 
+def base_push_subject(payload: Mapping) -> RelaySubject | None:
+    """The start of the CI run of a push to the integration branch of a hub
+    that tests by project, by a merge or by a commit pushed to it. The push can
+    make the CI of each open pull request of the hub out of date. The subject
+    names that branch, and its sync starts one for each of them."""
+    repository = repository_of_full_name(payload["repository"]["full_name"])
+    if (
+        repository is None
+        or not repository.tests_by_project
+        or payload["action"] != "requested"
+        or payload["workflow_run"]["head_branch"] != repository.integration_branch
+    ):
+        return None
+    return RelaySubject(None, repository.integration_branch, repository.full_name)
+
+
 def ci_run_subject(payload: Mapping) -> RelaySubject | None:
-    """The start or the end of a CI run of a pull request."""
+    """The start or the end of a CI run of a pull request, or the start of the
+    CI run of a push to an integration branch."""
     action = payload["action"]
     run = payload["workflow_run"]
+    if run["event"] == "push":
+        return base_push_subject(payload)
     if (
         run["event"] != "pull_request"
         or action not in CI_RUN_ACTIONS
@@ -1619,6 +1712,8 @@ class Comparison:
     """Two commits as `GET /repos/{repo}/compare/{base}...{head}` compares
     them."""
 
+    # The commit of base.
+    base: str
     # The commits of base that head does not hold.
     behind_by: int
     # The newest commit that both hold.
@@ -1626,7 +1721,132 @@ class Comparison:
 
 
 def parse_comparison(item: Mapping) -> Comparison:
-    return Comparison(item["behind_by"], item["merge_base_commit"]["sha"])
+    return Comparison(
+        item["base_commit"]["sha"], item["behind_by"], item["merge_base_commit"]["sha"]
+    )
+
+
+# The changes of the base ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BaseCommit:
+    """A commit that a merge or a push put on an integration branch."""
+
+    commit: str
+    # The pull request that the commit merged; None for any other commit.
+    pull_request: int | None
+
+    @property
+    def name(self) -> str:
+        if self.pull_request is None:
+            return short(self.commit)
+        return f"#{self.pull_request}"
+
+
+# The subject of the commit that merges a pull request, as GitHub titles it.
+MERGE_COMMIT_SUBJECT = re.compile(r"\AMerge pull request #(?P<number>[1-9][0-9]*) from ")
+
+
+def parse_base_commit(line: str) -> BaseCommit:
+    """A line of `git log --format='%H %s'`."""
+    commit, _, subject = line.partition(" ")
+    merge = MERGE_COMMIT_SUBJECT.match(subject)
+    return BaseCommit(commit, None if merge is None else int(merge["number"]))
+
+
+@dataclass(frozen=True)
+class BaseChanges:
+    """What makes the CI of a pull request out of date with its base: the base
+    holds commits that the head lacks, and they and the pull request reach a
+    common project."""
+
+    # The common projects; None when the bot could not tell which projects the
+    # two reach, which counts as a common project.
+    projects: tuple[str, ...] | None
+    # The commits that reach one of them, newest first.
+    commits: tuple[BaseCommit, ...]
+
+
+UNKNOWN_BASE_CHANGES = BaseChanges(None, ())
+
+
+def merged_files(
+    merge_base: Collection[str], base: Collection[str], head: Collection[str]
+) -> list[str]:
+    """The paths of the files of the merge of `base` and `head`: each file
+    that neither side deleted, and each one that a side added. So a node that
+    the pull request gives a copy of a library counts for a change of that
+    library on the base."""
+    kept = set(merge_base) & set(base) & set(head)
+    added = (set(base) | set(head)) - set(merge_base)
+    return sorted(kept | added)
+
+
+def common_changes(
+    base_reach: Collection[str],
+    head_reach: Collection[str],
+    commits: Sequence[tuple[BaseCommit, Collection[str]]],
+) -> BaseChanges | None:
+    """The changes of the base that reach a project of the pull request, from
+    the projects that each side reaches, and each commit of the base with the
+    projects that it reaches; None when the sides have no common project."""
+    common = set(base_reach) & set(head_reach)
+    if not common:
+        return None
+    return BaseChanges(
+        projects=tuple(sorted(common)),
+        commits=tuple(
+            commit for commit, reached in commits if not common.isdisjoint(reached)
+        ),
+    )
+
+
+# The most projects and commits of the base that a text names.
+NAMED_BASE_CHANGES = 5
+
+
+def named(items: Sequence[str], noun: str) -> str:
+    """The items, separated by commas, up to NAMED_BASE_CHANGES of them."""
+    shown = ", ".join(items[:NAMED_BASE_CHANGES])
+    rest = len(items) - NAMED_BASE_CHANGES
+    if rest <= 0:
+        return shown
+    return f"{shown} and {rest} more {noun if rest == 1 else noun + 's'}"
+
+
+def project_name(project: str) -> str:
+    """The directory of a project in a text of the bot. A pull request can add
+    a directory of any name, and no name gives markup to a comment."""
+    return re.sub(r"[^\w./+-]", "?", project)
+
+
+def base_commit_link(repository: Repository, commit: BaseCommit) -> str:
+    if commit.pull_request is None:
+        return f"[{commit.name}]({repository.url}/commit/{commit.commit})"
+    return f"[{commit.name}]({repository.url}/pull/{commit.pull_request})"
+
+
+def base_changes_text(pull_request: PullRequest, changes: BaseChanges) -> str:
+    """The blocker of a pull request whose CI is out of date with its base."""
+    base, label = pull_request.base_branch, pull_request.label
+    if changes.projects is None:
+        return (
+            f"`{base}` holds commits that {label} lacks, and the bot could not tell "
+            "which projects they change, so its CI is out of date: re-run it."
+        )
+    projects = named(
+        [f"`{project_name(project)}`" for project in changes.projects], "project"
+    )
+    commits = named(
+        [base_commit_link(pull_request.repository, commit) for commit in changes.commits],
+        "commit",
+    )
+    source = f" in {commits}" if commits else ""
+    return (
+        f"`{base}` changed {projects}{source} after {label} last took it in, so the "
+        f"CI of {label} is out of date: re-run it."
+    )
 
 
 # The readiness of the set ---------------------------------------------------
@@ -1658,6 +1878,12 @@ class PullRequestReport:
     waivable_checks: tuple[RequiredCheck, ...]
     merge_state: str = "unknown"
     gate: Gate | None = None
+    # What makes the CI out of date with the base; None when nothing does.
+    base_changes: BaseChanges | None = None
+
+    @property
+    def ci_out_of_date(self) -> bool:
+        return bool(self.stale) or self.base_changes is not None
 
 
 class BlockerKind(Enum):
@@ -1671,8 +1897,9 @@ class BlockerKind(Enum):
     # without it.
     WAIVABLE_CHECK = "waivable check"
     # A job of peppy or of a hub that ran with another commit of a branch of
-    # the set, or with a branch that left the set, or whose record expired: a
-    # re-run of its run clears it.
+    # the set, or with a branch that left the set, or whose record expired, or
+    # a base that changed a project of the pull request: the Re-run box clears
+    # it.
     OUT_OF_DATE_CI = "out-of-date CI"
 
 
@@ -1808,6 +2035,11 @@ def pull_request_blockers(report: PullRequestReport) -> list[Blocker]:
                     else BlockerKind.BLOCKING
                 ),
             )
+    if report.base_changes is not None:
+        block(
+            base_changes_text(pull_request, report.base_changes),
+            BlockerKind.OUT_OF_DATE_CI,
+        )
     for stale in report.stale:
         block(stale_job_text(label, stale), BlockerKind.OUT_OF_DATE_CI)
     return blockers
@@ -1999,7 +2231,7 @@ def render_set_dashboard(
     summary = public_only and state.private_count > 0
     blockers = set_blockers(state, reports)
     approvable_count = len(approvable_pull_requests(state, reports, approvals))
-    stale_run_count = len(stale_runs(reports))
+    out_of_date_count = sum(report.ci_out_of_date for report in reports.values())
     lines = [
         DASHBOARD_MARKER,
         f"### Set `{state.name}`",
@@ -2059,13 +2291,17 @@ def render_set_dashboard(
                 f"Approve the pull requests of this set ({unapproved})",
             )
         )
-    if stale_run_count:
-        runs = "1 run" if stale_run_count == 1 else f"{stale_run_count} runs"
+    if out_of_date_count:
+        out_of_date = (
+            "1 pull request"
+            if out_of_date_count == 1
+            else f"{out_of_date_count} pull requests"
+        )
         lines.append(
             box_line(
                 Action.RERUN,
                 "Re-run the out-of-date CI of this set and automatically fix "
-                f"conflicts with Claude ({runs})",
+                f"conflicts with Claude ({out_of_date})",
             )
         )
     if not summary:
@@ -2125,15 +2361,16 @@ def member_state(repository: Repository, blockers: Sequence[Blocker]) -> str:
 
 
 ADMIN_WAIVER = "An admin of every repository of the set merges it without them."
-# What makes the runs of peppy and of the hubs of a set current, as the
-# dashboard and the reports word it.
+# What makes the CI of a set current, as the dashboard and the reports word
+# it.
 CURRENT_RUNS = (
     "each run of peppy and of a hub ran with the head of every branch of the "
     "set that it reads, "
     "or, for a branch other than honez's, with a commit that differs from that "
     "head by a clean merge of its base alone, or, for a branch that merged, "
     "with a commit of its base that holds that head, and with no branch that "
-    "is no longer in the set"
+    "is no longer in the set, and each pull request of a hub that tests by "
+    "project holds every change of its base to a project that it changes"
 )
 
 
@@ -2208,15 +2445,51 @@ def merged_links(state: SetState) -> str:
     return ", ".join(pull_request.link for pull_request in state.merged_pull_requests())
 
 
-def render_alone_dashboard(state: SetState) -> str:
+def out_of_date_lines(
+    pull_requests: Sequence[PullRequest], out_of_date: Mapping[str, BaseChanges]
+) -> list[str]:
+    """What blocks the merge button of the pull requests whose CI is out of
+    date, and the box that clears it; empty when there is none."""
+    blockers = [
+        f"- {base_changes_text(pull_request, out_of_date[pull_request.label])}"
+        for pull_request in pull_requests
+        if pull_request.label in out_of_date
+    ]
+    if not blockers:
+        return []
+    return [
+        "",
+        "**What blocks the merge**",
+        "",
+        *blockers,
+        "",
+        box_line(
+            Action.RERUN,
+            "Re-run the out-of-date CI: merge the base into the branch and "
+            "automatically fix conflicts with Claude",
+        ),
+        "",
+        f"The bot acts on this box only for {WHO_MAY_ASK}.",
+    ]
+
+
+def own_merge_button_text(out_of_date: Mapping[str, BaseChanges]) -> str:
+    text = "its own merge button merges it"
+    return f"{text} once its CI is up to date." if out_of_date else f"{text}."
+
+
+def render_alone_dashboard(
+    state: SetState, out_of_date: Mapping[str, BaseChanges]
+) -> str:
     """The dashboard of a set that is alone. The bot writes it on the merged
     pull requests of the set too, so with merged members it names the pull
-    request that is alone and the ones that merged."""
+    request that is alone and the ones that merged. `out_of_date` gives, by
+    label, what makes the CI of an open pull request out of date."""
     lines = [DASHBOARD_MARKER, f"### Set `{state.name}`", ""]
     if not state.merged:
         lines.append(
             f"No other repository has a change on the branch `{state.name}`, so "
-            "this pull request is alone: its own merge button merges it."
+            f"this pull request is alone: {own_merge_button_text(out_of_date)}"
         )
     else:
         alone = ", ".join(
@@ -2225,12 +2498,31 @@ def render_alone_dashboard(state: SetState) -> str:
         lines.extend(
             [
                 f"No other repository has a change on the branch `{state.name}` "
-                f"left to merge, so {alone} is alone: its own merge button "
-                "merges it.",
+                f"left to merge, so {alone} is alone: "
+                f"{own_merge_button_text(out_of_date)}",
                 "",
                 f"Merged from the set: {merged_links(state)}.",
             ]
         )
+    lines.extend(out_of_date_lines(state.open_pull_requests(), out_of_date))
+    return "\n".join(lines) + "\n"
+
+
+def render_alone_summary(state: SetState, out_of_date: Mapping[str, BaseChanges]) -> str:
+    """The dashboard of a set that is alone on a public pull request, when the
+    set has a private one, which it does not name."""
+    public = [
+        pull_request
+        for pull_request in state.open_pull_requests()
+        if pull_request.repository.public
+    ]
+    lines = [
+        DASHBOARD_MARKER,
+        f"### Set `{state.name}`",
+        "",
+        f"One pull request is left to merge: {own_merge_button_text(out_of_date)}",
+        *out_of_date_lines(public, out_of_date),
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -3004,6 +3296,7 @@ class GitHubGateway:
         self.bot_login = bot_login
         self.git = git
         self.clean_base_merges: dict[tuple[str, str, str], bool] = {}
+        self.known_base_changes: dict[tuple[str, str, str], BaseChanges | None] = {}
         self.held_commits: dict[tuple[str, str, str], bool] = {}
         self.rules: dict[str, BranchRules] = {}
         self.bypasses: dict[tuple[str, int], RulesetBypass] = {}
@@ -3164,6 +3457,57 @@ class GitHubGateway:
             pull_request.repository, pull_request.base_branch, pull_request.head_commit
         )
         return comparison.behind_by > 0
+
+    def base_changes(self, pull_request: PullRequest) -> BaseChanges | None:
+        """What makes the CI of the pull request out of date with its base;
+        None when nothing does. Every call reads the head of the base again,
+        and each pair of a base and a head is compared once a sync."""
+        repository = pull_request.repository
+        if (
+            not repository.tests_by_project
+            or pull_request.base_branch != repository.integration_branch
+        ):
+            return None
+        head = pull_request.head_commit
+        comparison = self.compare(repository, pull_request.base_branch, head)
+        if not comparison.behind_by:
+            return None
+        key = (repository.name, comparison.base, head)
+        if key not in self.known_base_changes:
+            self.known_base_changes[key] = self.check_base_changes(
+                repository, comparison, head
+            )
+        return self.known_base_changes[key]
+
+    def check_base_changes(
+        self, repository: Repository, comparison: Comparison, head: str
+    ) -> BaseChanges | None:
+        """A comparison that the bot cannot make counts as a common project: a
+        run that cannot tell what changed covers every project."""
+        try:
+            return self.git.base_changes(
+                repository, comparison.merge_base, comparison.base, head
+            )
+        except (GitError, ProjectReachError, UnicodeError) as error:
+            detail = f" {error}" if repository.public else ""
+            warn(
+                "The bot could not compare the projects of a pull request of a "
+                f"{'public' if repository.public else 'private'} hub with the "
+                f"changes of its base.{detail}"
+            )
+            return UNKNOWN_BASE_CHANGES
+
+    def open_pull_requests_into_the_base(
+        self, repository: Repository
+    ) -> list[RelaySubject]:
+        items = self.api.pages(
+            f"/repos/{repository.full_name}/pulls",
+            {"state": "open", "base": repository.integration_branch},
+        )
+        return [subject_of_pull_request(item) for item in items]
+
+    def start_sync(self, repository: Repository, subject: RelaySubject) -> None:
+        start_sync(self.api, dispatch_inputs(repository, subject))
 
     def is_clean_base_merge(self, mismatch: Mismatch) -> bool:
         """Whether the head of the branch differs from the commit the job ran
@@ -3554,7 +3898,7 @@ def read_team_membership(api: GitHubApi, team_slug: str, login: str) -> bool:
 
 
 def github_remote(repository: Repository) -> str:
-    return f"https://github.com/{repository.full_name}.git"
+    return f"{repository.url}.git"
 
 
 class GitMerges:
@@ -3611,6 +3955,58 @@ class GitMerges:
                 raise git_failure(merge, merged)
             head_tree = self.git(scratch, "rev-parse", f"{head}^{{tree}}")
             return merged.stdout.splitlines()[0] == head_tree.strip()
+
+    def base_changes(
+        self, repository: Repository, merge_base: str, base: str, head: str
+    ) -> BaseChanges | None:
+        """The commits of `base` that `head` lacks and that reach a project
+        that the changes of `head` since `merge_base` reach. The definition of
+        the projects is the one that `base` holds, never the one of the pull
+        request, which nobody may have reviewed."""
+        with tempfile.TemporaryDirectory(prefix="merge-set-") as scratch:
+            self.fetch(scratch, repository, (base, head), shallow=False)
+            commits = [
+                parse_base_commit(line)
+                for line in self.git(
+                    scratch, "log", "--first-parent", "--format=%H %s", f"{head}..{base}"
+                ).splitlines()
+            ]
+            changes = [
+                self.changed_files(scratch, merge_base, base),
+                self.changed_files(scratch, merge_base, head),
+                *(
+                    self.changed_files(scratch, f"{commit.commit}^1", commit.commit)
+                    for commit in commits
+                ),
+            ]
+            files = merged_files(
+                *(self.regular_files(scratch, tree) for tree in (merge_base, base, head))
+            )
+            script = self.git(
+                scratch, "cat-file", "blob", f"{base}:{PROJECT_REACH_SCRIPT}"
+            )
+        base_reach, head_reach, *reached = projects_reached(script, files, changes)
+        return common_changes(
+            base_reach, head_reach, list(zip(commits, reached, strict=True))
+        )
+
+    def changed_files(self, scratch: str, before: str, after: str) -> list[str]:
+        """The paths that differ between two commits, as the CI of a hub reads
+        them: a file that moved counts at its old and at its new path."""
+        listing = self.git(
+            scratch, "diff", "--no-renames", "--name-only", "-z", before, after
+        )
+        return listing.split("\0")[:-1]
+
+    def regular_files(self, scratch: str, commit: str) -> list[str]:
+        """The path of each file of a commit that is no symbolic link and no
+        submodule."""
+        entries = self.git(scratch, "ls-tree", "-r", "-z", commit).split("\0")[:-1]
+        return [
+            path
+            for metadata, _, path in (entry.partition("\t") for entry in entries)
+            if metadata.startswith("100")
+        ]
 
     def fetch(
         self,
@@ -3769,6 +4165,68 @@ def git_failure(
     return GitError(f"`git {' '.join(arguments)}` failed: {result.stderr.strip()}")
 
 
+class ProjectReachError(MergeSetError):
+    """A PROJECT_REACH_SCRIPT that gave no answer."""
+
+
+# A run of PROJECT_REACH_SCRIPT that takes longer fails: it reads no file and
+# makes no request.
+PROJECT_REACH_TIMEOUT_SECONDS = 60
+
+
+def projects_reached(
+    script: str, files: Sequence[str], changes: Sequence[Sequence[str]]
+) -> list[list[str]]:
+    """The projects that each change reaches in a tree of `files`, as the text
+    `script` of PROJECT_REACH_SCRIPT tells them. The script runs alone, with
+    none of the variables of the sync, which hold its token."""
+    with tempfile.TemporaryDirectory(prefix="merge-set-") as directory:
+        path = Path(directory) / Path(PROJECT_REACH_SCRIPT).name
+        path.write_text(script)
+        try:
+            run = subprocess.run(
+                [sys.executable, "-I", "-X", "utf8", str(path)],
+                input=json.dumps({"files": files, "changes": changes}),
+                capture_output=True,
+                encoding="utf-8",
+                cwd=directory,
+                env={},
+                timeout=PROJECT_REACH_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ProjectReachError(
+                f"`{PROJECT_REACH_SCRIPT}` did not end within "
+                f"{PROJECT_REACH_TIMEOUT_SECONDS} seconds"
+            ) from error
+    if run.returncode != 0:
+        raise ProjectReachError(f"`{PROJECT_REACH_SCRIPT}` failed: {run.stderr.strip()}")
+    return parse_projects_reached(run.stdout, len(changes))
+
+
+def parse_projects_reached(text: str, change_count: int) -> list[list[str]]:
+    try:
+        answer = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ProjectReachError(
+            f"the answer of `{PROJECT_REACH_SCRIPT}` is not JSON: {error}"
+        ) from error
+    if (
+        not isinstance(answer, list)
+        or len(answer) != change_count
+        or not all(
+            isinstance(reached, list)
+            and all(isinstance(project, str) for project in reached)
+            for reached in answer
+        )
+    ):
+        raise ProjectReachError(
+            f"the answer of `{PROJECT_REACH_SCRIPT}` is not a list of projects for "
+            f"each of {change_count} changes"
+        )
+    return answer
+
+
 # The sync --------------------------------------------------------------------
 
 
@@ -3792,7 +4250,8 @@ def read_report(
     previous: PullRequestReport | None = None,
 ) -> PullRequestReport:
     """For a final check, reuse the CI artifacts of the same heads and refresh
-    the live branch protections, checks, approval and GitHub merge state."""
+    the live branch protections, checks, approval, changes of the base and
+    GitHub merge state."""
     repository = pull_request.repository
     rules = gateway.branch_rules(repository)
     runs = gateway.check_runs(repository, pull_request.head_commit)
@@ -3825,6 +4284,7 @@ def read_report(
             else ()
         ),
         waivable_checks=waivable_checks(gateway, repository, rules, checks),
+        base_changes=gateway.base_changes(pull_request),
     )
 
 
@@ -3908,11 +4368,10 @@ def unbypassed_approval_rulesets(
 def read_reports(
     gateway: GitHubGateway, state: SetState
 ) -> dict[str, PullRequestReport]:
-    """A report of each member with one open pull request, by its label."""
+    """A report of each open pull request of the set, by its label."""
     return {
-        member.pull_request.label: read_report(gateway, state, member.pull_request)
-        for member in state.members
-        if member.pull_request is not None
+        pull_request.label: read_report(gateway, state, pull_request)
+        for pull_request in state.open_pull_requests()
     }
 
 
@@ -4314,8 +4773,8 @@ def rerun_out_of_date(
     """Update each affected branch once, then retry only runs whose head
     still stands. Return whether any push changes the set under this sync."""
     asked_on = request.dashboard.pull_request
-    runs = stale_runs(reports)
-    if not runs:
+    out_of_date = [report for report in reports.values() if report.ci_out_of_date]
+    if not out_of_date:
         report_action(
             gateway,
             state,
@@ -4328,9 +4787,7 @@ def rerun_out_of_date(
     updates = []
     unchanged = set()
     pushed = 0
-    for report in reports.values():
-        if not report.stale:
-            continue
+    for report in out_of_date:
         pr = report.pull_request
         try:
             update = gateway.update_branch(pr)
@@ -4354,7 +4811,7 @@ def rerun_out_of_date(
         )
 
     rerun, running = [], []
-    for run in runs:
+    for run in stale_runs(reports):
         if run.repository not in unchanged:
             continue
         if not run.completed:
@@ -4633,32 +5090,82 @@ def publish(
     gateway: GitHubGateway, state: SetState, dashboards: Mapping[str, Dashboard]
 ) -> None:
     """Keep the per-repository dashboards and the gates in sync."""
-    if not state.is_alone:
-        reports = read_reports(gateway, state)
-        approvals = read_set_approvals(gateway, state)
+    if state.is_alone:
+        publish_alone(gateway, state, dashboards)
+        return
+    reports = read_reports(gateway, state)
+    approvals = read_set_approvals(gateway, state)
 
     def body_for(pr: PullRequest) -> str:
-        if not state.is_alone:
-            return render_set_dashboard(
-                state, reports, approvals, public_only=pr.repository.public
-            )
+        return render_set_dashboard(
+            state, reports, approvals, public_only=pr.repository.public
+        )
+
+    for pr in state.open_pull_requests():
+        url = write_dashboard(gateway, pr, dashboards.get(pr.label), body_for(pr))
+        set_gate(gateway, pr, member_gate(state.name, url))
+    write_merged_dashboards(gateway, state.merged_pull_requests(), dashboards, body_for)
+
+
+def publish_alone(
+    gateway: GitHubGateway, state: SetState, dashboards: Mapping[str, Dashboard]
+) -> None:
+    """Keep the gate of a pull request that is alone in sync. It gets a new
+    dashboard only while its CI is out of date, for the box that clears it."""
+    out_of_date = {}
+    for pr in state.open_pull_requests():
+        changes = gateway.base_changes(pr)
+        if changes is not None:
+            out_of_date[pr.label] = changes
+
+    def body_for(pr: PullRequest) -> str:
         if state.merged and state.summarize_for(pr):
-            return (
-                f"{DASHBOARD_MARKER}\n### Set `{state.name}`\n\n"
-                "The remaining pull request can merge with its own merge button.\n"
-            )
-        return render_alone_dashboard(state)
+            return render_alone_summary(state, out_of_date)
+        return render_alone_dashboard(state, out_of_date)
 
     for pr in state.open_pull_requests():
         dashboard = dashboards.get(pr.label)
-        if state.is_alone:
-            set_gate(gateway, pr, alone_gate(state.name))
-            if dashboard is not None:
-                write_dashboard(gateway, pr, dashboard, body_for(pr))
-        else:
+        changes = out_of_date.get(pr.label)
+        if changes is not None:
             url = write_dashboard(gateway, pr, dashboard, body_for(pr))
-            set_gate(gateway, pr, member_gate(state.name, url))
+            set_gate(gateway, pr, out_of_date_gate(pr, changes, url))
+            continue
+        set_gate(gateway, pr, alone_gate(state.name))
+        if dashboard is not None:
+            write_dashboard(gateway, pr, dashboard, body_for(pr))
     write_merged_dashboards(gateway, state.merged_pull_requests(), dashboards, body_for)
+
+
+def sync_in_no_set(gateway: GitHubGateway, pull_request: PullRequest) -> None:
+    """Keep the gate of an open pull request that no set is named after in
+    sync: one from a fork, whose branch the bot cannot write, or from an
+    integration branch. Its author merges the base into its branch."""
+    dismiss_stale_approvals(gateway, [pull_request])
+    changes = gateway.base_changes(pull_request)
+    set_gate(
+        gateway,
+        pull_request,
+        no_set_gate(pull_request)
+        if changes is None
+        else out_of_date_gate(pull_request, changes, None),
+    )
+
+
+def sync_each_open_pull_request(gateway: GitHubGateway, repository: Repository) -> None:
+    """Start a sync for each open pull request into an integration branch that
+    moved. Each one waits in the queue of its own set, so it changes nothing
+    under a sync that merges that set. No later event repeats this refresh, so
+    a sync that does not start keeps no other from its own, and then fails this
+    run, which a user can re-run."""
+    failures = 0
+    for subject in gateway.open_pull_requests_into_the_base(repository):
+        try:
+            gateway.start_sync(repository, subject)
+        except MERGE_ERRORS as error:
+            warn(f"Could not start the sync of a pull request ({public_error(error)}).")
+            failures += 1
+    if failures:
+        raise MergeSetError(f"{failures} syncs of open pull requests did not start")
 
 
 def no_set_gate(pull_request: PullRequest) -> Gate:
@@ -4674,21 +5181,26 @@ def no_set_gate(pull_request: PullRequest) -> Gate:
 def sync(gateway: GitHubGateway, event: Event, run_url: str) -> None:
     set_name = event.set_name
     if set_name is None:
+        if event.moves_the_base:
+            sync_each_open_pull_request(gateway, event.repository)
         if event.pull_request is None:
             return
         pull_request = gateway.pull_request(event.repository, event.pull_request)
         if pull_request.is_open:
-            dismiss_stale_approvals(gateway, [pull_request])
-            set_gate(gateway, pull_request, no_set_gate(pull_request))
+            sync_in_no_set(gateway, pull_request)
         return
     state = read_set(gateway, set_name)
     dismiss_stale_approvals(gateway, state.open_pull_requests())
     # The bodies as this run first read them: a dashboard someone edits
     # during the run is left for the sync that edit starts.
     dashboards = read_dashboards(gateway, state)
-    # A set that is alone has no box: its pull request merges by its own
-    # merge button.
-    requests = [] if state.is_alone else read_requests(gateway, dashboards)
+    requests = read_requests(gateway, dashboards)
+    if state.is_alone:
+        # Its pull request merges by its own merge button, so the one box of
+        # its dashboard is Re-run.
+        requests = [
+            request for request in requests if request.action is Action.RERUN
+        ]
     failure = None
     if requests:
         # Consume each merge request before opening the gates. If a comment
