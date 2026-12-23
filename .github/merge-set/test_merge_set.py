@@ -36,6 +36,8 @@ from merge_set import (
     AccessRefusal,
     Action,
     ApiError,
+    BaseChanges,
+    BaseCommit,
     BranchRules,
     CheckRun,
     CheckState,
@@ -532,6 +534,26 @@ class Relay(unittest.TestCase):
         self.assert_dropped("workflow_run", ci_run_event("completed", workflow="Lint"))
         self.assert_dropped("workflow_run", ci_run_event("completed", event="push"))
 
+    def test_a_push_to_main_of_a_hub_that_tests_by_project_names_main(self):
+        for repository in (NODES_HUB, PRIVATE_NODES_HUB):
+            with self.subTest(repository=repository.name):
+                self.assert_relayed(
+                    "workflow_run",
+                    base_push_event(repository),
+                    merge_set.RelaySubject(None, "main", repository.full_name),
+                )
+
+    def test_every_other_ci_run_of_a_push_is_dropped(self):
+        for payload in (
+            base_push_event(action="completed"),
+            base_push_event(action="in_progress"),
+            base_push_event(branch="other"),
+            base_push_event(CONTRACTS_HUB),
+            base_push_event(PEPPY, branch="dev"),
+        ):
+            with self.subTest(payload=payload):
+                self.assert_dropped("workflow_run", payload)
+
     def test_the_end_of_a_run_of_the_title_check_names_its_branch(self):
         # GitHub lists no pull request for a run on `pull_request_target`.
         payload = title_check_run_event("completed")
@@ -801,6 +823,12 @@ class Relay(unittest.TestCase):
                 )
                 self.assertIn(RELAY_RUN_URL, text)
 
+    def test_a_push_to_main_starts_the_sync_of_main(self):
+        token, method, path, body = self.DISPATCH
+        _, calls = self.relay("workflow_run", base_push_event())
+        inputs = {**body["inputs"], "branch": "main", "pull-request": ""}
+        self.assertEqual(calls, [(token, method, path, {**body, "inputs": inputs})])
+
     def test_the_relay_reads_the_branch_of_a_dashboard_edit(self):
         edit = comment_edit(before=dashboard_text(), after=dashboard_text() + "x")
         text, calls = self.relay("issue_comment", edit)
@@ -978,6 +1006,14 @@ def ci_run_event(
             "pull_requests": [{"number": 7}],
         },
     )
+
+
+def base_push_event(repository=NODES_HUB, action="requested", branch="main"):
+    """A `workflow_run` event of the CI run of a push to a branch."""
+    payload = ci_run_event(action, event="push", head_repository=repository.full_name)
+    payload["repository"]["full_name"] = repository.full_name
+    payload["workflow_run"].update(head_branch=branch, pull_requests=[])
+    return payload
 
 
 def in_review_repository(payload):
@@ -2928,7 +2964,7 @@ class Dashboards(unittest.TestCase):
         )
         self.assertIn("launchers-hub still has the branch", body)
         self.assertIn(
-            "<!-- merge-set:rerun --> Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 run)",
+            "<!-- merge-set:rerun --> Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 pull request)",
             body,
         )
 
@@ -3463,7 +3499,7 @@ class ReviewSections(unittest.TestCase):
         self,
     ):
         self.assertEqual(
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, self.nodes))),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, self.nodes)), {}),
             f"{merge_set.DASHBOARD_MARKER}\n### Set `{SET_NAME}`\n\n"
             f"No other repository has a change on the branch `{SET_NAME}`, so this "
             "pull request is alone: its own merge button merges it.\n",
@@ -3517,6 +3553,11 @@ class FakeGitHub:
         # one repeats.
         self.merge_states = {}
         self.behind = set()
+        # The answers of base_changes for a pull request, by label, in order;
+        # the last one repeats.
+        self.base_changes_of = {}
+        # The (repository name, subject) of each sync that the sync started.
+        self.syncs_started = []
         # The (repository name, tested commit) pairs whose branch head differs
         # from that commit by a clean merge of its base alone.
         self.clean_base_merges = set()
@@ -3688,6 +3729,26 @@ class FakeGitHub:
     def is_behind(self, pr):
         return pr.label in self.behind
 
+    def base_changes(self, pr):
+        answers = self.base_changes_of.get(pr.label, [None])
+        if len(answers) > 1:
+            return answers.pop(0)
+        return answers[0]
+
+    def open_pull_requests_into_the_base(self, repository):
+        return [
+            merge_set.RelaySubject(
+                pr.number,
+                pr.head_branch,
+                "someone/fork" if pr.from_fork else repository.full_name,
+            )
+            for pr in self.pulls[repository.name]
+            if pr.is_open and pr.base_branch == repository.integration_branch
+        ]
+
+    def start_sync(self, repository, subject):
+        self.syncs_started.append((repository.name, subject))
+
     def is_clean_base_merge(self, mismatch):
         return (
             mismatch.repository.name,
@@ -3784,6 +3845,7 @@ class FakeGitHub:
             pulls = self.pulls[pr.repository.name]
             pulls[pulls.index(pr)] = replace(pr, head_commit=update.commit)
             self.runs[pr.label] = []
+            self.base_changes_of.pop(pr.label, None)
         return update
 
     def rerun(self, run):
@@ -3840,7 +3902,7 @@ class SyncAlone(unittest.TestCase):
         sync(github)
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes))),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes)), {}),
         )
         self.assertEqual(github.gates(nodes)[-1], merge_set.alone_gate(SET_NAME))
 
@@ -3857,7 +3919,7 @@ class SyncAlone(unittest.TestCase):
         self.assertEqual(github.merged, [])
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes))),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, nodes)), {}),
         )
 
     def test_the_last_pull_request_left_by_a_merge_on_its_own_is_alone(self):
@@ -3901,8 +3963,283 @@ class SyncAlone(unittest.TestCase):
 
     def test_an_event_of_no_set_and_no_pull_request_does_nothing(self):
         github = FakeGitHub(self)
-        sync(github, branch="main")
+        github.open_pull_request(CONTRACTS_HUB)
+        sync(github, repository=CONTRACTS_HUB, branch="main")
         self.assertEqual(github.statuses_of, {})
+        self.assertEqual(github.syncs_started, [])
+
+
+# What a merge of pull request 369 changed on `main`.
+WALDO_CHANGED = BaseChanges(("waldo",), (BaseCommit("c" * 40, 369),))
+
+
+class BaseChangeTexts(unittest.TestCase):
+    def setUp(self):
+        self.nodes = pull_request(NODES_HUB, 368)
+
+    def test_the_blocker_names_the_project_and_the_pull_request_of_the_base(self):
+        self.assertEqual(
+            merge_set.base_changes_text(self.nodes, WALDO_CHANGED),
+            "`main` changed `waldo` in "
+            "[#369](https://github.com/Peppy-bot/nodes-hub/pull/369) after "
+            "nodes-hub#368 last took it in, so the CI of nodes-hub#368 is out of "
+            "date: re-run it.",
+        )
+
+    def test_a_commit_that_merged_no_pull_request_is_named_by_its_id(self):
+        changes = BaseChanges(("waldo",), (BaseCommit("c" * 40, None),))
+        self.assertIn(
+            f"in [ccccccc](https://github.com/Peppy-bot/nodes-hub/commit/{'c' * 40}) ",
+            merge_set.base_changes_text(self.nodes, changes),
+        )
+
+    def test_a_long_list_names_the_first_items_and_counts_the_rest(self):
+        changes = BaseChanges(
+            tuple(f"node_{index}" for index in range(6)),
+            tuple(BaseCommit("c" * 40, number) for number in range(1, 9)),
+        )
+        text = merge_set.base_changes_text(self.nodes, changes)
+        self.assertIn("`node_4` and 1 more project in ", text)
+        self.assertIn("/pull/5) and 3 more commits after ", text)
+
+    def test_a_base_that_the_bot_could_not_compare_says_so(self):
+        self.assertIn(
+            "the bot could not tell which projects they change",
+            merge_set.base_changes_text(self.nodes, merge_set.UNKNOWN_BASE_CHANGES),
+        )
+
+    def test_the_name_of_a_project_gives_no_markup_to_a_comment(self):
+        name = "a`\n- [x] <!-- merge-set:merge -->"
+        text = merge_set.base_changes_text(self.nodes, BaseChanges((name,), ()))
+        self.assertEqual(merge_set.ticked_actions(text), [])
+        self.assertNotIn("\n", text)
+
+    def test_the_status_names_the_project_and_the_pull_request_of_the_base(self):
+        self.assertEqual(
+            merge_set.out_of_date_gate(self.nodes, WALDO_CHANGED, "url"),
+            Gate(
+                "pending",
+                "CI out of date: merge main into the branch, since main changed "
+                "waldo (#369)",
+                "url",
+            ),
+        )
+        self.assertEqual(
+            merge_set.out_of_date_gate(
+                self.nodes, merge_set.UNKNOWN_BASE_CHANGES, None
+            ).description,
+            "CI out of date: merge main into the branch, since main holds commits "
+            "that it lacks",
+        )
+
+    def test_the_files_of_a_merge_hold_what_each_side_added_and_no_side_deleted(self):
+        self.assertEqual(
+            merge_set.merged_files(
+                merge_base=["both", "gone_from_base", "gone_from_head"],
+                base=["both", "gone_from_head", "new_in_base", "new_in_both"],
+                head=["both", "gone_from_base", "new_in_both", "new_in_head"],
+            ),
+            ["both", "new_in_base", "new_in_both", "new_in_head"],
+        )
+
+
+class SyncAloneBaseChanges(unittest.TestCase):
+    """A pull request that is alone, after `main` changed its project."""
+
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.nodes = self.github.open_pull_request(NODES_HUB, 368)
+        self.github.base_changes_of[self.nodes.label] = [WALDO_CHANGED]
+
+    def test_its_gate_is_pending_and_its_dashboard_says_why(self):
+        sync(self.github)
+        (comment,) = self.github.comments_on(self.nodes)
+        self.assertEqual(
+            self.github.gates(self.nodes),
+            [merge_set.out_of_date_gate(self.nodes, WALDO_CHANGED, comment.url)],
+        )
+        self.assertIn(
+            "this pull request is alone: its own merge button merges it once its CI "
+            "is up to date.",
+            comment.body,
+        )
+        self.assertIn(
+            f"- {merge_set.base_changes_text(self.nodes, WALDO_CHANGED)}\n",
+            comment.body,
+        )
+        self.assertIn("- [ ] <!-- merge-set:rerun -->", comment.body)
+        self.assertNotIn("merge-set:merge ", comment.body)
+
+    def test_a_merge_into_main_takes_its_green_gate_away(self):
+        self.github.base_changes_of[self.nodes.label] = [None, WALDO_CHANGED]
+        sync(self.github)
+        self.assertEqual(self.github.gates(self.nodes)[-1].state, "success")
+        self.assertEqual(self.github.comments, [])
+        sync(self.github)
+        self.assertEqual(self.github.gates(self.nodes)[-1].state, "pending")
+
+    def test_a_second_sync_writes_nothing_new(self):
+        sync(self.github)
+        sync(self.github)
+        self.assertEqual(len(self.github.gates(self.nodes)), 1)
+        self.assertEqual(len(self.github.comments), 1)
+
+    def tick_rerun(self, login="alice"):
+        sync(self.github)
+        self.github.updates[self.nodes.label] = merge_set.BranchUpdate("a" * 40, False)
+        (comment,) = self.github.comments_on(self.nodes)
+        self.github.tick(comment, Action.RERUN, login)
+        sync(self.github)
+
+    def test_the_re_run_merges_main_and_the_new_head_is_ready(self):
+        self.tick_rerun()
+        self.assertEqual(self.github.update_requests, [self.nodes.label])
+        (report_text,) = self.github.reports_on(self.nodes)
+        self.assertIn("Merged `main` into nodes-hub#368 at `aaaaaaa`", report_text)
+        updated = self.github.pull_request(NODES_HUB, 368)
+        self.assertEqual(self.github.gates(updated), [merge_set.alone_gate(SET_NAME)])
+        self.assertEqual(
+            self.github.dashboard_body(updated),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, updated)), {}),
+        )
+
+    def test_another_user_gets_no_re_run(self):
+        self.tick_rerun(login="mallory")
+        self.assertEqual(self.github.update_requests, [])
+        self.assertEqual(self.github.gates(self.nodes)[-1].state, "pending")
+        (refusal,) = self.github.reports_on(self.nodes)
+        self.assertTrue(refusal.startswith("@mallory, the bot did not re-run"))
+
+    def test_the_other_pull_request_of_its_branch_keeps_its_green_gate(self):
+        """The branch has a second pull request, into a branch that is not the
+        integration branch, which the re-run leaves alone."""
+        stacked = self.github.open_pull_request(NODES_HUB, 370, base_branch="other")
+        self.tick_rerun()
+        self.assertEqual(self.github.update_requests, [self.nodes.label])
+        self.assertIsNone(self.github.dashboard(stacked))
+
+    def test_a_pull_request_from_a_fork_gets_the_status_alone(self):
+        fork = self.github.open_pull_request(NODES_HUB, 5, from_fork=True)
+        self.github.base_changes_of[fork.label] = [WALDO_CHANGED]
+        sync(self.github, head_repository="someone/nodes-hub", pull_request=5)
+        self.assertEqual(
+            self.github.gates(fork),
+            [merge_set.out_of_date_gate(fork, WALDO_CHANGED, None)],
+        )
+        self.assertEqual(self.github.comments, [])
+
+    def test_a_merged_private_member_stays_hidden_on_the_public_dashboard(self):
+        private = self.github.open_pull_request(PRIVATE_NODES_HUB, 77)
+        sync(self.github)
+        self.github.merge_on_its_own(private)
+        sync(self.github)
+        body = self.github.dashboard_body(self.nodes)
+        self.assertNotIn("private-nodes-hub", body)
+        self.assertIn(merge_set.base_changes_text(self.nodes, WALDO_CHANGED), body)
+        self.assertIn("- [ ] <!-- merge-set:rerun -->", body)
+
+    def test_a_private_member_left_alone_stays_hidden_on_the_public_dashboard(self):
+        private = self.github.open_pull_request(PRIVATE_NODES_HUB, 77)
+        sync(self.github)
+        self.github.base_changes_of[private.label] = [WALDO_CHANGED]
+        self.github.merge_on_its_own(self.nodes)
+        sync(self.github)
+        body = self.github.dashboard_body(self.nodes)
+        self.assertIn("once its CI is up to date.", body)
+        self.assertNotIn("private-nodes-hub", body)
+        self.assertNotIn("waldo", body)
+        self.assertIn("`waldo`", self.github.dashboard_body(private))
+
+
+class SyncBaseChangesOfASet(unittest.TestCase):
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self.nodes = self.github.open_pull_request(NODES_HUB, 368)
+        self.mcp = self.github.open_pull_request(CONTRACTS_HUB, 88)
+        self.github.base_changes_of[self.nodes.label] = [WALDO_CHANGED]
+
+    def tick(self, action):
+        (comment,) = [
+            comment
+            for comment in self.github.comments_on(self.mcp)
+            if comment.body.startswith(merge_set.DASHBOARD_MARKER)
+        ]
+        self.github.tick(comment, action)
+        sync(self.github)
+
+    def test_every_dashboard_names_the_change_and_offers_the_re_run(self):
+        sync(self.github)
+        for pr in (self.nodes, self.mcp):
+            with self.subTest(pr=pr.label):
+                body = self.github.dashboard_body(pr)
+                self.assertIn(
+                    f"- {merge_set.base_changes_text(self.nodes, WALDO_CHANGED)}\n", body
+                )
+                self.assertIn("| CI out of date |", body)
+                self.assertIn("with Claude (1 pull request)", body)
+
+    def test_the_set_does_not_merge(self):
+        sync(self.github)
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+        self.assertIn("`main` changed `waldo`", self.github.reports_on(self.mcp)[0])
+
+    def test_an_admin_does_not_merge_it_either(self):
+        sync(self.github)
+        self.github.make_admin("alice")
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+
+    def test_the_re_run_makes_the_set_ready(self):
+        sync(self.github)
+        self.github.updates[self.nodes.label] = merge_set.BranchUpdate("a" * 40, False)
+        self.github.check_runs_of[(NODES_HUB.name, "a" * 40)] = [
+            CheckRun(2, "test", 15368, True, "success")
+        ]
+        self.tick(Action.RERUN)
+        self.assertEqual(self.github.update_requests, [self.nodes.label])
+        self.assertIn("**Ready to merge.**", self.github.dashboard_body(self.mcp))
+
+    def test_a_base_that_moves_right_before_the_merge_stops_it(self):
+        """The bot reads the reports of the set, then `main` moves, and the
+        check before the first merge finds the change."""
+        self.github.base_changes_of[self.nodes.label] = [None]
+        sync(self.github)
+        self.github.base_changes_of[self.nodes.label] = [None, WALDO_CHANGED]
+        self.tick(Action.MERGE)
+        self.assertEqual(self.github.merged, [])
+        self.assertIn("`main` changed `waldo`", self.github.reports_on(self.mcp)[0])
+        for pr in (self.nodes, self.mcp):
+            self.assertEqual(self.github.gates(pr)[-1].state, "pending")
+
+
+class SyncOfAMovedBase(unittest.TestCase):
+    def test_a_push_to_main_starts_a_sync_for_each_open_pull_request_into_it(self):
+        github = FakeGitHub(self)
+        github.open_pull_request(NODES_HUB, 1, head_branch="feat/a")
+        github.open_pull_request(NODES_HUB, 2, head_branch="feat/b", from_fork=True)
+        github.open_pull_request(NODES_HUB, 3, head_branch="feat/c", base_branch="feat/a")
+        github.merge_on_its_own(
+            github.open_pull_request(NODES_HUB, 4, head_branch="feat/d")
+        )
+        github.open_pull_request(CONTRACTS_HUB, 5)
+        sync(github, branch="main")
+        self.assertEqual(
+            github.syncs_started,
+            [
+                ("nodes-hub", merge_set.RelaySubject(1, "feat/a", NODES_HUB.full_name)),
+                ("nodes-hub", merge_set.RelaySubject(2, "feat/b", "someone/fork")),
+            ],
+        )
+        self.assertEqual(github.statuses_of, {})
+
+    def test_the_branch_main_of_a_fork_moves_no_base(self):
+        github = FakeGitHub(self)
+        github.open_pull_request(NODES_HUB, 1)
+        fork = github.open_pull_request(NODES_HUB, 2, head_branch="main", from_fork=True)
+        sync(github, branch="main", head_repository="someone/nodes-hub", pull_request=2)
+        self.assertEqual(github.syncs_started, [])
+        self.assertEqual(github.gates(fork)[-1].state, "success")
 
 
 class SyncSet(unittest.TestCase):
@@ -5187,7 +5524,7 @@ class SyncMergedOnItsOwn(unittest.TestCase):
         )
         self.assertIn("| CI out of date |", body)
         self.assertIn(
-            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 run)",
+            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 pull request)",
             body,
         )
         # The re-run reads main, which holds the merge of launchers-hub#132.
@@ -5572,7 +5909,7 @@ class SyncRerun(unittest.TestCase):
             body,
         )
         self.assertIn(
-            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (2 runs)",
+            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 pull request)",
             body,
         )
 
@@ -5721,7 +6058,7 @@ class SyncDepartedBranch(unittest.TestCase):
             body,
         )
         self.assertIn(
-            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 run)",
+            "Re-run the out-of-date CI of this set and automatically fix conflicts with Claude (1 pull request)",
             body,
         )
         self.assertIn("Merge the 2 pull requests of this set together", body)
@@ -5856,7 +6193,7 @@ class SyncHonez(unittest.TestCase):
             "| CI out of date |",
             body,
         )
-        self.assertIn("(2 runs)", body)
+        self.assertIn("(2 pull requests)", body)
 
     def test_a_clean_merge_of_main_into_the_branch_of_honez_offers_the_re_run(self):
         self.github.clean_base_merges.add(("honez", self.honez.head_commit))
@@ -6341,7 +6678,7 @@ class SyncReviewSectionAlone(unittest.TestCase):
         sync(self.github)
         self.assertEqual(
             old.body,
-            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, self.nodes))),
+            merge_set.render_alone_dashboard(set_state(member(NODES_HUB, self.nodes)), {}),
         )
 
 
@@ -6376,11 +6713,21 @@ class FakeApi:
 
 class FakeGit:
     """GitMerges with the answer of each merge from a table: (merge base,
-    ours, theirs, head) to whether it is clean, or to a GitError to raise."""
+    ours, theirs, head) to whether it is clean, or to a GitError to raise. A
+    second table gives the changes of a base: (merge base, base, head) to
+    them, or to an error to raise."""
 
-    def __init__(self, answers):
+    def __init__(self, answers, base_changes=None):
         self.answers = answers
+        self.changes = base_changes or {}
         self.calls = []
+
+    def base_changes(self, repository, merge_base, base, head):
+        self.calls.append((repository, merge_base, base, head))
+        answer = self.changes[(merge_base, base, head)]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def is_clean_merge(self, repository, merge_base, ours, theirs, head):
         self.calls.append((repository, merge_base, ours, theirs, head))
@@ -6396,8 +6743,12 @@ def gateway_of(api, git=None):
     return merge_set.GitHubGateway(api, BOT, git or FakeGit({}))
 
 
-def comparison_item(merge_base, behind_by=0):
-    return {"behind_by": behind_by, "merge_base_commit": {"sha": merge_base}}
+def comparison_item(merge_base, behind_by=0, base="b" * 40):
+    return {
+        "base_commit": {"sha": base},
+        "behind_by": behind_by,
+        "merge_base_commit": {"sha": merge_base},
+    }
 
 
 def not_found(path):
@@ -6803,6 +7154,85 @@ class Gateway(unittest.TestCase):
                 api = FakeApi({("GET", path): comparison_item("m" * 40, behind_by)})
                 self.assertEqual(gateway_of(api).is_behind(pr), expected)
                 self.assertEqual(api.calls[0][2], {"per_page": 1})
+
+    def base_changes_case(self, answer, behind_by=2, repository=NODES_HUB):
+        """A pull request whose head lacks `behind_by` commits of `main`, and
+        a git that gives `answer` for the changes of its base."""
+        self.changed = pull_request(repository, 368)
+        head = self.changed.head_commit
+        path = f"/repos/{repository.full_name}/compare/main...{head}"
+        self.api = FakeApi(
+            {("GET", path): comparison_item("f" * 40, behind_by, base="e" * 40)}
+        )
+        self.git = FakeGit({}, {("f" * 40, "e" * 40, head): answer})
+        return gateway_of(self.api, self.git)
+
+    def test_the_changes_of_a_base_are_compared_once_for_each_base_and_head(self):
+        gateway = self.base_changes_case(WALDO_CHANGED)
+        for _ in range(2):
+            self.assertEqual(gateway.base_changes(self.changed), WALDO_CHANGED)
+        self.assertEqual(len(self.git.calls), 1)
+        # Each call reads the head of `main` again.
+        self.assertEqual(len(self.api.calls), 2)
+
+    def test_a_base_that_moves_during_a_sync_is_compared_again(self):
+        gateway = self.base_changes_case(None)
+        self.assertIsNone(gateway.base_changes(self.changed))
+        head = self.changed.head_commit
+        ((method, path, _, _),) = self.api.calls
+        self.api.answers[(method, path)] = comparison_item("f" * 40, 3, base="d" * 40)
+        self.git.changes[("f" * 40, "d" * 40, head)] = WALDO_CHANGED
+        self.assertEqual(gateway.base_changes(self.changed), WALDO_CHANGED)
+
+    def test_a_head_that_holds_its_base_needs_no_comparison(self):
+        gateway = self.base_changes_case(WALDO_CHANGED, behind_by=0)
+        self.assertIsNone(gateway.base_changes(self.changed))
+        self.assertEqual(self.git.calls, [])
+
+    def test_only_a_pull_request_into_main_of_a_hub_that_tests_by_project_is_compared(
+        self,
+    ):
+        for pr in (
+            pull_request(PEPPY),
+            pull_request(CONTRACTS_HUB),
+            pull_request(NODES_HUB, base_branch="other"),
+        ):
+            with self.subTest(pr=pr):
+                self.assertIsNone(gateway_of(FakeApi({})).base_changes(pr))
+
+    def test_a_base_that_the_bot_cannot_compare_counts_as_a_common_project(self):
+        for error in (
+            merge_set.GitError("secret path"),
+            merge_set.ProjectReachError("secret path"),
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "secret path"),
+        ):
+            for repository, shown in ((NODES_HUB, True), (PRIVATE_NODES_HUB, False)):
+                with (
+                    self.subTest(error=type(error).__name__, repository=repository.name),
+                    patch("sys.stdout", io.StringIO()) as log,
+                ):
+                    gateway = self.base_changes_case(error, repository=repository)
+                    self.assertEqual(
+                        gateway.base_changes(self.changed),
+                        merge_set.UNKNOWN_BASE_CHANGES,
+                    )
+                    self.assertTrue(log.getvalue().startswith("::warning::"))
+                    self.assertEqual("secret path" in log.getvalue(), shown)
+
+    def test_the_open_pull_requests_into_the_base_start_their_syncs(self):
+        dispatches = "/repos/Peppy-bot/peppy/actions/workflows/merge-set.yml/dispatches"
+        api = FakeApi(
+            {
+                ("GET", "/repos/Peppy-bot/nodes-hub/pulls"): [pull_request_item()],
+                ("POST", dispatches): {"html_url": RELAY_RUN_URL},
+            }
+        )
+        gateway = gateway_of(api)
+        (subject,) = gateway.open_pull_requests_into_the_base(NODES_HUB)
+        self.assertEqual(subject, PULL_REQUEST_SUBJECT)
+        self.assertEqual(api.calls[0][2], {"state": "open", "base": "main"})
+        gateway.start_sync(NODES_HUB, subject)
+        self.assertEqual(api.calls[1][3], Relay.DISPATCH[3])
 
     def clean_base_merge_case(self, tested_answer=None, git_answer=True):
         """A branch of nodes-hub that a job ran at `tested`, forked from `main`
@@ -7475,6 +7905,208 @@ SYNC_ENVIRONMENT = {
     "GITHUB_RUN_ID": "99",
     "MERGE_SET_TOKEN": "token",
 }
+
+
+# A PROJECT_REACH_SCRIPT for the cases on disk: each directory at the root is a
+# project, a change under libs/ reaches each directory that holds a copy of the
+# library, a Markdown file at the root reaches nothing, and any other file at
+# the root reaches every project.
+PROJECT_REACH_STAND_IN = """
+import json, sys
+request = json.load(sys.stdin)
+files = [path.split("/") for path in request["files"]]
+projects = {path[0] for path in files if len(path) > 1 and path[0] != ".github"}
+def reach(changed):
+    reached = set()
+    for path in (path.split("/") for path in changed):
+        if len(path) > 1:
+            reached.add(path[0])
+            if path[0] == "libs":
+                reached |= {file[0] for file in files if file[1:2] == path[1:2]}
+        elif not path[0].endswith(".md"):
+            return projects
+    return reached
+json.dump([sorted(reach(changed)) for changed in request["changes"]], sys.stdout)
+"""
+
+
+class BaseChangesOnDisk(unittest.TestCase):
+    """A hub that tests by project, and the branch of a pull request that
+    forked from its `main`."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.fixture = GitFixture(directory.name)
+        self.on("main")
+        self.commit(
+            {
+                merge_set.PROJECT_REACH_SCRIPT: PROJECT_REACH_STAND_IN,
+                "libs/shared_core/core.py": "1",
+                "planner/plan.py": "1",
+                "dispatcher/shared_core/core.py": "1",
+                "dispatcher/dispatch.py": "1",
+                "waldo/render.py": "1",
+                "waldo/search.py": "1",
+            }
+        )
+        self.on("-b", "feat/search")
+
+    def on(self, *arguments):
+        self.fixture.git(self.fixture.work, "checkout", "--quiet", *arguments)
+
+    def commit(self, files, message="a change"):
+        """Commit the files, by path; a file without content is deleted."""
+        for path, content in files.items():
+            file = self.fixture.work / path
+            if content is None:
+                file.unlink()
+                continue
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content)
+        return self.fixture.commit(message)
+
+    def merge_into_main(self, number, files):
+        """Merge a pull request into `main`, as GitHub does."""
+        self.on("-b", f"merged-{number}", "main")
+        self.commit(files)
+        self.on("main")
+        self.fixture.git(
+            self.fixture.work, "merge", "--quiet", "--no-ff", f"merged-{number}",
+            "--message", f"Merge pull request #{number} from Peppy-bot/merged-{number}",
+        )
+        merge = self.fixture.git(self.fixture.work, "rev-parse", "HEAD")
+        self.on("feat/search")
+        return BaseCommit(merge, number)
+
+    def base_changes(self):
+        work, git = self.fixture.work, self.fixture.git
+        self.fixture.push()
+        merges = merge_set.GitMerges("token", lambda repo: self.fixture.remote.as_uri())
+        return merges.base_changes(
+            NODES_HUB,
+            git(work, "merge-base", "main", "feat/search"),
+            git(work, "rev-parse", "main"),
+            git(work, "rev-parse", "feat/search"),
+        )
+
+    def test_another_change_of_the_same_project_makes_the_ci_out_of_date(self):
+        self.commit({"waldo/search.py": "2"})
+        merge = self.merge_into_main(369, {"waldo/render.py": "2"})
+        self.assertEqual(self.base_changes(), BaseChanges(("waldo",), (merge,)))
+
+    def test_a_change_of_another_project_does_not(self):
+        self.commit({"dispatcher/dispatch.py": "2"})
+        self.merge_into_main(369, {"waldo/render.py": "2"})
+        self.assertIsNone(self.base_changes())
+
+    def test_a_change_of_a_library_reaches_the_node_that_holds_a_copy(self):
+        self.commit({"dispatcher/dispatch.py": "2"})
+        merge = self.merge_into_main(7, {"libs/shared_core/core.py": "2"})
+        self.assertEqual(self.base_changes(), BaseChanges(("dispatcher",), (merge,)))
+
+    def test_a_change_of_a_library_reaches_the_node_that_the_branch_gives_a_copy(self):
+        self.commit({"planner/shared_core/core.py": "1"})
+        merge = self.merge_into_main(7, {"libs/shared_core/core.py": "2"})
+        self.assertEqual(self.base_changes(), BaseChanges(("planner",), (merge,)))
+
+    def test_a_change_of_a_library_leaves_the_other_nodes_alone(self):
+        self.commit({"waldo/search.py": "2"})
+        self.merge_into_main(7, {"libs/shared_core/core.py": "2"})
+        self.assertIsNone(self.base_changes())
+
+    def test_a_change_of_metadata_does_not(self):
+        self.commit({"waldo/search.py": "2"})
+        self.merge_into_main(7, {"README.md": "2"})
+        self.assertIsNone(self.base_changes())
+
+    def test_a_pull_request_of_metadata_alone_is_never_out_of_date(self):
+        self.commit({"README.md": "2"})
+        self.merge_into_main(7, {"Makefile": "2", "waldo/render.py": "2"})
+        self.assertIsNone(self.base_changes())
+
+    def test_a_change_of_every_project_reaches_the_projects_of_the_pull_request(self):
+        self.commit({"waldo/search.py": "2"})
+        merge = self.merge_into_main(7, {"Makefile": "2"})
+        self.assertEqual(self.base_changes(), BaseChanges(("waldo",), (merge,)))
+
+    def test_only_the_commits_that_reach_the_project_are_named_newest_first(self):
+        self.commit({"waldo/search.py": "2"})
+        older = self.merge_into_main(1, {"waldo/render.py": "2"})
+        self.merge_into_main(2, {"planner/plan.py": "2"})
+        self.on("main")
+        pushed = BaseCommit(self.commit({"waldo/render.py": "3"}), None)
+        self.on("feat/search")
+        self.assertEqual(self.base_changes(), BaseChanges(("waldo",), (pushed, older)))
+
+    def test_only_the_commits_after_the_newest_merge_of_main_count(self):
+        self.commit({"waldo/search.py": "2"})
+        self.merge_into_main(1, {"waldo/render.py": "2"})
+        self.fixture.git(
+            self.fixture.work, "merge", "--quiet", "--no-edit", "main"
+        )
+        self.merge_into_main(2, {"planner/plan.py": "2"})
+        self.assertIsNone(self.base_changes())
+        newer = self.merge_into_main(3, {"waldo/render.py": "3"})
+        self.assertEqual(self.base_changes(), BaseChanges(("waldo",), (newer,)))
+
+    def test_a_change_that_main_took_back_does_not(self):
+        self.commit({"waldo/search.py": "2"})
+        self.merge_into_main(1, {"waldo/render.py": "2"})
+        self.merge_into_main(2, {"waldo/render.py": "1"})
+        self.assertIsNone(self.base_changes())
+
+    def test_a_deleted_file_counts_for_its_project(self):
+        self.commit({"waldo/search.py": "2"})
+        merge = self.merge_into_main(1, {"waldo/render.py": None})
+        self.assertEqual(self.base_changes(), BaseChanges(("waldo",), (merge,)))
+
+    def test_the_definition_of_the_pull_request_never_runs(self):
+        self.commit(
+            {
+                "waldo/search.py": "2",
+                merge_set.PROJECT_REACH_SCRIPT: "raise SystemExit('ran')",
+            }
+        )
+        merge = self.merge_into_main(1, {"waldo/render.py": "2"})
+        self.assertEqual(self.base_changes(), BaseChanges(("waldo",), (merge,)))
+
+    def test_a_base_without_a_definition_that_answers_raises_an_error(self):
+        self.commit({"waldo/search.py": "2"})
+        self.merge_into_main(
+            1, {merge_set.PROJECT_REACH_SCRIPT: "raise SystemExit('broken')"}
+        )
+        with self.assertRaisesRegex(merge_set.ProjectReachError, "broken"):
+            self.base_changes()
+        self.merge_into_main(2, {merge_set.PROJECT_REACH_SCRIPT: None})
+        with self.assertRaises(merge_set.GitError):
+            self.base_changes()
+
+
+class ProjectReachScript(unittest.TestCase):
+    def test_the_script_gets_no_variable_of_the_sync(self):
+        script = (
+            "import json, os; "
+            "print(json.dumps([sorted(os.environ.keys() - {'LC_CTYPE'})]))"
+        )
+        with patch.dict(os.environ, {"MERGE_SET_TOKEN": "secret"}):
+            self.assertEqual(merge_set.projects_reached(script, [], [[]]), [[]])
+
+    def test_an_answer_of_another_form_is_refused(self):
+        for answer in ("", "{}", "[]", "[1]", "[[1]]", '[["waldo"], []]'):
+            with (
+                self.subTest(answer=answer),
+                self.assertRaises(merge_set.ProjectReachError),
+            ):
+                merge_set.parse_projects_reached(answer, change_count=1)
+
+    def test_a_script_that_does_not_end_is_stopped(self):
+        expired = subprocess.TimeoutExpired("python3", 60)
+        with (
+            patch.object(merge_set.subprocess, "run", side_effect=expired),
+            self.assertRaisesRegex(merge_set.ProjectReachError, "did not end"),
+        ):
+            merge_set.projects_reached("", [], [])
 
 
 class Commands(unittest.TestCase):

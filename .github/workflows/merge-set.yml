@@ -26,7 +26,7 @@ on:
         required: true
         type: string
       branch:
-        description: The head branch of the pull request of the event, or the branch the event deleted
+        description: The head branch of the pull request of the event, the branch the event deleted, or the `main` of a hub that a push moved, which starts a sync for each open pull request into it
         required: true
         type: string
       head-repository:
@@ -100,7 +100,8 @@ jobs:
       # pull requests for the merge-set comments, the reviews, the approvals
       # of a set and the dismissal of a stale approval of the reviewer;
       # statuses for the gate; checks for the required checks; actions for the
-      # set records and the re-runs; and workflows because GitHub refuses an
+      # set records, the re-runs and the syncs of the pull requests of a hub
+      # whose `main` moved; and workflows because GitHub refuses an
       # App the merge of a pull request that changes .github/workflows/ without
       # it.
       - name: Make the merge-set token
