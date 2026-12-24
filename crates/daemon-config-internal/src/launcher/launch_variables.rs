@@ -7,23 +7,26 @@
 //!
 //! A launch parses the environment that the CLI forwarded with it against
 //! the launch variables of the launcher ([`LaunchValues::parse`]), and the
-//! daemon keeps these values, in memory, for the life of the stack. They are
-//! the one source of the launch variables of every instance that the stack
-//! starts, in the launch and in each later join: an instance takes the value
-//! of each variable that it names and that the launch holds
+//! daemon keeps these values, in memory, for the life of the stack. Every
+//! instance that the stack starts, in the launch and in each later join,
+//! takes the value of each variable that it names and that the launch holds
 //! ([`LaunchVariables::values_taken`]), and no other node, add or build
-//! receives it. A join reads no environment of its own.
+//! receives it. A join reads no environment of its own. The daemon that runs
+//! the instance gives it each named variable that the launch leaves out and
+//! that this daemon holds under `launch_variables_from_environment`
+//! ([`LaunchValues::held`]).
 //!
 //! The launch is refused when an instance that it starts, or that a join
 //! through a `robot_membership` scope can start, requires a variable that
 //! the launch does not hold; a join, when an instance that it starts
 //! requires one ([`VariableNeeds::check`]). A variable that an instance
-//! takes as optional stays absent from the instance when the launch does not
-//! hold it: the node decides what it does without it. The values stay on
-//! the coordinator's machine: an instance on a peer takes none of them, so
-//! an instance that requires a launch variable runs on the coordinator only
+//! takes as optional stays absent from the instance when neither the launch
+//! nor the daemon that runs it holds it: the node decides what it does
+//! without it. The values of the launch stay on the coordinator's machine:
+//! an instance on a peer takes none of them, so an instance that requires a
+//! launch variable runs on the coordinator only
 //! ([`refuse_peer_placements`]), and one that takes optional variables
-//! alone starts on a peer without them.
+//! alone starts on a peer with those that the daemon of the peer holds.
 
 use super::types::{DeploymentInstance, Placements};
 use crate::internal::env::{
@@ -699,7 +702,7 @@ impl std::error::Error for MissingLaunchVariables {}
 /// where the user typed it, the coordinator's, so the instance could not
 /// get it. `None` when no such instance runs off the coordinator. An
 /// instance that takes optional variables alone refuses nothing: on a peer
-/// it starts without them.
+/// it starts with those that the daemon of the peer holds.
 pub fn refuse_peer_placements<'a>(
     instances: impl IntoIterator<Item = &'a DeploymentInstance>,
     placements: &Placements,
@@ -734,8 +737,9 @@ pub fn refuse_peer_placements<'a>(
 /// The value of each launch variable of a launcher that the environment of
 /// its launch holds: not empty, and of characters that a node receives as
 /// written. The daemon keeps them, in memory, for the life of the stack, and
-/// every instance that the stack starts takes its variables from them. The
-/// debug output names the variables only.
+/// every instance that the stack starts takes the values of its launch from
+/// them. A daemon keeps the values of its own environment in the same form
+/// ([`Self::held`]). The debug output names the variables only.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct LaunchValues(BTreeMap<LaunchVariable, String>);
 
@@ -829,7 +833,8 @@ impl std::fmt::Debug for LaunchValues {
 
 /// The launch variables that the environment of a launch holds with no value
 /// that a node can use: empty, or with characters that a node cannot receive
-/// as written. The launch keeps no value of them, so no instance gets one.
+/// as written. The launch keeps no value of them, so no instance gets one
+/// from the launch.
 /// A launch that goes on names them, as a required one refuses the launch
 /// and an optional one would else be absent with no word.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -853,8 +858,8 @@ impl std::fmt::Display for UnusableLaunchVariables {
         write!(
             f,
             "the shell that launches holds {} empty or with characters that a node cannot \
-             receive, so the launch keeps no value of {them} and no instance gets {them}. A \
-             value must not be empty, and must hold {SAFE_ENV_VALUE_CHARACTERS} only",
+             receive, so the launch keeps no value of {them} and no instance gets {them} from \
+             the launch. A value must not be empty, and must hold {SAFE_ENV_VALUE_CHARACTERS} only",
             quoted_series(&variables, "and"),
         )
     }
@@ -1658,8 +1663,9 @@ mod tests {
             unusable.to_string(),
             "the shell that launches holds `OPENAI_COMPATIBLE_API_BASE` and \
              `OPENAI_COMPATIBLE_API_KEY` empty or with characters that a node cannot receive, \
-             so the launch keeps no value of them and no instance gets them. A value must \
-             not be empty, and must hold letters, digits and `_ - . / : , = @ + %` only"
+             so the launch keeps no value of them and no instance gets them from the launch. \
+             A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + \
+             %` only"
         );
 
         let (_, one) = LaunchValues::read(
@@ -1669,9 +1675,9 @@ mod tests {
         assert_eq!(
             one.to_string(),
             "the shell that launches holds `GEMINI_API_KEY` empty or with characters that a \
-             node cannot receive, so the launch keeps no value of it and no instance gets it. \
-             A value must not be empty, and must hold letters, digits and `_ - . / : , = @ + \
-             %` only"
+             node cannot receive, so the launch keeps no value of it and no instance gets it \
+             from the launch. A value must not be empty, and must hold letters, digits and \
+             `_ - . / : , = @ + %` only"
         );
         assert!(
             LaunchValues::read(entries(&[("GEMINI_API_KEY", "key")]), &launch_variables)
