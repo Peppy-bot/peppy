@@ -32,6 +32,12 @@ def result(answer, stderr=""):
     )
 
 
+def failure(stderr="", returncode=1, **envelope):
+    """A failed run of the CLI, which prints its JSON result for most faults."""
+    stdout = json.dumps({"is_error": True, **envelope}) if envelope else ""
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
 class Claude(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ENVIRONMENT, clear=True))
@@ -61,7 +67,6 @@ class Claude(unittest.TestCase):
         )
         self.assertEqual(first.kwargs["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "claude")
         self.assertTrue(first.kwargs["capture_output"])
-        self.assertTrue(first.kwargs["check"])
         args = first.args[0]
         self.assertEqual(Path(args[0]).name, "claude")
         self.assertNotIn("--allowed-tools", args)
@@ -102,11 +107,65 @@ class Claude(unittest.TestCase):
             self.claude.resolve({"a": text}), {"a": "start\r\none\nmiddle\r\ntwo\nend"}
         )
 
+    def reason(self, files=None):
+        with self.assertRaises(conflicts.ConflictError) as error:
+            self.claude.resolve(files or {"a": BLOCK})
+        return str(error.exception)
+
     def test_exhausting_the_shared_budget_starts_no_more_processes(self):
         self.claude.remaining = 0
-        with self.assertRaises(conflicts.ConflictError):
-            self.claude.resolve({"a": BLOCK})
+        self.assertEqual(
+            self.reason(),
+            "Claude used up the 8 minutes that all pull requests of one re-run "
+            "share. Re-run later, or merge the base branch manually.",
+        )
         self.process.assert_not_called()
+
+    def test_files_above_the_input_limit_of_the_cli_start_no_process(self):
+        prompt = conflicts.PROMPT + json.dumps(
+            [{"path": "a", "conflicts": 1, "text": BLOCK}]
+        )
+        self.process.return_value = result(
+            {"resolved": True, "replacements": ["both\n"]}
+        )
+        with patch.object(conflicts, "CLAUDE_INPUT_LIMIT_BYTES", len(prompt) - 1):
+            self.assertIn("too large for Claude to read", self.reason())
+        self.process.assert_not_called()
+        with patch.object(conflicts, "CLAUDE_INPUT_LIMIT_BYTES", len(prompt)):
+            self.assertEqual(self.claude.resolve({"a": BLOCK}), {"a": "both\n"})
+
+    def test_a_merge_that_is_too_large_gives_its_size(self):
+        files = {
+            "private/small": BLOCK + "x" * 400_000,
+            "private/large": BLOCK * 2 + "x" * 2_000_000,
+        }
+        expected = (
+            "The files with conflicts are too large for Claude to read (files: 2, "
+            "conflicts: 3, total size: 2.4 MB, largest file: 2.0 MB). Merge the "
+            "base branch manually."
+        )
+        self.claude.installed = True
+        self.process.return_value = failure(
+            result="Prompt is too long", terminal_reason="blocking_limit"
+        )
+        self.assertEqual(self.reason(files), expected)
+        self.process.assert_called_once()
+        with patch.object(conflicts, "CLAUDE_INPUT_LIMIT_BYTES", 2_000_000):
+            self.assertEqual(self.reason(files), expected)
+        self.process.assert_called_once()
+
+    def test_a_failed_installation_is_told_apart_from_a_failed_run(self):
+        for fault in (
+            subprocess.CalledProcessError(1, "bash", stderr="private"),
+            subprocess.TimeoutExpired("bash", 180, output="private"),
+            FileNotFoundError("private"),
+        ):
+            self.process.side_effect = [fault]
+            with self.subTest(fault=fault):
+                reason = self.reason()
+                self.assertIn("could not be installed", reason)
+                self.assertNotIn("private", reason)
+                self.assertFalse(self.claude.installed)
 
     def test_a_replacement_cannot_join_the_next_line(self):
         self.process.return_value = result(
@@ -120,8 +179,7 @@ class Claude(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(conflicts.ConflictError):
                 self.claude.resolve({"a": text})
         del os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
-        with self.assertRaises(conflicts.ConflictError):
-            self.claude.resolve({"a": BLOCK})
+        self.assertIn("has no Claude login", self.reason())
         self.process.assert_not_called()
 
     def test_bad_or_uncertain_answers_do_not_leave_resolutions(self):
@@ -143,22 +201,55 @@ class Claude(unittest.TestCase):
             ):
                 self.claude.resolve({"a": BLOCK})
 
-    def test_cli_failures_never_echo_the_output(self):
+    def test_each_cli_failure_gives_its_reason_and_never_the_output(self):
         self.claude.installed = True
         answer = {"resolved": True, "replacements": ["private"]}
-        for failure in (
-            subprocess.CalledProcessError(1, "claude", stderr="private"),
-            subprocess.TimeoutExpired("claude", 20, output="private"),
-            subprocess.CompletedProcess([], 0, "private", ""),
-            subprocess.CompletedProcess(
-                [], 0, '{"is_error":true,"result":"private"}', ""
+        for fault, expected in (
+            (
+                failure(api_error_status=401, result="private"),
+                "refused the login of the merge-set bot (HTTP 401)",
             ),
-            result(answer, "Unknown --effort value private"),
+            (
+                failure(api_error_status=403, result="private"),
+                "refused the login of the merge-set bot (HTTP 403)",
+            ),
+            (
+                failure(api_error_status=429, result="private"),
+                "reached its usage limit (HTTP 429)",
+            ),
+            (
+                failure(api_error_status=529, result="private"),
+                "service is unavailable (HTTP 529)",
+            ),
+            (
+                failure(
+                    api_error_status=404, result="private", terminal_reason="api_error"
+                ),
+                "(exit code 1, HTTP 404, reason `api_error`)",
+            ),
+            (
+                failure(returncode=0, result="private", terminal_reason="private text"),
+                "(exit code 0)",
+            ),
+            (failure("private", returncode=137), "(exit code 137)"),
+            (subprocess.CompletedProcess([], 0, "private", ""), "(exit code 0)"),
+            (subprocess.CompletedProcess([], 0, '["private"]', ""), "(exit code 0)"),
+            (
+                result(answer, "Unknown --effort value private"),
+                "does not know the effort `xhigh`",
+            ),
+            (
+                subprocess.TimeoutExpired("claude", 20, output="private"),
+                "used up the 8 minutes",
+            ),
+            (OSError("private"), "did not run to its end"),
+            (
+                UnicodeDecodeError("utf-8", b"private", 0, 1, "private"),
+                "did not run to its end",
+            ),
         ):
-            self.process.side_effect = [failure]
-            with (
-                self.subTest(failure=failure),
-                self.assertRaises(conflicts.ConflictError) as err,
-            ):
-                self.claude.resolve({"a": BLOCK})
-            self.assertNotIn("private", str(err.exception))
+            self.process.side_effect = [fault]
+            with self.subTest(fault=fault):
+                reason = self.reason()
+                self.assertIn(expected, reason)
+                self.assertNotIn("private", reason)

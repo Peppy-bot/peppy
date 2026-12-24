@@ -152,7 +152,7 @@ its set.
 Ticking "Re-run" merges the base into each pull request with out-of-date
 CI. A push starts CI on the new head. On a conflict, the restricted Claude
 CLI of resolve_conflicts.py proposes replacements for the conflicting text.
-If the merge cannot be completed safely, the bot reports it and leaves that
+If the merge cannot be completed safely, the bot reports why and leaves that
 branch alone. For a branch that already holds its base, the bot re-runs the
 finished stale runs and reports any that are still running. A hub job that
 starts while the run of peppy builds again waits for the new dev build (see
@@ -3858,7 +3858,7 @@ class BranchUpdate:
 
 
 class UpdateRefused(MergeSetError):
-    """A fixed, public reason for leaving a PR branch alone."""
+    """A public reason for leaving a PR branch alone."""
 
 
 class GitError(MergeSetError):
