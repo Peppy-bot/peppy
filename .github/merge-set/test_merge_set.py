@@ -7788,6 +7788,19 @@ class GitMergesOnDisk(unittest.TestCase):
         )
         self.assertEqual(self.remote("rev-parse", "main"), base)
 
+    def test_a_merge_too_large_for_claude_gives_the_reason_and_pushes_nothing(self):
+        base = self.fixture.commit_on_main(shared="conflict\n")
+        with (
+            patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "claude"}),
+            patch.object(resolve_conflicts, "CLAUDE_INPUT_LIMIT_BYTES", 1),
+            self.assertRaisesRegex(
+                merge_set.UpdateRefused,
+                r"too large for Claude to read \(files: 1, conflicts: 1, ",
+            ),
+        ):
+            self.update(base)
+        self.assertEqual(self.remote("rev-parse", SET_NAME), self.fixture.tested)
+
     def test_a_modify_delete_conflict_is_left_for_a_person(self):
         f = self.fixture
         f.git(f.work, "checkout", "--quiet", "main")

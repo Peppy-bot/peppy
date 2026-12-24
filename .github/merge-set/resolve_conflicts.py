@@ -3,7 +3,8 @@
 Claude receives the conflicted files through standard input and has no tools.
 Only the text between Git's markers can change.
 The sync runs in a public repository and can merge private hubs, so neither
-the input nor the answer belongs in logs or comments.
+the input, nor the answer, nor the text the CLI prints belongs in logs or
+comments.
 """
 
 from __future__ import annotations
@@ -20,7 +21,16 @@ CLAUDE_MODEL = "opus"
 CLAUDE_EFFORT = "xhigh"
 INSTALLER = Path(__file__).resolve().parents[2] / "scripts" / "run_installer.sh"
 # Leave time in the 15-minute sync for GitHub, Git and the dashboard.
-CLAUDE_BUDGET_SECONDS = 8 * 60
+CLAUDE_BUDGET_MINUTES = 8
+# The CLI refuses a longer standard input.
+CLAUDE_INPUT_LIMIT_BYTES = 10 * 1024 * 1024
+
+MERGE_MANUALLY = "Merge the base branch manually."
+RETRY_OR_MERGE = "Re-run later, or merge the base branch manually."
+OUT_OF_TIME = (
+    f"Claude used up the {CLAUDE_BUDGET_MINUTES} minutes it has for one re-run. "
+    f"{MERGE_MANUALLY}"
+)
 
 SCHEMA = {
     "type": "object",
@@ -43,11 +53,17 @@ is uncertain, return resolved=false and an empty array.
 The JSON array gives each file in order with its path, conflict count and text.
 """
 
+REASON_CODE = re.compile(r"[a-z_]{1,40}")
 MARKER = re.compile(r"^(?:<{7}|>{7}|\|{7}|={7})(?: [^\n]*)?\r?(?:\n|$)", re.MULTILINE)
 
 
 class ConflictError(Exception):
-    """A fixed message safe to show on the dashboard."""
+    """A message safe to show in a public comment: fixed text, sizes, and the
+    status and reason codes of the CLI."""
+
+
+class InputTooLarge(Exception):
+    """The files with conflicts hold more text than Claude can read."""
 
 
 def conflict_spans(text: str) -> list[tuple[int, int]]:
@@ -62,34 +78,119 @@ def conflict_spans(text: str) -> list[tuple[int, int]]:
     ]
 
 
+def megabytes(size: int) -> str:
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def parse_envelope(stdout: str) -> dict:
+    """The JSON result that the CLI prints, or an empty one without it."""
+    try:
+        envelope = json.loads(stdout)
+    except ValueError:
+        return {}
+    return envelope if isinstance(envelope, dict) else {}
+
+
+def cli_failure(result: subprocess.CompletedProcess, envelope: dict) -> Exception:
+    """Why the CLI failed. Its text can quote a private file, so the reason
+    takes only codes from it."""
+    if str(envelope.get("result")).startswith("Prompt is too long"):
+        return InputTooLarge()
+    if "Unknown --effort value" in result.stderr:
+        return ConflictError(
+            f"The Claude CLI does not know the effort `{CLAUDE_EFFORT}` that the "
+            f"merge-set bot asks for. {MERGE_MANUALLY}"
+        )
+    status = envelope.get("api_error_status")
+    if status in (401, 403):
+        return ConflictError(
+            f"Claude refused the login of the merge-set bot (HTTP {status}). An "
+            "admin of peppy must renew the secret `CLAUDE_CODE_OAUTH_TOKEN`."
+        )
+    if status == 429:
+        return ConflictError(
+            "The Claude account of the merge-set bot reached its usage limit "
+            f"(HTTP 429). {RETRY_OR_MERGE}"
+        )
+    if isinstance(status, int) and status >= 500:
+        return ConflictError(
+            f"The Claude service is unavailable (HTTP {status}). {RETRY_OR_MERGE}"
+        )
+    codes = [f"exit code {result.returncode}"]
+    if isinstance(status, int):
+        codes.append(f"HTTP {status}")
+    reason = envelope.get("terminal_reason")
+    if isinstance(reason, str) and REASON_CODE.fullmatch(reason):
+        codes.append(f"reason `{reason}`")
+    return ConflictError(
+        "The Claude CLI failed for a reason the merge-set bot does not know "
+        f"({', '.join(codes)}). {RETRY_OR_MERGE}"
+    )
+
+
+def read_replacements(result: subprocess.CompletedProcess) -> list[str]:
+    envelope = parse_envelope(result.stdout)
+    if (
+        result.returncode != 0
+        or "Unknown --effort value" in result.stderr
+        or not envelope
+        or envelope.get("is_error")
+    ):
+        raise cli_failure(result, envelope)
+    answer = envelope.get("structured_output")
+    if (
+        not isinstance(answer, dict)
+        or answer.get("resolved") is not True
+        or not isinstance(answer.get("replacements"), list)
+        or not all(isinstance(text, str) for text in answer["replacements"])
+    ):
+        raise ConflictError(
+            f"Claude could not resolve every conflict. {MERGE_MANUALLY}"
+        )
+    return answer["replacements"]
+
+
 class Claude:
     def __init__(self):
         self.installed = False
-        self.remaining = CLAUDE_BUDGET_SECONDS
+        self.remaining = CLAUDE_BUDGET_MINUTES * 60
+
+    def install(self, directory: Path, environment: dict[str, str]) -> None:
+        try:
+            subprocess.run(
+                ["bash", str(INSTALLER), "https://claude.ai/install.sh"],
+                env=environment,
+                cwd=directory,
+                capture_output=True,
+                timeout=min(180, self.remaining),
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ConflictError(
+                f"The Claude CLI could not be installed. {RETRY_OR_MERGE}"
+            ) from error
+        self.installed = True
 
     def run(self, directory: Path, prompt: str) -> list[str]:
         token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
         if not token:
-            raise ConflictError("The Claude login is missing.")
+            raise ConflictError(
+                "The merge-set bot has no Claude login. An admin of peppy must set "
+                "the secret `CLAUDE_CODE_OAUTH_TOKEN`."
+            )
+        if len(prompt.encode()) > CLAUDE_INPUT_LIMIT_BYTES:
+            raise InputTooLarge
         environment = {
             key: os.environ[key]
             for key in ("HOME", "PATH", "LANG", "TMPDIR")
             if key in os.environ
         }
         if self.remaining <= 0:
-            raise ConflictError("Claude ran out of time.")
+            raise ConflictError(OUT_OF_TIME)
         start = time.monotonic()
         try:
             if not self.installed:
-                subprocess.run(
-                    ["bash", str(INSTALLER), "https://claude.ai/install.sh"],
-                    env=environment,
-                    cwd=directory,
-                    capture_output=True,
-                    timeout=min(180, self.remaining),
-                    check=True,
-                )
-                self.installed = True
+                self.install(directory, environment)
             result = subprocess.run(
                 [
                     str(Path.home() / ".local/bin/claude"),
@@ -117,31 +218,18 @@ class Claude:
                 input=prompt,
                 capture_output=True,
                 text=True,
-                check=True,
+                check=False,
                 timeout=self.remaining - (time.monotonic() - start),
             )
-            envelope = json.loads(result.stdout)
         except subprocess.TimeoutExpired as error:
-            raise ConflictError("Claude ran out of time.") from error
-        except (OSError, subprocess.CalledProcessError, ValueError) as error:
-            raise ConflictError("The Claude CLI failed.") from error
+            raise ConflictError(OUT_OF_TIME) from error
+        except (OSError, UnicodeError) as error:
+            raise ConflictError(
+                f"The Claude CLI did not run to its end. {RETRY_OR_MERGE}"
+            ) from error
         finally:
             self.remaining -= time.monotonic() - start
-        if (
-            "Unknown --effort value" in result.stderr
-            or not isinstance(envelope, dict)
-            or envelope.get("is_error")
-        ):
-            raise ConflictError("The Claude CLI failed.")
-        answer = envelope.get("structured_output")
-        if (
-            not isinstance(answer, dict)
-            or answer.get("resolved") is not True
-            or not isinstance(answer.get("replacements"), list)
-            or not all(isinstance(text, str) for text in answer["replacements"])
-        ):
-            raise ConflictError("Claude could not resolve every conflict.")
-        return answer["replacements"]
+        return read_replacements(result)
 
     def resolve(self, files: dict[str, str]) -> dict[str, str]:
         spans = {path: conflict_spans(text) for path, text in files.items()}
@@ -149,10 +237,20 @@ class Claude:
             {"path": path, "conflicts": len(spans[path]), "text": text}
             for path, text in files.items()
         ]
-        with tempfile.TemporaryDirectory(prefix="merge-conflicts-") as scratch:
-            replacements = self.run(Path(scratch), PROMPT + json.dumps(inputs))
+        conflicts = sum(map(len, spans.values()))
+        try:
+            with tempfile.TemporaryDirectory(prefix="merge-conflicts-") as scratch:
+                replacements = self.run(Path(scratch), PROMPT + json.dumps(inputs))
+        except InputTooLarge as error:
+            sizes = [len(text.encode()) for text in files.values()]
+            raise ConflictError(
+                "The files with conflicts are too large for Claude to read "
+                f"(files: {len(files)}, conflicts: {conflicts}, "
+                f"total size: {megabytes(sum(sizes))}, "
+                f"largest file: {megabytes(max(sizes))}). {MERGE_MANUALLY}"
+            ) from error
 
-        if len(replacements) != sum(map(len, spans.values())):
+        if len(replacements) != conflicts:
             raise ConflictError("Claude did not return one resolution per conflict.")
         answers = iter(replacements)
         resolved = {}
