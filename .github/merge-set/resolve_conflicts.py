@@ -28,8 +28,8 @@ CLAUDE_INPUT_LIMIT_BYTES = 10 * 1024 * 1024
 MERGE_MANUALLY = "Merge the base branch manually."
 RETRY_OR_MERGE = "Re-run later, or merge the base branch manually."
 OUT_OF_TIME = (
-    f"Claude used up the {CLAUDE_BUDGET_MINUTES} minutes it has for one re-run. "
-    f"{MERGE_MANUALLY}"
+    f"Claude used up the {CLAUDE_BUDGET_MINUTES} minutes that all pull requests of "
+    f"one re-run share. {RETRY_OR_MERGE}"
 )
 
 SCHEMA = {

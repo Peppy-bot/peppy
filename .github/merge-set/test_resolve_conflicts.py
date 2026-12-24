@@ -114,7 +114,11 @@ class Claude(unittest.TestCase):
 
     def test_exhausting_the_shared_budget_starts_no_more_processes(self):
         self.claude.remaining = 0
-        self.assertIn("used up the 8 minutes", self.reason())
+        self.assertEqual(
+            self.reason(),
+            "Claude used up the 8 minutes that all pull requests of one re-run "
+            "share. Re-run later, or merge the base branch manually.",
+        )
         self.process.assert_not_called()
 
     def test_files_above_the_input_limit_of_the_cli_start_no_process(self):
