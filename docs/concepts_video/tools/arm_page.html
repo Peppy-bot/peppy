@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- The 3D scene of the landing page, which draws the OpenArm on a transparent canvas. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>OpenArm</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/three/build/three.module.js",
+          "three/addons/": "/three/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <script type="module">
+      import { createScene } from "/landing-page/src/js/openarm-scene.js";
+      const model = await fetch("/landing-page/src/img/openarm/workcell.glb");
+      const render = await createScene(document.getElementById("canvas"), await model.arrayBuffer());
+      window.frameOf = (shot) => render(shot).toDataURL("image/png");
+    </script>
+  </body>
+</html>

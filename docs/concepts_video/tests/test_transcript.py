@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.factories import act_table, segment_table, splash_table, transcript_document, transcript_of
+from tests.factories import act_table, concept_sentence, segment_table, splash_table, transcript_document, transcript_of
 from tools.transcript import Chapter, CodeBlock, Splash, TranscriptError, parse_transcript
 
 
@@ -54,6 +54,7 @@ def test_a_table_that_holds_a_code_block_is_not_a_code_block() -> None:
         ({"source": [{"page": "p.mdx", "section": "S", "sha256": "abc"}]}, "is not a SHA-256"),
         ({"voice": [{"id": "a", "text": "One."}, {"id": "a", "text": "Two."}]}, "two entries have the id `a`"),
         ({"voice": [{"id": "a", "text": "One.", "pause_after_seconds": -1}]}, "is not a number of seconds"),
+        ({"voice": [{"id": "a", "text": "One.", "introduces": "node"}]}, "introduces `node`, and its text does not name it"),
         ({"screen": {"title": "  "}}, "the text is blank"),
         ({"screen": {"count": 3}}, "it is not a text, a list, a table or a code block"),
         ({"screen": {"file": {"language": "rust", "code": "fn main() {}"}}}, "`language` is `rust`"),
@@ -201,3 +202,52 @@ def test_the_video_of_one_segment_keeps_the_chapters_of_each_act() -> None:
 def test_acts_that_the_segments_do_not_fill_are_refused(segments: list[dict], acts: list[dict], reason: str) -> None:
     with pytest.raises(TranscriptError, match=reason):
         transcript_of(segments, act=acts)
+
+
+def test_a_segment_knows_the_concepts_that_the_segments_before_it_introduce() -> None:
+    transcript = transcript_of(
+        [
+            segment_table("node", [concept_sentence("a", "node")], act="one_node"),
+            segment_table("test", [concept_sentence("b", "mock")], act="one_node"),
+            segment_table("summary"),
+        ],
+        act=[act_table("one_node", concepts=["node", "mock"])],
+    )
+
+    assert [sorted(segment.known_concepts) for segment in transcript.segments] == [[], ["node"], ["mock", "node"]]
+    assert transcript.part("test").segments[0].known_concepts == {"node"}
+
+
+def test_a_sentence_names_the_concept_that_it_introduces_in_any_letters_and_marks() -> None:
+    sentence = {"id": "a", "text": "One file declares the node: `peppy.json5`.", "introduces": "peppy.json5"}
+
+    transcript = transcript_of(
+        [segment_table("file", [sentence], act="one_node")], act=[act_table("one_node", concepts=["peppy.json5"])]
+    )
+
+    assert transcript.segments[0].voice[0].introduces == "peppy.json5"
+
+
+@pytest.mark.parametrize(
+    ("concepts", "segments", "reason"),
+    [
+        (["node", "mock"], [segment_table(act="one_node", sentences=[concept_sentence("a", "node")])], "the voice introduces"),
+        (
+            ["node", "mock"],
+            [segment_table(act="one_node", sentences=[concept_sentence("a", "mock"), concept_sentence("b", "node")])],
+            "the voice introduces",
+        ),
+        (
+            ["node"],
+            [segment_table(sentences=[concept_sentence("a", "node")]), segment_table("node", act="one_node")],
+            "a segment with no act",
+        ),
+        (["node", " "], [segment_table(act="one_node")], "`concepts` is not a list of texts"),
+        (["node", "node"], [segment_table(act="one_node")], "two entries have the id `node`"),
+    ],
+)
+def test_concepts_that_the_voice_does_not_introduce_are_refused(
+    concepts: list[str], segments: list[dict], reason: str
+) -> None:
+    with pytest.raises(TranscriptError, match=reason):
+        transcript_of(segments, act=[act_table("one_node", concepts=concepts)])

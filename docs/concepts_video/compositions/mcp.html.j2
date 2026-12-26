@@ -1,253 +1,157 @@
-{# Segment 10. Peppy has an MCP server built in. An exposure lists what an
-   MCP client can reach, so an LLM reaches only the functions that the
-   developer opens. #}
-{% from "_parts.html.j2" import backdrop, header, problem_scene, rail, term_card, icon, mark, wire %}
-{% set id = segment.id %}
-{% set kinds = ["topic", "service", "action"] %}
+{# An exposure lists what an LLM application can reach on the robot. #}
+{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, file, verdict, node, link, art, robot with context %}
+{% set functions = screen.open + [screen.closed] %}
+{% set published = [screen.published.topic, screen.published.service, screen.published.action] %}
+{% set rows = [470, 610, 750] %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    .{{ id }}-layout {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+    .{{ id }}-function {
+      justify-content: flex-start;
+      padding-left: 36px;
+      font-size: 42px;
     }
-    {# The LLM application, which is the MCP client. #}
-    .{{ id }}-client {
-      flex-direction: column;
-      gap: 10px;
-      width: 250px;
-      height: 170px;
-      min-width: 0;
-      padding: 0 16px;
-      border-color: var(--data);
-      font-family: var(--sans);
-      font-size: 32px;
-      line-height: 40px;
-      text-align: center;
-      white-space: normal;
-    }
-    .{{ id }}-client .icon {
-      width: 46px;
-      height: 46px;
-      color: var(--data);
-      fill: currentColor;
-    }
-    {# The MCP server of Peppy, with the exposure in it. #}
-    .{{ id }}-server {
-      display: flex;
-      flex-direction: column;
-      gap: 26px;
-      width: 760px;
-      padding: 52px 30px 30px;
-      border-style: solid;
-      border-color: var(--peppy);
-    }
-    .{{ id }}-server .frame-name {
-      border-color: var(--peppy);
-      color: var(--peppy);
-    }
-    .{{ id }}-exposure {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      font-family: var(--sans);
-    }
-    .{{ id }}-exposure .code-title {
-      margin-bottom: 0;
-    }
-    {# One line of the exposure: an interface, and what the server publishes
-       it as. #}
-    .{{ id }}-row {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      height: 80px;
-      padding: 0 22px;
-      border: 2px solid var(--line-strong);
-      border-radius: 14px;
-      background: var(--panel);
-      font-size: 32px;
-      font-weight: 500;
-    }
-    .{{ id }}-row .pill {
-      background: transparent;
-    }
-    .{{ id }}-as {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-    }
-    .{{ id }}-as .icon {
-      width: 34px;
-      height: 34px;
-      color: var(--ink-dim);
-      transform: rotate(-90deg);
-    }
-    .{{ id }}-task {
-      padding: 0 14px;
-      border-radius: 10px;
-      background: rgba(95, 212, 240, 0.16);
-      font-size: 28px;
-      line-height: 44px;
-      color: var(--data);
-      white-space: nowrap;
-    }
-    {# The contract that gives each line its schema: its name at the top
-       right of the exposure, and a bar at the side of the lines. #}
-    .{{ id }}-contract {
-      position: absolute;
-      right: 26px;
-      top: 18px;
-    }
-    .{{ id }}-schemas {
-      position: absolute;
-      right: 44px;
-      width: 6px;
-      border-radius: 3px;
-      background: var(--contract);
-      transform-origin: center top;
-    }
-    {# A function that the exposure does not name. #}
     .{{ id }}-closed {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      height: 80px;
-      padding: 0 22px;
-      border: 2px dashed var(--fault);
-      border-radius: 14px;
-      background: rgba(255, 107, 129, 0.07);
-      font-size: 30px;
-      font-weight: 500;
-      color: var(--fault);
+      border: 3px dashed var(--border-strong);
+      color: var(--text-2);
     }
-    .{{ id }}-closed .icon {
-      width: 38px;
-      height: 38px;
+    .{{ id }}-server-icon .icon {
+      position: absolute;
+      left: 236px;
+      top: 170px;
+      width: 240px;
+      height: 240px;
+      color: var(--accent);
+      stroke-width: 1.2;
+    }
+    .{{ id }}-from,
+    .{{ id }}-as {
+      font-size: 50px;
+    }
+    .{{ id }}-listed {
+      left: 36px;
+      right: 36px;
+      height: 130px;
+      font-size: 39px;
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ problem_scene(id, segment, screen.problem) }}
-
-      <div id="{{ id }}-concept" class="scene">
-        <div class="zone {{ id }}-layout">
-          <div id="{{ id }}-client" class="node {{ id }}-client">{{ icon("spark") }}<span>{{ screen.client }}</span></div>
-          <div id="{{ id }}-server" class="frame {{ id }}-server">
-            <span class="frame-name" data-layout="over">{{ screen.server }}</span>
-            <div id="{{ id }}-exposure" class="code-window {{ id }}-exposure">
-              <div class="code-title">{{ screen.exposure }}</div>
-              {% for kind in kinds %}
-              {% set published = screen.published[kind] %}
-              <div id="{{ id }}-row-{{ kind }}" class="{{ id }}-row">
-                <span class="pill">{{ published["from"] }}</span>
-                <span id="{{ id }}-as-{{ kind }}" class="{{ id }}-as">{{ icon("down") }}<span>{{ published["as"] }}</span></span>
-                {% if "task" in published %}<span id="{{ id }}-task" class="{{ id }}-task">{{ published.task }}</span>{% endif %}
-              </div>
-              {% endfor %}
-              <span id="{{ id }}-contract" class="pill is-contract {{ id }}-contract">{{ screen.contract }}</span>
-              <span id="{{ id }}-schemas" class="{{ id }}-schemas" data-layout="over"></span>
-            </div>
-            <div id="{{ id }}-closed" class="{{ id }}-closed">{{ icon("lock") }}<span>{{ screen.closed }}</span></div>
-          </div>
-        </div>
-        <svg class="wires" viewBox="0 0 1920 1080">
-          {{ wire(id + "-trunk") }}
-          {% for kind in kinds %}
-          {{ wire(id + "-reach-" + kind) }}
-          {% endfor %}
-          <path id="{{ id }}-refused" class="wire is-fault" pathLength="1" />
-        </svg>
-        {% for kind in kinds %}
-        <div id="{{ id }}-call-{{ kind }}" class="dot" data-layout="free"></div>
-        {% endfor %}
-        {{ mark(id + "-barrier", "fault", "position: absolute") }}
-        {{ rail(id, screen, [
-          ["mcp", screen.cards.mcp.term, term_card(id + "-card-mcp", screen.cards.mcp)],
-          ["exposure", screen.cards.exposure.term, term_card(id + "-card-exposure", screen.cards.exposure)],
-        ]) }}
-      </div>
-
-      </div>
+    {% call stage(chapter) %}
+    <div id="{{ id }}-operate" class="scene">
+      {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
+      {{ headline(id ~ "-risk-text", screen.problem_risk, wide=true) }}
+      {% call art() %}
+      {{ link("operates", "purple", "M560 610H1130") }}
+      {% endcall %}
+      {{ node(id ~ "-client", "chat", "purple", 410, 610, screen.client, disc=250) }}
+      {{ robot(id ~ "-robot", 1190, 360, 580, "table_full") }}
+      {{ verdict(id ~ "-risk-mark", false, 780, 540, 140) }}
     </div>
+
+    <div id="{{ id }}-server" class="scene">
+      {{ headline(id ~ "-built-in-text", screen.built_in, wide=true) }}
+      {{ headline(id ~ "-exposure-text", screen.exposure_title, wide=true) }}
+      {% call art() %}
+      {{ link("asks", "purple", "M420 610H572") }}
+      {{ link("serves", "orange", "M1320 610H1432") }}
+      {% endcall %}
+      {{ node(id ~ "-server-client", "chat", "purple", 300, 610, screen.client, disc=200, w=400) }}
+      {{ robot(id ~ "-server-robot", 1436, 440, 390, "table_full") }}
+      <div id="{{ id }}-server-box" class="panel" style="left: 590px; top: 360px; width: 720px; height: 570px; border: 4px solid var(--accent)">
+        <div class="label" style="left: 36px; top: 26px; font-size: 48px; font-weight: 600">{{ screen.server }}</div>
+        <div id="{{ id }}-server-icon" class="{{ id }}-server-icon" data-layout="free">{{ icon("server") }}</div>
+      </div>
+      {% call file(id ~ "-exposure", screen.exposure, "orange", 626, 480, 648, 414, line=100, size=42) %}
+      {% for name in screen.open %}
+      <div id="{{ id }}-listed-{{ loop.index }}" class="row is-ruled {{ id }}-listed" style="top: {{ 20 + loop.index0 * 134 }}px">{{ icon("camera" if loop.first else "arm") }}<span>{{ name }}</span></div>
+      {% endfor %}
+      {% endcall %}
+    </div>
+
+    <div id="{{ id }}-publishes" class="scene">
+      {{ headline(id ~ "-publishes-text", screen.publishes, wide=true) }}
+      {% call art() %}
+      {% for row in published %}
+      {{ link("publishes-" ~ loop.index, "orange", "M770 " ~ (440 + loop.index0 * 150) ~ "H1130") }}
+      {% endfor %}
+      {% endcall %}
+      {% for row in published %}
+      {% set y = 440 + loop.index0 * 150 %}
+      <div id="{{ id }}-from-{{ loop.index }}" class="chip {{ id }}-from" style="left: 236px; top: {{ y - 60 }}px; width: 520px; height: 120px">{{ row.from }}</div>
+      <div id="{{ id }}-as-{{ loop.index }}" class="chip is-chosen {{ id }}-as" style="left: 1150px; top: {{ y - 60 }}px; width: 520px; height: 120px">{{ row.as }}</div>
+      {% endfor %}
+      <div id="{{ id }}-schemas" class="label is-centred" style="left: 96px; top: 856px; width: 1728px; font-size: 48px">{{ screen.schemas }}</div>
+    </div>
+
+    <div id="{{ id }}-closed" class="scene">
+      {{ headline(id ~ "-reach-text", screen.reach, wide=true) }}
+      {{ headline(id ~ "-closed-text", screen.only_named, wide=true) }}
+      {% call art() %}
+      {% for y in rows %}
+      {% if loop.last %}
+      <path id="{{ id }}-refused" class="link is-grey" d="M400 600C500 600 480 {{ y }} 572 {{ y }}" />
+      {% else %}
+      {{ link("open-" ~ loop.index, "purple", "M400 600C500 600 480 " ~ y ~ " 572 " ~ y) }}
+      {{ link("reaches-" ~ loop.index, "orange", "M1220 " ~ y ~ "C1330 " ~ y ~ " 1330 600 1420 600") }}
+      {% endif %}
+      {% endfor %}
+      {% endcall %}
+      {{ node(id ~ "-closed-client", "chat", "purple", 290, 600, screen.client, disc=200, w=388) }}
+      {{ robot(id ~ "-closed-robot", 1436, 430, 390, "table_full") }}
+      {% for name in functions %}
+      <div id="{{ id }}-function-{{ loop.index }}" class="scene">
+        <div class="chip {{ id }}-function {{ id ~ '-closed' if loop.last else '' }}" style="left: 590px; top: {{ rows[loop.index0] - 58 }}px; width: 620px; height: 116px">{{ name }}</div>
+        {{ verdict(id ~ "-function-mark-" ~ loop.index, not loop.last, 1112, rows[loop.index0] - 36) }}
+      </div>
+      {% endfor %}
+      {{ aside(id ~ "-closed-aside", labels.ros2, screen.ros2) }}
+    </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-      const KINDS = {{ kinds | tojson }};
-      const row = (kind) => ID + "-row-" + kind;
+      {{ start_timeline() }}
+      M.scene(tl, `${ID}-operate`, 0, M.before(at.built_in));
+      M.enter(tl, `${ID}-problem-text`, at.problem.start);
+      M.pop(tl, `${ID}-client`, at.problem.start + 0.1);
+      M.enter(tl, `${ID}-robot`, at.problem.start + 0.2, { from: { y: 60 } });
+      M.flow(tl, `${ID}-operates`, M.within(at.problem, 0.35), at.built_in.start);
+      M.replace(tl, `${ID}-problem-text`, `${ID}-risk-text`, at.problem_risk.start);
+      M.pop(tl, `${ID}-risk-mark`, M.within(at.problem_risk, 0.6));
 
-      // The wires from the LLM application: one to the server, then one to
-      // each line of the exposure. The last one stops at the side of the
-      // server, before the function that the exposure does not name.
-      const server = Motion.boxOf(ID + "-server");
-      Motion.connect(ID + "-trunk", [ID + "-client", "right"], [ID + "-server", "left", Motion.boxOf(ID + "-client").y - server.y], { gap: 6 });
-      KINDS.forEach((kind, index) => Motion.connect(ID + "-reach-" + kind, [ID + "-client", "right", (index - 1) * 26], [row(kind), "left"], { gap: 6, curve: true }));
-      const closed = Motion.boxOf(ID + "-closed");
-      const barrier = { x: server.left - 34, y: closed.y };
-      Motion.connect(ID + "-refused", [ID + "-client", "bottom"], [barrier, "left"], { gap: 6, endGap: 0 });
-      gsap.set(ID + "-barrier", { left: barrier.x - 6, top: barrier.y - 22 });
-      // The bar of the contract is at the side of the lines of the exposure.
-      const exposure = Motion.boxOf(ID + "-exposure");
-      const firstRow = Motion.boxOf(row(KINDS[0]));
-      const lastRow = Motion.boxOf(row(KINDS[KINDS.length - 1]));
-      // The border of the exposure is 2 px wide, and the bar is in the box inside it.
-      gsap.set(ID + "-schemas", { top: firstRow.top - exposure.top - 2 + 10, height: lastRow.bottom - firstRow.top - 20 });
+      M.scene(tl, `${ID}-server`, M.before(at.built_in), M.before(at.publishes));
+      M.enter(tl, `${ID}-built-in-text`, at.built_in.start);
+      M.enter(tl, `${ID}-server-box`, at.built_in.start + 0.1, { from: { y: 90 } });
+      ["asks", "serves"].forEach((link) => M.flow(tl, `${ID}-${link}`, M.within(at.built_in, 0.5), at.publishes.start));
+      M.replace(tl, `${ID}-built-in-text`, `${ID}-exposure-text`, at.exposure.start);
+      M.leave(tl, `${ID}-server-icon`, at.exposure.start);
+      M.enter(tl, `${ID}-exposure`, at.exposure.start + 0.1, { from: { y: 60 } });
+      [0.4, 0.58].forEach((share, index) => M.enter(tl, `${ID}-listed-${index + 1}`, M.within(at.exposure, share), { from: { x: -40 } }));
 
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        problem: [0.3, at.built_in.start - 0.2],
-        terms: [
-          ["mcp", at.built_in.start + 0.2, at.exposure.end + 0.3],
-          ["exposure", at.exposure.end + 0.5, at.only_named.start + 0.5],
-        ],
-        benefit: at.open_some.start,
-        ros2: at.open_some.start + 1.5,
+      M.scene(tl, `${ID}-publishes`, M.before(at.publishes), M.before(at.only_named));
+      M.enter(tl, `${ID}-publishes-text`, at.publishes.start);
+      [0.14, 0.58, 0.72].forEach(function (share, index) {
+        const time = M.within(at.publishes, share);
+        M.enter(tl, `${ID}-from-${index + 1}`, time, { from: { x: -60 } });
+        M.flow(tl, `${ID}-publishes-${index + 1}`, time + 0.3, at.only_named.start);
+        M.enter(tl, `${ID}-as-${index + 1}`, time + 0.45, { from: { x: -60 } });
       });
+      M.enter(tl, `${ID}-schemas`, at.schemas.start);
 
-      // Peppy has an MCP server built in.
-      Motion.show(tl, ID + "-client", at.built_in.start);
-      Motion.show(tl, ID + "-server", Motion.within(at.built_in, 0.35));
-      Motion.drawArrow(tl, ID + "-trunk", Motion.within(at.built_in, 0.6), 0.5);
-
-      // An exposure lists what an MCP client can reach.
-      Motion.show(tl, ID + "-exposure", at.exposure.start + 0.1);
-      KINDS.forEach((kind, index) => Motion.show(tl, row(kind), Motion.within(at.exposure, 0.45) + index * 0.3, Motion.fromSide));
-
-      // It publishes the topics as resources, and the services and the
-      // actions as tools.
-      [0.42, 0.72, 0.84].forEach((share, index) => Motion.show(tl, ID + "-as-" + KINDS[index], Motion.within(at.publishes, share), Motion.fromSide));
-      Motion.show(tl, ID + "-task", at.publishes.end + 0.1, Motion.grows);
-
-      // Peppy derives each schema from the contracts.
-      Motion.show(tl, ID + "-contract", at.schemas.start + 0.3, Motion.grows);
-      tl.fromTo(ID + "-schemas", { opacity: 0, scaleY: 0 }, { opacity: 1, scaleY: 1, duration: 0.6, ease: "power2.out" }, Motion.within(at.schemas, 0.35));
-
-      // An MCP client reaches only what the exposure names.
-      Motion.hide(tl, [ID + "-trunk", ID + "-trunk-head"], at.only_named.start + 0.3);
-      KINDS.forEach(function (kind, index) {
-        const time = at.only_named.start + 0.2 + index * 0.25;
-        Motion.drawArrow(tl, ID + "-reach-" + kind, time, 0.6);
-        Motion.follow(tl, ID + "-call-" + kind, ID + "-reach-" + kind, time + 0.8, 0.7, 2);
-        Motion.pulse(tl, row(kind), time + 1.5);
+      M.scene(tl, `${ID}-closed`, M.before(at.only_named));
+      [0.35, 0.6].forEach(function (share, index) {
+        M.enter(tl, `${ID}-function-${index + 1}`, M.within(at.only_named, share), { from: { x: 60 } });
+        M.flow(tl, `${ID}-open-${index + 1}`, M.within(at.only_named, share) + 0.2, DURATION);
+        M.flow(tl, `${ID}-reaches-${index + 1}`, M.within(at.open_some, 0.05) + index * 0.2, DURATION);
       });
-
-      // The other functions stay closed.
-      const closedTime = Motion.within(at.open_some, 0.55);
-      Motion.show(tl, ID + "-closed", closedTime - 0.4);
-      Motion.draw(tl, ID + "-refused", closedTime, 0.6);
-      Motion.show(tl, ID + "-barrier", closedTime + 0.5, Motion.grows);
+      M.enter(tl, `${ID}-reach-text`, at.only_named.start);
+      M.replace(tl, `${ID}-reach-text`, `${ID}-closed-text`, M.within(at.open_some, 0.5));
+      M.flow(tl, `${ID}-refused`, M.within(at.open_some, 0.6), DURATION);
+      M.enter(tl, `${ID}-function-3`, M.within(at.open_some, 0.6), { from: { x: 60 } });
+      M.enter(tl, `${ID}-closed-aside`, M.within(at.open_some, 0.68));
 
       window.__timelines["{{ id }}"] = tl;
     })();

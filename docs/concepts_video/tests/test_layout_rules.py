@@ -1,6 +1,6 @@
 """The rules of the layout of a frame."""
 
-from tools.layout_rules import BOX, CANVAS, TEXT, Part, frame_faults
+from tools.layout_rules import BOX, TEXT, Part, frame_faults
 
 
 def box(name: str, left: float, top: float, width: float, height: float, path: tuple[int, ...], **more: object) -> Part:
@@ -9,10 +9,6 @@ def box(name: str, left: float, top: float, width: float, height: float, path: t
 
 def text(name: str, left: float, top: float, width: float, height: float, path: tuple[int, ...]) -> Part:
     return Part(name=name, kind=TEXT, left=left, top=top, right=left + width, bottom=top + height, path=path)
-
-
-def canvas(name: str, left: float, top: float, width: float, height: float, path: tuple[int, ...]) -> Part:
-    return Part(name=name, kind=CANVAS, left=left, top=top, right=left + width, bottom=top + height, path=path)
 
 
 def test_a_frame_with_each_part_at_its_place_has_no_fault() -> None:
@@ -25,9 +21,19 @@ def test_a_frame_with_each_part_at_its_place_has_no_fault() -> None:
 
 
 def test_a_part_outside_the_margins_of_the_frame_is_a_fault() -> None:
-    card = box("the card", 1400, 900, 500, 150, (0,))
+    card = box("the card", 1400, 700, 500, 150, (0,))
 
     assert frame_faults([card]) == ["the card is 76 px outside the margins of the frame"]
+
+
+def test_a_part_that_goes_into_the_bar_at_the_top_or_at_the_bottom_is_a_fault() -> None:
+    high = box("the high card", 200, 110, 500, 150, (0,))
+    low = box("the low card", 200, 830, 500, 150, (1,))
+
+    assert frame_faults([high, low]) == [
+        "the high card is 22 px outside the margins of the frame",
+        "the low card is 24 px outside the margins of the frame",
+    ]
 
 
 def test_a_box_that_nearly_touches_one_border_of_its_box_is_a_fault() -> None:
@@ -74,6 +80,13 @@ def test_two_parts_that_overlap_are_a_fault() -> None:
     assert frame_faults([label, node]) == ["the label and the node overlap by 50 px by 36 px"]
 
 
+def test_a_text_that_is_fully_on_another_text_is_a_fault() -> None:
+    headline = text("the headline", 200, 200, 800, 420, (0,))
+    label = text("the label", 200, 560, 600, 48, (1,))
+
+    assert frame_faults([headline, label]) == ["the headline and the label overlap by 600 px by 48 px"]
+
+
 def test_a_part_that_is_over_other_parts_on_purpose_is_not_a_fault() -> None:
     frame = box("the frame", 200, 200, 500, 300, (0,), border=(3, 3, 3, 3))
     tab = box("the tab", 228, 176, 160, 48, (0, 0), is_over=True)
@@ -89,41 +102,3 @@ def test_a_part_in_a_part_of_a_box_is_not_an_overlap_with_the_box() -> None:
     chip = box("the chip", 260, 260, 200, 60, (5,))
 
     assert frame_faults([card, row, chip]) == []
-
-
-def test_a_drawing_in_the_middle_of_its_canvas_is_not_a_fault() -> None:
-    robot = canvas("the robot", 200, 200, 400, 600, (0,))
-    drawing = box("the robot", 212, 260, 376, 480, (0,))
-
-    assert frame_faults([robot, drawing]) == []
-
-
-def test_a_drawing_that_is_nearer_to_one_side_of_its_canvas_is_not_a_fault() -> None:
-    """The robot turns on a base that does not move: at most angles, it is not in the middle of its canvas."""
-    robot = canvas("the robot", 200, 200, 400, 600, (0,))
-    drawing = box("the robot", 220, 262, 270, 480, (0,))
-
-    assert frame_faults([robot, drawing]) == []
-
-
-def test_a_drawing_that_goes_to_a_side_of_its_canvas_is_a_fault() -> None:
-    robot = canvas("the robot", 200, 200, 400, 600, (0,))
-    drawing = box("the robot", 200, 260, 400, 480, (0,))
-
-    assert frame_faults([robot, drawing]) == ["the drawing of the robot goes to a side of its canvas"]
-
-
-def test_a_canvas_is_not_a_part_that_the_page_shows() -> None:
-    """A canvas with no drawing goes out of the margins and is over a node: the page shows no fault."""
-    robot = canvas("the robot", 40, 200, 400, 600, (0,))
-    node = box("the node", 300, 380, 300, 96, (1,))
-
-    assert frame_faults([robot, node]) == []
-
-
-def test_the_drawing_of_a_canvas_is_a_part_that_the_page_shows() -> None:
-    robot = canvas("the robot", 200, 200, 400, 600, (0,))
-    drawing = box("the robot", 212, 260, 376, 480, (0,))
-    node = box("the node", 500, 380, 300, 96, (1,))
-
-    assert frame_faults([robot, drawing, node]) == ["the robot and the node overlap by 88 px by 96 px"]

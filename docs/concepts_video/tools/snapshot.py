@@ -22,7 +22,8 @@ def main() -> None:
 
     transcript, pinned, footage_list = project.read_project()
     part = project.part_of(transcript, arguments.part)
-    pins.ensure_robot_model(pinned)
+    chrome = pins.ensure_chrome(pinned)
+    pins.ensure_voice_model(pinned)
     footage.fetch_absent(footage_list)
     voices = voice.make_sentence_voices(transcript, pins.voice_tools_identity(pinned))
     record = voice.record_of(voices, read_voice_durations(paths.VOICE_DURATIONS))
@@ -33,7 +34,9 @@ def main() -> None:
     print(f"The segment `{slot.id}` starts at {slot.start} s and is {slot.duration} s long.")
     for sentence in slot.sentences:
         print(f"  {sentence.id:24s} {slot.start + sentence.start:7.2f} to {slot.start + sentence.end:7.2f}")
-    hyperframes.run(["snapshot", str(compiled), "--at", arguments.times])
+    hyperframes.run(
+        ["snapshot", str(compiled), "--at", arguments.times], extra_environment=pins.chrome_environment(chrome)
+    )
 
 
 if __name__ == "__main__":

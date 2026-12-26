@@ -27,8 +27,9 @@ from tools.voice_durations import RecordedDuration, read_voice_durations, write_
 # The render settings that change the file. `delivery` is the quality of
 # HyperFrames for a final file. Browser GPU stays in HyperFrames's `auto` mode
 # unless `--cpu` is passed, so Chrome uses a host GPU when detected and falls
-# back to SwiftShader otherwise. The render stops on any lint error or warning.
-RENDER_OPTIONS = ["--quality", "delivery", "--strict-all"]
+# back to SwiftShader otherwise. `project.compile_with_media` refuses each lint
+# warning that is a fault of a composition, so the render stops for the errors only.
+RENDER_OPTIONS = ["--quality", "delivery", "--strict"]
 # Hardware H.264 encoders that HyperFrames uses with `--gpu` on Linux, in its
 # order of preference, with the extra FFmpeg probe options each one needs.
 GPU_ENCODER_PROBES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
@@ -66,7 +67,6 @@ def main() -> None:
     _install_node_packages()
     chrome = pins.ensure_chrome(pinned)
     pins.ensure_voice_model(pinned)
-    pins.ensure_robot_model(pinned)
     footage.fetch_absent(footage_list)
 
     voices = voice.make_sentence_voices(transcript, pins.voice_tools_identity(pinned))
@@ -221,7 +221,7 @@ def _compile_and_render(
     timeline = project.compile_with_media(transcript, record, voices, footage_list, paths.COMPILED_PROJECT)
     workers = render_workers()
     gpu_options = gpu_render_options(force_cpu, False if force_cpu else has_hardware_video_encoder())
-    extra_environment = {"PRODUCER_HEADLESS_SHELL_PATH": str(chrome)}
+    extra_environment = pins.chrome_environment(chrome)
     node_options = node_options_for_workers(workers, os.environ.get("NODE_OPTIONS"))
     if node_options:
         extra_environment["NODE_OPTIONS"] = node_options

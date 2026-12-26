@@ -1,15 +1,19 @@
 """The pinned tools and files that the build gets by itself.
 
-pixi.toml and package.json pin Node.js, FFmpeg, Python, HyperFrames, GSAP and
-three.js. pins.toml pins the Chrome that renders, the model of the voice and
-the 3D model of the robot. The build gets each of them into the cache, and
-refuses another version.
+pixi.toml and package.json pin Node.js, FFmpeg, Python, HyperFrames, GSAP,
+Puppeteer and three.js. pins.toml pins the Chrome that renders on x86_64 Linux and the
+model of the voice. On Linux ARM64, where HyperFrames has no bundled Chrome
+Headless Shell download, `ensure_chrome` uses `HYPERFRAMES_BROWSER_PATH` or a
+local Chromium binary.
 """
 
 from dataclasses import dataclass
 from importlib import metadata
 import json
+import os
 from pathlib import Path
+import platform
+import shutil
 import subprocess
 import tomllib
 
@@ -17,10 +21,11 @@ from tools import files, hyperframes, paths
 
 # The Python packages that turn the model into a voice.
 VOICE_PACKAGES = ("kokoro-onnx", "onnxruntime")
+ARM64_MACHINES = frozenset({"aarch64", "arm64"})
 
 
 class WrongChrome(Exception):
-    """HyperFrames renders with another Chrome than the pinned one."""
+    """HyperFrames renders with another Chrome than the pinned one, or none is found."""
 
 
 @dataclass(frozen=True)
@@ -32,16 +37,9 @@ class VoiceModelFile:
 
 
 @dataclass(frozen=True)
-class RobotModel:
-    url: str
-    sha256: str
-
-
-@dataclass(frozen=True)
 class Pins:
     chrome_version: str
     voice_model_files: tuple[VoiceModelFile, ...]
-    robot_model: RobotModel
 
 
 def read_pins(path: Path) -> Pins:
@@ -53,7 +51,6 @@ def read_pins(path: Path) -> Pins:
             VoiceModelFile(cache_path=entry["cache_path"], url=entry["url"], sha256=entry["sha256"])
             for entry in document["voice_model_file"]
         ),
-        robot_model=RobotModel(url=document["robot_model"]["url"], sha256=document["robot_model"]["sha256"]),
     )
 
 
@@ -79,18 +76,23 @@ def ensure_voice_model(pins: Pins) -> None:
         files.download(file.url, destination, file.sha256)
 
 
-def ensure_robot_model(pins: Pins) -> Path:
-    """Get the 3D model of the robot when the cache does not hold it with its hash."""
-    model = pins.robot_model
-    if paths.ROBOT_MODEL.is_file() and files.sha256_of(paths.ROBOT_MODEL) == model.sha256:
-        return paths.ROBOT_MODEL
-    print(f"Getting {model.url}")
-    files.download(model.url, paths.ROBOT_MODEL, model.sha256)
-    return paths.ROBOT_MODEL
-
-
 def ensure_chrome(pins: Pins) -> Path:
-    """Get the Chrome of HyperFrames, and give its path when it is the pinned one."""
+    """Resolve the Chrome binary used for rendering and probes.
+
+    If `HYPERFRAMES_BROWSER_PATH` is set, uses it directly. On Linux x86_64,
+    downloads and verifies the pinned Chrome Headless Shell through HyperFrames.
+    On Linux ARM64, falls back to a local Chromium or Playwright headless shell.
+    """
+    override = os.environ.get("HYPERFRAMES_BROWSER_PATH")
+    if override:
+        chrome = Path(override)
+        if not chrome.is_file():
+            raise WrongChrome(f"HYPERFRAMES_BROWSER_PATH points to `{chrome}`, which does not exist")
+        return chrome
+
+    if platform.machine().lower() in ARM64_MACHINES:
+        return _find_arm64_chrome()
+
     hyperframes.run(["browser", "ensure"])
     chrome = Path(hyperframes.output_of(["browser", "path"]).strip().splitlines()[-1])
     reported = subprocess.run([str(chrome), "--version"], check=True, capture_output=True, text=True).stdout
@@ -99,3 +101,28 @@ def ensure_chrome(pins: Pins) -> Path:
             f"HyperFrames renders with `{reported.strip()}`, and pins.toml pins Chrome {pins.chrome_version}"
         )
     return chrome
+
+
+def chrome_environment(chrome: Path) -> dict[str, str]:
+    """The variables that give HyperFrames the Chrome that renders."""
+    return {"HYPERFRAMES_BROWSER_PATH": str(chrome), "PRODUCER_HEADLESS_SHELL_PATH": str(chrome)}
+
+
+def _find_arm64_chrome() -> Path:
+    """Find a usable headless Chromium binary on Linux ARM64."""
+    playwright_cache = Path.home() / ".cache" / "ms-playwright"
+    if playwright_cache.is_dir():
+        candidates = sorted(
+            playwright_cache.glob("chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell"),
+            reverse=True,
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+    for binary in ("chromium-browser", "chromium", "google-chrome"):
+        found = shutil.which(binary)
+        if found:
+            return Path(found)
+    raise WrongChrome(
+        "No Chromium binary found on Linux ARM64. Install Chromium or set HYPERFRAMES_BROWSER_PATH."
+    )

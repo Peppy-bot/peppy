@@ -1,285 +1,128 @@
-{# Segment 8. A launcher declares the parts of a stack that can change as
-   component axes. One word of the launch command selects an option, so the
-   same launcher runs a simulation, then the real robot. #}
-{% from "_parts.html.j2" import backdrop, header, act_intro, problem_scene, rail, term_card, command, icon %}
-{% set id = segment.id %}
-{% set axis_count = screen.axes.items() | list | length %}
-{# The space between the selected option of an axis and the frame around it. #}
-{% set seat_gap = 7 %}
-{# The width of the picture of what the first axis runs, and the space
-   between the launcher and it. #}
-{% set world_width = 420 %}
-{% set world_gap = 40 %}
+{# One launcher runs a simulation or the real robot: each part that can change is an axis. #}
+{% from "_parts.html.j2" import icon, stage, start_timeline, headline, file, prompt, verdict, robot, still, clip with context %}
+{% set axes = [screen.axes.robot, screen.axes.brain, screen.axes.recorder] %}
+{% set axis_icons = ["arm", "program", "record"] %}
+{% set wish_clip = at.wish.start + 0.4 %}
+{% set wish_seconds = at.axes.start - wish_clip %}
+{% set wish_rate = 6 / wish_seconds if wish_seconds < 6 else 1 %}
+{% set simulated_clip = at.no_robot.start + 0.3 %}
+{% set real_clip = at.later.start + 0.3 %}
+{% set run_seconds = 4.6 %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    .{{ id }}-layout {
-      gap: 56px;
-    }
-    .{{ id }}-top {
-      align-self: stretch;
-      display: flex;
-      gap: {{ world_gap }}px;
-    }
-    {# The launcher: a window with one row for each axis. #}
-    .{{ id }}-launcher {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      font-family: var(--sans);
-    }
-    .{{ id }}-launcher .code-title {
-      margin-bottom: 0;
-    }
-    .{{ id }}-same {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      font-size: 30px;
-      font-weight: 500;
-      line-height: 42px;
-      color: var(--ink);
-      white-space: nowrap;
-    }
-    .{{ id }}-same .icon {
-      width: 32px;
-      height: 32px;
-      color: var(--peppy);
-    }
-    {# A row holds the name of the axis and its two options, which have the
-       same size. The padding of the row is the same on its four sides. #}
     .{{ id }}-axis {
-      position: relative;
-      display: grid;
-      grid-template-columns: 136px 1fr 1fr;
-      gap: 18px;
-      align-items: center;
-      padding: 20px;
-      border: 2px dashed var(--line-strong);
-      border-radius: 18px;
-      background: rgba(14, 22, 38, 0.7);
+      left: 40px;
+      right: 40px;
+      height: 152px;
+      font-size: 50px;
+      font-weight: 600;
     }
-    .{{ id }}-axis-name {
-      font-size: 30px;
-      font-weight: 500;
-      color: var(--data);
+    .{{ id }}-axis .icon {
+      width: 64px;
+      height: 64px;
+      color: var(--accent);
     }
-    .{{ id }}-option {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      height: 76px;
-      border: 2px solid var(--line-strong);
-      border-radius: 12px;
-      background: var(--panel);
-      font-size: 30px;
-      font-weight: 500;
-      color: var(--ink-dim);
-      white-space: nowrap;
-    }
-    {# The seat of the row is the place in the stack: a frame around the
-       option that runs. The script gives it the place of the first option. #}
-    .{{ id }}-seat {
+    .{{ id }}-running {
       position: absolute;
-      border: 3px solid var(--peppy);
-      border-radius: {{ 12 + seat_gap }}px;
-    }
-    {# What the first axis runs: the robot on its floor, with the name of
-       what runs it above it. #}
-    .{{ id }}-world {
-      flex: none;
-      width: {{ world_width }}px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 12px;
-    }
-    {# The two names are at the same place, and the page shows one of them. #}
-    .{{ id }}-world-names {
-      display: grid;
-      justify-items: center;
-    }
-    .{{ id }}-world-names .label {
-      grid-area: 1 / 1;
-    }
-    .{{ id }}-world-robot {
-      flex: 1;
-      min-height: 0;
-      width: 100%;
-    }
-    .{{ id }}-word {
-      position: absolute;
-      left: 0;
-      top: 0;
-      width: 20px;
-      height: 20px;
-      margin: -10px 0 0 -10px;
-      border-radius: 50%;
-      background: var(--peppy);
+      top: 490px;
+      width: 840px;
+      height: 450px;
+      border: 6px solid var(--action);
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ act_intro(id, act) }}
-      {{ problem_scene(id, segment, screen.problem) }}
+    {% call stage(chapter) %}
+    <div id="{{ id }}-damage" class="scene">
+      {{ headline(id ~ "-problem-text", screen.problem) }}
+      {{ headline(id ~ "-wish-text", screen.wish) }}
+      {{ robot(id ~ "-real", 1010, 150, 800, "table_full") }}
+      {{ verdict(id ~ "-damage-mark", false, 1600, 260, 130) }}
+      {% call robot(id ~ "-simulated", 1010, 150, 800, "table_full", is_real=false) %}
+      {{ clip(id ~ "-wish-clip", "clear", wish_clip, [wish_seconds, 6] | min, wish_rate) }}
+      {{ still(id ~ "-wish-after", "table_clear") }}
+      {% endcall %}
+    </div>
 
-      <div id="{{ id }}-concept" class="scene">
-        <div class="zone is-centered {{ id }}-layout">
-          <div id="{{ id }}-top" class="{{ id }}-top">
-            {# The launcher: one row for each component axis. #}
-            <div id="{{ id }}-launcher" class="code-window {{ id }}-launcher">
-              <div class="code-title">{{ screen.launcher }}</div>
-              {% for key, axis in screen.axes.items() %}
-              {% set row = loop.index %}
-              <div id="{{ id }}-axis-{{ row }}" class="{{ id }}-axis">
-                <span id="{{ id }}-axis-{{ row }}-name" class="{{ id }}-axis-name">{{ axis.name }}</span>
-                {% for option in axis.options %}
-                <div id="{{ id }}-axis-{{ row }}-option-{{ loop.index }}" class="{{ id }}-option"><span id="{{ id }}-axis-{{ row }}-option-{{ loop.index }}-name">{{ option }}</span></div>
-                {% endfor %}
-                <div id="{{ id }}-axis-{{ row }}-seat" class="{{ id }}-seat" data-layout="over"></div>
-              </div>
-              {% endfor %}
-              <div id="{{ id }}-same" class="{{ id }}-same">{{ icon("lock") }}<span>{{ screen.same_file }}</span></div>
-            </div>
-            {# What the first axis runs. #}
-            <div id="{{ id }}-world" class="{{ id }}-world">
-              <div class="{{ id }}-world-names">
-                <span id="{{ id }}-simulation-name" class="label is-tag">{{ screen.simulation }}</span>
-                <span id="{{ id }}-real-name" class="label is-tag">{{ screen.real_robot }}</span>
-              </div>
-              <canvas id="{{ id }}-robot" class="robot-canvas {{ id }}-world-robot"></canvas>
-            </div>
-          </div>
-          {{ command(id + "-command", screen.command) }}
-        </div>
-        <div id="{{ id }}-word" class="{{ id }}-word" data-layout="free"></div>
-        {{ rail(id, screen, [
-          ["axis", screen.cards.component_axis.term, term_card(id + "-card-axis", screen.cards.component_axis)],
-          ["simulation", screen.cards.simulation.term, term_card(id + "-card-simulation", screen.cards.simulation)],
-        ]) }}
+    <div id="{{ id }}-axes" class="scene">
+      {{ headline(id ~ "-axes-text", screen.axes_title, wide=true) }}
+      {{ headline(id ~ "-axis-text", screen.axis, wide=true) }}
+      {% call file(id ~ "-launcher", screen.launcher, "orange", 96, 360, 1728, 570, line=108, size=46) %}
+      {% for axis in axes %}
+      {% set row = loop.index %}
+      <div id="{{ id }}-axis-{{ row }}" class="row {{ id }}-axis" style="top: {{ 2 + loop.index0 * 152 }}px">{{ icon(axis_icons[loop.index0]) }}<span>{{ axis.name }}</span></div>
+      {% for option in axis.options %}
+      <div id="{{ id }}-option-{{ row }}-{{ loop.index }}" class="chip" style="left: {{ 620 + loop.index0 * 510 }}px; top: {{ 24 + (row - 1) * 152 }}px; width: 470px; height: 110px; font-size: 44px">{{ option }}</div>
+      {% endfor %}
+      <div id="{{ id }}-chosen-{{ row }}" class="chip is-chosen" data-layout="over" style="left: 620px; top: {{ 24 + (row - 1) * 152 }}px; width: 470px; height: 110px; font-size: 44px">{{ axis.options[0] }}</div>
+      {% endfor %}
+      {% endcall %}
+    </div>
+
+    <div id="{{ id }}-select" class="scene">
+      {{ headline(id ~ "-select-text", screen.select, wide=true) }}
+      {{ headline(id ~ "-later-text", screen.later, wide=true) }}
+      {{ prompt(id ~ "-command", 96, 350, 1728, screen.command, size=46) }}
+      <div id="{{ id }}-run-1" class="scene">
+        <div class="panel" style="left: 96px; top: 490px; width: 840px; height: 450px"></div>
+        <div class="label" style="left: 136px; top: 520px; font-size: 48px; font-weight: 600">{{ screen.simulation }}</div>
+        <div id="{{ id }}-running-1" class="{{ id }}-running" data-layout="free" style="left: 96px"></div>
+        {% call robot(id ~ "-run-simulated", 440, 498, 440, "table_full", is_real=false) %}
+        {{ clip(id ~ "-run-simulated-clip", "clear", simulated_clip, run_seconds, 6 / run_seconds) }}
+        {{ still(id ~ "-run-simulated-after", "table_clear") }}
+        {% endcall %}
       </div>
-
+      <div id="{{ id }}-run-2" class="scene">
+        <div class="panel" style="left: 984px; top: 490px; width: 840px; height: 450px"></div>
+        <div class="label" style="left: 1024px; top: 520px; font-size: 48px; font-weight: 600">{{ screen.real_robot }}</div>
+        <div id="{{ id }}-running-2" class="{{ id }}-running" data-layout="free" style="left: 984px"></div>
+        {% call robot(id ~ "-run-real", 1328, 498, 440, "table_full") %}
+        {{ clip(id ~ "-run-real-clip", "clear", real_clip, run_seconds, 6 / run_seconds) }}
+        {{ still(id ~ "-run-real-after", "table_clear") }}
+        {% endcall %}
       </div>
     </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-      const AXES = {{ axis_count }};
-      const SEAT_GAP = {{ seat_gap }};
-      const LIT = { backgroundColor: Motion.colour("peppy"), borderColor: Motion.colour("peppy"), color: Motion.colour("peppy-ink") };
-      const NOT_LIT = { backgroundColor: Motion.colour("panel"), borderColor: Motion.colour("line-strong"), color: Motion.colour("ink-dim") };
-      const axis = (number, part) => ID + "-axis-" + number + (part ? "-" + part : "");
-      const eachAxis = function (action) {
-        for (let number = 1; number <= AXES; number += 1) action(number, number - 1);
-      };
+      {{ start_timeline() }}
+      M.scene(tl, `${ID}-damage`, M.before(at.problem), M.before(at.axes));
+      M.enter(tl, `${ID}-real`, at.problem.start, { from: { y: 60 }, duration: 0.9 });
+      M.enter(tl, `${ID}-problem-text`, M.within(at.problem, 0.4));
+      M.pop(tl, `${ID}-damage-mark`, M.within(at.problem, 0.75));
+      [`${ID}-real`, `${ID}-damage-mark`].forEach((part) => M.leave(tl, part, at.wish.start));
+      M.replace(tl, `${ID}-problem-text`, `${ID}-wish-text`, at.wish.start);
+      M.enter(tl, `${ID}-simulated`, at.wish.start, { from: { y: 60 } });
+      M.clip(tl, `${ID}-simulated-picture`, `${ID}-wish-after`, {{ wish_clip }}, {{ wish_clip + ([wish_seconds, 6] | min) }});
 
-      // The seat of each row is around its first option, and it goes to the
-      // second option by the distance between the two.
-      const row = Motion.boxOf(axis(1));
-      const first = Motion.boxOf(axis(1, "option-1"));
-      const second = Motion.boxOf(axis(1, "option-2"));
-      // The border of a row is 2 px wide, and a seat is in the box inside it.
-      gsap.set("." + "{{ id }}-seat", {
-        left: first.left - row.left - 2 - SEAT_GAP,
-        top: first.top - row.top - 2 - SEAT_GAP,
-        width: first.width + 2 * SEAT_GAP,
-        height: first.height + 2 * SEAT_GAP,
+      M.scene(tl, `${ID}-axes`, M.before(at.axes), M.before(at.select));
+      M.enter(tl, `${ID}-axes-text`, at.axes.start);
+      M.enter(tl, `${ID}-launcher`, at.axes.start, { from: { y: 90 } });
+      [1, 2, 3].forEach(function (axis, index) {
+        M.enter(tl, `${ID}-axis-${axis}`, M.within(at.axes, 0.25) + index * 0.2, { from: { x: -40 } });
+        [1, 2].forEach(function (option) {
+          M.enter(tl, `${ID}-option-${axis}-${option}`, M.within(at.options, 0.1) + index * 0.2 + option * 0.12, { from: { x: 60 } });
+        });
+        M.pop(tl, `${ID}-chosen-${axis}`, M.within(at.examples, [0.16, 0.5, 0.72][index]));
       });
-      const SEAT_STEP = second.left - first.left;
-      // Before the picture of what the first axis runs comes in, the launcher
-      // is in the middle of the zone.
-      const ALONE_SHIFT = {{ (world_width + world_gap) // 2 }};
-      gsap.set(ID + "-top", { x: ALONE_SHIFT });
-      const moveSeat = (number, x, time, duration) => tl.to(axis(number, "seat"), { x, duration, ease: "power2.inOut" }, time);
+      M.replace(tl, `${ID}-axes-text`, `${ID}-axis-text`, at.options.start);
 
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        map: [0.2, at.problem.start - 0.3],
-        problem: [at.problem.start - 0.2, at.axes.start - 0.2],
-        // The card of the simulation comes in when the command selects the simulation.
-        terms: [
-          ["axis", at.axes.start + 0.5, at.examples.end + 0.2],
-          ["simulation", Motion.within(at.select, 0.3) + 0.6, at.later.start - 0.1],
-        ],
-        benefit: at.later.start,
-      });
-
-      // The launcher declares the parts that can change as component axes.
-      Motion.show(tl, ID + "-launcher", at.axes.start - 0.1);
-      eachAxis(function (number, index) {
-        Motion.show(tl, axis(number), Motion.within(at.axes, 0.15) + index * 0.3, Motion.fromSide);
-        Motion.show(tl, axis(number, "name"), Motion.within(at.axes, 0.5) + index * 0.3, Motion.fromSide);
-      });
-
-      // Each axis has options, and one of them fills the place in the stack:
-      // the seat goes from one option to the other, then back.
-      eachAxis(function (number, index) {
-        Motion.show(tl, axis(number, "option-1"), Motion.within(at.options, 0.2) + index * 0.15, Motion.grows);
-        Motion.show(tl, axis(number, "option-2"), Motion.within(at.options, 0.2) + 0.3 + index * 0.15, Motion.grows);
-        Motion.show(tl, axis(number, "seat"), Motion.within(at.options, 0.5) + index * 0.1, Motion.appears);
-        moveSeat(number, SEAT_STEP, Motion.within(at.options, 0.62) + index * 0.1, 0.5);
-        moveSeat(number, 0, Motion.within(at.options, 0.84) + index * 0.1, 0.5);
-      });
-
-      // The options of each axis, when the voice names them.
-      [0.2, 0.37, 0.58, 0.67, 0.81, 0.92].forEach(function (share, index) {
-        const number = Math.floor(index / 2) + 1;
-        const option = (index % 2) + 1;
-        Motion.show(tl, axis(number, "option-" + option + "-name"), Motion.within(at.examples, share), Motion.appears);
-      });
-
-      // One word in the launch command selects an option: the word goes from
-      // the end of the command to the first option of the first axis.
-      Motion.show(tl, ID + "-command", at.select.start + 0.1);
-      const selects = Motion.within(at.select, 0.3);
-      const command = Motion.boxOf(ID + "-command");
-      const WORD_SECONDS = 0.9;
-      Motion.travel(tl, ID + "-word", { x: command.right - 110, y: command.top }, { x: first.x + ALONE_SHIFT, y: first.bottom }, selects, WORD_SECONDS, 1);
-      Motion.paint(tl, axis(1, "option-1"), LIT, selects + WORD_SECONDS);
-      Motion.pulse(tl, axis(1, "option-1"), selects + WORD_SECONDS);
-      // The launcher file stays the same.
-      Motion.show(tl, ID + "-same", Motion.within(at.select, 0.62), Motion.appears);
-
-      // With no robot, the first axis runs a simulation: the robot turns on
-      // its floor, which stays the same when the launcher runs the real robot.
-      const otherAxes = [];
-      eachAxis(function (number) {
-        if (number > 1) otherAxes.push(axis(number));
-      });
-      const swaps = Motion.within(at.later, 0.4);
-      RobotView.mount({
-        canvas: document.querySelector(ID + "-robot"),
-        segmentStart: {{ start }},
-        segmentDuration: DURATION,
-        turns: [[at.no_robot.start, -50], [DURATION, 30]],
-        floor: true,
-      });
-      tl.to(ID + "-top", { x: 0, duration: 0.6, ease: "power2.inOut" }, at.no_robot.start - 0.3);
-      Motion.show(tl, ID + "-world", at.no_robot.start + 0.2, Motion.fromRight);
-      Motion.show(tl, ID + "-simulation-name", at.no_robot.start + 0.6, Motion.appears);
-      Motion.fade(tl, otherAxes.join(", "), 0.4, at.no_robot.start + 0.1);
-      Motion.pulse(tl, axis(1, "option-1"), Motion.within(at.no_robot, 0.7));
-
-      // Later, the same launcher runs the real robot: the seat of the first
-      // axis goes to the other option, and nothing else in the launcher moves.
-      Motion.fade(tl, otherAxes.join(", "), 1, at.later.start + 0.1);
-      Motion.paint(tl, axis(1, "option-1"), NOT_LIT, swaps);
-      moveSeat(1, SEAT_STEP, swaps, 0.6);
-      Motion.paint(tl, axis(1, "option-2"), LIT, swaps + 0.5);
-      Motion.pulse(tl, axis(1, "option-2"), swaps + 0.5);
-      Motion.hide(tl, ID + "-simulation-name", swaps + 0.8);
-      Motion.show(tl, ID + "-real-name", swaps + 0.8, Motion.appears);
+      M.scene(tl, `${ID}-select`, M.before(at.select));
+      M.enter(tl, `${ID}-select-text`, at.select.start);
+      M.enter(tl, `${ID}-command`, at.select.start + 0.1);
+      M.type(tl, `${ID}-command`, M.within(at.select, 0.12), 1.6);
+      M.press(tl, `${ID}-command`, at.no_robot.start);
+      M.enter(tl, [`${ID}-run-1`, `${ID}-run-2`], M.within(at.select, 0.4), { from: { y: 90 }, stagger: 0.2 });
+      M.enter(tl, `${ID}-running-1`, at.no_robot.start, { from: {} });
+      M.clip(tl, `${ID}-run-simulated-picture`, `${ID}-run-simulated-after`, {{ simulated_clip }}, {{ simulated_clip + run_seconds }});
+      M.replace(tl, `${ID}-select-text`, `${ID}-later-text`, at.later.start);
+      M.press(tl, `${ID}-command`, at.later.start);
+      M.replace(tl, `${ID}-running-1`, `${ID}-running-2`, at.later.start, { from: {} });
+      M.clip(tl, `${ID}-run-real-picture`, `${ID}-run-real-after`, {{ real_clip }}, {{ real_clip + run_seconds }});
 
       window.__timelines["{{ id }}"] = tl;
     })();

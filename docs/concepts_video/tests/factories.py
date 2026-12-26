@@ -29,6 +29,11 @@ def act_table(act_id: str = "one_node", **changes: object) -> dict:
     return {"id": act_id, "title": "A title", "question": "A question?", **changes}
 
 
+def concept_sentence(sentence_id: str, concept: str) -> dict:
+    """A sentence of the voice that introduces a concept."""
+    return {"id": sentence_id, "text": f"This is a {concept}.", "introduces": concept}
+
+
 def splash_table(seconds: float = 4.0, **screen: str) -> dict:
     """The table of the splash screen, as the transcript file holds it."""
     return {"seconds": seconds, "screen": screen or {"title": "A title"}}

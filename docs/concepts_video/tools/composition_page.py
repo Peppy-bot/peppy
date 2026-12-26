@@ -30,7 +30,6 @@ PROBE_PAGE = """<!doctype html>
     <meta charset="UTF-8" />
     <script src="lib/gsap.min.js"></script>
     <script src="lib/motion.js"></script>
-    <script src="lib/robot_view.js"></script>
     <link rel="stylesheet" href="styles/video.css" />
     <script>
       window.__timelines = {{}};
@@ -60,9 +59,12 @@ class CompiledSegment:
                 ["node", str(script), str(self.chrome), f"{address}/{page.name}", self.id, argument],
                 cwd=paths.PROJECT_ROOT,
                 env=hyperframes.headless_environment(),
-                check=True,
                 capture_output=True,
                 text=True,
+            )
+        if completed.returncode != 0:
+            raise hyperframes.CommandFailed(
+                f"{script.name} ended with exit code {completed.returncode}: {hyperframes.what_it_said(completed)}"
             )
         return json.loads(completed.stdout)
 
@@ -82,7 +84,7 @@ def compiled_segments(segment: str | None) -> Iterator[CompiledSegment]:
         raise SystemExit(f"The video has no segment `{segment}`. Its segments are: {', '.join(segment_ids)}.")
 
     chrome = pins.ensure_chrome(pinned)
-    pins.ensure_robot_model(pinned)
+    pins.ensure_voice_model(pinned)
     footage.fetch_absent(footage_list)
     voices = voice.make_sentence_voices(transcript, pins.voice_tools_identity(pinned))
     record = voice.record_of(voices, read_voice_durations(paths.VOICE_DURATIONS))

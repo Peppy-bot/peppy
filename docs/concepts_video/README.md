@@ -6,7 +6,7 @@ The directory is a project of its own. The build of the docs site reads one file
 
 ## Build the video
 
-The build needs [pixi](https://pixi.sh) and Linux on x86_64. When `footage.json` lists footage, it also needs the `WALDO_R2_*` variables of the section [The footage](#the-footage).
+The build needs [pixi](https://pixi.sh) and Linux on x86_64 or on arm64. HyperFrames has no Chrome for Linux on arm64: on such a machine, the build uses the headless shell of Chromium that Playwright installs, or the browser that the variable `HYPERFRAMES_BROWSER_PATH` names. When `footage.json` lists footage, it also needs the `WALDO_R2_*` variables of the section [The footage](#the-footage).
 
 ```sh
 pixi run build
@@ -19,7 +19,9 @@ The command does the full build with no step by hand:
 3. It makes the voice of each sentence of the transcript, and the music.
 4. It compiles the compositions, lints them and renders the video.
 
-It writes these files into `build/`:
+HyperFrames refuses to run the voice from a cache folder that another account can change, or that is below such a folder. When the checkout is in a folder that the group can write to, set `HYPERFRAMES_CACHE_DIR` to a private folder outside it (`chmod 700`).
+
+The command writes these files into `build/`:
 
 | File | Use |
 |---|---|
@@ -41,9 +43,9 @@ The command writes `upload.json`: the id of the video, which the quickstart page
 
 `pixi run build <part id>` builds the video of one part only, into `build/<part id>.mp4`. A part is one segment, or `splash`: the splash screen with the first segment after it. The video of a segment has no splash screen.
 
-The page of the video has 1920 x 1080 pixels, and its timeline has 30 frames in one second. The build renders two pixels across each pixel of the page and two frames for each frame of the timeline. The render of the full video takes about 56 minutes on a machine with 16 processors.
+The page of the video has 1920 x 1080 pixels, and its timeline has 30 frames in one second. The build renders two pixels across each pixel of the page and two frames for each frame of the timeline.
 
-To look at a change sooner, `pixi run build --preview` renders a preview: a file with the pixels of the page and the frames of the timeline, which is ready in about 13 minutes. It writes `build/concepts_video.preview.mp4`, and `pixi run build <part id> --preview` writes `build/<part id>.preview.mp4`. A preview has the sound of the video.
+To look at a change sooner, `pixi run build --preview` renders a preview: a file with the pixels of the page and the frames of the timeline, so it draws one eighth of the pixels of the video. It writes `build/concepts_video.preview.mp4`, and `pixi run build <part id> --preview` writes `build/<part id>.preview.mp4`. A preview has the sound of the video.
 
 ## The files
 
@@ -52,9 +54,9 @@ To look at a change sooner, `pixi run build --preview` renders a preview: a file
 | `transcript.toml` | The transcript: the only source of the voice, of the captions and of each text that the video shows |
 | `voice_durations.json` | The duration of the voice of each sentence. The build writes it |
 | `upload.json` | The video on YouTube, and the hash of the content of the transcript that it shows. `pixi run record-upload` writes it |
-| `compositions/` | The composition of each segment, the composition of the splash screen (`splash.html.j2`) and the root composition, as Jinja templates, with the animation functions (`motion.js`) and the 3D view of the robot (`robot_view.js`) |
+| `compositions/` | The composition of each segment, the composition of the splash screen (`splash.html.j2`) and the root composition, as Jinja templates, with the parts that they share (`_parts.html.j2`) and the animation functions (`motion.js`) |
 | `styles/` | The look that all the compositions share |
-| `assets/` | The fonts and the pictures |
+| `assets/` | The fonts, the pictures, and the clips of the robot (`assets/openarm/`), each with its licence |
 | `footage.json` | The list of the footage: the name, the SHA-256 and the key of each file |
 | `pins.toml`, `pixi.toml`, `pixi.lock`, `package.json`, `package-lock.json` | The version of each tool and file that the build gets |
 | `tools/` | The commands |
@@ -67,12 +69,12 @@ To look at a change sooner, `pixi run build --preview` renders a preview: a file
 - `chapter`: the title of its chapter.
 - `act`: the id of its act, for a segment that is in an act.
 - `[[segment.source]]`: each section of `docs/src/content/docs` that the segment rests on, with the SHA-256 of the text of the section when the segment was read against it. A section is the text below one heading, up to the next heading of any level, with the text of the snippet files that it shows. The title of a page names the text before its first heading.
-- `[[segment.voice]]`: the sentences of the voice, in order. Each one has an `id`, which its composition uses to time its animation.
+- `[[segment.voice]]`: the sentences of the voice, in order. Each one has an `id`, which its composition uses to time its animation. `introduces` names the concept that the sentence explains.
 - `[segment.screen]`: each text that its composition shows.
 
 A text between two backticks is a technical name: a command, a flag, a file name or a name of an API. In a technical name, a word in angle brackets is a placeholder.
 
-`[[act]]` is one act: a group of segments that follow each other and answer one question. An act holds its `id`, its `title` and its `question`. The screen shows an act as a part of the video, with its number. The first segment and the last segment are in no act: the first one shows the map of the acts, and the last one shows it again.
+`[[act]]` is one act: a group of segments that follow each other and answer one question. An act holds its `id`, its `title`, its `question` and its `concepts`: the words that the act teaches, in the order of the voice. Exactly one sentence of the act introduces each concept, and the sentence says its name. The screen shows an act as a part of the video, with its number. The first segment and the last segment are in no act: the first one shows the three acts, and the last one says what the viewer gets from each one.
 
 `[splash]` is the splash screen, which shows before the first segment with the music and with no voice. `seconds` is its duration, and `[splash.screen]` holds each text that its composition shows. The splash screen names no section of the docs, so its texts hold no technical name. A transcript with no `[splash]` gives a video with no splash screen.
 
@@ -118,50 +120,55 @@ The check is not a part of `pixi run test`, and a change of a docs page starts n
 
 `compositions/<segment id>.html.j2` is the composition of one segment. The compile step turns it into plain HTML for HyperFrames, in `build/`. A composition holds the layout and the animation, and no text of its own:
 
-- Each text comes from the transcript: `{{ screen.<key> }}` for a text of the segment, `{{ labels.<key> }}` for a word of the frame of a card, and `{{ segment.chapter }}`. The filter `rich` puts each technical name of a text in a `<code>` element.
-- Each time comes from the voice: `at.<sentence id>.start` and `at.<sentence id>.end`, in seconds from the start of the segment. `duration` is the duration of the segment, and `start` is its start in the video.
+- Each text comes from the transcript: `{{ screen.<key> }}` for a text of the segment, `{{ labels.<key> }}` for a word that several compositions show, and `{{ chapter }}`. The filter `rich` puts each technical name of a text in a `<code>` element, `plain` takes the backticks out, and `code` gives a colour to the names and the strings of a line of code.
+- Each time comes from the voice: `at.<sentence id>.start` and `at.<sentence id>.end`, in seconds from the start of the segment. `duration` is the duration of the segment.
 - The splash screen has no voice. The time of each of its parts comes from the music: `bells` holds the time of each bell note of the start of the music, in seconds.
 - `footage("<name>")` gives the path of a footage file of `footage.json`.
 - `acts` holds the acts of the video with their chapters, and `act` is the act of the segment.
+- `progress` and `shelf` hold what the two bars of the frame show: the place of the segment in the video, and the concepts that the voice introduced before it and during it.
 
-The parts of `_parts.html.j2` give the header, the map of the acts, the problem scene, the rail, the term card, the comparison of steps, the code window, the node, the command, the icons and the wires. `Motion` (`motion.js`) gives the animation functions.
+### The look
 
-`RobotView` (`robot_view.js`) draws the 3D model of the OpenArm v2 in a canvas, on a turntable. The canvas shows the robot only, so the page shows through around it. A composition gives the canvas its size, and the view does the rest:
+The video has the look of [peppy.bot](https://peppy.bot): its light page, its three fonts, its thin rules and square corners, its prompt, its node graph, and its robot. Orange marks the one thing to look at.
 
-- The turntable stays at one place in its canvas during the segment, so the robot turns on its base and the base does not move. The robot is in the middle of the canvas at the last angle of its turns, where the turntable stops. The view reads the box of the robot on the picture from the vertices of the model, and it gives the robot the largest size at which it stays in the canvas at each angle of its turns.
-- The light is a studio of wide soft lamps (`LAMPS`), with no lamp that makes a hard shadow, so the dark robot is clear on the dark page.
-- With `floor: true`, the robot is on a floor: a disc that shows the grid of a simulation.
-- `pointOnPage` gives the place on the page of a point of the robot, for a label or a wire.
-- The picture of a view has the pixels of the render, so the robot is as sharp as the page around it in the video and in a preview.
+- The bar at the top shows the acts, and a line shows how far the video is in the act. The bar at the bottom has one square for each concept. A square fills when the voice introduces its concept.
+- A node is a disc with its name below. Its colour is the colour of its kind: blue for a camera, purple for a brain, orange for an arm. Grey is a node that is off. A mock has a dashed border.
+- Dashes that move show what goes from one part to another, and an orange square on a link is one message.
+- A file is a panel with its name in a band. A command is in a prompt, which types it.
+- The robot is on an orange deck when it is real, and on a deck of dashed lines when it is simulated.
 
-All the views of the video share one WebGL context, and a view draws during its segment only.
+`_parts.html.j2` draws these parts, and `Motion` (`motion.js`) moves them. Each composition puts its scenes in `stage`, which draws the eyebrow and the two bars, and starts its script with `start_timeline`. In the first chapter of an act, these two parts also give the scene that opens the act.
+
+`assets/openarm/` holds the clips and the pictures of the robot, so a build of the video draws no 3D model. They come from the 3D scene of the landing page. To draw them again, for example after a change of that scene, give a checkout of the repository of the landing page:
+
+```sh
+pixi run arm-media <folder>
+```
 
 ### The structure of the video
 
 The video tells the viewer what it explains before it explains it, and it gives the reason for each concept:
 
-- The first segment says why a robot needs a framework, then shows the map of the video: its three acts, the chapters of each act, and why the viewer needs them.
-- The first chapter of an act starts with the map again, with the card of the act in the colour of Peppy.
-- Each chapter of an act has the same order. First the problem that the concept solves, in large text. Then the concept, with its diagram. Last, what the viewer gets, with the comparison with ROS 2 when the chapter has one. `Motion.chapter` puts these parts on the timeline of a chapter.
-- The last segment shows the map again, with what the viewer gets from each chapter, then the command that installs Peppy.
+- The first segment says why a robot needs a framework, then shows the three acts.
+- The first chapter of an act starts with a scene of its own: the title of the act, its question, and its chapters.
+- Each chapter of an act has the same order. First the problem that the concept solves. Then the concept, with one diagram. Last, what the viewer gets, with the comparison with ROS 2 when the chapter has one.
+- The last segment shows the three acts again, with what the viewer gets from each one, then the two commands of a first run.
 
-A chapter keeps its words in the rail, on the right of its diagram, in the same order: the problem, one chip for each term, then one slot that holds the card of the term of the moment and, at the end, what the viewer gets. Thus the viewer sees at each time which problem the diagram answers, and which terms the chapter gave. A segment keeps `problem`, `benefit` and, for the comparison with ROS 2, `ros2` in its `[segment.screen]`.
+A scene has one headline of a few words and one diagram. The headline says what the voice says at that time, so a viewer who reads the headlines only follows the video.
 
 ### The rules of a composition
 
-- One visual language in all segments: a node is a box with its interfaces, the stack is a graph that grows, a contract is a socket that several nodes fit, and a machine is a frame around a part of the graph. A term card and a comparison with ROS 2 have two different looks.
-- One layout in all segments: the header at the top, the diagram in the zone on the left (`.zone`), and the rail on the right. A scene with no rail has the full width (`.zone.is-full`).
-- One term card shows at a time, and it stays long enough to read.
+- One look for one thing in all the segments. Use the parts of `_parts.html.j2`, and add a part there when two compositions need it.
+- A headline shows from the start of its scene, on one line when the diagram has the full width.
 - A part that comes in stays at rest for 1.5 seconds or more before it goes out, and a text stays for the time that the viewer needs to read it.
-- A part comes in at a place only when the part that was there is gone. `Motion.swap` changes what a place shows, for example at a change of scene.
+- A part comes in at a place only when the part that was there is gone. `Motion.scene` shows a scene between two times, and `Motion.replace` shows one part at the place of another one.
 - The id of each element starts with the id of the segment, because HyperFrames puts all the compositions on one page.
 - A frame is a function of the time of the timeline only: no clock, and no random value without a seed. Place each tween at a time from `at`.
-- An element comes in with `Motion.show` or `gsap.fromTo`, so it is not visible before its time.
-- The smallest text is 28 px, and each part stays 96 px or more from the left and right sides of the frame and 54 px or more from its top and bottom.
-- A size is in pixels of the page, which has 1920 x 1080 pixels. The video has two pixels across each pixel of the page: a canvas draws with `window.devicePixelRatio` pixels across each pixel of the page, and a picture file has two pixels or more across each pixel of the size that the page shows it at.
-- A part that is in a box gets its place from the layout of CSS: a grid or a flex box with a padding. Thus the space on each side of the part comes from one value.
-- A wire gets its shape from `Motion.connect`, which reads the place of the two parts that it joins. Thus a wire always ends at its parts.
-- `Motion.drawArrow` draws a wire from the part where it starts to the part where it ends. The head of the arrow is at the front of the line while the line grows, and points where the line goes. It reads the shape of the wire, so call it after `Motion.connect`: for a wire to the robot, in the function that runs when the view of the robot is ready.
+- An element comes in with a function of `Motion` or with `gsap.fromTo`, so it is not visible before its time.
+- The smallest text is 28 px, and each part stays 96 px or more from the left and right sides of the frame and 40 px or more from the two bars.
+- A size is in pixels of the page, which has 1920 x 1080 pixels. The video has two pixels across each pixel of the page.
+- A link is a path in a drawing (`art`), and it stops a few pixels before the parts that it joins.
+- A clip starts and ends in its segment. The compile step refuses a clip that ends after its composition, because HyperFrames cuts it with no message.
 
 ### The layout check
 
@@ -169,15 +176,14 @@ A chapter keeps its words in the rail, on the right of its diagram, in the same 
 pixi run layout [segment id]
 ```
 
-The command opens each composition, or the one that it names, in the pinned Chrome. At some times of each sentence of the voice, it reads the place of each box and of each text that the page shows. For a canvas, it reads the box of the drawing: the pixels that are not transparent. It fails when it finds one of these faults (`tools/layout_rules.py`):
+The command opens each composition, or the one that it names, in the pinned Chrome. At some times of each sentence of the voice, it reads the place of each box and of each text that the page shows. It fails when it finds one of these faults (`tools/layout_rules.py`):
 
 - A part is outside the margins of the frame.
 - A part goes out of the box that it is in, or nearly touches one border of that box.
 - The content of a box is nearer to its right side than to its left side, or much nearer to its bottom than to its top.
 - Two parts overlap.
-- The drawing of a canvas goes to one of its sides. The check does not ask for the drawing in the middle of its canvas: the robot turns on a base that does not move, so it is in the middle only where the turntable stops, and `RobotView` puts it there.
 
-In a composition, `data-layout="free"` takes a part out of the check: a decoration, or a message that moves on a wire. `data-layout="over"` says that a part is over other parts on purpose: a tab on a border, a mark on an arrow, a label of a picture. Run the command after each change of a composition, then look at the pictures of the next section: the check reads no wire, and it reads the place of a drawing but not its look.
+In a composition, `data-layout="free"` takes a part out of the check: a decoration, a picture of the robot, or a message that moves on a link. `data-layout="over"` says that a part is over other parts on purpose, as a chip that marks the chosen option. Run the command after each change of a composition, then look at the pictures of the next section: the check reads no drawing, so it does not see a link that crosses a part.
 
 ### The motion check
 
@@ -185,7 +191,7 @@ In a composition, `data-layout="free"` takes a part out of the check: a decorati
 pixi run motion [segment id]
 ```
 
-The command opens each composition, or the one that it names, in the pinned Chrome. At each frame of the segment, it reads how much each box and each text shows, and its place. It reads the parts that the layout check reads, but for the canvases. It fails when it finds one of these faults (`tools/motion_rules.py`):
+The command opens each composition, or the one that it names, in the pinned Chrome. At each frame of the segment, it reads how much each box and each text shows, and its place. It reads the parts that the layout check reads. It fails when it finds one of these faults (`tools/motion_rules.py`):
 
 - A part comes in and goes out again before the viewer can see it: it is at rest for less than 1.5 seconds. A part is at rest in a frame when it shows and is the same in the next frame.
 - A text goes out before the viewer can read it: it is at rest for less than 0.28 seconds for each of its words, which is the pace of the voice.
@@ -242,10 +248,9 @@ The build gets each tool that changes the result at a pinned version, from its s
 | Tool | Pinned in |
 |---|---|
 | Node.js, FFmpeg, Python, and the Python packages that make the voice and the music | `pixi.toml` and `pixi.lock` |
-| HyperFrames, GSAP, three.js, esbuild, and Puppeteer for the layout check and the motion check | `package.json` and `package-lock.json` |
+| HyperFrames, GSAP, Puppeteer for the layout check and the motion check, and three.js for `pixi run arm-media` | `package.json` and `package-lock.json` |
 | The Chrome that renders | `pins.toml`. HyperFrames gets the Chrome of its version, and the build refuses another one |
 | Kokoro-82M, the model of the voice | `pins.toml`, with the SHA-256 of each file |
-| The 3D model of the OpenArm v2: the turntable model of the Waldo catalogue | `pins.toml`, with its SHA-256 |
 
 The fonts are in `assets/fonts`, each with its licence. The build keeps each file that it gets in `.cache/`, and reads no other file of the machine. HyperFrames sends no usage data.
 

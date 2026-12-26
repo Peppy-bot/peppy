@@ -4,7 +4,7 @@
 
    `frames` is the number of frames of the segment. The script puts the
    timeline of the composition at each frame, and reads the boxes and the
-   texts that the page shows. It reads no canvas. It prints one track for
+   texts that the page shows. It prints one track for
    each part, as JSON: the part, and its states. A state is the number of a
    frame at which the part changes, how much the part shows from 0 to 1, and
    its place: left, top, right, bottom. A part that the page does not show
@@ -22,7 +22,7 @@ function readTracks(id, frames, frameSeconds) {
   const tracks = new Map();
   for (let frame = 0; frame < frames; frame += 1) {
     window.__timelines[id].seek(frame * frameSeconds, false);
-    const shown = new Map(window.__readParts(id, { drawings: false }).map((part) => [part.kind + " " + part.path.join("."), part]));
+    const shown = new Map(window.__readParts(id).map((part) => [part.kind + " " + part.path.join("."), part]));
     shown.forEach(function (part, key) {
       if (tracks.has(key)) return;
       tracks.set(key, { name: part.name, kind: part.kind, path: part.path, isOver: part.isOver, border: part.border, words: part.words, states: [] });

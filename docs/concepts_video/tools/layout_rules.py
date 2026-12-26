@@ -1,27 +1,23 @@
 """The rules of the layout of a frame of the video.
 
 A frame is a list of parts, as the page shows them at one time: each part is
-a box (an element with a border or a fill, a picture, or the drawing of a
-canvas) or a text, with its place in the frame. The rules find the faults
-that a person sees as a part that is not at its place: a part outside the
-margins of the frame, a part that crosses or nearly touches the border of the
-box that it is in, a box whose content is nearer to one side than to the
-opposite side, two parts that overlap, and a drawing that goes to a side
-of its canvas.
-
-A canvas is a part too, but the page does not show it: it shows its drawing
-only. Thus a canvas counts only for the rule of its drawing.
+a box (an element with a border or a fill, or a picture) or a text, with its
+place in the frame. The rules find the faults that a person sees as a part
+that is not at its place: a part outside the margins of the frame, a part that
+crosses or nearly touches the border of the box that it is in, a box whose
+content is nearer to one side than to the opposite side, and two parts that
+overlap.
 
 The rules read numbers only, so the same frame always gives the same result.
 """
 
 from dataclasses import dataclass
 
-# The margins of the frame: each part stays inside them.
+# The margins of the frame, inside the bars at the top and at the bottom: each part stays inside them.
 FRAME_LEFT = 96.0
-FRAME_TOP = 54.0
+FRAME_TOP = 92.0 + 40.0
 FRAME_RIGHT = 1920.0 - 96.0
-FRAME_BOTTOM = 1080.0 - 54.0
+FRAME_BOTTOM = 996.0 - 40.0
 # A difference that the eye does not see, in pixels.
 TOLERANCE = 0.5
 # The share of the area of a part that a box holds when the part is in the box.
@@ -38,16 +34,9 @@ FILLS_FROM_SHARE = 0.7
 SIDE_TOLERANCE = 6.0
 # The space below the content is too small below this share of the space above it.
 MIN_BOTTOM_SHARE = 0.5
-# A drawing nearer than this to a side of its canvas goes out of the canvas.
-MIN_DRAWING_GAP = 1.0
 
 BOX = "box"
 TEXT = "text"
-# A canvas element. Its drawing is a box with the same path.
-CANVAS = "canvas"
-# A part that is over other parts on purpose: a tab on a border, a mark on an
-# arrow, a label of a picture. It can cross a border and overlap a part.
-OVER = "over"
 
 
 @dataclass(frozen=True)
@@ -61,6 +50,8 @@ class Part:
     # The place of the element of the part in the page, as the index of each
     # ancestor in its parent, from the stage.
     path: tuple[int, ...]
+    # A part that is over other parts on purpose, as a chip that moves to its place. It can cross a border and
+    # overlap a part.
     is_over: bool = False
     # The width of the border of a box on each side: left, top, right, bottom.
     border: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
@@ -84,14 +75,12 @@ class Part:
 
 def frame_faults(parts: list[Part]) -> list[str]:
     """The faults of one frame, as sentences for the person who corrects the composition."""
-    shown = [part for part in parts if part.kind != CANVAS]
-    containers = _containers(shown)
+    containers = _containers(parts)
     return (
-        _outside_the_frame(shown)
-        + _at_the_border_of_their_box(shown, containers)
-        + _nearer_to_one_side(shown, containers)
-        + _overlaps(shown)
-        + _drawings_at_a_side(parts)
+        _outside_the_frame(parts)
+        + _at_the_border_of_their_box(parts, containers)
+        + _nearer_to_one_side(parts, containers)
+        + _overlaps(parts)
     )
 
 
@@ -206,7 +195,7 @@ def _overlaps(parts: list[Part]) -> list[str]:
 def overlapping_pairs(parts: list[Part]) -> list[tuple[Part, Part, float, float]]:
     """Each pair of parts that overlap, with the width and the height of the area that the two share.
 
-    A part that is over other parts on purpose overlaps no part, and a part overlaps no part that it is in.
+    A part that is over other parts on purpose overlaps no part, and a part overlaps no box that it is in.
     """
     pairs: list[tuple[Part, Part, float, float]] = []
     for index, first in enumerate(parts):
@@ -215,22 +204,11 @@ def overlapping_pairs(parts: list[Part]) -> list[tuple[Part, Part, float, float]
                 continue
             if first.is_in_the_element_of(second) or second.is_in_the_element_of(first):
                 continue
-            if _shared_area(first, second) >= INSIDE_SHARE * min(first.area, second.area):
+            is_in_a_box = BOX in (first.kind, second.kind)
+            if is_in_a_box and _shared_area(first, second) >= INSIDE_SHARE * min(first.area, second.area):
                 continue
             width = min(first.right, second.right) - max(first.left, second.left)
             height = min(first.bottom, second.bottom) - max(first.top, second.top)
             if width > 1.0 and height > 1.0:
                 pairs.append((first, second, width, height))
     return pairs
-
-
-def _drawings_at_a_side(parts: list[Part]) -> list[str]:
-    """The canvases whose drawing goes to one of their sides."""
-    drawings = {part.path: part for part in parts if part.kind == BOX}
-    faults: list[str] = []
-    for canvas in parts:
-        if canvas.kind != CANVAS or canvas.path not in drawings:
-            continue
-        if min(_gaps(drawings[canvas.path], canvas)) < MIN_DRAWING_GAP:
-            faults.append(f"the drawing of {canvas.name} goes to a side of its canvas")
-    return faults

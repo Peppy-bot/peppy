@@ -115,8 +115,8 @@ def test_a_part_that_nearly_does_not_show_is_at_no_place() -> None:
 
 def test_a_change_of_scene_with_many_pairs_is_one_fault() -> None:
     """Five lines of the scene before stay under the title of the new scene from 3.0 to 3.2 seconds."""
-    lines = [text(f"line {number}", (0, number), 1, shown(0, left=200, top=300, width=300, height=10 * number), gone(96)) for number in range(1, 6)]
-    title = text("the title", (1, 0), 3, shown(90, left=150, top=300, width=700, height=8))
+    lines = [text(f"line {number}", (0, number), 1, shown(0, left=200, top=300 + 60 * number, width=300, height=40), gone(96)) for number in range(1, 6)]
+    title = text("the title", (1, 0), 3, shown(90, left=150, top=300, width=700, height=400))
 
     assert motion_faults([*lines, title], FRAMES) == [
         "5 pairs of parts show at the same place from 3.00 s to 3.20 s:"

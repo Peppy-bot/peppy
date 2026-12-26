@@ -3,9 +3,8 @@ name = "peppy-concepts-video"
 version = "0.0.1"
 description = "The concepts video of the Peppy documentation"
 channels = ["conda-forge"]
-# The video is one result of one platform: the Chrome that draws the frames
-# and the model that makes the voice give other bytes on another platform.
-platforms = ["linux-64"]
+# CI runs on linux-64. A person can also build the video on linux-aarch64.
+platforms = ["linux-64", "linux-aarch64"]
 # pixi.lock uses format v7, which pixi < 0.68 cannot parse and would silently
 # re-resolve and rewrite. 0.72 is the oldest version the workspaces of this
 # repository are tested with.
@@ -25,6 +24,8 @@ pytest = "*"
 
 [pypi-dependencies]
 kokoro-onnx = "==0.6.1"
+# A part of `voice_tools_identity` (tools/pins.py): another version changes the hash of each recorded voice.
+onnxruntime = "==1.31.1"
 numpy = "==2.5.4"
 soundfile = "==0.14.0"
 
@@ -47,6 +48,8 @@ record-sections = "python -m tools.record_sections"
 record-upload = "python -m tools.record_upload"
 # Pictures of one segment at given times, to look at a composition.
 snapshot = "python -m tools.snapshot"
+# Draws the clips and the pictures of the robot from the 3D scene of https://peppy.bot.
+arm-media = "python -m tools.arm_media"
 # The check of the place of each part of the compositions, in the pinned Chrome.
 layout = "python -m tools.layout"
 # The check of the time that each part of the compositions stays on the

@@ -8,8 +8,9 @@ import re
 
 import pytest
 
+from tests.factories import act_table, concept_sentence, segment_table, transcript_of
 from tools import compiler, mix, paths
-from tools.compiler import CompileError, TrackedTable
+from tools.compiler import CompileError, Progress, ShelfSquare, TrackedTable
 from tools.footage import FootageFile
 from tools.project import timeline_of
 from tools.timing import Timeline
@@ -118,17 +119,75 @@ def test_the_root_composition_plays_the_voice_and_the_music_with_its_levels(
     assert f'src="{compiler.VOICE_TRACK}"' in root and f'src="{compiler.MUSIC_TRACK}"' in root
 
 
-def test_a_composition_of_an_act_shows_its_act_and_the_map_of_the_video(transcript: Transcript, tmp_path: Path) -> None:
-    opens_an_act = next(segment for segment in transcript.segments if segment.act is not None)
-    act = transcript.act(opens_an_act.act)
+def transcript_of_two_acts() -> Transcript:
+    """An opening, then an act with two chapters, then an act with one chapter."""
+    return transcript_of(
+        [
+            segment_table("opening", chapter="Why"),
+            segment_table("node", [concept_sentence("a", "node"), concept_sentence("b", "topic")], act="one_node"),
+            segment_table("test", [{"id": "c", "text": "First."}, concept_sentence("d", "mock")], act="one_node"),
+            segment_table("stack", [concept_sentence("e", "daemon")], act="stack"),
+        ],
+        act=[
+            act_table("one_node", title="One node", concepts=["node", "topic", "mock"]),
+            act_table("stack", title="The stack", concepts=["daemon"]),
+        ],
+    )
 
-    compiled_root(transcript.part(opens_an_act.id), tmp_path / "project")
 
-    composition = (tmp_path / "project" / "compositions" / f"{opens_an_act.id}.html").read_text(encoding="utf-8")
-    assert f'<div class="act-heading-title">{act.title}</div>' in composition
-    for other in transcript.acts:
-        assert f'id="{opens_an_act.id}-map-act-{other.id}"' in composition
-        assert all(chapter.title in composition for chapter in other.chapters)
+def test_the_bar_at_the_top_has_one_title_for_each_act_and_each_chapter_in_no_act() -> None:
+    assert compiler.navigation(transcript_of_two_acts()) == ["Why", "One node", "The stack"]
+
+
+def test_each_chapter_of_an_act_draws_its_share_of_the_line_of_the_act() -> None:
+    transcript = transcript_of_two_acts()
+
+    places = [compiler.progress_of(transcript, segment) for segment in transcript.segments]
+
+    assert places == [Progress(1, 0.0, 1.0), Progress(2, 0.0, 0.5), Progress(2, 0.5, 1.0), Progress(3, 0.0, 1.0)]
+
+
+def test_the_video_of_one_segment_has_the_bar_of_the_full_video() -> None:
+    part = transcript_of_two_acts().part("test")
+
+    assert compiler.navigation(part) == ["Why", "One node", "The stack"]
+    assert compiler.progress_of(part, part.segments[0]) == Progress(2, 0.5, 1.0)
+
+
+def test_the_shelf_of_an_act_holds_its_concepts_with_the_time_of_each_new_one() -> None:
+    transcript = transcript_of_two_acts()
+    segment = transcript.segment("test")
+
+    shelf = compiler.shelf_of(transcript.acts, transcript.act("one_node"), segment.known_concepts, {"mock": 2.5})
+
+    assert [group.act.id for group in shelf] == ["one_node"]
+    assert shelf[0].squares == (
+        ShelfSquare(1, "node", True, None),
+        ShelfSquare(2, "topic", True, None),
+        ShelfSquare(3, "mock", False, 2.5),
+    )
+
+
+def test_the_shelf_of_a_segment_with_no_act_holds_each_act_of_the_video() -> None:
+    transcript = transcript_of_two_acts()
+
+    shelf = compiler.shelf_of(transcript.acts, None, known=(), introduced_at={})
+
+    assert [(group.act.id, len(group.squares)) for group in shelf] == [("one_node", 3), ("stack", 1)]
+
+
+def test_a_composition_that_ends_before_its_clip_is_refused() -> None:
+    environment = compiler._environment(transcript_of_two_acts(), ())
+    template = environment.from_string(
+        '{% from "_parts.html.j2" import clip %}{{ clip("robot", "clear", 1.5, 2) }}{{ screen.title }}'
+    )
+
+    def render(duration: float) -> str:
+        return compiler._render_with_each_text(template, {"title": "A title"}, "the segment `one`", duration)
+
+    assert "A title" in render(3.5)
+    with pytest.raises(CompileError, match="ends at 3.4 s, before its clip `robot` ends at 3.5 s"):
+        render(3.4)
 
 
 def test_compiled_compositions_have_no_blank_lines(transcript: Transcript, tmp_path: Path) -> None:
@@ -137,17 +196,3 @@ def test_compiled_compositions_have_no_blank_lines(transcript: Transcript, tmp_p
     for file in (tmp_path / "project" / "compositions").glob("*.html"):
         lines = file.read_text(encoding="utf-8").splitlines()
         assert all(line.strip() for line in lines), f"{file.name} has blank lines"
-
-
-def test_bundling_the_robot_view_ignores_parent_tsconfig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(command: list[str], **kwargs: object) -> None:
-        commands.append(command)
-
-    monkeypatch.setattr(compiler.subprocess, "run", fake_run)
-
-    compiler._bundle_robot_view(tmp_path / "robot_view.js")
-
-    assert len(commands) == 1
-    assert "--tsconfig-raw={}" in commands[0]

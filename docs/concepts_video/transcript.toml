@@ -25,19 +25,12 @@ tail_seconds = 1.0
 "ROS 2" = "ross two"
 "uv" = "you vee"
 "uses" = "yoozes"
-"axes" = "axees"
 
-# The words of the frames of the cards, of the scenes and of the map.
+# The words that several compositions show.
 [labels]
-term = "Term"
-equivalent = "In general software"
-comparison = "Compared with ROS 2"
-ros2 = "ROS 2"
-peppy = "Peppy"
 act = "Part"
-problem = "The problem"
-benefit = "What you get"
-in_ros2 = "In ROS 2"
+equivalent = "In general software"
+ros2 = "In ROS 2"
 
 # The splash screen, which shows before the first segment, with the music and
 # with no voice.
@@ -45,32 +38,38 @@ in_ros2 = "In ROS 2"
 seconds = 4.0
 
 [splash.screen]
-name = "Peppy"
-title = "The concepts"
+label = "Robotics framework"
+title = "The concepts of Peppy"
+lead = "From one program to a real robot"
 
 # The acts of the video. An act is a group of segments that answer one
 # question, and the screen shows it as a part of the video. A segment names
-# its act. The first and the last segment are in no act.
+# its act. The first and the last segment are in no act. `concepts` lists the
+# concepts of the act, and `introduces` names each one at the sentence of the
+# voice that explains it.
 [[act]]
 id = "one_node"
 title = "One node"
 question = "How do you write one program of the robot?"
+concepts = ["node", "topic", "service", "action", "peppy.json5", "mock"]
 
 [[act]]
 id = "stack"
 title = "The stack"
 question = "How do the programs run together?"
+concepts = ["daemon", "instance", "node stack", "contract", "launcher", "repository"]
 
 [[act]]
 id = "real_world"
 title = "The real world"
 question = "How does the stack go to a real robot?"
+concepts = ["component axis", "core node", "core node link", "exposure"]
 
 # ---------------------------------------------------------------------------
 
 [[segment]]
 id = "opening"
-chapter = "Why a robot needs a framework"
+chapter = "Why a framework"
 
 [[segment.source]]
 page = "guides/first_node.mdx"
@@ -94,6 +93,10 @@ text = "This video explains the concepts of Peppy, a framework for robot softwar
 [[segment.voice]]
 id = "reason"
 text = "With these concepts, you can read a Peppy project and write your own nodes."
+
+[[segment.voice]]
+id = "no_knowledge"
+text = "You need no knowledge of robotics to follow."
 
 [[segment.voice]]
 id = "first_why"
@@ -144,37 +147,23 @@ text = "Then, the stack: how the programs run together."
 id = "act_real_world"
 text = "Last, the real world: a simulation, a real robot, several machines, and an LLM."
 
-[[segment.voice]]
-id = "method"
-text = "For each concept, the video shows a problem first, then how Peppy solves it."
-
-[[segment.voice]]
-id = "no_knowledge"
-text = "You need no knowledge of robotics to follow."
-
 [segment.screen]
-framework = "robotics framework"
-peppy = "Peppy"
-priorities = ["ease of use", "explicit configuration"]
+announce = "The concepts of Peppy"
+reason = "Read a Peppy project. Write your own nodes."
+no_knowledge = "No knowledge of robotics needed"
+why = "Why use a framework?"
+together = "They must work together"
 needs = ["find each other", "exchange data", "start in order", "stay in operation"]
-announce = "The concepts of Peppy, a framework for robot software"
-agenda = "The concepts of Peppy, in three parts"
-reason = "With these concepts, you can read a Peppy project and write your own nodes."
-method_title = "For each concept"
-method = ["a problem", "how Peppy solves it", "what you get"]
-
-[segment.screen.parts]
-camera = "camera"
-arm = "arm"
+framework = "robotics framework"
+peppy = "Peppy, a robotics framework"
+priorities = ["Ease of use", "Explicit configuration"]
+agenda = "The video has three parts"
+act_notes = ["Write one program", "Run them together", "Go to a real robot"]
 
 [segment.screen.programs]
 camera = "camera program"
 brain = "brain"
 arm = "arm program"
-
-[segment.screen.cards.robot_brain]
-term = "Robot brain"
-definition = "The program that decides the next motion of the robot from the data of its sensors."
 
 # ---------------------------------------------------------------------------
 
@@ -215,6 +204,7 @@ text = "One large program for a full robot is hard to write, to test, and to cha
 [[segment.voice]]
 id = "is_a_node"
 text = "In Peppy, a robot is many small programs, and each one is a node."
+introduces = "node"
 
 [[segment.voice]]
 id = "one_function"
@@ -235,6 +225,7 @@ text = "A camera gives pictures all the time."
 [[segment.voice]]
 id = "topic"
 text = "For this, a topic is a stream of messages: one node publishes them, and each node that subscribes receives them."
+introduces = "topic"
 
 [[segment.voice]]
 id = "service_why"
@@ -243,6 +234,7 @@ text = "Sometimes, a node has one question for another node."
 [[segment.voice]]
 id = "service"
 text = "For this, a service answers a request: one node asks, and the other node replies."
+introduces = "service"
 
 [[segment.voice]]
 id = "action_why"
@@ -251,6 +243,7 @@ text = "And some tasks are long, such as a motion of the arm."
 [[segment.voice]]
 id = "action"
 text = "For this, an action runs a long task: it gives feedback during the task, and the task can stop before its end."
+introduces = "action"
 
 [[segment.voice]]
 id = "benefit"
@@ -258,53 +251,44 @@ text = "Each node says exactly what it gives and what it needs."
 pause_after_seconds = 2.0
 
 [segment.screen]
-problem = "One large program for a full robot is hard to write, to test, and to change."
-benefit = "Small programs with clear interfaces: you change one node at a time."
+problem = "One program: hard to change"
+one_program = "one program for the full robot"
+is_a_node = "Many small programs: nodes"
 languages = ["Rust", "Python"]
+reuse = "The same node in each robot"
 robots = ["robot arm", "mobile robot", "humanoid"]
+ways = "Three ways to exchange data"
+needs = ["Data that does not stop", "One question", "A long task"]
+benefit = "What it gives, what it needs"
 
 [segment.screen.nodes]
 camera = "camera"
 brain = "brain"
 arm = "arm"
+recorder = "recorder"
 
-[segment.screen.interfaces.topic]
-name = "topic"
-need = "data that does not stop"
+[segment.screen.topic]
+name = "Topic: a stream of messages"
 from = "publishes"
 to = "subscribes"
+equivalent = "a publish and subscribe channel"
 
-[segment.screen.interfaces.service]
-name = "service"
-need = "one question, one answer"
+[segment.screen.service]
+name = "Service: a request, a reply"
 from = "asks"
 to = "replies"
+equivalent = "a remote procedure call"
 
-[segment.screen.interfaces.action]
-name = "action"
-need = "a long task"
+[segment.screen.action]
+name = "Action: a long task"
 from = "starts the task"
 to = "gives feedback"
+progress = "the motion of the arm"
+equivalent = "a background job with progress"
 
-[segment.screen.cards.node]
-term = "Node"
-definition = "One program with one function, in Rust or Python. Robots of different types can use the same node."
-equivalent = "A small service of a backend."
-
-[segment.screen.cards.topic]
-term = "Topic"
-definition = "A stream of messages from one publisher to its subscribers."
-equivalent = "A publish and subscribe channel."
-
-[segment.screen.cards.service]
-term = "Service"
-definition = "One request and its answer."
-equivalent = "A remote procedure call."
-
-[segment.screen.cards.action]
-term = "Action"
-definition = "A long task with feedback and cancellation."
-equivalent = "A background job with progress."
+[segment.screen.links]
+topic = "topic"
+action = "action"
 
 # ---------------------------------------------------------------------------
 
@@ -336,7 +320,7 @@ sha256 = "81e0852e4a545dd872207ee95e114c3f0af3e95c025a0df2fd47cc8ae6189610"
 [[segment.source]]
 page = "guides/first_node.mdx"
 section = "Writing your first node"
-sha256 = "b6ef75b8712c7bec2a9b77a8d02bc811b2c7affe4809dc29f81da8f4742ed78e"
+sha256 = "afb3689d9175a651a1cc472be7e2568067c288927a80d13d898e2a78a13fae39"
 
 [[segment.source]]
 page = "reference/coming_from_ros2.mdx"
@@ -354,10 +338,12 @@ text = "If you write them in many places, the places can disagree."
 [[segment.voice]]
 id = "one_file"
 text = "In Peppy, one file declares the node: `peppy.json5`."
+introduces = "peppy.json5"
 
 [[segment.voice]]
 id = "file_parts"
 text = "The file gives its name, its interfaces, its parameters, and the commands that build it and run it."
+pause_after_seconds = 2.6
 
 [[segment.voice]]
 id = "sync"
@@ -371,12 +357,20 @@ pause_after_seconds = 1.5
 [[segment.voice]]
 id = "new_message"
 text = "And a new message is one entry in the file and one more sync."
-pause_after_seconds = 4.5
+pause_after_seconds = 1.2
+
+[[segment.voice]]
+id = "in_ros2"
+text = "In ROS 2, another robotics framework, the same message is five steps."
+pause_after_seconds = 2.5
 
 [segment.screen]
-problem = "When the description of a node is in many places, the places can disagree."
-benefit = "One source of truth: your code and the file always agree."
+parts = "A node has four parts"
+problem = "Many places can disagree"
+one_file = "One file declares the node"
 file_name = "`peppy.json5`"
+generate = "One command makes the code"
+sync = "The code agrees with the file"
 sync_command = "`peppy node sync`"
 generated = "typed code"
 languages = ["Rust", "Python"]
@@ -389,12 +383,10 @@ code = '''
   manifest: { name: "camera", tag: "v1" },
   interfaces: {
     topics: {
-      emits: [
-        {
-          name: "video_stream",
-          message_format: { width: "u32", frame: "bytes" },
-        },
-      ],
+      emits: [{
+        name: "video_stream",
+        message_format: { width: "u32", frame: "bytes" },
+      }],
     },
   },
   execution: {
@@ -410,28 +402,26 @@ code = '''
 identity = "name"
 interfaces = "interfaces"
 parameters = "parameters"
-commands = "build and run commands"
+commands = "commands"
 
-[segment.screen.cards.node_file]
-term = "`peppy.json5`"
-definition = "The one file that declares a node. The typed code of the node comes from it."
-equivalent = "An API schema that generates typed code."
-
-[segment.screen.comparisons.new_message]
-title = "A new message between two nodes"
-about_ros2 = "ROS 2 is an open-source set of tools and libraries for robot applications."
-ros2 = [
-  "Write a `.msg` file in an interface package, which can only be an `ament_cmake` package.",
-  "Add `rosidl_generate_interfaces` to its `CMakeLists.txt`.",
-  "Add three lines to its `package.xml`.",
+# The steps of the node that emits the message.
+[segment.screen.new_message]
+title = "What a new message takes"
+peppy = "Peppy"
+peppy_count = "2 steps"
+peppy_steps = [
+  "Add the topic to `peppy.json5`",
+  "`peppy node sync`",
+]
+ros2 = "ROS 2"
+ros2_count = "5 steps"
+ros2_steps = [
+  "Write a `.msg` file in a package",
+  "Change its `CMakeLists.txt`",
+  "Change its `package.xml`",
   "`colcon build`",
   "`source install/setup.bash`",
 ]
-peppy = [
-  "Add the topic to `peppy.json5`.",
-  "`peppy node sync`",
-]
-note = "These are the steps of the node that emits the message. In ROS 2 and in Peppy, each node that uses the message then declares it."
 
 # ---------------------------------------------------------------------------
 
@@ -499,16 +489,16 @@ text = "You build, run, and test it with the tools that you know."
 
 [[segment.voice]]
 id = "ros2_tools"
-text = "ROS 2, another robotics framework, has a build system of its own, and you build each package with `colcon`."
-pause_after_seconds = 2.0
+text = "ROS 2 has a build system of its own, and you build each package with `colcon`."
 
 [[segment.voice]]
 id = "standalone"
-text = "In standalone mode, you start one node in your IDE with a debugger, and it communicates with the nodes of the stack."
+text = "In standalone mode, you start one node in your IDE with a debugger, and it communicates with the rest of the robot."
 
 [[segment.voice]]
 id = "mocks"
 text = "You can also test a node with mocks of all the nodes that it depends on: `peppy node sync` generates them."
+introduces = "mock"
 
 [[segment.voice]]
 id = "one_test"
@@ -528,85 +518,24 @@ text = "A person writes tests easily, and an LLM that writes code can check its 
 pause_after_seconds = 1.5
 
 [segment.screen]
-problem = "To work on one node, you do not want to start the full robot each time."
-benefit = "You test one node with no other node and no hardware."
-ros2 = "You write each mock."
-other_tools = "Other tools also work: `pip`, `poetry`, `pixi`."
-
-[segment.screen.comparisons.tools]
-title = "Build, run and test one node in Python"
-rows = ["Project", "Build", "Run", "Test"]
-ros2_summary = "A build system of its own, `ament`, and its build tool, `colcon`"
-ros2 = [
-  "A `package.xml`, a `setup.py`, a `setup.cfg` and a `resource` marker file",
-  "`colcon build`",
-  "`source install/local_setup.bash`, then `ros2 run <package> <node>`",
-  "`colcon test`",
-]
-peppy_summary = "The usual tools of Python"
-peppy = [
-  "A `uv` project with a `peppy.json5`",
-  "`uv sync --no-editable`",
-  "`uv run <node>`",
-  "`uv run --group dev pytest`",
-]
-note = "The same node in Rust: `cargo build --release`, `cargo run` and `cargo test`."
-
-[segment.screen.standalone]
-stack = "node stack"
-nodes = ["camera", "arm"]
+problem = "Work on one node alone"
 node = "your node"
-
-[segment.screen.standalone.code]
-language = "python"
-code = '''
-with open("params.json") as f:
-    params = json.load(f)
-
-standalone_config = StandaloneConfig().with_parameters(params)
-NodeBuilder().standalone(standalone_config).run(setup)
-'''
-
-# The test of one node: a mock is in the place of each node that it depends
-# on, and of the hardware of that node.
-[segment.screen.test]
+camera = "camera"
+arm = "arm"
+project = "A node is a regular project"
+tools = "The tools that you know"
+steps = ["Build", "Run", "Test"]
+rust = "Rust"
+rust_commands = ["`cargo build --release`", "`cargo run`", "`cargo test`"]
+python = "Python"
+python_commands = ["`uv sync --no-editable`", "`uv run <node>`", "`uv run --group dev pytest`"]
+ros2_tools = "a build system of its own, and `colcon` for each package"
+standalone = "Start one node in your IDE"
+debugger = "debugger"
+mocks = "Mocks replace the other nodes"
 mock = "mock"
-node = "your node"
-not_available = "not available"
-
-[segment.screen.test.camera]
-node = "camera"
-hardware = "physical camera"
-
-[segment.screen.test.arm]
-node = "arm"
-hardware = "motor controller"
-
-[segment.screen.test.code]
-language = "python"
-example_names = ["test_node_reads_a_frame", "camera", "video_stream", "width", "frame", "outcome"]
-code = '''
-async def test_node_reads_a_frame():
-    async with harness.start(setup) as h:
-        await h.mocks.deps.camera.video_stream.publish(
-            video_stream.Message(width=640, frame=b"\x01\x02")
-        )
-        status = await h.emitted.status.next()
-        assert status.outcome == "done"
-'''
-
-[segment.screen.cards.standalone]
-term = "Standalone mode"
-definition = "A node is a regular Python program: run it, and debug it in your IDE."
-
-[segment.screen.cards.mock]
-term = "Generated mock"
-definition = "A generated replacement for a node that your node depends on. A test uses it in the place of the real node."
-equivalent = "A test double."
-
-# Why the tests of one node are important.
-[segment.screen.emphasis]
-title = "One of the most important features of Peppy"
+hardware = ["physical camera", "motor controller"]
+important = "One of the most important features of Peppy"
 person = "A person writes tests easily."
 llm = "An LLM that writes code can check its assumptions."
 
@@ -669,6 +598,7 @@ text = "A robot has many nodes: something must start them in the correct order, 
 [[segment.voice]]
 id = "daemon"
 text = "In Peppy, this is the daemon: a program that runs on each machine."
+introduces = "daemon"
 
 [[segment.voice]]
 id = "daemon_work"
@@ -677,6 +607,7 @@ text = "The daemon builds each node, starts its instances, and monitors their he
 [[segment.voice]]
 id = "instance"
 text = "An instance is one node in operation, and one node can have many."
+introduces = "instance"
 
 [[segment.voice]]
 id = "restart"
@@ -686,10 +617,11 @@ pause_after_seconds = 1.0
 [[segment.voice]]
 id = "one_graph"
 text = "The daemon keeps all the nodes and their dependencies in one graph: the node stack."
+introduces = "node stack"
 
 [[segment.voice]]
-id = "no_cycle"
-text = "The graph has no cycle, so each node starts after the nodes that it depends on."
+id = "order"
+text = "Each node starts after the nodes that it depends on."
 
 [[segment.voice]]
 id = "check"
@@ -705,38 +637,25 @@ text = "And one command, `peppy stack list`, shows the full graph, to a develope
 pause_after_seconds = 2.0
 
 [segment.screen]
-problem = "Many nodes must start in the correct order, and stay in operation."
-benefit = "The stack starts in order, and a wrong connection shows before the start."
-ros2 = "The nodes connect when they run. A wrong topic name shows at run time."
+problem = "Who starts the nodes?"
+daemon_title = "The daemon runs the nodes"
 daemon = "daemon"
-stack = "node stack"
-checked = "interfaces checked"
+machine = "one machine"
+instances = ["left camera", "right camera", "arm"]
+graph = "The node stack: one graph"
+dependencies = "The stack checks each link"
+check = "A wrong connection shows early"
+new_node = "new node"
+when = ["When you add the node", "During operation"]
+list = "One command shows the stack"
 list_command = "`peppy stack list`"
-instances = ["left camera", "right camera"]
+running = "running"
+ros2 = "nodes connect when they run, and a wrong topic name shows at run time"
 
 [segment.screen.nodes]
 camera = "camera"
 arm = "arm"
 brain = "brain"
-
-[segment.screen.states]
-failed = "failed"
-running = "running"
-
-[segment.screen.cards.daemon]
-term = "Daemon"
-definition = "The program of Peppy that builds, starts and monitors the instances of one machine."
-equivalent = "A process supervisor."
-
-[segment.screen.cards.instance]
-term = "Instance"
-definition = "One deployment of a node, with its parameters."
-equivalent = "One process of a service."
-
-[segment.screen.cards.no_cycle]
-term = "Graph with no cycle"
-definition = "Parts with arrows between them, where no path comes back to its start. Thus an order always exists."
-equivalent = "The dependency graph of a build."
 
 # ---------------------------------------------------------------------------
 
@@ -771,26 +690,15 @@ text = "If the other nodes depend on one specific part, each new part changes th
 [[segment.voice]]
 id = "contract"
 text = "For this, a contract is a document that declares one job as topics, services, and actions."
-
-[[segment.voice]]
-id = "brain_job"
-text = "For example, the brain contract takes a task and gives a result."
+introduces = "contract"
 
 [[segment.voice]]
 id = "implements"
 text = "A node that does the job declares that it implements the contract."
 
 [[segment.voice]]
-id = "uses"
-text = "A brain uses the sensors, the 3D geometry, and the arm through their own contracts."
-
-[[segment.voice]]
-id = "nodes"
-text = "Different cameras, different robots, and a simulation implement these contracts."
-
-[[segment.voice]]
-id = "binds"
-text = "At launch time, the launcher connects each contract to a node that implements it."
+id = "brain_job"
+text = "For example, the brain contract takes a task and gives a result."
 
 [[segment.voice]]
 id = "types"
@@ -813,55 +721,68 @@ id = "same_contract"
 text = "All three types of brain can implement the same contract."
 
 [[segment.voice]]
+id = "uses"
+text = "A brain uses the sensors, the 3D geometry, and the arm through their own contracts."
+
+[[segment.voice]]
+id = "nodes"
+text = "Different cameras, different robots, and a simulation implement these contracts."
+
+[[segment.voice]]
+id = "binds"
+text = "At launch time, Peppy connects each contract to a node that implements it."
+
+[[segment.voice]]
 id = "replace"
 text = "Thus you replace a brain, a camera, or a robot, and the other nodes do not change."
 pause_after_seconds = 2.4
 
 [segment.screen]
-problem = "The parts of a robot change quickly. A new part must not change the other nodes."
-benefit = "You replace a brain, a camera or a robot, and the other nodes do not change."
-ros2 = "Two nodes agree on a topic name in their code, and on a message type."
-implements = "implements"
-depends_on = "depends on"
-brain_types = "Types of robot brain"
+problem = "A new part changes the others"
+parts = ["camera A", "camera B"]
+contract_title = "A contract declares one job"
+contract = "contract"
+contract_items = ["topics", "services", "actions"]
+implements = "a node implements it"
+brain_contract = "brain contract"
+task = "task"
+result = "result"
+types = "Three types of robot brain"
+gives = "gives"
+uses = "A brain uses contracts"
+replace = "Replace a part, keep the others"
+brain = "brain"
+ros2 = "nodes agree on a topic name in their code, and on a message type"
 
-# The contract that each brain implements, and its job.
-[segment.screen.brain_contract]
-name = "brain contract"
-job = "task in, result out"
+[segment.screen.vla]
+name = "VLA"
+stands_for = "vision-language-action model"
+gives = "motions"
 
-# The contracts that a brain depends on, each with the names of the nodes
-# that implement it. In the composition, the launcher connects the first
-# node of a contract, and the second node, when the contract has one,
-# replaces it.
-[segment.screen.uses.sensors]
+[segment.screen.wam]
+name = "WAM"
+stands_for = "world action model"
+gives = "the next scene and motions"
+
+[segment.screen.vlm]
+name = "VLM"
+stands_for = "vision-language model"
+gives = "words: a plan"
+
+# The contracts that a brain uses, each with the names of nodes that
+# implement it. The composition connects the first node of a contract, then
+# replaces it with the second one when the contract has one.
+[segment.screen.used.sensors]
 name = "sensors"
-nodes = ["ZED", "RealSense", "sim"]
+nodes = ["ZED", "RealSense", "simulation"]
 
-[segment.screen.uses.geometry]
+[segment.screen.used.geometry]
 name = "3D geometry"
 nodes = ["any camera"]
 
-[segment.screen.uses.arm]
+[segment.screen.used.arm]
 name = "arm"
-nodes = ["OpenArm", "SO-101", "sim"]
-
-[segment.screen.cards.contract]
-term = "Contract"
-definition = "A document that declares topics, services and actions outside of a node."
-equivalent = "An interface that several classes implement."
-
-[segment.screen.cards.vla]
-term = "VLA"
-definition = "Vision-language-action model: pictures and words in, motions out."
-
-[segment.screen.cards.wam]
-term = "WAM"
-definition = "World action model: it predicts the next scene and the motions together."
-
-[segment.screen.cards.vlm]
-term = "VLM"
-definition = "Vision-language model: pictures and words in, words out, for a plan."
+nodes = ["OpenArm", "SO-101", "simulation"]
 
 # ---------------------------------------------------------------------------
 
@@ -883,7 +804,7 @@ sha256 = "baa26f5d8c718d0d1d366c29e343482d47c6bf5556df536c2ff8553d56b8a92f"
 [[segment.source]]
 page = "guides/launch_files.mdx"
 section = "Launching from a repository"
-sha256 = "280d016fda67ee3e36f17839fe538db22fc24c84fe1ca751d6f749fadee097b6"
+sha256 = "1b08818b717d7a9ba8c484d05bb2d6f51c44728bfb52de0f6893465a9d2549c2"
 
 [[segment.source]]
 page = "quickstart.mdx"
@@ -908,7 +829,7 @@ sha256 = "1ff84a48d5eeccf0bf4f94c99c0b4fbbce514b997d64ffff3dd1f42740110974"
 [[segment.source]]
 page = "advanced_guides/repositories.mdx"
 section = "Add a repository"
-sha256 = "abe1ef65f5673a2459b92d3a556d646f68812408b785d84a435b043b8b88bbdc"
+sha256 = "738c3f6b177d58f77b9b624bb2b4b2f6365ee6dc77a5b3f492710eb76edec2cb"
 
 [[segment.source]]
 page = "advanced_guides/repositories.mdx"
@@ -931,6 +852,7 @@ text = "To add them by hand at each start is slow, and it gives errors."
 [[segment.voice]]
 id = "launcher"
 text = "A launcher is one file that describes the full stack."
+introduces = "launcher"
 
 [[segment.voice]]
 id = "one_command"
@@ -938,12 +860,13 @@ text = "One command starts it: Peppy adds, builds, and starts each node in the o
 
 [[segment.voice]]
 id = "by_name"
-text = "Peppy finds nodes, launchers, and contracts by name in repositories."
+text = "Peppy finds nodes, launchers, and contracts by name, in a repository."
+introduces = "repository"
 
 [[segment.voice]]
 id = "nothing_to_clone"
 text = "You have no repository to clone and no workspace to build."
-pause_after_seconds = 2.8
+pause_after_seconds = 1.5
 
 [[segment.voice]]
 id = "two_steps"
@@ -957,59 +880,53 @@ pause_after_seconds = 3.0
 [[segment.voice]]
 id = "one_tool"
 text = "In Peppy, one command line does all of this."
-pause_after_seconds = 2.0
+pause_after_seconds = 1.5
 
 [segment.screen]
-problem = "A full stack has many nodes. To add them by hand at each start is slow, and it gives errors."
-benefit = "One file describes the full stack, and one command starts it."
-file = "launcher"
+problem = "Many nodes to add by hand"
 stack_parts = ["nodes", "instances", "parameters", "links"]
+one_file = "One file describes the stack"
+file = "launcher"
 launch_command = "`peppy stack launch <launcher>`"
-stack_nodes = ["camera", "arm", "brain"]
-found_by_name = ["nodes", "launchers", "contracts"]
-repositories = "repositories"
-not_needed = ["no repository to clone", "no workspace to build", "no environment file to source"]
+nodes = ["camera", "arm", "brain"]
+by_name = "Found by name in a repository"
+repository = "repository"
+found = ["nodes", "launchers", "contracts"]
+not_needed = ["No repository to clone", "No workspace to build"]
 
-[segment.screen.cards.launcher]
-term = "Launcher"
-definition = "One file that describes a full stack: the nodes, their instances, their parameters and their links."
-equivalent = "The one file that starts all the services of a web application."
-
-[segment.screen.cards.repository]
-term = "Repository"
-definition = "The place where Peppy finds nodes, launchers and contracts by name."
-equivalent = "A package registry."
-
-[segment.screen.comparisons.first_run]
-title = "The first run of a robot stack that another team made"
-ros2_summary = "7 steps with 4 tools: `git`, `rosdep`, `colcon`, `ros2`"
-ros2 = [
-  "Install ROS 2.",
-  "`source /opt/ros/<distro>/setup.bash`",
-  "`mkdir -p ~/ros2_ws/src`, then `git clone <repository>` in it",
-  "`rosdep install -i --from-path src --rosdistro <distro> -y`",
-  "`colcon build`",
-  "`source install/local_setup.bash`, in a new terminal",
-  "`ros2 launch <package> <launch file>`",
-]
-peppy_summary = "2 steps with 1 tool: `peppy`"
-peppy = [
+[segment.screen.first_run]
+title = "The first run of a robot stack"
+peppy = "Peppy"
+peppy_count = "2 steps, 1 tool"
+peppy_steps = [
   "`curl -fsSL https://peppy.bot/install.sh | sh`",
   "`peppy stack launch <launcher>`",
 ]
-note = "A launcher of another repository adds `peppy repo add <repository>` and `peppy repo refresh` before the launch. A node builds with the tool that its build command names, such as `uv` or `cargo`."
+ros2 = "ROS 2"
+ros2_count = "7 steps, 4 tools"
+ros2_steps = [
+  "Install ROS 2",
+  "`source /opt/ros/<distro>/setup.bash`",
+  "`git clone <repository>`",
+  "`rosdep install`",
+  "`colcon build`",
+  "`source install/local_setup.bash`",
+  "`ros2 launch <package> <launch file>`",
+]
+note = "A launcher of another repository adds two commands before the launch."
+one_tool = "One command line"
 
 # ---------------------------------------------------------------------------
 
 [[segment]]
 id = "simulation"
 act = "real_world"
-chapter = "From simulation to the real robot"
+chapter = "From simulation to the robot"
 
 [[segment.source]]
 page = "guides/launch_files.mdx"
 section = "Swapping parts at launch time"
-sha256 = "da805ef74b834b192239025b181d0c688534b061d48bcf251aa41860fa2fce4c"
+sha256 = "43e2a00468d60271156323b6bf3a0abb6f4b1a20c2b128b86fd424ac48ebc05f"
 
 [[segment.source]]
 page = "quickstart.mdx"
@@ -1031,7 +948,8 @@ text = "You want to run the same stack in a simulation first."
 
 [[segment.voice]]
 id = "axes"
-text = "For this, a launcher declares the parts that can change as component axes."
+text = "For this, each part that can change is a component axis of the launcher."
+introduces = "component axis"
 
 [[segment.voice]]
 id = "options"
@@ -1056,15 +974,18 @@ text = "Later, the same launcher runs the real robot."
 pause_after_seconds = 3.0
 
 [segment.screen]
-problem = "You do not always have a robot, and an error on a real robot can cause damage."
-benefit = "The same launcher runs a simulation first, then the real robot."
-command = "`peppy stack launch <launcher> --with <option>`"
-same_file = "The launcher file stays the same."
+problem = "An error can cause damage"
+wish = "Start in a simulation"
+axes_title = "The parts that can change"
+axis = "One place, several options"
 launcher = "launcher"
+select = "One word selects an option"
+command = "`peppy stack launch <launcher> --with <option>`"
+later = "Same launcher, real robot"
 simulation = "Simulation"
 real_robot = "Real robot"
 
-[segment.screen.axes.world]
+[segment.screen.axes.robot]
 name = "robot"
 options = ["simulation", "real robot"]
 
@@ -1076,15 +997,6 @@ options = ["brain A", "brain B"]
 name = "recorder"
 options = ["recorder", "none"]
 
-[segment.screen.cards.component_axis]
-term = "Component axis"
-definition = "A place in a stack that one of several options fills."
-equivalent = "An interface with several implementations, which you select at the start."
-
-[segment.screen.cards.simulation]
-term = "Simulation"
-definition = "A program that calculates the physics of a robot and of its world, so the stack runs with no hardware."
-
 # ---------------------------------------------------------------------------
 
 [[segment]]
@@ -1095,7 +1007,7 @@ chapter = "One stack on several machines"
 [[segment.source]]
 page = "guides/launch_files.mdx"
 section = "Running one launcher across several machines"
-sha256 = "f5ef5645534bc180e4ef1eed44aabd48b9c8c14c373059c1e249503cfd057a48"
+sha256 = "3e6cb85b1968133984e2de674ccb3f31a8d4cb5d5c085ea1fe28d01583a0f69a"
 
 [[segment.source]]
 page = "advanced_guides/federation.mdx"
@@ -1110,7 +1022,7 @@ sha256 = "1aa8918dd4a3d0a6e94b48d44ee8be874e46fe90e0284fb2e0e0bd0df61a194e"
 [[segment.source]]
 page = "advanced_guides/federation.mdx"
 section = "Core node links"
-sha256 = "e76af031659d9d9ff84ef69d0d4a6eda5dddb9f37668e87418958aa5b4631bfd"
+sha256 = "29de227a637ba565cc12a995b02b14cd1eae8a57089a2bf036f6fee6b9051c98"
 
 [[segment.source]]
 page = "advanced_guides/federation.mdx"
@@ -1125,7 +1037,7 @@ sha256 = "5174a82d2bbff1b05ca34dffc8a6a1dc941489c8e60f267aa126dd8d5b80c36a"
 [[segment.source]]
 page = "advanced_guides/platform.mdx"
 section = "Platform"
-sha256 = "0a19a175c2c2b068c752422361b8cc3f3c2b448eb40686fe9063eb56a5d0b310"
+sha256 = "7581d9792159a9f429d7c9e02926cf8e0e18e6582c577966f006ab2a8425cf92"
 
 [[segment.source]]
 page = "advanced_guides/platform.mdx"
@@ -1157,10 +1069,12 @@ text = "So one stack must run on several machines."
 [[segment.voice]]
 id = "core_node"
 text = "In Peppy, each machine that runs the daemon is a core node, with a name of its own."
+introduces = "core node"
 
 [[segment.voice]]
 id = "links"
 text = "A launcher names no machine: it declares core node links, and each instance names the link that it runs on."
+introduces = "core node link"
 
 [[segment.voice]]
 id = "sign_in"
@@ -1172,11 +1086,11 @@ text = "This enrolls the machine in your project, and the machines of a project 
 
 [[segment.voice]]
 id = "place"
-text = "Then, in the launch command, you give each link the name of a core node."
+text = "Then, the launch command gives each link a core node."
 
 [[segment.voice]]
 id = "brains"
-text = "The large brain then runs in the cloud, and the small brain runs on the robot: system 2 and system 1, in one stack."
+text = "The large brain runs in the cloud, and the small brain runs on the robot, in one stack."
 
 [[segment.voice]]
 id = "across"
@@ -1188,15 +1102,19 @@ text = "And one flag runs the same launcher on one workstation."
 pause_after_seconds = 3.2
 
 [segment.screen]
-problem = "A large robot brain needs a GPU machine, and a robot cannot carry one."
-benefit = "One launch command starts one stack on all its machines."
-ros2 = "The ROS 2 documentation describes no command that starts one launch file on several machines."
-login_command = "`peppy platform login`"
-project = "your project, on the Peppy platform"
-local_command = "`peppy stack launch --local <launcher>`"
+problem = "A large brain needs a GPU"
+wish = "One stack on several machines"
+core_node = "Each machine is a core node"
+links = "A launcher names no machine"
 launcher = "launcher"
+join = "Sign in one time on each machine"
+login_command = "`peppy platform login`"
+project = "your project"
+place = "The launch names the machines"
+local = "Or all on one workstation"
+local_command = "`peppy stack launch --local <launcher>`"
 workstation = "workstation"
-systems = "The two parts of a brain"
+ros2 = "no documented command starts one launch file on several machines"
 
 # The launch command that gives each link the name of a core node. The
 # composition puts one `--place` for each machine between its two ends: the
@@ -1207,36 +1125,16 @@ flag = "`--place`"
 end = "`<launcher>`"
 
 [segment.screen.robot]
-machine = "board of the robot"
+machine = "Board of the robot"
 name = "robot-1"
 link = "onboard"
 brain = "small brain"
-system = "system 1"
 
 [segment.screen.cloud]
 machine = "GPU machine in the cloud"
 name = "gpu-1"
 link = "cloud"
 brain = "large brain"
-system = "system 2"
-
-[segment.screen.cards.core_node]
-term = "Core node"
-definition = "One machine that runs Peppy. Its daemon is the root of the node stack of the machine."
-equivalent = "One host of a cluster."
-
-[segment.screen.cards.core_node_link]
-term = "Core node link"
-definition = "A placeholder for a core node in a launcher."
-equivalent = "A variable for the host of a deployment."
-
-[segment.screen.cards.system_2]
-term = "System 2"
-definition = "The slow part of a robot brain: it reasons and plans, approximately one time each second."
-
-[segment.screen.cards.system_1]
-term = "System 1"
-definition = "The fast part of a robot brain: it reacts and controls the motion, many times each second."
 
 # ---------------------------------------------------------------------------
 
@@ -1275,6 +1173,7 @@ text = "For this, Peppy has an MCP server built in."
 [[segment.voice]]
 id = "exposure"
 text = "An exposure is a document that lists what an MCP client can reach."
+introduces = "exposure"
 
 [[segment.voice]]
 id = "publishes"
@@ -1294,14 +1193,20 @@ text = "Thus you open the functions that are not critical to an LLM, and the oth
 pause_after_seconds = 2.0
 
 [segment.screen]
-problem = "An LLM can operate a robot. But it makes errors, so it must not reach the critical functions."
-benefit = "An LLM reaches only the functions that you open."
-ros2 = "The ROS 2 documentation describes no MCP server. Separate projects give one."
+problem = "An LLM can operate a robot"
+problem_risk = "But an LLM makes errors"
 client = "LLM application"
-server = "MCP server of Peppy"
+built_in = "Peppy has an MCP server"
+server = "MCP server"
+exposure_title = "A list of what is open"
 exposure = "exposure"
-contract = "contract"
-closed = "not in the exposure: not reachable"
+open = ["See the camera pictures", "Start a task"]
+closed = "Change the motor limits"
+publishes = "Topics, services and actions"
+schemas = "each schema comes from the contracts"
+reach = "Only what the exposure names"
+only_named = "The other functions stay closed"
+ros2 = "the documentation describes no MCP server, and separate projects give one"
 
 [segment.screen.published.topic]
 from = "topic"
@@ -1314,17 +1219,6 @@ as = "tool"
 [segment.screen.published.action]
 from = "action"
 as = "tool"
-task = "can run as a task"
-
-[segment.screen.cards.mcp]
-term = "MCP"
-definition = "Model Context Protocol: a standard protocol that gives an LLM application data to read and tools to call."
-equivalent = "An API for LLM applications."
-
-[segment.screen.cards.exposure]
-term = "Exposure"
-definition = "A document that lists the topics, the services and the actions that an MCP client can reach."
-equivalent = "An allowlist."
 
 # ---------------------------------------------------------------------------
 
@@ -1341,6 +1235,11 @@ sha256 = "87b82925179df3e73dee40c4d8580cf10cca287b1cf2ad5182bd4e2031668e91"
 page = "guides/installation.mdx"
 section = "Installation"
 sha256 = "f7dc7c42f60dc7e0c05afae296a08e5151b91a808b4806713ff1082a61bbfdb7"
+
+[[segment.source]]
+page = "quickstart.mdx"
+section = "Step 2: Launch the simulated robot"
+sha256 = "9152b77911997d0f69b2f9ec9d26a114c992c4d00b84f97126a32143fdc1f584"
 
 [[segment.voice]]
 id = "concepts"
@@ -1369,17 +1268,12 @@ pause_after_seconds = 3.0
 
 [segment.screen]
 title = "The concepts of Peppy"
-simple = "One command installs Peppy, and one command starts a full stack."
+simple = "One command installs. One command starts."
 install_command = "`curl -fsSL https://peppy.bot/install.sh | sh`"
+launch_command = "`peppy stack launch <launcher>`"
 
-# What the viewer gets from each segment of an act, by the id of the segment.
+# What the viewer gets from each act.
 [segment.screen.benefits]
-node = "Small, clear programs"
-file = "One file, typed code"
-run_and_test = "Tests with mocks"
-stack = "Reduce runtime errors"
-contracts = "One part replaces another"
-launchers = "One launch command"
-simulation = "Simulation, then the robot"
-machines = "Several machines"
-mcp = "Safe access for an LLM"
+one_node = ["One file", "Typed code", "Tests with mocks"]
+stack = ["Reduce runtime errors", "Parts that you replace", "One launch command"]
+real_world = ["Simulation, then robot", "Several machines", "Safe access for an LLM"]

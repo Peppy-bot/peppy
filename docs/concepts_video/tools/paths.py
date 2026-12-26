@@ -1,5 +1,6 @@
 """Where the files of the video project are."""
 
+import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -20,10 +21,12 @@ NODE_MODULES = PROJECT_ROOT / "node_modules"
 # The Chrome, the voice model, the voice of each sentence and the footage.
 # The build gets or makes each of these files one time.
 CACHE = PROJECT_ROOT / ".cache"
-HYPERFRAMES_CACHE = CACHE / "hyperframes"
+# HyperFrames refuses a cache that another account can change: a folder is
+# private only when no parent of it is writable for the group or for others.
+# `HYPERFRAMES_CACHE_DIR` names another folder for a checkout that is not private.
+HYPERFRAMES_CACHE = Path(os.environ.get("HYPERFRAMES_CACHE_DIR") or CACHE / "hyperframes")
 VOICE_CACHE = CACHE / "voice"
 FOOTAGE_CACHE = CACHE / "footage"
-ROBOT_MODEL = CACHE / "models" / "openarm_v2.glb"
 
 # What the build writes.
 BUILD = PROJECT_ROOT / "build"

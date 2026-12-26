@@ -1,315 +1,153 @@
-{# Segment 4. A node is a regular project of its language. In standalone
-   mode, it runs as a regular program. In a test, a generated mock is in the
-   place of each node that it depends on. #}
-{% from "_parts.html.j2" import backdrop, header, problem_scene, rail, term_card, code_window, node, icon, wire %}
-{% set id = segment.id %}
-{% set tools = screen.comparisons.tools %}
-{# The nodes that the node of the test depends on, with the icon of each one. #}
-{% set dependencies = [("camera", screen.test.camera, "camera"), ("arm", screen.test.arm, "arm")] %}
+{# Work on one node with the usual tools, and test it with mocks of the other nodes. #}
+{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, file, quiet_lines, floor, verdict, node, link, art, message with context %}
+{% set languages = [[screen.rust, screen.rust_commands], [screen.python, screen.python_commands]] %}
+{% set neighbours = [["camera", "camera", "blue", 410], ["arm", "arm", "orange", 1510]] %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    {# The tools of one node: one line for each task, with ROS 2 and Peppy
-       side by side. #}
-    .{{ id }}-table {
-      display: grid;
-      grid-template-columns: 170px 1.15fr 1fr;
-      column-gap: 40px;
-      margin-top: 22px;
+    .{{ id }}-step {
+      left: 36px;
+      right: 36px;
+      height: 104px;
+      font-size: 37px;
     }
-    .{{ id }}-head {
-      padding-bottom: 6px;
+    .{{ id }}-step > span:first-child {
+      width: 130px;
+      color: var(--text-2);
     }
-    .{{ id }}-cell {
-      padding: 20px 0;
-      border-top: 2px solid var(--line);
-      font-size: 32px;
-      line-height: 42px;
-    }
-    .{{ id }}-cell.steps-row-name {
-      font-size: 28px;
-    }
-    .{{ id }}-other {
-      padding-top: 4px;
-    }
-    {# A scene of code: the code above its diagram. #}
-    .{{ id }}-code-scene {
-      gap: 56px;
-    }
-    .{{ id }}-code-scene .code-window {
-      align-self: stretch;
-    }
-    .{{ id }}-diagram {
-      align-self: stretch;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    {# The diagram of a test: the node between the mocks of the nodes that it
-       depends on. Each mock is above the hardware of the node that it
-       replaces. #}
-    .{{ id }}-diagram.is-test {
-      align-items: flex-start;
-    }
-    .{{ id }}-diagram.is-test .node {
-      width: 300px;
-    }
-    .{{ id }}-dependency,
-    .{{ id }}-hardware {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-    }
-    .{{ id }}-replaces {
-      height: 26px;
-      margin: 8px 0 4px;
-      border-left: 3px dashed var(--line-strong);
-    }
-    .{{ id }}-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 28px;
-      padding: 48px 40px 40px;
-    }
-    .{{ id }}-diagram .node {
-      width: 330px;
-    }
-    .{{ id }}-mock {
-      border-style: dashed;
-    }
-    .{{ id }}-mock-tag {
+    .{{ id }}-importance .icon {
       position: absolute;
-      right: 22px;
-      top: -25px;
+      left: 48px;
+      top: 48px;
+      width: 120px;
+      height: 120px;
+      color: var(--accent);
+      stroke-width: 1.4;
     }
-    {# The code of the test, then why the tests are important, at one place. #}
-    .{{ id }}-top {
-      align-self: stretch;
-      display: grid;
+    .{{ id }}-debugger {
+      gap: 20px;
     }
-    .{{ id }}-top > * {
-      grid-area: 1 / 1;
-    }
-    .{{ id }}-emphasis {
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      gap: 34px;
-      padding: 0 44px;
-      border: 3px solid var(--peppy);
-      border-radius: 24px;
-      background: rgba(200, 245, 66, 0.08);
-      box-shadow: 0 0 70px rgba(200, 245, 66, 0.18);
-    }
-    .{{ id }}-emphasis-title {
-      font-size: 42px;
-      font-weight: 700;
-      line-height: 52px;
-      color: var(--peppy);
-    }
-    .{{ id }}-reasons {
-      display: grid;
-      grid-template-columns: 1fr 1.3fr;
-      gap: 40px;
-    }
-    .{{ id }}-reason {
-      display: flex;
-      align-items: center;
-      gap: 22px;
-      font-size: 32px;
-      font-weight: 500;
-      line-height: 42px;
-    }
-    .{{ id }}-reason .icon {
-      flex: none;
-      width: 60px;
-      height: 60px;
-      color: var(--peppy);
+    .{{ id }}-debugger .icon {
+      width: 48px;
+      height: 48px;
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ problem_scene(id, segment, screen.problem) }}
-
-      {# The tools that build, run and test one node. #}
-      <div id="{{ id }}-tools" class="steps-scene">
-        <div class="steps">
-          <div class="card-kind">{{ labels.comparison }}</div>
-          <div class="steps-title">{{ tools.title | rich }}</div>
-          <div class="{{ id }}-table">
-            <span></span>
-            <div id="{{ id }}-head-ros2" class="{{ id }}-head">
-              <span class="steps-side-name is-ros2">{{ labels.ros2 }}</span>
-              <div class="steps-summary">{{ tools.ros2_summary | rich }}</div>
-            </div>
-            <div id="{{ id }}-head-peppy" class="{{ id }}-head">
-              <span class="steps-side-name is-peppy">{{ labels.peppy }}</span>
-              <div class="steps-summary">{{ tools.peppy_summary | rich }}</div>
-            </div>
-            {% for row in tools.rows %}
-            <span class="steps-row-name {{ id }}-cell">{{ row }}</span>
-            <div class="{{ id }}-cell"><span id="{{ id }}-ros2-{{ loop.index }}">{{ tools.ros2[loop.index0] | rich }}</span></div>
-            <div class="{{ id }}-cell"><span id="{{ id }}-peppy-{{ loop.index }}">{{ tools.peppy[loop.index0] | rich }}</span></div>
-            {% endfor %}
-            <span></span>
-            <span></span>
-            <div id="{{ id }}-other" class="note {{ id }}-other">{{ screen.other_tools | rich }}</div>
-          </div>
-          <div class="steps-note">{{ tools.note | rich }}</div>
-        </div>
-      </div>
-
-      <div id="{{ id }}-concept" class="scene">
-        {# Standalone mode: the node is a regular program, and it communicates
-           with the nodes of the stack. #}
-        <div id="{{ id }}-run" class="zone is-centered {{ id }}-code-scene">
-          {{ code_window(id + "-run-code", screen.standalone.code) }}
-          <div class="{{ id }}-diagram">
-            {{ node(id + "-run-node", screen.standalone.node, "laptop") }}
-            <div id="{{ id }}-stack" class="frame {{ id }}-stack">
-              <span class="frame-name" data-layout="over">{{ screen.standalone.stack }}</span>
-              {% for name, icon_name in [(screen.standalone.nodes[0], "camera"), (screen.standalone.nodes[1], "arm")] %}
-              {{ node(id + "-stack-node-" ~ loop.index, name, icon_name) }}
-              {% endfor %}
-            </div>
-          </div>
-        </div>
-        {# A test of the node: a generated mock is in the place of each node
-           that it depends on. #}
-        <div id="{{ id }}-test" class="zone is-centered {{ id }}-code-scene">
-          <div class="{{ id }}-top">
-            {{ code_window(id + "-test-code", screen.test.code) }}
-            <div id="{{ id }}-emphasis" class="{{ id }}-emphasis">
-              <div id="{{ id }}-emphasis-title" class="{{ id }}-emphasis-title">{{ screen.emphasis.title }}</div>
-              <div class="{{ id }}-reasons">
-                <div id="{{ id }}-reason-person" class="{{ id }}-reason">{{ icon("person") }}<span>{{ screen.emphasis.person }}</span></div>
-                <div id="{{ id }}-reason-llm" class="{{ id }}-reason">{{ icon("spark") }}<span>{{ screen.emphasis.llm }}</span></div>
-              </div>
-            </div>
-          </div>
-          <div class="{{ id }}-diagram is-test">
-            {% for key, dependency, icon_name in dependencies %}
-            {% if loop.last %}
-            {{ node(id + "-test-node", screen.test.node, "laptop") }}
-            {% endif %}
-            <div class="{{ id }}-dependency">
-              {% call node(id + "-mock-" + key, dependency.node, icon_name, id + "-mock") %}
-              <span class="pill {{ id }}-mock-tag" data-layout="over">{{ screen.test.mock }}</span>
-              {% endcall %}
-              <div id="{{ id }}-hardware-{{ key }}" class="{{ id }}-hardware">
-                <span class="{{ id }}-replaces"></span>
-                <span class="label is-strong">{{ dependency.hardware }}</span>
-                <span class="label is-fault">{{ screen.test.not_available }}</span>
-              </div>
-            </div>
-            {% endfor %}
-          </div>
-        </div>
-        <svg class="wires" viewBox="0 0 1920 1080">
-          {{ wire(id + "-talks-1") }}
-          {{ wire(id + "-talks-2") }}
-          {{ wire(id + "-publishes") }}
-          {{ wire(id + "-commands") }}
-        </svg>
-        <div id="{{ id }}-message" class="dot" data-layout="free"></div>
-        {{ rail(id, screen, [
-          ["standalone", screen.cards.standalone.term, term_card(id + "-card-standalone", screen.cards.standalone)],
-          ["mock", screen.cards.mock.term, term_card(id + "-card-mock", screen.cards.mock)],
-        ]) }}
-      </div>
-
-      </div>
+    {% call stage(chapter) %}
+    <div id="{{ id }}-alone" class="scene">
+      {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
+      {{ floor(id ~ "-alone-floor", 96, 360, 1728, 570) }}
+      {% call art() %}
+      <path class="link is-grey" d="M516 610H845" />
+      <path class="link is-grey" d="M1075 610H1404" />
+      {% endcall %}
+      {{ node(id ~ "-alone-camera", "camera", "grey", 410, 610, screen.camera, disc=200) }}
+      {{ node(id ~ "-alone-arm", "arm", "grey", 1510, 610, screen.arm, disc=200) }}
+      {{ node(id ~ "-alone-node", "program", "purple", 960, 610, screen.node, disc=220) }}
     </div>
+
+    <div id="{{ id }}-tools" class="scene">
+      {{ headline(id ~ "-project-text", screen.project, wide=true) }}
+      {{ headline(id ~ "-tools-text", screen.tools, wide=true) }}
+      {% for language, commands in languages %}
+      {% set number = loop.index %}
+      {% call file(id ~ "-language-" ~ number, language, "purple", 96 + loop.index0 * 888, 380, 840, 430, line=100, size=44) %}
+      {% for command in commands %}
+      <div class="row is-ruled {{ id }}-step" style="top: {{ 6 + loop.index0 * 104 }}px"><span>{{ screen.steps[loop.index0] }}</span><span>{{ command | rich }}</span></div>
+      {% endfor %}
+      {% endcall %}
+      {% endfor %}
+      {{ aside(id ~ "-tools-aside", labels.ros2, screen.ros2_tools) }}
+    </div>
+
+    <div id="{{ id }}-standalone" class="scene">
+      {{ headline(id ~ "-standalone-text", screen.standalone, wide=true) }}
+      <div id="{{ id }}-editor" class="panel" style="left: 96px; top: 380px; width: 900px; height: 540px">
+        {{ quiet_lines([260, 180, 300, 220, 280, 200, 240], x=40, y=60, step=62) }}
+      </div>
+      <div id="{{ id }}-debugger" class="chip is-chosen {{ id }}-debugger" style="left: 516px; top: 780px; width: 380px; height: 96px">{{ icon("bug") }}<span>{{ screen.debugger }}</span></div>
+      {% call art() %}
+      {{ link("standalone-link-1", "blue", "M1420 510C1200 510 1060 590 830 590") }}
+      {{ link("standalone-link-2", "purple", "M830 610C1060 610 1200 770 1420 770") }}
+      {% endcall %}
+      {{ node(id ~ "-standalone-node", "program", "purple", 706, 560, screen.node, disc=200, w=400) }}
+      {{ node(id ~ "-standalone-camera", "camera", "blue", 1530, 480, screen.camera, disc=170) }}
+      {{ node(id ~ "-standalone-arm", "arm", "orange", 1530, 770, screen.arm, disc=170) }}
+    </div>
+
+    <div id="{{ id }}-mocks" class="scene">
+      {{ headline(id ~ "-mocks-text", screen.mocks, wide=true) }}
+      {{ floor(id ~ "-mocks-floor", 96, 350, 1728, 440) }}
+      {% call art() %}
+      {{ link("mocks-link-1", "blue", "M516 530H838") }}
+      {{ link("mocks-link-2", "purple", "M1082 530H1398") }}
+      {% endcall %}
+      {{ message("input") }}
+      {{ message("output") }}
+      {{ node(id ~ "-mocks-node", "program", "purple", 960, 530, screen.node, disc=220) }}
+      {% for key, icon_name, colour, x in neighbours %}
+      {{ node(id ~ "-real-" ~ key, icon_name, colour, x, 530, screen[key], disc=200) }}
+      {{ node(id ~ "-mock-" ~ key, icon_name, colour, x, 530, screen[key], disc=200, note=screen.mock, is_mock=true) }}
+      <div id="{{ id }}-hardware-{{ loop.index }}" class="scene">
+        <div class="chip" style="left: {{ x - 260 }}px; top: 836px; width: 420px; height: 92px; color: var(--text-2)">{{ screen.hardware[loop.index0] }}</div>
+        {{ verdict(id ~ "-missing-" ~ loop.index, false, x + 168, 836, 92) }}
+      </div>
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-importance" class="scene">
+      {{ headline(id ~ "-important-text", screen.important, wide=true) }}
+      {% for text, icon_name in [[screen.person, "user"], [screen.llm, "program"]] %}
+      <div id="{{ id }}-who-{{ loop.index }}" class="panel {{ id }}-importance" style="left: {{ 96 + loop.index0 * 888 }}px; top: 500px; width: 840px; height: 390px">
+        <div data-layout="free">{{ icon(icon_name) }}</div>
+        <div class="label is-wrapped" style="left: 48px; top: 212px; width: 740px; font-size: 54px">{{ text }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-      const ROWS = {{ tools.rows | length }};
+      {{ start_timeline() }}
+      M.scene(tl, `${ID}-alone`, 0, M.before(at.regular_project));
+      M.enter(tl, `${ID}-problem-text`, at.problem.start);
+      M.pop(tl, `${ID}-alone-node`, at.problem.start + 0.2);
 
-      Motion.connect(ID + "-talks-1", [ID + "-run-node", "right", -16], [ID + "-stack-node-1", "left"], { gap: 6 });
-      Motion.connect(ID + "-talks-2", [ID + "-run-node", "right", 16], [ID + "-stack-node-2", "left"], { gap: 6 });
-      Motion.connect(ID + "-publishes", [ID + "-mock-camera", "right"], [ID + "-test-node", "left"], { gap: 6 });
-      Motion.connect(ID + "-commands", [ID + "-test-node", "right"], [ID + "-mock-arm", "left"], { gap: 6 });
+      M.scene(tl, `${ID}-tools`, M.before(at.regular_project), M.before(at.standalone));
+      [0.42, 0.7].forEach((share, index) => M.enter(tl, `${ID}-language-${index + 1}`, M.within(at.regular_project, share), { from: { y: 90 } }));
+      M.enter(tl, `${ID}-project-text`, at.regular_project.start);
+      M.replace(tl, `${ID}-project-text`, `${ID}-tools-text`, at.your_tools.start);
+      M.enter(tl, `${ID}-tools-aside`, at.ros2_tools.start);
 
-      const testStart = at.mocks.start - 0.3;
-      // The card of the mock stays while the voice says why the tests are
-      // important. What the viewer gets comes after it.
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        problem: [0.3, at.regular_project.start + 0.1],
-        concept: at.standalone.start - 0.3,
-        terms: [
-          ["standalone", at.standalone.start + 0.2, testStart],
-          ["mock", at.mocks.start + 0.2, at.who.start - 0.1],
-        ],
-        benefit: at.who.start + 0.2,
-        ros2: at.who.start + 1.4,
+      M.scene(tl, `${ID}-standalone`, M.before(at.standalone), M.before(at.mocks));
+      M.enter(tl, `${ID}-standalone-text`, at.standalone.start);
+      M.enter(tl, `${ID}-editor`, at.standalone.start + 0.1, { from: { y: 90 } });
+      M.pop(tl, `${ID}-standalone-node`, M.within(at.standalone, 0.25));
+      M.pop(tl, `${ID}-debugger`, M.within(at.standalone, 0.45));
+      M.pop(tl, [`${ID}-standalone-camera`, `${ID}-standalone-arm`], M.within(at.standalone, 0.65), 0.15);
+      [1, 2].forEach((link) => M.flow(tl, `${ID}-standalone-link-${link}`, M.within(at.standalone, 0.75), at.mocks.start));
+
+      M.scene(tl, `${ID}-mocks`, M.before(at.mocks), M.before(at.important));
+      M.enter(tl, `${ID}-mocks-text`, at.mocks.start);
+      M.enter(tl, `${ID}-mocks-floor`, at.mocks.start, { from: { y: 60 } });
+      M.pop(tl, [`${ID}-real-camera`, `${ID}-mocks-node`, `${ID}-real-arm`], at.mocks.start + 0.15, 0.12);
+      ["camera", "arm"].forEach(function (neighbour, index) {
+        const time = M.within(at.mocks, 0.5) + index * 0.3;
+        M.leave(tl, `${ID}-real-${neighbour}`, time);
+        M.pop(tl, `${ID}-mock-${neighbour}`, time);
       });
+      M.flow(tl, `${ID}-mocks-link-1`, at.one_test.start, at.important.start);
+      M.send(tl, `${ID}-input`, [530, 530], [830, 530], M.within(at.one_test, 0.3), 0.8, 2);
+      M.flow(tl, `${ID}-mocks-link-2`, M.within(at.one_test, 0.6), at.important.start);
+      M.send(tl, `${ID}-output`, [1090, 530], [1385, 530], M.within(at.one_test, 0.75), 0.8, 2);
+      [0.58, 0.72].forEach((share, index) => M.enter(tl, `${ID}-hardware-${index + 1}`, M.within(at.not_available, share)));
 
-      // A node is a regular project: the side of Peppy comes in with the
-      // voice, one line for each task.
-      Motion.showBetween(tl, ID + "-tools", at.regular_project.start + 0.1, at.standalone.start - 0.3);
-      Motion.show(tl, ID + "-head-peppy", at.regular_project.start + 0.3, Motion.appears);
-      Motion.show(tl, ID + "-peppy-1", Motion.within(at.regular_project, 0.6), Motion.fromSide);
-      [0.08, 0.24, 0.4].forEach((share, index) => Motion.show(tl, ID + "-peppy-" + (index + 2), Motion.within(at.your_tools, share), Motion.fromSide));
-      Motion.show(tl, ID + "-other", at.your_tools.end, Motion.appears);
-      // ROS 2 has a build system of its own.
-      Motion.show(tl, ID + "-head-ros2", at.ros2_tools.start + 0.2, Motion.appears);
-      for (let row = 1; row <= ROWS; row += 1) {
-        Motion.show(tl, ID + "-ros2-" + row, Motion.within(at.ros2_tools, 0.45) + row * 0.3, Motion.fromSide);
-      }
-
-      // Standalone mode: the node runs as a regular program, and it
-      // communicates with the nodes of the stack.
-      Motion.show(tl, ID + "-run-code", at.standalone.start - 0.1);
-      Motion.show(tl, ID + "-run-node", at.standalone.start + 0.4, Motion.grows);
-      Motion.focusLines(tl, ID + "-run-code", [4], Motion.within(at.standalone, 0.1));
-      Motion.focusLines(tl, ID + "-run-code", [5], Motion.within(at.standalone, 0.36));
-      Motion.pulse(tl, ID + "-run-node", Motion.within(at.standalone, 0.36));
-      const talks = Motion.within(at.standalone, 0.66);
-      Motion.show(tl, ID + "-stack", talks - 0.5);
-      [1, 2].forEach((number, index) => Motion.drawArrow(tl, ID + "-talks-" + number, talks + index * 0.25, 0.5));
-      Motion.focusLines(tl, ID + "-run-code", [], at.standalone.end);
-
-      // A test of the node: a mock comes in the place of each node that
-      // the node depends on.
-      Motion.hide(tl, [ID + "-run", ID + "-talks-1", ID + "-talks-1-head", ID + "-talks-2", ID + "-talks-2-head"], testStart + 0.2);
-      Motion.show(tl, ID + "-test-code", testStart + 0.2);
-      Motion.show(tl, ID + "-test-node", testStart + 0.5, Motion.grows);
-      const mocksIn = Motion.within(at.mocks, 0.34);
-      Motion.show(tl, ID + "-mock-camera", mocksIn, Motion.grows);
-      Motion.show(tl, ID + "-mock-arm", mocksIn + 0.4, Motion.grows);
-      Motion.drawArrow(tl, ID + "-publishes", mocksIn + 0.5, 0.5);
-      Motion.drawArrow(tl, ID + "-commands", mocksIn + 0.9, 0.5);
-      // In the test, the mock of the camera gives the node a message, and
-      // the test reads what the node emits.
-      Motion.focusLines(tl, ID + "-test-code", [3, 4, 5], at.one_test.start + 0.2);
-      Motion.follow(tl, ID + "-message", ID + "-publishes", at.one_test.start + 0.5, 0.7, 2);
-      Motion.pulse(tl, ID + "-test-node", at.one_test.start + 1.9);
-      Motion.focusLines(tl, ID + "-test-code", [6, 7], Motion.within(at.one_test, 0.62));
-      Motion.focusLines(tl, ID + "-test-code", [], at.not_available.start - 0.1);
-      // The hardware of each replaced node is not available.
-      [["camera", 0.56], ["arm", 0.78]].forEach(function ([key, share]) {
-        const time = Motion.within(at.not_available, share);
-        Motion.show(tl, ID + "-hardware-" + key, time, Motion.appears);
-        Motion.pulse(tl, ID + "-mock-" + key, time + 0.2);
-      });
-
-      // Why the tests of one node are important, at the place of the code.
-      Motion.hide(tl, ID + "-test-code", at.important.start);
-      Motion.show(tl, ID + "-emphasis", at.important.start);
-      Motion.pulse(tl, ID + "-emphasis-title", at.important.start + 0.6);
-      Motion.show(tl, ID + "-reason-person", at.who.start + 0.1, Motion.fromSide);
-      Motion.show(tl, ID + "-reason-llm", Motion.within(at.who, 0.36), Motion.fromSide);
+      M.scene(tl, `${ID}-importance`, M.before(at.important));
+      M.enter(tl, `${ID}-important-text`, at.important.start, { from: { y: 60 } });
+      [0.02, 0.45].forEach((share, index) => M.enter(tl, `${ID}-who-${index + 1}`, M.within(at.who, share), { from: { y: 90 } }));
 
       window.__timelines["{{ id }}"] = tl;
     })();
