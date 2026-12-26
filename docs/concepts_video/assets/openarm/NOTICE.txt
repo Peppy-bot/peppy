@@ -1,0 +1,8 @@
+OpenArm v2
+Copyright 2026 Enactic, Inc.
+https://github.com/enactic/openarm_mujoco/tree/56e846b34d8a5bcea1bcebf93db5dc9da467d3c8/v2
+Apache License 2.0 (see LICENSE-OpenArm.txt).
+
+The clips and the pictures of this directory are renders of this model.
+Peppy supplies the work surface, the objects on it, the motions and the
+deck below the arm.

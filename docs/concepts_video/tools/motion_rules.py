@@ -9,6 +9,8 @@ as a motion that is too quick to follow:
   before the viewer can read it.
 - A part that shows at the place of another part that also shows, as a scene
   that comes in over the scene before it.
+- A part that blinks: it goes out, and the same thing comes back at its place.
+- A robot that blinks: a frame in which two of its pictures show, or none.
 
 The rules read numbers only, so the same tracks always give the same result.
 """
@@ -26,6 +28,10 @@ SHOWN_OPACITY = 0.2
 MIN_REST_SECONDS = 1.5
 # The time that the viewer needs to read one word of a text: the pace of the voice.
 READ_SECONDS_PER_WORD = 0.28
+# A thing that comes back at its place within this time blinks.
+BLINK_SECONDS = 0.75
+# The largest distance, in pixels, between two places that the eye takes for one.
+ONE_PLACE_PIXELS = 2.0
 # A fault of parts that overlap names this number of pairs.
 NAMED_PAIRS = 3
 # A difference of time that the eye does not see: one half of a frame.
@@ -47,6 +53,17 @@ class State:
     def is_shown(self) -> bool:
         return self.opacity >= SHOWN_OPACITY
 
+    def is_at_the_place_of(self, other: "State") -> bool:
+        return all(
+            abs(mine - theirs) <= ONE_PLACE_PIXELS
+            for mine, theirs in (
+                (self.left, other.left),
+                (self.top, other.top),
+                (self.right, other.right),
+                (self.bottom, other.bottom),
+            )
+        )
+
 
 @dataclass(frozen=True)
 class Track:
@@ -57,6 +74,8 @@ class Track:
     # The place of the element of the part in the page, as in `Part`.
     path: tuple[int, ...]
     states: tuple[State, ...]
+    # What the part shows: two parts with one look show the same thing.
+    look: str = ""
     # The number of words of a text.
     words: int = 0
     is_over: bool = False
@@ -92,9 +111,35 @@ class Showing:
         return self.start_frame < other.end_frame and other.start_frame < self.end_frame
 
 
+@dataclass(frozen=True)
+class Robot:
+    """The pictures of one robot: its stills and its clips, which are at one place."""
+
+    name: str
+    # Each frame at which the number of the pictures that show changes, with this number.
+    pictures: tuple[tuple[int, int], ...]
+
+
+def robot_faults(robots: list[Robot], frames: int) -> list[str]:
+    """The times at which a robot does not show exactly one of its pictures.
+
+    Its shadow is translucent, so it is darker in a frame that shows two pictures.
+    """
+    faults: list[str] = []
+    for robot in robots:
+        ends = [frame for frame, _ in robot.pictures[1:]] + [frames]
+        faults += [
+            f"{robot.name} shows {count} pictures from {start / FRAMES_PER_SECOND:.2f} s"
+            f" to {end / FRAMES_PER_SECOND:.2f} s: it needs one in each frame"
+            for (start, count), end in zip(robot.pictures, ends)
+            if count != 1
+        ]
+    return faults
+
+
 def motion_faults(tracks: list[Track], frames: int) -> list[str]:
     """The faults of the motion of a segment of `frames` frames, as sentences for the person who corrects the composition."""
-    return _short_showings(tracks, frames) + _parts_at_one_place(tracks, frames)
+    return _short_showings(tracks, frames) + _parts_at_one_place(tracks, frames) + _blinks(tracks, frames)
 
 
 def showings(track: Track, frames: int) -> list[Showing]:
@@ -138,6 +183,34 @@ def _short_showings(tracks: list[Track], frames: int) -> list[str]:
     ]
     # An element that is a box and a text gives the same fault two times.
     return list(dict.fromkeys(faults))
+
+
+def _blinks(tracks: list[Track], frames: int) -> list[str]:
+    """The parts that go out just before the same thing comes in at their place: they need to stay on the screen."""
+    shown = [(track, showing) for track in tracks for showing in showings(track, frames)]
+    return [
+        f"{old.name} goes out at {before.end_frame / FRAMES_PER_SECOND:.2f} s, and {new.name} shows the same thing"
+        f" at the same place at {after.start:.2f} s: it blinks"
+        for old, before in shown
+        for new, after in shown
+        if 0 <= after.start_frame - before.end_frame <= BLINK_SECONDS * FRAMES_PER_SECOND
+        and (old.kind, old.look) == (new.kind, new.look)
+        and _comes_to(new, after, _last_state(old, before))
+    ]
+
+
+def _last_state(track: Track, showing: Showing) -> State:
+    """The state of the part in the last frame of `showing`."""
+    return [state for state in track.states if state.frame < showing.end_frame][-1]
+
+
+def _comes_to(track: Track, showing: Showing, place: State) -> bool:
+    """True when the part is at `place` at some time of `showing`."""
+    return any(
+        state.is_at_the_place_of(place)
+        for state in track.states
+        if showing.start_frame <= state.frame < showing.end_frame
+    )
 
 
 def _parts_at_one_place(tracks: list[Track], frames: int) -> list[str]:

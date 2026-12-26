@@ -52,12 +52,11 @@ def compile_with_media(
 ) -> Timeline:
     """Compile the video of `transcript` into `destination`, and lint it.
 
-    The compiled project has the voice, the music, the 3D model of the robot
-    and the footage. The model and the footage must be in the cache.
+    The compiled project has the voice, the music and the footage. The footage
+    must be in the cache.
     """
     timeline = timeline_of(transcript, record)
     compiler.compile_project(transcript, timeline, footage, destination)
-    compiler.link_robot_model(paths.ROBOT_MODEL, destination)
     compiler.link_footage(footage, destination)
     voice.assemble_voice_track(transcript, timeline, voices, destination / compiler.VOICE_TRACK)
     music.write_music(timeline.frames / FRAMES_PER_SECOND, destination / compiler.MUSIC_TRACK)

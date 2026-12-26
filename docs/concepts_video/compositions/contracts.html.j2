@@ -1,274 +1,192 @@
-{# Segment 6. A contract declares one job outside of a node. Each brain
-   implements the brain contract, and a brain depends on the contracts of the
-   parts that it uses. The launcher connects each contract to a node that
-   implements it, so one part replaces another. #}
-{% from "_parts.html.j2" import backdrop, header, problem_scene, rail, term_card, terms_card, node, icon, wire %}
-{% set id = segment.id %}
-{# The diagram, in the zone, from its top: the brains, the brain contract
-   that they implement, the contracts that a brain depends on, and the nodes
-   that implement each of these contracts. A contract that a brain depends on
-   has its key, its texts and the name of its icon. #}
-{% set brains = [("vla", screen.cards.vla), ("wam", screen.cards.wam), ("vlm", screen.cards.vlm)] %}
-{% set uses = [("sensors", screen.uses.sensors, "camera"), ("geometry", screen.uses.geometry, "cube"), ("arm", screen.uses.arm, "arm")] %}
-{% set column_width = 340 %}
+{# A contract declares one job, so a part changes and the other nodes stay the same. #}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, title, aside, file, floor, verdict, node, link, art with context %}
+{% set types = [screen.vla, screen.wam, screen.vlm] %}
+{% set used = [screen.used.sensors, screen.used.geometry, screen.used.arm] %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    {# Three columns of the same width. Each row has the height of its
-       parts, and the rows have the same space between them. #}
-    .{{ id }}-diagram {
-      height: 100%;
-      padding: 12px 0;
-      display: grid;
-      grid-template-columns: repeat(3, {{ column_width }}px);
-      justify-content: space-between;
-      align-content: space-between;
+    .{{ id }}-item {
+      left: 40px;
+      right: 40px;
+      height: 112px;
+      font-size: 46px;
     }
-    {# A contract: a socket that several nodes fit. #}
-    .{{ id }}-socket {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border: 3px solid var(--contract);
-      background: linear-gradient(180deg, rgba(180, 140, 255, 0.16) 0%, rgba(180, 140, 255, 0.06) 100%);
-      box-shadow: var(--panel-shadow);
-      white-space: nowrap;
+    .{{ id }}-value {
+      font-size: 56px;
+      font-weight: 600;
+    }
+    .{{ id }}-brain-contract {
+      gap: 24px;
+      font-size: 48px;
+      font-weight: 700;
+    }
+    .{{ id }}-brain-contract .icon {
+      width: 56px;
+      height: 56px;
     }
     .{{ id }}-contract {
-      grid-column: 1 / -1;
-      height: 128px;
-      flex-direction: column;
-      border-radius: 22px;
+      gap: 20px;
+      border: 4px solid var(--accent);
+      font-size: 40px;
+      font-weight: 600;
     }
-    .{{ id }}-contract-name {
-      font-family: var(--mono);
-      font-size: 44px;
-      font-weight: 700;
-      line-height: 56px;
-      color: var(--contract);
-    }
-    .{{ id }}-contract-job {
-      font-size: 30px;
-      font-weight: 500;
-      line-height: 40px;
-    }
-    .{{ id }}-used {
-      height: 96px;
-      gap: 14px;
-      border-radius: 18px;
-      font-family: var(--mono);
-      font-size: 34px;
-      font-weight: 500;
-    }
-    .{{ id }}-used .icon {
-      flex: none;
-      width: 38px;
-      height: 38px;
-      color: var(--contract);
-    }
-    {# The nodes that implement one contract: their names, with a comma
-       between two names. #}
-    .{{ id }}-nodes {
-      height: 84px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border: 2px solid var(--line-strong);
-      border-radius: 14px;
-      background: var(--ground);
-      font-size: 28px;
-      font-weight: 500;
-      color: var(--ink-dim);
-      white-space: nowrap;
-    }
-    .{{ id }}-node {
-      color: var(--ink);
+    .{{ id }}-contract .icon {
+      width: 48px;
+      height: 48px;
+      color: var(--accent);
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ problem_scene(id, segment, screen.problem) }}
-
-      <div id="{{ id }}-concept" class="scene">
-        <div class="zone">
-          <div class="{{ id }}-diagram">
-            {% for key, card in brains %}
-            {{ node(id + "-brain-" + key, card.term, "brain") }}
-            {% endfor %}
-            <div id="{{ id }}-contract" class="{{ id }}-socket {{ id }}-contract">
-              <div id="{{ id }}-contract-name" class="{{ id }}-contract-name">{{ screen.brain_contract.name }}</div>
-              <div id="{{ id }}-job" class="{{ id }}-contract-job">{{ screen.brain_contract.job }}</div>
-            </div>
-            {% for key, used, icon_name in uses %}
-            <div id="{{ id }}-used-{{ key }}" class="{{ id }}-socket {{ id }}-used">{{ icon(icon_name) }}<span>{{ used.name }}</span></div>
-            {% endfor %}
-            {% for key, used, icon_name in uses %}
-            <div id="{{ id }}-nodes-{{ key }}" class="{{ id }}-nodes">
-              <span>{% for name in used.nodes %}<span id="{{ id }}-node-{{ key }}-{{ loop.index }}" class="{{ id }}-node">{{ name }}</span>{{ ", " if not loop.last else "" }}{% endfor %}</span>
-            </div>
-            {% endfor %}
-          </div>
-        </div>
-        <svg class="wires" viewBox="0 0 1920 1080">
-          {% for key, card in brains %}
-          {{ wire(id + "-fits-" + key, "is-contract") }}
-          {% endfor %}
-          {% for key, used, icon_name in uses %}
-          {{ wire(id + "-depends-" + key, "is-contract") }}
-          {{ wire(id + "-serves-" + key, "is-contract") }}
-          {% endfor %}
-        </svg>
-        {# The name of each link, on its wire. #}
-        <span id="{{ id }}-implements" class="label is-tag placed" data-layout="over">{{ screen.implements }}</span>
-        <span id="{{ id }}-depends-on" class="label is-tag placed" data-layout="over">{{ screen.depends_on }}</span>
-        <span id="{{ id }}-nodes-implement" class="label is-tag placed" data-layout="over">{{ screen.implements }}</span>
-        {{ rail(id, screen, [
-          ["contract", screen.cards.contract.term, term_card(id + "-card-contract", screen.cards.contract)],
-          ["types", screen.brain_types, terms_card(id + "-card-types", screen.brain_types, [screen.cards.vla, screen.cards.wam, screen.cards.vlm])],
-        ]) }}
-      </div>
-
-      </div>
+    {% call stage(chapter) %}
+    <div id="{{ id }}-change" class="scene">
+      {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
+      {{ floor(id ~ "-change-floor", 96, 360, 1728, 570) }}
+      {% call art() %}
+      {% for y in [480, 780] %}
+      <path class="link is-grey" d="M540 610C800 610 860 {{ y }} 1130 {{ y }}" />
+      {% endfor %}
+      {% endcall %}
+      {{ node(id ~ "-part-1", "camera", "blue", 420, 610, screen.parts[0], disc=220) }}
+      {{ node(id ~ "-part-2", "camera", "orange", 420, 610, screen.parts[1], disc=220) }}
+      {{ node(id ~ "-dependent-1", "brain", "purple", 1230, 480, "", disc=160, w=160) }}
+      {{ node(id ~ "-dependent-2", "node", "purple", 1230, 780, "", disc=160, w=160) }}
+      {% for name, y in [[screen.brain, 454], [screen.used.geometry.name, 754]] %}
+      <div id="{{ id }}-dependent-name-{{ loop.index }}" class="label mono" style="left: 1350px; top: {{ y }}px; font-weight: 600">{{ name }}</div>
+      {{ verdict(id ~ "-broken-" ~ loop.index, false, 800, y - 20 + (70 if loop.first else -60), 88) }}
+      {% endfor %}
     </div>
+
+    <div id="{{ id }}-declares" class="scene">
+      {{ headline(id ~ "-contract-text", screen.contract_title, wide=true) }}
+    </div>
+
+    <div id="{{ id }}-contract" class="scene">
+      {% call file(id ~ "-document", screen.contract, "orange", 96, 380, 800, 460, line=112, size=48) %}
+      {% for item in screen.contract_items %}
+      <div id="{{ id }}-item-{{ loop.index }}" class="row {{ id }}-item" style="top: {{ 4 + loop.index0 * 112 }}px">{{ icon(["topic", "service", "action"][loop.index0]) }}<span>{{ item }}</span></div>
+      {% endfor %}
+      {% endcall %}
+      {% call art() %}
+      {{ link("implements", "orange", "M1290 600H912") }}
+      {% endcall %}
+      {{ node(id ~ "-implementer", "brain", "purple", 1430, 600, screen.implements, disc=250, w=640) }}
+    </div>
+
+    <div id="{{ id }}-job" class="scene">
+      {{ floor(id ~ "-job-floor", 96, 380, 1728, 480) }}
+      {% call art() %}
+      {{ link("task-link", "purple", "M476 620H652") }}
+      {{ link("result-link", "purple", "M1268 620H1444") }}
+      {% endcall %}
+      <div id="{{ id }}-task" class="chip {{ id }}-value" style="left: 176px; top: 555px; width: 290px; height: 130px">{{ screen.task }}</div>
+      <div id="{{ id }}-brain-contract" class="chip is-chosen {{ id }}-brain-contract" style="left: 670px; top: 520px; width: 590px; height: 200px">{{ icon("file") }}<span>{{ screen.brain_contract }}</span></div>
+      <div id="{{ id }}-result" class="chip {{ id }}-value" style="left: 1460px; top: 555px; width: 290px; height: 130px">{{ screen.result }}</div>
+    </div>
+
+    <div id="{{ id }}-types" class="scene">
+      {{ headline(id ~ "-types-text", screen.types, wide=true) }}
+      {% for type in types %}
+      {% set x = 96 + loop.index0 * 592 %}
+      <div id="{{ id }}-type-{{ loop.index }}" class="scene">
+        <div class="panel" style="left: {{ x }}px; top: 360px; width: 544px; height: 412px"></div>
+        {{ title(id ~ "-type-name-" ~ loop.index, type.name, x + 36, 388) }}
+        <div class="label is-quiet" style="left: {{ x + 36 }}px; top: 478px; font-size: 34px">{{ type.stands_for }}</div>
+        <div class="label is-quiet" style="left: {{ x + 36 }}px; top: 572px; font-size: 36px">{{ screen.gives }}</div>
+        <div class="label is-wrapped" style="left: {{ x + 36 }}px; top: 622px; width: 480px; font-size: 52px; font-weight: 600">{{ type.gives }}</div>
+      </div>
+      {% endfor %}
+      <div id="{{ id }}-same-contract" class="chip is-chosen {{ id }}-brain-contract" style="left: 96px; top: 816px; width: 1728px; height: 116px">{{ icon("file") }}<span>{{ screen.brain_contract }}</span></div>
+      {% for type in types %}
+      {{ verdict(id ~ "-type-ok-" ~ loop.index, true, 528 + loop.index0 * 592, 388, 80) }}
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-uses" class="scene">
+      {{ headline(id ~ "-uses-text", screen.uses, wide=true) }}
+      {{ headline(id ~ "-replace-text", screen.replace, wide=true) }}
+      {% call art() %}
+      {% for contract in used %}
+      {% set y = [425, 595, 765][loop.index0] %}
+      {{ link("uses-" ~ loop.index, "purple", "M400 580C520 580 480 " ~ y ~ " 590 " ~ y) }}
+      {{ link("binds-" ~ loop.index, "orange", "M1004 " ~ y ~ "H1096") }}
+      {% endfor %}
+      {% endcall %}
+      {{ node(id ~ "-brain", "brain", "purple", 280, 580, screen.brain, disc=220, w=360) }}
+      {% for contract in used %}
+      {% set row = loop.index %}
+      {% set y = [425, 595, 765][loop.index0] %}
+      <div id="{{ id }}-used-{{ row }}" class="chip {{ id }}-contract" style="left: 608px; top: {{ y - 60 }}px; width: 390px; height: 120px">{{ icon("file") }}<span>{{ contract.name }}</span></div>
+      {% for name in contract.nodes %}
+      <div id="{{ id }}-option-{{ row }}-{{ loop.index }}" class="chip" style="left: {{ 1116 + loop.index0 * 240 }}px; top: {{ y - 50 }}px; width: 228px; height: 100px; font-size: 34px">{{ name }}</div>
+      {% if loop.index < 3 %}
+      <div id="{{ id }}-chosen-{{ row }}-{{ loop.index }}" class="chip is-chosen" data-layout="over" style="left: {{ 1116 + loop.index0 * 240 }}px; top: {{ y - 50 }}px; width: 228px; height: 100px; font-size: 34px">{{ name }}</div>
+      {% endif %}
+      {% endfor %}
+      {% endfor %}
+      {{ aside(id ~ "-replace-aside", labels.ros2, screen.ros2) }}
+    </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-      const BRAINS = {{ brains | map(attribute=0) | list | tojson }};
-      // Each contract that a brain depends on, with the number of the nodes
-      // that implement it.
-      const USES = {{ uses | map(attribute=0) | list | tojson }};
-      const NODE_COUNTS = {{ uses | map(attribute=1) | map(attribute="nodes") | map("length") | list | tojson }};
-      // The place, in its list, of the node that the launcher connects at
-      // launch time, and of the node that replaces it.
-      const AT_LAUNCH = 1;
-      const REPLACEMENT = 2;
-      const [PEPPY, CONTRACT, INK_DIM] = ["peppy", "contract", "ink-dim"].map(Motion.colour);
-      const brain = (key) => ID + "-brain-" + key;
-      const used = (key) => ID + "-used-" + key;
-      const nodes = (key) => ID + "-nodes-" + key;
-      const fits = (key) => ID + "-fits-" + key;
-      const depends = (key) => ID + "-depends-" + key;
-      const serves = (key) => ID + "-serves-" + key;
+      {{ start_timeline() }}
+      const ROWS = {{ used | map(attribute="nodes") | map("length") | list | tojson }};
+      M.scene(tl, `${ID}-change`, 0, M.before(at.contract));
+      M.enter(tl, `${ID}-problem-text`, at.problem.start);
+      M.enter(tl, `${ID}-dependent-name-1`, 0.3, { from: { x: -30 } });
+      M.enter(tl, `${ID}-dependent-name-2`, 0.4, { from: { x: -30 } });
+      M.leave(tl, `${ID}-part-1`, M.within(at.problem_cost, 0.5));
+      M.enter(tl, `${ID}-part-2`, M.within(at.problem_cost, 0.5), { from: { x: -120 } });
+      M.pop(tl, [`${ID}-broken-1`, `${ID}-broken-2`], M.within(at.problem_cost, 0.72), 0.2);
 
-      // The wires: each brain implements the brain contract, a brain depends
-      // on each contract below it, and nodes implement each of these
-      // contracts. Each wire is a straight line.
-      const contract = Motion.boxOf(ID + "-contract");
-      const below = (target) => Motion.boxOf(target).x - contract.x;
-      BRAINS.forEach((key) => Motion.connect(fits(key), [brain(key), "bottom"], [ID + "-contract", "top", below(brain(key))], { gap: 6 }));
-      USES.forEach(function (key) {
-        Motion.connect(depends(key), [ID + "-contract", "bottom", below(used(key))], [used(key), "top"], { gap: 6 });
-        Motion.connect(serves(key), [nodes(key), "top"], [used(key), "bottom"], { gap: 6 });
-      });
-      // The name of a link is on its wire, in the first column.
-      [["implements", fits(BRAINS[0])], ["depends-on", depends(USES[0])], ["nodes-implement", serves(USES[0])]].forEach(function ([name, wire]) {
-        const point = Motion.pointOn(wire, 0.42);
-        gsap.set(ID + "-" + name, { left: point.x, top: point.y, xPercent: -50, yPercent: -50 });
-      });
-      // Give a link to a contract a colour: the colour of Peppy when the
-      // launcher connects the link, and the colour of a contract when it
-      // does not.
-      const bind = function (wire, value, time) {
-        tl.to(wire, { stroke: value, duration: 0.3 }, time);
-        tl.to(wire + "-head", { fill: value, duration: 0.3 }, time);
-      };
-      // Connect a contract to the node at `place` in the list of its nodes:
-      // the name of this node gets the colour of Peppy, and the names of
-      // the other nodes go dim. A contract with one node keeps this node.
-      const connectNode = function (index, place, time) {
-        const chosen = Math.min(place, NODE_COUNTS[index]);
-        for (let number = 1; number <= NODE_COUNTS[index]; number += 1) {
-          Motion.paint(tl, `${ID}-node-${USES[index]}-${number}`, { color: number === chosen ? PEPPY : INK_DIM }, time);
+      M.scene(tl, `${ID}-declares`, M.before(at.contract), M.before(at.types));
+      M.enter(tl, `${ID}-contract-text`, at.contract.start);
+
+      M.scene(tl, `${ID}-contract`, M.before(at.contract), M.before(at.brain_job));
+      M.enter(tl, `${ID}-document`, at.contract.start + 0.15, { from: { y: 90 } });
+      [0.62, 0.74, 0.88].forEach((share, index) => M.enter(tl, `${ID}-item-${index + 1}`, M.within(at.contract, share), { from: { x: -40 } }));
+      M.pop(tl, `${ID}-implementer`, M.within(at.implements, 0.05));
+      M.flow(tl, `${ID}-implements`, M.within(at.implements, 0.55), at.brain_job.start);
+
+      M.scene(tl, `${ID}-job`, M.before(at.brain_job), M.before(at.types));
+      M.enter(tl, `${ID}-job-floor`, at.brain_job.start, { from: { y: 60 } });
+      M.pop(tl, `${ID}-brain-contract`, M.within(at.brain_job, 0.2));
+      M.enter(tl, `${ID}-task`, M.within(at.brain_job, 0.42), { from: { x: -90 } });
+      M.flow(tl, `${ID}-task-link`, M.within(at.brain_job, 0.5), at.types.start);
+      M.flow(tl, `${ID}-result-link`, M.within(at.brain_job, 0.52), at.types.start);
+      M.enter(tl, `${ID}-result`, M.within(at.brain_job, 0.55), { from: { x: -90 } });
+
+      M.scene(tl, `${ID}-types`, M.before(at.types), M.before(at.uses));
+      M.enter(tl, `${ID}-types-text`, at.types.start);
+      [at.vla, at.wam, at.vlm].forEach((sentence, index) => M.enter(tl, `${ID}-type-${index + 1}`, sentence.start, { from: { y: 90 } }));
+      M.enter(tl, `${ID}-same-contract`, at.same_contract.start);
+      M.pop(tl, [1, 2, 3].map((type) => `${ID}-type-ok-${type}`), M.within(at.same_contract, 0.4), 0.2);
+
+      M.scene(tl, `${ID}-uses`, M.before(at.uses));
+      M.enter(tl, `${ID}-uses-text`, at.uses.start);
+      M.pop(tl, `${ID}-brain`, at.uses.start + 0.15);
+      ROWS.forEach(function (nodes, index) {
+        const row = index + 1;
+        const time = M.within(at.uses, [0.24, 0.42, 0.62][index]);
+        M.flow(tl, `${ID}-uses-${row}`, time, DURATION);
+        M.enter(tl, `${ID}-used-${row}`, time + 0.1, { from: { x: 60 } });
+        for (let option = 1; option <= nodes; option += 1) {
+          M.enter(tl, `${ID}-option-${row}-${option}`, M.within(at.nodes, 0.1) + index * 0.35 + option * 0.12, { from: { x: 60 } });
         }
-        Motion.pulse(tl, nodes(USES[index]), time);
-      };
-
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        problem: [0.3, at.contract.start - 0.2],
-        terms: [
-          ["contract", at.contract.start + 0.4, at.types.start - 0.1],
-          ["types", at.types.start + 0.2, at.replace.start - 0.1],
-        ],
-        benefit: at.replace.start,
-        ros2: at.replace.start + 0.8,
+        const bound = M.within(at.binds, 0.35) + index * 0.25;
+        M.flow(tl, `${ID}-binds-${row}`, bound, DURATION);
+        M.pop(tl, `${ID}-chosen-${row}-1`, bound + 0.1);
+        if (nodes < 2) return;
+        const replaced = M.within(at.replace, [0.35, 0, 0.55][index]);
+        M.leave(tl, `${ID}-chosen-${row}-1`, replaced);
+        M.pop(tl, `${ID}-chosen-${row}-2`, replaced);
       });
-
-      // A contract declares one job: the brain contract takes a task, and
-      // gives a result. The name of the contract is in the middle of its
-      // box, and goes up when the job comes in below it.
-      const jobComesIn = Motion.within(at.brain_job, 0.5);
-      const halfJobHeight = document.querySelector(ID + "-job").offsetHeight / 2;
-      Motion.show(tl, ID + "-contract", at.contract.start + 0.1, Motion.grows);
-      tl.fromTo(ID + "-contract-name", { y: halfJobHeight }, { y: 0, duration: 0.5, ease: "power3.out" }, jobComesIn);
-      Motion.show(tl, ID + "-job", jobComesIn, Motion.fromSide);
-
-      // A node that does the job implements the contract.
-      Motion.show(tl, brain("vla"), at.implements.start + 0.2);
-      Motion.drawArrow(tl, fits("vla"), Motion.within(at.implements, 0.5), 0.5);
-      Motion.show(tl, ID + "-implements", Motion.within(at.implements, 0.6), Motion.grows);
-
-      // A brain depends on a contract for each part that it uses. Each
-      // contract comes in with its word of the voice.
-      [0.18, 0.38, 0.56].forEach(function (share, index) {
-        Motion.show(tl, used(USES[index]), Motion.within(at.uses, share));
-        Motion.drawArrow(tl, depends(USES[index]), Motion.within(at.uses, 0.72) + index * 0.2, 0.5);
-      });
-      Motion.show(tl, ID + "-depends-on", Motion.within(at.uses, 0.8), Motion.grows);
-
-      // Nodes implement each of these contracts: the cameras first, then
-      // the robots.
-      [0.08, 0.12, 0.34].forEach(function (share, index) {
-        Motion.show(tl, nodes(USES[index]), Motion.within(at.nodes, share));
-        Motion.drawArrow(tl, serves(USES[index]), Motion.within(at.nodes, 0.68) + index * 0.2, 0.5);
-      });
-      Motion.show(tl, ID + "-nodes-implement", Motion.within(at.nodes, 0.78), Motion.grows);
-
-      // At launch time, the launcher connects each contract to one node
-      // that implements it: the brain contract first, then each contract
-      // that the brain depends on.
-      const bound = Motion.within(at.binds, 0.42);
-      bind(fits("vla"), PEPPY, bound);
-      Motion.pulse(tl, brain("vla"), bound);
-      USES.forEach(function (key, index) {
-        const time = bound + 0.35 * (index + 1);
-        bind(serves(key), PEPPY, time);
-        connectNode(index, AT_LAUNCH, time);
-      });
-
-      // The types of robot brain: the voice says what each one takes and
-      // gives, and its row of the card comes in. The VLA is in the diagram
-      // already, and the WAM and the VLM come in with their sentences.
-      BRAINS.forEach(function (key, index) {
-        Motion.show(tl, ID + "-card-types-row-" + (index + 1), at[key].start + 0.1, Motion.fromSide);
-      });
-      Motion.pulse(tl, brain("vla"), at.vla.start + 0.2);
-      ["wam", "vlm"].forEach(function (key, index) {
-        Motion.show(tl, brain(key), at[key].start + 0.2);
-        // All the types of brain implement the same contract.
-        Motion.drawArrow(tl, fits(key), Motion.within(at.same_contract, 0.3) + index * 0.3, 0.5);
-      });
-
-      // One part replaces another, and the other nodes do not change: a
-      // brain, then a camera, then a robot, each with its word of the voice.
-      const newBrain = Motion.within(at.replace, 0.24);
-      bind(fits("vla"), CONTRACT, newBrain);
-      bind(fits("vlm"), PEPPY, newBrain);
-      Motion.pulse(tl, brain("vlm"), newBrain);
-      const newCamera = Motion.within(at.replace, 0.42);
-      connectNode(USES.indexOf("sensors"), REPLACEMENT, newCamera);
-      connectNode(USES.indexOf("geometry"), REPLACEMENT, newCamera);
-      connectNode(USES.indexOf("arm"), REPLACEMENT, Motion.within(at.replace, 0.58));
+      M.replace(tl, `${ID}-uses-text`, `${ID}-replace-text`, at.replace.start);
+      M.enter(tl, `${ID}-replace-aside`, M.within(at.replace, 0.58));
 
       window.__timelines["{{ id }}"] = tl;
     })();

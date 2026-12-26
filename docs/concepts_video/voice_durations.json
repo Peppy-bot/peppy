@@ -7,6 +7,10 @@
     "seconds": 4.3093,
     "spoken_sha256": "e96b186a2689aa3c11ba800f7e54700b3f8f1e1470ea265ce026e7944f2e7b85"
   },
+  "opening/no_knowledge": {
+    "seconds": 2.496,
+    "spoken_sha256": "332a748d810bdfd652d9e8b4726aec5c39de4695e3d005222159a1d1bdeeef15"
+  },
   "opening/first_why": {
     "seconds": 2.5813,
     "spoken_sha256": "5d707d98c21f0564ac53704da0ce0104b8d7a7b1a842232e1f6702a51f877a80"
@@ -54,14 +58,6 @@
   "opening/act_real_world": {
     "seconds": 5.8453,
     "spoken_sha256": "d43c7b9d8071d05187765399a84018e001aa7aa2cb112f2c88fb553b5c240fb6"
-  },
-  "opening/method": {
-    "seconds": 4.8213,
-    "spoken_sha256": "e342016b9b7141c763f8d15b575277199d1a5e54494c4d15557af7528dae6dff"
-  },
-  "opening/no_knowledge": {
-    "seconds": 2.496,
-    "spoken_sha256": "332a748d810bdfd652d9e8b4726aec5c39de4695e3d005222159a1d1bdeeef15"
   },
   "node/act": {
     "seconds": 1.5147,
@@ -143,6 +139,10 @@
     "seconds": 3.7333,
     "spoken_sha256": "da0defa7fc7fcfa1a43428518bae5f2687ea5e666146db325a4092a747f0cc1d"
   },
+  "file/in_ros2": {
+    "seconds": 4.864,
+    "spoken_sha256": "127598d4f81a50caa6b94bcd94b72b1cce64adb5e3b324fba0ab2698742ec446"
+  },
   "run_and_test/problem": {
     "seconds": 4.224,
     "spoken_sha256": "ace025296e260a2a9087aef9cae32aa3b96b1dee4581f349c9035c332898cf6a"
@@ -156,12 +156,12 @@
     "spoken_sha256": "8acfc56c54f8bd898a73aa2a7754e5342a7aa35616ff4bf110b2b4571e4d7f34"
   },
   "run_and_test/ros2_tools": {
-    "seconds": 6.8267,
-    "spoken_sha256": "a639b33bf4c8e392ef2f57b461d5b363f0f2d855f6c25ea5201ab59971ab5145"
+    "seconds": 4.736,
+    "spoken_sha256": "83399d7900274dcaf3aab6b26f033d408082d85519f59435f5d0252fc0819036"
   },
   "run_and_test/standalone": {
-    "seconds": 7.3813,
-    "spoken_sha256": "cac4725465d54338be39bdf8e7ae70d1092c7ec2417eea79bee274200bbd7f6c"
+    "seconds": 7.36,
+    "spoken_sha256": "574bec041302f9614249087a2873d376a3058d2f0c8cf4efdaf3b801bf4dab75"
   },
   "run_and_test/mocks": {
     "seconds": 6.272,
@@ -211,9 +211,9 @@
     "seconds": 4.8427,
     "spoken_sha256": "181814f9faabe72bfd5d51ab13bda4c2d9541b94fa27c73267b88cc5fcc8c903"
   },
-  "stack/no_cycle": {
-    "seconds": 4.736,
-    "spoken_sha256": "13d2ed3307477f7cf986116863d3b6b4ca6bc86f79b26722cf13c7f7c131124f"
+  "stack/order": {
+    "seconds": 2.9013,
+    "spoken_sha256": "6c032389ea1968c9ba2799b9277520ef1ee7cf4157ff537c65cd7554708129c7"
   },
   "stack/check": {
     "seconds": 6.6133,
@@ -239,25 +239,13 @@
     "seconds": 6.2507,
     "spoken_sha256": "f8c7608be613bc59ae2bb97ac212eb1fc365986bf2477039e2549fafde533575"
   },
-  "contracts/brain_job": {
-    "seconds": 4.0747,
-    "spoken_sha256": "85b5d60c0b380af2fb94da839c2f43f13b85beb21eb869f44cade2f7528f2206"
-  },
   "contracts/implements": {
     "seconds": 3.7973,
     "spoken_sha256": "49a54ba4e7e89b53ee9f754de77f8f596aa989e652c76963ca5f7d3b73525bfa"
   },
-  "contracts/uses": {
-    "seconds": 5.5893,
-    "spoken_sha256": "2f36993772864d7f85b80e78651299540b59da23d8ac2891caa2722bb906735c"
-  },
-  "contracts/nodes": {
-    "seconds": 4.6933,
-    "spoken_sha256": "aa3d7d80998a908e92da396326957020c9c415721cd28bf18f680e91317b9258"
-  },
-  "contracts/binds": {
-    "seconds": 4.8213,
-    "spoken_sha256": "b07be1d8d3973160143d069e360976609f6435e1ec4af26aceffc0cd834d828e"
+  "contracts/brain_job": {
+    "seconds": 4.0747,
+    "spoken_sha256": "85b5d60c0b380af2fb94da839c2f43f13b85beb21eb869f44cade2f7528f2206"
   },
   "contracts/types": {
     "seconds": 2.1547,
@@ -278,6 +266,18 @@
   "contracts/same_contract": {
     "seconds": 3.4347,
     "spoken_sha256": "56cd294f41abe5b8752514ad025d6ccb25d23aab6639df850935e813c22066e9"
+  },
+  "contracts/uses": {
+    "seconds": 5.5893,
+    "spoken_sha256": "2f36993772864d7f85b80e78651299540b59da23d8ac2891caa2722bb906735c"
+  },
+  "contracts/nodes": {
+    "seconds": 4.6933,
+    "spoken_sha256": "aa3d7d80998a908e92da396326957020c9c415721cd28bf18f680e91317b9258"
+  },
+  "contracts/binds": {
+    "seconds": 4.544,
+    "spoken_sha256": "2af47cb5191b93f7c7d9e5bd596538cf019f7d88fad42ceb3a59d8e74223fdb5"
   },
   "contracts/replace": {
     "seconds": 5.2693,
@@ -300,8 +300,8 @@
     "spoken_sha256": "bcca1ebe19fe0d2c94724258697705a0c060c690f783761893dc8218df1eb864"
   },
   "launchers/by_name": {
-    "seconds": 4.928,
-    "spoken_sha256": "a7a59739d4daf96a038fd9dc37f6d219b47ce21a4684ff6ea34a1bc9e8a8165b"
+    "seconds": 5.0773,
+    "spoken_sha256": "213a74e3f25ca4b7f042e6b9ef2b986185d1629d623fbcb533a05ef119a5d09a"
   },
   "launchers/nothing_to_clone": {
     "seconds": 3.776,
@@ -332,8 +332,8 @@
     "spoken_sha256": "47099e615236187f451c30fd3751bf47d9a610400ad9b25913e217f559a90655"
   },
   "simulation/axes": {
-    "seconds": 4.7147,
-    "spoken_sha256": "ccd6b66f2ceee1183fa2d94467b5004ed3664d5ef3f91616aded68bef36b2931"
+    "seconds": 4.608,
+    "spoken_sha256": "d7a24cd7605e3b45bbcfe4284e85366e8b28d39e47b5ec9d94f5d970c3686be5"
   },
   "simulation/options": {
     "seconds": 3.712,
@@ -384,12 +384,12 @@
     "spoken_sha256": "32271451378215db83d3bcfc7d9509df6c42963928f88528b93a57305e5a109b"
   },
   "machines/place": {
-    "seconds": 4.032,
-    "spoken_sha256": "dcbddbd82f2442bcad624723e8f8c47b445c861697948c8fb7c0898ea6a4cd5e"
+    "seconds": 2.9867,
+    "spoken_sha256": "655b2a5e655f95e3b69e9757504e038af5ed44baaf7fea382c25159cd7439d76"
   },
   "machines/brains": {
-    "seconds": 8.2347,
-    "spoken_sha256": "8df28e9fef3a280483a8d43f370c44393de04c5663c9b1ba3b5afd026f606e7d"
+    "seconds": 5.4613,
+    "spoken_sha256": "d1e2c92e359698f974e45e61f5ddd7dfd01e211b582b7cdb7a024ff9d89d09c8"
   },
   "machines/across": {
     "seconds": 2.5387,

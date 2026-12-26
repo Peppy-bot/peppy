@@ -1,249 +1,121 @@
-{# Segment 7. A launcher is one file that describes a full stack, and one
-   command starts it. Peppy finds the nodes by name in repositories, so the
-   first run of a stack is two steps. #}
-{% from "_parts.html.j2" import backdrop, header, problem_scene, rail, term_card, steps_comparison, node, command, icon, wire %}
-{% set id = segment.id %}
-{# The diagram, in the zone: the launcher file and the stack that it starts
-   at the top, the launch command below the file, and the repositories at
-   the bottom. Each number is a left side, a top or a size in the zone. #}
-{% set file = {"width": 400, "height": 390} %}
-{% set stack = {"left": 560, "width": 560, "height": 390} %}
-{% set stack_node_width = 230 %}
-{# The space between a node of the stack and the side of its frame. #}
-{% set stack_inset = 30 %}
-{% set command_top = 454 %}
-{% set store_top = 612 %}
-{% set part_icons = ["box", "copies", "sliders", "link"] %}
-{% set node_icons = ["camera", "arm", "brain"] %}
+{# One file describes the full stack, and one command starts it. #}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, file, quiet_lines, floor, steps, prompt, verdict, node, link, art with context %}
+{% set first_run = screen.first_run %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    {# The launcher file: one line for each part of a stack. #}
-    .{{ id }}-file {
-      left: 0;
-      top: 0;
-      width: {{ file.width }}px;
-      height: {{ file.height }}px;
-      padding: 22px 30px;
-      font-family: var(--sans);
-    }
-    {# The four lines fill the window below its title. #}
-    .{{ id }}-part {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      height: 72px;
-      font-family: var(--mono);
-      font-size: 34px;
-      font-weight: 500;
-    }
     .{{ id }}-part .icon {
-      width: 40px;
-      height: 40px;
-      color: var(--data);
-    }
-    .{{ id }}-command {
-      left: 0;
-      top: {{ command_top }}px;
-    }
-    {# The stack that the launch starts. #}
-    .{{ id }}-stack {
-      left: {{ stack.left }}px;
-      top: 0;
-      width: {{ stack.width }}px;
-      height: {{ stack.height }}px;
-    }
-    .{{ id }}-stack .node {
-      width: {{ stack_node_width }}px;
-      min-width: 0;
-    }
-    {# The repositories, and what they hold. #}
-    .{{ id }}-store {
-      left: 0;
-      top: {{ store_top }}px;
-      width: {{ file.width }}px;
-      padding: 20px 30px 26px;
-      border: 2px solid var(--data);
-      border-radius: 18px;
-      background: var(--panel-fill);
-      box-shadow: var(--panel-shadow);
-    }
-    .{{ id }}-store-name {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      margin-bottom: 16px;
-      font-size: 34px;
-      font-weight: 500;
-      line-height: 44px;
-    }
-    .{{ id }}-store-name .icon {
-      width: 40px;
-      height: 40px;
-      color: var(--data);
+      position: absolute;
+      left: 129px;
+      top: 70px;
+      width: 150px;
+      height: 150px;
+      color: var(--text-2);
     }
     .{{ id }}-found {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
+      left: 48px;
+      right: 48px;
+      height: 130px;
+      font-size: 50px;
     }
-    .{{ id }}-found .pill {
-      font-size: 28px;
-      padding: 0 16px;
-    }
-    {# What a developer does not need. #}
-    .{{ id }}-not-needed {
-      left: {{ stack.left }}px;
-      top: {{ store_top }}px;
-      display: flex;
-      flex-direction: column;
-      gap: 22px;
-    }
-    .{{ id }}-free {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      font-size: 34px;
-      font-weight: 500;
-      line-height: 44px;
-      white-space: nowrap;
-    }
-    .{{ id }}-free .icon {
-      width: 44px;
-      height: 44px;
-      padding: 8px;
-      border-radius: 50%;
-      background: var(--ok);
-      color: var(--ground);
-      stroke-width: 3.2;
+    .{{ id }}-found .icon {
+      width: 56px;
+      height: 56px;
+      color: var(--accent);
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ problem_scene(id, segment, screen.problem) }}
-
-      <div id="{{ id }}-concept" class="scene">
-        <div class="zone">
-          <div id="{{ id }}-file" class="code-window placed {{ id }}-file">
-            <div class="code-title">{{ screen.file }}</div>
-            {% for part in screen.stack_parts %}
-            <div id="{{ id }}-part-{{ loop.index }}" class="{{ id }}-part">{{ icon(part_icons[loop.index0]) }}<span>{{ part }}</span></div>
-            {% endfor %}
-          </div>
-          {{ command(id + "-command", screen.launch_command, "placed " + id + "-command") }}
-          <div id="{{ id }}-stack" class="frame placed {{ id }}-stack">
-            {% for name in screen.stack_nodes %}
-            {# The frame has a border of 3 px on each side. #}
-            {% set inner_width = stack.width - 6 %}
-            {% set left = [stack_inset, inner_width - stack_inset - stack_node_width, (inner_width - stack_node_width) // 2][loop.index0] %}
-            {# The last node is as far from the bottom of the frame as the first ones from its top. #}
-            {% set top = stack.height - 6 - 44 - 96 if loop.last else 44 %}
-            {% call node(id + "-node-" ~ loop.index, name, node_icons[loop.index0], "placed", "left: " ~ left ~ "px; top: " ~ top ~ "px") %}
-            <span id="{{ id }}-status-{{ loop.index }}" class="status" data-layout="over"></span>
-            {% endcall %}
-            {% endfor %}
-          </div>
-          <div id="{{ id }}-store" class="placed {{ id }}-store">
-            <div class="{{ id }}-store-name">{{ icon("store") }}<span>{{ screen.repositories }}</span></div>
-            <div class="{{ id }}-found">
-              {% for kind in screen.found_by_name %}
-              <span id="{{ id }}-found-{{ loop.index }}" class="pill">{{ kind }}</span>
-              {% endfor %}
-            </div>
-          </div>
-          <div class="placed {{ id }}-not-needed">
-            {% for item in screen.not_needed %}
-            <div id="{{ id }}-free-{{ loop.index }}" class="{{ id }}-free">{{ icon("check") }}<span>{{ item }}</span></div>
-            {% endfor %}
-          </div>
-        </div>
-        <svg class="wires" viewBox="0 0 1920 1080">
-          {{ wire(id + "-reads", "is-quiet") }}
-          {{ wire(id + "-starts", "is-peppy") }}
-          {{ wire(id + "-finds") }}
-          {{ wire(id + "-needs-1", "is-dim") }}
-          {{ wire(id + "-needs-2", "is-dim") }}
-        </svg>
-        {{ rail(id, screen, [
-          ["launcher", screen.cards.launcher.term, term_card(id + "-card-launcher", screen.cards.launcher)],
-          ["repository", screen.cards.repository.term, term_card(id + "-card-repository", screen.cards.repository)],
-        ]) }}
+    {% call stage(chapter) %}
+    <div id="{{ id }}-hand" class="scene">
+      {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
+      {% for part in screen.stack_parts %}
+      {% set x = 96 + loop.index0 * 440 %}
+      <div id="{{ id }}-part-{{ loop.index }}" class="panel {{ id }}-part" style="left: {{ x }}px; top: 400px; width: 408px; height: 360px">
+        <div data-layout="free">{{ icon(["node", "instances", "parameters", "link"][loop.index0]) }}</div>
+        <div class="label is-centred" style="left: 0; top: 264px; width: 404px; font-size: 48px">{{ part }}</div>
       </div>
-
-      {{ steps_comparison(id + "-steps", screen.comparisons.first_run, columns="0.86fr 1fr") }}
-      </div>
+      {{ verdict(id ~ "-slow-" ~ loop.index, false, x + 160, 800, 88) }}
+      {% endfor %}
     </div>
+
+    <div id="{{ id }}-one-file" class="scene">
+      {{ headline(id ~ "-one-file-text", screen.one_file, wide=true) }}
+      {% call file(id ~ "-launcher", screen.file, "orange", 96, 360, 560, 570, line=100, size=44) %}
+      {{ quiet_lines([420, 300, 360, 240, 420, 320, 280, 380], x=40, y=48, step=52) }}
+      {% endcall %}
+      {{ prompt(id ~ "-launch", 720, 360, 1104, screen.launch_command, size=44) }}
+      {{ floor(id ~ "-floor", 720, 500, 1104, 430) }}
+      {% call art() %}
+      {{ link("link-1", "blue", "M1012 660H1172") }}
+      {{ link("link-2", "purple", "M1364 660H1524") }}
+      {% endcall %}
+      {{ node(id ~ "-node-1", "camera", "blue", 920, 660, screen.nodes[0], disc=170, w=300) }}
+      {{ node(id ~ "-node-2", "arm", "orange", 1624, 660, screen.nodes[1], disc=170, w=300) }}
+      {{ node(id ~ "-node-3", "brain", "purple", 1272, 660, screen.nodes[2], disc=170, w=300) }}
+    </div>
+
+    <div id="{{ id }}-by-name" class="scene">
+      {{ headline(id ~ "-by-name-text", screen.by_name, wide=true) }}
+      {% call file(id ~ "-repository", screen.repository, "orange", 96, 380, 800, 510, line=112, size=48) %}
+      {% for name in screen.found %}
+      <div id="{{ id }}-found-{{ loop.index }}" class="row {{ id }}-found" style="top: {{ 4 + loop.index0 * 130 }}px">{{ icon(["node", "launcher", "file"][loop.index0]) }}<span>{{ name }}</span></div>
+      {% endfor %}
+      {% endcall %}
+      {% for text in screen.not_needed %}
+      <div id="{{ id }}-not-needed-{{ loop.index }}" class="panel" style="left: 984px; top: {{ 380 + loop.index0 * 266 }}px; width: 840px; height: 244px">
+        <div class="row" style="left: 48px; top: 0; height: 240px; font-size: 52px">{{ text }}</div>
+        {{ verdict(id ~ "-not-needed-ok-" ~ loop.index, true, 716, 80, 80) }}
+      </div>
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-first-run" class="scene">
+      {{ headline(id ~ "-first-run-text", first_run.title, wide=true) }}
+      {{ steps(id ~ "-peppy", first_run.peppy, first_run.peppy_count, first_run.peppy_steps, "orange", 96, 360, 840, 270, step=74, size=28) }}
+      <div id="{{ id }}-note" class="label is-quiet is-wrapped" style="left: 96px; top: 668px; width: 800px">{{ first_run.note }}</div>
+      {{ steps(id ~ "-ros2", first_run.ros2, first_run.ros2_count, first_run.ros2_steps, "grey", 984, 360, 840, 570, step=62, size=28) }}
+      <div id="{{ id }}-one-tool" class="chip is-chosen" style="left: 96px; top: 810px; width: 840px; height: 120px; font-size: 52px">{{ first_run.one_tool }}</div>
+    </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-      const grows = { from: { opacity: 0, scale: 0.2, y: 0 } };
+      {{ start_timeline() }}
+      const NODES = [1, 2, 3];
+      M.scene(tl, `${ID}-hand`, 0, M.before(at.launcher));
+      [0.12, 0.42, 0.62, 0.84].forEach((share, index) => M.enter(tl, `${ID}-part-${index + 1}`, M.within(at.problem, share), { from: { y: 90 } }));
+      M.enter(tl, `${ID}-problem-text`, at.problem.start);
+      M.pop(tl, [1, 2, 3, 4].map((part) => `${ID}-slow-${part}`), M.within(at.problem_cost, 0.45), 0.12);
 
-      // The wires. The command is below the file and above the repositories,
-      // so its two wires are straight lines at the middle of the file.
-      const file = Motion.boxOf(ID + "-file");
-      const fromFile = file.x - Motion.boxOf(ID + "-command").x;
-      Motion.connect(ID + "-reads", [ID + "-file", "bottom"], [ID + "-command", "top", fromFile], { gap: 6 });
-      Motion.connect(ID + "-finds", [ID + "-store", "top"], [ID + "-command", "bottom", fromFile], { gap: 6 });
-      Motion.connect(ID + "-starts", [ID + "-command", "right"], [ID + "-stack", "bottom"], { gap: 6 });
-      // The last node depends on the two first ones.
-      Motion.connect(ID + "-needs-1", [ID + "-node-3", "left"], [ID + "-node-1", "bottom", -30]);
-      Motion.connect(ID + "-needs-2", [ID + "-node-3", "right"], [ID + "-node-2", "bottom", 30]);
+      M.scene(tl, `${ID}-one-file`, M.before(at.launcher), M.before(at.by_name));
+      M.enter(tl, `${ID}-one-file-text`, at.launcher.start);
+      M.enter(tl, `${ID}-launcher`, at.launcher.start + 0.15, { from: { y: 90 } });
+      M.enter(tl, `${ID}-launch`, at.one_command.start);
+      M.type(tl, `${ID}-launch`, at.one_command.start + 0.3, 1.0);
+      M.press(tl, `${ID}-launch`, at.one_command.start + 1.4);
+      M.enter(tl, `${ID}-floor`, at.one_command.start + 0.1, { from: { y: 60 } });
+      NODES.forEach((node) => M.pop(tl, `${ID}-node-${node}`, M.within(at.one_command, [0.35, 0.5, 0.65][node - 1])));
+      [1, 2].forEach((link) => M.flow(tl, `${ID}-link-${link}`, M.within(at.one_command, 0.75), at.by_name.start));
 
-      const stepsTime = at.two_steps.start - 0.3;
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        problem: [0.3, at.launcher.start - 0.2],
-        terms: [
-          ["launcher", at.launcher.start + 0.4, at.by_name.start + 0.1],
-          ["repository", at.by_name.start + 0.3, at.nothing_to_clone.start + 0.3],
-        ],
-        benefit: at.nothing_to_clone.start + 0.3,
+      M.scene(tl, `${ID}-by-name`, M.before(at.by_name), M.before(at.two_steps));
+      M.enter(tl, `${ID}-by-name-text`, at.by_name.start);
+      M.enter(tl, `${ID}-repository`, at.by_name.start + 0.1, { from: { y: 90 } });
+      [0.2, 0.35, 0.52].forEach((share, index) => M.enter(tl, `${ID}-found-${index + 1}`, M.within(at.by_name, share), { from: { x: -40 } }));
+      [0.1, 0.6].forEach(function (share, index) {
+        M.enter(tl, `${ID}-not-needed-${index + 1}`, M.within(at.nothing_to_clone, share), { from: { x: 90 } });
+        M.pop(tl, `${ID}-not-needed-ok-${index + 1}`, M.within(at.nothing_to_clone, share) + 0.3);
       });
 
-      // A launcher is one file that describes the full stack.
-      Motion.show(tl, ID + "-file", at.launcher.start + 0.1);
-      Motion.show(tl, "." + "{{ id }}-part", Motion.within(at.launcher, 0.4), { from: { opacity: 0, x: -20, y: 0 }, stagger: 0.25 });
-
-      // One command starts it: each node comes in the order of the dependencies.
-      Motion.show(tl, ID + "-command", at.one_command.start + 0.1);
-      Motion.drawArrow(tl, ID + "-reads", at.one_command.start + 0.5, 0.4);
-      Motion.show(tl, ID + "-stack", Motion.within(at.one_command, 0.2), Motion.appears);
-      Motion.drawArrow(tl, ID + "-starts", Motion.within(at.one_command, 0.25), 0.6);
-      [0.45, 0.6, 0.8].forEach(function (share, index) {
-        const time = Motion.within(at.one_command, share);
-        Motion.show(tl, ID + "-node-" + (index + 1), time);
-        Motion.show(tl, ID + "-status-" + (index + 1), time + 0.5, grows);
-      });
-      [1, 2].forEach((number) => Motion.drawArrow(tl, ID + "-needs-" + number, Motion.within(at.one_command, 0.8) + number * 0.2, 0.5));
-
-      // Peppy finds nodes, launchers and contracts by name in repositories.
-      Motion.show(tl, ID + "-store", at.by_name.start + 0.1);
-      Motion.show(tl, ID + "-store .pill", Motion.within(at.by_name, 0.25), { from: { opacity: 0, scale: 0.6, y: 0 }, stagger: 0.45 });
-      Motion.drawArrow(tl, ID + "-finds", Motion.within(at.by_name, 0.7), 0.5);
-
-      // A developer has no repository to clone and no workspace to build:
-      // one line comes in with each of the two, and a third line after them.
-      // The three lines stay during the silence after the sentence.
-      [0.13, 0.55, 1.03].forEach((share, index) => Motion.show(tl, ID + "-free-" + (index + 1), Motion.within(at.nothing_to_clone, share), Motion.fromSide));
-
-      // The first run of a stack: the two steps of Peppy come in with the
-      // voice, then the seven steps of ROS 2.
-      Motion.swap(tl, ID + "-concept", ID + "-steps", stepsTime);
-      [0.55, 0.85].forEach((share, index) => Motion.show(tl, ID + "-steps-peppy-" + (index + 1), Motion.within(at.two_steps, share), Motion.fromSide));
-      {{ range(1, screen.comparisons.first_run.ros2 | length + 1) | list | tojson }}.forEach(function (step) {
-        Motion.show(tl, ID + "-steps-ros2-" + step, at.seven_steps.start + step * 0.4, Motion.fromSide);
-      });
-      Motion.glow(tl, ID + "-steps .steps-side.is-peppy", at.one_tool.start + 0.4);
+      M.scene(tl, `${ID}-first-run`, M.before(at.two_steps));
+      M.enter(tl, `${ID}-first-run-text`, at.two_steps.start);
+      M.enter(tl, `${ID}-peppy`, at.two_steps.start + 0.3, { from: { y: 90 } });
+      M.enter(tl, `${ID}-note`, M.within(at.two_steps, 0.7));
+      M.enter(tl, `${ID}-ros2`, at.seven_steps.start, { from: { y: 90 } });
+      M.enter(tl, `${ID}-one-tool`, at.one_tool.start);
 
       window.__timelines["{{ id }}"] = tl;
     })();

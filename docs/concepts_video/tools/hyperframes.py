@@ -37,7 +37,11 @@ HEADLESS_OMITTED_VARIABLES = (
 
 
 class LintFailed(Exception):
-    """The lint of HyperFrames found a fault in the compiled project."""
+    """The lint of HyperFrames found a fault in the compiled project, or gave no result."""
+
+
+class CommandFailed(Exception):
+    """A command of HyperFrames failed."""
 
 
 class MissingProgram(Exception):
@@ -97,16 +101,23 @@ def run(arguments: list[str], extra_environment: dict[str, str] | None = None) -
 
 
 def output_of(arguments: list[str]) -> str:
-    """Run one command and give what it prints. Fail when it fails."""
+    """Run one command and give what it prints. Fail with its message when it fails."""
     completed = subprocess.run(
         [str(EXECUTABLE), *arguments],
         cwd=paths.PROJECT_ROOT,
         env=environment(),
-        check=True,
         capture_output=True,
         text=True,
     )
+    if completed.returncode != 0:
+        raise CommandFailed(
+            f"`hyperframes {arguments[0]}` ended with exit code {completed.returncode}: {what_it_said(completed)}"
+        )
     return completed.stdout
+
+
+def what_it_said(completed: subprocess.CompletedProcess[str]) -> str:
+    return completed.stderr.strip() or completed.stdout.strip() or "no output"
 
 
 def lint(project: Path, media_are_present: bool) -> None:
@@ -123,9 +134,23 @@ def lint(project: Path, media_are_present: bool) -> None:
         capture_output=True,
         text=True,
     )
-    faults = lint_faults(json.loads(completed.stdout)["findings"], media_are_present)
+    faults = lint_faults(findings_of(completed), media_are_present)
     if faults:
         raise LintFailed("\n".join(f"{fault['file']}: {fault['code']}: {fault['message']}" for fault in faults))
+
+
+def findings_of(completed: subprocess.CompletedProcess[str]) -> list[dict]:
+    """The findings that a run of the lint printed. Fail with the error of the run when it printed none."""
+    try:
+        findings = json.loads(completed.stdout)["findings"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        findings = None
+    if isinstance(findings, list):
+        return findings
+    raise LintFailed(
+        f"the lint of HyperFrames gave no findings and ended with exit code {completed.returncode}: "
+        f"{what_it_said(completed)}"
+    )
 
 
 def lint_faults(findings: list[dict], media_are_present: bool) -> list[dict]:

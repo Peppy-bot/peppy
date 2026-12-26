@@ -3,13 +3,15 @@
 import hashlib
 import json
 from pathlib import Path
+import platform
 import re
+import subprocess
 import sys
 
 import pytest
 
 from tools import files, hyperframes, paths
-from tools.pins import read_pins, voice_tools_identity
+from tools.pins import WrongChrome, ensure_chrome, read_pins, voice_tools_identity
 
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -20,13 +22,42 @@ def test_the_pins_give_a_version_of_chrome_and_a_hash_for_each_file() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", pins.chrome_version)
     assert len(pins.voice_model_files) == 2
     assert all(SHA256.match(file.sha256) and file.url.startswith("https://") for file in pins.voice_model_files)
-    assert SHA256.match(pins.robot_model.sha256)
 
 
-def test_the_key_of_the_robot_model_holds_its_hash() -> None:
-    robot_model = read_pins(paths.PINS).robot_model
+def test_a_person_can_name_the_chrome_that_renders_on_arm64(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chrome = tmp_path / "chrome"
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setenv("HYPERFRAMES_BROWSER_PATH", str(chrome))
 
-    assert robot_model.sha256 in robot_model.url
+    with pytest.raises(WrongChrome, match="which does not exist"):
+        ensure_chrome(read_pins(paths.PINS))
+
+    chrome.touch()
+    assert ensure_chrome(read_pins(paths.PINS)) == chrome
+    assert f"No Chrome is pinned for Linux on arm64: this run uses {chrome}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("version", ["1.2.3.4", None])
+def test_only_the_pinned_chrome_renders_on_x86_64(
+    version: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HyperFrames gives the Chrome that the variable names, with its version."""
+    pinned = read_pins(paths.PINS)
+    chrome = tmp_path / "chrome"
+    chrome.write_text(f"#!/bin/sh\necho Chrome {version or pinned.chrome_version}\n", encoding="utf-8")
+    chrome.chmod(0o755)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setenv("HYPERFRAMES_BROWSER_PATH", str(chrome))
+    monkeypatch.setattr(hyperframes, "run", lambda arguments: None)
+    monkeypatch.setattr(hyperframes, "output_of", lambda arguments: f"{chrome}\n")
+
+    if version is None:
+        assert ensure_chrome(pinned) == chrome
+        return
+    with pytest.raises(WrongChrome, match=r"renders with `Chrome 1\.2\.3\.4`"):
+        ensure_chrome(pinned)
 
 
 def test_the_identity_of_the_voice_tools_names_the_model_files_and_the_packages() -> None:
@@ -73,6 +104,15 @@ def test_an_absent_media_file_is_a_fault_only_when_the_media_are_present() -> No
 
     assert hyperframes.lint_faults(findings, media_are_present=True) == findings
     assert hyperframes.lint_faults(findings, media_are_present=False) == []
+
+
+def test_a_run_of_the_lint_that_gives_no_findings_fails_with_what_it_said() -> None:
+    def run(output: str, error: str = "") -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["hyperframes", "lint"], 1, stdout=output, stderr=error)
+
+    assert hyperframes.findings_of(run('{"findings": []}')) == []
+    with pytest.raises(hyperframes.LintFailed, match="exit code 1: no such folder"):
+        hyperframes.findings_of(run("", "no such folder"))
 
 
 def test_the_number_of_lines_of_a_compiled_composition_is_not_a_fault() -> None:

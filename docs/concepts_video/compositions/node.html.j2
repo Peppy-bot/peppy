@@ -1,248 +1,244 @@
-{# Segment 2. A robot is many small programs, and each one is a node, which
-   robots of different types can use. The nodes exchange data in three ways,
-   and a node has one type of interface for each way. #}
-{% from "_parts.html.j2" import backdrop, header, act_intro, problem_scene, rail, term_card, node, wire %}
-{% set id = segment.id %}
-{# The three interfaces: one row for each one, in the zone of the diagram.
-   `top` is the top of the nodes of the row. `wires` gives each wire of the
-   row with its height from the middle of the nodes: the first wire goes to
-   the right, and the second one comes back to the left. #}
-{% set node_width = 300 %}
-{% set node_height = 96 %}
-{% set zone_width = 1120 %}
-{% set rows = [
-  {"kind": "topic", "top": 96, "from": "camera", "to": "brain", "wires": [["stream", 0]]},
-  {"kind": "service", "top": 360, "from": "brain", "to": "arm", "wires": [["request", -18], ["reply", 18]]},
-  {"kind": "action", "top": 624, "from": "brain", "to": "arm", "wires": [["goal", -18], ["feedback", 18]]},
-] %}
-{% set node_icons = {"camera": "camera", "brain": "brain", "arm": "arm"} %}
-{# The camera has the place of the first node of the topic row. A transform
-   makes it large in the middle of the zone at the start. #}
-{% set camera_large = {"x": (zone_width - node_width) // 2, "y": 330 - rows[0].top - node_height // 2, "scale": 1.9} %}
+{# One node with one function, then the three ways in which nodes exchange data. #}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, aside, floor, node, link, art, message with context %}
+{% set icons = {"camera": "camera", "brain": "brain", "arm": "arm"} %}
+{% set colours = {"camera": "blue", "brain": "purple", "arm": "orange"} %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    {# A row of chips below the large camera: its languages, then the robots
-       that use it. The two rows have the same place, and one shows at a time. #}
-    .{{ id }}-chips {
-      left: 0;
-      top: 470px;
-      width: {{ zone_width }}px;
-      display: flex;
-      justify-content: center;
-      gap: 24px;
+    .{{ id }}-block {
+      border: 4px solid var(--border-strong);
+      background: var(--inset);
     }
-    .{{ id }}-chip {
-      padding: 6px 26px;
-      border: 2px solid var(--line-strong);
-      border-radius: 14px;
-      background: var(--panel);
-      font-family: var(--mono);
-      font-size: 36px;
-      font-weight: 500;
-      line-height: 52px;
-    }
-    .{{ id }}-node {
-      width: {{ node_width }}px;
-    }
-    {# The lane between the two nodes of a row: the name of the interface
-       above the wires, and the need that it answers below them. #}
-    .{{ id }}-lane {
-      left: {{ node_width }}px;
-      width: {{ zone_width - 2 * node_width }}px;
-      display: flex;
-      justify-content: center;
-    }
-    .{{ id }}-role {
-      width: {{ node_width }}px;
-      text-align: center;
-    }
-    .{{ id }}-task {
+    .{{ id }}-block .icon {
       position: absolute;
-      left: 26px;
-      right: 26px;
-      bottom: 12px;
-      height: 8px;
-      border-radius: 4px;
-      background: var(--line);
-      overflow: hidden;
+      top: 130px;
+      width: 150px;
+      height: 150px;
+      color: var(--text-2);
     }
-    .{{ id }}-task-done {
-      display: block;
-      width: 100%;
-      height: 100%;
-      background: var(--data);
-      transform-origin: left center;
+    .{{ id }}-need .icon {
+      position: absolute;
+      left: 182px;
+      top: 110px;
+      width: 180px;
+      height: 180px;
+      color: var(--accent);
+    }
+    .{{ id }}-bar {
+      position: absolute;
+      left: 40px;
+      top: 84px;
+      width: 560px;
+      height: 40px;
+      border: 2px solid var(--border-strong);
+    }
+    .{{ id }}-bar i {
+      position: absolute;
+      inset: 0;
+      background: var(--action);
+      transform-origin: 0 50%;
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ act_intro(id, act) }}
-      {{ problem_scene(id, segment, screen.problem) }}
-
-      <div id="{{ id }}-concept" class="scene">
-        <div class="zone">
-          {# The languages of a node, then the robots that use it, below the large camera. #}
-          <div id="{{ id }}-languages" class="placed {{ id }}-chips">
-            {% for language in screen.languages %}
-            <span id="{{ id }}-language-{{ loop.index }}" class="{{ id }}-chip">{{ language }}</span>
-            {% endfor %}
-          </div>
-          <div id="{{ id }}-robots" class="placed {{ id }}-chips">
-            {% for robot in screen.robots %}
-            <span id="{{ id }}-robot-{{ loop.index }}" class="{{ id }}-chip">{{ robot }}</span>
-            {% endfor %}
-          </div>
-          {% for row in rows %}
-          {% set kind = row.kind %}
-          {% set interface = screen.interfaces[kind] %}
-          <div id="{{ id }}-row-{{ kind }}">
-            {{ node(id + "-" + kind + "-from", screen.nodes[row.from], node_icons[row.from], "placed " + id + "-node", "left: 0; top: " ~ row.top ~ "px") }}
-            {# The arm of the action row shows how much of its task is done. #}
-            {% call node(id + "-" + kind + "-to", screen.nodes[row.to], node_icons[row.to], "placed " + id + "-node", "left: " ~ (zone_width - node_width) ~ "px; top: " ~ row.top ~ "px") %}
-            {% if kind == "action" %}<span id="{{ id }}-task" class="{{ id }}-task"><span id="{{ id }}-task-done" class="{{ id }}-task-done" data-layout="free"></span></span>{% endif %}
-            {% endcall %}
-            <div class="placed {{ id }}-lane" style="top: {{ row.top - 36 }}px"><span id="{{ id }}-{{ kind }}-name" class="pill">{{ interface.name }}</span></div>
-            <div class="placed {{ id }}-lane" style="top: {{ row.top + node_height + 12 }}px"><span id="{{ id }}-{{ kind }}-need" class="label is-data">{{ interface.need }}</span></div>
-            <div id="{{ id }}-{{ kind }}-from-role" class="label placed {{ id }}-role" style="left: 0; top: {{ row.top + node_height + 12 }}px">{{ interface["from"] }}</div>
-            <div id="{{ id }}-{{ kind }}-to-role" class="label placed {{ id }}-role" style="left: {{ zone_width - node_width }}px; top: {{ row.top + node_height + 12 }}px">{{ interface["to"] }}</div>
-          </div>
-          {% endfor %}
-        </div>
-        <svg class="wires" viewBox="0 0 1920 1080">
-          {% for row in rows %}
-          <g id="{{ id }}-wires-{{ row.kind }}">
-            {% for name, shift in row.wires %}
-            {{ wire(id + "-" + row.kind + "-" + name) }}
-            {% endfor %}
-          </g>
-          {% endfor %}
-        </svg>
-        {% for name in ["topic-dot-0", "topic-dot-1", "topic-dot-2", "service-request-dot", "service-reply-dot", "action-goal-dot", "action-feedback-dot"] %}
-        <div id="{{ id }}-{{ name }}" class="dot" data-layout="free"></div>
+    {% call stage(chapter) %}
+    <div id="{{ id }}-split" class="scene">
+      {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
+      {{ headline(id ~ "-node-text", screen.is_a_node, wide=true) }}
+      <div id="{{ id }}-block" class="panel {{ id }}-block" style="left: 460px; top: 380px; width: 1000px; height: 500px">
+        {% for name in icons %}
+        <div data-layout="free" style="position: absolute; left: {{ 185 + loop.index0 * 235 }}px; top: 0">{{ icon(icons[name]) }}</div>
         {% endfor %}
-        <div id="{{ id }}-action-stop-dot" class="dot is-stop" data-layout="free"></div>
-        {{ rail(id, screen, [
-          ["node", screen.cards.node.term, term_card(id + "-card-node", screen.cards.node)],
-          ["topic", screen.cards.topic.term, term_card(id + "-card-topic", screen.cards.topic)],
-          ["service", screen.cards.service.term, term_card(id + "-card-service", screen.cards.service)],
-          ["action", screen.cards.action.term, term_card(id + "-card-action", screen.cards.action)],
-        ]) }}
+        <div class="label is-centred" style="left: 0; top: 370px; width: 992px; font-size: 48px">{{ screen.one_program }}</div>
       </div>
-
+      <div id="{{ id }}-nodes" class="scene">
+        {{ floor(id ~ "-floor", 96, 360, 1728, 420) }}
+        {% call art() %}
+        {{ link("split-link-1", "blue", "M516 540H845") }}
+        {{ link("split-link-2", "purple", "M1066 540H1395") }}
+        {% endcall %}
+        {% for name in icons %}
+        {{ node(id ~ "-split-" ~ name, icons[name], colours[name], 410 + loop.index0 * 550, 540, screen.nodes[name], disc=200) }}
+        {% endfor %}
       </div>
+      {% for language in screen.languages %}
+      <div id="{{ id }}-language-{{ loop.index }}" class="chip" style="left: {{ 660 + loop.index0 * 320 }}px; top: 822px; width: 280px; height: 104px; font-size: 48px">{{ language }}</div>
+      {% endfor %}
     </div>
+
+    <div id="{{ id }}-reuse" class="scene">
+      {{ headline(id ~ "-reuse-text", screen.reuse, wide=true) }}
+      {{ floor(id ~ "-reuse-floor", 96, 360, 1728, 570) }}
+      {% call art() %}
+      {% for y in [460, 645, 830] %}
+      {{ link("reuse-link-" ~ loop.index, "blue", "M590 640C820 640 860 " ~ y ~ " 1100 " ~ y) }}
+      {% endfor %}
+      {% endcall %}
+      {{ node(id ~ "-reused", "camera", "blue", 450, 620, screen.nodes.camera, disc=250) }}
+      {% for name in screen.robots %}
+      {% set y = [460, 645, 830][loop.index0] %}
+      <div id="{{ id }}-robot-{{ loop.index }}" class="scene">
+        {{ node(id ~ "-robot-disc-" ~ loop.index, ["arm", "mobile", "humanoid"][loop.index0], "orange", 1190, y, "", disc=150, w=150) }}
+        <div class="label" style="left: 1298px; top: {{ y - 30 }}px; font-size: 50px">{{ name }}</div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-ways" class="scene">
+      {{ headline(id ~ "-ways-text", screen.ways, wide=true) }}
+      {% for need in screen.needs %}
+      <div id="{{ id }}-way-{{ loop.index }}" class="panel {{ id }}-need" style="left: {{ 96 + loop.index0 * 592 }}px; top: 380px; width: 544px; height: 500px">
+        <div data-layout="free">{{ icon(["topic", "service", "action"][loop.index0]) }}</div>
+        <div class="label is-centred" style="left: 0; top: 358px; width: 540px; font-size: 46px">{{ need }}</div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-exchange" class="scene">
+      {{ floor(id ~ "-exchange-floor", 96, 340, 1728, 500) }}
+      {{ node(id ~ "-asker", "brain", "purple", 440, 560, screen.nodes.brain, disc=210) }}
+    </div>
+
+    <div id="{{ id }}-topic" class="scene">
+      {{ headline(id ~ "-topic-why", screen.needs[0], wide=true) }}
+      {{ headline(id ~ "-topic-text", screen.topic.name, wide=true) }}
+      {% call art() %}
+      {{ link("topic-link-1", "blue", "M520 580L1196 470") }}
+      {{ link("topic-link-2", "blue", "M520 604L1196 700") }}
+      {% endcall %}
+      {{ message("frame-1") }}
+      {{ message("frame-2") }}
+      {{ node(id ~ "-publisher", "camera", "blue", 400, 570, screen.nodes.camera, disc=210, note=screen.topic.from) }}
+      {{ node(id ~ "-subscriber-1", "brain", "purple", 1290, 450, "", disc=150, w=150) }}
+      {{ node(id ~ "-subscriber-2", "recorder", "grey", 1290, 716, "", disc=150, w=150) }}
+      {% for name in [screen.nodes.brain, screen.nodes.recorder] %}
+      <div id="{{ id }}-subscriber-name-{{ loop.index }}" class="label mono" style="left: 1390px; top: {{ 402 + loop.index0 * 266 }}px; font-size: 38px; font-weight: 600">{{ name }}<br /><span style="color: var(--text-2); font-weight: 500">{{ screen.topic.to }}</span></div>
+      {% endfor %}
+      {{ aside(id ~ "-topic-aside", labels.equivalent, screen.topic.equivalent) }}
+    </div>
+
+    {% for key in ["service", "action"] %}
+    {% set way = screen[key] %}
+    <div id="{{ id }}-{{ key }}" class="scene">
+      {{ headline(id ~ "-" ~ key ~ "-why", screen.needs[loop.index], wide=true) }}
+      {{ headline(id ~ "-" ~ key ~ "-text", way.name, wide=true) }}
+      {% call art() %}
+      {{ link(key ~ "-link-1", "purple", "M560 510H1355") }}
+      {{ link(key ~ "-link-2", "blue" if key == "service" else "orange", "M1360 610H565") }}
+      {% endcall %}
+      {{ message(key ~ "-request") }}
+      {{ message(key ~ "-reply") }}
+      <div id="{{ id }}-{{ key }}-from" class="node" style="left: 210px; top: 455px; width: 460px; height: 210px; --disc: 210px"><div class="node-note">{{ way.from }}</div></div>
+      {{ node(id ~ "-" ~ key ~ "-to", "camera" if key == "service" else "arm", "blue" if key == "service" else "orange", 1480, 560, screen.nodes.camera if key == "service" else screen.nodes.arm, disc=210, note=way.to) }}
+      {% if key == "action" %}
+      <div id="{{ id }}-progress" class="panel" style="left: 640px; top: 636px; width: 640px; height: 148px">
+        <div class="label" style="left: 40px; top: 20px">{{ way.progress }}</div>
+        <div class="{{ id }}-bar" data-layout="free"><i id="{{ id }}-done"></i></div>
+      </div>
+      {% endif %}
+      {{ aside(id ~ "-" ~ key ~ "-aside", labels.equivalent, way.equivalent) }}
+    </div>
+    {% endfor %}
+
+    <div id="{{ id }}-benefit" class="scene">
+      {{ headline(id ~ "-benefit-text", screen.benefit, wide=true) }}
+      {{ floor(id ~ "-benefit-floor", 96, 360, 1728, 570) }}
+      {% call art() %}
+      {{ link("benefit-link-1", "blue", "M516 610H845") }}
+      {{ link("benefit-link-2", "purple", "M1066 610H1395") }}
+      {% endcall %}
+      {% for name in icons %}
+      {{ node(id ~ "-benefit-" ~ name, icons[name], colours[name], 410 + loop.index0 * 550, 610, screen.nodes[name], disc=200) }}
+      {% endfor %}
+      <div id="{{ id }}-benefit-topic" class="label mono is-centred" style="left: 535px; top: 536px; width: 300px">{{ screen.links.topic }}</div>
+      <div id="{{ id }}-benefit-action" class="label mono is-centred" style="left: 1085px; top: 536px; width: 300px">{{ screen.links.action }}</div>
+    </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-      const ROWS = {{ rows | tojson }};
-      const KINDS = ROWS.map((row) => row.kind);
-      const part = (kind, name) => ID + "-" + kind + "-" + name;
+      {{ start_timeline() }}
+      const NODES = ["camera", "brain", "arm"];
+      M.scene(tl, `${ID}-split`, M.before(at.problem), M.before(at.reuse));
+      M.enter(tl, `${ID}-problem-text`, at.problem.start);
+      M.enter(tl, `${ID}-block`, at.problem.start + 0.15, { from: { y: 90 } });
+      M.replace(tl, `${ID}-problem-text`, `${ID}-node-text`, at.is_a_node.start);
+      M.leave(tl, `${ID}-block`, at.is_a_node.start);
+      M.enter(tl, `${ID}-floor`, at.is_a_node.start, { from: { y: 60 } });
+      M.pop(tl, NODES.map((node) => `${ID}-split-${node}`), M.within(at.is_a_node, 0.3), 0.18);
+      [1, 2].forEach((link) => M.flow(tl, `${ID}-split-link-${link}`, M.within(at.is_a_node, 0.75), at.reuse.start));
+      [0.48, 0.53].forEach((share, index) => M.pop(tl, `${ID}-language-${index + 1}`, M.within(at.one_function, share)));
 
-      // Each wire of a row goes between its two nodes: the first one to the
-      // right, and the second one back to the left.
-      ROWS.forEach(function ({ kind, wires }) {
-        wires.forEach(function ([name, shift], index) {
-          const ends = [[part(kind, "from"), "right", shift], [part(kind, "to"), "left", shift]];
-          Motion.connect(part(kind, name), ...(index === 0 ? ends : ends.reverse()), { gap: 6 });
-        });
+      M.scene(tl, `${ID}-reuse`, M.before(at.reuse), M.before(at.must_exchange));
+      M.enter(tl, `${ID}-reuse-text`, at.reuse.start);
+      M.enter(tl, `${ID}-reuse-floor`, at.reuse.start, { from: { y: 60 } });
+      M.pop(tl, `${ID}-reused`, at.reuse.start + 0.3);
+      [0.36, 0.5, 0.64].forEach(function (share, index) {
+        M.enter(tl, `${ID}-robot-${index + 1}`, M.within(at.reuse, share), { from: { x: 60 } });
+        M.flow(tl, `${ID}-reuse-link-${index + 1}`, M.within(at.reuse, share) + 0.2, at.must_exchange.start);
       });
 
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        map: [0.2, at.problem.start - 0.3],
-        problem: [at.problem.start - 0.2, at.is_a_node.start - 0.2],
-        terms: [
-          ["node", at.is_a_node.start + 0.4, at.must_exchange.end],
-          ["topic", at.topic.start, at.service_why.start + 0.2],
-          ["service", at.service.start, at.action_why.start + 0.2],
-          ["action", at.action.start, at.benefit.start - 0.1],
-        ],
-        benefit: at.benefit.start,
+      M.scene(tl, `${ID}-ways`, M.before(at.must_exchange), M.before(at.topic_why));
+      M.enter(tl, `${ID}-ways-text`, at.must_exchange.start);
+      M.enter(tl, [1, 2, 3].map((way) => `${ID}-way-${way}`), at.must_exchange.start + 0.25, { from: { y: 90 }, stagger: 0.2 });
+
+      M.scene(tl, `${ID}-exchange`, M.before(at.topic_why), M.before(at.benefit));
+      M.enter(tl, `${ID}-exchange-floor`, at.topic_why.start, { from: { y: 60 } });
+      M.pop(tl, `${ID}-asker`, at.service_why.start + 0.2);
+
+      M.scene(tl, `${ID}-topic`, M.before(at.topic_why), M.before(at.service_why));
+      M.pop(tl, `${ID}-publisher`, at.topic_why.start + 0.2);
+      M.enter(tl, `${ID}-topic-why`, at.topic_why.start);
+      M.replace(tl, `${ID}-topic-why`, `${ID}-topic-text`, at.topic.start);
+      [1, 2].forEach(function (reader) {
+        const time = M.within(at.topic, 0.55) + (reader - 1) * 0.35;
+        M.pop(tl, `${ID}-subscriber-${reader}`, time);
+        M.enter(tl, `${ID}-subscriber-name-${reader}`, time, { from: { x: -30 } });
+        M.flow(tl, `${ID}-topic-link-${reader}`, time + 0.1, at.service_why.start);
+        M.send(tl, `${ID}-frame-${reader}`, [520, reader === 1 ? 580 : 604], [1186, reader === 1 ? 471 : 699], time + 0.4, 0.9, 3);
       });
+      M.enter(tl, `${ID}-topic-aside`, M.within(at.topic, 0.4));
 
-      // One node: the camera. It has one function, in one of two languages.
-      const large = {{ camera_large | tojson }};
-      const camera = part("topic", "from");
-      tl.fromTo(camera, { opacity: 0, ...large, scale: large.scale * 0.86 }, { opacity: 1, ...large, duration: 0.5, ease: "power3.out" }, at.is_a_node.start);
-      [0.5, 0.72].forEach((share, index) => Motion.show(tl, ID + "-language-" + (index + 1), Motion.within(at.one_function, share)));
+      M.scene(tl, `${ID}-service`, M.before(at.service_why), M.before(at.action_why));
+      M.enter(tl, `${ID}-service-from`, at.service_why.start + 0.3);
+      M.pop(tl, `${ID}-service-to`, at.service_why.start + 0.4);
+      M.enter(tl, `${ID}-service-why`, at.service_why.start);
+      M.replace(tl, `${ID}-service-why`, `${ID}-service-text`, at.service.start);
+      M.enter(tl, `${ID}-service-aside`, M.within(at.service, 0.3));
+      const asked = M.within(at.service, 0.45);
+      const replied = M.within(at.service, 0.75);
+      M.flow(tl, `${ID}-service-link-1`, asked, at.action_why.start);
+      M.send(tl, `${ID}-service-request`, [560, 510], [1350, 510], asked + 0.1, 0.9);
+      M.flow(tl, `${ID}-service-link-2`, replied, at.action_why.start);
+      M.send(tl, `${ID}-service-reply`, [1350, 610], [570, 610], replied + 0.1, 0.9);
 
-      // Robots of different types use the same camera node: the languages
-      // go out, and each robot comes in when the voice names it.
-      Motion.hide(tl, ID + "-languages", Motion.within(at.reuse, 0.3));
-      [0.4, 0.53, 0.66].forEach((share, index) => Motion.show(tl, ID + "-robot-" + (index + 1), Motion.within(at.reuse, share)));
-      Motion.pulse(tl, camera, Motion.within(at.reuse, 0.86));
+      M.scene(tl, `${ID}-action`, M.before(at.action_why), M.before(at.benefit));
+      M.enter(tl, `${ID}-action-from`, at.action_why.start + 0.2);
+      M.pop(tl, `${ID}-action-to`, at.action_why.start + 0.4);
+      M.enter(tl, `${ID}-action-why`, at.action_why.start);
+      M.replace(tl, `${ID}-action-why`, `${ID}-action-text`, at.action.start);
+      M.enter(tl, `${ID}-action-aside`, M.within(at.action, 0.1));
+      const started = M.within(at.action, 0.2);
+      const feedback = M.within(at.action, 0.42);
+      M.flow(tl, `${ID}-action-link-1`, started, at.benefit.start);
+      M.send(tl, `${ID}-action-request`, [560, 510], [1350, 510], started + 0.1, 0.9);
+      M.enter(tl, `${ID}-progress`, started + 0.3);
+      M.flow(tl, `${ID}-action-link-2`, feedback, at.benefit.start);
+      M.send(tl, `${ID}-action-reply`, [1350, 610], [570, 610], feedback + 0.1, 0.9, 3);
+      tl.fromTo(`${ID}-done`, { scaleX: 0 }, { scaleX: 0.78, duration: at.action.end - started - 0.8, ease: "none" }, started + 0.8);
 
-      // The nodes exchange data in three ways. The camera goes to its place
-      // in the first row, and the names of the three interfaces come in.
-      Motion.hide(tl, ID + "-robots", at.must_exchange.start + 0.7);
-      tl.to(camera, { x: 0, y: 0, scale: 1, duration: 0.8, ease: "power2.inOut" }, at.must_exchange.start + 0.35);
-      KINDS.forEach((kind, index) => Motion.show(tl, part(kind, "name"), Motion.within(at.must_exchange, 0.5) + index * 0.35, Motion.grows));
-
-      // A topic: the camera gives pictures all the time, as a stream of
-      // messages from the publisher to the subscriber.
-      Motion.pulse(tl, camera, at.topic_why.start + 0.1);
-      Motion.show(tl, part("topic", "need"), at.topic_why.start + 0.3);
-      Motion.show(tl, part("topic", "to"), at.topic_why.start + 0.5);
-      Motion.drawArrow(tl, part("topic", "stream"), at.topic_why.start + 0.8, 0.6);
-      const streamStart = at.topic_why.start + 1.5;
-      const streamSeconds = (at.topic.end + 0.3 - streamStart) / (9 + 2 / 3);
-      [0, 1, 2].forEach(function (index) {
-        Motion.follow(tl, part("topic", "dot-" + index), part("topic", "stream"), streamStart + (index * streamSeconds) / 3, streamSeconds, 9);
+      M.scene(tl, `${ID}-benefit`, M.before(at.benefit));
+      M.enter(tl, `${ID}-benefit-text`, at.benefit.start);
+      M.enter(tl, `${ID}-benefit-floor`, at.benefit.start, { from: { y: 60 } });
+      M.pop(tl, NODES.map((node) => `${ID}-benefit-${node}`), at.benefit.start + 0.2, 0.12);
+      ["topic", "action"].forEach(function (name, index) {
+        const time = M.within(at.benefit, 0.45 + index * 0.25);
+        M.flow(tl, `${ID}-benefit-link-${index + 1}`, time, DURATION);
+        M.enter(tl, `${ID}-benefit-${name}`, time);
       });
-      Motion.pulse(tl, part("topic", "name"), at.topic.start + 0.2);
-      Motion.show(tl, part("topic", "from-role"), Motion.within(at.topic, 0.42));
-      Motion.show(tl, part("topic", "to-role"), Motion.within(at.topic, 0.62));
-
-      // A service and an action come in the same way: the row before goes to
-      // the background, then the two nodes and the first wire come in.
-      [["service", "topic", "request"], ["action", "service", "goal"]].forEach(function ([kind, before, there]) {
-        const start = at[kind + "_why"].start;
-        Motion.fade(tl, [ID + "-row-" + before, ID + "-wires-" + before], 0.4, start - 0.1);
-        Motion.show(tl, part(kind, "from"), start + 0.2);
-        Motion.show(tl, part(kind, "to"), start + 0.5);
-        Motion.show(tl, part(kind, "need"), Motion.within(at[kind + "_why"], 0.5));
-        Motion.drawArrow(tl, part(kind, there), at[kind].start - 0.4, 0.5);
-        Motion.pulse(tl, part(kind, "name"), at[kind].start + 0.2);
-      });
-
-      // A service: one request, and one reply.
-      const asks = Motion.within(at.service, 0.52);
-      const replies = Motion.within(at.service, 0.76);
-      Motion.show(tl, part("service", "from-role"), asks);
-      Motion.follow(tl, part("service", "request-dot"), part("service", "request"), asks, 0.7, 1);
-      Motion.drawArrow(tl, part("service", "reply"), replies - 0.3, 0.4);
-      Motion.show(tl, part("service", "to-role"), replies);
-      Motion.follow(tl, part("service", "reply-dot"), part("service", "reply"), replies + 0.1, 0.7, 1);
-
-      // An action: a long task that gives feedback, and that stops before
-      // its end when a stop message comes.
-      const taskStart = Motion.within(at.action, 0.3);
-      const feedbackStart = Motion.within(at.action, 0.45);
-      const stopTime = Motion.within(at.action, 0.8);
-      Motion.show(tl, part("action", "from-role"), taskStart - 0.6);
-      Motion.follow(tl, part("action", "goal-dot"), part("action", "goal"), taskStart - 0.7, 0.7, 1);
-      Motion.show(tl, ID + "-task", taskStart - 0.2, Motion.appears);
-      tl.fromTo(ID + "-task-done", { scaleX: 0 }, { scaleX: 0.72, duration: stopTime + 0.7 - taskStart, ease: "none" }, taskStart);
-      Motion.drawArrow(tl, part("action", "feedback"), feedbackStart - 0.3, 0.4);
-      Motion.show(tl, part("action", "to-role"), feedbackStart);
-      Motion.follow(tl, part("action", "feedback-dot"), part("action", "feedback"), feedbackStart + 0.2, 0.6, 3);
-      Motion.follow(tl, part("action", "stop-dot"), part("action", "goal"), stopTime, 0.7, 1);
-      Motion.paint(tl, ID + "-task-done", { backgroundColor: Motion.colour("ink-dim") }, stopTime + 0.7);
-      Motion.pulse(tl, part("action", "to"), stopTime + 0.7);
-
-      // Each node says what it gives and what it needs: the three rows show.
-      Motion.fade(tl, ["topic", "service"].flatMap((kind) => [ID + "-row-" + kind, ID + "-wires-" + kind]), 1, at.benefit.start - 0.2);
 
       window.__timelines["{{ id }}"] = tl;
     })();

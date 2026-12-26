@@ -6,6 +6,7 @@ text of each one. It holds the sentences of the voice in order, and the texts
 that its composition shows. `[splash]` holds the splash screen, which shows
 before the first segment with no voice. `[[act]]` holds each act: a group of
 segments that follow each other, which the screen shows as a part of the video.
+An act lists its concepts, and a sentence of its segments introduces each one.
 """
 
 from dataclasses import dataclass, replace
@@ -13,7 +14,7 @@ from itertools import groupby
 from pathlib import Path
 import re
 import tomllib
-from typing import Iterator, Mapping, Union
+from typing import Iterable, Iterator, Mapping, Union
 
 from tools import markup
 
@@ -66,6 +67,8 @@ class Act:
     title: str
     # The question that the segments of the act answer.
     question: str
+    # The concepts of the act, in the order in which the voice introduces them.
+    concepts: tuple[str, ...]
     # The segments of the act, in order. The video of one part keeps them all,
     # so its map is the map of the full video.
     chapters: tuple[Chapter, ...]
@@ -88,6 +91,8 @@ class Sentence:
     text: str
     # The silence after the sentence, when it is not the usual one.
     pause_after_seconds: float | None
+    # The concept of the act that the sentence introduces, when it introduces one.
+    introduces: str | None
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,8 @@ class Segment:
     sources: tuple[Source, ...]
     voice: tuple[Sentence, ...]
     screen: Mapping[str, ScreenText]
+    # The concepts that the segments before this one introduce, also in the video of this segment alone.
+    known_concepts: frozenset[str] = frozenset()
 
     def screen_leaves(self) -> Iterator[tuple[str, str | CodeBlock]]:
         """Each text and each code block of the screen, with its dotted path."""
@@ -134,6 +141,9 @@ class Transcript:
     splash: Splash | None
     acts: tuple[Act, ...]
     segments: tuple[Segment, ...]
+    # For each segment of the full video, the title of its act, or of its chapter when it is in no act. The video
+    # of one part keeps them all.
+    titles: tuple[str, ...]
 
     def act(self, act_id: str) -> Act:
         for act in self.acts:
@@ -173,7 +183,7 @@ def read_transcript(path: Path) -> Transcript:
 
 
 def parse_transcript(document: Mapping[str, object]) -> Transcript:
-    segments = tuple(
+    segments = _with_known_concepts(
         _parse_segment(table, number)
         for number, table in enumerate(_list_of_tables(document, "segment", "transcript"), start=1)
     )
@@ -188,6 +198,7 @@ def parse_transcript(document: Mapping[str, object]) -> Transcript:
     )
     _refuse_duplicates([act.id for act in acts], "transcript, act")
     _refuse_acts_that_the_segments_do_not_fill(acts, segments)
+    _refuse_concepts_that_the_voice_does_not_introduce(acts, segments)
     return Transcript(
         voice=_parse_voice(_table(document, "voice", "transcript")),
         pronunciation=_parse_texts(document.get("pronunciation", {}), "pronunciation"),
@@ -195,6 +206,10 @@ def parse_transcript(document: Mapping[str, object]) -> Transcript:
         splash=_parse_splash(_table(document, "splash", "transcript")) if "splash" in document else None,
         acts=acts,
         segments=segments,
+        titles=tuple(
+            segment.chapter if segment.act is None else next(act.title for act in acts if act.id == segment.act)
+            for segment in segments
+        ),
     )
 
 
@@ -206,6 +221,7 @@ def _parse_act(table: Mapping[str, object], number: int, segments: tuple[Segment
         number=number,
         title=_string(table, "title", where),
         question=_string(table, "question", where),
+        concepts=_texts(table, "concepts", where) if "concepts" in table else (),
         chapters=tuple(
             Chapter(segment_id=segment.id, number=segment.number, title=segment.chapter)
             for segment in segments
@@ -232,6 +248,31 @@ def _refuse_acts_that_the_segments_do_not_fill(acts: tuple[Act, ...], segments: 
             f"transcript: the segments give the acts {runs}, and the acts are {known}: "
             "each act has segments, which follow each other, in the order of the acts"
         )
+
+
+def _refuse_concepts_that_the_voice_does_not_introduce(acts: tuple[Act, ...], segments: tuple[Segment, ...]) -> None:
+    """Refuse acts whose concepts are not the ones that the sentences of their segments introduce, in order."""
+    _refuse_duplicates([concept for act in acts for concept in act.concepts], "transcript, concepts")
+    for act_id, group in groupby(segments, key=lambda segment: segment.act):
+        introduced = [concept for segment in group for concept in _concepts_of(segment)]
+        listed = [concept for act in acts if act.id == act_id for concept in act.concepts]
+        if introduced != listed:
+            where = "a segment with no act" if act_id is None else f"act `{act_id}`"
+            raise TranscriptError(f"{where}: its concepts are {listed}, and the voice introduces {introduced}")
+
+
+def _concepts_of(segment: Segment) -> list[str]:
+    return [sentence.introduces for sentence in segment.voice if sentence.introduces is not None]
+
+
+def _with_known_concepts(segments: Iterable[Segment]) -> tuple[Segment, ...]:
+    """Each segment with the concepts that the segments before it introduce."""
+    known: frozenset[str] = frozenset()
+    result: list[Segment] = []
+    for segment in segments:
+        result.append(replace(segment, known_concepts=known))
+        known = known.union(_concepts_of(segment))
+    return tuple(result)
 
 
 def _parse_voice(table: Mapping[str, object]) -> Voice:
@@ -303,10 +344,15 @@ def _parse_sentence(table: Mapping[str, object], where: str) -> Sentence:
     pause = table.get("pause_after_seconds")
     if pause is not None and (not _is_number(pause) or pause < 0):
         raise TranscriptError(f"{where}: `pause_after_seconds` is not a number of seconds")
+    text = _string(table, "text", where)
+    introduces = _string(table, "introduces", where) if "introduces" in table else None
+    if introduces is not None and markup.without_marks(introduces).lower() not in markup.without_marks(text).lower():
+        raise TranscriptError(f"{where}: it introduces `{introduces}`, and its text does not name it")
     return Sentence(
         id=_identifier(table, "id", where),
-        text=_string(table, "text", where),
+        text=text,
         pause_after_seconds=None if pause is None else float(pause),
+        introduces=introduces,
     )
 
 
@@ -381,6 +427,13 @@ def _string(table: Mapping[str, object], key: str, where: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TranscriptError(f"{where}: `{key}` is not a text")
     return value
+
+
+def _texts(table: Mapping[str, object], key: str, where: str) -> tuple[str, ...]:
+    value = table.get(key)
+    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
+        raise TranscriptError(f"{where}: `{key}` is not a list of texts")
+    return tuple(value)
 
 
 def _identifier(table: Mapping[str, object], key: str, where: str) -> str:

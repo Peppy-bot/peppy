@@ -1,218 +1,143 @@
-{# Segment 3. One file declares a node, and the sync generates typed code
-   from the file, so the code and the file always agree. #}
-{% from "_parts.html.j2" import backdrop, header, problem_scene, rail, term_card, steps_comparison, code_window, command, icon, mark, wire %}
-{% set id = segment.id %}
-{# The parts of the file: the lines of each part, and the share of the
-   sentence `file_parts` at which the voice names the part. #}
-{% set file_parts = [
-  {"key": "identity", "first": 2, "last": 2, "share": 0.1},
-  {"key": "interfaces", "first": 3, "last": 12, "share": 0.27},
-  {"key": "parameters", "first": 15, "last": 15, "share": 0.47},
-  {"key": "commands", "first": 16, "last": 17, "share": 0.67},
-] %}
-{# The height of one line of the file, and the top of its first line in its
-   window, which is below the padding and the title of the window. #}
-{% set line_height = 38 %}
-{% set first_line_top = 22 + 52 %}
+{# One file declares a node, and the typed code comes from it. #}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, file, quiet_lines, steps, prompt, verdict, link, art with context %}
+{% set part_names = screen.file_parts %}
+{% set parts = [part_names.identity, part_names.interfaces, part_names.parameters, part_names.commands] %}
+{# The place of each part before the file, and the lines of the file that hold it: the first one and the last one. #}
+{% set corners = [[96, 430], [1324, 430], [96, 740], [1324, 740]] %}
+{% set lines = [[3, 3], [6, 10], [13, 13], [14, 15]] %}
+{% set label_tops = [465, 615, 751, 811] %}
 <template>
   <style>
     #root {
       position: absolute;
       inset: 0;
     }
-    #{{ id }}-file {
-      position: relative;
-      width: 100%;
-      line-height: {{ line_height }}px;
-    }
-    #{{ id }}-file .code-title {
-      height: 40px;
-    }
-    #{{ id }}-file .code-line {
-      min-height: {{ line_height }}px;
-    }
-    {# The name of a part of the file, at the right of its first line, and
-       the bar at the side of its lines. #}
     .{{ id }}-part {
-      position: absolute;
-      right: 52px;
-      height: {{ line_height }}px;
-      display: flex;
-      align-items: center;
-      font-family: var(--sans);
-      font-size: 30px;
-      font-weight: 500;
-      color: var(--peppy);
-      white-space: nowrap;
-    }
-    .{{ id }}-bar {
-      position: absolute;
-      right: 26px;
-      width: 6px;
-      border-radius: 3px;
-      background: var(--peppy);
-      transform-origin: center top;
-    }
-    {# The sync: the file, the command and the typed code, from top to bottom. #}
-    .{{ id }}-flow {
-      gap: 72px;
-    }
-    .{{ id }}-flow .command {
-      height: 104px;
-      padding: 0 38px;
+      justify-content: flex-start;
+      gap: 24px;
+      width: 500px;
+      height: 92px;
+      padding-left: 32px;
       font-size: 42px;
     }
-    .{{ id }}-source {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      height: 112px;
-      padding: 0 40px;
-      border: 2px solid var(--line-strong);
-      border-radius: 18px;
-      background: #05080f;
-      box-shadow: var(--panel-shadow);
-      font-family: var(--mono);
-      font-size: 46px;
-      font-weight: 500;
+    .{{ id }}-part .icon {
+      width: 44px;
+      height: 44px;
+      color: var(--accent);
     }
-    .{{ id }}-source .icon {
-      width: 52px;
-      height: 52px;
-      color: var(--ink-dim);
-    }
-    .{{ id }}-generated {
-      padding: 26px 48px 36px;
-      border: 3px solid var(--peppy);
-      border-radius: 20px;
-      background: var(--panel-fill);
-      box-shadow: var(--panel-shadow);
-      text-align: center;
-    }
-    .{{ id }}-generated-name {
-      margin-bottom: 20px;
-      font-size: 54px;
-      font-weight: 700;
-      line-height: 64px;
-    }
-    .{{ id }}-languages {
-      display: flex;
-      justify-content: center;
-      gap: 20px;
-    }
-    .{{ id }}-language {
-      padding: 6px 28px;
-      border: 2px solid var(--line-strong);
-      border-radius: 14px;
-      background: var(--ground);
-      font-family: var(--mono);
-      font-size: 40px;
-      font-weight: 500;
-      line-height: 54px;
+    .{{ id }}-mark {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      background: color-mix(in srgb, var(--action) 20%, var(--panel));
+      transform-origin: 0 50%;
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
-    <div id="{{ id }}-stage" class="stage">
-      {{ backdrop(id) }}
-      {{ header(segment, act) }}
-      <div id="{{ id }}-content">
-      {{ problem_scene(id, segment, screen.problem) }}
-
-      <div id="{{ id }}-concept" class="scene">
-        {# The file that declares the node, and the names of its parts. #}
-        <div id="{{ id }}-declaration" class="zone">
-          {% call code_window(id + "-file", screen.file, screen.file_name) %}
-          {% for part in file_parts %}
-          <span id="{{ id }}-part-{{ part.key }}" class="{{ id }}-part" style="top: {{ first_line_top + (part.first - 1) * line_height }}px">{{ screen.file_parts[part.key] }}</span>
-          <span id="{{ id }}-bar-{{ part.key }}" class="{{ id }}-bar" style="top: {{ first_line_top + (part.first - 1) * line_height + 4 }}px; height: {{ (part.last - part.first + 1) * line_height - 8 }}px"></span>
-          {% endfor %}
-          {% endcall %}
-        </div>
-        {# The sync: the command reads the file and generates typed code. The
-           green line says that the code and the file agree. #}
-        <div id="{{ id }}-sync-flow" class="zone is-centered {{ id }}-flow">
-          <div id="{{ id }}-source" class="{{ id }}-source">{{ icon("file") }}{{ screen.file_name | rich }}</div>
-          {{ command(id + "-sync", screen.sync_command) }}
-          <div id="{{ id }}-generated" class="{{ id }}-generated">
-            <div class="{{ id }}-generated-name">{{ screen.generated }}</div>
-            <div class="{{ id }}-languages">
-              {% for language in screen.languages %}
-              <span id="{{ id }}-language-{{ loop.index }}" class="{{ id }}-language">{{ language }}</span>
-              {% endfor %}
-            </div>
-          </div>
-        </div>
-        <svg class="wires" viewBox="0 0 1920 1080">
-          {{ wire(id + "-reads") }}
-          {{ wire(id + "-generates") }}
-          <path id="{{ id }}-agree" class="wire is-ok" pathLength="1" />
-        </svg>
-        {{ mark(id + "-agree-mark", "ok", "position: absolute") }}
-        {{ rail(id, screen, [
-          ["file", screen.cards.node_file.term, term_card(id + "-card-file", screen.cards.node_file)],
-        ]) }}
-      </div>
-
-      {{ steps_comparison(id + "-steps", screen.comparisons.new_message, large=true) }}
-      </div>
+    {% call stage(chapter) %}
+    <div id="{{ id }}-declares" class="scene">
+      {{ headline(id ~ "-one-file-text", screen.one_file, wide=true) }}
     </div>
+
+    <div id="{{ id }}-places" class="scene">
+      {{ headline(id ~ "-parts-text", screen.parts, wide=true) }}
+      {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
+      {% call file(id ~ "-one-file", screen.file_name, "orange", 660, 370, 600, 548) %}{% endcall %}
+      <div id="{{ id }}-disagree" class="scene">
+        {% call art() %}
+        {% for x, y in corners %}
+        <path class="link is-grey" d="M{{ x + (500 if x < 960 else 0) }} {{ y + 46 }}L{{ 900 if x < 960 else 1020 }} {{ 610 if y < 600 else 670 }}" />
+        {% endfor %}
+        {% endcall %}
+        {{ verdict(id ~ "-disagree-mark", false, 900, 580, 120) }}
+      </div>
+      {% for part in parts %}
+      <div id="{{ id }}-part-{{ loop.index }}" class="chip {{ id }}-part" data-layout="over" style="left: {{ corners[loop.index0][0] }}px; top: {{ corners[loop.index0][1] }}px">{{ icon(["name", "interfaces", "parameters", "commands"][loop.index0]) }}<span>{{ part }}</span></div>
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-content" class="scene">
+      {% call file(id ~ "-content-file", screen.file_name, "orange", 96, 326, 1090, 626, line=64, size=30) %}
+      {% for first, last in lines %}
+      <div id="{{ id }}-mark-{{ loop.index }}" class="{{ id }}-mark" data-layout="free" style="top: {{ 12 + first * 30 }}px; height: {{ (last - first + 1) * 30 - 4 }}px"></div>
+      {% endfor %}
+      <div class="code mono" style="left: 32px; top: 10px">{% for line in screen.file.lines %}{{ line | code(screen.file.language) }}
+{% endfor %}</div>
+      {% endcall %}
+      {% for part in parts %}
+      <div id="{{ id }}-content-part-{{ loop.index }}" class="label" style="left: 1240px; top: {{ label_tops[loop.index0] }}px; font-size: 50px; font-weight: 600">{{ part }}</div>
+      {% endfor %}
+    </div>
+
+    <div id="{{ id }}-sync" class="scene">
+      {{ headline(id ~ "-generate-text", screen.generate, wide=true) }}
+      {{ headline(id ~ "-sync-text", screen.sync, wide=true) }}
+      {{ prompt(id ~ "-command", 96, 360, 860, screen.sync_command, size=40) }}
+      {% call file(id ~ "-source", screen.file_name, "orange", 96, 540, 620, 380) %}
+      {{ quiet_lines([500, 380, 440, 300, 420]) }}
+      {% endcall %}
+      {% call art() %}
+      {{ link("generates", "orange", "M730 730H1180") }}
+      {% endcall %}
+      {{ verdict(id ~ "-agrees", true, 910, 690, 80) }}
+      {% call file(id ~ "-code", screen.generated, "purple", 1204, 540, 620, 380) %}
+      {% for language in screen.languages %}
+      <div class="chip" style="left: {{ 40 + loop.index0 * 276 }}px; top: 88px; width: 252px; height: 112px; font-size: 46px">{{ language }}</div>
+      {% endfor %}
+      {% endcall %}
+    </div>
+
+    <div id="{{ id }}-message" class="scene">
+      {{ headline(id ~ "-message-text", screen.new_message.title, wide=true) }}
+      {{ steps(id ~ "-peppy", screen.new_message.peppy, screen.new_message.peppy_count, screen.new_message.peppy_steps, "orange", 96, 380, 840, 300, step=80, size=38) }}
+      {{ steps(id ~ "-ros2", screen.new_message.ros2, screen.new_message.ros2_count, screen.new_message.ros2_steps, "grey", 984, 380, 840, 540, step=80, size=38) }}
+    </div>
+    {% endcall %}
   </div>
   <script>
     (function () {
-      const ID = "#{{ id }}";
-      const at = {{ at | tojson }};
-      const DURATION = {{ duration }};
-      const tl = gsap.timeline({ paused: true });
-
-      Motion.connect(ID + "-reads", [ID + "-source", "bottom"], [ID + "-sync", "top"], { gap: 6 });
-      Motion.connect(ID + "-generates", [ID + "-sync", "bottom"], [ID + "-generated", "top"], { gap: 6 });
-      // The line of the agreement goes out of the right side of the typed
-      // code, and comes back to the right side of the file.
-      Motion.connect(ID + "-agree", [ID + "-generated", "right"], [ID + "-source", "right"], { gap: 8, endGap: 8, reach: 150 });
-      // Its mark is on it, at the height of the command.
-      gsap.set(ID + "-agree-mark", { left: Motion.pointOn(ID + "-agree", 0.5).x - 22, top: Motion.boxOf(ID + "-sync").y - 22 });
-
-      Motion.chapter(tl, ID, {
-        duration: DURATION,
-        problem: [0.3, at.one_file.start - 0.2],
-        terms: [["file", at.one_file.start + 0.6, at.agree.start - 0.1]],
-        benefit: at.agree.start,
+      {{ start_timeline() }}
+      const PARTS = [1, 2, 3, 4];
+      const CORNERS = {{ corners | tojson }};
+      M.scene(tl, `${ID}-declares`, at.one_file.start, M.before(at.sync));
+      M.scene(tl, `${ID}-places`, 0, M.before(at.file_parts));
+      M.enter(tl, `${ID}-parts-text`, at.problem.start);
+      M.replace(tl, `${ID}-parts-text`, `${ID}-problem-text`, at.problem_cost.start);
+      [0.22, 0.4, 0.62, 0.85].forEach((share, index) => M.enter(tl, `${ID}-part-${index + 1}`, M.within(at.problem, share), { from: { scale: 0.8 } }));
+      M.scene(tl, `${ID}-disagree`, M.within(at.problem_cost, 0.5), at.one_file.start);
+      M.pop(tl, `${ID}-disagree-mark`, M.within(at.problem_cost, 0.6));
+      M.replace(tl, `${ID}-problem-text`, `${ID}-one-file-text`, at.one_file.start);
+      M.enter(tl, `${ID}-one-file`, at.one_file.start + 0.05, { from: { y: 60 } });
+      PARTS.forEach(function (part, index) {
+        const to = { x: 710 - CORNERS[index][0], y: 486 + index * 106 - CORNERS[index][1] };
+        M.move(tl, `${ID}-part-${part}`, { x: 0, y: 0 }, to, M.within(at.one_file, 0.25) + index * 0.12, 0.8);
       });
 
-      // One file declares the node.
-      Motion.show(tl, ID + "-file", at.one_file.start);
-      // The parts of the file, one part for each part of the sentence.
-      {{ file_parts | tojson }}.forEach(function (part) {
-        const time = Motion.within(at.file_parts, part.share);
-        const lines = Array.from({ length: part.last - part.first + 1 }, (_, index) => part.first + index);
-        Motion.focusLines(tl, ID + "-file", lines, time);
-        tl.fromTo(ID + "-bar-" + part.key, { opacity: 0, scaleY: 0 }, { opacity: 1, scaleY: 1, duration: 0.4, ease: "power2.out" }, time);
-        Motion.show(tl, ID + "-part-" + part.key, time + 0.15, Motion.appears);
+      M.scene(tl, `${ID}-content`, M.before(at.file_parts), M.before(at.sync));
+      M.enter(tl, `${ID}-content-file`, at.file_parts.start, { from: { y: 60 } });
+      [0.14, 0.32, 0.5, 0.68].forEach(function (share, index) {
+        const time = M.within(at.file_parts, share);
+        tl.fromTo(`${ID}-mark-${index + 1}`, { scaleX: 0 }, { scaleX: 1, duration: 0.45, ease: "power3.out" }, time);
+        M.enter(tl, `${ID}-content-part-${index + 1}`, time, { from: { x: -40 } });
       });
-      Motion.focusLines(tl, ID + "-file", [], at.file_parts.end + 0.2);
 
-      // The sync: the command reads the file and generates typed code for
-      // each interface.
-      const readTime = Motion.within(at.sync, 0.3);
-      const generateTime = Motion.within(at.sync, 0.54);
-      Motion.swap(tl, ID + "-declaration", ID + "-source", at.sync.start + 0.1, Motion.grows);
-      Motion.show(tl, ID + "-sync", at.sync.start + 0.4);
-      Motion.drawArrow(tl, ID + "-reads", readTime, 0.4);
-      Motion.drawArrow(tl, ID + "-generates", generateTime, 0.4);
-      Motion.show(tl, ID + "-generated", generateTime + 0.3);
-      [1, 2].forEach((number) => Motion.show(tl, ID + "-language-" + number, generateTime + 0.4 + number * 0.25, Motion.grows));
+      M.scene(tl, `${ID}-sync`, M.before(at.sync), M.before(at.new_message));
+      M.enter(tl, `${ID}-generate-text`, at.sync.start);
+      M.enter(tl, `${ID}-command`, at.sync.start + 0.1);
+      M.type(tl, `${ID}-command`, M.within(at.sync, 0.12), 1.1);
+      M.press(tl, `${ID}-command`, M.within(at.sync, 0.12) + 1.2);
+      M.enter(tl, `${ID}-source`, at.sync.start + 0.15, { from: { y: 90 } });
+      const generated = M.within(at.sync, 0.55);
+      M.flow(tl, `${ID}-generates`, generated, at.new_message.start);
+      M.enter(tl, `${ID}-code`, generated + 0.15, { from: { x: 120 } });
+      M.replace(tl, `${ID}-generate-text`, `${ID}-sync-text`, at.agree.start);
+      M.pop(tl, `${ID}-agrees`, M.within(at.agree, 0.5));
 
-      // The code and the file agree.
-      Motion.draw(tl, ID + "-agree", at.agree.start + 0.2, 0.7);
-      Motion.show(tl, ID + "-agree-mark", at.agree.start + 0.8, Motion.grows);
-
-      // A new message: the steps of ROS 2 come in fast, then the two steps
-      // of Peppy come in with the voice.
-      Motion.swap(tl, ID + "-concept", ID + "-steps", at.new_message.start - 0.1);
-      {{ range(1, screen.comparisons.new_message.ros2 | length + 1) | list | tojson }}.forEach(function (step) {
-        Motion.show(tl, ID + "-steps-ros2-" + step, at.new_message.start + 0.4 + step * 0.12, Motion.fromSide);
-      });
-      [0.3, 0.72].forEach((share, index) => Motion.show(tl, ID + "-steps-peppy-" + (index + 1), Motion.within(at.new_message, share), Motion.fromSide));
+      M.scene(tl, `${ID}-message`, M.before(at.new_message));
+      M.enter(tl, `${ID}-message-text`, at.new_message.start);
+      M.enter(tl, `${ID}-peppy`, at.new_message.start + 0.2, { from: { y: 90 } });
+      M.enter(tl, `${ID}-ros2`, at.in_ros2.start, { from: { y: 90 } });
 
       window.__timelines["{{ id }}"] = tl;
     })();

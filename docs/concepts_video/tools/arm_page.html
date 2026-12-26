@@ -1,0 +1,53 @@
+<!doctype html>
+<!-- The 3D scene of the landing page, which draws the OpenArm on a transparent canvas. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>OpenArm</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/three/build/three.module.js",
+          "three/addons/": "/three/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <script type="module">
+      import { createScene } from "/landing-page/src/js/openarm-scene.js";
+
+      /* The colour of the shadow under the robot, from 0 to 1 in linear light: the one that it has at the angle of
+         the landing page. The material of the model reflects a light of the scene at other angles, where the shadow
+         would be white. */
+      const SHADOW_COLOUR = [0.08722, 0.08459, 0.08459, 1];
+      const JSON_START = 20;
+
+      /* The binary glTF model `bytes`, with one colour for its shadow at each angle. */
+      function withPlainShadow(bytes) {
+        const jsonEnd = JSON_START + new DataView(bytes).getUint32(12, true);
+        const model = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, JSON_START, jsonEnd - JSON_START)));
+        const shadow = model.materials.find((material) => material.name === "Shadow");
+        shadow.pbrMetallicRoughness.baseColorFactor = SHADOW_COLOUR;
+        shadow.extensions = { ...shadow.extensions, KHR_materials_unlit: {} };
+        model.extensionsUsed = [...new Set([...(model.extensionsUsed || []), "KHR_materials_unlit"])];
+        const text = new TextEncoder().encode(JSON.stringify(model));
+        const json = new Uint8Array(Math.ceil(text.length / 4) * 4).fill(0x20);
+        json.set(text);
+        const result = new Uint8Array(JSON_START + json.length + bytes.byteLength - jsonEnd);
+        result.set(new Uint8Array(bytes, 0, JSON_START));
+        result.set(json, JSON_START);
+        result.set(new Uint8Array(bytes, jsonEnd), JSON_START + json.length);
+        const header = new DataView(result.buffer);
+        header.setUint32(8, result.length, true);
+        header.setUint32(12, json.length, true);
+        return result.buffer;
+      }
+
+      const model = await fetch("/landing-page/src/img/openarm/workcell.glb");
+      const render = await createScene(document.getElementById("canvas"), withPlainShadow(await model.arrayBuffer()));
+      window.frameOf = (shot) => render(shot).toDataURL("image/png");
+    </script>
+  </body>
+</html>

@@ -6,23 +6,25 @@ holds the layout and the animation, and no text of its own: each text comes
 from the transcript as `screen.<key>`, and each time comes from the timeline as
 `at.<sentence id>.start` and `at.<sentence id>.end`, in seconds from the
 start of the segment. `acts` holds the acts of the video with their chapters,
-and `act` is the act of the segment. The compiled project has these values as
-plain HTML, which HyperFrames checks and renders.
+and `act` is the act of the segment. `navigation` and `shelf` hold the content
+of the bars at the top and at the bottom of the page. The compiled project has
+these values as plain HTML, which HyperFrames checks and renders.
 """
 
+from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 import re
 import shutil
-import subprocess
-from typing import Iterator, Mapping
+from typing import Collection, Iterator, Mapping
 
 import jinja2
 from markupsafe import Markup, escape
 
 from tools import markup, mix, music, paths
 from tools.footage import FootageFile
-from tools.timing import FRAMES_PER_SECOND, SegmentSlot, Timeline
-from tools.transcript import SPLASH_ID, CodeBlock, ScreenText, Segment, Splash, Transcript, screen_leaves
+from tools.timing import FRAMES_PER_SECOND, SegmentSlot, Timeline, nearest_frame, seconds_of
+from tools.transcript import SPLASH_ID, Act, CodeBlock, ScreenText, Segment, Splash, Transcript, screen_leaves
 
 ROOT_TEMPLATE = "index.html.j2"
 TEMPLATE_SUFFIX = ".html.j2"
@@ -34,9 +36,6 @@ MUSIC_TRACK = "assets/music.wav"
 SHARED_PREFIX = "_"
 # The animation functions that each composition uses.
 MOTION_SCRIPT = paths.COMPOSITIONS / "motion.js"
-# The 3D view of the robot, which esbuild bundles with three.js.
-ROBOT_VIEW_MODULE = paths.COMPOSITIONS / "robot_view.js"
-ESBUILD = paths.NODE_MODULES / ".bin" / "esbuild"
 GSAP = paths.NODE_MODULES / "gsap" / "dist" / "gsap.min.js"
 
 # The kinds of token that a code window gives a colour, for each language.
@@ -55,10 +54,42 @@ JINJA_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", re.DOTALL)
 SCRIPT_OR_STYLE = re.compile(r"<(script|style)\b.*?</\1>", re.DOTALL | re.IGNORECASE)
 HTML_TAG = re.compile(r"<[^<>]*>")
 HTML_ENTITY = re.compile(r"&#?\w+;")
+CLIP = re.compile(r'<video id="(?P<id>[^"]+)"[^>]* data-start="(?P<start>[^"]+)" data-duration="(?P<seconds>[^"]+)"')
 
 
 class CompileError(Exception):
     """A composition and the transcript do not agree."""
+
+
+@dataclass(frozen=True)
+class ShelfSquare:
+    """One concept in the bar at the bottom of the page: its square, which is full when the voice introduced it."""
+
+    # The place of the concept in the video, from 1.
+    number: int
+    concept: str
+    is_known: bool
+    # The time at which this composition introduces the concept, in seconds. None when it does not.
+    at: float | None
+
+
+@dataclass(frozen=True)
+class Shelf:
+    """One act in the bar at the bottom of the page."""
+
+    act: Act
+    squares: tuple[ShelfSquare, ...]
+
+
+@dataclass(frozen=True)
+class Progress:
+    """The place of a composition in the bar at the top of the page."""
+
+    # The place of the current title in the bar, from 1, and 0 for the splash screen.
+    place: int
+    # How much of the line below the title is drawn at the start and at the end of the composition, from 0 to 1.
+    start: float
+    end: float
 
 
 class TrackedTable:
@@ -103,10 +134,10 @@ def compile_project(
     (destination / "compositions").mkdir(parents=True)
     environment = _environment(transcript, footage)
     for segment, slot in zip(transcript.segments, timeline.segments, strict=True):
-        composition = _compact_lines(_render_composition(environment, segment, slot))
+        composition = _compact_lines(_render_composition(environment, transcript, segment, slot))
         (destination / "compositions" / f"{segment.id}.html").write_text(composition, encoding="utf-8")
     if transcript.splash is not None:
-        splash = _compact_lines(_render_splash(environment, transcript.splash, timeline.splash_duration))
+        splash = _compact_lines(_render_splash(environment, transcript, transcript.splash, timeline.splash_duration))
         (destination / "compositions" / f"{SPLASH_ID}.html").write_text(splash, encoding="utf-8")
     root = environment.get_template(ROOT_TEMPLATE).render(
         splash_id=SPLASH_ID,
@@ -124,14 +155,6 @@ def compile_project(
     (destination / "lib").mkdir()
     shutil.copyfile(GSAP, destination / "lib" / GSAP.name)
     shutil.copyfile(MOTION_SCRIPT, destination / "lib" / MOTION_SCRIPT.name)
-    _bundle_robot_view(destination / "lib" / ROBOT_VIEW_MODULE.name)
-
-
-def link_robot_model(model: Path, destination: Path) -> None:
-    """Put the 3D model of the robot into the compiled project."""
-    folder = destination / "assets" / "models"
-    folder.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(model, folder / model.name)
 
 
 def link_footage(footage: tuple[FootageFile, ...], destination: Path) -> None:
@@ -160,28 +183,6 @@ def _compact_lines(source: str) -> str:
     return "\n".join(line for line in source.splitlines() if line.strip()) + "\n"
 
 
-def _bundle_robot_view(destination: Path) -> None:
-    """Write the robot view and three.js as one script that gives `RobotView`.
-
-    `--tsconfig-raw={}` stops esbuild from walking up to the Astro
-    `tsconfig.json` of the parent `docs/` directory.
-    """
-    subprocess.run(
-        [
-            str(ESBUILD),
-            str(ROBOT_VIEW_MODULE),
-            "--bundle",
-            "--format=iife",
-            "--global-name=RobotView",
-            "--tsconfig-raw={}",
-            "--log-level=warning",
-            f"--outfile={destination}",
-        ],
-        cwd=paths.PROJECT_ROOT,
-        check=True,
-    )
-
-
 def _environment(transcript: Transcript, footage: tuple[FootageFile, ...]) -> jinja2.Environment:
     environment = jinja2.Environment(
         loader=jinja2.FileSystemLoader(paths.COMPOSITIONS),
@@ -193,53 +194,113 @@ def _environment(transcript: Transcript, footage: tuple[FootageFile, ...]) -> ji
     environment.filters["rich"] = _rich
     environment.filters["plain"] = markup.without_marks
     environment.filters["code"] = highlighted_code_line
+    environment.filters["on_frame"] = _on_frame
     environment.globals["labels"] = transcript.labels
     environment.globals["acts"] = transcript.acts
-    environment.globals["acts_by_id"] = {act.id: act for act in transcript.acts}
+    environment.globals["navigation"] = navigation(transcript)
     environment.globals["footage"] = _footage_path_function(footage)
     return environment
 
 
-def _render_composition(environment: jinja2.Environment, segment: Segment, slot: SegmentSlot) -> str:
+def navigation(transcript: Transcript) -> list[str]:
+    """The titles of the bar at the top of the page: each act, and each segment that is in no act."""
+    return [title for title, _ in groupby(transcript.titles)]
+
+
+def _render_composition(
+    environment: jinja2.Environment, transcript: Transcript, segment: Segment, slot: SegmentSlot
+) -> str:
     name = f"{segment.id}{TEMPLATE_SUFFIX}"
     try:
         template = environment.get_template(name)
     except jinja2.TemplateNotFound:
         raise CompileError(f"the segment `{segment.id}` has no composition compositions/{name}") from None
+    act = None if segment.act is None else transcript.act(segment.act)
+    introduced_at = {
+        sentence.introduces: slot.sentence(sentence.id).start
+        for sentence in segment.voice
+        if sentence.introduces is not None
+    }
     return _render_with_each_text(
         template,
         segment.screen,
         f"the segment `{segment.id}`",
-        segment=segment,
-        number=segment.number,
-        act=None if segment.act is None else environment.globals["acts_by_id"][segment.act],
-        start=slot.start,
+        id=segment.id,
+        chapter=segment.chapter,
+        act=act,
+        progress=progress_of(transcript, segment),
+        shelf=shelf_of(transcript.acts, act, segment.known_concepts, introduced_at),
         duration=slot.duration,
         at={sentence.id: {"start": sentence.start, "end": sentence.end} for sentence in slot.sentences},
     )
 
 
-def _render_splash(environment: jinja2.Environment, splash: Splash, duration: float) -> str:
+def _render_splash(environment: jinja2.Environment, transcript: Transcript, splash: Splash, duration: float) -> str:
     return _render_with_each_text(
         environment.get_template(f"{SPLASH_ID}{TEMPLATE_SUFFIX}"),
         splash.screen,
         "the splash screen",
         id=SPLASH_ID,
+        progress=Progress(place=0, start=0.0, end=0.0),
+        shelf=shelf_of(transcript.acts, None, known=(), introduced_at={}),
         duration=duration,
         bells=music.opening_bell_seconds(),
     )
 
 
+def progress_of(transcript: Transcript, segment: Segment) -> Progress:
+    """The place of a segment in the bar at the top: each chapter of an act draws its share of the line."""
+    title = transcript.titles[segment.number - 1]
+    place = navigation(transcript).index(title) + 1
+    if segment.act is None:
+        return Progress(place=place, start=0.0, end=1.0)
+    act = transcript.act(segment.act)
+    index = act.chapter_index(segment.id)
+    count = len(act.chapters)
+    return Progress(place=place, start=round(index / count, 4), end=round((index + 1) / count, 4))
+
+
+def shelf_of(
+    acts: tuple[Act, ...], current: Act | None, known: Collection[str], introduced_at: Mapping[str, float]
+) -> list[Shelf]:
+    """The content of the bar at the bottom: the current act, or each act of the video when there is none."""
+    numbers = {concept: number for number, concept in enumerate((c for act in acts for c in act.concepts), start=1)}
+    return [
+        Shelf(
+            act=act,
+            squares=tuple(
+                ShelfSquare(numbers[concept], concept, concept in known, introduced_at.get(concept))
+                for concept in act.concepts
+            ),
+        )
+        for act in (acts if current is None else (current,))
+    ]
+
+
 def _render_with_each_text(
-    template: jinja2.Template, screen: Mapping[str, ScreenText], owner: str, **values: object
+    template: jinja2.Template, screen: Mapping[str, ScreenText], owner: str, duration: float, **values: object
 ) -> str:
-    """Render a composition with the texts of `screen`. Refuse a composition that does not show each text."""
+    """Render a composition with the texts of `screen`.
+
+    Refuse a composition that does not show each text, or that ends before one of its clips.
+    """
     read_paths: set[str] = set()
-    rendered = template.render(screen=TrackedTable(screen, "screen", read_paths), **values)
+    rendered = template.render(screen=TrackedTable(screen, "screen", read_paths), duration=duration, **values)
     not_shown = [path for path, _ in screen_leaves(screen) if path not in read_paths]
     if not_shown:
         raise CompileError(f"the composition of {owner} does not show {', '.join(not_shown)}")
+    for clip in CLIP.finditer(rendered):
+        clip_end = round(float(clip["start"]) + float(clip["seconds"]), 3)
+        if nearest_frame(clip_end) > nearest_frame(duration):
+            raise CompileError(
+                f"the composition of {owner} ends at {duration} s, before its clip `{clip['id']}` ends at {clip_end} s"
+            )
     return rendered
+
+
+def _on_frame(seconds: float) -> float:
+    """The time of the frame nearest to `seconds`."""
+    return seconds_of(nearest_frame(seconds))
 
 
 def _rich(text: str) -> Markup:

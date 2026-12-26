@@ -118,3 +118,17 @@ def test_node_options_raises_heap_limit_only_when_workers_need_more_than_default
     assert build.node_options_for_workers(12) == "--max-old-space-size=4864"
     assert build.node_options_for_workers(12, "--trace-warnings") == "--trace-warnings --max-old-space-size=4864"
     assert build.node_options_for_workers(12, "--max-old-space-size=8192") == "--max-old-space-size=8192"
+
+
+def test_each_worker_draws_frames_that_follow_each_other_and_one_chunk_holds_them_all() -> None:
+    environment = build.render_environment(Path("/chrome"), workers=4)
+    one_hour_of_frames = 3600 * build.VIDEO_FRAMES_PER_SECOND
+
+    assert environment["PRODUCER_ENABLE_CHUNKED_ENCODE"] == "true"
+    assert int(environment["PRODUCER_CHUNK_SIZE_FRAMES"]) > one_hour_of_frames
+    assert environment["HYPERFRAMES_BROWSER_PATH"] == "/chrome"
+    assert "NODE_OPTIONS" not in environment
+
+
+def test_the_render_gets_the_heap_limit_that_its_workers_need() -> None:
+    assert build.render_environment(Path("/chrome"), workers=12)["NODE_OPTIONS"] == "--max-old-space-size=4864"

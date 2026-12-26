@@ -213,6 +213,10 @@ Rules for an edit:
 - Keep the `id` of each segment and of each sentence, and each key of
   `[segment.screen]`: the compositions of the video name them. Change the
   texts only.
+- The `text` of a sentence that has `introduces` holds the name that
+  `introduces` gives. When the documentation renames that concept, change the
+  `text`, the `introduces`, and the entry in the `concepts` of the `[[act]]`
+  together, and keep the order of `concepts`.
 - Never change a `sha256`: a tool sets them after you. Change the `page` or
   the `section` of a `[[segment.source]]` only when the section moved or its
   heading changed.

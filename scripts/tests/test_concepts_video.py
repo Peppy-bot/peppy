@@ -319,6 +319,11 @@ def test_update_video_hands_claude_each_reported_segment_and_what_changed(
     assert [outcome.segment_id for outcome in update.changed] == ["launchers"]
     prompt = claude.call_args.args[0]
     assert "docs/concepts_video/transcript.toml" in prompt
+    # The transcript is refused when these three do not name the same concept.
+    assert (
+        "change the\n  `text`, the `introduces`, and the entry in the `concepts` "
+        "of the `[[act]]`\n  together" in prompt
+    )
     assert "### Segment `launchers`" in prompt
     assert (
         "The section `Quickstart` of `docs/src/content/docs/quickstart.mdx` changed."
