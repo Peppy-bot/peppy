@@ -23,7 +23,7 @@ from markupsafe import Markup, escape
 
 from tools import markup, mix, music, paths
 from tools.footage import FootageFile
-from tools.timing import FRAMES_PER_SECOND, SegmentSlot, Timeline, nearest_frame
+from tools.timing import FRAMES_PER_SECOND, SegmentSlot, Timeline, nearest_frame, seconds_of
 from tools.transcript import SPLASH_ID, Act, CodeBlock, ScreenText, Segment, Splash, Transcript, screen_leaves
 
 ROOT_TEMPLATE = "index.html.j2"
@@ -299,8 +299,8 @@ def _render_with_each_text(
 
 
 def _on_frame(seconds: float) -> float:
-    """The time of the frame nearest to `seconds`, with the digits that HyperFrames needs to find this frame."""
-    return round(nearest_frame(seconds) / FRAMES_PER_SECOND, 6)
+    """The time of the frame nearest to `seconds`."""
+    return seconds_of(nearest_frame(seconds))
 
 
 def _rich(text: str) -> Markup:

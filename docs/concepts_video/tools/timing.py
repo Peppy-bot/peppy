@@ -35,7 +35,12 @@ def nearest_frame(seconds: float) -> int:
 
 
 def seconds_of(frames: int) -> float:
-    return round(frames / FRAMES_PER_SECOND, 4)
+    """The time of a frame, with the digits that HyperFrames needs to find this frame.
+
+    HyperFrames adds the start of a clip to the start of its segment. The clip
+    starts one frame late when the sum is more than 0.001 frame after its frame.
+    """
+    return round(frames / FRAMES_PER_SECOND, 6)
 
 
 @dataclass(frozen=True)

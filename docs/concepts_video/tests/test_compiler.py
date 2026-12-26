@@ -9,13 +9,16 @@ import re
 import pytest
 
 from tests.factories import act_table, concept_sentence, segment_table, transcript_of
-from tools import compiler, mix, paths
+from tools import build, compiler, mix, paths
 from tools.compiler import CompileError, Progress, ShelfSquare, TrackedTable
 from tools.footage import FootageFile
 from tools.project import timeline_of
 from tools.timing import Timeline
 from tools.transcript import SPLASH_ID, Transcript, read_transcript
 from tools.voice_durations import read_voice_durations
+
+# HyperFrames gives a time to a frame when the two are at most this share of a frame apart.
+HYPERFRAMES_FRAME_TOLERANCE = 0.001
 
 
 @pytest.fixture(scope="module")
@@ -197,6 +200,24 @@ def test_a_clip_starts_and_ends_on_a_frame_of_the_timeline() -> None:
     rendered = template.render()
 
     assert 'data-start="42.366667" data-duration="4.6"' in rendered
+
+
+def test_each_segment_and_each_clip_starts_and_ends_on_a_frame_of_the_video(transcript: Transcript, tmp_path: Path) -> None:
+    root = compiled_root(transcript, tmp_path)
+    segments = re.findall(r'data-composition-src="([^"]+)"\s+data-start="([^"]+)"\s+data-duration="([^"]+)"', root)
+
+    times: dict[str, float] = {}
+    for composition, start, duration in segments:
+        times[f"{composition} starts"] = float(start)
+        times[f"{composition} ends"] = float(start) + float(duration)
+        for clip in compiler.CLIP.finditer((tmp_path / composition).read_text(encoding="utf-8")):
+            times[f"{clip['id']} starts"] = float(start) + float(clip["start"])
+            times[f"{clip['id']} ends"] = float(start) + float(clip["start"]) + float(clip["seconds"])
+
+    assert len(segments) == len(transcript.segments) + 1
+    assert "simulation-wish-clip starts" in times
+    frames = {name: seconds * build.VIDEO_FRAMES_PER_SECOND for name, seconds in times.items()}
+    assert not {name: frame for name, frame in frames.items() if abs(frame - round(frame)) > HYPERFRAMES_FRAME_TOLERANCE}
 
 
 def test_compiled_compositions_have_no_blank_lines(transcript: Transcript, tmp_path: Path) -> None:
