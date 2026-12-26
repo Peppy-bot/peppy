@@ -1,5 +1,6 @@
 {# One file describes the full stack, and one command starts it. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, file, quiet_lines, floor, steps, prompt, verdict, node, link, art with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, file, quiet_lines, floor, steps, prompt, verdict, node, link, art with context %}
 {% set first_run = screen.first_run %}
 <template>
   <style>
@@ -14,7 +15,6 @@
       width: 150px;
       height: 150px;
       color: var(--text-2);
-      stroke-width: 1.4;
     }
     .{{ id }}-found {
       left: 48px;
@@ -35,7 +35,7 @@
       {% for part in screen.stack_parts %}
       {% set x = 96 + loop.index0 * 440 %}
       <div id="{{ id }}-part-{{ loop.index }}" class="panel {{ id }}-part" style="left: {{ x }}px; top: 400px; width: 408px; height: 360px">
-        <div data-layout="free">{{ icon(["program", "repeat", "file", "link"][loop.index0]) }}</div>
+        <div data-layout="free">{{ icon(["node", "instances", "parameters", "link"][loop.index0]) }}</div>
         <div class="label is-centred" style="left: 0; top: 264px; width: 404px; font-size: 48px">{{ part }}</div>
       </div>
       {{ verdict(id ~ "-slow-" ~ loop.index, false, x + 160, 800, 88) }}
@@ -55,14 +55,14 @@
       {% endcall %}
       {{ node(id ~ "-node-1", "camera", "blue", 920, 660, screen.nodes[0], disc=170, w=300) }}
       {{ node(id ~ "-node-2", "arm", "orange", 1624, 660, screen.nodes[1], disc=170, w=300) }}
-      {{ node(id ~ "-node-3", "program", "purple", 1272, 660, screen.nodes[2], disc=170, w=300) }}
+      {{ node(id ~ "-node-3", "brain", "purple", 1272, 660, screen.nodes[2], disc=170, w=300) }}
     </div>
 
     <div id="{{ id }}-by-name" class="scene">
       {{ headline(id ~ "-by-name-text", screen.by_name, wide=true) }}
       {% call file(id ~ "-repository", screen.repository, "orange", 96, 380, 800, 510, line=112, size=48) %}
       {% for name in screen.found %}
-      <div id="{{ id }}-found-{{ loop.index }}" class="row {{ id }}-found" style="top: {{ 4 + loop.index0 * 130 }}px">{{ icon(["program", "file", "link"][loop.index0]) }}<span>{{ name }}</span></div>
+      <div id="{{ id }}-found-{{ loop.index }}" class="row {{ id }}-found" style="top: {{ 4 + loop.index0 * 130 }}px">{{ icon(["node", "launcher", "file"][loop.index0]) }}<span>{{ name }}</span></div>
       {% endfor %}
       {% endcall %}
       {% for text in screen.not_needed %}

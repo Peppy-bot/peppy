@@ -57,6 +57,12 @@ VIDEO_FRAMES_PER_SECOND = 60
 VIDEO_FORMAT = ["--resolution", "landscape-4k", "--fps", str(VIDEO_FRAMES_PER_SECOND)]
 # A preview has the pixels of the page and the frames of the timeline.
 PREVIEW_FORMAT = ["--resolution", "landscape", "--fps", str(FRAMES_PER_SECOND)]
+# Two browsers draw the edges of a letter with small differences. HyperFrames
+# gives each worker, by default, one frame of each group of frames, so these
+# differences show as a blink of the text. With the encode in chunks, a worker
+# draws frames that follow each other. The first frame of a chunk differs from
+# the frame before it, which also blinks, so one chunk holds all the frames.
+FRAMES_IN_SEQUENCE = {"PRODUCER_ENABLE_CHUNKED_ENCODE": "true", "PRODUCER_CHUNK_SIZE_FRAMES": "1000000"}
 
 
 def main() -> None:
@@ -145,6 +151,15 @@ def node_options_for_workers(workers: int, existing: str | None = None) -> str |
     return f"{existing} {flag}".strip() if existing else flag
 
 
+def render_environment(chrome: Path, workers: int, existing_node_options: str | None = None) -> dict[str, str]:
+    """The variables that HyperFrames gets for a render with `workers` in `chrome`."""
+    environment = {**pins.chrome_environment(chrome), **FRAMES_IN_SEQUENCE}
+    node_options = node_options_for_workers(workers, existing_node_options)
+    if node_options:
+        environment["NODE_OPTIONS"] = node_options
+    return environment
+
+
 def has_hardware_video_encoder(ffmpeg: Path | None = None) -> bool:
     """Whether the pinned FFmpeg can encode H.264 on a GPU of this machine."""
     binary = hyperframes.pinned_program("ffmpeg") if ffmpeg is None else ffmpeg
@@ -221,10 +236,6 @@ def _compile_and_render(
     timeline = project.compile_with_media(transcript, record, voices, footage_list, paths.COMPILED_PROJECT)
     workers = render_workers()
     gpu_options = gpu_render_options(force_cpu, False if force_cpu else has_hardware_video_encoder())
-    extra_environment = pins.chrome_environment(chrome)
-    node_options = node_options_for_workers(workers, os.environ.get("NODE_OPTIONS"))
-    if node_options:
-        extra_environment["NODE_OPTIONS"] = node_options
     hyperframes.run(
         [
             "render",
@@ -237,7 +248,7 @@ def _compile_and_render(
             "--output",
             str(output),
         ],
-        extra_environment=extra_environment,
+        extra_environment=render_environment(chrome, workers, os.environ.get("NODE_OPTIONS")),
     )
     return timeline
 

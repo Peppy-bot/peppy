@@ -1,7 +1,7 @@
 """The rules of the motion of a segment. The video has 30 frames in each second."""
 
 from tools.layout_rules import BOX, TEXT
-from tools.motion_rules import Showing, State, Track, motion_faults, showings
+from tools.motion_rules import Robot, Showing, State, Track, motion_faults, robot_faults, showings
 
 # The number of frames of the segment of each test: 10 seconds.
 FRAMES = 300
@@ -16,11 +16,11 @@ def gone(frame: int) -> State:
 
 
 def box(name: str, path: tuple[int, ...], *states: State, **more: object) -> Track:
-    return Track(name=name, kind=BOX, path=path, states=states, **more)
+    return Track(**{"name": name, "kind": BOX, "path": path, "states": states, "look": name, **more})
 
 
-def text(name: str, path: tuple[int, ...], words: int, *states: State) -> Track:
-    return Track(name=name, kind=TEXT, path=path, states=states, words=words)
+def text(name: str, path: tuple[int, ...], words: int, *states: State, **more: object) -> Track:
+    return Track(**{"name": name, "kind": TEXT, "path": path, "states": states, "look": name, "words": words, **more})
 
 
 def test_a_part_that_stays_at_rest_long_enough_has_no_fault() -> None:
@@ -134,4 +134,54 @@ def test_two_times_at_which_parts_overlap_are_two_faults() -> None:
     assert [fault for fault in faults if "same place" in fault] == [
         "1 pairs of parts show at the same place from 2.00 s to 2.10 s: the label and the dot",
         "1 pairs of parts show at the same place from 5.00 s to 5.10 s: the label and the dot",
+    ]
+
+
+def test_a_headline_that_goes_out_and_comes_back_at_its_place_blinks() -> None:
+    """The scene with the headline ends at 3.0 seconds, and the next scene shows the same headline from its first frame."""
+    old = text("the old headline", (0, 0), 3, shown(0), shown(88, opacity=0.4), gone(90), look="One file")
+    new = text("the new headline", (1, 0), 3, shown(90), look="One file")
+
+    assert motion_faults([old, new], FRAMES) == [
+        "the old headline goes out at 3.00 s, and the new headline shows the same thing at the same place at 3.00 s: it blinks"
+    ]
+
+
+def test_a_panel_that_moves_back_to_its_place_blinks() -> None:
+    """The panel of the next scene comes in from below, 0.3 seconds after the panel at its place is gone."""
+    old = box("the old panel", (0, 0), shown(0), gone(90), look="a panel")
+    new = box("the new panel", (1, 0), shown(99, top=350), shown(105, top=320), shown(111), look="a panel")
+
+    assert motion_faults([old, new], FRAMES) == [
+        "the old panel goes out at 3.00 s, and the new panel shows the same thing at the same place at 3.30 s: it blinks"
+    ]
+
+
+def test_another_thing_or_another_place_or_a_later_time_is_no_blink() -> None:
+    old = box("the panel", (0, 0), shown(0), gone(90), look="a panel")
+
+    assert motion_faults([old, box("another look", (1, 0), shown(95), look="a file")], FRAMES) == []
+    assert motion_faults([old, box("another place", (1, 0), shown(95, left=260), look="a panel")], FRAMES) == []
+    assert motion_faults([old, box("a later time", (1, 0), shown(121), look="a panel")], FRAMES) == []
+
+
+def test_a_robot_that_shows_one_picture_in_each_frame_has_no_fault() -> None:
+    assert robot_faults([Robot("the robot", ((0, 1),))], FRAMES) == []
+
+
+def test_a_robot_that_shows_two_pictures_or_none_in_a_frame_blinks() -> None:
+    """The still and the clip show together in frame 12, and the last still comes in 5 frames after the clip ends."""
+    robot = Robot("the robot", ((0, 1), (12, 2), (13, 1), (192, 0), (197, 1)))
+
+    assert robot_faults([robot], FRAMES) == [
+        "the robot shows 2 pictures from 0.40 s to 0.43 s: it needs one in each frame",
+        "the robot shows 0 pictures from 6.40 s to 6.57 s: it needs one in each frame",
+    ]
+
+
+def test_a_robot_with_no_picture_at_the_end_of_the_segment_is_a_fault() -> None:
+    robot = Robot("the robot", ((0, 1), (270, 0)))
+
+    assert robot_faults([robot], FRAMES) == [
+        "the robot shows 0 pictures from 9.00 s to 10.00 s: it needs one in each frame"
     ]

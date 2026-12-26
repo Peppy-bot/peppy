@@ -1,5 +1,6 @@
 {# An exposure lists what an LLM application can reach on the robot. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, file, verdict, node, link, art, robot with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, aside, file, verdict, node, link, art, robot with context %}
 {% set functions = screen.open + [screen.closed] %}
 {% set published = [screen.published.topic, screen.published.service, screen.published.action] %}
 {% set rows = [470, 610, 750] %}
@@ -25,7 +26,6 @@
       width: 240px;
       height: 240px;
       color: var(--accent);
-      stroke-width: 1.2;
     }
     .{{ id }}-from,
     .{{ id }}-as {
@@ -46,7 +46,7 @@
       {% call art() %}
       {{ link("operates", "purple", "M560 610H1130") }}
       {% endcall %}
-      {{ node(id ~ "-client", "chat", "purple", 410, 610, screen.client, disc=250) }}
+      {{ node(id ~ "-client", "llm", "purple", 410, 610, screen.client, disc=250) }}
       {{ robot(id ~ "-robot", 1190, 360, 580, "table_full") }}
       {{ verdict(id ~ "-risk-mark", false, 780, 540, 140) }}
     </div>
@@ -58,11 +58,11 @@
       {{ link("asks", "purple", "M420 610H572") }}
       {{ link("serves", "orange", "M1320 610H1432") }}
       {% endcall %}
-      {{ node(id ~ "-server-client", "chat", "purple", 300, 610, screen.client, disc=200, w=400) }}
+      {{ node(id ~ "-server-client", "llm", "purple", 300, 610, screen.client, disc=200, w=400) }}
       {{ robot(id ~ "-server-robot", 1436, 440, 390, "table_full") }}
       <div id="{{ id }}-server-box" class="panel" style="left: 590px; top: 360px; width: 720px; height: 570px; border: 4px solid var(--accent)">
         <div class="label" style="left: 36px; top: 26px; font-size: 48px; font-weight: 600">{{ screen.server }}</div>
-        <div id="{{ id }}-server-icon" class="{{ id }}-server-icon" data-layout="free">{{ icon("server") }}</div>
+        <div id="{{ id }}-server-icon" class="{{ id }}-server-icon" data-layout="free">{{ icon("server_large") }}</div>
       </div>
       {% call file(id ~ "-exposure", screen.exposure, "orange", 626, 480, 648, 414, line=100, size=42) %}
       {% for name in screen.open %}
@@ -99,7 +99,7 @@
       {% endif %}
       {% endfor %}
       {% endcall %}
-      {{ node(id ~ "-closed-client", "chat", "purple", 290, 600, screen.client, disc=200, w=388) }}
+      {{ node(id ~ "-closed-client", "llm", "purple", 290, 600, screen.client, disc=200, w=388) }}
       {{ robot(id ~ "-closed-robot", 1436, 430, 390, "table_full") }}
       {% for name in functions %}
       <div id="{{ id }}-function-{{ loop.index }}" class="scene">

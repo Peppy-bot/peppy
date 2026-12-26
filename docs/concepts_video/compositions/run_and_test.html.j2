@@ -1,5 +1,6 @@
 {# Work on one node with the usual tools, and test it with mocks of the other nodes. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, file, quiet_lines, floor, verdict, node, link, art, message with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, aside, file, quiet_lines, floor, verdict, node, link, art, message with context %}
 {% set languages = [[screen.rust, screen.rust_commands], [screen.python, screen.python_commands]] %}
 {% set neighbours = [["camera", "camera", "blue", 410], ["arm", "arm", "orange", 1510]] %}
 <template>
@@ -25,7 +26,6 @@
       width: 120px;
       height: 120px;
       color: var(--accent);
-      stroke-width: 1.4;
     }
     .{{ id }}-debugger {
       gap: 20px;
@@ -46,7 +46,7 @@
       {% endcall %}
       {{ node(id ~ "-alone-camera", "camera", "grey", 410, 610, screen.camera, disc=200) }}
       {{ node(id ~ "-alone-arm", "arm", "grey", 1510, 610, screen.arm, disc=200) }}
-      {{ node(id ~ "-alone-node", "program", "purple", 960, 610, screen.node, disc=220) }}
+      {{ node(id ~ "-alone-node", "brain", "purple", 960, 610, screen.node, disc=220) }}
     </div>
 
     <div id="{{ id }}-tools" class="scene">
@@ -68,12 +68,12 @@
       <div id="{{ id }}-editor" class="panel" style="left: 96px; top: 380px; width: 900px; height: 540px">
         {{ quiet_lines([260, 180, 300, 220, 280, 200, 240], x=40, y=60, step=62) }}
       </div>
-      <div id="{{ id }}-debugger" class="chip is-chosen {{ id }}-debugger" style="left: 516px; top: 780px; width: 380px; height: 96px">{{ icon("bug") }}<span>{{ screen.debugger }}</span></div>
+      <div id="{{ id }}-debugger" class="chip is-chosen {{ id }}-debugger" style="left: 516px; top: 780px; width: 380px; height: 96px">{{ icon("debugger") }}<span>{{ screen.debugger }}</span></div>
       {% call art() %}
       {{ link("standalone-link-1", "blue", "M1420 510C1200 510 1060 590 830 590") }}
       {{ link("standalone-link-2", "purple", "M830 610C1060 610 1200 770 1420 770") }}
       {% endcall %}
-      {{ node(id ~ "-standalone-node", "program", "purple", 706, 560, screen.node, disc=200, w=400) }}
+      {{ node(id ~ "-standalone-node", "brain", "purple", 706, 560, screen.node, disc=200, w=400) }}
       {{ node(id ~ "-standalone-camera", "camera", "blue", 1530, 480, screen.camera, disc=170) }}
       {{ node(id ~ "-standalone-arm", "arm", "orange", 1530, 770, screen.arm, disc=170) }}
     </div>
@@ -87,10 +87,10 @@
       {% endcall %}
       {{ message("input") }}
       {{ message("output") }}
-      {{ node(id ~ "-mocks-node", "program", "purple", 960, 530, screen.node, disc=220) }}
+      {{ node(id ~ "-mocks-node", "brain", "purple", 960, 530, screen.node, disc=220) }}
       {% for key, icon_name, colour, x in neighbours %}
-      {{ node(id ~ "-real-" ~ key, icon_name, colour, x, 530, screen[key], disc=200) }}
       {{ node(id ~ "-mock-" ~ key, icon_name, colour, x, 530, screen[key], disc=200, note=screen.mock, is_mock=true) }}
+      <div id="{{ id }}-real-{{ key }}" class="node is-{{ colour }}" data-layout="free" style="left: {{ x - 100 }}px; top: 430px; width: 200px; height: 200px; --disc: 200px"><div class="node-disc">{{ icon(icon_name) }}</div></div>
       <div id="{{ id }}-hardware-{{ loop.index }}" class="scene">
         <div class="chip" style="left: {{ x - 260 }}px; top: 836px; width: 420px; height: 92px; color: var(--text-2)">{{ screen.hardware[loop.index0] }}</div>
         {{ verdict(id ~ "-missing-" ~ loop.index, false, x + 168, 836, 92) }}
@@ -100,7 +100,7 @@
 
     <div id="{{ id }}-importance" class="scene">
       {{ headline(id ~ "-important-text", screen.important, wide=true) }}
-      {% for text, icon_name in [[screen.person, "user"], [screen.llm, "program"]] %}
+      {% for text, icon_name in [[screen.person, "person"], [screen.llm, "llm"]] %}
       <div id="{{ id }}-who-{{ loop.index }}" class="panel {{ id }}-importance" style="left: {{ 96 + loop.index0 * 888 }}px; top: 500px; width: 840px; height: 390px">
         <div data-layout="free">{{ icon(icon_name) }}</div>
         <div class="label is-wrapped" style="left: 48px; top: 212px; width: 740px; font-size: 54px">{{ text }}</div>
@@ -133,11 +133,12 @@
       M.scene(tl, `${ID}-mocks`, M.before(at.mocks), M.before(at.important));
       M.enter(tl, `${ID}-mocks-text`, at.mocks.start);
       M.enter(tl, `${ID}-mocks-floor`, at.mocks.start, { from: { y: 60 } });
-      M.pop(tl, [`${ID}-real-camera`, `${ID}-mocks-node`, `${ID}-real-arm`], at.mocks.start + 0.15, 0.12);
+      M.pop(tl, `${ID}-mocks-node`, at.mocks.start + 0.27);
       ["camera", "arm"].forEach(function (neighbour, index) {
         const time = M.within(at.mocks, 0.5) + index * 0.3;
+        M.pop(tl, [`${ID}-mock-${neighbour}`, `${ID}-real-${neighbour}`], at.mocks.start + 0.15 + index * 0.24);
         M.leave(tl, `${ID}-real-${neighbour}`, time);
-        M.pop(tl, `${ID}-mock-${neighbour}`, time);
+        M.enter(tl, `${ID}-mock-${neighbour} .node-note`, time, { from: { y: 12 } });
       });
       M.flow(tl, `${ID}-mocks-link-1`, at.one_test.start, at.important.start);
       M.send(tl, `${ID}-input`, [530, 530], [830, 530], M.within(at.one_test, 0.3), 0.8, 2);

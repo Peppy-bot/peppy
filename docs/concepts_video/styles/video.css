@@ -91,11 +91,7 @@ body {
 .icon {
   display: block;
   flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  fill: currentColor;
 }
 
 /* The bar at the top: the mark of Peppy and the chapters. */
@@ -396,8 +392,6 @@ body {
 }
 .prompt-text {
   position: absolute;
-  left: 88px;
-  top: 26px;
   font-size: var(--size);
   line-height: 52px;
   font-weight: 500;
@@ -414,7 +408,6 @@ body {
 .button .icon {
   width: 58%;
   height: 58%;
-  stroke-width: 2.4;
 }
 .button.is-ok {
   background: var(--ok);
@@ -474,9 +467,8 @@ body {
   background: var(--panel);
 }
 .node-disc .icon {
-  width: 54%;
-  height: 54%;
-  stroke-width: 1.5;
+  width: 58%;
+  height: 58%;
 }
 .node-name {
   position: absolute;

@@ -1,6 +1,7 @@
 {# One node with one function, then the three ways in which nodes exchange data. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, floor, node, link, art, message with context %}
-{% set icons = {"camera": "camera", "brain": "program", "arm": "arm"} %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, aside, floor, node, link, art, message with context %}
+{% set icons = {"camera": "camera", "brain": "brain", "arm": "arm"} %}
 {% set colours = {"camera": "blue", "brain": "purple", "arm": "orange"} %}
 <template>
   <style>
@@ -18,7 +19,6 @@
       width: 150px;
       height: 150px;
       color: var(--text-2);
-      stroke-width: 1.4;
     }
     .{{ id }}-need .icon {
       position: absolute;
@@ -27,7 +27,6 @@
       width: 180px;
       height: 180px;
       color: var(--accent);
-      stroke-width: 1.4;
     }
     .{{ id }}-bar {
       position: absolute;
@@ -92,16 +91,20 @@
       {{ headline(id ~ "-ways-text", screen.ways, wide=true) }}
       {% for need in screen.needs %}
       <div id="{{ id }}-way-{{ loop.index }}" class="panel {{ id }}-need" style="left: {{ 96 + loop.index0 * 592 }}px; top: 380px; width: 544px; height: 500px">
-        <div data-layout="free">{{ icon(["stream", "chat", "repeat"][loop.index0]) }}</div>
+        <div data-layout="free">{{ icon(["topic", "service", "action"][loop.index0]) }}</div>
         <div class="label is-centred" style="left: 0; top: 358px; width: 540px; font-size: 46px">{{ need }}</div>
       </div>
       {% endfor %}
     </div>
 
+    <div id="{{ id }}-exchange" class="scene">
+      {{ floor(id ~ "-exchange-floor", 96, 340, 1728, 500) }}
+      {{ node(id ~ "-asker", "brain", "purple", 440, 560, screen.nodes.brain, disc=210) }}
+    </div>
+
     <div id="{{ id }}-topic" class="scene">
       {{ headline(id ~ "-topic-why", screen.needs[0], wide=true) }}
       {{ headline(id ~ "-topic-text", screen.topic.name, wide=true) }}
-      {{ floor(id ~ "-topic-floor", 96, 340, 1728, 500) }}
       {% call art() %}
       {{ link("topic-link-1", "blue", "M520 580L1196 470") }}
       {{ link("topic-link-2", "blue", "M520 604L1196 700") }}
@@ -109,8 +112,8 @@
       {{ message("frame-1") }}
       {{ message("frame-2") }}
       {{ node(id ~ "-publisher", "camera", "blue", 400, 570, screen.nodes.camera, disc=210, note=screen.topic.from) }}
-      {{ node(id ~ "-subscriber-1", "program", "purple", 1290, 450, "", disc=150, w=150) }}
-      {{ node(id ~ "-subscriber-2", "record", "grey", 1290, 716, "", disc=150, w=150) }}
+      {{ node(id ~ "-subscriber-1", "brain", "purple", 1290, 450, "", disc=150, w=150) }}
+      {{ node(id ~ "-subscriber-2", "recorder", "grey", 1290, 716, "", disc=150, w=150) }}
       {% for name in [screen.nodes.brain, screen.nodes.recorder] %}
       <div id="{{ id }}-subscriber-name-{{ loop.index }}" class="label mono" style="left: 1390px; top: {{ 402 + loop.index0 * 266 }}px; font-size: 38px; font-weight: 600">{{ name }}<br /><span style="color: var(--text-2); font-weight: 500">{{ screen.topic.to }}</span></div>
       {% endfor %}
@@ -122,14 +125,13 @@
     <div id="{{ id }}-{{ key }}" class="scene">
       {{ headline(id ~ "-" ~ key ~ "-why", screen.needs[loop.index], wide=true) }}
       {{ headline(id ~ "-" ~ key ~ "-text", way.name, wide=true) }}
-      {{ floor(id ~ "-" ~ key ~ "-floor", 96, 340, 1728, 500) }}
       {% call art() %}
       {{ link(key ~ "-link-1", "purple", "M560 510H1355") }}
       {{ link(key ~ "-link-2", "blue" if key == "service" else "orange", "M1360 610H565") }}
       {% endcall %}
       {{ message(key ~ "-request") }}
       {{ message(key ~ "-reply") }}
-      {{ node(id ~ "-" ~ key ~ "-from", "program", "purple", 440, 560, screen.nodes.brain, disc=210, note=way.from) }}
+      <div id="{{ id }}-{{ key }}-from" class="node" style="left: 210px; top: 455px; width: 460px; height: 210px; --disc: 210px"><div class="node-note">{{ way.from }}</div></div>
       {{ node(id ~ "-" ~ key ~ "-to", "camera" if key == "service" else "arm", "blue" if key == "service" else "orange", 1480, 560, screen.nodes.camera if key == "service" else screen.nodes.arm, disc=210, note=way.to) }}
       {% if key == "action" %}
       <div id="{{ id }}-progress" class="panel" style="left: 640px; top: 636px; width: 640px; height: 148px">
@@ -183,8 +185,11 @@
       M.enter(tl, `${ID}-ways-text`, at.must_exchange.start);
       M.enter(tl, [1, 2, 3].map((way) => `${ID}-way-${way}`), at.must_exchange.start + 0.25, { from: { y: 90 }, stagger: 0.2 });
 
+      M.scene(tl, `${ID}-exchange`, M.before(at.topic_why), M.before(at.benefit));
+      M.enter(tl, `${ID}-exchange-floor`, at.topic_why.start, { from: { y: 60 } });
+      M.pop(tl, `${ID}-asker`, at.service_why.start + 0.2);
+
       M.scene(tl, `${ID}-topic`, M.before(at.topic_why), M.before(at.service_why));
-      M.enter(tl, `${ID}-topic-floor`, at.topic_why.start, { from: { y: 60 } });
       M.pop(tl, `${ID}-publisher`, at.topic_why.start + 0.2);
       M.enter(tl, `${ID}-topic-why`, at.topic_why.start);
       M.replace(tl, `${ID}-topic-why`, `${ID}-topic-text`, at.topic.start);
@@ -198,8 +203,8 @@
       M.enter(tl, `${ID}-topic-aside`, M.within(at.topic, 0.4));
 
       M.scene(tl, `${ID}-service`, M.before(at.service_why), M.before(at.action_why));
-      M.enter(tl, `${ID}-service-floor`, at.service_why.start, { from: { y: 60 } });
-      M.pop(tl, [`${ID}-service-from`, `${ID}-service-to`], at.service_why.start + 0.2, 0.2);
+      M.enter(tl, `${ID}-service-from`, at.service_why.start + 0.3);
+      M.pop(tl, `${ID}-service-to`, at.service_why.start + 0.4);
       M.enter(tl, `${ID}-service-why`, at.service_why.start);
       M.replace(tl, `${ID}-service-why`, `${ID}-service-text`, at.service.start);
       M.enter(tl, `${ID}-service-aside`, M.within(at.service, 0.3));
@@ -211,8 +216,8 @@
       M.send(tl, `${ID}-service-reply`, [1350, 610], [570, 610], replied + 0.1, 0.9);
 
       M.scene(tl, `${ID}-action`, M.before(at.action_why), M.before(at.benefit));
-      M.enter(tl, `${ID}-action-floor`, at.action_why.start, { from: { y: 60 } });
-      M.pop(tl, [`${ID}-action-from`, `${ID}-action-to`], at.action_why.start + 0.2, 0.2);
+      M.enter(tl, `${ID}-action-from`, at.action_why.start + 0.2);
+      M.pop(tl, `${ID}-action-to`, at.action_why.start + 0.4);
       M.enter(tl, `${ID}-action-why`, at.action_why.start);
       M.replace(tl, `${ID}-action-why`, `${ID}-action-text`, at.action.start);
       M.enter(tl, `${ID}-action-aside`, M.within(at.action, 0.1));

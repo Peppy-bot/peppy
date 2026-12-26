@@ -1,5 +1,6 @@
 {# One stack on the board of a robot and on a machine in the cloud. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, file, prompt, node, link, art, robot with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, aside, file, prompt, typed, node, link, art, robot with context %}
 {% set machines = [screen.robot, screen.cloud] %}
 {% set places = screen.place_command %}
 {% set place_command = places.start ~ " " ~ places.flag ~ " " ~ screen.robot.link ~ "@" ~ screen.robot.name ~ " " ~ places.flag ~ " " ~ screen.cloud.link ~ "@" ~ screen.cloud.name ~ " " ~ places.end %}
@@ -9,7 +10,7 @@
 {% if number == 1 %}
 {{ robot(id ~ "-" ~ key ~ "-robot", x, y, w, "table_full") }}
 {% else %}
-<div class="{{ id }}-server" data-layout="free" style="left: {{ x + w * 0.16 }}px; top: {{ y + w * 0.14 }}px; width: {{ w * 0.68 }}px; height: {{ w * 0.68 }}px">{{ icon("server") }}</div>
+<div class="{{ id }}-server" data-layout="free" style="left: {{ x + w * 0.16 }}px; top: {{ y + w * 0.14 }}px; width: {{ w * 0.68 }}px; height: {{ w * 0.68 }}px">{{ icon("server_large") }}</div>
 {% endif %}
 {% endmacro %}
 <template>
@@ -25,7 +26,6 @@
     .{{ id }}-server .icon {
       width: 100%;
       height: 100%;
-      stroke-width: 1.2;
     }
     .{{ id }}-placed {
       left: 48px;
@@ -56,8 +56,8 @@
       {% call art() %}
       <path id="{{ id }}-wish-link" class="link is-purple" d="M786 620H1090" />
       {% endcall %}
-      {{ node(id ~ "-small", "program", "purple", 700, 620, screen.robot.brain, disc=150, w=420) }}
-      {{ node(id ~ "-large", "program", "purple", 1214, 620, screen.cloud.brain, disc=230, w=420) }}
+      {{ node(id ~ "-small", "brain", "purple", 700, 620, screen.robot.brain, disc=150, w=420) }}
+      {{ node(id ~ "-large", "brain", "purple", 1214, 620, screen.cloud.brain, disc=230, w=420) }}
       {% for machine in machines %}
       <div id="{{ id }}-core-node-{{ loop.index }}" class="chip is-chosen mono" style="left: {{ 646 + loop.index0 * 888 }}px; top: 378px; width: 250px; height: 84px">{{ machine.name }}</div>
       {% endfor %}
@@ -67,7 +67,7 @@
       {{ headline(id ~ "-links-text", screen.links, wide=true) }}
       {% call file(id ~ "-launcher", screen.launcher, "orange", 96, 380, 1728, 530, line=112, size=48) %}
       {% for machine in machines %}
-      <div class="row is-ruled {{ id }}-placed" style="top: {{ 4 + loop.index0 * 204 }}px">{{ icon("program") }}<span>{{ machine.brain }}</span></div>
+      <div class="row is-ruled {{ id }}-placed" style="top: {{ 4 + loop.index0 * 204 }}px">{{ icon("brain") }}<span>{{ machine.brain }}</span></div>
       {% endfor %}
       {% endcall %}
       {% call art() %}
@@ -80,9 +80,13 @@
       {% endfor %}
     </div>
 
+    <div id="{{ id }}-terminal" class="scene">
+      {{ prompt(id ~ "-prompt", 96, 350, 1728) }}
+    </div>
+
     <div id="{{ id }}-join" class="scene">
       {{ headline(id ~ "-join-text", screen.join, wide=true) }}
-      {{ prompt(id ~ "-login", 96, 360, 1728, screen.login_command, size=46) }}
+      {{ typed(id ~ "-login", 186, 378, screen.login_command, 46) }}
       <div id="{{ id }}-project" class="scene">
         <div class="panel is-dotted" style="left: 96px; top: 500px; width: 1728px; height: 430px"></div>
         <div class="label is-quiet" style="left: 136px; top: 526px">{{ screen.project }}</div>
@@ -96,7 +100,7 @@
 
     <div id="{{ id }}-place" class="scene">
       {{ headline(id ~ "-place-text", screen.place, wide=true) }}
-      {{ prompt(id ~ "-place-command", 96, 350, 1728, place_command, size=34) }}
+      {{ typed(id ~ "-place-command", 186, 378, place_command, 34) }}
       {% for machine in machines %}
       {% set x = 96 + loop.index0 * 888 %}
       <div id="{{ id }}-placed-{{ loop.index }}" class="scene">
@@ -108,22 +112,22 @@
       {% call art() %}
       {{ link("across", "purple", "M786 690H1092") }}
       {% endcall %}
-      {{ node(id ~ "-placed-small", "program", "purple", 700, 690, screen.robot.brain, disc=150, w=420) }}
-      {{ node(id ~ "-placed-large", "program", "purple", 1214, 690, screen.cloud.brain, disc=220, w=420) }}
+      {{ node(id ~ "-placed-small", "brain", "purple", 700, 690, screen.robot.brain, disc=150, w=420) }}
+      {{ node(id ~ "-placed-large", "brain", "purple", 1214, 690, screen.cloud.brain, disc=220, w=420) }}
     </div>
 
     <div id="{{ id }}-local" class="scene">
       {{ headline(id ~ "-local-text", screen.local, wide=true) }}
-      {{ prompt(id ~ "-local-command", 96, 350, 1728, screen.local_command, size=46) }}
+      {{ typed(id ~ "-local-command", 186, 378, screen.local_command, 46) }}
       <div id="{{ id }}-workstation" class="scene">
         <div class="panel" style="left: 96px; top: 490px; width: 1728px; height: 360px"></div>
         <div class="label is-quiet" style="left: 136px; top: 516px">{{ screen.workstation }}</div>
-        <div class="{{ id }}-server" data-layout="free" style="left: 190px; top: 580px; width: 240px; height: 240px">{{ icon("laptop") }}</div>
+        <div class="{{ id }}-server" data-layout="free" style="left: 190px; top: 580px; width: 240px; height: 240px">{{ icon("workstation_large") }}</div>
         {% call art() %}
         {{ link("local-link", "purple", "M938 650H1358") }}
         {% endcall %}
-        {{ node(id ~ "-local-small", "program", "purple", 850, 650, screen.robot.brain, disc=150, w=420) }}
-        {{ node(id ~ "-local-large", "program", "purple", 1470, 650, screen.cloud.brain, disc=200, w=420) }}
+        {{ node(id ~ "-local-small", "brain", "purple", 850, 650, screen.robot.brain, disc=150, w=420) }}
+        {{ node(id ~ "-local-large", "brain", "purple", 1470, 650, screen.cloud.brain, disc=200, w=420) }}
       </div>
       {{ aside(id ~ "-local-aside", labels.ros2, screen.ros2) }}
     </div>
@@ -151,11 +155,13 @@
         M.pop(tl, `${ID}-link-${index + 1}`, M.within(at.links, share) + 0.2);
       });
 
+      M.scene(tl, `${ID}-terminal`, M.before(at.sign_in));
+      M.enter(tl, `${ID}-prompt`, at.sign_in.start + 0.1);
+
       M.scene(tl, `${ID}-join`, M.before(at.sign_in), M.before(at.place));
       M.enter(tl, `${ID}-join-text`, at.sign_in.start);
-      M.enter(tl, `${ID}-login`, at.sign_in.start + 0.1);
       M.type(tl, `${ID}-login`, M.within(at.sign_in, 0.3), 0.9);
-      M.press(tl, `${ID}-login`, M.within(at.sign_in, 0.3) + 1);
+      M.press(tl, `${ID}-prompt`, M.within(at.sign_in, 0.3) + 1);
       M.enter(tl, `${ID}-project`, at.enroll.start, { from: { y: 90 } });
       M.pop(tl, `${ID}-member-1`, M.within(at.sign_in, 0.1));
       M.pop(tl, `${ID}-member-2`, M.within(at.sign_in, 0.2));
@@ -163,9 +169,8 @@
 
       M.scene(tl, `${ID}-place`, M.before(at.place), M.before(at.local));
       M.enter(tl, `${ID}-place-text`, at.place.start);
-      M.enter(tl, `${ID}-place-command`, at.place.start + 0.1);
       M.type(tl, `${ID}-place-command`, M.within(at.place, 0.1), 1.6);
-      M.press(tl, `${ID}-place-command`, at.brains.start - 0.2);
+      M.press(tl, `${ID}-prompt`, at.brains.start - 0.2);
       [1, 2].forEach((machine) => M.enter(tl, `${ID}-placed-${machine}`, M.within(at.place, 0.35) + machine * 0.15, { from: { y: 90 } }));
       M.pop(tl, `${ID}-placed-large`, M.within(at.brains, 0.1));
       M.pop(tl, `${ID}-placed-small`, M.within(at.brains, 0.5));
@@ -173,9 +178,8 @@
 
       M.scene(tl, `${ID}-local`, M.before(at.local));
       M.enter(tl, `${ID}-local-text`, at.local.start);
-      M.enter(tl, `${ID}-local-command`, at.local.start + 0.1);
       M.type(tl, `${ID}-local-command`, M.within(at.local, 0.15), 1.0);
-      M.press(tl, `${ID}-local-command`, M.within(at.local, 0.15) + 1.1);
+      M.press(tl, `${ID}-prompt`, M.within(at.local, 0.15) + 1.1);
       M.enter(tl, `${ID}-workstation`, M.within(at.local, 0.5), { from: { y: 90 } });
       M.flow(tl, `${ID}-local-link`, M.within(at.local, 0.8), DURATION);
       M.enter(tl, `${ID}-local-aside`, M.within(at.local, 0.9));

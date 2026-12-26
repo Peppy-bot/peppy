@@ -1,5 +1,6 @@
 {# One file declares a node, and the typed code comes from it. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, file, quiet_lines, steps, prompt, verdict, link, art with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, file, quiet_lines, steps, prompt, verdict, link, art with context %}
 {% set part_names = screen.file_parts %}
 {% set parts = [part_names.identity, part_names.interfaces, part_names.parameters, part_names.commands] %}
 {# The place of each part before the file, and the lines of the file that hold it: the first one and the last one. #}
@@ -35,10 +36,13 @@
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
     {% call stage(chapter) %}
+    <div id="{{ id }}-declares" class="scene">
+      {{ headline(id ~ "-one-file-text", screen.one_file, wide=true) }}
+    </div>
+
     <div id="{{ id }}-places" class="scene">
       {{ headline(id ~ "-parts-text", screen.parts, wide=true) }}
       {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
-      {{ headline(id ~ "-one-file-text", screen.one_file, wide=true) }}
       {% call file(id ~ "-one-file", screen.file_name, "orange", 660, 370, 600, 548) %}{% endcall %}
       <div id="{{ id }}-disagree" class="scene">
         {% call art() %}
@@ -49,12 +53,11 @@
         {{ verdict(id ~ "-disagree-mark", false, 900, 580, 120) }}
       </div>
       {% for part in parts %}
-      <div id="{{ id }}-part-{{ loop.index }}" class="chip {{ id }}-part" data-layout="over" style="left: {{ corners[loop.index0][0] }}px; top: {{ corners[loop.index0][1] }}px">{{ icon(["file", "stream", "program", "prompt"][loop.index0]) }}<span>{{ part }}</span></div>
+      <div id="{{ id }}-part-{{ loop.index }}" class="chip {{ id }}-part" data-layout="over" style="left: {{ corners[loop.index0][0] }}px; top: {{ corners[loop.index0][1] }}px">{{ icon(["name", "interfaces", "parameters", "commands"][loop.index0]) }}<span>{{ part }}</span></div>
       {% endfor %}
     </div>
 
     <div id="{{ id }}-content" class="scene">
-      {{ headline(id ~ "-content-text", screen.one_file, wide=true) }}
       {% call file(id ~ "-content-file", screen.file_name, "orange", 96, 326, 1090, 626, line=64, size=30) %}
       {% for first, last in lines %}
       <div id="{{ id }}-mark-{{ loop.index }}" class="{{ id }}-mark" data-layout="free" style="top: {{ 12 + first * 30 }}px; height: {{ (last - first + 1) * 30 - 4 }}px"></div>
@@ -97,6 +100,7 @@
       {{ start_timeline() }}
       const PARTS = [1, 2, 3, 4];
       const CORNERS = {{ corners | tojson }};
+      M.scene(tl, `${ID}-declares`, at.one_file.start, M.before(at.sync));
       M.scene(tl, `${ID}-places`, 0, M.before(at.file_parts));
       M.enter(tl, `${ID}-parts-text`, at.problem.start);
       M.replace(tl, `${ID}-parts-text`, `${ID}-problem-text`, at.problem_cost.start);

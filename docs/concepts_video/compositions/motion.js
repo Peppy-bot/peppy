@@ -65,13 +65,16 @@ window.Motion = (function () {
   }
 
   /* Show the picture `before` until a clip starts, and the picture `after` when
-     the clip ends. Each picture shows during one frame of the clip, so no frame
-     is empty. */
-  function clip(tl, before, after, start, end) {
-    if (before) tl.set(before, { opacity: 0 }, start + FRAME_SECONDS);
+     the clip ends. The shadow of the robot is translucent: with a picture and
+     the clip in one frame, it shows two times and is darker for that frame.
+     Each change is thus between two frames of the video, where no rounding of
+     a time puts it in another frame than the start or the end of the clip. */
+  function clip(tl, before, after, start, seconds) {
+    const change = (time) => (Math.round(time / FRAME_SECONDS) - 0.25) * FRAME_SECONDS;
+    if (before) tl.set(before, { opacity: 0 }, change(start));
     if (!after) return;
     gsap.set(after, { opacity: 0 });
-    tl.set(after, { opacity: 1 }, end - FRAME_SECONDS);
+    tl.set(after, { opacity: 1 }, change(start + seconds));
   }
 
   /* Type the text of a prompt, one letter at a time. */

@@ -1,5 +1,6 @@
 {# A contract declares one job, so a part changes and the other nodes stay the same. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, title, aside, file, floor, verdict, node, link, art with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, title, aside, file, floor, verdict, node, link, art with context %}
 {% set types = [screen.vla, screen.wam, screen.vlm] %}
 {% set used = [screen.used.sensors, screen.used.geometry, screen.used.arm] %}
 <template>
@@ -51,29 +52,31 @@
       {% endcall %}
       {{ node(id ~ "-part-1", "camera", "blue", 420, 610, screen.parts[0], disc=220) }}
       {{ node(id ~ "-part-2", "camera", "orange", 420, 610, screen.parts[1], disc=220) }}
-      {{ node(id ~ "-dependent-1", "program", "purple", 1230, 480, "", disc=160, w=160) }}
-      {{ node(id ~ "-dependent-2", "cube", "purple", 1230, 780, "", disc=160, w=160) }}
+      {{ node(id ~ "-dependent-1", "brain", "purple", 1230, 480, "", disc=160, w=160) }}
+      {{ node(id ~ "-dependent-2", "node", "purple", 1230, 780, "", disc=160, w=160) }}
       {% for name, y in [[screen.brain, 454], [screen.used.geometry.name, 754]] %}
       <div id="{{ id }}-dependent-name-{{ loop.index }}" class="label mono" style="left: 1350px; top: {{ y }}px; font-weight: 600">{{ name }}</div>
       {{ verdict(id ~ "-broken-" ~ loop.index, false, 800, y - 20 + (70 if loop.first else -60), 88) }}
       {% endfor %}
     </div>
 
-    <div id="{{ id }}-contract" class="scene">
+    <div id="{{ id }}-declares" class="scene">
       {{ headline(id ~ "-contract-text", screen.contract_title, wide=true) }}
+    </div>
+
+    <div id="{{ id }}-contract" class="scene">
       {% call file(id ~ "-document", screen.contract, "orange", 96, 380, 800, 460, line=112, size=48) %}
       {% for item in screen.contract_items %}
-      <div id="{{ id }}-item-{{ loop.index }}" class="row {{ id }}-item" style="top: {{ 4 + loop.index0 * 112 }}px">{{ icon(["stream", "chat", "repeat"][loop.index0]) }}<span>{{ item }}</span></div>
+      <div id="{{ id }}-item-{{ loop.index }}" class="row {{ id }}-item" style="top: {{ 4 + loop.index0 * 112 }}px">{{ icon(["topic", "service", "action"][loop.index0]) }}<span>{{ item }}</span></div>
       {% endfor %}
       {% endcall %}
       {% call art() %}
       {{ link("implements", "orange", "M1290 600H912") }}
       {% endcall %}
-      {{ node(id ~ "-implementer", "program", "purple", 1430, 600, screen.implements, disc=250, w=640) }}
+      {{ node(id ~ "-implementer", "brain", "purple", 1430, 600, screen.implements, disc=250, w=640) }}
     </div>
 
     <div id="{{ id }}-job" class="scene">
-      {{ headline(id ~ "-job-text", screen.contract_title, wide=true) }}
       {{ floor(id ~ "-job-floor", 96, 380, 1728, 480) }}
       {% call art() %}
       {{ link("task-link", "purple", "M476 620H652") }}
@@ -112,7 +115,7 @@
       {{ link("binds-" ~ loop.index, "orange", "M1004 " ~ y ~ "H1096") }}
       {% endfor %}
       {% endcall %}
-      {{ node(id ~ "-brain", "program", "purple", 280, 580, screen.brain, disc=220, w=360) }}
+      {{ node(id ~ "-brain", "brain", "purple", 280, 580, screen.brain, disc=220, w=360) }}
       {% for contract in used %}
       {% set row = loop.index %}
       {% set y = [425, 595, 765][loop.index0] %}
@@ -140,8 +143,10 @@
       M.enter(tl, `${ID}-part-2`, M.within(at.problem_cost, 0.5), { from: { x: -120 } });
       M.pop(tl, [`${ID}-broken-1`, `${ID}-broken-2`], M.within(at.problem_cost, 0.72), 0.2);
 
-      M.scene(tl, `${ID}-contract`, M.before(at.contract), M.before(at.brain_job));
+      M.scene(tl, `${ID}-declares`, M.before(at.contract), M.before(at.types));
       M.enter(tl, `${ID}-contract-text`, at.contract.start);
+
+      M.scene(tl, `${ID}-contract`, M.before(at.contract), M.before(at.brain_job));
       M.enter(tl, `${ID}-document`, at.contract.start + 0.15, { from: { y: 90 } });
       [0.62, 0.74, 0.88].forEach((share, index) => M.enter(tl, `${ID}-item-${index + 1}`, M.within(at.contract, share), { from: { x: -40 } }));
       M.pop(tl, `${ID}-implementer`, M.within(at.implements, 0.05));

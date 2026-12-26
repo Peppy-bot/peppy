@@ -29,7 +29,9 @@ The command writes these files into `build/`:
 | `concepts_video.en.srt` | The captions. Upload them with the video |
 | `concepts_video.chapters.txt` | One chapter for each segment. Paste it into the description of the video on YouTube, which makes the chapters from it |
 
-When a machine has a working GPU, the build uses it for Chrome rendering and hardware H.264 encoding; on a machine with no GPU, it falls back automatically to the software renderer of Chrome and `libx264`. Pass `--cpu` to force software rendering and CPU encoding. It scales the count of render workers to the processors and memory of the machine so the render uses all available processors.
+When a machine has a working GPU, the build uses it for Chrome rendering and hardware H.264 encoding; on a machine with no GPU, it falls back automatically to the software renderer of Chrome and `libx264`. Pass `--cpu` to force software rendering and CPU encoding. It scales the count of render workers to the processors and memory of the machine so the render uses all available processors. Each worker draws frames that follow each other, because two browsers draw a letter with small differences, which blink when the workers take turns.
+
+Build the video that you upload with `pixi run build --cpu`. A GPU draws the colours of a fade with larger rounding errors than the software renderer, so a colour goes back and forth during the fade.
 
 Upload the video to the channel of Peppy, in [YouTube Studio](https://studio.youtube.com/channel/UCQzSqGbMBfHIKmuYo1KMAKw). Upload the captions with it: YouTube also makes captions from the voice with speech recognition, and these captions spell some names wrongly, for example Peppy. In the step "Video elements" of the upload, select "Add subtitles", then "Upload file" and "With timing", and select `build/concepts_video.en.srt`. The text of each caption comes from the transcript, and its time comes from the voice of its sentence, so the captions need no speech recognition.
 
@@ -54,7 +56,7 @@ To look at a change sooner, `pixi run build --preview` renders a preview: a file
 | `transcript.toml` | The transcript: the only source of the voice, of the captions and of each text that the video shows |
 | `voice_durations.json` | The duration of the voice of each sentence. The build writes it |
 | `upload.json` | The video on YouTube, and the hash of the content of the transcript that it shows. `pixi run record-upload` writes it |
-| `compositions/` | The composition of each segment, the composition of the splash screen (`splash.html.j2`) and the root composition, as Jinja templates, with the parts that they share (`_parts.html.j2`) and the animation functions (`motion.js`) |
+| `compositions/` | The composition of each segment, the composition of the splash screen (`splash.html.j2`) and the root composition, as Jinja templates, with the parts that they share (`_parts.html.j2`), the icons (`_icons.html.j2`) and the animation functions (`motion.js`) |
 | `styles/` | The look that all the compositions share |
 | `assets/` | The fonts, the pictures, and the clips of the robot (`assets/openarm/`), each with its licence |
 | `footage.json` | The list of the footage: the name, the SHA-256 and the key of each file |
@@ -136,6 +138,7 @@ The video has the look of [peppy.bot](https://peppy.bot): its light page, its th
 - Dashes that move show what goes from one part to another, and an orange square on a link is one message.
 - A file is a panel with its name in a band. A command is in a prompt, which types it.
 - The robot is on an orange deck when it is real, and on a deck of dashed lines when it is simulated.
+- An icon has even lines and a light tint of its own colour. An icon with `_large` in its name has thinner lines, for a large size. One thing has one icon in all the compositions, and the icon has the name of that thing. The icons are [Phosphor](https://phosphoricons.com) icons in the duotone style, and the three robots are drawings of this project in the same style.
 
 `_parts.html.j2` draws these parts, and `Motion` (`motion.js`) moves them. Each composition puts its scenes in `stage`, which draws the eyebrow and the two bars, and starts its script with `start_timeline`. In the first chapter of an act, these two parts also give the scene that opens the act.
 
@@ -196,6 +199,8 @@ The command opens each composition, or the one that it names, in the pinned Chro
 - A part comes in and goes out again before the viewer can see it: it is at rest for less than 1.5 seconds. A part is at rest in a frame when it shows and is the same in the next frame.
 - A text goes out before the viewer can read it: it is at rest for less than 0.28 seconds for each of its words, which is the pace of the voice.
 - Two parts overlap while the two show, at rest or in motion, as a scene that comes in over the scene before it.
+- A part goes out, and the same thing comes back at its place in less than 0.75 seconds, so it blinks. A headline, a panel or a node that two scenes show at one place needs a scene of its own, which stays during the two.
+- A robot shows no picture or two pictures in one frame, where a clip takes the place of a still. The shadow of the robot lets the page through, so two pictures give a darker shadow, which blinks.
 
 Run the command after each change of a composition and after each change of the voice, because the times of a composition come from the voice. The check does not read the speed of a part: look at the video of the segment for that.
 

@@ -1,10 +1,10 @@
 {# One launcher runs a simulation or the real robot: each part that can change is an axis. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, file, prompt, verdict, robot, still, clip with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, file, prompt, verdict, robot, still, clip with context %}
 {% set axes = [screen.axes.robot, screen.axes.brain, screen.axes.recorder] %}
-{% set axis_icons = ["arm", "program", "record"] %}
+{% set axis_icons = ["arm", "brain", "recorder"] %}
 {% set wish_clip = at.wish.start + 0.4 %}
-{% set wish_seconds = at.axes.start - wish_clip %}
-{% set wish_rate = 6 / wish_seconds if wish_seconds < 6 else 1 %}
+{% set wish_seconds = [at.axes.start - wish_clip, 6] | min %}
 {% set simulated_clip = at.no_robot.start + 0.3 %}
 {% set real_clip = at.later.start + 0.3 %}
 {% set run_seconds = 4.6 %}
@@ -42,7 +42,7 @@
       {{ robot(id ~ "-real", 1010, 150, 800, "table_full") }}
       {{ verdict(id ~ "-damage-mark", false, 1600, 260, 130) }}
       {% call robot(id ~ "-simulated", 1010, 150, 800, "table_full", is_real=false) %}
-      {{ clip(id ~ "-wish-clip", "clear", wish_clip, [wish_seconds, 6] | min, wish_rate) }}
+      {{ clip(id ~ "-wish-clip", "clear", wish_clip, wish_seconds) }}
       {{ still(id ~ "-wish-after", "table_clear") }}
       {% endcall %}
     </div>
@@ -71,7 +71,7 @@
         <div class="label" style="left: 136px; top: 520px; font-size: 48px; font-weight: 600">{{ screen.simulation }}</div>
         <div id="{{ id }}-running-1" class="{{ id }}-running" data-layout="free" style="left: 96px"></div>
         {% call robot(id ~ "-run-simulated", 440, 498, 440, "table_full", is_real=false) %}
-        {{ clip(id ~ "-run-simulated-clip", "clear", simulated_clip, run_seconds, 6 / run_seconds) }}
+        {{ clip(id ~ "-run-simulated-clip", "clear", simulated_clip, run_seconds) }}
         {{ still(id ~ "-run-simulated-after", "table_clear") }}
         {% endcall %}
       </div>
@@ -80,7 +80,7 @@
         <div class="label" style="left: 1024px; top: 520px; font-size: 48px; font-weight: 600">{{ screen.real_robot }}</div>
         <div id="{{ id }}-running-2" class="{{ id }}-running" data-layout="free" style="left: 984px"></div>
         {% call robot(id ~ "-run-real", 1328, 498, 440, "table_full") %}
-        {{ clip(id ~ "-run-real-clip", "clear", real_clip, run_seconds, 6 / run_seconds) }}
+        {{ clip(id ~ "-run-real-clip", "clear", real_clip, run_seconds) }}
         {{ still(id ~ "-run-real-after", "table_clear") }}
         {% endcall %}
       </div>
@@ -97,7 +97,7 @@
       [`${ID}-real`, `${ID}-damage-mark`].forEach((part) => M.leave(tl, part, at.wish.start));
       M.replace(tl, `${ID}-problem-text`, `${ID}-wish-text`, at.wish.start);
       M.enter(tl, `${ID}-simulated`, at.wish.start, { from: { y: 60 } });
-      M.clip(tl, `${ID}-simulated-picture`, `${ID}-wish-after`, {{ wish_clip }}, {{ wish_clip + ([wish_seconds, 6] | min) }});
+      M.clip(tl, `${ID}-simulated-picture`, `${ID}-wish-after`, {{ wish_clip }}, {{ wish_seconds }});
 
       M.scene(tl, `${ID}-axes`, M.before(at.axes), M.before(at.select));
       M.enter(tl, `${ID}-axes-text`, at.axes.start);
@@ -118,11 +118,11 @@
       M.press(tl, `${ID}-command`, at.no_robot.start);
       M.enter(tl, [`${ID}-run-1`, `${ID}-run-2`], M.within(at.select, 0.4), { from: { y: 90 }, stagger: 0.2 });
       M.enter(tl, `${ID}-running-1`, at.no_robot.start, { from: {} });
-      M.clip(tl, `${ID}-run-simulated-picture`, `${ID}-run-simulated-after`, {{ simulated_clip }}, {{ simulated_clip + run_seconds }});
+      M.clip(tl, `${ID}-run-simulated-picture`, `${ID}-run-simulated-after`, {{ simulated_clip }}, {{ run_seconds }});
       M.replace(tl, `${ID}-select-text`, `${ID}-later-text`, at.later.start);
       M.press(tl, `${ID}-command`, at.later.start);
       M.replace(tl, `${ID}-running-1`, `${ID}-running-2`, at.later.start, { from: {} });
-      M.clip(tl, `${ID}-run-real-picture`, `${ID}-run-real-after`, {{ real_clip }}, {{ real_clip + run_seconds }});
+      M.clip(tl, `${ID}-run-real-picture`, `${ID}-run-real-after`, {{ real_clip }}, {{ run_seconds }});
 
       window.__timelines["{{ id }}"] = tl;
     })();

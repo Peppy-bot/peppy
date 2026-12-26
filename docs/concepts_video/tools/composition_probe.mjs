@@ -6,7 +6,8 @@ export const FRAME_SECONDS = 1 / 30;
 
 /* The parts that the stage of the composition shows. This function runs in
    the page. A box is an element with a border or a fill, or a picture. A text
-   has the number of its words. `data-layout="free"` takes an element and what
+   has the number of its words. The look of a part is the same for two parts
+   that show the same thing. `data-layout="free"` takes an element and what
    it holds out of the result, and `data-layout="over"` marks them as parts
    that are over other parts on purpose. */
 export function readParts(id) {
@@ -36,12 +37,15 @@ export function readParts(id) {
     if (opacity < 0.05 || layout === "free") return;
     const rect = element.getBoundingClientRect();
     const borders = SIDES.map((side) => (alphaOf(style["border" + side + "Color"]) > 0.05 ? parseFloat(style["border" + side + "Width"]) : 0));
-    const record = (kind, box, border, words) =>
-      parts.push({ name: nameOf(element), kind, left: box.left, top: box.top, right: box.right, bottom: box.bottom, border, path, isOver: layout === "over", opacity, words: words || 0 });
+    const record = (kind, box, border, look, words) =>
+      parts.push({ name: nameOf(element), kind, left: box.left, top: box.top, right: box.right, bottom: box.bottom, border, path, isOver: layout === "over", opacity, look, words: words || 0 });
     // A border on one side only is a line between two parts, and not a box.
     const hasBorder = borders.every((width) => width > 0);
     const hasFill = alphaOf(style.backgroundColor) > 0.05 || style.backgroundImage !== "none";
-    if (rect.width > 0 && rect.height > 0 && (hasBorder || hasFill || element.tagName === "IMG")) record("box", rect, borders);
+    if (rect.width > 0 && rect.height > 0 && (hasBorder || hasFill || element.tagName === "IMG")) {
+      const inside = element.innerHTML.replace(/ (id|style)="[^"]*"/g, "");
+      record("box", rect, borders, [style.borderColor, style.borderStyle, style.background, element.getAttribute("src"), inside].join(" "));
+    }
     const lines = [];
     element.childNodes.forEach(function (child) {
       if (child.nodeType !== Node.TEXT_NODE || child.textContent.trim() === "") return;
@@ -61,6 +65,7 @@ export function readParts(id) {
           bottom: Math.max(...lines.map((line) => line.bottom - line.height * LETTERS_BOTTOM_SHARE)),
         },
         [0, 0, 0, 0],
+        [style.color, element.innerText].join(" "),
         // The words of the text, with the words of the names that it holds.
         element.innerText.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length,
       );

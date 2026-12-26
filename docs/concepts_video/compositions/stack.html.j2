@@ -1,6 +1,7 @@
 {# The daemon starts the nodes and keeps them in operation, and the node stack is their graph. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, aside, floor, prompt, verdict, node, link, art with context %}
-{% set icons = {"camera": "camera", "arm": "arm", "brain": "program"} %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, aside, floor, prompt, verdict, node, link, art with context %}
+{% set icons = {"camera": "camera", "arm": "arm", "brain": "brain"} %}
 {% set colours = {"camera": "blue", "arm": "orange", "brain": "purple"} %}
 {% set places = {"camera": [520, 480], "arm": [520, 770], "brain": [1392, 610]} %}
 <template>
@@ -35,9 +36,12 @@
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
     {% call stage(chapter) %}
+    <div id="{{ id }}-ground" class="scene">
+      {{ floor(id ~ "-floor", 96, 350, 1728, 590) }}
+    </div>
+
     <div id="{{ id }}-off" class="scene">
       {{ headline(id ~ "-problem-text", screen.problem, wide=true) }}
-      {{ floor(id ~ "-off-floor", 96, 360, 1728, 570) }}
       {% for name in icons %}
       {{ node(id ~ "-off-" ~ name, icons[name], "grey", 410 + loop.index0 * 550, 610, screen.nodes[name], disc=210) }}
       {% endfor %}
@@ -45,7 +49,6 @@
 
     <div id="{{ id }}-machine" class="scene">
       {{ headline(id ~ "-daemon-text", screen.daemon_title, wide=true) }}
-      {{ floor(id ~ "-machine-floor", 96, 350, 1728, 590) }}
       <div class="label is-quiet" style="left: 136px; top: 374px">{{ screen.machine }}</div>
       {% call art() %}
       {% for name in screen.instances %}
@@ -53,7 +56,7 @@
       {{ link("starts-" ~ loop.index, "grey", "M640 645C880 645 900 " ~ y ~ " 1110 " ~ y) }}
       {% endfor %}
       {% endcall %}
-      <div id="{{ id }}-daemon" class="chip is-chosen {{ id }}-daemon" style="left: 216px; top: 565px; width: 410px; height: 160px">{{ icon("server") }}<span>{{ screen.daemon }}</span></div>
+      <div id="{{ id }}-daemon" class="chip is-chosen {{ id }}-daemon" style="left: 216px; top: 565px; width: 410px; height: 160px">{{ icon("daemon") }}<span>{{ screen.daemon }}</span></div>
       {% for name in screen.instances %}
       {% set y = [460, 645, 830][loop.index0] %}
       {% set is_arm = loop.last %}
@@ -70,7 +73,6 @@
 
     <div id="{{ id }}-graph" class="scene">
       {{ headline(id ~ "-graph-text", screen.graph, wide=true) }}
-      {{ floor(id ~ "-graph-floor", 96, 350, 1728, 590) }}
       {% call art() %}
       {{ link("graph-link-1", "blue", "M625 480C920 480 1020 560 1280 590") }}
       {{ link("graph-link-2", "purple", "M1280 640C1020 670 920 770 630 770") }}
@@ -90,7 +92,7 @@
       {{ link("check-good", "blue", "M1270 474L650 528") }}
       <path id="{{ id }}-check-wrong" class="link" style="--side: var(--danger)" d="M1270 676L650 578" />
       {% endcall %}
-      {{ node(id ~ "-new-node", "program", "purple", 530, 545, screen.new_node, disc=210, w=400) }}
+      {{ node(id ~ "-new-node", "brain", "purple", 530, 545, screen.new_node, disc=210, w=400) }}
       {{ node(id ~ "-check-camera", "camera", "blue", 1360, 464, "", disc=140, w=140) }}
       {{ node(id ~ "-check-arm", "arm", "orange", 1360, 686, "", disc=140, w=140) }}
       {% for name, y in [[screen.nodes.camera, 438], [screen.nodes.arm, 660]] %}
@@ -123,9 +125,11 @@
   <script>
     (function () {
       {{ start_timeline() }}
+      M.scene(tl, `${ID}-ground`, M.before(at.problem), M.before(at.check));
+      M.enter(tl, `${ID}-floor`, at.problem.start, { from: { y: 60 } });
+
       M.scene(tl, `${ID}-off`, M.before(at.problem), M.before(at.daemon));
       M.enter(tl, `${ID}-problem-text`, at.problem.start);
-      M.enter(tl, `${ID}-off-floor`, at.problem.start, { from: { y: 60 } });
       M.pop(tl, ["camera", "arm", "brain"].map((name) => `${ID}-off-${name}`), at.problem.start + 0.2, 0.15);
 
       M.scene(tl, `${ID}-machine`, M.before(at.daemon), M.before(at.one_graph));
@@ -143,7 +147,6 @@
 
       M.scene(tl, `${ID}-graph`, M.before(at.one_graph), M.before(at.check));
       M.enter(tl, `${ID}-graph-text`, at.one_graph.start);
-      M.enter(tl, `${ID}-graph-floor`, at.one_graph.start, { from: { y: 60 } });
       M.pop(tl, ["camera", "arm", "brain"].map((name) => `${ID}-graph-${name}`), at.one_graph.start + 0.2, 0.15);
       [1, 2].forEach((link) => M.flow(tl, `${ID}-graph-link-${link}`, M.within(at.one_graph, 0.45), at.check.start));
       [0, 0.2, 0.4].forEach((share, index) => M.pop(tl, `${ID}-order-${index + 1}`, M.within(at.order, share)));

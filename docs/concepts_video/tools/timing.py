@@ -30,6 +30,10 @@ def frames_up(seconds: float) -> int:
     return math.ceil(round(seconds * FRAMES_PER_SECOND, 6))
 
 
+def nearest_frame(seconds: float) -> int:
+    return round(seconds * FRAMES_PER_SECOND)
+
+
 def seconds_of(frames: int) -> float:
     return round(frames / FRAMES_PER_SECOND, 4)
 

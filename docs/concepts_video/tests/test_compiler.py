@@ -190,6 +190,15 @@ def test_a_composition_that_ends_before_its_clip_is_refused() -> None:
         render(3.4)
 
 
+def test_a_clip_starts_and_ends_on_a_frame_of_the_timeline() -> None:
+    environment = compiler._environment(transcript_of_two_acts(), ())
+    template = environment.from_string('{% from "_parts.html.j2" import clip %}{{ clip("robot", "clear", 42.3667, 4.615) }}')
+
+    rendered = template.render()
+
+    assert 'data-start="42.366667" data-duration="4.6"' in rendered
+
+
 def test_compiled_compositions_have_no_blank_lines(transcript: Transcript, tmp_path: Path) -> None:
     compiled_root(transcript, tmp_path / "project")
 

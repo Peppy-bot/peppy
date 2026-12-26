@@ -1,7 +1,8 @@
 {# What each part of the video gives, then the two commands of a first run. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, title, prompt, robot, still, clip with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, title, prompt, robot, still, clip with context %}
 {% set final_clip = at.simple.start + 0.4 %}
-{% set final_rate = 1.2 %}
+{% set final_seconds = 5 %}
 <template>
   <style>
     #root {
@@ -17,7 +18,6 @@
       width: 46px;
       height: 46px;
       color: var(--ok);
-      stroke-width: 2.6;
     }
   </style>
   <div id="root" data-composition-id="{{ id }}" data-width="1920" data-height="1080">
@@ -43,7 +43,7 @@
       {{ prompt(id ~ "-install", 96, 520, 972, screen.install_command, size=28) }}
       {{ prompt(id ~ "-launch", 96, 660, 972, screen.launch_command, size=28) }}
       {% call robot(id ~ "-robot", 1100, 220, 720, "table_full") %}
-      {{ clip(id ~ "-robot-clip", "clear", final_clip, 6 / final_rate, final_rate) }}
+      {{ clip(id ~ "-robot-clip", "clear", final_clip, final_seconds) }}
       {{ still(id ~ "-robot-after", "table_clear") }}
       {% endcall %}
     </div>
@@ -67,7 +67,7 @@
       M.scene(tl, `${ID}-start`, M.before(at.simple));
       M.enter(tl, `${ID}-simple-text`, at.simple.start, { from: { y: 60 } });
       M.enter(tl, `${ID}-robot`, at.simple.start, { from: { y: 60 }, duration: 0.9 });
-      M.clip(tl, `${ID}-robot-picture`, `${ID}-robot-after`, {{ final_clip }}, {{ final_clip + 6 / final_rate }});
+      M.clip(tl, `${ID}-robot-picture`, `${ID}-robot-after`, {{ final_clip }}, {{ final_seconds }});
       [["install", 0.05], ["launch", 0.52]].forEach(function ([command, share]) {
         const time = M.within(at.simple, share);
         M.enter(tl, `${ID}-${command}`, time);

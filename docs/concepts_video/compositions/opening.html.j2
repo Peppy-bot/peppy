@@ -1,8 +1,9 @@
 {# What the video explains, why a robot needs a framework, and the three parts of the video. #}
-{% from "_parts.html.j2" import icon, stage, start_timeline, headline, title, floor, verdict, node, link, art, robot, still, clip with context %}
+{% from "_icons.html.j2" import icon %}
+{% from "_parts.html.j2" import stage, start_timeline, headline, title, floor, verdict, node, link, art, robot, still, clip with context %}
 {% set welcome_clip = 0.4 %}
 {% set peppy_clip = at.peppy.start + 0.5 %}
-{% set peppy_rate = 1.3 %}
+{% set peppy_seconds = 4.6 %}
 {% set columns = [96, 688, 1280] %}
 <template>
   <style>
@@ -17,6 +18,11 @@
       height: 170px;
       border: 4px dashed var(--border-strong);
       border-radius: 50%;
+    }
+    .{{ id }}-need .row .icon {
+      width: 64px;
+      height: 64px;
+      color: var(--accent);
     }
     .{{ id }}-ground {
       display: flex;
@@ -55,7 +61,7 @@
       {{ link("why-link-2", "purple", "M1387 640H1543") }}
       {% endcall %}
       {{ node(id ~ "-camera", "camera", "blue", 945, 640, screen.programs.camera, w=340) }}
-      {{ node(id ~ "-brain", "program", "purple", 1292, 640, screen.programs.brain, w=340) }}
+      {{ node(id ~ "-brain", "brain", "purple", 1292, 640, screen.programs.brain, w=340) }}
       {{ node(id ~ "-arm", "arm", "orange", 1639, 640, screen.programs.arm, w=340) }}
     </div>
 
@@ -63,8 +69,8 @@
       {{ headline(id ~ "-needs-text", screen.together, wide=true) }}
       {% for need in screen.needs %}
       {% set x, y = [96, 984][loop.index0 % 2], [360, 556][loop.index0 // 2] %}
-      <div id="{{ id }}-need-{{ loop.index }}" class="panel" style="left: {{ x }}px; top: {{ y }}px; width: 840px; height: 164px">
-        <div class="row" style="left: 44px; top: 0; height: 160px; font-size: 52px">{{ icon(["link", "stream", "program", "repeat"][loop.index0]) }}<span>{{ need }}</span></div>
+      <div id="{{ id }}-need-{{ loop.index }}" class="panel {{ id }}-need" style="left: {{ x }}px; top: {{ y }}px; width: 840px; height: 164px">
+        <div class="row" style="left: 44px; top: 0; height: 160px; font-size: 52px">{{ icon(["find", "exchange", "order", "operation"][loop.index0]) }}<span>{{ need }}</span></div>
         {{ verdict(id ~ "-need-done-" ~ loop.index, true, 720, 44) }}
       </div>
       {% endfor %}
@@ -80,7 +86,7 @@
       </div>
       {% endfor %}
       {% call robot(id ~ "-peppy-robot", 1010, 150, 800, "table_full") %}
-      {{ clip(id ~ "-peppy-clip", "clear", peppy_clip, 6 / peppy_rate, peppy_rate) }}
+      {{ clip(id ~ "-peppy-clip", "clear", peppy_clip, peppy_seconds) }}
       {{ still(id ~ "-peppy-after", "table_clear") }}
       {% endcall %}
     </div>
@@ -105,7 +111,7 @@
         {% endcall %}
         {{ node(id ~ "-map-camera", "camera", "blue", x + 122, 686, "", disc=110, w=110) }}
         {{ node(id ~ "-map-arm", "arm", "orange", x + 122, 850, "", disc=110, w=110) }}
-        {{ node(id ~ "-map-brain", "program", "purple", x + 370, 768, "", disc=150, w=150) }}
+        {{ node(id ~ "-map-brain", "brain", "purple", x + 370, 768, "", disc=150, w=150) }}
         {% else %}
         {{ robot(id ~ "-map-robot", x + 122, 612, 310, "table_full") }}
         {% endif %}
@@ -118,7 +124,7 @@
     (function () {
       {{ start_timeline() }}
       M.scene(tl, `${ID}-welcome`, 0, M.before(at.first_why));
-      M.clip(tl, `${ID}-robot-picture`, `${ID}-robot-after`, {{ welcome_clip }}, {{ welcome_clip + 6 }});
+      M.clip(tl, `${ID}-robot-picture`, `${ID}-robot-after`, {{ welcome_clip }}, 6);
       M.replace(tl, `${ID}-announce`, `${ID}-reason`, at.reason.start);
       M.enter(tl, `${ID}-no-knowledge`, at.no_knowledge.start);
 
@@ -140,7 +146,7 @@
       M.scene(tl, `${ID}-peppy`, M.before(at.peppy), M.before(at.agenda));
       M.enter(tl, `${ID}-peppy-text`, at.peppy.start);
       M.enter(tl, `${ID}-peppy-robot`, at.peppy.start, { from: { y: 60 }, duration: 0.9 });
-      M.clip(tl, `${ID}-peppy-robot-picture`, `${ID}-peppy-after`, {{ peppy_clip }}, {{ peppy_clip + 6 / peppy_rate }});
+      M.clip(tl, `${ID}-peppy-robot-picture`, `${ID}-peppy-after`, {{ peppy_clip }}, {{ peppy_seconds }});
       [0.5, 0.68].forEach(function (share, index) {
         M.enter(tl, `${ID}-priority-${index + 1}`, M.within(at.peppy, share), { from: { x: -40 } });
         M.pop(tl, `${ID}-priority-done-${index + 1}`, M.within(at.peppy, share) + 0.35);

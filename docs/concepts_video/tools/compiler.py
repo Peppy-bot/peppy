@@ -23,7 +23,7 @@ from markupsafe import Markup, escape
 
 from tools import markup, mix, music, paths
 from tools.footage import FootageFile
-from tools.timing import FRAMES_PER_SECOND, SegmentSlot, Timeline
+from tools.timing import FRAMES_PER_SECOND, SegmentSlot, Timeline, nearest_frame
 from tools.transcript import SPLASH_ID, Act, CodeBlock, ScreenText, Segment, Splash, Transcript, screen_leaves
 
 ROOT_TEMPLATE = "index.html.j2"
@@ -194,6 +194,7 @@ def _environment(transcript: Transcript, footage: tuple[FootageFile, ...]) -> ji
     environment.filters["rich"] = _rich
     environment.filters["plain"] = markup.without_marks
     environment.filters["code"] = highlighted_code_line
+    environment.filters["on_frame"] = _on_frame
     environment.globals["labels"] = transcript.labels
     environment.globals["acts"] = transcript.acts
     environment.globals["navigation"] = navigation(transcript)
@@ -290,11 +291,16 @@ def _render_with_each_text(
         raise CompileError(f"the composition of {owner} does not show {', '.join(not_shown)}")
     for clip in CLIP.finditer(rendered):
         clip_end = round(float(clip["start"]) + float(clip["seconds"]), 3)
-        if clip_end > duration:
+        if nearest_frame(clip_end) > nearest_frame(duration):
             raise CompileError(
                 f"the composition of {owner} ends at {duration} s, before its clip `{clip['id']}` ends at {clip_end} s"
             )
     return rendered
+
+
+def _on_frame(seconds: float) -> float:
+    """The time of the frame nearest to `seconds`, with the digits that HyperFrames needs to find this frame."""
+    return round(nearest_frame(seconds) / FRAMES_PER_SECOND, 6)
 
 
 def _rich(text: str) -> Markup:
