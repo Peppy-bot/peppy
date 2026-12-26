@@ -31,7 +31,9 @@ WIDTH = 1600
 HOME_ANGLE = 320.0
 CLEAR_SECONDS = 6
 TURN_SECONDS = 2.6
-TURN_DEGREES = 75.0
+# The turn stays away from 390 degrees, where the flat metal of the cart
+# reflects a light of the scene and is white.
+TURN_DEGREES = 45.0
 
 
 @dataclass(frozen=True)

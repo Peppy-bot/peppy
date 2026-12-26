@@ -17,6 +17,10 @@ def test_the_arm_turns_one_way_and_stops_at_the_angle_of_the_landing_page():
     assert angles == sorted(angles, reverse=True)
 
 
+def test_the_arm_never_turns_to_the_angles_where_its_cart_reflects_a_light():
+    assert max(shot.angle for shot in arm_media.CLIPS["turn"]) <= 390 - 25
+
+
 def test_each_picture_has_a_file_of_its_own_and_the_same_width():
     shots = [shot for clip in arm_media.CLIPS.values() for shot in clip] + list(arm_media.STILLS.values())
 
