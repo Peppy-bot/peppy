@@ -6,7 +6,7 @@ The directory is a project of its own. The build of the docs site reads one file
 
 ## Build the video
 
-The build needs [pixi](https://pixi.sh) and Linux on x86_64 or on arm64. HyperFrames has no Chrome for Linux on arm64: on such a machine, the build uses the headless shell of Chromium that Playwright installs, or the browser that the variable `HYPERFRAMES_BROWSER_PATH` names. When `footage.json` lists footage, it also needs the `WALDO_R2_*` variables of the section [The footage](#the-footage).
+The build needs [pixi](https://pixi.sh) and Linux on x86_64 or on arm64. HyperFrames has no Chrome for Linux on arm64: on such a machine, the build uses the browser that the variable `HYPERFRAMES_BROWSER_PATH` names, or the headless shell of Chromium that Playwright installs, or the Chromium of the machine. It prints which one. When `footage.json` lists footage, it also needs the `WALDO_R2_*` variables of the section [The footage](#the-footage).
 
 ```sh
 pixi run build
@@ -249,7 +249,7 @@ The build gets each tool that changes the result at a pinned version, from its s
 |---|---|
 | Node.js, FFmpeg, Python, and the Python packages that make the voice and the music | `pixi.toml` and `pixi.lock` |
 | HyperFrames, GSAP, Puppeteer for the layout check and the motion check, and three.js for `pixi run arm-media` | `package.json` and `package-lock.json` |
-| The Chrome that renders | `pins.toml`. HyperFrames gets the Chrome of its version, and the build refuses another one |
+| The Chrome that renders | `pins.toml`. HyperFrames gets the Chrome of its version, and the build refuses another one. Linux on arm64 has no pinned Chrome |
 | Kokoro-82M, the model of the voice | `pins.toml`, with the SHA-256 of each file |
 
 The fonts are in `assets/fonts`, each with its licence. The build keeps each file that it gets in `.cache/`, and reads no other file of the machine. HyperFrames sends no usage data.

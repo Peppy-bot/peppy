@@ -4,8 +4,8 @@
 {% set parts = [part_names.identity, part_names.interfaces, part_names.parameters, part_names.commands] %}
 {# The place of each part before the file, and the lines of the file that hold it: the first one and the last one. #}
 {% set corners = [[96, 430], [1324, 430], [96, 740], [1324, 740]] %}
-{% set lines = [[1, 1], [2, 9], [12, 12], [13, 14]] %}
-{% set label_tops = [386, 508, 740, 798] %}
+{% set lines = [[3, 3], [6, 10], [13, 13], [14, 15]] %}
+{% set label_tops = [465, 615, 751, 811] %}
 <template>
   <style>
     #root {
@@ -57,13 +57,13 @@
       {{ headline(id ~ "-content-text", screen.one_file, wide=true) }}
       {% call file(id ~ "-content-file", screen.file_name, "orange", 96, 326, 1090, 626, line=64, size=30) %}
       {% for first, last in lines %}
-      <div id="{{ id }}-mark-{{ loop.index }}" class="{{ id }}-mark" data-layout="free" style="top: {{ 10 + first * 32 }}px; height: {{ (last - first + 1) * 32 - 4 }}px"></div>
+      <div id="{{ id }}-mark-{{ loop.index }}" class="{{ id }}-mark" data-layout="free" style="top: {{ 12 + first * 30 }}px; height: {{ (last - first + 1) * 30 - 4 }}px"></div>
       {% endfor %}
-      <div class="code mono" style="left: 32px; top: 8px">{% for line in screen.file.lines %}{{ line | code(screen.file.language) }}
+      <div class="code mono" style="left: 32px; top: 10px">{% for line in screen.file.lines %}{{ line | code(screen.file.language) }}
 {% endfor %}</div>
       {% endcall %}
       {% for part in parts %}
-      <div id="{{ id }}-content-part-{{ loop.index }}" class="label" style="left: 1240px; top: {{ label_tops[loop.index0] + 12 }}px; font-size: 50px; font-weight: 600">{{ part }}</div>
+      <div id="{{ id }}-content-part-{{ loop.index }}" class="label" style="left: 1240px; top: {{ label_tops[loop.index0] }}px; font-size: 50px; font-weight: 600">{{ part }}</div>
       {% endfor %}
     </div>
 

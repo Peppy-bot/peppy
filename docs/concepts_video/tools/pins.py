@@ -77,21 +77,16 @@ def ensure_voice_model(pins: Pins) -> None:
 
 
 def ensure_chrome(pins: Pins) -> Path:
-    """Resolve the Chrome binary used for rendering and probes.
+    """Get the Chrome that renders and that the checks use.
 
-    If `HYPERFRAMES_BROWSER_PATH` is set, uses it directly. On Linux x86_64,
-    downloads and verifies the pinned Chrome Headless Shell through HyperFrames.
-    On Linux ARM64, falls back to a local Chromium or Playwright headless shell.
+    On Linux x86_64, it is the pinned Chrome of HyperFrames, and another one is
+    refused. On Linux ARM64, where no Chrome is pinned, it is a Chromium of
+    the machine, and the command says which one.
     """
-    override = os.environ.get("HYPERFRAMES_BROWSER_PATH")
-    if override:
-        chrome = Path(override)
-        if not chrome.is_file():
-            raise WrongChrome(f"HYPERFRAMES_BROWSER_PATH points to `{chrome}`, which does not exist")
-        return chrome
-
     if platform.machine().lower() in ARM64_MACHINES:
-        return _find_arm64_chrome()
+        chrome = _arm64_chrome()
+        print(f"No Chrome is pinned for Linux on arm64: this run uses {chrome}")
+        return chrome
 
     hyperframes.run(["browser", "ensure"])
     chrome = Path(hyperframes.output_of(["browser", "path"]).strip().splitlines()[-1])
@@ -108,8 +103,15 @@ def chrome_environment(chrome: Path) -> dict[str, str]:
     return {"HYPERFRAMES_BROWSER_PATH": str(chrome), "PRODUCER_HEADLESS_SHELL_PATH": str(chrome)}
 
 
-def _find_arm64_chrome() -> Path:
-    """Find a usable headless Chromium binary on Linux ARM64."""
+def _arm64_chrome() -> Path:
+    """The Chromium that `HYPERFRAMES_BROWSER_PATH` names, else the one of Playwright, else the one of the machine."""
+    named = os.environ.get("HYPERFRAMES_BROWSER_PATH")
+    if named:
+        chrome = Path(named)
+        if not chrome.is_file():
+            raise WrongChrome(f"HYPERFRAMES_BROWSER_PATH points to `{chrome}`, which does not exist")
+        return chrome
+
     playwright_cache = Path.home() / ".cache" / "ms-playwright"
     if playwright_cache.is_dir():
         candidates = sorted(

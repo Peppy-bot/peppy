@@ -343,7 +343,7 @@ introduces = "peppy.json5"
 [[segment.voice]]
 id = "file_parts"
 text = "The file gives its name, its interfaces, its parameters, and the commands that build it and run it."
-pause_after_seconds = 2.6
+pause_after_seconds = 2.8
 
 [[segment.voice]]
 id = "sync"
@@ -380,19 +380,20 @@ language = "json5"
 example_names = ["width", "frame", "device"]
 code = '''
 {
-  manifest: { name: "camera", tag: "v1" },
-  interfaces: {
-    topics: {
-      emits: [{
-        name: "video_stream",
-        message_format: { width: "u32", frame: "bytes" },
-      }],
-    },
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "camera", tag: "v1",
+    // ...
   },
+  interfaces: { topics: { emits: [{
+    name: "video_stream",
+    message_format: { width: "u32", frame: "bytes" },
+    // ...
+  }] } },
   execution: {
-    language: "python",
+    // ...
     parameters: { device: "string" },
-    build_cmd: ["uv", "sync"],
+    build_cmd: ["uv", "sync", "--no-editable"],
     run_cmd: ["uv", "run", "camera"],
   },
 }

@@ -542,7 +542,7 @@ body {
 .code {
   position: absolute;
   font-size: 28px;
-  line-height: 32px;
+  line-height: 30px;
   white-space: pre;
 }
 .code-key {

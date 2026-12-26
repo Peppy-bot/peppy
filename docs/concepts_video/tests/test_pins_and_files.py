@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
@@ -23,8 +24,11 @@ def test_the_pins_give_a_version_of_chrome_and_a_hash_for_each_file() -> None:
     assert all(SHA256.match(file.sha256) and file.url.startswith("https://") for file in pins.voice_model_files)
 
 
-def test_a_person_can_name_the_chrome_that_renders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_person_can_name_the_chrome_that_renders_on_arm64(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     chrome = tmp_path / "chrome"
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
     monkeypatch.setenv("HYPERFRAMES_BROWSER_PATH", str(chrome))
 
     with pytest.raises(WrongChrome, match="which does not exist"):
@@ -32,6 +36,28 @@ def test_a_person_can_name_the_chrome_that_renders(tmp_path: Path, monkeypatch: 
 
     chrome.touch()
     assert ensure_chrome(read_pins(paths.PINS)) == chrome
+    assert f"No Chrome is pinned for Linux on arm64: this run uses {chrome}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("version", ["1.2.3.4", None])
+def test_only_the_pinned_chrome_renders_on_x86_64(
+    version: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HyperFrames gives the Chrome that the variable names, with its version."""
+    pinned = read_pins(paths.PINS)
+    chrome = tmp_path / "chrome"
+    chrome.write_text(f"#!/bin/sh\necho Chrome {version or pinned.chrome_version}\n", encoding="utf-8")
+    chrome.chmod(0o755)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setenv("HYPERFRAMES_BROWSER_PATH", str(chrome))
+    monkeypatch.setattr(hyperframes, "run", lambda arguments: None)
+    monkeypatch.setattr(hyperframes, "output_of", lambda arguments: f"{chrome}\n")
+
+    if version is None:
+        assert ensure_chrome(pinned) == chrome
+        return
+    with pytest.raises(WrongChrome, match=r"renders with `Chrome 1\.2\.3\.4`"):
+        ensure_chrome(pinned)
 
 
 def test_the_identity_of_the_voice_tools_names_the_model_files_and_the_packages() -> None:
