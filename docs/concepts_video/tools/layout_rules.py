@@ -24,7 +24,7 @@ TOLERANCE = 0.5
 INSIDE_SHARE = 0.85
 # The smallest space between a box and the border of the box that it is in,
 # and between a text and the left and right borders of its box.
-MIN_BOX_GAP = 8.0
+MIN_BOX_GAP = 12.0
 MIN_TEXT_GAP = 6.0
 # The four spaces around a part are the same when they differ by less than this.
 SAME_GAP = 2.0

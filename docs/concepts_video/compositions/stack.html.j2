@@ -87,17 +87,17 @@
       {{ headline(id ~ "-check-text", screen.check, wide=true) }}
       {{ floor(id ~ "-check-floor", 96, 350, 1728, 450) }}
       {% call art() %}
-      {{ link("check-good", "blue", "M1270 440L650 540") }}
-      <path id="{{ id }}-check-wrong" class="link" style="--side: var(--danger)" d="M1270 670L650 590" />
+      {{ link("check-good", "blue", "M1270 474L650 528") }}
+      <path id="{{ id }}-check-wrong" class="link" style="--side: var(--danger)" d="M1270 676L650 578" />
       {% endcall %}
-      {{ node(id ~ "-new-node", "program", "purple", 530, 560, screen.new_node, disc=210, w=400) }}
-      {{ node(id ~ "-check-camera", "camera", "blue", 1360, 430, "", disc=140, w=140) }}
-      {{ node(id ~ "-check-arm", "arm", "orange", 1360, 680, "", disc=140, w=140) }}
-      {% for name, y in [[screen.nodes.camera, 404], [screen.nodes.arm, 654]] %}
+      {{ node(id ~ "-new-node", "program", "purple", 530, 545, screen.new_node, disc=210, w=400) }}
+      {{ node(id ~ "-check-camera", "camera", "blue", 1360, 464, "", disc=140, w=140) }}
+      {{ node(id ~ "-check-arm", "arm", "orange", 1360, 686, "", disc=140, w=140) }}
+      {% for name, y in [[screen.nodes.camera, 438], [screen.nodes.arm, 660]] %}
       <div id="{{ id }}-check-name-{{ loop.index }}" class="label mono" style="left: 1466px; top: {{ y }}px; font-weight: 600">{{ name }}</div>
       {% endfor %}
-      {{ verdict(id ~ "-good-mark", true, 926, 452, 76) }}
-      {{ verdict(id ~ "-wrong-mark", false, 926, 594, 76) }}
+      {{ verdict(id ~ "-good-mark", true, 926, 463, 76) }}
+      {{ verdict(id ~ "-wrong-mark", false, 926, 590, 76) }}
       <div id="{{ id }}-when-1" class="scene">
         <div class="chip is-chosen" style="left: 96px; top: 836px; width: 700px; height: 96px; font-size: 44px">{{ screen.when[0] }}</div>
         {{ verdict(id ~ "-when-ok", true, 820, 836, 96) }}

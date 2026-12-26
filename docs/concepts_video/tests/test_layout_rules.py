@@ -73,6 +73,14 @@ def test_content_that_is_nearer_to_the_bottom_of_its_box_than_to_its_top_is_a_fa
     ]
 
 
+def test_a_node_that_nearly_touches_the_top_of_its_panel_is_a_fault() -> None:
+    panel = box("the panel", 96, 350, 1728, 450, (0,), border=(2, 2, 2, 2))
+    camera = box("the camera", 1290, 360, 140, 140, (1,))
+    arm = box("the arm", 1290, 610, 140, 140, (2,))
+
+    assert frame_faults([panel, camera, arm]) == ["the camera is 8 px from a border of the panel"]
+
+
 def test_two_parts_that_overlap_are_a_fault() -> None:
     label = text("the label", 500, 400, 200, 36, (0,))
     node = box("the node", 650, 380, 300, 96, (1,))
