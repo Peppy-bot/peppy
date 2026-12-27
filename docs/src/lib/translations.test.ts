@@ -8,6 +8,7 @@ import {
 	checkDocsTreeTranslations,
 	checkTranslationParity,
 	EM_DASH,
+	extractEnglishHeadings,
 	extractFencedCodeBlocks,
 	extractInlineCommands,
 	extractSnippetEmbeds,
@@ -160,6 +161,26 @@ peppy status
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+
+	it('preserves literal <...> and __...__ inside inline code headings when computing slugs', () => {
+		const md = [
+			'---',
+			'title: CLI',
+			'---',
+			'',
+			'## `peppy node add <path>`',
+			'### `__init__`',
+			'### `--detach`',
+		].join('\n');
+		assert.deepEqual(
+			extractEnglishHeadings(md).map((h) => [h.level, h.slug]),
+			[
+				[2, 'peppy-node-add-path'],
+				[3, '__init__'],
+				[3, '--detach'],
+			]
+		);
 	});
 
 	it('verifies every in-sync translated docs page matches its English code blocks and commands', () => {

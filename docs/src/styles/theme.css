@@ -40,7 +40,7 @@
 	/* Boundary of interactive controls: at least 3:1 against page and panel. */
 	--peppy-control-border: light-dark(#8a9087, #7d837a);
 
-	--peppy-font-heading: var(--font-plex-condensed), sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Fallback', sans-serif;
 
 	/* Starlight's ramp, from the strongest text (white) to the page (black). */
 	--sl-color-white: var(--peppy-text);
@@ -91,28 +91,30 @@
 	--sl-shadow-md: none;
 	--sl-shadow-lg: none;
 
-	--sl-font: var(--font-plex-sans), system-ui, sans-serif;
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Fallback', system-ui, sans-serif;
 	--sl-font-mono: 'JetBrains Mono';
 }
 
 /* Per-language font stacks: Latin digits and product names stay in IBM Plex,
    while French extended Latin and each CJK locale resolve to its own script
-   family (loaded exclusively on pages of that locale by Head.astro). */
+   family (loaded exclusively on pages of that locale by Head.astro). On French
+   pages, IBM Plex Sans Extended precedes the metric-matched Arial fallback so
+   extended Latin glyphs resolve to Plex rather than Arial. */
 :root[lang='fr'] {
-	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Extended', system-ui, sans-serif;
-	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Extended', sans-serif;
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Extended', 'IBM Plex Sans Fallback', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Extended', 'IBM Plex Sans Condensed Fallback', sans-serif;
 }
 :root[lang='zh-Hant'] {
-	--sl-font: var(--font-plex-sans), 'Noto Sans TC', system-ui, sans-serif;
-	--peppy-font-heading: var(--font-plex-condensed), 'Noto Sans TC', sans-serif;
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Fallback', 'Noto Sans TC', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Fallback', 'Noto Sans TC', sans-serif;
 }
 :root[lang='zh-Hans'] {
-	--sl-font: var(--font-plex-sans), 'Noto Sans SC', system-ui, sans-serif;
-	--peppy-font-heading: var(--font-plex-condensed), 'Noto Sans SC', sans-serif;
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Fallback', 'Noto Sans SC', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Fallback', 'Noto Sans SC', sans-serif;
 }
 :root[lang='ja'] {
-	--sl-font: var(--font-plex-sans), 'Noto Sans JP', system-ui, sans-serif;
-	--peppy-font-heading: var(--font-plex-condensed), 'Noto Sans JP', sans-serif;
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Fallback', 'Noto Sans JP', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Fallback', 'Noto Sans JP', sans-serif;
 }
 
 /* Native controls, such as checkboxes, take the action colour. */

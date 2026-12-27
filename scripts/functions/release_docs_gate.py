@@ -350,8 +350,9 @@ def _translations_pr_lines(translations: TranslationSyncResult) -> list[str]:
             "",
         ]
         for failure in translations.failed:
-            summary_line = failure.reason.splitlines()[0]
-            lines.append(f"- `{failure.target.translated_rel}`: {summary_line}")
+            first, *details = failure.reason.splitlines()
+            lines.append(f"- `{failure.target.translated_rel}`: {first}")
+            lines += [f"  {detail}" for detail in details]
     return lines
 
 

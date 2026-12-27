@@ -11,8 +11,26 @@
    code italics stay synthetic and their metrics match the upright cells.
 
    IBM Plex Sans and IBM Plex Sans Condensed come from the Astro Fonts API (see
-   `fonts` in astro.config.mjs), which self-hosts them with metric-matched
-   fallbacks. */
+   `fonts` in astro.config.mjs) with `fallbacks: []` so per-language extended
+   Latin and Noto CJK families sit ahead of generic system fonts in theme.css.
+   The metric-matched Arial fallback faces below keep swap metrics aligned with
+   IBM Plex on every locale. */
+@font-face {
+	font-family: 'IBM Plex Sans Fallback';
+	src: local('Arial');
+	size-adjust: 102.1735%;
+	ascent-override: 100.3196%;
+	descent-override: 26.915%;
+	line-gap-override: 0%;
+}
+@font-face {
+	font-family: 'IBM Plex Sans Condensed Fallback';
+	src: local('Arial');
+	size-adjust: 96.9628%;
+	ascent-override: 105.7106%;
+	descent-override: 28.3614%;
+	line-gap-override: 0%;
+}
 @font-face {
 	font-family: 'JetBrains Mono';
 	src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');

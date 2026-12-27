@@ -23,8 +23,12 @@ import hashlib
 import json
 import posixpath
 import re
+import shutil
+import threading
+import time
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +48,13 @@ from .docs import (
 SOURCE_HASHES_FILE = f"{DOCS_DIR}/src/content/i18n/source-hashes.json"
 
 _TRANSLATION_CONCURRENCY = 4
+# Stop starting new Claude translation runs after this budget so earlier docs
+# fixes, video updates, and finished translations still reach a pull request
+# before the 60-minute prepare job timeout.
+_SYNC_TIME_BUDGET_SECONDS = 35 * 60.0
+# Stop starting new runs when consecutive Claude CLI calls fail (for example an
+# API outage or exhausted quota), without tripping on per-page parity failures.
+_MAX_CONSECUTIVE_CLAUDE_FAILURES = 3
 
 _NON_LOCALIZED_LINK_PREFIXES: tuple[str, ...] = (
     "/releases/",
@@ -302,15 +313,29 @@ def _strip_fenced_code_blocks(source: str) -> str:
     return "\n".join(out)
 
 
+def _strip_prose_markdown(segment: str) -> str:
+    segment = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", segment)
+    segment = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", segment)
+    segment = re.sub(r"\*\*([^*]+)\*\*", r"\1", segment)
+    segment = re.sub(r"__([^_]+)__", r"\1", segment)
+    segment = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", segment)
+    segment = re.sub(r"<[^>]+>", "", segment)
+    return segment
+
+
 def _strip_markdown_inline(text: str) -> str:
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"`([^`]+)`", r"\1", text)
-    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
-    text = re.sub(r"__([^_]+)__", r"\1", text)
-    text = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", text)
-    text = re.sub(r"<[^>]+>", "", text)
-    return text.strip()
+    # Split on inline code spans first so literal `<...>` and `__...__` inside
+    # code spans stay intact, matching Astro/Starlight heading slugs.
+    parts: list[str] = []
+    last = 0
+    for match in re.finditer(r"(`+)([^`]+?)\1", text):
+        if match.start() > last:
+            parts.append(_strip_prose_markdown(text[last : match.start()]))
+        parts.append(match.group(2))
+        last = match.end()
+    if last < len(text):
+        parts.append(_strip_prose_markdown(text[last:]))
+    return "".join(parts).strip()
 
 
 def github_slug(text: str, seen: dict[str, int]) -> str:
@@ -682,7 +707,73 @@ def _format_expected_headings(english_source: str) -> str:
     )
 
 
-def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTarget:
+class _ClaudeRunError(ReleaseError):
+    """Raised when the Claude CLI itself fails, distinct from parity errors."""
+
+
+class _SyncGuard:
+    """Thread-safe budget and outage guard for concurrent translation runs."""
+
+    def __init__(
+        self,
+        *,
+        time_budget_seconds: float,
+        clock: Callable[[], float],
+        max_consecutive_claude_failures: int,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._deadline = clock() + time_budget_seconds
+        self._max_failures = max_consecutive_claude_failures
+        self._consecutive_claude_failures = 0
+        self._abort_reason: str | None = None
+
+    def check_before_start(self) -> str | None:
+        with self._lock:
+            if self._abort_reason is not None:
+                return self._abort_reason
+            if self._clock() >= self._deadline:
+                return (
+                    "skipped: translation sync time budget reached; remaining "
+                    "pages will sync on the next run"
+                )
+            return None
+
+    def record_claude_success(self) -> None:
+        with self._lock:
+            self._consecutive_claude_failures = 0
+
+    def record_claude_failure(self) -> None:
+        with self._lock:
+            self._consecutive_claude_failures += 1
+            if (
+                self._abort_reason is None
+                and self._consecutive_claude_failures >= self._max_failures
+            ):
+                self._abort_reason = (
+                    f"skipped: stopped after {self._max_failures} consecutive "
+                    f"Claude CLI failures"
+                )
+
+
+def _invoke_claude(prompt: str, *, repo_root: Path, activity: str) -> None:
+    try:
+        run_claude(
+            prompt,
+            allowed_tools="Read Edit Write",
+            permission_mode="acceptEdits",
+            cwd=repo_root,
+            json_schema=_TRANSLATION_SCHEMA,
+            activity=activity,
+            tools="Read Edit Write",
+        )
+    except ReleaseError as err:
+        raise _ClaudeRunError(str(err)) from err
+
+
+def _translate_one(
+    repo_root: Path, target: TranslationTarget, guard: _SyncGuard
+) -> TranslationTarget:
     docs_root = repo_root / USER_DOCS_PREFIX
     english_path = docs_root / target.page
     target_path = docs_root / target.locale.key / target.page
@@ -707,15 +798,12 @@ def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTar
     console.print(
         f"Asking Claude to translate {target.page} into {target.locale.key}..."
     )
-    run_claude(
+    _invoke_claude(
         prompt,
-        allowed_tools="Read Edit Write",
-        permission_mode="acceptEdits",
-        cwd=repo_root,
-        json_schema=_TRANSLATION_SCHEMA,
+        repo_root=repo_root,
         activity=f"translating {target.page} ({target.locale.key})",
-        tools="Read Edit Write",
     )
+    guard.record_claude_success()
 
     if not target_path.exists():
         raise ReleaseError(
@@ -733,6 +821,13 @@ def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTar
         translated_path=target_path,
     )
     if errors:
+        stop_reason = guard.check_before_start()
+        if stop_reason is not None:
+            raise ReleaseError(
+                f"translation '{target.repo_path}' failed parity checks and "
+                f"repair was {stop_reason}:\n"
+                + "\n".join(f"- {error}" for error in errors)
+            )
         console.print(
             f"[yellow]{target.translated_rel} failed parity check; asking Claude "
             f"to repair {len(errors)} issue(s)...[/yellow]"
@@ -743,15 +838,12 @@ def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTar
             errors="\n".join(f"- {error}" for error in errors),
             locale_name=target.locale.name,
         )
-        run_claude(
+        _invoke_claude(
             repair_prompt,
-            allowed_tools="Read Edit Write",
-            permission_mode="acceptEdits",
-            cwd=repo_root,
-            json_schema=_TRANSLATION_SCHEMA,
+            repo_root=repo_root,
             activity=f"repairing {target.translated_rel}",
-            tools="Read Edit Write",
         )
+        guard.record_claude_success()
         translated_source = target_path.read_text(encoding="utf-8")
         errors = check_translation_parity(
             english_source=english_source,
@@ -773,13 +865,25 @@ def _translate_one_resilient(
     repo_root: Path,
     target: TranslationTarget,
     previous: bytes | None,
+    guard: _SyncGuard,
 ) -> TranslationTarget | TranslationFailure:
     """Translate *target*, restoring its prior file state if it fails."""
+    stop_reason = guard.check_before_start()
+    if stop_reason is not None:
+        return TranslationFailure(target=target, reason=stop_reason)
+
     docs_root = repo_root / USER_DOCS_PREFIX
     locale_root = docs_root / target.locale.key
     target_path = locale_root / target.page
     try:
-        return _translate_one(repo_root, target)
+        return _translate_one(repo_root, target, guard)
+    except _ClaudeRunError as err:
+        guard.record_claude_failure()
+        _restore_file(target_path, locale_root, previous)
+        console.print(
+            f"[yellow]Leaving {target.translated_rel} for the next run: {err}[/yellow]"
+        )
+        return TranslationFailure(target=target, reason=str(err))
     except ReleaseError as err:
         _restore_file(target_path, locale_root, previous)
         console.print(
@@ -789,14 +893,21 @@ def _translate_one_resilient(
 
 
 def sync_translations(
-    repo_root: Path, plan: TranslationPlan
+    repo_root: Path,
+    plan: TranslationPlan,
+    *,
+    time_budget_seconds: float = _SYNC_TIME_BUDGET_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    max_consecutive_claude_failures: int = _MAX_CONSECUTIVE_CLAUDE_FAILURES,
 ) -> TranslationSyncResult:
     """Update every stale translation and remove every orphan in *plan*.
 
     Failures are collected per target: failed targets are restored to their
     prior state on disk and left out of ``source-hashes.json``, while every
     target that passes verification is kept and recorded so partial progress
-    and earlier docs or video updates reach the pull request.
+    and earlier docs or video updates reach the pull request. Consecutive
+    Claude CLI failures or exceeding *time_budget_seconds* stops queueing new
+    runs so the pull request still opens before the release job times out.
     """
     if plan.is_empty:
         return TranslationSyncResult()
@@ -811,13 +922,23 @@ def sync_translations(
         target_path = docs_root / target.locale.key / target.page
         snapshots[target] = target_path.read_bytes() if target_path.exists() else None
 
+    guard = _SyncGuard(
+        time_budget_seconds=time_budget_seconds,
+        clock=clock,
+        max_consecutive_claude_failures=max_consecutive_claude_failures,
+    )
+
     succeeded: list[TranslationTarget] = []
     failed: list[TranslationFailure] = []
     if plan.stale:
         with ThreadPoolExecutor(max_workers=_TRANSLATION_CONCURRENCY) as pool:
             futures = [
                 pool.submit(
-                    _translate_one_resilient, repo_root, target, snapshots[target]
+                    _translate_one_resilient,
+                    repo_root,
+                    target,
+                    snapshots[target],
+                    guard,
                 )
                 for target in plan.stale
             ]
@@ -839,11 +960,11 @@ def sync_translations(
     for locale_key in TRANSLATION_LOCALE_KEYS:
         duplicated = docs_root / locale_key / "guides" / "snippets"
         if duplicated.exists():
-            raise ReleaseError(
-                f"translation sync created forbidden directory "
-                f"'{USER_DOCS_PREFIX}{locale_key}/guides/snippets'; import "
-                f"shared snippets instead"
+            console.print(
+                f"[yellow]Removing forbidden duplicated directory "
+                f"'{USER_DOCS_PREFIX}{locale_key}/guides/snippets'.[/yellow]"
             )
+            shutil.rmtree(duplicated)
 
     verified: list[TranslationTarget] = []
     for target in succeeded:

@@ -24,16 +24,34 @@ export interface HeadingAnchor {
 	raw: string;
 }
 
-function stripMarkdownInline(text: string): string {
-	return text
+function stripProseMarkdown(segment: string): string {
+	return segment
 		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
 		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-		.replace(/`([^`]+)`/g, '$1')
 		.replace(/\*\*([^*]+)\*\*/g, '$1')
 		.replace(/__([^_]+)__/g, '$1')
 		.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '$1')
-		.replace(/<[^>]+>/g, '')
-		.trim();
+		.replace(/<[^>]+>/g, '');
+}
+
+function stripMarkdownInline(text: string): string {
+	// Split on inline code spans first so literal `<...>` and `__...__` inside
+	// code spans are preserved verbatim, matching Astro/Starlight heading slugs.
+	const parts: string[] = [];
+	const codeRe = /(`+)([^`]+?)\1/g;
+	let lastIndex = 0;
+	for (const match of text.matchAll(codeRe)) {
+		const idx = match.index ?? 0;
+		if (idx > lastIndex) {
+			parts.push(stripProseMarkdown(text.slice(lastIndex, idx)));
+		}
+		parts.push(match[2]);
+		lastIndex = idx + match[0].length;
+	}
+	if (lastIndex < text.length) {
+		parts.push(stripProseMarkdown(text.slice(lastIndex)));
+	}
+	return parts.join('').trim();
 }
 
 export function githubSlug(text: string, seen: Map<string, number>): string {

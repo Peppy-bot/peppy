@@ -1414,7 +1414,12 @@ def test_docs_gate_opens_pr_preserving_docs_fixes_when_some_translations_fail(
     plan = TranslationPlan(stale=(_STALE_TARGET,))
     gate.plan_translations.return_value = plan
     gate.sync_translations.return_value = TranslationSyncResult(
-        failed=(TranslationFailure(target=_STALE_TARGET, reason="parity mismatch"),)
+        failed=(
+            TranslationFailure(
+                target=_STALE_TARGET,
+                reason="translation 'docs/src/content/docs/fr/quickstart.mdx' still fails parity checks:\n- code block #1 body differs",
+            ),
+        )
     )
 
     with pytest.raises(SystemExit) as excinfo:
@@ -1424,7 +1429,10 @@ def test_docs_gate_opens_pr_preserving_docs_fixes_when_some_translations_fail(
     body = gate.open_pr.call_args.args[4]
     assert "- `docs/x.mdx`: document --verbose" in body
     assert "Translations left for the next run" in body
-    assert "- `fr/quickstart.mdx`: parity mismatch" in body
+    assert (
+        "- `fr/quickstart.mdx`: translation 'docs/src/content/docs/fr/quickstart.mdx' still fails parity checks:\n"
+        "  - code block #1 body differs" in body
+    )
 
 
 def test_docs_gate_raises_when_all_translations_fail_and_nothing_else_changed(

@@ -37,6 +37,35 @@ test('handles headings ending with inline code followed by [#id]', () => {
 	assert.equal(heading.children.length, 2);
 });
 
+test('accepts explicit IDs starting with hyphens or underscores', () => {
+	const flagHeading: Element = {
+		type: 'element',
+		tagName: 'h3',
+		properties: {},
+		children: [
+			{ type: 'element', tagName: 'code', properties: {}, children: [{ type: 'text', value: '--detach' }] },
+			{ type: 'text', value: ' [#--detach]' },
+		],
+	};
+	const dunderHeading: Element = {
+		type: 'element',
+		tagName: 'h3',
+		properties: {},
+		children: [
+			{ type: 'element', tagName: 'code', properties: {}, children: [{ type: 'text', value: '__init__' }] },
+			{ type: 'text', value: ' [#__init__]' },
+		],
+	};
+	const tree: Root = { type: 'root', children: [flagHeading, dunderHeading] };
+
+	rehypeHeadingExplicitIds()(tree);
+
+	assert.equal(flagHeading.properties.id, '--detach');
+	assert.equal(flagHeading.children.length, 1);
+	assert.equal(dunderHeading.properties.id, '__init__');
+	assert.equal(dunderHeading.children.length, 1);
+});
+
 test('leaves headings without [#id] untouched', () => {
 	const heading: Element = {
 		type: 'element',

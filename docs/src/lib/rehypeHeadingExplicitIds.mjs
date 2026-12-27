@@ -11,7 +11,7 @@
 /** @typedef {import('hast').RootContent} RootContent */
 
 const HEADING_RE = /^h[1-6]$/;
-const EXPLICIT_ID_RE = /\s+\[#([a-z0-9][a-z0-9_-]*)\]$/;
+const EXPLICIT_ID_RE = /\s+\[#([A-Za-z0-9_-]+)\]$/;
 
 /** @param {Element} heading */
 function applyExplicitId(heading) {

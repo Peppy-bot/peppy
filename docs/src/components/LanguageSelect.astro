@@ -27,16 +27,23 @@ const pathname = Astro.url.pathname;
 const t = Astro.locals.t;
 const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLabel');
 
-const docRoutesCache = ((globalThis as { __peppyDocRoutes?: Promise<Set<string>> })
-	.__peppyDocRoutes ??= getCollection('docs').then((entries) => {
+async function loadDocRoutes(): Promise<Set<string>> {
+	const entries = await getCollection('docs');
 	const routes = new Set<string>();
 	for (const entry of entries) {
 		const id = entry.id === 'index' ? '' : entry.id;
 		routes.add(id === '' ? '/' : `/${id}/`);
 	}
 	return routes;
-}));
-const existingDocRoutes = await docRoutesCache;
+}
+
+const g = globalThis as { __peppyDocRoutes?: Promise<Set<string>> };
+const existingDocRoutes = await (import.meta.env.PROD
+	? (g.__peppyDocRoutes ??= loadDocRoutes().catch((err) => {
+			delete g.__peppyDocRoutes;
+			throw err;
+		}))
+	: loadDocRoutes());
 
 function pickerHref(targetLang: (typeof LOCALES)[number]['lang']): {
 	baseHref: string;

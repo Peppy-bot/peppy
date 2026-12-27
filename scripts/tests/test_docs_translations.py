@@ -22,6 +22,7 @@ from functions.docs_translations import (
     TranslationPlan,
     TranslationTarget,
     check_translation_parity,
+    extract_english_headings,
     plan_translation_sync,
     sync_translations,
 )
@@ -338,3 +339,146 @@ def test_sync_translations_collects_failures_restores_failed_file_and_keeps_succ
     assert (docs / "ja/index.md").exists()
     saved = json.loads((tmp_path / SOURCE_HASHES_FILE).read_text(encoding="utf-8"))
     assert saved == {"index.md": {"fr": "oldhash", "ja": _sha256(en_text)}}
+
+
+def test_extract_english_headings_preserves_inline_code_angle_brackets_and_dunders() -> None:
+    md = (
+        "---\ntitle: CLI\n---\n\n"
+        "## `peppy node add <path>`\n"
+        "### `__init__`\n"
+        "### `--detach`\n"
+    )
+    assert extract_english_headings(md) == [
+        (2, "peppy-node-add-path"),
+        (3, "__init__"),
+        (3, "--detach"),
+    ]
+
+
+def test_sync_translations_removes_copied_snippets_dir_without_aborting_other_targets(
+    tmp_path: Path,
+) -> None:
+    docs = tmp_path / "docs/src/content/docs"
+    _write(docs / "guides/snippets/hello.py", "print('hi')\n")
+    en_text = (
+        "---\ntitle: Demo\n---\n\n"
+        "import hello from './snippets/hello.py?raw';\n\n"
+        "<Code code={hello} lang=\"python\" title=\"hello.py\" />\n"
+    )
+    _write(docs / "guides/demo.mdx", en_text)
+    fr_target = TranslationTarget(
+        page="guides/demo.mdx",
+        locale=LOCALE_SPECS[0],
+        english_sha256=_sha256(en_text),
+        is_new=True,
+    )
+    ja_target = TranslationTarget(
+        page="guides/demo.mdx",
+        locale=LOCALE_SPECS[3],
+        english_sha256=_sha256(en_text),
+        is_new=True,
+    )
+    plan = TranslationPlan(stale=(fr_target, ja_target))
+
+    def fake_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
+        if cmd[:2] == ["git", "grep"]:
+            return _git_grep_no_match()
+        prompt = str(kwargs.get("input", ""))
+        if "fr/guides/demo.mdx" in prompt:
+            # Simulates a stray copied snippet left behind even after the import is repaired.
+            _write(docs / "fr/guides/snippets/hello.py", "print('hi')\n")
+            _write(
+                docs / "fr/guides/demo.mdx",
+                "---\ntitle: Démo\n---\n\n"
+                "import hello from '../../guides/snippets/hello.py?raw';\n\n"
+                "<Code code={hello} lang=\"python\" title=\"hello.py\" />\n",
+            )
+            return claude_answer({"summary": "fr"})
+        _write(
+            docs / "ja/guides/demo.mdx",
+            "---\ntitle: デモ\n---\n\n"
+            "import hello from '../../guides/snippets/hello.py?raw';\n\n"
+            "<Code code={hello} lang=\"python\" title=\"hello.py\" />\n",
+        )
+        return claude_answer({"summary": "ja"})
+
+    with (
+        patch("functions.claude.subprocess.run", side_effect=fake_run),
+        patch("functions.docs.subprocess.run", side_effect=fake_run),
+    ):
+        result = sync_translations(tmp_path, plan)
+
+    assert not (docs / "fr/guides/snippets").exists()
+    assert result.failed == ()
+    assert set(result.updated) == {fr_target, ja_target}
+
+
+def test_sync_translations_stops_queue_after_consecutive_claude_failures_and_respects_budget(
+    tmp_path: Path,
+) -> None:
+    docs = tmp_path / "docs/src/content/docs"
+    en_text = "---\ntitle: Home\n---\n\nHello.\n"
+    _write(docs / "index.md", en_text)
+    targets = tuple(
+        TranslationTarget(
+            page="index.md",
+            locale=spec,
+            english_sha256=_sha256(en_text),
+            is_new=True,
+        )
+        for spec in LOCALE_SPECS
+    )
+    plan = TranslationPlan(stale=targets)
+
+    # 1. Consecutive Claude CLI outage stops remaining targets after threshold.
+    claude_calls = 0
+
+    def failing_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
+        nonlocal claude_calls
+        if cmd[:2] == ["git", "grep"]:
+            return _git_grep_no_match()
+        claude_calls += 1
+        mock = MagicMock()
+        mock.returncode = 1
+        mock.stdout = ""
+        mock.stderr = "API outage"
+        return mock
+
+    with (
+        patch("functions.docs_translations._TRANSLATION_CONCURRENCY", 1),
+        patch("functions.claude.subprocess.run", side_effect=failing_run),
+        patch("functions.docs.subprocess.run", side_effect=failing_run),
+    ):
+        result = sync_translations(
+            tmp_path, plan, max_consecutive_claude_failures=2
+        )
+
+    assert claude_calls == 2
+    assert result.updated == ()
+    assert len(result.failed) == 4
+    assert sum("consecutive Claude CLI failures" in f.reason for f in result.failed) == 2
+
+    # 2. Time budget cutoff preserves completed targets and skips the rest.
+    ticks = iter([0.0, 5.0, 20.0, 20.0, 20.0])
+
+    def budget_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
+        if cmd[:2] == ["git", "grep"]:
+            return _git_grep_no_match()
+        _write(docs / "fr/index.md", "---\ntitle: Accueil\n---\n\nBonjour.\n")
+        return claude_answer({"summary": "fr"})
+
+    with (
+        patch("functions.docs_translations._TRANSLATION_CONCURRENCY", 1),
+        patch("functions.claude.subprocess.run", side_effect=budget_run),
+        patch("functions.docs.subprocess.run", side_effect=budget_run),
+    ):
+        budget_result = sync_translations(
+            tmp_path,
+            plan,
+            time_budget_seconds=10.0,
+            clock=lambda: next(ticks),
+        )
+
+    assert budget_result.updated == (targets[0],)
+    assert len(budget_result.failed) == 3
+    assert all("time budget reached" in f.reason for f in budget_result.failed)
