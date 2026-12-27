@@ -1,0 +1,285 @@
+//! The side of a writer: its turns on one endpoint.
+
+use super::daemon::DeviceDaemon;
+use super::follow::WriteFollow;
+use crate::error::{Error, Result};
+use crate::runtime::{CancellationToken, spawn};
+use config::runtime::ProducerRef;
+use config::write_access::{TurnId, WriteEndpoint, WriterRef};
+use core_node_api::encoding::WriteAcquireResponse;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// How often an acquire is sent when no answer comes. Each repeat is the same
+/// attempt, so the daemon of the device gives one answer to all of them.
+const ACQUIRE_TRIES: u32 = 2;
+
+/// The wait after a release that was not confirmed. Each further one doubles
+/// it, up to [`MAX_RELEASE_DELAY`].
+const FIRST_RELEASE_DELAY: Duration = Duration::from_millis(100);
+const MAX_RELEASE_DELAY: Duration = Duration::from_secs(5);
+
+/// The attempts of one process. They count up over all its endpoints, so the
+/// attempts on each one count up too.
+#[derive(Debug, Default)]
+pub(super) struct AttemptCounter(AtomicU64);
+
+impl AttemptCounter {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}
+
+/// One writer slot of this process, bound to one device.
+#[derive(Clone)]
+pub struct EndpointWriter {
+    writer: WriterRef,
+    follow: WriteFollow,
+    daemon: Arc<dyn DeviceDaemon>,
+    attempts: Arc<AttemptCounter>,
+    shutdown: CancellationToken,
+}
+
+impl std::fmt::Debug for EndpointWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EndpointWriter")
+            .field("writer", &self.writer)
+            .field("follow", &self.follow)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EndpointWriter {
+    pub(super) fn new(
+        writer: WriterRef,
+        follow: WriteFollow,
+        daemon: Arc<dyn DeviceDaemon>,
+        attempts: Arc<AttemptCounter>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        Self {
+            writer,
+            follow,
+            daemon,
+            attempts,
+            shutdown,
+        }
+    }
+
+    pub fn endpoint(&self) -> &WriteEndpoint {
+        self.follow.endpoint()
+    }
+
+    /// Asks for the exclusive write access to the device. The answer comes at
+    /// once: the access, or a refusal that names the writer that has it. No
+    /// request waits for another writer to end.
+    ///
+    /// Dropping the call lets go of the access, also when it was granted and
+    /// the answer is still on its way.
+    pub async fn acquire(&self) -> Result<WriteGrant> {
+        let claim = Claim {
+            endpoint: self.endpoint().clone(),
+            writer: self.writer.clone(),
+            attempt: self.attempts.next(),
+            daemon: Arc::clone(&self.daemon),
+            shutdown: self.shutdown.clone(),
+            held: true,
+        };
+        let answer = claim.acquire().await?;
+        match answer {
+            WriteAcquireResponse::Granted(state) => {
+                let turn = state
+                    .turn
+                    .as_ref()
+                    .filter(|turn| turn.writer == self.writer)
+                    .map(|turn| turn.id)
+                    .ok_or_else(|| Error::WriteAccessRefused {
+                        endpoint: self.endpoint().to_string(),
+                        reason: "the answer names no turn of this writer".to_owned(),
+                    })?;
+                self.follow.learn(state);
+                Ok(WriteGrant {
+                    turn,
+                    follow: self.follow.clone(),
+                    claim,
+                })
+            }
+            WriteAcquireResponse::Held(holder) => {
+                claim.forget();
+                Err(Error::WriteAccessHeld {
+                    endpoint: self.endpoint().to_string(),
+                    holder,
+                })
+            }
+            WriteAcquireResponse::Refused(reason) => {
+                claim.forget();
+                Err(Error::WriteAccessRefused {
+                    endpoint: self.endpoint().to_string(),
+                    reason,
+                })
+            }
+        }
+    }
+
+    /// The turn that came with the link of a `while_linked` writer, or `None`
+    /// while it has none.
+    pub fn linked_turn(&self) -> Option<TurnId> {
+        self.follow
+            .turn()
+            .borrow()
+            .as_ref()
+            .filter(|turn| turn.writer == self.writer)
+            .map(|turn| turn.id)
+    }
+
+    /// Waits until the link of a `while_linked` writer has its turn. Answers
+    /// `false` when the node stops first.
+    pub async fn wait_linked(&self) -> bool {
+        let mut turn = self.follow.turn();
+        tokio::select! {
+            held = turn.wait_for(|turn| {
+                turn.as_ref().is_some_and(|turn| turn.writer == self.writer)
+            }) => held.is_ok(),
+            () = self.shutdown.cancelled() => false,
+        }
+    }
+}
+
+/// One attempt of a writer. Dropping it lets go of whatever the attempt got,
+/// and tells the daemon of the device until it confirms.
+struct Claim {
+    endpoint: WriteEndpoint,
+    writer: WriterRef,
+    attempt: u64,
+    daemon: Arc<dyn DeviceDaemon>,
+    shutdown: CancellationToken,
+    held: bool,
+}
+
+impl std::fmt::Debug for Claim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Claim")
+            .field("endpoint", &self.endpoint)
+            .field("writer", &self.writer)
+            .field("attempt", &self.attempt)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Claim {
+    async fn acquire(&self) -> Result<WriteAcquireResponse> {
+        let mut tries_left = ACQUIRE_TRIES;
+        loop {
+            tries_left -= 1;
+            let answer = self
+                .daemon
+                .acquire(&self.endpoint, &self.writer, self.attempt)
+                .await;
+            match answer {
+                Err(error) if tries_left > 0 && error.is_no_reply() => {
+                    tracing::debug!("no answer on the access to {}: {error}", self.endpoint);
+                }
+                answer => return answer,
+            }
+        }
+    }
+
+    /// Ends a claim that got nothing, so there is nothing to let go of.
+    fn forget(mut self) {
+        self.held = false;
+    }
+
+    /// Starts to let go. The receiver closes once the daemon of the device
+    /// confirmed, or once the node stops: the end of the process ends its
+    /// turns too.
+    fn let_go(&mut self) -> watch::Receiver<()> {
+        let (confirmed, wait) = watch::channel(());
+        if !std::mem::take(&mut self.held) {
+            return wait;
+        }
+        let daemon = Arc::clone(&self.daemon);
+        let shutdown = self.shutdown.clone();
+        let (endpoint, writer, attempt) =
+            (self.endpoint.clone(), self.writer.clone(), self.attempt);
+        spawn(async move {
+            let _confirmed = confirmed;
+            let mut delay = FIRST_RELEASE_DELAY;
+            loop {
+                let Err(error) = daemon.release(&endpoint, &writer, attempt).await else {
+                    return;
+                };
+                tracing::debug!("the release of {endpoint} is not confirmed: {error}");
+                tokio::select! {
+                    () = tokio::time::sleep(delay) => {}
+                    () = shutdown.cancelled() => return,
+                }
+                delay = (delay * 2).min(MAX_RELEASE_DELAY);
+            }
+        });
+        wait
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
+/// The exclusive write access of this node to one device, from its acquire to
+/// its release. It stays with the node for as long as the grant is kept, also
+/// while the node sends nothing. Dropping it releases the access.
+#[derive(Debug)]
+pub struct WriteGrant {
+    turn: TurnId,
+    follow: WriteFollow,
+    claim: Claim,
+}
+
+impl WriteGrant {
+    pub fn device(&self) -> &ProducerRef {
+        &self.claim.endpoint.device
+    }
+
+    pub fn endpoint(&self) -> &WriteEndpoint {
+        &self.claim.endpoint
+    }
+
+    /// The writer slot that holds the access.
+    pub fn link_id(&self) -> &str {
+        &self.claim.writer.link_id
+    }
+
+    pub fn turn(&self) -> TurnId {
+        self.turn
+    }
+
+    /// Whether the device still takes the commands of this grant. An operator
+    /// can free the device, and a device that stops ends the grant.
+    pub fn is_active(&self) -> bool {
+        self.follow.is_active(self.turn)
+    }
+
+    /// Waits until the grant ends without a release by this node.
+    pub async fn ended(&self) {
+        let mut turn = self.follow.turn();
+        // An error means that the follower ended, which it does with the last
+        // handle of it, and `self` holds one.
+        let _ = turn
+            .wait_for(|turn| turn.as_ref().map(|turn| turn.id) != Some(self.turn))
+            .await;
+    }
+
+    /// Lets go of the access and waits until the daemon of the device
+    /// confirms: no command of this grant can have an effect any more, and
+    /// another writer can have the device. The release goes on without the
+    /// caller when the call is dropped.
+    pub async fn release(mut self) {
+        let mut confirmed = self.claim.let_go();
+        // The task that lets go never sends: it closes the channel when it is
+        // done.
+        let _ = confirmed.changed().await;
+    }
+}

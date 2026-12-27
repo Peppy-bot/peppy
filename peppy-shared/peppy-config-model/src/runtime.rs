@@ -12,6 +12,7 @@ use crate::consts::ALLOWED_CONFIG_CHARS;
 use crate::error::{ParsingError, Result};
 use crate::internal::node::SetupTimeout;
 use crate::internal::rate::TopicRateOverrides;
+use crate::internal::write_access::ProcessId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::{
@@ -459,6 +460,11 @@ pub struct NodeInstanceConfig {
     /// See [`NodeInstancePlan::daemon_scopes`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub daemon_scopes: DaemonScopes,
+    /// The start of this process, which its writer slots name to the daemons
+    /// of the devices they write to. Written only for an instance that has a
+    /// writer slot.
+    #[serde(default, skip_serializing_if = "ProcessId::is_uncounted")]
+    pub process: ProcessId,
 }
 
 /// The scope of each daemon target an instance of the built-in MCP server
@@ -481,6 +487,7 @@ impl NodeInstanceConfig {
             pairing_slots: BTreeMap::new(),
             observation_seeds: BTreeMap::new(),
             daemon_scopes: BTreeMap::new(),
+            process: ProcessId::default(),
         }
     }
 }
@@ -565,11 +572,12 @@ impl NodeInstancePlan {
             framework: ResolvedFramework { clock: self.clock },
             slot_bindings: self.slot_bindings,
             pairing_slots: BTreeMap::new(),
-            // Stamped by the spawning daemon after resolution: the seed
-            // carries daemon-held state (source generations and liveness)
-            // that a plan, by design, does not know.
+            // Stamped by the spawning daemon after resolution, as `process`
+            // is: the seed carries daemon-held state (source generations and
+            // liveness) that a plan, by design, does not know.
             observation_seeds: BTreeMap::new(),
             daemon_scopes: self.daemon_scopes,
+            process: ProcessId::default(),
         }
     }
 }

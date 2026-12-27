@@ -23,6 +23,7 @@ pub use messaging::{
 };
 pub mod config;
 pub mod types;
+pub mod write_access;
 
 // Core node helpers, namespaced by subsystem: `peppylib::datastore::store`,
 // `peppylib::clock::subscribe`, `peppylib::stack::list`, and their types. Each

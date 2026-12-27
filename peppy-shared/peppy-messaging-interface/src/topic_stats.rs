@@ -21,6 +21,7 @@
 use crate::subscription_buffer::SubscriptionSink;
 use crate::wire::honez_format::{ReadAttachment, TopicAttachment};
 use config::node::TopicRetention;
+use config::write_access::TurnId;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -101,6 +102,7 @@ impl PublishStream {
     pub(crate) async fn publish<E>(
         &self,
         is_primary: bool,
+        turn: Option<TurnId>,
         put: impl AsyncFnOnce(TopicAttachment) -> Result<(), E>,
     ) -> Result<(), E> {
         let _in_order = self.put_order.lock().await;
@@ -110,6 +112,7 @@ impl PublishStream {
             stream_id: self.stream_id,
             seq,
             send_wall_ns: self.clock.now_ns(),
+            turn,
         })
         .await?;
         self.published.store(seq + 1, Ordering::Relaxed);
@@ -779,6 +782,7 @@ mod tests {
             stream_id,
             seq,
             send_wall_ns,
+            turn: None,
         }
     }
 
@@ -1178,7 +1182,7 @@ mod tests {
     async fn publish_one(stream: &PublishStream) -> TopicAttachment {
         let mut sent = None;
         stream
-            .publish(true, async |attachment| {
+            .publish(true, None, async |attachment| {
                 sent = Some(attachment);
                 Ok::<(), ()>(())
             })
@@ -1203,7 +1207,7 @@ mod tests {
     async fn a_failed_put_takes_no_sequence_number() {
         let stream = stream();
         let failed = stream
-            .publish(true, async |_| Err::<(), &str>("no route"))
+            .publish(true, None, async |_| Err::<(), &str>("no route"))
             .await;
         assert_eq!(failed, Err("no route"));
         assert_eq!(stream.stats(SOURCE).published, 0);
@@ -1215,7 +1219,7 @@ mod tests {
         let stream = stream();
         let mut sent = None;
         stream
-            .publish(false, async |attachment| {
+            .publish(false, None, async |attachment| {
                 sent = Some(attachment);
                 Ok::<(), ()>(())
             })
@@ -1237,7 +1241,7 @@ mod tests {
             async move {
                 let mut seq = None;
                 stream
-                    .publish(true, async |attachment| {
+                    .publish(true, None, async |attachment| {
                         seq = Some(attachment.seq);
                         first_put_started.send(()).expect("the test waits");
                         first_put_can_end.await.map_err(|_| ())

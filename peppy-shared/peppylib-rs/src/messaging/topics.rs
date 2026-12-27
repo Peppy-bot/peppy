@@ -319,6 +319,84 @@ impl TopicMessenger {
         Ok(Subscription::new(subscription))
     }
 
+    /// Subscribe to what the consumers of `contract` emit on `to_topic` to
+    /// `device`: whichever writer sent it, with or without a turn. The device
+    /// itself and each reader filter the messages by their turn. The topic is
+    /// live only, because a command has no meaning after its turn. `buffer` is
+    /// as in [`Self::subscribe`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are the segments of the wire address and the options of the call"
+    )]
+    pub(crate) async fn subscribe_written_to(
+        messenger: &MessengerHandle,
+        as_core_node: &str,
+        as_instance_id: &str,
+        contract: SenderTarget,
+        device: &ProducerRef,
+        to_topic: &str,
+        qos: QoSProfile,
+        buffer: TopicBuffer,
+    ) -> Result<Subscription> {
+        let recv = TopicWireReceiver::written_to(
+            as_core_node,
+            as_instance_id,
+            contract,
+            device,
+            to_topic,
+        )?;
+        let subscription = messenger
+            .subscribe_to_topic(&recv, qos, TopicRetention::LiveOnly, buffer)
+            .await?;
+        Ok(Subscription::new(subscription))
+    }
+
+    /// Declares the publisher of what this node, a consumer of `contract`,
+    /// emits on `as_topic_name` to `device`.
+    pub(crate) async fn declare_device_publisher(
+        messenger: &MessengerHandle,
+        as_core_node: &str,
+        as_instance_id: &str,
+        contract: SenderTarget,
+        as_topic_name: &str,
+        device: &ProducerRef,
+        qos: QoSProfile,
+    ) -> Result<MessengerPublisher> {
+        let sender = TopicWireSender::to_device(
+            as_core_node,
+            as_instance_id,
+            contract,
+            as_topic_name,
+            device,
+        )?;
+        messenger
+            .declare_topic_publisher(&sender, qos.into(), TopicRetention::LiveOnly)
+            .await
+    }
+
+    /// Whether a subscriber of what this node, a consumer of `contract`, emits
+    /// on `as_topic_name` to `device` is visible, within `timeout`.
+    pub(crate) async fn wait_for_device_subscriber(
+        messenger: &MessengerHandle,
+        as_core_node: &str,
+        as_instance_id: &str,
+        contract: SenderTarget,
+        as_topic_name: &str,
+        device: &ProducerRef,
+        timeout: std::time::Duration,
+    ) -> Result<bool> {
+        let sender = TopicWireSender::to_device(
+            as_core_node,
+            as_instance_id,
+            contract,
+            as_topic_name,
+            device,
+        )?;
+        messenger
+            .wait_for_matching_subscriber(&sender, timeout)
+            .await
+    }
+
     /// Whether a subscriber matching a pairing emission from this node's
     /// slot `link_id` to `peer` is visible, within `timeout`.
     #[expect(

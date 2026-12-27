@@ -51,6 +51,7 @@ use crate::wire::{
 };
 use config::namespace::Namespace;
 use config::node::{RetentionDepth, TopicRetention};
+use config::write_access::TurnId;
 // `render_probe_config` and the `honezd` module (facade/health/config-path) are
 // only used by the router-management paths; a `honez`-without-`router` build (the
 // backend, which only renders configs and opens client sessions) does not see them.
@@ -934,7 +935,7 @@ impl MessengerBackend for HonezAdapter {
         let stream = self.meters.kept_stream(&keyexpr);
         let route = PublishRoute::live(self.open_session()?, keyexpr, qos);
         stream
-            .publish(is_primary, async |attachment| {
+            .publish(is_primary, None, async |attachment| {
                 route.put(payload.into_zbytes(), attachment).await
             })
             .await
@@ -1584,11 +1585,12 @@ impl HonezAdapter {
                 // The message is counted when it arrives, before it waits for
                 // room in the buffer.
                 let attachment = attachment.as_ref().map(ZBytes::to_bytes);
-                if !intake.takes(key_expr, ReadAttachment::read(attachment.as_deref())) {
+                let attachment = ReadAttachment::read(attachment.as_deref());
+                if !intake.takes(key_expr, attachment) {
                     return;
                 }
                 match TopicMessage::from_zbytes(key_expr, payload) {
-                    Ok(message) => sink.deliver(message),
+                    Ok(message) => sink.deliver(message.in_turn(attachment.turn())),
                     Err(err) => {
                         tracing::error!(
                             %key_expr,
@@ -1976,11 +1978,11 @@ async fn wait_until_matching(
 }
 
 impl HonezPublisher {
-    pub async fn publish(&self, payload: bytes::Bytes) -> Result<()> {
+    pub(crate) async fn publish(&self, payload: bytes::Bytes, turn: Option<TurnId>) -> Result<()> {
         // A pre-bound publisher has one keyexpr, so each publish is the only
         // one of its emit and is marked primary.
         self.stream
-            .publish(true, async |attachment| {
+            .publish(true, turn, async |attachment| {
                 self.route.put(ZBytes::from(payload), attachment).await
             })
             .await

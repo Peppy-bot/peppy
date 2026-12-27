@@ -448,7 +448,7 @@ fn a_node_publish_key_reads_back_as_its_sender() {
             target: node("uvc_camera", "v1"),
             link_id: DEFAULT_LINK_ID.to_string(),
             topic: "frames".to_string(),
-            to_peer: None,
+            recipient: TopicRecipient::Subscribers,
         })
     );
 }
@@ -461,7 +461,7 @@ fn a_contract_publish_key_reads_back_with_its_tag_as_the_wire_writes_it() {
     let key = TopicPublishKey::parse(&sender.publish_keyexpr()).expect("a topic publish key");
     assert_eq!(key.target, target);
     assert_eq!(key.target.tag(), "v1_beta");
-    assert_eq!(key.to_peer, None);
+    assert_eq!(key.recipient, TopicRecipient::Subscribers);
 }
 
 #[test]
@@ -487,8 +487,11 @@ fn a_pairing_publish_key_reads_back_with_the_peer_it_is_for() {
     assert_eq!(key.target, pairing);
     assert_eq!(key.link_id, "follower");
     assert_eq!(key.topic, "command");
-    let to_peer = key.to_peer.expect("a pairing emission names its peer");
-    assert_eq!(to_peer, peer);
+    let to_peer = key
+        .recipient
+        .peer()
+        .expect("a pairing emission names its peer");
+    assert_eq!(to_peer, &peer);
     assert_eq!(
         (
             to_peer.core_node(),
@@ -521,4 +524,77 @@ fn a_key_of_another_shape_is_no_topic_publish_key() {
     ] {
         assert_eq!(TopicPublishKey::parse(keyexpr), None, "{keyexpr}");
     }
+}
+
+/// A consumer of a contract emits to one device: the device and its readers
+/// match the key whoever the writer is, and no subscription to another device
+/// or to the emissions of the implementer does.
+#[test]
+fn a_consumer_emission_of_a_contract_reaches_its_one_device() {
+    let contract = SenderTarget::contract("drive_link", "v1").expect("contract target");
+    let device = ProducerRef::new("core_b", "backbone_1");
+    let sender = TopicWireSender::to_device(
+        "core_a",
+        "commander_1",
+        contract.clone(),
+        "drive_commands",
+        &device,
+    )
+    .expect("sender");
+    let keyexpr = sender.publish_keyexpr();
+    assert_eq!(
+        keyexpr,
+        "core_b/core_a/backbone_1/commander_1/topic/contract/drive_link/v1/_/drive_commands"
+    );
+    let key = TopicPublishKey::parse(&keyexpr).expect("a topic publish key");
+    assert_eq!(key.producer, ProducerRef::new("core_a", "commander_1"));
+    assert_eq!(key.target, contract);
+    assert_eq!(key.recipient.instance(), Some(device.clone()));
+    assert_eq!(key.recipient.peer(), None);
+
+    let written_to = |reader: &ProducerRef, device: &ProducerRef| {
+        let subscription = TopicWireReceiver::written_to(
+            &reader.core_node,
+            &reader.instance_id,
+            contract.clone(),
+            device,
+            "drive_commands",
+        )
+        .expect("subscription");
+        honez_format::HonezWireFormat::topic_subscribe(&subscription)
+    };
+    let reader = ProducerRef::new("core_c", "dashboard_1");
+    for subscriber in [&device, &reader] {
+        assert_eq!(
+            written_to(subscriber, &device),
+            "core_b/*/backbone_1/*/topic/contract/drive_link/v1/*/drive_commands"
+        );
+    }
+    assert_eq!(
+        written_to(&reader, &ProducerRef::new("core_b", "backbone_2")),
+        "core_b/*/backbone_2/*/topic/contract/drive_link/v1/*/drive_commands"
+    );
+}
+
+#[test]
+fn only_a_contract_topic_is_emitted_to_a_device() {
+    let device = ProducerRef::new("core_b", "backbone_1");
+    for target in [
+        node("backbone", "v1"),
+        SenderTarget::pairing("drive_link", "v1").expect("pairing target"),
+    ] {
+        assert_matches!(
+            TopicWireSender::to_device("core_a", "a", target.clone(), "commands", &device),
+            Err(crate::error::Error::DeviceOnNonContractTopic)
+        );
+        assert_matches!(
+            TopicWireReceiver::written_to("core_a", "a", target, &device, "commands"),
+            Err(crate::error::Error::DeviceOnNonContractTopic)
+        );
+    }
+    assert_eq!(
+        TopicPublishKey::parse("core_b/core_a/backbone_1/a/topic/node/backbone/v1/_/commands"),
+        None,
+        "a node topic names no recipient"
+    );
 }

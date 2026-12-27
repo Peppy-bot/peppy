@@ -248,8 +248,10 @@ struct DeclaredLinks<'a> {
     /// apply to it. The topic direction (counterpart vs observed role) is
     /// resolved against the pairing document at node add/sync, not here.
     pairing_link_ids: HashSet<&'a str>,
-    /// The implements slots, which are produced, not consumed, so a consumed
-    /// item naming one gets a dedicated error too. Parse-time validation
+    /// The implements slots. A consumed topic may name one: its consumers
+    /// emit the topic, and node add/sync resolves it against the contract.
+    /// Services and actions of an implements slot are produced, not consumed,
+    /// so one naming it gets a dedicated error. Parse-time validation
     /// already rejects this for configs that went through
     /// `NodeConfigParser`, but this validator also runs on programmatically
     /// assembled configs.
@@ -286,9 +288,11 @@ fn validate_consumed_items<'a>(
             continue;
         }
         if links.implements_link_ids.contains(link_id) {
-            errors.push(ParsingError::ConsumedItemReferencesImplementsLinkId {
-                link_id: link_id.to_owned(),
-            });
+            if kind != InterfaceKind::Topic {
+                errors.push(ParsingError::ConsumedItemReferencesImplementsLinkId {
+                    link_id: link_id.to_owned(),
+                });
+            }
             continue;
         }
         let Some(dependency) = links.resolved_dependencies.get(link_id) else {

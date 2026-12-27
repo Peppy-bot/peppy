@@ -46,6 +46,7 @@ mod internal {
     pub(crate) mod runtime;
     pub(crate) mod schema;
     pub(crate) mod word_name;
+    pub(crate) mod write_access;
 }
 
 // -- common --
@@ -82,6 +83,7 @@ pub mod consts {
 pub mod contract_member {
     pub use crate::internal::contract_member::{
         ContractAction, ContractMarks, ContractMembers, ContractService, ContractTopic,
+        InvalidContractMembers, TopicEmitter,
     };
 }
 
@@ -131,23 +133,25 @@ pub mod node {
     pub use crate::internal::node::{
         ActionInterfaces, ActionRefinement, ActionTopicEndpoint, ApptainerRunArgs, ArrayKind,
         ArraySchema, Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, ContainerConfig,
-        ContractImplementationEdge, DaemonTargetDependency, DependencySpec, DependsOn,
-        DocumentKind, DocumentReference, EmittedTopic, EndpointDeclaration, EndpointDeclarations,
-        EndpointKind, EndpointLabel, Execution, ExposedAction, ExposedService, FieldRefinement,
-        FormatRefinement, FormatRuleViolation, GoalServiceEndpoint, ImplementsEntry, InterfaceKind,
-        Interfaces, InvalidRateParameter, LinkedAction, LinkedEntry, LinkedMember, LinkedService,
-        LinkedTopic, MAX_RETENTION_DEPTH, Manifest, MaxRestartsWithNever, MessageFormat,
-        MessageSizeEstimate, MissingDependencyPolicy, NativeEmittedTopic, NativeExposedAction,
-        NativeExposedService, NodeConfig, NodeConfigParser, NodeDependency, NodeFramework,
-        ObjectKind, ObjectSchema, PairingObserverDependency, PairingParticipantDependency,
-        PeppygenLanguage, PrimitiveSchema, QoSProfile, RefinementProblem, RefinementProblemKind,
-        Refines, ResolvedRestart, RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest,
-        ResultServiceEndpoint, ResultServiceRefinement, RetentionDepth, RetentionDepthOutOfRange,
-        SchemaType, ServiceInterfaces, ServiceRefinement, SetupTimeout, SetupTimeoutOutOfRange,
-        Toolchain, TopicInterfaces, TopicRate, TopicRefinement, TopicRetention, TypeToken,
-        collect_contract_implementation_edges, collect_dependency_specs, deserialize_present,
-        estimate_serialized_size, is_blocked_mount_source, load_standalone_node_config,
-        node_implements, parse_max_restarts, refined, refined_ref, validate_dependency_specs,
+        ContractDependency, ContractImplementationEdge, DaemonTargetDependency, DependencySpec,
+        DependsOn, DocumentKind, DocumentReference, EmittedTopic, EndpointDeclaration,
+        EndpointDeclarations, EndpointKind, EndpointLabel, Execution, ExposedAction,
+        ExposedService, FieldRefinement, FormatRefinement, FormatRuleViolation,
+        GoalServiceEndpoint, ImplementsEntry, InterfaceKind, Interfaces, InvalidRateParameter,
+        LinkedAction, LinkedEntry, LinkedMember, LinkedService, LinkedTopic, MAX_RETENTION_DEPTH,
+        Manifest, MaxRestartsWithNever, MessageFormat, MessageSizeEstimate,
+        MissingDependencyPolicy, NativeEmittedTopic, NativeExposedAction, NativeExposedService,
+        NodeConfig, NodeConfigParser, NodeDependency, NodeFramework, ObjectKind, ObjectSchema,
+        PairingObserverDependency, PairingParticipantDependency, PeppygenLanguage, PrimitiveSchema,
+        QoSProfile, RefinementProblem, RefinementProblemKind, Refines, ResolvedRestart,
+        RestartDeclaration, RestartOrigin, RestartPolicy, RestartRequest, ResultServiceEndpoint,
+        ResultServiceRefinement, RetentionDepth, RetentionDepthOutOfRange, SchemaType,
+        ServiceInterfaces, ServiceRefinement, SetupTimeout, SetupTimeoutOutOfRange, Toolchain,
+        TopicInterfaces, TopicRate, TopicRefinement, TopicRetention, TypeToken, WriteAccess,
+        WriterSlot, collect_contract_implementation_edges, collect_dependency_specs,
+        deserialize_present, device_slots, estimate_serialized_size, is_blocked_mount_source,
+        load_standalone_node_config, node_implements, parse_max_restarts, refined, refined_ref,
+        validate_dependency_specs, writer_slots,
     };
 }
 
@@ -188,6 +192,13 @@ pub mod peppy_config {
 // -- schema --
 pub mod schema {
     pub use crate::internal::schema::PeppySchema;
+}
+
+// -- write access --
+pub mod write_access {
+    pub use crate::internal::write_access::{
+        ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef,
+    };
 }
 
 // -- repo node id --

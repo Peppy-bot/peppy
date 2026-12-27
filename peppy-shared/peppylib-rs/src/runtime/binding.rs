@@ -27,12 +27,12 @@ use tokio::sync::watch;
 
 /// The consumer slot kind for the shared `slot_stream` engine: one pin per bound
 /// producer, keyed on its wire address.
-struct BoundFollow;
+pub(super) struct BoundFollow;
 
 /// What every pin of a consumer slot's stream subscribes against: the node or
 /// contract target its producers serve the topic under, and the topic's
 /// retention.
-struct BoundWire {
+pub(super) struct BoundWire {
     from_target: SenderTarget,
     retention: TopicRetention,
 }

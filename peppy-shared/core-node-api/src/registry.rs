@@ -362,6 +362,84 @@ methods! {
             response: NodeTopicStatsResponse,
             schema: "topics.capnp",
         }
+        /// The daemon that runs the device of an endpoint is the only authority on
+        /// who writes to it. The daemon of a writer calls `write_link` and
+        /// `write_unlink`, and the writer itself calls `write_acquire` and
+        /// `write_release`.
+        WriteLink {
+            name: "write_link",
+            host: CoreNodeDaemon,
+            summary: "Link a writer to a contract endpoint of an instance of this daemon.",
+            request: WriteLinkRequest,
+            response: WriteAck,
+            schema: "write_access.capnp",
+        }
+        WriteUnlink {
+            name: "write_unlink",
+            host: CoreNodeDaemon,
+            summary: "Remove the link of a writer to a contract endpoint and end its turn.",
+            request: WriteUnlinkRequest,
+            response: WriteAck,
+            schema: "write_access.capnp",
+        }
+        WriteAcquire {
+            name: "write_acquire",
+            host: CoreNodeDaemon,
+            summary: "Give a linked writer the exclusive turn on a contract endpoint, or refuse it at once.",
+            request: WriteAcquireRequest,
+            response: WriteAcquireResponse,
+            schema: "write_access.capnp",
+        }
+        WriteRelease {
+            name: "write_release",
+            host: CoreNodeDaemon,
+            summary: "End the turn of an attempt of a writer and of every attempt before it.",
+            request: WriteReleaseRequest,
+            response: WriteAck,
+            schema: "write_access.capnp",
+        }
+        WriteState {
+            name: "write_state",
+            host: CoreNodeDaemon,
+            summary: "Tell which writer holds a contract endpoint of an instance of this daemon.",
+            request: WriteStateRequest,
+            response: WriteStateResponse,
+            schema: "write_access.capnp",
+        }
+        WriteFree {
+            name: "write_free",
+            host: CoreNodeDaemon,
+            summary: "Remove the holder and the unreachable writers of the contract endpoints of an instance.",
+            request: WriteFreeRequest,
+            response: WriteFreeResponse,
+            schema: "write_access.capnp",
+        }
+        /// The daemon that runs a writer is the only authority on its process, so
+        /// the daemon of the device asks it before it takes the writer for gone.
+        WriterLinked {
+            name: "writer_linked",
+            host: CoreNodeDaemon,
+            summary: "Tell whether a writer process of this daemon runs and is bound to an endpoint.",
+            request: WriterLinkedRequest,
+            response: WriterLinkedResponse,
+            schema: "write_access.capnp",
+        }
+        WriteAdmission {
+            name: "write_admission",
+            host: SpawnedNode,
+            summary: "Framework service every spawned node exposes; the daemon asks it whether the node takes a writer.",
+            request: WriteAdmissionRequest,
+            response: WriteAdmissionResponse,
+            schema: "write_access.capnp",
+        }
+        WriteTurnUpdate {
+            name: "write_turn_update",
+            host: SpawnedNode,
+            summary: "Framework service every spawned node exposes; the daemon installs the turn of an endpoint through it.",
+            request: WriteTurnUpdateRequest,
+            response: WriteAck,
+            schema: "write_access.capnp",
+        }
     }
     actions {
         StackLaunch {
@@ -476,6 +554,15 @@ methods! {
             message: ClockTick,
             schema: "clock.capnp",
         }
+        /// Each change of who writes to a contract endpoint of an instance of
+        /// the daemon, "no writer" included. A subscriber that may have missed
+        /// a change asks `write_state`.
+        WriteTurns {
+            name: "write_turns",
+            summary: "Each change of the writer of a contract endpoint of this daemon's instances.",
+            message: WriteStateChange,
+            schema: "write_access.capnp",
+        }
     }
 }
 
@@ -503,12 +590,16 @@ pub const SCHEMA_SOURCES: &[(&str, &str)] = &[
     ("node.capnp", include_str!("../schemas/node.capnp")),
     ("repo.capnp", include_str!("../schemas/repo.capnp")),
     ("topics.capnp", include_str!("../schemas/topics.capnp")),
+    (
+        "write_access.capnp",
+        include_str!("../schemas/write_access.capnp"),
+    ),
 ];
 
 /// Version of the wire protocol described by this registry. Feeds the AsyncAPI
 /// document's description. Bump the minor on additive methods/fields, the
 /// major on breaking wire changes.
-pub const WIRE_API_VERSION: &str = "2.0.0";
+pub const WIRE_API_VERSION: &str = "2.1.0";
 
 /// Version of this crate, for provenance only (not the wire version).
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

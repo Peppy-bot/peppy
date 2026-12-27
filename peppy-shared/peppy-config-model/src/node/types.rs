@@ -1663,6 +1663,84 @@ pub struct ContractDependency {
     /// (contract implementation instead of `(name, tag)` identity).
     #[serde(default, skip_serializing_if = "Cardinality::is_one")]
     pub cardinality: Cardinality,
+    /// When the slot holds write access to its bound endpoints. Only a slot
+    /// whose `topics.emits` entries name a consumer-emitted topic of the
+    /// contract writes, so a manifest that states it on another slot is
+    /// refused. Read it through [`WriterSlot`], which applies the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_access: Option<WriteAccess>,
+}
+
+/// When a writer slot holds the exclusive write access to the endpoints it is
+/// bound to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteAccess {
+    /// From the moment the link is made until it is removed.
+    #[default]
+    WhileLinked,
+    /// From an explicit acquire in the node until its release.
+    OnDemand,
+}
+
+impl WriteAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WhileLinked => "while_linked",
+            Self::OnDemand => "on_demand",
+        }
+    }
+}
+
+impl fmt::Display for WriteAccess {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A `depends_on.contracts` slot that emits topics of its contract, so that it
+/// needs write access to each endpoint it is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriterSlot<'a> {
+    pub link_id: &'a str,
+    pub contract_name: &'a str,
+    pub contract_tag: &'a str,
+    pub write_access: WriteAccess,
+}
+
+/// The writer slots among the `depends_on.contracts` slots of a node that
+/// emits `emitted_topics`.
+pub fn writer_slots<'a>(
+    contracts: &'a [ContractDependency],
+    emitted_topics: &'a [EmittedTopic],
+) -> impl Iterator<Item = WriterSlot<'a>> {
+    contracts
+        .iter()
+        .filter(|contract| {
+            emitted_topics
+                .iter()
+                .any(|topic| topic.link_id() == Some(contract.link_id.as_str()))
+        })
+        .map(|contract| WriterSlot {
+            link_id: &contract.link_id,
+            contract_name: contract.name.as_str(),
+            contract_tag: &contract.tag,
+            write_access: contract.write_access.unwrap_or_default(),
+        })
+}
+
+/// The implementation slots of a node that consumes `consumed_topics` and has
+/// such a topic from its own contract: one that the consumers of the contract
+/// emit. Each of them is an endpoint that writers take turns on.
+pub fn device_slots<'a>(
+    implements: &'a [ImplementsEntry],
+    consumed_topics: &'a [ConsumedTopic],
+) -> impl Iterator<Item = &'a ImplementsEntry> {
+    implements.iter().filter(|slot| {
+        consumed_topics
+            .iter()
+            .any(|topic| topic.link_id == slot.link_id)
+    })
 }
 
 /// One bindable contract-implementation claim in `manifest.implements`: this
