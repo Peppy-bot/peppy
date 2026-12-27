@@ -23410,6 +23410,16 @@ pub async fn wait_linked(
 ) -> crate::Result<bool> {
     Ok(node_runner.endpoint_writer("driven_base", device).await?.wait_linked().await)
 }
+/// Waits until this node has no write access to `device`, one of
+/// the devices bound to this slot: `device` ended, or an operator
+/// freed it. Stop what drives `device` then. Answers `false` when
+/// this node shuts down first.
+pub async fn wait_unlinked(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<bool> {
+    Ok(node_runner.endpoint_writer("driven_base", device).await?.wait_unlinked().await)
+}
 /// Who writes to `device`, one of the devices bound to this slot, and
 /// every change of it, "no writer" included. Asks the daemon of the
 /// device first, and fails when that daemon does not answer.

@@ -7,7 +7,7 @@
 use super::bindings::BindingValidationItem;
 use crate::error::{ParsingError, WritersExclude};
 use config::node::{WriteAccess, writer_slots};
-use config::runtime::SlotBindings;
+use config::runtime::{BoundProducers, SlotBindings};
 use std::collections::BTreeMap;
 
 /// One instance slot that writes to an endpoint.
@@ -42,7 +42,7 @@ pub(super) fn validate_writers(
                     .get(writer.instance_id)
                     .and_then(|slots| slots.get(slot.link_id))
                     .into_iter()
-                    .flat_map(|bound| bound.producers());
+                    .flat_map(BoundProducers::producers);
                 for device in devices {
                     let device = device.instance_id.as_str();
                     let writers = endpoints

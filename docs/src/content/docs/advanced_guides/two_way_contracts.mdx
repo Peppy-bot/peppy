@@ -206,7 +206,7 @@ The daemon of the device checks again when it makes the links. A writer that it 
 
 ## A node that only looks
 
-A consumer that lists a command under `consumes` is a **reader**, such as a recorder or a display. It needs no write access, and it holds up no writer. Its subscription gives the commands of the writer that has the turn, each with the device that takes it, and `watch_writer` gives the writer and every change of it, `None` for no writer:
+A consumer that lists a command under `consumes` is a **reader**, such as a recorder or a display. It needs no write access, and it holds up no writer. Its subscription gives the commands of the writer that has the turn, each with the device that takes it. `watch_writer` gives the writer that has the turn now with `writer()`, and each later change with `changed()`, `None` for no writer:
 
 <Tabs>
   <TabItem label="Python">
@@ -222,9 +222,10 @@ async def record():
 
 async def name_the_writer():
     writers = await base_access.watch_writer(node_runner, base)
+    writer = writers.writer()
     while True:
-        writer = await writers.changed()
         print("nobody drives" if writer is None else f"{writer} drives")
+        writer = await writers.changed()
 ```
   </TabItem>
   <TabItem label="Rust">
@@ -243,11 +244,13 @@ async fn record(node_runner: &NodeRunner) -> Result<()> {
 async fn name_the_writer(node_runner: &NodeRunner) -> Result<()> {
     let base = write_access::base::bound_producer(node_runner);
     let mut writers = write_access::base::watch_writer(node_runner, base).await?;
+    let mut writer = writers.writer();
     loop {
-        match writers.changed().await {
+        match &writer {
             Some(writer) => println!("{writer} drives"),
             None => println!("nobody drives"),
         }
+        writer = writers.changed().await;
     }
 }
 ```
