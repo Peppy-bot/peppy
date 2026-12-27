@@ -164,9 +164,10 @@ impl ToTokens for WireWords {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let known = Literal::usize_unsuffixed(self.known);
         let counted = &self.counted;
-        tokens.extend(match (self.known, counted.is_empty()) {
-            (0, false) => quote!(#(#counted)+*),
-            _ => quote!(#known #(+ #counted)*),
+        tokens.extend(if self.known == 0 && !counted.is_empty() {
+            quote!(#(#counted)+*)
+        } else {
+            quote!(#known #(+ #counted)*)
         });
     }
 }
