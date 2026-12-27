@@ -152,7 +152,12 @@ impl<P: WritePorts> WriteAuthority<P> {
     /// writer gets a turn before the device confirms.
     pub async fn unlink(&self, endpoint: &WriteEndpoint, writer: &WriterRef) -> Result<(), String> {
         self.book().unlink(endpoint, writer);
-        self.settle_in_order(endpoint).await
+        let progress = self.progress_of(endpoint);
+        let mut progress = progress.lock().await;
+        // A link of the writer that was being made when the call came is made
+        // by now.
+        self.book().unlink(endpoint, writer);
+        self.settle(&mut progress, endpoint).await
     }
 
     /// Answers `attempt` of `writer` to acquire the endpoint: a turn that the
@@ -240,7 +245,9 @@ impl<P: WritePorts> WriteAuthority<P> {
         attempt: u64,
     ) -> Result<(), String> {
         self.book().release(endpoint, writer, attempt);
-        self.settle_in_order(endpoint).await
+        let progress = self.progress_of(endpoint);
+        let mut progress = progress.lock().await;
+        self.settle(&mut progress, endpoint).await
     }
 
     /// Who writes to the endpoint, as its followers were last told.
@@ -265,7 +272,11 @@ impl<P: WritePorts> WriteAuthority<P> {
             self.book().device_up(endpoint);
             let links = self.book().links(endpoint);
             for link in links {
-                let taken = match self.ports.admit(endpoint, &link.writer, link.access).await {
+                let admitted = self.ports.admit(endpoint, &link.writer, link.access).await;
+                if !self.book().is_linked(endpoint, &link.writer) {
+                    continue;
+                }
+                let taken = match admitted {
                     Ok(()) if link.access == WriteAccess::WhileLinked => {
                         self.grant_with_link(&mut progress, endpoint, &link.writer)
                             .await
@@ -313,6 +324,8 @@ impl<P: WritePorts> WriteAuthority<P> {
             (!stays).then_some(link.writer)
         }))
         .await;
+        let progress = self.progress_of(endpoint);
+        let mut progress = progress.lock().await;
         let freed = unwanted
             .into_iter()
             .flatten()
@@ -322,9 +335,7 @@ impl<P: WritePorts> WriteAuthority<P> {
                 writer,
             })
             .collect();
-        if let Err(reason) = self.settle_in_order(endpoint).await {
-            tracing::warn!("{endpoint} was freed: {reason}");
-        }
+        self.settle_or_warn(&mut progress, endpoint).await;
         freed
     }
 
@@ -457,12 +468,6 @@ impl<P: WritePorts> WriteAuthority<P> {
             self.settle_or_warn(progress, endpoint).await;
         }
         installed
-    }
-
-    async fn settle_in_order(&self, endpoint: &WriteEndpoint) -> Result<(), String> {
-        let progress = self.progress_of(endpoint);
-        let mut progress = progress.lock().await;
-        self.settle(&mut progress, endpoint).await
     }
 
     async fn settle_or_warn(&self, progress: &mut Progress, endpoint: &WriteEndpoint) {

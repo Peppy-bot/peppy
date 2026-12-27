@@ -418,6 +418,17 @@ impl WriteAccessCoordinator {
         if !self.writers.link(writer, endpoint) {
             return Err(format!("`{}` ended", writer.instance.instance_id));
         }
+        self.link_at_device(link, access).await?;
+        if self.writers.is_linked(writer, endpoint) {
+            return Ok(());
+        }
+        // The end of the link can have reached the device before the link did.
+        self.unlink(link).await;
+        Err("the link was removed while it was made".to_owned())
+    }
+
+    async fn link_at_device(&self, link: &WriterLink, access: WriteAccess) -> Result<(), String> {
+        let WriterLink { endpoint, writer } = link;
         if self.runs_here(&endpoint.device) {
             let linked = self.authority.link(endpoint, writer, access).await;
             if linked.is_err() {

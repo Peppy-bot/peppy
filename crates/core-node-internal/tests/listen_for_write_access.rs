@@ -1029,32 +1029,96 @@ async fn a_live_change_links_the_gained_device_and_frees_the_lost_one() {
         .expect("the driver takes sets"),
     );
     start(&started, DRIVER, "driver", &[], common::never()).await;
-    let update = |devices: &[&ProducerRef]| ParticipantSetsUpdateRequest {
+
+    participant(&driver_writes_to(&[&device]))
+        .await
+        .expect("the base is free");
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+    assert!(set.borrow().producers.contains(&device));
+
+    participant(&driver_writes_to(&[]))
+        .await
+        .expect("a set may shrink");
+    assert_eq!(base.takes(), None);
+    assert!(!set.borrow().producers.contains(&device));
+
+    start(&started, DRIVER, "rival", &[&device], common::never()).await;
+    let refused = participant(&driver_writes_to(&[&device]))
+        .await
+        .expect_err("the base has another writer");
+    assert!(refused.message().contains("`rival/base`"), "{refused}");
+    assert_eq!(base.takes().as_deref(), Some("rival"));
+    assert!(!set.borrow().producers.contains(&device));
+}
+
+/// A writer whose process ends while the daemon of its device still makes the
+/// link is unlinked again once the link is made, and the set with that device is
+/// not delivered: a process that started since has no link to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_that_ends_while_its_link_is_made_elsewhere_keeps_none() {
+    let started = empty_daemon().await;
+    let coordinator = started.remote_handle("coordinator");
+    begin_the_launch(&started, &coordinator).await;
+    let _dirs = nodes(&started).await;
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    let pid = start(&started, DRIVER, "driver", &[], common::never()).await;
+
+    let (called, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let (make, made) = tokio::sync::watch::channel(false);
+    let link_called = called.clone();
+    let _link = peer_daemon_service(&started, CLOUD, ServiceId::WriteLink, move |_| {
+        let mut made = made.clone();
+        link_called
+            .send(ServiceId::WriteLink)
+            .expect("the test runs");
+        async move {
+            made.wait_for(|made| *made).await.expect("the test runs");
+            WriteAck.encode().map_err(attempt_failed)
+        }
+    })
+    .await;
+    let _unlink = peer_daemon_service(&started, CLOUD, ServiceId::WriteUnlink, move |_| {
+        called.send(ServiceId::WriteUnlink).expect("the test runs");
+        std::future::ready(WriteAck.encode().map_err(attempt_failed))
+    })
+    .await;
+
+    let remote_base = ProducerRef::new(CLOUD, BASE_ID);
+    let update = driver_writes_to(&[&remote_base]);
+    let end_meanwhile = async {
+        assert_eq!(calls.recv().await, Some(ServiceId::WriteLink));
+        signal_process(pid, "-KILL");
+        assert_eq!(calls.recv().await, Some(ServiceId::WriteUnlink));
+        make.send(true).expect("the link waits");
+        assert_eq!(calls.recv().await, Some(ServiceId::WriteUnlink));
+    };
+    let (updated, ()) = tokio::time::timeout(WAIT, async {
+        tokio::join!(
+            change_the_slice(&started, &coordinator, &update),
+            end_meanwhile
+        )
+    })
+    .await
+    .expect("the link of the ended writer is removed after it was made");
+    let refused = updated.expect_err("the driver ended");
+    assert!(
+        refused
+            .message()
+            .contains("the link was removed while it was made"),
+        "{refused}"
+    );
+}
+
+/// The set of [`SLOT`] of the instance `driver`, as its launch changes it.
+fn driver_writes_to(devices: &[&ProducerRef]) -> ParticipantSetsUpdateRequest {
+    ParticipantSetsUpdateRequest {
         launch_id: LAUNCH.to_owned(),
         sets: vec![SlotSet {
             instance_id: name("driver"),
             link_id: SLOT.to_owned(),
             members: SlotMembers::Producers(set_of(devices)),
         }],
-    };
-
-    participant(&update(&[&device]))
-        .await
-        .expect("the base is free");
-    assert_eq!(base.takes().as_deref(), Some("driver"));
-    assert!(set.borrow().producers.contains(&device));
-
-    participant(&update(&[])).await.expect("a set may shrink");
-    assert_eq!(base.takes(), None);
-    assert!(!set.borrow().producers.contains(&device));
-
-    start(&started, DRIVER, "rival", &[&device], common::never()).await;
-    let refused = participant(&update(&[&device]))
-        .await
-        .expect_err("the base has another writer");
-    assert!(refused.message().contains("`rival/base`"), "{refused}");
-    assert_eq!(base.takes().as_deref(), Some("rival"));
-    assert!(!set.borrow().producers.contains(&device));
+    }
 }
 
 async fn begin_the_launch(started: &StartedCoreNode, coordinator: &MessengerHandle) {

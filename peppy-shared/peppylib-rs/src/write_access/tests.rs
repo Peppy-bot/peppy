@@ -49,6 +49,8 @@ struct World {
     standings: Mutex<HashMap<WriterRef, WriterStanding>>,
     /// The reason that each device refuses the writers with.
     refusals: Mutex<HashMap<String, String>>,
+    /// Every device answers about a writer once it can read this.
+    admission: tokio::sync::RwLock<()>,
     /// The devices that do not answer an install.
     deaf: Mutex<HashSet<String>>,
     told: Mutex<Vec<(WriteEndpoint, WriteState)>>,
@@ -127,6 +129,7 @@ impl WritePorts for Ports {
         _writer: &WriterRef,
         _access: WriteAccess,
     ) -> Result<(), String> {
+        let _answers = self.0.admission.read().await;
         match self
             .0
             .refusals
@@ -311,6 +314,57 @@ async fn a_restarted_writer_takes_the_place_of_its_earlier_process() {
     authority.unlink(&base(), &first).await.unwrap();
     let state = authority.state(&base()).await;
     assert_eq!(state.turn.expect("a turn").writer, second);
+}
+
+#[tokio::test]
+async fn a_writer_that_ends_while_the_device_is_asked_about_it_keeps_no_link() {
+    for access in [WhileLinked, OnDemand] {
+        let base = base();
+        let (world, authority) = running_robot().await;
+        let navigator = writer("navigator");
+        let asked = world.admission.write().await;
+        let mut link = authority.link(&base, &navigator, access).boxed();
+        assert!(link.as_mut().now_or_never().is_none());
+        let mut unlink = authority.unlink(&base, &navigator).boxed();
+        assert!(unlink.as_mut().now_or_never().is_none());
+        drop(asked);
+        link.await.unwrap();
+        unlink.await.unwrap();
+
+        assert_eq!(holder(&authority).await, None);
+        assert_eq!(world.gate(&base).writer(), None);
+        authority
+            .link(&base, &writer("second"), WhileLinked)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_writer_that_ends_while_the_started_device_is_asked_gets_no_turn() {
+    let base = base();
+    let (world, authority) = robot();
+    let navigator = writer("navigator");
+    authority
+        .link(&base, &navigator, WhileLinked)
+        .await
+        .unwrap();
+    let asked = world.admission.write().await;
+    let endpoints = [base.clone()];
+    let mut start = authority.device_up(&endpoints).boxed();
+    assert!(start.as_mut().now_or_never().is_none());
+    let mut unlink = authority.unlink(&base, &navigator).boxed();
+    assert!(unlink.as_mut().now_or_never().is_none());
+    drop(asked);
+    assert_eq!(start.await, []);
+    unlink.await.unwrap();
+
+    assert_eq!(world.told_writers(), [None]);
+    assert_eq!(world.gate(&base).writer(), None);
+    authority
+        .link(&base, &writer("second"), WhileLinked)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
