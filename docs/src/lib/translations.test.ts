@@ -163,7 +163,7 @@ peppy status
 		}
 	});
 
-	it('preserves literal <...>, __...__, and links around inline code in heading slugs', () => {
+	it('preserves literal <...>, __...__, dollar patterns, and links around inline code in heading slugs', () => {
 		const md = [
 			'---',
 			'title: CLI',
@@ -173,6 +173,7 @@ peppy status
 			'### `__init__`',
 			'### `--detach`',
 			'## [`foo`](/guides/x/)',
+			"## The `$&` and `$'` variables",
 		].join('\n');
 		assert.deepEqual(
 			extractEnglishHeadings(md).map((h) => [h.level, h.slug]),
@@ -181,6 +182,7 @@ peppy status
 				[3, '__init__'],
 				[3, '--detach'],
 				[2, 'foo'],
+				[2, 'the--and--variables'],
 			]
 		);
 
@@ -193,6 +195,7 @@ peppy status
 			'### `__init__` `[#__init__]`',
 			'### `--detach` `[#--detach]`',
 			'## [`foo`](/fr/guides/x/) [#foo]',
+			"## Les variables `$&` et `$'` `[#the--and--variables]`",
 		].join('\n');
 		assert.deepEqual(
 			checkTranslationParity({
@@ -204,6 +207,27 @@ peppy status
 			}),
 			[]
 		);
+
+		const bareSpecial = [
+			'---',
+			'title: CLI',
+			'---',
+			'',
+			'## `peppy node add <path>` [#peppy-node-add-path]',
+			'### `__init__` [#__init__]',
+			'### `--detach`',
+			'## [`foo`](/fr/guides/x/) [#foo]',
+			"## Les variables `$&` et `$'` `[#the--and--variables]`",
+		].join('\n');
+		const bareErrors = checkTranslationParity({
+			englishSource: md,
+			englishRelativePath: 'cli.mdx',
+			translatedSource: bareSpecial,
+			translatedRelativePath: 'fr/cli.mdx',
+			localeKey: 'fr',
+		});
+		assert.ok(bareErrors.some((e) => e.includes('expected `[#__init__]`, got [#__init__]')));
+		assert.ok(bareErrors.some((e) => e.includes('expected `[#--detach]`, got missing explicit ID')));
 	});
 
 	it('verifies every in-sync translated docs page matches its English code blocks and commands', () => {

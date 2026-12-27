@@ -357,7 +357,7 @@ def test_extract_english_headings_preserves_inline_code_angle_brackets_dunders_a
     ]
 
 
-def test_check_translation_parity_accepts_backticked_explicit_heading_ids(
+def test_check_translation_parity_requires_backticks_for_special_heading_ids(
     tmp_path: Path,
 ) -> None:
     docs = tmp_path / "docs/src/content/docs"
@@ -377,6 +377,18 @@ def test_check_translation_parity_accepts_backticked_explicit_heading_ids(
         )
         == []
     )
+
+    bare = "---\ntitle: CLI\n---\n\n### `__init__` [#__init__]\n### `--detach`\n"
+    errors = check_translation_parity(
+        english_source=en,
+        english_rel="cli.mdx",
+        translated_source=bare,
+        translated_rel="fr/cli.mdx",
+        locale_key="fr",
+        translated_path=fr_path,
+    )
+    assert any("expected `[#__init__]`, got [#__init__]" in err for err in errors)
+    assert any("expected `[#--detach]`, got missing explicit ID" in err for err in errors)
 
 
 def test_sync_translations_removes_copied_snippets_dir_without_aborting_other_targets(
@@ -512,3 +524,46 @@ def test_sync_translations_stops_queue_after_consecutive_claude_failures_and_res
     assert budget_result.updated == (targets[0],)
     assert len(budget_result.failed) == 3
     assert all("time budget reached" in f.reason for f in budget_result.failed)
+
+
+def test_sync_translations_does_not_trip_outage_breaker_when_one_page_times_out(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    docs = tmp_path / "docs/src/content/docs"
+    _write(docs / "a_long.md", "---\ntitle: Long\n---\n\nLong body.\n")
+    _write(docs / "b_short.md", "---\ntitle: Short\n---\n\nShort body.\n")
+
+    plan = plan_translation_sync(tmp_path)
+    assert len(plan.stale) == 8
+
+    def fake_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
+        if cmd[:2] == ["git", "grep"]:
+            return _git_grep_no_match()
+        prompt = str(kwargs.get("input", ""))
+        if "a_long.md" in prompt:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 1.0))
+        for spec in LOCALE_SPECS:
+            if f"`docs/src/content/docs/{spec.key}/b_short.md`" in prompt:
+                _write(
+                    docs / spec.key / "b_short.md",
+                    f"---\ntitle: Short ({spec.key})\n---\n\nTranslated.\n",
+                )
+        return claude_answer({"summary": "ok"})
+
+    with patch("subprocess.run", side_effect=fake_run):
+        result = sync_translations(
+            tmp_path,
+            plan,
+            time_budget_seconds=1800.0,
+            per_run_timeout_seconds=120.0,
+            clock=lambda: 0.0,
+            max_consecutive_claude_failures=3,
+        )
+
+    assert len(result.failed) == 4
+    assert all(f.target.page == "a_long.md" for f in result.failed)
+    assert all("timed out" in f.reason for f in result.failed)
+    assert len(result.updated) == 4
+    assert all(t.page == "b_short.md" for t in result.updated)

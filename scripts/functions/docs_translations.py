@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from .claude import run_claude
+from .claude import ClaudeTimeoutError, run_claude
 from .cli import ReleaseError, console
 from .docs import (
     DOCS_DIR,
@@ -53,9 +53,10 @@ _TRANSLATION_CONCURRENCY = 4
 # verify_docs_gate so earlier docs/video work is counted against the 60-minute
 # prepare job timeout and 1-hour GitHub App token.
 _SYNC_TIME_BUDGET_SECONDS = 35 * 60.0
-# Cap any single translation or repair Claude run so an in-flight call cannot
-# outrun the remaining job budget.
-_PER_TRANSLATION_TIMEOUT_SECONDS = 5 * 60.0
+# Cap any single translation or repair Claude run so a stalled process cannot
+# monopolize the worker pool, while giving long pages (1,000+ lines at xhigh
+# effort) room to finish. Each run is also capped to the remaining gate budget.
+_PER_TRANSLATION_TIMEOUT_SECONDS = 15 * 60.0
 # Stop starting new runs when consecutive Claude CLI calls fail (for example an
 # API outage or exhausted quota), without tripping on per-page parity failures.
 _MAX_CONSECUTIVE_CLAUDE_FAILURES = 3
@@ -376,16 +377,29 @@ def extract_english_headings(source: str) -> list[tuple[int, str]]:
     return headings
 
 
-def extract_translated_headings(source: str) -> list[tuple[int, str | None]]:
-    """Return ``[(level, explicit_slug_or_none), ...]`` for H2-H6 headings."""
+def _needs_backticked_heading_id(slug: str) -> bool:
+    return "--" in slug or "__" in slug
+
+
+def _format_explicit_heading_id(slug: str) -> str:
+    return f"`[#{slug}]`" if _needs_backticked_heading_id(slug) else f"[#{slug}]"
+
+
+def extract_translated_headings(source: str) -> list[tuple[int, str | None, bool]]:
+    """Return ``[(level, explicit_slug_or_none, backticked), ...]`` for H2-H6 headings."""
     prose = _strip_fenced_code_blocks(source)
-    headings: list[tuple[int, str | None]] = []
+    headings: list[tuple[int, str | None, bool]] = []
     for line in prose.splitlines():
         match = re.match(r"^(#{2,6})\s+(.+?)\s*$", line)
         if not match:
             continue
         id_match = re.search(r"\s+(`?)\[#([A-Za-z0-9_-]+)\]\1\s*$", match.group(2))
-        headings.append((len(match.group(1)), id_match.group(2) if id_match else None))
+        if id_match:
+            headings.append(
+                (len(match.group(1)), id_match.group(2), id_match.group(1) == "`")
+            )
+        else:
+            headings.append((len(match.group(1)), None, False))
     return headings
 
 
@@ -536,7 +550,7 @@ def check_translation_parity(
             f"(expected {len(en_headings)}, got {len(tr_headings)})"
         )
     else:
-        for index, ((en_level, en_slug), (tr_level, tr_slug)) in enumerate(
+        for index, ((en_level, en_slug), (tr_level, tr_slug, tr_backticked)) in enumerate(
             zip(en_headings, tr_headings, strict=True), 1
         ):
             if en_level != tr_level:
@@ -544,11 +558,15 @@ def check_translation_parity(
                     f"{translated_rel}: heading #{index} level mismatch "
                     f"(expected h{en_level}, got h{tr_level})"
                 )
-            if en_slug != tr_slug:
-                got = f"[#{tr_slug}]" if tr_slug else "missing explicit ID"
+            needs_backticks = _needs_backticked_heading_id(en_slug)
+            if tr_slug != en_slug or (needs_backticks and not tr_backticked):
+                if tr_slug is None:
+                    got = "missing explicit ID"
+                else:
+                    got = f"`[#{tr_slug}]`" if tr_backticked else f"[#{tr_slug}]"
                 errors.append(
                     f"{translated_rel}: heading #{index} anchor mismatch "
-                    f"(expected [#{en_slug}], got {got})"
+                    f"(expected {_format_explicit_heading_id(en_slug)}, got {got})"
                 )
 
     unlocalized = find_unlocalized_internal_links(translated_source, locale_key)
@@ -711,15 +729,10 @@ def _format_expected_headings(english_source: str) -> str:
     headings = extract_english_headings(english_source)
     if not headings:
         return "   (none)"
-    lines = []
-    for level, slug in headings:
-        suffix = (
-            f"`[#{slug}]`"
-            if "--" in slug or "__" in slug
-            else f"[#{slug}]"
-        )
-        lines.append(f"   - {'#' * level} ... {suffix}")
-    return "\n".join(lines)
+    return "\n".join(
+        f"   - {'#' * level} ... {_format_explicit_heading_id(slug)}"
+        for level, slug in headings
+    )
 
 
 class _ClaudeRunError(ReleaseError):
@@ -790,6 +803,8 @@ def _invoke_claude(
             tools="Read Edit Write",
             timeout=timeout,
         )
+    except ClaudeTimeoutError:
+        raise
     except ReleaseError as err:
         raise _ClaudeRunError(str(err)) from err
 

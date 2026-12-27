@@ -24,6 +24,10 @@ from .cli import ReleaseError, console
 CLAUDE_MODEL = "opus"
 CLAUDE_EFFORT = "xhigh"
 
+
+class ClaudeTimeoutError(ReleaseError):
+    """Raised when ``claude -p`` exceeds its caller-supplied timeout."""
+
 # How often, while ``claude`` runs, the log says it is still at work. A run
 # prints nothing of its own until it answers, and a large task keeps it busy
 # for many minutes.
@@ -109,7 +113,7 @@ def run_claude(
             run_kwargs["timeout"] = timeout
         result = subprocess.run(cmd, **run_kwargs)
     except subprocess.TimeoutExpired as e:
-        raise ReleaseError(
+        raise ClaudeTimeoutError(
             f"claude CLI timed out after {timeout:.0f}s while {activity}"
         ) from e
     finally:

@@ -15,6 +15,7 @@ from functions.claude import (
     CLAUDE_EFFORT,
     CLAUDE_MODEL,
     HEARTBEAT_SECONDS,
+    ClaudeTimeoutError,
     _heartbeat,
     run_claude,
 )
@@ -345,7 +346,7 @@ def test_run_claude_forwards_timeout_and_wraps_expiry(
             side_effect=subprocess.TimeoutExpired(cmd=["claude"], timeout=5.0),
         ),
         pytest.raises(
-            ReleaseError, match="claude CLI timed out after 5s while translating"
+            ClaudeTimeoutError, match="claude CLI timed out after 5s while translating"
         ),
     ):
         run_claude(

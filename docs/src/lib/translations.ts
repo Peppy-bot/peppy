@@ -22,6 +22,15 @@ export interface HeadingAnchor {
 	level: number;
 	slug: string | null;
 	raw: string;
+	backticked?: boolean;
+}
+
+function needsBacktickedHeadingId(slug: string): boolean {
+	return slug.includes('--') || slug.includes('__');
+}
+
+function formatExplicitHeadingId(slug: string): string {
+	return needsBacktickedHeadingId(slug) ? `\`[#${slug}]\`` : `[#${slug}]`;
 }
 
 function stripProseMarkdown(segment: string): string {
@@ -46,7 +55,7 @@ function stripMarkdownInline(text: string): string {
 	});
 	let stripped = stripProseMarkdown(masked);
 	for (let i = 0; i < codeSpans.length; i += 1) {
-		stripped = stripped.replaceAll(`\x00CODE${i}\x00`, codeSpans[i]);
+		stripped = stripped.replaceAll(`\x00CODE${i}\x00`, () => codeSpans[i]);
 	}
 	return stripped.trim();
 }
@@ -88,6 +97,7 @@ export function extractTranslatedHeadings(source: string): HeadingAnchor[] {
 			level: match[1].length,
 			slug: idMatch ? idMatch[2] : null,
 			raw: match[2],
+			backticked: idMatch ? idMatch[1] === '`' : false,
 		});
 	}
 	return headings;
@@ -368,9 +378,16 @@ export function checkTranslationParity(options: {
 					`${translatedRelativePath}: heading #${i + 1} level mismatch (expected h${enHeadings[i].level}, got h${trHeadings[i].level})`
 				);
 			}
-			if (enHeadings[i].slug !== trHeadings[i].slug) {
+			const expectedSlug = enHeadings[i].slug ?? '';
+			const needsBackticks = needsBacktickedHeadingId(expectedSlug);
+			if (trHeadings[i].slug !== expectedSlug || (needsBackticks && !trHeadings[i].backticked)) {
+				const got = trHeadings[i].slug
+					? trHeadings[i].backticked
+						? `\`[#${trHeadings[i].slug}]\``
+						: `[#${trHeadings[i].slug}]`
+					: 'missing explicit ID';
 				errors.push(
-					`${translatedRelativePath}: heading #${i + 1} anchor mismatch (expected [#${enHeadings[i].slug}], got ${trHeadings[i].slug ? `[#${trHeadings[i].slug}]` : 'missing explicit ID'})`
+					`${translatedRelativePath}: heading #${i + 1} anchor mismatch (expected ${formatExplicitHeadingId(expectedSlug)}, got ${got})`
 				);
 			}
 		}
