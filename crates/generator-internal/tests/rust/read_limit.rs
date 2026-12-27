@@ -58,7 +58,7 @@ fn generated_readers_bound_the_read_of_each_message() {
 pub(crate) fn round_trip(count: usize) {{
     let expected = {value};
     let item = ResponseItemsItem {{ value: expected.clone() }};
-    let bytes = serialize_response(Response::new(vec![item; count])).unwrap();
+    let bytes = serialize_response(Response::new(vec![item; count]));
     let request = deserialize_request(&bytes).unwrap();
     assert_eq!(request.items.len(), count);
     assert!(request.items.iter().all(|item| item.value == expected));
