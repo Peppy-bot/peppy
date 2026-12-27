@@ -92,10 +92,13 @@ async def setup_while_linked(_parameters, node_runner):
     """Drives the base of the slot `base` as soon as it is linked."""
     base = base_access.bound_producer(node_runner)
     setpoints = await linked_setpoints.declare_publisher(node_runner)
+    reports = await status.declare_publisher(node_runner)
 
     async def drive():
         if await base_access.wait_linked(node_runner, base):
             await setpoints.publish(base, linked_setpoints.build_message(0.5))
+        if await base_access.wait_unlinked(node_runner, base):
+            await reports.publish(status.build_message("lost the base"))
 
     _spawn(drive())
 
@@ -213,6 +216,9 @@ async def a_linked_node_drives_its_base_without_asking():
             assert running.instance_id in str(refused), refused
         else:
             raise AssertionError("a linked writer excludes every other one")
+
+        await base.device.free()
+        assert await next_line(running) == "lost the base"
 
 
 async def the_node_reads_what_another_writer_commands():

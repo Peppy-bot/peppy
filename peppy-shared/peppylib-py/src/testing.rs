@@ -5,11 +5,13 @@
 
 use crate::config::PyQoSProfile;
 use crate::messaging::{
-    PyMessengerHandle, PyProducerRef, PyTopicMessage, PyWriteAccess, PyWriterRef, PyWriterWatch,
-    acquire, future_into_py_unit, to_py_err,
+    PyMessengerHandle, PyProducerRef, PyTopicMessage, PyTurn, PyWriteAccess, PyWriterRef,
+    PyWriterWatch, acquire, future_into_py_unit, to_py_err,
 };
 use crate::runtime::PyNodeRunner;
-use peppylib::testing::{HarnessCommands, HarnessDevice, MockCommandPublisher, MockWriter};
+use peppylib::testing::{
+    HarnessCommands, HarnessDevice, MockCommandPublisher, MockTurns, MockWriter,
+};
 use peppylib::types::Payload;
 use peppylib::write_access::{ContractKey, TurnId};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -379,6 +381,44 @@ impl PyMockCommandPublisher {
     }
 }
 
+/// The turns of one device, for a unit test of device code with no harness, no
+/// daemon and no messages.
+#[pyclass(name = "MockTurns", frozen)]
+#[derive(Debug)]
+pub struct PyMockTurns {
+    inner: Arc<MockTurns>,
+}
+
+#[pymethods]
+impl PyMockTurns {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Arc::default(),
+        }
+    }
+
+    /// Ends the turn that runs, if any, and starts one of the writer
+    /// `instance_id`. Waits until the permits of the turn before it are
+    /// closed, as a daemon does.
+    fn start<'py>(&self, py: Python<'py>, instance_id: String) -> PyResult<Bound<'py, PyAny>> {
+        let turns = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            Ok(PyTurn::from(turns.start(&instance_id).await))
+        })
+    }
+
+    /// Ends the turn that runs, if any, and waits until its permits are
+    /// closed.
+    fn end<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let turns = Arc::clone(&self.inner);
+        future_into_py_unit(py, async move {
+            turns.end().await;
+            Ok(())
+        })
+    }
+}
+
 pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
     let testing_module = PyModule::new(parent_module.py(), "testing")?;
     testing_module.add_class::<PySetupSignal>()?;
@@ -386,6 +426,7 @@ pub(crate) fn register(parent_module: &Bound<'_, PyModule>) -> PyResult<()> {
     testing_module.add_class::<PyHarnessCommands>()?;
     testing_module.add_class::<PyMockWriter>()?;
     testing_module.add_class::<PyMockCommandPublisher>()?;
+    testing_module.add_class::<PyMockTurns>()?;
     parent_module.add_submodule(&testing_module)?;
     Ok(())
 }

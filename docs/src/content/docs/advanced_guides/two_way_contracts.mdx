@@ -174,6 +174,8 @@ if write_access::base::wait_linked(&node_runner, base).await? { // false when th
   </TabItem>
 </Tabs>
 
+`wait_unlinked` waits for the opposite: the device ended, or an operator [freed it](#free-a-device-from-a-writer-out-of-reach). The device takes nothing from this writer from then on, so end what drives it.
+
 The write access covers topics alone. Every linked consumer can call the services and the actions of the contract at any time, whoever writes.
 
 ## Link the nodes

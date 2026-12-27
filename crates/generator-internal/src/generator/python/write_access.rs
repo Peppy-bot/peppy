@@ -292,6 +292,18 @@ async def wait_linked(node_runner: peppylib.NodeRunner, device: peppylib.Produce
     return await writer.wait_linked()
 "#);
             builder.blank_line();
+            builder.py(r#"
+async def wait_unlinked(node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef) -> bool:
+    """Waits until this node has no write access to `device`, one of the devices bound to
+    this slot: `device` ended, or an operator freed it.
+
+    Stop what drives `device` then. Answers `False` when this node shuts down
+    first.
+    """
+    writer = await node_runner.endpoint_writer(LINK_ID, device)
+    return await writer.wait_unlinked()
+"#);
+            builder.blank_line();
         }
     }
     builder.py(r#"

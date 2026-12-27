@@ -50,7 +50,9 @@ use tracing::warn;
 // the literal (see [`crate::runtime::processor::STANDALONE_CORE_NODE`]).
 pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
-pub use write_access::{HarnessCommands, HarnessDevice, MockCommandPublisher, MockWriter};
+pub use write_access::{
+    HarnessCommands, HarnessDevice, MockCommandPublisher, MockTurns, MockWriter,
+};
 
 /// How long readiness waits (subscriber matching, service/action reachability)
 /// and a tick's delivery to the instance's clock may take before failing

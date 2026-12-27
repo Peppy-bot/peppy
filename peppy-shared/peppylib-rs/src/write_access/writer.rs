@@ -145,11 +145,22 @@ impl EndpointWriter {
     /// Waits until the link of a `while_linked` writer has its turn. Answers
     /// `false` when the node stops first.
     pub async fn wait_linked(&self) -> bool {
+        self.wait_until_linked_is(true).await
+    }
+
+    /// Waits until the link of a `while_linked` writer has no turn: its device
+    /// ended, or an operator freed it. Answers `false` when the node stops
+    /// first.
+    pub async fn wait_unlinked(&self) -> bool {
+        self.wait_until_linked_is(false).await
+    }
+
+    async fn wait_until_linked_is(&self, linked: bool) -> bool {
         let mut turn = self.follow.turn();
         tokio::select! {
-            held = turn.wait_for(|turn| {
-                turn.as_ref().is_some_and(|turn| turn.writer == self.writer)
-            }) => held.is_ok(),
+            reached = turn.wait_for(|turn| {
+                turn.as_ref().is_some_and(|turn| turn.writer == self.writer) == linked
+            }) => reached.is_ok(),
             () = self.shutdown.cancelled() => false,
         }
     }

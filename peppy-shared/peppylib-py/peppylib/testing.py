@@ -61,6 +61,7 @@ from peppylib._peppylib.testing import (  # type: ignore[import-not-found]
     HarnessCommands as HarnessCommands,
     HarnessDevice,
     MockCommandPublisher as MockCommandPublisher,
+    MockTurns as MockTurns,
     MockWriter as MockWriter,
     SetupSignal as _SetupSignal,
 )

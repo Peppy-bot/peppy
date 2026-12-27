@@ -24,6 +24,7 @@ from peppylib.testing import (
     EphemeralRouter,
     HarnessCore,
     HarnessDevice,
+    MockTurns,
     PublisherReadiness,
 )
 
@@ -198,6 +199,26 @@ async def test_a_permit_is_good_for_one_block(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_mocked_turn_ends_as_a_turn_of_a_daemon_does():
+    turns = MockTurns()
+    first = await turns.start("first")
+    assert first.is_active()
+    assert first.writer.instance.instance_id == "first"
+
+    with first.try_apply():
+        handover = asyncio.ensure_future(turns.start("second"))
+        await asyncio.sleep(0)
+        assert not handover.done()
+    second = await _soon(handover)
+    assert not first.is_active()
+    assert first.try_apply() is None
+    assert second.id > first.id
+
+    await turns.end()
+    assert not second.is_active()
+
+
+@pytest.mark.asyncio
 async def test_a_device_refuses_a_writer_with_its_own_reason(tmp_path):
     asked = []
 
@@ -317,6 +338,11 @@ async def test_a_linked_node_may_write_from_its_first_message_on(tmp_path):
         assert await _soon(writer.wait_linked())
         with pytest.raises(WriteAccessRefused, match="navigator"):
             await mock.writer_as("headset", WriteAccess.OnDemand)
+
+        await mock.free()
+        assert await _soon(writer.wait_unlinked())
+        with pytest.raises(NoWriteAccess):
+            await publisher.publish(mock.device, b"too late")
 
 
 @pytest.mark.asyncio

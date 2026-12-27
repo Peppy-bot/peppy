@@ -403,6 +403,35 @@ commands
 
 `writer_as` fails with the reason of the node when its `admit_writers` refuses the writer.
 
+A unit test of code that takes a turn needs no harness. `MockTurns` of the testing module of `peppylib` starts and ends turns with no daemon and no messages:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib.testing import MockTurns
+
+turns = MockTurns()
+first = await turns.start("first")
+assert first.is_active()
+
+await turns.start("second")  # one turn at a time: the first one ends
+assert first.try_apply() is None
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppylib::testing::MockTurns;
+
+let turns = MockTurns::default();
+let first = turns.start("first").await;
+assert!(first.is_active());
+
+turns.start("second").await; // one turn at a time: the first one ends
+assert!(first.try_apply().is_none());
+```
+  </TabItem>
+</Tabs>
+
 **The node under test sends the commands.** The mock of the slot is a device. Its command topics give each command with the turn it came in, and its `device` names the writer and links other writers, so a test can hold the device before the node asks for it:
 
 <Tabs>

@@ -3,13 +3,16 @@
 
 use config::node::{NodeConfigParser, QoSProfile, WriteAccess};
 use config::write_access::{ContractKey, WriteEndpoint, WriterRef};
+use futures::FutureExt;
 use peppylib::PeppyError;
 use peppylib::messaging::{MessengerHandle, ProducerRef};
 use peppylib::runtime::{
     CancellationToken, CommandSubscription, NodeRunner, Processor, StandaloneConfig,
     declare_granted_publisher, declare_linked_publisher, subscribe_commands, subscribe_written,
 };
-use peppylib::testing::{EphemeralRouter, HarnessCore, HarnessDevice, STANDALONE_CORE_NODE};
+use peppylib::testing::{
+    EphemeralRouter, HarnessCore, HarnessDevice, MockTurns, STANDALONE_CORE_NODE,
+};
 use peppylib::types::Payload;
 use std::sync::Arc;
 
@@ -199,6 +202,26 @@ async fn a_device_takes_the_commands_of_one_writer_at_a_time() {
     core.shutdown().await.expect("a clean end");
 }
 
+#[tokio::test]
+async fn a_mocked_turn_ends_as_a_turn_of_a_daemon_does() {
+    let turns = MockTurns::default();
+    let first = turns.start("first").await;
+    assert!(first.is_active());
+    assert_eq!(first.writer().instance.instance_id, "first");
+
+    let permit = first.try_apply().expect("active");
+    let mut handover = Box::pin(turns.start("second"));
+    assert!(handover.as_mut().now_or_never().is_none());
+    drop(permit);
+    let second = handover.await;
+    assert!(!first.is_active());
+    assert!(first.try_apply().is_none());
+    assert!(second.id() > first.id());
+
+    turns.end().await;
+    assert!(!second.is_active());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_refuses_a_writer_with_its_own_reason() {
     let router = EphemeralRouter::start().await.expect("a router");
@@ -354,6 +377,15 @@ async fn a_while_linked_node_writes_for_as_long_as_its_link() {
     let other = ProducerRef::new(MOCK_CORE, "other");
     match publisher.publish(&other, payload("astray")).await {
         Err(PeppyError::NoWriteAccess { .. } | PeppyError::TargetNotBound { .. }) => {}
+        published => panic!("published: {published:?}"),
+    }
+
+    let mut unlinked = Box::pin(writer.wait_unlinked());
+    assert!(unlinked.as_mut().now_or_never().is_none(), "still linked");
+    mock.free().await;
+    assert!(unlinked.await);
+    match publisher.publish(device, payload("too late")).await {
+        Err(PeppyError::NoWriteAccess { .. }) => {}
         published => panic!("published: {published:?}"),
     }
 }

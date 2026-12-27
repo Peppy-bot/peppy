@@ -361,6 +361,17 @@ fn build_consumer_access(
             ) -> crate::Result<bool> {
                 Ok(node_runner.endpoint_writer(#link_id, device).await?.wait_linked().await)
             }
+
+            /// Waits until this node has no write access to `device`, one of
+            /// the devices bound to this slot: `device` ended, or an operator
+            /// freed it. Stop what drives `device` then. Answers `false` when
+            /// this node shuts down first.
+            pub async fn wait_unlinked(
+                node_runner: &crate::NodeRunner,
+                device: &peppylib::messaging::ProducerRef,
+            ) -> crate::Result<bool> {
+                Ok(node_runner.endpoint_writer(#link_id, device).await?.wait_unlinked().await)
+            }
         },
     };
     quote! {

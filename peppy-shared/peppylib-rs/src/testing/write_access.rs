@@ -12,19 +12,21 @@ use crate::runtime::{CancellationToken, NodeRunner, TaskHandle, spawn};
 use crate::services::refusal;
 use crate::types::{Message, Payload};
 use crate::write_access::{
-    DeviceEndpoint, EndpointWriter, Freed, TurnNews, WriteAuthority, WriteGrant, WriteHub,
-    WritePorts, WriterStanding, WriterWatch,
+    DeviceEndpoint, EndpointWriter, Freed, Turn, TurnNews, WriteAuthority, WriteGate, WriteGrant,
+    WriteHub, WritePorts, WriterStanding, WriterWatch,
 };
 use config::node::{QoSProfile, WriteAccess};
 use config::runtime::ProducerRef;
-use config::write_access::{ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriterRef};
+use config::write_access::{
+    ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef,
+};
 use core_node_api::encoding::{
     WriteAck, WriteAcquireRequest, WriteReleaseRequest, WriteStateRequest, WriteStateResponse,
 };
 use core_node_api::{ServiceId, names};
 use pmi::MessengerPublisher;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use tokio::sync::watch;
 
@@ -581,6 +583,55 @@ impl MockWriter {
 impl Drop for MockWriter {
     fn drop(&mut self) {
         self.shutdown.cancel();
+    }
+}
+
+/// The turns of one device, for a unit test of device code with no harness, no
+/// daemon and no messages.
+#[derive(Debug, Default)]
+pub struct MockTurns {
+    gate: WriteGate,
+    installed: AtomicU64,
+}
+
+impl MockTurns {
+    /// Ends the turn that runs, if any, and starts one of the writer
+    /// `instance_id`. Waits until the permits of the turn before it are
+    /// dropped, as a daemon does.
+    pub async fn start(&self, instance_id: &str) -> Turn {
+        let turn = TurnId::new(self.next()).expect("the count starts at 1");
+        let writer = writer_slot(
+            &ProducerRef::new(MOCK_WRITER_CORE_NODE, instance_id),
+            "mock_writer",
+        );
+        self.install(turn.get(), Some((turn, writer))).await;
+        self.gate
+            .take(Some(turn))
+            .expect("the turn was installed last")
+    }
+
+    /// Ends the turn that runs, if any, and waits until its permits are
+    /// dropped.
+    pub async fn end(&self) {
+        self.install(self.next(), None).await;
+    }
+
+    fn next(&self) -> u64 {
+        self.installed.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    async fn install(&self, sequence: u64, turn: Option<(TurnId, WriterRef)>) {
+        self.gate
+            .install(WriteState {
+                epoch: 1,
+                sequence,
+                turn: turn.map(|(id, writer)| WriteTurn {
+                    id,
+                    writer,
+                    access: WriteAccess::OnDemand,
+                }),
+            })
+            .await;
     }
 }
 

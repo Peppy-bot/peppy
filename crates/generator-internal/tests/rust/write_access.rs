@@ -103,12 +103,17 @@ pub async fn setup_while_linked(
 ) -> peppygen::Result<()> {
     let base = write_access::base::bound_producer(&node_runner).clone();
     let setpoints = emitted_topics::base::drive_setpoints::declare_publisher(&node_runner).await?;
+    let reports = status::declare_publisher(&node_runner).await?;
     tokio::spawn(async move {
         if !write_access::base::wait_linked(&node_runner, &base).await? {
             return Ok(());
         }
         let message = emitted_topics::base::drive_setpoints::build_message(0.5)?;
-        setpoints.publish(&base, message).await
+        setpoints.publish(&base, message).await?;
+        if !write_access::base::wait_unlinked(&node_runner, &base).await? {
+            return Ok(());
+        }
+        reports.publish(status::build_message("lost the base".to_owned())?).await
     });
     Ok(())
 }
@@ -258,7 +263,7 @@ async fn the_node_drives_a_base_under_a_grant() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_linked_node_drives_its_base_without_asking() {
-    let (harness, mut mocks) = Harness::start(NODE::setup_while_linked).await.unwrap();
+    let (mut harness, mut mocks) = Harness::start(NODE::setup_while_linked).await.unwrap();
     let base = &mut mocks.deps.base;
     let (turn, command) = tokio::time::timeout(PATIENCE, base.drive_setpoints.next())
         .await
@@ -273,6 +278,9 @@ async fn a_linked_node_drives_its_base_without_asking() {
         refused.to_string().contains(harness.node_producer_ref().instance_id.as_str()),
         "{refused}"
     );
+
+    base.device.free().await;
+    assert_eq!(next_line(&mut harness).await, "lost the base");
     harness.shutdown().await.unwrap();
 }
 

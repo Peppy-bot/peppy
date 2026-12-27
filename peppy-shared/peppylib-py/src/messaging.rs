@@ -33,7 +33,8 @@ pub(crate) use topics::{
 };
 pub(crate) use write_access::{
     PyCommandSubscription, PyDeviceEndpoint, PyEndpointWriter, PyGrantedPublisher,
-    PyLinkedPublisher, PyWriteAccess, PyWriterRef, PyWriterWatch, PyWrittenSubscription, acquire,
+    PyLinkedPublisher, PyTurn, PyWriteAccess, PyWriterRef, PyWriterWatch, PyWrittenSubscription,
+    acquire,
 };
 
 /// A member's copy as the member reprs spell it: the quoted name, or `None`.

@@ -379,6 +379,14 @@ impl PyEndpointWriter {
         let writer = self.inner.clone();
         crate::py_future::future_into_py(py, async move { Ok(writer.wait_linked().await) })
     }
+
+    /// Waits until the link of a `while_linked` slot has no turn: its device
+    /// ended, or an operator freed it. Answers `False` when the node stops
+    /// first.
+    fn wait_unlinked<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let writer = self.inner.clone();
+        crate::py_future::future_into_py(py, async move { Ok(writer.wait_unlinked().await) })
+    }
 }
 
 /// The `acquire` of a writer slot, for a node and for a mocked writer.
