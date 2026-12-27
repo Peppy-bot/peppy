@@ -110,7 +110,8 @@ impl MessageCodec {
 
     /// Encodes a JSON object into a framed message.
     pub fn encode(&self, value: &Value) -> Result<Vec<u8>, ConversionError> {
-        let mut message = WireMessage::with_capacity(message_words(&self.layout, value));
+        let words = message_words(&self.layout, value).unwrap_or_default();
+        let mut message = WireMessage::with_capacity(words);
         let root = message
             .init_root::<RootBuilder<'_>>()
             .0
@@ -140,10 +141,7 @@ fn encode_struct(
     for field in &layout.fields {
         let name = field.name.as_str();
         let field_path = path.field(name);
-        let optional = matches!(
-            field.kind,
-            FieldKind::OptionalScalar { .. } | FieldKind::Pointer { optional: true, .. }
-        );
+        let optional = field.is_optional();
         let field_value = match object.get(name) {
             Some(Value::Null) if optional => {
                 return Err(ConversionError(format!(

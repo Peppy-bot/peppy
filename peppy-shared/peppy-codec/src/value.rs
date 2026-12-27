@@ -129,9 +129,11 @@ pub fn value_bytes(value: &Value, name: impl Display) -> Result<Vec<u8>, String>
         .map_err(|_| format!("`{name}` is not valid base64"))
 }
 
-/// The most bytes that `text` decodes to.
-pub(crate) fn most_bytes_of_base64(text: &str) -> usize {
-    base64::decoded_len_estimate(text.len())
+/// The bytes that the base64 `text` decodes to: three for each group of four
+/// characters, less one for each `=` that pads the last group.
+pub(crate) fn decoded_length_of_base64(text: &str) -> usize {
+    let padding = text.bytes().rev().take(2).filter(|&byte| byte == b'=');
+    (text.len() / 4 * 3).saturating_sub(padding.count())
 }
 
 pub fn bytes_to_base64(bytes: &[u8]) -> String {
@@ -386,6 +388,15 @@ mod tests {
             bytes
         );
         value_bytes(&json!("not base64!"), "data").unwrap_err();
+    }
+
+    #[test]
+    fn the_decoded_length_of_base64_is_the_length_of_its_bytes() {
+        for length in 0..=9 {
+            let rendered = bytes_to_base64(&vec![0xA5; length]);
+            assert_eq!(decoded_length_of_base64(&rendered), length, "{rendered}");
+        }
+        assert_eq!(decoded_length_of_base64("="), 0);
     }
 
     #[test]

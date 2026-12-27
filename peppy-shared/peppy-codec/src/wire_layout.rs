@@ -173,6 +173,15 @@ pub struct FieldLayout {
     pub kind: FieldKind,
 }
 
+impl FieldLayout {
+    pub(crate) fn is_optional(&self) -> bool {
+        matches!(
+            self.kind,
+            FieldKind::OptionalScalar { .. } | FieldKind::Pointer { optional: true, .. }
+        )
+    }
+}
+
 /// A struct and its fields, in message-format declaration order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructLayout {

@@ -7,6 +7,7 @@
 //! at its place on the wire. The generated code counts the words of a message
 //! with the functions of this module before it writes the first field.
 
+use capnp::any_pointer;
 use capnp::message::{Allocator, Builder, HeapAllocator};
 use capnp::serialize;
 use capnp::traits::FromPointerBuilder;
@@ -48,11 +49,12 @@ pub struct WireMessage {
 impl WireMessage {
     /// A message with room for `words` words, its root pointer included. One
     /// that takes more continues in segments of their own, which
-    /// [`Self::into_bytes`] copies behind the first.
+    /// [`Self::into_bytes`] copies behind the first. The root is null until
+    /// [`Self::init_root`] gives it a type.
     pub fn with_capacity(words: usize) -> Self {
-        Self {
-            builder: Builder::new(WireAllocator::with_capacity(words)),
-        }
+        let mut builder = Builder::new(WireAllocator::with_capacity(words));
+        builder.init_root::<any_pointer::Builder<'_>>();
+        Self { builder }
     }
 
     pub fn init_root<'a, T: FromPointerBuilder<'a>>(&'a mut self) -> T {
@@ -173,7 +175,7 @@ mod tests {
     use super::*;
     use crate::encoding::decode_message;
     use capnp::message::ReaderSegments;
-    use capnp::{any_pointer, data, data_list, primitive_list, text, text_list};
+    use capnp::{data, data_list, primitive_list, text, text_list};
 
     const ROOT_POINTER_WORDS: usize = 1;
 
@@ -266,6 +268,14 @@ mod tests {
                 },
                 &format!("a list of {items} bools"),
             );
+        }
+    }
+
+    #[test]
+    fn a_message_whose_root_has_no_type_is_a_null_root() {
+        for capacity in 0..=2 {
+            let bytes = WireMessage::with_capacity(capacity).into_bytes();
+            assert_eq!(bytes, framed_by_capnp(|_| {}), "{capacity} words");
         }
     }
 

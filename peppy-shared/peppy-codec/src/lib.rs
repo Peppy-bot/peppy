@@ -12,9 +12,11 @@
 //!   and its failure kinds.
 //! - [`MessageCodec`] converts between the canonical JSON of a message
 //!   format ([`value`]) and its wire bytes. The bytes it produces are the
-//!   bytes a generated node produces for the same values: both allocate the
-//!   same objects in declaration order into the same default heap allocator
-//!   and frame with the same serializer.
+//!   bytes a generated Rust node produces for the same values: both write the
+//!   same objects in declaration order into a
+//!   [`peppylib::encoding::WireMessage`] that holds them all. A generated
+//!   Python node writes the same objects, and may spread them over more
+//!   segments.
 //! - [`consumer`] holds the clients of any topic, service and action, which
 //!   make the messaging calls of a generated node with a codec in place of
 //!   generated conversions.
