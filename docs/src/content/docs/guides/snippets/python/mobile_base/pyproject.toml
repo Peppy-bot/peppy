@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mobile_base"
+version = "0.1.0"
+description = "mobile_base peppy node"
+requires-python = ">=3.11,<3.14"
+dependencies = ["peppygen", "peppylib"]
+
+[project.scripts]
+mobile_base = "mobile_base.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mobile_base"]
+
+[dependency-groups]
+dev = []
+
+[tool.uv.sources]
+peppygen = { path = ".peppy/libs/peppygen" }
+peppylib = { path = ".peppy/libs/peppylib" }

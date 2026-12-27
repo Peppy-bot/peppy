@@ -208,10 +208,20 @@ pub fn run_snippet_with_deps(
     start_args: &[&str],
     deps: &[(&str, &[&str])],
 ) {
-    run_snippet_with_deps_asserting_output(snippets_root, snippet_name, start_args, deps, &[]);
+    run_snippet_with_deps_asserting_output(
+        snippets_root,
+        snippet_name,
+        start_args,
+        deps,
+        None,
+        &[],
+    );
 }
 
 /// [`run_snippet_with_deps`] plus an assertion on what the snippet printed.
+/// With a `contracts_root`, a workspace-relative directory of `contract/v1`
+/// and `pairing/v1` documents, the nodes resolve their document references
+/// from that directory, registered as an fs repo.
 ///
 /// The main node runs under the deterministic instance id `<snippet_name>_1`,
 /// so its stdout is readable at `<PEPPY_HOME>/logs/run/<instance_id>_<timestamp>.log`
@@ -224,12 +234,16 @@ pub fn run_snippet_with_deps_asserting_output(
     snippet_name: &str,
     start_args: &[&str],
     deps: &[(&str, &[&str])],
+    contracts_root: Option<&str>,
     expected_output: &[&str],
 ) {
     let peppy = peppy_binary();
     let node_dir = snippet_dir(snippets_root, snippet_name);
 
     let setup = setup_env(peppy, &node_dir);
+    if let Some(contracts_root) = contracts_root {
+        register_contract_repo(peppy, &setup, contracts_root);
+    }
 
     // Add, build, and run dependencies first (must happen before syncing
     // the main node).

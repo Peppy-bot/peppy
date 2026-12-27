@@ -1,0 +1,32 @@
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "velocity_drive",
+    tag: "v1",
+    description: [
+      "A base that drives at a commanded velocity: one node at a time commands the velocity, and the base gives its measured motion to every consumer.",
+      "The base comes to rest when the turn of its writer ends, and when no command arrives for 0.5 s.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      // The node that implements the contract emits this topic, which is the
+      // default side.
+      {
+        name: "base_states",
+        description: "The distance that the base covered since its start, and its velocity.",
+        qos_profile: "sensor_data",
+        message_format: { distance: "f64", velocity: "f64" },
+      },
+      // A consumer of the contract emits this one, to the base it is linked
+      // to. The base takes it from one writer at a time.
+      {
+        name: "velocity_commands",
+        description: "The forward velocity to drive at, in meters per second.",
+        emitted_by: "consumer",
+        qos_profile: "sensor_data",
+        message_format: { velocity: "f64" },
+      },
+    ],
+  },
+}

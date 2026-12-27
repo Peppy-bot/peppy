@@ -311,6 +311,7 @@ const ARM_CONTRACT: &str = r#"{
     interfaces: { topics: [
         { name: "joint_state", description: "A test topic.", rate_hz: 100 },
         { name: "wrench", description: "A test topic.", rate_hz: 500 },
+        { name: "effort", description: "A test topic.", emitted_by: "consumer", rate_hz: 500 },
     ] },
 }"#;
 
@@ -738,7 +739,7 @@ fn a_command_has_one_key_for_each_device_of_its_slot() {
                         cardinality: "zero_or_more", write_access: "{write_access}",
                     }}] }},
                 }},
-                interfaces: {{ topics: {{ emits: [{{ link_id: "arms", name: "wrench" }}] }} }},
+                interfaces: {{ topics: {{ emits: [{{ link_id: "arms", name: "effort" }}] }} }},
                 execution: {{ language: "rust", run_cmd: ["./bin"] }},
             }}"#
         ))

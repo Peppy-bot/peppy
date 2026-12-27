@@ -129,6 +129,7 @@ The daemon asks each instance for its counts once a second and compares the publ
 - **Below 75 %** of the declared rate, the topic is flagged.
 - **At 85 % or more**, a flagged topic is cleared. The gap between the two keeps a topic that hovers near one limit from changing state at each measurement.
 - **At its start**, a topic is not judged until the daemon followed it for one window: 5 seconds, or the time of 5 messages at the declared rate when that is longer. A topic that publishes nothing is then at 0 Hz and is flagged.
+- **A command of a [two-way contract](/advanced_guides/two_way_contracts/)** is judged for each device of the slot of its writer. The commands of an `on_demand` writer are measured and never judged: such a writer sends nothing between two turns, and may send nothing during one.
 - **A pairing topic** is judged only while its slot holds a peer, for each peer apart. With no peer, its node has nobody to publish to. A flagged topic whose peer leaves is judged no more and leaves the flagged topics of its instance.
 - **An instance that stops** is judged no more from the moment the stop starts: a node that shuts down publishes no more. An instance with no process has no flagged topic.
 

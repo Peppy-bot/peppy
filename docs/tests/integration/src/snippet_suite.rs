@@ -12,6 +12,7 @@ use crate::snippet_runner::{
 };
 
 const PAIRINGS_ROOT: &str = "docs/src/content/docs/guides/snippets/pairings";
+const CONTRACTS_ROOT: &str = "docs/src/content/docs/guides/snippets/contracts";
 
 pub fn hello_world(snippets_root: &str) {
     run_snippet(snippets_root, "hello_world", &[]);
@@ -93,6 +94,7 @@ pub fn optional_receiver_bound_to_a_producer(snippets_root: &str) {
         "optional_receiver",
         &["--link", "greeter@hello_world_param_1"],
         &[("hello_world_param", &["name=planet"])],
+        None,
         &["greeter bound: hello_world_param_1"],
     );
 }
@@ -111,6 +113,23 @@ pub fn optional_receiver_declared_vacant(snippets_root: &str) {
         // the point: emptiness is the deployment's decision, not an accident of
         // what happens to be up.
         &[("hello_world_param", &["name=planet"])],
+        None,
         &["no greeter bound"],
+    );
+}
+
+// The base and the joystick from the "Two-way contracts" guide. The base
+// starts with nobody to drive it. The joystick lets go only once the states of
+// the base say that it moved, so its last line proves that the base took the
+// commands.
+
+pub fn joystick_drives_a_mobile_base(snippets_root: &str) {
+    run_snippet_with_deps_asserting_output(
+        snippets_root,
+        "joystick",
+        &["--link", "base@mobile_base_1"],
+        &[("mobile_base", &[])],
+        Some(CONTRACTS_ROOT),
+        &["driving mobile_base_1", "let go of mobile_base_1"],
     );
 }

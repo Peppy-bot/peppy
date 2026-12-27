@@ -15,7 +15,7 @@ Contract implementation is the abstraction you reach for when several nodes prov
 
 ### 1. The contract document
 
-A contract lives in its own file under a repository Peppy scans (see [Repositories](/advanced_guides/repositories/)). It uses `peppy_schema: "contract/v1"` and declares the same `topics` / `services` / `actions` shapes you would put on a node, except the `interfaces` block is the contract itself, with no `emits` / `consumes` split:
+A contract lives in its own file under a repository Peppy scans (see [Repositories](/advanced_guides/repositories/)). It uses `peppy_schema: "contract/v1"` and declares the same `topics` / `services` / `actions` shapes you would put on a node, except the `interfaces` block is the contract itself. It has no `emits` / `consumes` split: the implementer emits each topic, unless the topic says [`emitted_by: "consumer"`](/advanced_guides/two_way_contracts/):
 
 ```json5
 // depth_camera/peppy.json5 (inside a registered repo)
@@ -124,7 +124,7 @@ After `peppy repo refresh`, contracts are cached by `name:tag` regardless of fil
 
 ### 2. A producer that implements the contract
 
-A producer node claims a contract in `manifest.implements`. Each entry names a contract by `(name, tag)` and mints a `link_id` for the slot. The producer then lists **every** member of the contract as an explicit contract-backed entry in its `interfaces` section, referencing the slot via that `link_id`:
+A producer node claims a contract in `manifest.implements`. Each entry names a contract by `(name, tag)` and mints a `link_id` for the slot. The producer then lists **every** member of the contract as an explicit contract-backed entry in its `interfaces` section, referencing the slot via that `link_id`: the topics it emits under `topics.emits`, the topics that a [consumer emits](/advanced_guides/two_way_contracts/) under `topics.consumes`, and the services and actions under `exposes`:
 
 <Tabs>
   <TabItem label="Python">
@@ -201,7 +201,7 @@ The producer node is named `realsense_d405`, not `depth_camera`. The two names a
 
 #### Full coverage is mandatory
 
-The set of contract-backed entries referencing a slot must cover every member of its contract, exactly once, with no extras. A partial implementation is rejected at `node add` / `node sync` with one aggregated diff per broken slot, listing every missing, unknown, duplicated, and wrong-kind entry at once:
+The set of contract-backed entries referencing a slot must cover every member of its contract, exactly once, with no extras. A partial implementation is rejected at `node add` / `node sync` with one aggregated diff per broken slot, listing every missing, unknown, duplicated, and wrong-kind entry at once, and every topic listed on the wrong side:
 
 ```
 contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
@@ -216,9 +216,9 @@ This is the point of the explicit-entry design: the node's `peppy.json5` shows w
 Implements link_ids share one flat namespace with `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` link_ids; a collision is rejected at parse time. Direction matters:
 
 - `services.exposes` and `actions.exposes` may only reference a `manifest.implements` slot.
-- `topics.emits` may reference a `manifest.implements` slot or a `depends_on.pairings` slot, because a [pairing](/advanced_guides/pairing/) role produces the document's topics as well as consuming them.
+- `topics.emits` may reference a `manifest.implements` slot, a `depends_on.pairings` slot, because a [pairing](/advanced_guides/pairing/) role produces the document's topics as well as consuming them, or a `depends_on.contracts` slot, naming a topic that a [consumer of the contract emits](/advanced_guides/two_way_contracts/).
 - `services.consumes` and `actions.consumes` may only reference a `depends_on.{nodes,contracts}` slot; a pairing document declares topics only, so it exposes no service or action to consume.
-- `topics.consumes` may additionally reference a `depends_on.pairings` slot, naming a topic the counterpart role emits, or a `depends_on.pairing_observers` slot, naming a topic the observed role emits.
+- `topics.consumes` may additionally reference a `depends_on.pairings` slot, naming a topic the counterpart role emits, a `depends_on.pairing_observers` slot, naming a topic the observed role emits, or a `manifest.implements` slot, naming a topic that a consumer of the contract emits.
 
 Pick semantic short names for implements link_ids (`cam`, `collision`, `hw_ready`, `moves`), matching the consumer-side style, rather than echoing the contract name.
 
@@ -350,6 +350,8 @@ A consumer references a contract through `manifest.depends_on.contracts` rather 
 </Tabs>
 
 The consumer never names a producer node. It names the contract, and the launcher does the matchmaking.
+
+A consumer that also sends commands to the producer lists the consumer-emitted topics of the contract under `topics.emits`: see [Two-way contracts](/advanced_guides/two_way_contracts/).
 
 #### Node dependencies expose native interfaces only
 

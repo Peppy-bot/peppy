@@ -28,6 +28,7 @@ use core_node_api::{FlaggedTopic, SerializedPairingSlot};
 use daemon_config::repository::{PinKind, PinnedDocument};
 use latency_report::stats::summarize;
 use parking_lot::Mutex;
+use peppy_codec::contract::{Interfaces, PeppyContractParser};
 use pmi::{SenderTarget, TopicPublishKey, TopicWireSender, WirePeer};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -275,13 +276,17 @@ impl DocumentRates {
 
 /// Each topic of the contract document `content` that declares a rate.
 fn contract_rates(content: &str) -> Vec<(String, RateHz)> {
-    let Ok(contract) = peppy_codec::contract::PeppyContractParser::from_content(content) else {
+    let Ok(contract) = PeppyContractParser::from_content(content) else {
         return Vec::new();
     };
-    contract
-        .interfaces
-        .topics
+    let Interfaces {
+        topics,
+        consumer_topics,
+        ..
+    } = contract.interfaces;
+    topics
         .into_iter()
+        .chain(consumer_topics)
         .filter_map(|topic| Some((topic.name, topic.rate_hz?.written_hz()?)))
         .collect()
 }

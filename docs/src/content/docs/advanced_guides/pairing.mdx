@@ -542,13 +542,13 @@ Pairing and [contract implementation](/advanced_guides/contract_implementation/)
 | Declaration model | The node enumerates what it uses in `interfaces.topics`; the document owns shape and QoS | The node enumerates what it uses in `interfaces`; the document owns shape, QoS and retention |
 | Coverage | Produced side (`emits`) exact per slot, consumed side free | Produced side (`implements`) exact per slot, consumed side free |
 | Cardinality | Declared per slot, in pairs: exactly one by default, at most one for `zero_or_one`, a live set for `one_or_more` / `zero_or_more`; each pair exclusive between its two instances | Declared per slot: exactly one by default, at most one for `zero_or_one`, an application-selected set for `one_or_more` / `zero_or_more` |
-| Directionality | Both directions in one contract (two roles) | One direction per contract |
+| Directionality | Both directions in one contract (two roles) | Both directions in one contract: the implementer emits to every consumer, and in a [two-way contract](/advanced_guides/two_way_contracts/) one consumer at a time emits commands to the implementer |
 | Establishment | Declared once on either side (`--link arm@peer`), covering both endpoints, at instance start | Each consumer slot bound to its producer(s) (`--link slot@producer`), at instance start |
 | Peer identity | The slot *is* the identity; the runtime guarantees whose messages you get, and each message rides with the peer's `PeerInfo` | Per-message `ProducerRef`; the consumer tells producers apart itself |
-| Lifecycle | Pair dissolves on death; survivor's slot goes silent until re-paired | Producers come and go freely |
-| Natural fit | Control loops, teleoperation, any "these two specific instances belong together" relationship | Telemetry, monitoring, swappable sources (dedicated slots or one multi-cardinality slot) |
+| Lifecycle | Pair dissolves on death; survivor's slot goes silent until re-paired | Producers come and go freely; a writer of commands is replaced while the device runs |
+| Natural fit | Control loops, any "these two specific instances belong together" relationship | Telemetry, monitoring, swappable sources (dedicated slots or one multi-cardinality slot), devices that several controllers command in turn |
 
-Use a **pairing** when the relationship is exclusive and both directions belong to one conversation, like a controller and *its* arm. Use **contracts** when several loosely-coupled producers should feed a consumer, like every arm on the floor publishing diagnostics to one observer (one `one_or_more` slot bound to all arms, or one slot per arm when each has a distinct role). The two compose: `robot_arm` can be paired with its controller *and* implement a one-way `joint_state_source` contract so dashboards can watch it.
+Use a **pairing** when the relationship is exclusive and both directions belong to one conversation, like a controller and *its* arm. Use a **two-way contract** when the device has a life of its own: it runs with no controller, controllers take it over from each other, and other nodes call its services or read its commands. Use **contracts** when several loosely-coupled producers should feed a consumer, like every arm on the floor publishing diagnostics to one observer (one `one_or_more` slot bound to all arms, or one slot per arm when each has a distinct role). The two compose: `robot_arm` can be paired with its controller *and* implement a one-way `joint_state_source` contract so dashboards can watch it.
 
 ## Pairing vs. actions
 

@@ -347,6 +347,98 @@ active.complete(&plan_motion::ResultResponseData::new(12)).await?;
 
 `next_goal` parks until the node fires a goal (bounded by the timeout) and returns it with the decoded `request`. `refuse(kind, message)` refuses it with a [failure kind](/advanced_guides/actions/#how-a-goal-ends) of the action; `accept` returns the active goal handle. From there `publish_feedback` streams typed feedback, and `complete`, `fail(kind, message)` and `complete_cancelled(reason, ...)` end the goal. The node's generated client reads a refusal and a failure as the typed `Failure` of the action, and a cancelled goal with its reason. To test your node's cancellation path, await `cancel_signal()` on the active goal (it resolves when the node requests cancellation, or when the node is gone), read why with `cancel_cause()` (in Python, `cancel_reason()` gives the reason of that cause in words), then answer with `complete_cancelled`. `is_cancelled()` polls the same state non-blocking.
 
+### Two-way contracts
+
+A [two-way contract](/advanced_guides/two_way_contracts/) has a test surface on each side. Both follow the rules of a daemon: one writer at a time, turns that end, and refusals that name the holder. The names below are those of the `velocity_drive` contract of that guide.
+
+**The node under test takes the commands.** The harness gives the node as a device, by the `link_id` of its `implements` entry. `writer_as` links a writer to it, `acquire` starts a turn, and a publisher from `fixtures.consumed_topics` sends commands in a turn, also in one that ended:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.consumed_topics.drive import velocity_commands
+from peppylib import WriteAccess, WriteAccessHeld
+
+base = h.devices.drive
+first = await base.writer_as("first", WriteAccess.OnDemand)
+second = await base.writer_as("second", WriteAccess.OnDemand)
+commands = await velocity_commands.Publisher.declare(first)
+
+grant = await first.acquire()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=0.5))
+with pytest.raises(WriteAccessHeld):
+    await second.acquire()
+
+# The turn ends, and a command of it that arrives late changes nothing.
+await grant.release()
+await commands.publish_in_turn(grant.turn, velocity_commands.Message(velocity=2.0))
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::consumed_topics::drive::velocity_commands;
+use peppygen::{Error, WriteAccess};
+use std::assert_matches;
+
+let base = harness.devices.drive.clone();
+let first = base.writer_as("first", WriteAccess::OnDemand).await?;
+let second = base.writer_as("second", WriteAccess::OnDemand).await?;
+let commands = velocity_commands::Publisher::declare(&first).await?;
+
+let grant = first.acquire().await?;
+let turn = grant.turn();
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 0.5 })
+    .await?;
+assert_matches!(second.acquire().await, Err(Error::WriteAccessHeld { .. }));
+
+// The turn ends, and a command of it that arrives late changes nothing.
+grant.release().await;
+commands
+    .publish_in_turn(turn, &velocity_commands::Message { velocity: 2.0 })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+`writer_as` fails with the reason of the node when its `admit_writers` refuses the writer.
+
+**The node under test sends the commands.** The mock of the slot is a device. Its command topics give each command with the turn it came in, and its `device` names the writer and links other writers, so a test can hold the device before the node asks for it:
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppylib import WriteAccess
+
+base = h.mocks.deps.base
+turn, command = await base.velocity_commands.next()
+assert command.velocity == 0.5
+assert base.device.turn() == turn
+assert base.device.writer().instance.instance_id == h.instance_id
+
+other = await base.device.writer_as("other", WriteAccess.OnDemand)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::WriteAccess;
+
+let base = &mut mocks.deps.base;
+let (turn, command) = base
+    .velocity_commands
+    .next()
+    .await?
+    .expect("the subscription should be open");
+assert_eq!(command.velocity, 0.5);
+assert_eq!(base.device.turn(), Some(turn));
+let writer = base.device.writer().expect("the node drives");
+assert_eq!(writer.instance.instance_id, harness.instance_id());
+
+let other = base.device.writer_as("other", WriteAccess::OnDemand).await?;
+```
+  </TabItem>
+</Tabs>
+
 ### Pairing peers
 
 A [pairing](/advanced_guides/pairing/) slot's mock is a peer: it publishes the topics your node consumes on the slot and subscribes to the topics your node emits on it, pinned to your node's identity exactly as a real paired peer would be. The harness seeds the peer pin, so from the node's point of view the pairing is established at boot: `paired()` / `wait_paired()` resolve immediately to the mock's identity, exposed as `peer_info()` on the mock module.

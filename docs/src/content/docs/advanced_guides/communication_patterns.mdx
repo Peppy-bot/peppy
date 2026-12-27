@@ -1,11 +1,11 @@
 ---
 title: Choosing a communication pattern
-description: Pick between topics, services, actions, pairing, contract implementation, and the datastore with a side-by-side decision guide
+description: Pick between topics, services, actions, pairing, contracts, and the datastore with a side-by-side decision guide
 sidebar:
   order: 1
 ---
 
-Peppy gives nodes five ways to exchange data: [topics](/advanced_guides/topics/), [services](/advanced_guides/services/), [actions](/advanced_guides/actions/), [pairing](/advanced_guides/pairing/), and the [datastore](/advanced_guides/datastore/). On top of the first three, [contract implementation](/advanced_guides/contract_implementation/) changes not *what* flows but *who* can be on the other end. Each mechanism has its own guide; this page is the map for picking the right one before you write a manifest. Each of them joins two nodes: for code that a node calls as a function, see [Choosing between a node and a shared library](/advanced_guides/node_or_library/).
+Peppy gives nodes six ways to exchange data: [topics](/advanced_guides/topics/), [services](/advanced_guides/services/), [actions](/advanced_guides/actions/), [two-way contracts](/advanced_guides/two_way_contracts/), [pairing](/advanced_guides/pairing/), and the [datastore](/advanced_guides/datastore/). On top of the first three, [contract implementation](/advanced_guides/contract_implementation/) changes not *what* flows but *who* can be on the other end. Each mechanism has its own guide; this page is the map for picking the right one before you write a manifest. Each of them joins two nodes: for code that a node calls as a function, see [Choosing between a node and a shared library](/advanced_guides/node_or_library/).
 
 The choice comes down to two independent questions:
 
@@ -19,6 +19,7 @@ The choice comes down to two independent questions:
 | [Topics](/advanced_guides/topics/) | One-way stream from a producer to its consumers | The producer, whenever it has data | Continuous while the producer runs | Sensor readings, camera frames, state updates |
 | [Services](/advanced_guides/services/) | One request, one response or one error reply | The consumer | One bounded exchange per call | Queries, toggles, quick one-shot computations |
 | [Actions](/advanced_guides/actions/) | Goal in, feedback stream out, result on completion | The consumer fires a goal; the producer drives it to an end | A discrete job with an explicit start, end, and cancel; it ends when its sender is gone | Navigation, arm movements, calibration runs |
+| [Two-way contract](/advanced_guides/two_way_contracts/) | The topics of the implementer to every consumer, and a stream of commands from one consumer at a time | The implementer for its topics; the writer for its commands | Continuous; the device runs on when its writer lets go or dies, and takes the next one | Commands to a device that several nodes command in turn, and that others watch |
 | [Pairing](/advanced_guides/pairing/) | Two independent one-way streams under one two-role contract | Either side, whenever it has data | Continuous while both instances live; dissolves when either dies | Inner control loops between two specific instances |
 | [Datastore](/advanced_guides/datastore/) | Write a small value, read it back later | Writer and reader, at independent times | The value persists on the core node until overwritten or removed; a key an instance owns through `store_exclusive` is removed when its owner's process ends | Calibration results and other values that outlive the node that wrote them |
 
@@ -28,6 +29,7 @@ The same choices, phrased the way the requirement usually sounds:
 - "The dashboard starts after the robot and still shows its current mode." A **topic that retains** its latest value: a consumer that subscribes later reads it at once. See [Retaining the latest value](/advanced_guides/topics/#retaining-the-latest-value).
 - "Is the gripper open right now?" A **service**: you need an answer, you wait briefly for it, and the exchange is over.
 - "Move the arm to this pose, stream progress, tell me when it is done." An **action**: the job has a defined end, reports feedback along the way, and can be cancelled mid-flight.
+- "A person drives the base with a headset, then the navigation takes over, and the base never restarts." A **two-way contract**: one writer at a time, and the device outlives each of them.
 - "The controller streams setpoints at 100 Hz and the arm streams joint states back at 1 kHz." A **pairing**: both directions belong to one continuous conversation between two specific instances.
 - "Leave the calibration result somewhere the planner can pick it up when it starts." The **datastore**: the reader does not have to be running, or subscribed, at the moment the value is produced.
 
