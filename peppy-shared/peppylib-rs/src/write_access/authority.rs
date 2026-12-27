@@ -7,7 +7,7 @@
 //! writer learns of it, and the end of a turn is confirmed only once the
 //! device has answered that no command of it can have an effect any more.
 
-use super::book::WriteBook;
+use super::book::{WriteBook, turn_ended};
 use config::node::WriteAccess;
 use config::write_access::{WriteEndpoint, WriteState, WriterRef};
 use core_node_api::encoding::WriteAcquireResponse;
@@ -201,11 +201,16 @@ impl<P: WritePorts> WriteAuthority<P> {
         let answer = {
             let mut book = self.book();
             match installed {
-                // Answers a refusal when the writer released the attempt
+                // The writer may have released the attempt, or lost its link,
                 // while the device took the turn.
                 Ok(()) => {
-                    let granted = WriteAcquireResponse::Granted(book.state(endpoint));
-                    book.answer(endpoint, writer, attempt, granted)
+                    let state = book.state(endpoint);
+                    let answer = if state.turn_id() == Some(turn) {
+                        WriteAcquireResponse::Granted(state)
+                    } else {
+                        turn_ended(attempt)
+                    };
+                    book.answer(endpoint, writer, attempt, answer)
                 }
                 Err(reason) => {
                     book.end_turn(endpoint, turn);
@@ -319,16 +324,36 @@ impl<P: WritePorts> WriteAuthority<P> {
         freed
     }
 
-    /// The daemon of `core_node` answers again: each of its writers that is
-    /// gone loses its link.
-    pub async fn writers_returned(&self, core_node: &str) {
+    /// The daemon of `core_node` is reachable again: each of its writers that
+    /// is gone loses its link. Answers whether that daemon said so about every
+    /// one of them.
+    pub async fn writers_returned(&self, core_node: &str) -> bool {
+        let mut all_known = true;
         let links = self.book().links_from(core_node);
         for (endpoint, writer) in links {
             if let Err(doubt) = self.remove_if_gone(&endpoint, &writer).await
                 && !doubt.is_empty()
             {
                 tracing::debug!("{writer} keeps its link to {endpoint}{doubt}");
+                all_known = false;
             }
+        }
+        all_known
+    }
+
+    /// Every instance of this daemon ended, and nothing links to one of them
+    /// any more.
+    pub async fn clear(&self) {
+        let endpoints = self.book().endpoints();
+        for endpoint in endpoints {
+            let progress = self.progress_of(&endpoint);
+            let mut progress = progress.lock().await;
+            {
+                let mut book = self.book();
+                book.unlink_all(&endpoint);
+                book.device_down(&endpoint);
+            }
+            self.announce(&mut progress, &endpoint).await;
         }
     }
 
@@ -337,7 +362,7 @@ impl<P: WritePorts> WriteAuthority<P> {
         self.book().endpoints_of(instance_id)
     }
 
-    pub(crate) fn ports(&self) -> &P {
+    pub fn ports(&self) -> &P {
         &self.ports
     }
 

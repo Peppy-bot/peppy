@@ -427,7 +427,8 @@ methods! {
         WriteAdmission {
             name: "write_admission",
             host: SpawnedNode,
-            summary: "Framework service every spawned node exposes; the daemon asks it whether the node takes a writer.",
+            summary: "Framework service of a spawned node that takes the commands of a contract; \
+                      its daemon asks it whether the node takes a writer.",
             request: WriteAdmissionRequest,
             response: WriteAdmissionResponse,
             schema: "write_access.capnp",
@@ -435,7 +436,8 @@ methods! {
         WriteTurnUpdate {
             name: "write_turn_update",
             host: SpawnedNode,
-            summary: "Framework service every spawned node exposes; the daemon installs the turn of an endpoint through it.",
+            summary: "Framework service of a spawned node that takes the commands of a contract; \
+                      its daemon installs the turn of the writer through it.",
             request: WriteTurnUpdateRequest,
             response: WriteAck,
             schema: "write_access.capnp",

@@ -176,8 +176,9 @@ struct PublishedTopic {
     instanceId @2 :Text;
     nodeName @3 :Text;
     nodeTag @4 :Text;
-    # The instance a pairing topic is published to, with its core node. Both
-    # empty for a topic of a node or of a contract.
+    # The one instance the topic is published to, with its core node: the peer of
+    # a pairing topic, or the device of a topic that the consumers of a contract
+    # emit. Both empty for a topic that goes to every subscriber.
     toCoreNode @5 :Text;
     toInstanceId @6 :Text;
     # The messages the node put on the wire since it declared the publisher.

@@ -118,7 +118,8 @@ fn instance_links(
     observations: &BTreeMap<String, ObservationTargets>,
 ) -> Vec<StackLink> {
     let mut links = Vec::new();
-    let Some(deps) = &config.manifest.depends_on else {
+    let manifest = &config.manifest;
+    let Some(deps) = &manifest.depends_on else {
         return links;
     };
     if instance.state() != InstanceState::Running {
@@ -132,7 +133,8 @@ fn instance_links(
         (ConfigKind::Action, InterfaceKind::Action),
     ] {
         for (link_id, name, _) in config.interfaces.consumed(section) {
-            let Some((owner_kind, owner_name, owner_tag)) = consumed_owner(deps, link_id) else {
+            let Some((owner_kind, owner_name, owner_tag)) = consumed_owner(manifest, link_id)
+            else {
                 continue;
             };
             let mut connect = |producer: &ProducerRef, pairing| {
@@ -187,7 +189,48 @@ fn instance_links(
             }
         }
     }
+    links.extend(command_links(config, instance, &consumer));
     links
+}
+
+/// The links of the topics that `writer` emits to the devices of its writer
+/// slots.
+fn command_links(
+    config: &NodeConfig,
+    instance: &TrackedNodeInstance,
+    writer: &ProducerRef,
+) -> Vec<StackLink> {
+    let contracts = config
+        .manifest
+        .depends_on
+        .iter()
+        .flat_map(|depends_on| &depends_on.contracts);
+    contracts
+        .flat_map(|slot| {
+            let topics = config
+                .interfaces
+                .emitted_topics()
+                .iter()
+                .filter(|topic| topic.link_id() == Some(slot.link_id.as_str()));
+            let devices = instance
+                .slot_bindings()
+                .get(&slot.link_id)
+                .map_or_default(|bound| bound.producers().collect::<Vec<_>>());
+            topics.flat_map(move |topic| {
+                devices.clone().into_iter().map(move |device| StackLink {
+                    source: writer.clone(),
+                    target: device.clone(),
+                    kind: InterfaceKind::Topic,
+                    owner_kind: TopicOwnerKind::Contract,
+                    owner_name: slot.name.as_str().to_owned(),
+                    owner_tag: slot.tag.clone(),
+                    name: topic.name().to_owned(),
+                    link_id: slot.link_id.clone(),
+                    pairing: None,
+                })
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -433,6 +433,42 @@ async fn a_repeated_attempt_gets_its_answer_again() {
 }
 
 #[tokio::test]
+async fn an_attempt_whose_turn_ended_is_refused_when_it_is_repeated() {
+    let (_world, authority) = running_robot().await;
+    let headset = writer("headset");
+    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    granted(&authority.acquire(&base(), &headset, 1).await);
+    authority.free(&[base()]).await;
+    authority.link(&base(), &headset, OnDemand).await.unwrap();
+    refusal(authority.acquire(&base(), &headset, 1).await);
+    granted(&authority.acquire(&base(), &headset, 2).await);
+}
+
+#[tokio::test]
+async fn an_attempt_whose_link_goes_while_the_device_takes_its_turn_is_refused() {
+    let base = base();
+    let (world, authority) = running_robot().await;
+    let headset = writer("headset");
+    authority.link(&base, &headset, OnDemand).await.unwrap();
+    let old = granted(&authority.acquire(&base, &headset, 1).await);
+    let applying = world
+        .gate(&base)
+        .take(Some(old))
+        .and_then(|turn| turn.try_apply())
+        .expect("active");
+
+    let mut acquire = authority.acquire(&base, &headset, 2).boxed();
+    assert!(acquire.as_mut().now_or_never().is_none());
+    let mut unlink = authority.unlink(&base, &headset).boxed();
+    assert!(unlink.as_mut().now_or_never().is_none());
+    drop(applying);
+    refusal(acquire.await);
+    unlink.await.unwrap();
+    assert_eq!(holder(&authority).await, None);
+    assert_eq!(world.gate(&base).writer(), None);
+}
+
+#[tokio::test]
 async fn a_release_that_overtakes_its_acquire_leaves_nothing_behind() {
     let (_world, authority) = running_robot().await;
     let headset = writer("headset");

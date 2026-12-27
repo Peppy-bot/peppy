@@ -1708,6 +1708,14 @@ async fn process_node_run(
     };
     launch_config.credential = Some(issued_key.path.clone());
 
+    // The daemon of a device tells the processes of one instance apart by it.
+    let process = ctx
+        .action
+        .relationships
+        .write_access()
+        .count_process(&node_config);
+    launch_config.node_instance.process = process;
+
     // Serialize once, after every mutation (synthesized defaults, topology + buffer
     // sizes, the gateway rewrite, the observation seeds and the key file), so the spawned
     // process receives the fully-resolved runtime config. Only `launch_config` is
@@ -1802,6 +1810,11 @@ async fn process_node_run(
         }
     };
 
+    ctx.action
+        .relationships
+        .write_access()
+        .process_started(instance_id_str, process, &node_config);
+
     let abandon = StartAbandon {
         ctx: &ctx,
         entity_handle: &entity_handle,
@@ -1881,6 +1894,23 @@ async fn process_node_run(
     // From the ready signal on, the node answers the shutdown request: a start
     // given up from here stops the instance cooperatively, so its shutdown
     // hooks run.
+    //
+    // A writer is linked to its devices before its setup returns, so a device
+    // that excludes it fails the start. A restart keeps the process: a device
+    // may have another writer since, and the other slots of the node work.
+    let linked = tokio::select! {
+        biased;
+        () = cancel_token.cancelled() => Err(StartFailure::cancelled("the links of its writer slots")),
+        refused = ctx.action.relationships.write_access().link_process(
+            instance_id_str,
+            &runtime_config.node_instance.slot_bindings,
+        ) => write_access_outcome(&ctx, refused, respawn.is_none()),
+    };
+    if let Err(failure) = linked {
+        return abandon
+            .give_up(child, started_ctx, StartStage::AfterReady, failure)
+            .await;
+    }
     let setup = tokio::select! {
         biased;
         () = cancel_token.cancelled() => Err(StartFailure::cancelled("setup")),
@@ -1934,6 +1964,22 @@ async fn process_node_run(
         "Health check passed for node instance '{}'",
         instance_id_str
     );
+    // The writers that waited for this device get their turns now that its setup
+    // returned. One that the device does not take fails the start of a launch,
+    // whose plan links the two.
+    let taken = tokio::select! {
+        biased;
+        () = cancel_token.cancelled() => Err(StartFailure::cancelled("the links of its writers")),
+        refused = ctx.action.relationships.write_access().device_running(
+            instance_id_str,
+            &node_config,
+        ) => write_access_outcome(&ctx, refused, respawn.is_none() && launch_id.is_some()),
+    };
+    if let Err(failure) = taken {
+        return abandon
+            .give_up(child, started_ctx, StartStage::AfterReady, failure)
+            .await;
+    }
     // Last chance to bail out cleanly: once `commit_started` succeeds the child
     // is owned by the stack and a late cancel would have to go through the
     // normal stop path instead of abort_started.
@@ -2158,11 +2204,7 @@ async fn process_node_run(
         }
         Err(e) => {
             let msg = format!("Failed to register instance: {e}");
-            ctx.action
-                .relationships
-                .pairing()
-                .dissolve_for_instance(instance_id_str)
-                .await;
+            abandon.end_relationships().await;
             ctx.announcer.log().error(&msg);
             feedback.close(instance_id_str, false).await;
             RunOutcome::StartFailed(msg)
@@ -2181,6 +2223,25 @@ enum StartFailure<'a> {
     /// yet, so its pid still names its process group; its exit status is
     /// read once the group is killed.
     LeaderExited(StartupProbe<'a>),
+}
+
+/// What the links that were `refused` do to a start: they fail it when it
+/// `needs_them`, and are warnings of its run log otherwise.
+fn write_access_outcome(
+    ctx: &ProcessNodeRunContext,
+    refused: Vec<String>,
+    needs_them: bool,
+) -> std::result::Result<(), StartFailure<'static>> {
+    if refused.is_empty() {
+        return Ok(());
+    }
+    if needs_them {
+        return Err(StartFailure::Reason(refused.join("; ")));
+    }
+    for refusal in refused {
+        ctx.announcer.log().warning(&refusal);
+    }
+    Ok(())
 }
 
 /// The run-log line for a pair the instance holds.
@@ -2730,7 +2791,7 @@ impl StartAbandon<'_> {
                     .group
                     .force_kill(self.instance_id.as_str())
                     .await;
-                self.dissolve_pairs().await;
+                self.end_relationships().await;
                 // Reaped only now that its group is killed.
                 probe.exited(&child.wait().await)
             }
@@ -2743,7 +2804,7 @@ impl StartAbandon<'_> {
                         .force_kill(self.instance_id.as_str())
                         .await;
                 }
-                self.dissolve_pairs().await;
+                self.end_relationships().await;
                 reason
             }
         };
@@ -2765,13 +2826,18 @@ impl StartAbandon<'_> {
         }
     }
 
-    /// Dissolves the pairs reserved for the start.
-    async fn dissolve_pairs(&self) {
-        self.ctx
-            .action
-            .relationships
+    /// Dissolves the pairs reserved for the start, and removes the links that
+    /// were made for it.
+    async fn end_relationships(&self) {
+        let relationships = &self.ctx.action.relationships;
+        let instance_id = self.instance_id.as_str();
+        relationships
             .pairing()
-            .dissolve_for_instance(self.instance_id.as_str())
+            .dissolve_for_instance(instance_id)
+            .await;
+        relationships
+            .write_access()
+            .process_ended(instance_id)
             .await;
     }
 

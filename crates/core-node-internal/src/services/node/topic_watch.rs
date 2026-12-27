@@ -15,10 +15,10 @@
 //! its own: its input is the answers of the nodes.
 
 use config::AnyType;
-use config::node::{DependsOn, EmittedTopic, NodeConfig};
+use config::node::{EmittedTopic, Manifest, NodeConfig, WriteAccess};
 use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::Name;
-use config::runtime::ProducerRef;
+use config::runtime::{ProducerRef, SlotBindings};
 use core_node_api::encoding::{
     ClockOffset, DeliveryLatency, InstanceClockResponse, LatencyStats, NodeSubscriptionStats,
     NodeTopicStatsResponse, PublishedTopic, RateCheck, TopicName, TopicOwnerKind, TopicSource,
@@ -110,47 +110,94 @@ impl StackTopic {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EmittedStackTopic {
     topic: StackTopic,
-    /// The `link_id` of the pairing slot the instance publishes a pairing
-    /// topic through; `None` for a topic of a node or of a contract.
-    pairing_link_id: Option<String>,
+    recipients: Recipients,
     declared: Option<RateHz>,
+}
+
+/// Whom an instance publishes one topic to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Recipients {
+    /// Each subscriber of a topic of a node or of a contract.
+    Subscribers,
+    /// Each peer that the pairing slot of this `link_id` holds.
+    PeersOf(String),
+    /// Each device that the writer slot of this `link_id` is bound to.
+    DevicesOf(String),
+}
+
+/// What the slots of an instance hold at one moment, which decides the keys it
+/// publishes on.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SlotLinks {
+    pub(crate) pairing_slots: BTreeMap<String, SerializedPairingSlot>,
+    pub(crate) slot_bindings: SlotBindings,
 }
 
 /// One key an instance publishes a topic on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PublishKey {
     keyexpr: String,
-    /// The instance a pairing topic is published to.
+    /// The one instance the key is for, when there is one.
     to_peer: Option<ProducerRef>,
 }
 
 impl EmittedStackTopic {
-    /// The keys `producer` publishes this topic on: one for a topic of a node
-    /// or of a contract, and one for each peer its slot holds for a pairing
-    /// topic. A slot with no peer publishes nothing, so it has no key.
-    fn publish_keys(
+    /// The keys `producer` publishes this topic on: one for every subscriber,
+    /// or one for each instance its slot holds. A slot that holds none
+    /// publishes nothing, so it has no key.
+    fn publish_keys(&self, producer: &ProducerRef, links: &SlotLinks) -> Vec<PublishKey> {
+        match &self.recipients {
+            Recipients::Subscribers => self.key_for_subscribers(producer).into_iter().collect(),
+            Recipients::PeersOf(link_id) => links
+                .pairing_slots
+                .get(link_id)
+                .map_or_default(|slot| self.keys_for_peers(producer, link_id, slot)),
+            Recipients::DevicesOf(link_id) => links
+                .slot_bindings
+                .get(link_id)
+                .into_iter()
+                .flat_map(|devices| devices.producers())
+                .filter_map(|device| self.key_for_device(producer, device))
+                .collect(),
+        }
+    }
+
+    fn key_for_subscribers(&self, producer: &ProducerRef) -> Option<PublishKey> {
+        let sender = TopicWireSender::new(
+            &producer.core_node,
+            &producer.instance_id,
+            self.topic.target.clone(),
+            None,
+            &self.topic.name.topic,
+        )
+        .ok()?;
+        Some(PublishKey {
+            keyexpr: sender.publish_keyexpr(),
+            to_peer: None,
+        })
+    }
+
+    fn key_for_device(&self, producer: &ProducerRef, device: &ProducerRef) -> Option<PublishKey> {
+        let sender = TopicWireSender::to_device(
+            &producer.core_node,
+            &producer.instance_id,
+            self.topic.target.clone(),
+            &self.topic.name.topic,
+            device,
+        )
+        .ok()?;
+        Some(PublishKey {
+            keyexpr: sender.publish_keyexpr(),
+            to_peer: Some(device.clone()),
+        })
+    }
+
+    fn keys_for_peers(
         &self,
         producer: &ProducerRef,
-        pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
+        link_id: &str,
+        slot: &SerializedPairingSlot,
     ) -> Vec<PublishKey> {
-        let Some(link_id) = &self.pairing_link_id else {
-            return TopicWireSender::new(
-                &producer.core_node,
-                &producer.instance_id,
-                self.topic.target.clone(),
-                None,
-                &self.topic.name.topic,
-            )
-            .map(|sender| PublishKey {
-                keyexpr: sender.publish_keyexpr(),
-                to_peer: None,
-            })
-            .into_iter()
-            .collect();
-        };
-        let Some(slot) = pairing_slots.get(link_id) else {
-            return Vec::new();
-        };
         slot.peers
             .iter()
             .filter_map(|peer| {
@@ -263,7 +310,9 @@ impl InstanceTopics {
     /// `arguments`. The rate of an emitted topic is the first one stated
     /// among: `launcher_rates`, the rates the launcher states for the
     /// instance; the `topics.emits` entry of the node; `document_rates`, the
-    /// contract or the pairing document that declares the topic.
+    /// contract or the pairing document that declares the topic. A topic of an
+    /// `on_demand` writer slot has none: the writer is silent between its turns
+    /// and may be silent in one, so its rate is measured and never judged.
     pub(crate) fn resolve(
         config: &NodeConfig,
         document_rates: &DocumentRates,
@@ -275,14 +324,18 @@ impl InstanceTopics {
             .emitted_topics()
             .iter()
             .filter_map(|entry| {
-                let (topic, pairing_link_id) = emitted_stack_topic(config, entry)?;
-                let declared = launcher_rates
-                    .rate_of(entry.link_id(), entry.name())
-                    .or_else(|| entry.rate_hz()?.resolve(arguments))
-                    .or_else(|| document_rates.rate_of(&topic.name));
+                let (topic, recipients) = emitted_stack_topic(&config.manifest, entry)?;
+                let declared = if writes_on_demand(&config.manifest, &recipients) {
+                    None
+                } else {
+                    launcher_rates
+                        .rate_of(entry.link_id(), entry.name())
+                        .or_else(|| entry.rate_hz()?.resolve(arguments))
+                        .or_else(|| document_rates.rate_of(&topic.name))
+                };
                 Some(EmittedStackTopic {
                     topic,
-                    pairing_link_id,
+                    recipients,
                     declared,
                 })
             })
@@ -292,8 +345,7 @@ impl InstanceTopics {
             .consumed_topics()
             .iter()
             .filter_map(|entry| {
-                let (kind, name, tag) =
-                    consumed_owner(config.manifest.depends_on.as_ref()?, &entry.link_id)?;
+                let (kind, name, tag) = consumed_owner(&config.manifest, &entry.link_id)?;
                 StackTopic::new(kind, name, tag, &entry.name)
             })
             .collect();
@@ -301,14 +353,25 @@ impl InstanceTopics {
     }
 }
 
-/// The topic a `topics.emits` entry of `config` publishes, with the `link_id`
-/// of its pairing slot for a pairing topic. A native entry is a topic of the
-/// node; a linked one names a contract the node implements or a pairing slot.
+fn writes_on_demand(manifest: &Manifest, recipients: &Recipients) -> bool {
+    let Recipients::DevicesOf(link_id) = recipients else {
+        return false;
+    };
+    manifest
+        .depends_on
+        .iter()
+        .flat_map(|depends_on| &depends_on.contracts)
+        .any(|slot| slot.link_id == *link_id && slot.write_access == Some(WriteAccess::OnDemand))
+}
+
+/// The topic a `topics.emits` entry of `manifest` publishes, and whom it is
+/// for. A native entry is a topic of the node; a linked one names a contract
+/// the node implements, a contract whose devices the node writes to, or a
+/// pairing slot.
 fn emitted_stack_topic(
-    config: &NodeConfig,
+    manifest: &Manifest,
     entry: &EmittedTopic,
-) -> Option<(StackTopic, Option<String>)> {
-    let manifest = &config.manifest;
+) -> Option<(StackTopic, Recipients)> {
     let Some(link_id) = entry.link_id() else {
         let topic = StackTopic::new(
             TopicOwnerKind::Node,
@@ -316,7 +379,7 @@ fn emitted_stack_topic(
             &manifest.tag,
             entry.name(),
         )?;
-        return Some((topic, None));
+        return Some((topic, Recipients::Subscribers));
     };
     if let Some(contract) = manifest
         .implements
@@ -329,11 +392,23 @@ fn emitted_stack_topic(
             &contract.tag,
             entry.name(),
         )?;
-        return Some((topic, None));
+        return Some((topic, Recipients::Subscribers));
     }
-    let pairing = manifest
-        .depends_on
-        .as_ref()?
+    let depends_on = manifest.depends_on.as_ref()?;
+    if let Some(contract) = depends_on
+        .contracts
+        .iter()
+        .find(|slot| slot.link_id == link_id)
+    {
+        let topic = StackTopic::new(
+            TopicOwnerKind::Contract,
+            contract.name.as_str(),
+            &contract.tag,
+            entry.name(),
+        )?;
+        return Some((topic, Recipients::DevicesOf(link_id.to_owned())));
+    }
+    let pairing = depends_on
         .pairings
         .iter()
         .find(|slot| slot.link_id == link_id)?;
@@ -343,13 +418,24 @@ fn emitted_stack_topic(
         &pairing.tag,
         entry.name(),
     )?;
-    Some((topic, Some(link_id.to_owned())))
+    Some((topic, Recipients::PeersOf(link_id.to_owned())))
 }
 
+/// The document that declares what the slot `link_id` of `manifest` consumes.
+/// An implementation slot consumes the topics that the consumers of its
+/// contract emit.
 pub(crate) fn consumed_owner<'a>(
-    depends_on: &'a DependsOn,
+    manifest: &'a Manifest,
     link_id: &str,
 ) -> Option<(TopicOwnerKind, &'a str, &'a str)> {
+    if let Some(contract) = manifest.implements.iter().find(|d| d.link_id == link_id) {
+        return Some((
+            TopicOwnerKind::Contract,
+            contract.name.as_str(),
+            &contract.tag,
+        ));
+    }
+    let depends_on = manifest.depends_on.as_ref()?;
     if let Some(node) = depends_on.nodes.iter().find(|d| d.link_id == link_id) {
         return Some((TopicOwnerKind::Node, node.name.as_str(), &node.tag));
     }
@@ -482,9 +568,9 @@ pub(crate) enum RateEdge {
     /// The measured rate of a flagged topic is back at [`CLEAR_AT`] of the
     /// declared rate.
     Recovered,
-    /// The peer a flagged pairing topic is published to left its slot: the
-    /// instance publishes the topic to it no more, so the topic is judged no
-    /// more.
+    /// The peer or the device a flagged topic is published to left its slot:
+    /// the instance publishes the topic to it no more, so the topic is judged
+    /// no more.
     PeerLeft,
 }
 
@@ -840,17 +926,17 @@ impl InstanceWatch {
         &self.node_tag
     }
 
-    /// Takes one answer of the node, while its pairing slots hold
-    /// `pairing_slots`, and gives each topic that changed how it compares
+    /// Takes one answer of the node, while its slots hold `links`, and gives
+    /// each topic that changed how it compares
     /// with its declared rate. A key the instance publishes on and the node
     /// did not declare counts zero messages: a topic that stays silent is
     /// below its rate.
     pub(crate) fn observe(
         &mut self,
         answer: &NodeTopicStatsResponse,
-        pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
+        links: &SlotLinks,
     ) -> Vec<TopicRateChange> {
-        let mut changes = self.follow_publish_keys(pairing_slots);
+        let mut changes = self.follow_publish_keys(links);
         let published: HashMap<&str, (u64, u64)> = answer
             .publishers
             .iter()
@@ -891,17 +977,14 @@ impl InstanceWatch {
         changes
     }
 
-    /// Follows exactly the keys the instance publishes on while its pairing
-    /// slots hold `pairing_slots`: a key of a peer that left is forgotten,
-    /// and a key of a peer that came starts its own window. Gives the change
-    /// of each flagged topic whose key is forgotten.
-    fn follow_publish_keys(
-        &mut self,
-        pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
-    ) -> Vec<TopicRateChange> {
+    /// Follows exactly the keys the instance publishes on while its slots hold
+    /// `links`: the key of an instance that left is forgotten, and the key of
+    /// one that came starts its own window. Gives the change of each flagged
+    /// topic whose key is forgotten.
+    fn follow_publish_keys(&mut self, links: &SlotLinks) -> Vec<TopicRateChange> {
         let mut followed = BTreeMap::new();
         for (index, emitted) in self.topics.emitted.iter().enumerate() {
-            for key in emitted.publish_keys(&self.producer, pairing_slots) {
+            for key in emitted.publish_keys(&self.producer, links) {
                 let watch = self
                     .published
                     .remove(&key.keyexpr)
@@ -1174,7 +1257,7 @@ fn keyed_subscriptions(
 }
 
 /// The topic that `watch` follows on one key of `emitted`, as a person reads
-/// it: its name, with the peer a pairing topic is published to.
+/// it: its name, with the one instance the key is for.
 fn topic_label(emitted: &EmittedStackTopic, watch: &PublishedWatch) -> String {
     match &watch.to_peer {
         Some(peer) => format!(
@@ -1251,14 +1334,14 @@ impl TopicWatches {
     }
 
     /// Takes one answer of the node of `instance_id` into its watch, while
-    /// its pairing slots hold `pairing_slots`, with the clock exchange the
+    /// its slots hold `links`, with the clock exchange the
     /// answer made when it gave one. `None` when the instance is not
     /// followed.
     pub(crate) fn observe(
         &self,
         instance_id: &Name,
         answer: &NodeTopicStatsResponse,
-        pairing_slots: &BTreeMap<String, SerializedPairingSlot>,
+        links: &SlotLinks,
         exchange: Option<ClockExchange>,
     ) -> Option<Observed> {
         let mut by_instance = self.by_instance.lock();
@@ -1266,7 +1349,7 @@ impl TopicWatches {
         if let Some(exchange) = exchange {
             watch.take_clock_exchange(exchange);
         }
-        let changes = watch.observe(answer, pairing_slots);
+        let changes = watch.observe(answer, links);
         Some(Observed {
             changes,
             flagged: watch.flagged(),

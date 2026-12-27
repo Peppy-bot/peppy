@@ -369,8 +369,8 @@ impl WriteFreeRequest {
 /// A writer that an operator removed from an endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreedWriter {
-    /// The implementation slot of the device.
-    pub link_id: String,
+    /// The contract of the endpoint.
+    pub contract: ContractKey,
     pub writer: WriterRef,
     /// Whether the writer had the turn of the endpoint.
     pub held: bool,
@@ -389,8 +389,8 @@ impl WriteFreeResponse {
             let mut list = root.init_freed(capnp_list_len(self.freed.len(), "freed")?);
             for (index, freed) in (0_u32..).zip(&self.freed) {
                 let mut entry = list.reborrow().get(index);
-                entry.set_link_id(&freed.link_id);
                 entry.set_held(freed.held);
+                write_contract(entry.reborrow().init_contract(), &freed.contract);
                 write_writer(entry.init_writer(), &freed.writer);
             }
         }
@@ -405,7 +405,7 @@ impl WriteFreeResponse {
             .iter()
             .map(|entry| {
                 Ok(FreedWriter {
-                    link_id: required_text(entry.get_link_id()?.to_str()?, "link_id")?,
+                    contract: read_contract(entry.get_contract()?)?,
                     writer: read_writer(entry.get_writer()?)?,
                     held: entry.get_held(),
                 })
@@ -681,7 +681,7 @@ mod tests {
             WriteFreeResponse { freed: Vec::new() },
             WriteFreeResponse {
                 freed: vec![FreedWriter {
-                    link_id: "base".to_owned(),
+                    contract: endpoint().contract,
                     writer: writer(),
                     held: true,
                 }],

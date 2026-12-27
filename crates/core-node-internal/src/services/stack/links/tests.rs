@@ -79,6 +79,53 @@ fn contract_links_follow_only_the_running_consumers_bound_slots() {
 }
 
 #[test]
+fn a_writer_is_the_source_of_what_it_emits_to_each_of_its_devices() {
+    let config = NodeConfigParser::from_content(
+        r#"{
+        peppy_schema: "node/v1",
+        manifest: {
+            name: "commander", tag: "v1", description: ["Drives bases."],
+            depends_on: { contracts: [
+                { name: "drive_link", tag: "v1", link_id: "base", cardinality: "zero_or_more" },
+            ] },
+        },
+        interfaces: { topics: {
+            emits: [{ link_id: "base", name: "drive_setpoints" }],
+            consumes: [{ link_id: "base", name: "drive_states" }],
+        } },
+        execution: { language: "rust", run_cmd: ["./bin"] },
+    }"#,
+    )
+    .unwrap();
+    let commander = ProducerRef::new("alpha", "headset");
+    let base = ProducerRef::new("bravo", "base_1");
+    let instance = TrackedNodeInstance::new(
+        Name::new(&commander.instance_id).unwrap(),
+        InstanceState::Running,
+        BTreeMap::from([("base".into(), base.clone().into())]),
+    );
+    let links = instance_links("alpha", &config, &instance, &[], &BTreeMap::new());
+    let link = |source: &ProducerRef, target: &ProducerRef, name: &str| StackLink {
+        source: source.clone(),
+        target: target.clone(),
+        kind: InterfaceKind::Topic,
+        name: name.into(),
+        link_id: "base".into(),
+        owner_kind: TopicOwnerKind::Contract,
+        owner_name: "drive_link".into(),
+        owner_tag: "v1".into(),
+        pairing: None,
+    };
+    assert_eq!(
+        links,
+        [
+            link(&base, &commander, "drive_states"),
+            link(&commander, &base, "drive_setpoints"),
+        ]
+    );
+}
+
+#[test]
 fn a_pairing_topic_identifies_the_publication_for_each_peer() {
     let config = NodeConfigParser::from_content(r#"{
         peppy_schema: "node/v1",

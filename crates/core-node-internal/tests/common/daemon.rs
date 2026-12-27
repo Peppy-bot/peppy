@@ -2,7 +2,7 @@
 
 use super::poll::AbortOnDrop;
 use super::test_node_target;
-use auth::machine_proof::MachineCertificate;
+use auth::machine_proof::{BootCredential, MachineCertificate};
 use config::consts::DEFAULT_MESSAGING_HOST;
 use config::node::SetupTimeout;
 use core_node::test_support::{idle_topic_monitor, parked_restart_backoff};
@@ -110,6 +110,28 @@ impl StartedCoreNode {
     /// machine `core_node` of its federation, whose boot endorses the key of
     /// that client with a certificate of the CA of the federation.
     pub(crate) fn remote_handle_as(&self, core_node: &str, instance_id: &str) -> MessengerHandle {
+        let (credential, boot) = self.remote_boot(core_node);
+        let client = pmi::ClientKey::generate();
+        let proof = credential.client_proof(instance_id, &client.public_key(), &boot);
+        self.handle_signing_with(pmi::ClientCredential::new(client, Some(proof)))
+    }
+
+    /// The session that calls the daemon as the daemon of the machine
+    /// `core_node` of its federation, with the instance id of its boot.
+    pub(crate) fn remote_daemon(&self, core_node: &str) -> (MessengerHandle, String) {
+        let (credential, boot) = self.remote_boot(core_node);
+        let proof = credential.daemon_proof();
+        let handle = self.handle_signing_with(pmi::ClientCredential::new(boot, Some(proof)));
+        (handle, boot_instance_id(core_node))
+    }
+
+    fn handle_signing_with(&self, credential: pmi::ClientCredential) -> MessengerHandle {
+        MessengerHandle::from_shared(Arc::clone(&self.shared_messenger))
+            .signing_calls_with(credential.into_signer())
+    }
+
+    /// The credential and the key of one boot of the daemon of `core_node`.
+    fn remote_boot(&self, core_node: &str) -> (BootCredential, pmi::ClientKey) {
         let directory = tempfile::tempdir().expect("a directory for a machine certificate");
         let files = self.machine_ca.write_machine(directory.path(), core_node);
         let machine = MachineCertificate::of_operator(
@@ -122,14 +144,16 @@ impl StartedCoreNode {
         let credential = machine.boot_credential(
             config::namespace::Namespace::local().as_str(),
             core_node,
-            &format!("{core_node}-boot"),
+            &boot_instance_id(core_node),
             &boot.public_key(),
         );
-        let client = pmi::ClientKey::generate();
-        let proof = credential.client_proof(instance_id, &client.public_key(), &boot);
-        let signer = pmi::ClientCredential::new(client, Some(proof)).into_signer();
-        MessengerHandle::from_shared(Arc::clone(&self.shared_messenger)).signing_calls_with(signer)
+        (credential, boot)
     }
+}
+
+/// The instance id of the boot of the daemon of the machine `core_node`.
+fn boot_instance_id(core_node: &str) -> String {
+    format!("{core_node}-boot")
 }
 
 /// The name of the daemon of the tests.

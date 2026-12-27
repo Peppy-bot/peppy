@@ -503,7 +503,7 @@ async fn slice_begin_inner(
             &context.core_node_name,
             &context.root_instance_id,
             &context.node_stack,
-            context.relationships.observation(),
+            &context.relationships,
         )
         .await;
         crate::services::stack::state::drop_active_launch(

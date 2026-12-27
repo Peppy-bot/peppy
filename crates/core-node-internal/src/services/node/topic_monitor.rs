@@ -23,7 +23,9 @@
 
 use super::common::unanswered;
 use super::stack_log::{StackLog, StackLogEvent};
-use super::topic_watch::{ClockExchange, InstanceWatch, RateEdge, TopicRateChange, TopicWatches};
+use super::topic_watch::{
+    ClockExchange, InstanceWatch, RateEdge, SlotLinks, TopicRateChange, TopicWatches,
+};
 use config::node::PairingParticipantDependency;
 use config::runtime::Name;
 use core_node_api::ServiceId;
@@ -279,19 +281,24 @@ pub(crate) fn spawn_topic_monitor(p: TopicMonitorParams) {
                     continue;
                 }
             };
-            let pairing_slots = pairing_slot_view(
-                &node.core_node_name,
-                node.instance_id.as_str(),
-                &pairing_slots,
-                &node_stack.live_pairs(),
-            );
+            let links = SlotLinks {
+                pairing_slots: pairing_slot_view(
+                    &node.core_node_name,
+                    node.instance_id.as_str(),
+                    &pairing_slots,
+                    &node_stack.live_pairs(),
+                ),
+                slot_bindings: node_stack
+                    .find_by_instance_id(&node.instance_id)
+                    .map_or_default(|current| current.slot_bindings().clone()),
+            };
             // A stop that claimed the instance while its node answered: the
             // counts of a node that shuts down say nothing of its topics.
             if !is_judged(&node_stack, instance) {
                 return;
             }
             let Some(observed) =
-                watches.observe(&node.instance_id, &answer, &pairing_slots, exchange)
+                watches.observe(&node.instance_id, &answer, &links, exchange)
             else {
                 return;
             };

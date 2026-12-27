@@ -116,6 +116,10 @@ impl WriteBook {
         self.get(endpoint).is_some_and(|entry| entry.device_runs)
     }
 
+    pub(super) fn endpoints(&self) -> Vec<WriteEndpoint> {
+        self.endpoints.keys().cloned().collect()
+    }
+
     pub(super) fn endpoints_of(&self, instance_id: &str) -> Vec<WriteEndpoint> {
         self.endpoints
             .keys()
@@ -210,20 +214,27 @@ impl WriteBook {
 
     /// The answer to `attempt` that is known without a grant: the one an
     /// earlier request of the attempt got, or a refusal of an attempt that the
-    /// writer has let go of or passed.
+    /// writer has let go of or passed, or whose turn ended.
     pub(super) fn answered(
         &self,
         endpoint: &WriteEndpoint,
         writer: &WriterRef,
         attempt: u64,
     ) -> Option<WriteAcquireResponse> {
-        let attempts = self.get(endpoint)?.attempts.get(writer)?;
+        let entry = self.get(endpoint)?;
+        let attempts = entry.attempts.get(writer)?;
         if attempt <= attempts.released {
             return Some(WriteAcquireResponse::Refused(format!(
                 "attempt {attempt} was released before it was answered"
             )));
         }
         match &attempts.last {
+            Some((last, WriteAcquireResponse::Granted(granted)))
+                if *last == attempt
+                    && granted.turn_id() != entry.held.as_ref().map(|held| held.turn.id) =>
+            {
+                Some(turn_ended(attempt))
+            }
             Some((last, answer)) if *last == attempt => Some(answer.clone()),
             Some((last, _)) if *last > attempt => Some(WriteAcquireResponse::Refused(format!(
                 "attempt {attempt} is older than attempt {last}"
@@ -307,6 +318,11 @@ impl WriteBook {
         entry.sequence += 1;
     }
 
+    /// Removes every link of the endpoint.
+    pub(super) fn unlink_all(&mut self, endpoint: &WriteEndpoint) {
+        self.entry(endpoint).links.clear();
+    }
+
     /// The process of the device ended, and its turns with it. The links wait
     /// for its next start.
     pub(super) fn device_down(&mut self, endpoint: &WriteEndpoint) {
@@ -315,6 +331,11 @@ impl WriteBook {
         entry.held = None;
         entry.sequence += 1;
     }
+}
+
+/// The refusal of an attempt whose turn ended before its writer got it.
+pub(super) fn turn_ended(attempt: u64) -> WriteAcquireResponse {
+    WriteAcquireResponse::Refused(format!("the turn of attempt {attempt} ended"))
 }
 
 /// The processes that one daemon starts, each counted once.

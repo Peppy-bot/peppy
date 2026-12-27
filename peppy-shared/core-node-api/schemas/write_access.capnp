@@ -135,8 +135,8 @@ struct WriteFreeResponse {
 
 # A writer that an operator removed from an endpoint.
 struct FreedWriter {
-    # The implementation slot of the device.
-    linkId @0 :Text;
+    # The contract of the endpoint.
+    contract @0 :Contract;
     writer @1 :Writer;
     # Whether the writer had the turn of the endpoint.
     held @2 :Bool;

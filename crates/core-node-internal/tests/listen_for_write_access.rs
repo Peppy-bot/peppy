@@ -1,0 +1,1094 @@
+//! Who writes to a device of this daemon: the links and the turns that follow
+//! the starts, the stops, the crashes and the live changes of its writers and of
+//! the device itself, and the writers of other machines, whose daemon alone says
+//! whether they still run.
+//!
+//! The supervision of each daemon here runs on a manual time that no test
+//! moves, so no probe or force-kill deadline interferes.
+
+mod common;
+
+use common::{
+    CALLER_INSTANCE_ID, GoalEnd, Mock, StartedCoreNode, TEST_NODE_TAG, WAIT, answer_health_probes,
+    answer_ready_probe, core_node_target, default_instance_plan,
+    install_shutdown_listener_for_instance, name, node_service_mock, on_failure,
+    peer_daemon_service, run_plan, send_node_add_then_build, settle, stack_log,
+    start_core_node_on_manual_time, state_of, write_peppy_json5,
+};
+use config::failure_kind::PeppyFailureKind;
+use config::node::{Cardinality, RestartRequest, WriteAccess};
+use config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS;
+use config::runtime::{BoundProducers, ProducerRef, SlotBindings};
+use config::write_access::{ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriterRef};
+use core_node::HealthMonitorPolicy;
+use core_node::test_support::{
+    dump_runtime_config, instant_restart_backoff, poll_file, signal_process,
+};
+use core_node_api::encoding::{
+    FreedWriter, NodeRunResult, NodeStopRequest, ParticipantReleaseRequest,
+    ParticipantReserveRequest, ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest,
+    SlotMembers, SlotSet, StackResetRequest, WriteAck, WriteAcquireRequest, WriteAcquireResponse,
+    WriteAdmissionRequest, WriteAdmissionResponse, WriteFreeRequest, WriteLinkRequest,
+    WriteReleaseRequest, WriteStateRequest, WriteTurnUpdateRequest, WriteUnlinkRequest,
+    WriterLinkedRequest, WriterLinkedResponse,
+};
+use core_node_api::{InstanceState, ServiceId, ServiceRequest};
+use peppylib::core_node::transport::{poll, poll_node_stop};
+use peppylib::messaging::{BoundSetState, CoreNodePresenceMessenger, Failure, MessengerHandle};
+use peppylib::services::slot_update::SlotChannel;
+use std::assert_matches;
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+
+const BASE: &str = "base";
+const BASE_ID: &str = "base_inst";
+const DRIVER: &str = "driver";
+const COMMANDER: &str = "commander";
+/// The writer slot of [`DRIVER`] and of [`COMMANDER`].
+const SLOT: &str = "base";
+/// The daemon of another machine.
+const CLOUD: &str = "cloud";
+const LAUNCH: &str = "driving-launch";
+const REQUEST_BOUND: Duration = Duration::from_secs(30);
+
+const DRIVE_LINK: &str = r#"{
+    peppy_schema: "contract/v1",
+    manifest: { name: "drive_link", tag: "v1", description: ["Drives a base."] },
+    interfaces: { topics: [
+        {
+            name: "drive_states",
+            description: "Where the base is.",
+            qos_profile: "sensor_data",
+            message_format: { x: "f64" },
+        },
+        {
+            name: "drive_setpoints",
+            description: "How the base moves.",
+            emitted_by: "consumer",
+            qos_profile: "sensor_data",
+            message_format: { x: "f64" },
+        },
+    ] },
+}"#;
+
+/// The daemon of the tests with its [`nodes`].
+async fn daemon() -> (StartedCoreNode, Vec<TempDir>) {
+    let started = empty_daemon().await;
+    let directories = nodes(&started).await;
+    (started, directories)
+}
+
+async fn empty_daemon() -> StartedCoreNode {
+    let monitor = HealthMonitorPolicy {
+        interval: common::OUT_OF_REACH,
+        timeout: common::OUT_OF_REACH,
+        failure_threshold: NonZeroU32::MIN,
+        kill_after: None,
+    };
+    start_core_node_on_manual_time(
+        monitor,
+        instant_restart_backoff(),
+        DEFAULT_SHUTDOWN_GRACE_SECS,
+    )
+    .await
+}
+
+/// Puts the nodes [`BASE`], [`DRIVER`] (`while_linked`) and [`COMMANDER`]
+/// (`on_demand`) in the stack. Each process writes its boot config to the first
+/// directory.
+async fn nodes(started: &StartedCoreNode) -> Vec<TempDir> {
+    let contracts = TempDir::new().expect("a directory for the contract");
+    let path = contracts.path().join("drive_link.json5");
+    std::fs::write(&path, DRIVE_LINK).expect("the contract is written");
+    common::TestPackagesCache::new()
+        .contract_fs_entry("drive_link", "v1", &path, DRIVE_LINK)
+        .write(&started.peppy_dirs);
+    let dumps = TempDir::new().expect("a directory for the boot configs");
+    let run_cmd = serde_json::to_string(&[
+        "sh",
+        "-c",
+        &format!("{}; exec sleep 300", dump_runtime_config(dumps.path())),
+    ])
+    .expect("a run command serializes");
+    let mut directories = vec![dumps, contracts];
+    for (node, relation) in [
+        (
+            BASE,
+            r#"implements: [{ name: "drive_link", tag: "v1", link_id: "drive_link" }]"#.to_owned(),
+        ),
+        (DRIVER, depends_on(WriteAccess::WhileLinked)),
+        (COMMANDER, depends_on(WriteAccess::OnDemand)),
+    ] {
+        let (emits, consumes, link_id) = if node == BASE {
+            ("drive_states", "drive_setpoints", "drive_link")
+        } else {
+            ("drive_setpoints", "drive_states", SLOT)
+        };
+        let dir = TempDir::new().expect("a node directory");
+        write_peppy_json5(
+            dir.path(),
+            &format!(
+                r#"{{
+                    peppy_schema: "node/v1",
+                    manifest: {{
+                        name: "{node}", tag: "{TEST_NODE_TAG}", description: ["A test node."],
+                        {relation},
+                    }},
+                    interfaces: {{ topics: {{
+                        emits: [{{ link_id: "{link_id}", name: "{emits}" }}],
+                        consumes: [{{ link_id: "{link_id}", name: "{consumes}" }}],
+                    }} }},
+                    execution: {{ language: "rust", run_cmd: {run_cmd} }},
+                }}"#
+            ),
+        );
+        send_node_add_then_build(&started.caller_handle, &started.core_node_name, dir.path())
+            .await
+            .unwrap_or_else(|error| panic!("`{node}` is added and built: {error}"));
+        directories.push(dir);
+    }
+    directories
+}
+
+fn depends_on(access: WriteAccess) -> String {
+    format!(
+        r#"depends_on: {{ contracts: [{{
+            name: "drive_link", tag: "v1", link_id: "{SLOT}",
+            cardinality: "zero_or_more", write_access: "{access}",
+        }}] }}"#
+    )
+}
+
+fn endpoint(started: &StartedCoreNode) -> WriteEndpoint {
+    WriteEndpoint {
+        device: ProducerRef::new(&started.core_node_name, BASE_ID),
+        contract: ContractKey::new("drive_link", "v1"),
+    }
+}
+
+/// One process of `instance_id` of `node` as the daemon of a test sees it: it
+/// answers the probes and exits on the shutdown request.
+struct Process {
+    _mocks: (Mock, Mock, Mock),
+}
+
+impl Process {
+    async fn of(started: &StartedCoreNode, node: &str, instance_id: &str) -> Self {
+        let ready = answer_ready_probe(started, node, instance_id).await;
+        let health = answer_health_probes(started, node, instance_id).await;
+        let (shutdown, _) =
+            install_shutdown_listener_for_instance(started, node, TEST_NODE_TAG, instance_id).await;
+        settle().await;
+        Self {
+            _mocks: (ready, health, shutdown),
+        }
+    }
+}
+
+/// The base: it takes each writer that [`Self::exclude`] does not name, and
+/// records each turn that the daemon gives it.
+struct Base {
+    turns: Arc<Mutex<Vec<Option<(TurnId, String)>>>>,
+    excluded: Arc<Mutex<Option<String>>>,
+    _mocks: (Process, Mock, Mock),
+}
+
+impl Base {
+    async fn serve(started: &StartedCoreNode) -> Self {
+        let turns = Arc::<Mutex<Vec<_>>>::default();
+        let excluded = Arc::<Mutex<Option<String>>>::default();
+        let (given, refused) = (Arc::clone(&turns), Arc::clone(&excluded));
+        let mocks = (
+            Process::of(started, BASE, BASE_ID).await,
+            node_service_mock(
+                started,
+                BASE,
+                BASE_ID,
+                ServiceId::WriteTurnUpdate.name(),
+                move |context| {
+                    let request =
+                        WriteTurnUpdateRequest::decode(&context.message().payload_bytes())
+                            .expect("a turn");
+                    given.lock().unwrap().push(
+                        request
+                            .state
+                            .turn
+                            .map(|turn| (turn.id, turn.writer.instance.instance_id)),
+                    );
+                    std::future::ready(WriteAck.encode().map_err(attempt_failed))
+                },
+            )
+            .await,
+            node_service_mock(
+                started,
+                BASE,
+                BASE_ID,
+                ServiceId::WriteAdmission.name(),
+                move |context| {
+                    let request = WriteAdmissionRequest::decode(&context.message().payload_bytes())
+                        .expect("a writer");
+                    let writer = request.writer.instance.instance_id;
+                    let admitted = if refused.lock().unwrap().as_ref() == Some(&writer) {
+                        Err(format!("`{writer}` is too fast for this base"))
+                    } else {
+                        Ok(())
+                    };
+                    std::future::ready(
+                        WriteAdmissionResponse(admitted)
+                            .encode()
+                            .map_err(attempt_failed),
+                    )
+                },
+            )
+            .await,
+        );
+        Self {
+            turns,
+            excluded,
+            _mocks: mocks,
+        }
+    }
+
+    /// Serves the base and starts it, with no writer and no launch.
+    async fn start(started: &StartedCoreNode) -> Self {
+        let base = Self::serve(started).await;
+        start(started, BASE, BASE_ID, &[], common::never()).await;
+        base
+    }
+
+    fn exclude(&self, writer: &str) {
+        *self.excluded.lock().unwrap() = Some(writer.to_owned());
+    }
+
+    /// The writer that the base takes commands of.
+    fn takes(&self) -> Option<String> {
+        let turns = self.turns.lock().unwrap();
+        turns.last()?.as_ref().map(|(_, writer)| writer.clone())
+    }
+}
+
+fn attempt_failed(error: impl std::fmt::Display) -> Failure {
+    Failure::new(PeppyFailureKind::AttemptFailed, error.to_string())
+}
+
+/// How the start of `instance_id` of `node` ends, with [`SLOT`] bound to
+/// `devices`.
+async fn try_start(
+    started: &StartedCoreNode,
+    node: &str,
+    instance_id: &str,
+    devices: &[&ProducerRef],
+    restart: RestartRequest,
+) -> GoalEnd<NodeRunResult> {
+    let mut plan = default_instance_plan(instance_id);
+    if !devices.is_empty() {
+        plan.slot_bindings = SlotBindings::from([(SLOT.to_owned(), set_of(devices))]);
+    }
+    run_plan(started, node, plan, restart)
+        .await
+        .expect("the daemon takes the goal")
+}
+
+fn set_of(devices: &[&ProducerRef]) -> BoundProducers {
+    BoundProducers::try_from(devices.iter().copied().cloned().collect::<Vec<_>>())
+        .expect("distinct devices")
+}
+
+/// Starts `instance_id` of `node` and returns its pid.
+async fn start(
+    started: &StartedCoreNode,
+    node: &str,
+    instance_id: &str,
+    devices: &[&ProducerRef],
+    restart: RestartRequest,
+) -> u32 {
+    try_start(started, node, instance_id, devices, restart)
+        .await
+        .completed()
+        .pid
+        .expect("a started instance has a pid")
+}
+
+async fn stop(started: &StartedCoreNode, instance_id: &str) {
+    poll_node_stop(
+        &NodeStopRequest::new(instance_id),
+        &started.caller_handle,
+        &started.core_node_name,
+        CALLER_INSTANCE_ID,
+        core_node_target(&started.core_node_name),
+        &started.core_node_name,
+        REQUEST_BOUND,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("`{instance_id}` stops: {error}"));
+}
+
+/// The answer of the daemon to `request` of the command line.
+async fn ask<R: ServiceRequest>(
+    started: &StartedCoreNode,
+    request: &R,
+) -> Result<R::Response, Failure> {
+    ask_as(
+        started,
+        &started.caller_handle,
+        &started.core_node_name,
+        CALLER_INSTANCE_ID,
+        request,
+    )
+    .await
+}
+
+/// The answer of the daemon to `request` of the client `instance_id` of
+/// `core_node`.
+async fn ask_as<R: ServiceRequest>(
+    started: &StartedCoreNode,
+    messenger: &MessengerHandle,
+    core_node: &str,
+    instance_id: &str,
+    request: &R,
+) -> Result<R::Response, Failure> {
+    poll(
+        request,
+        messenger,
+        core_node,
+        instance_id,
+        &started.core_node_name,
+        REQUEST_BOUND,
+    )
+    .await
+    .map_err(|error| {
+        error
+            .failure()
+            .cloned()
+            .unwrap_or_else(|| panic!("the daemon answers: {error}"))
+    })
+}
+
+async fn state(started: &StartedCoreNode) -> WriteState {
+    let request = WriteStateRequest {
+        endpoint: endpoint(started),
+    };
+    ask(started, &request).await.expect("a device of here").0
+}
+
+/// The writer of the base and its process, as the daemon tells anyone.
+async fn writer(started: &StartedCoreNode) -> Option<(String, ProcessId)> {
+    let turn = state(started).await.turn?;
+    Some((turn.writer.instance.instance_id, turn.writer.process))
+}
+
+/// Waits until `instance_id` writes to the base, or nobody does, and returns
+/// the process of the writer.
+async fn wait_for_writer(started: &StartedCoreNode, instance_id: Option<&str>) -> ProcessId {
+    let reached = async {
+        loop {
+            let writer = writer(started).await;
+            if writer.as_ref().map(|(id, _)| id.as_str()) == instance_id {
+                return writer.map_or_default(|(_, process)| process);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, reached)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the writer becomes {instance_id:?}; stack log:\n{}",
+                stack_log(started)
+            )
+        })
+}
+
+/// A base runs with no writer. The first writer drives it, a second one does
+/// not start and learns who drives, and it drives once the first one stopped.
+/// The base is never started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_starts_only_while_no_other_one_writes() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    assert_eq!(writer(&started).await, None);
+    let device = endpoint(&started).device;
+
+    let _first = Process::of(&started, DRIVER, "first").await;
+    let _second = Process::of(&started, DRIVER, "second").await;
+    start(&started, DRIVER, "first", &[&device], common::never()).await;
+    assert_eq!(base.takes().as_deref(), Some("first"));
+    assert_eq!(
+        writer(&started).await.map(|(id, _)| id).as_deref(),
+        Some("first")
+    );
+
+    let refused = try_start(&started, DRIVER, "second", &[&device], common::never()).await;
+    let reason = refused.failure_message().to_owned();
+    assert!(
+        reason.contains("`second/base`") && reason.contains("`first/base`"),
+        "{reason}"
+    );
+    assert_eq!(base.takes().as_deref(), Some("first"));
+
+    stop(&started, "first").await;
+    assert_eq!(writer(&started).await, None);
+    let _second = Process::of(&started, DRIVER, "second").await;
+    start(&started, DRIVER, "second", &[&device], common::never()).await;
+    assert_eq!(base.takes().as_deref(), Some("second"));
+    assert_eq!(state_of(&started, BASE_ID), Some(InstanceState::Running));
+}
+
+/// A writer with the other `write_access` is refused in both orders, and the
+/// refusal names the writer that is linked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_two_kinds_of_write_access_never_mix() {
+    let (started, _dirs) = daemon().await;
+    let _base = Base::start(&started).await;
+    let device = endpoint(&started).device;
+
+    for (first, first_id, second, second_id) in [
+        (DRIVER, "driver", COMMANDER, "headset"),
+        (COMMANDER, "headset", DRIVER, "driver"),
+    ] {
+        let _first = Process::of(&started, first, first_id).await;
+        let _second = Process::of(&started, second, second_id).await;
+        start(&started, first, first_id, &[&device], common::never()).await;
+        let refused = try_start(&started, second, second_id, &[&device], common::never()).await;
+        let reason = refused.failure_message();
+        assert!(reason.contains(&format!("`{first_id}/base`")), "{reason}");
+        stop(&started, first_id).await;
+    }
+}
+
+/// A writer that starts before its device waits for it, and holds a turn once
+/// the device runs. A device that starts again has no writer until it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_waits_for_its_device() {
+    let (started, _dirs) = daemon().await;
+    let device = endpoint(&started).device;
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    start(&started, DRIVER, "driver", &[&device], common::never()).await;
+    assert_eq!(writer(&started).await, None);
+
+    let base = Base::serve(&started).await;
+    let pid = start(&started, BASE, BASE_ID, &[], on_failure()).await;
+    let first_turn = state(&started).await.turn_id().expect("a turn");
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+
+    signal_process(pid, "-KILL");
+    let next_turn = async {
+        loop {
+            match state(&started).await.turn_id() {
+                Some(turn) if turn != first_turn => return turn,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    let next_turn = tokio::time::timeout(WAIT, next_turn)
+        .await
+        .expect("the driver writes to the next process of its device");
+    assert!(next_turn > first_turn);
+    assert_eq!(
+        base.turns.lock().unwrap().last(),
+        Some(&Some((next_turn, "driver".to_owned())))
+    );
+}
+
+/// The reason of the device refuses a writer, although nobody writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_refuses_a_writer_with_its_own_reason() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    base.exclude("racer");
+    let _racer = Process::of(&started, DRIVER, "racer").await;
+    let refused = try_start(
+        &started,
+        DRIVER,
+        "racer",
+        &[&endpoint(&started).device],
+        common::never(),
+    )
+    .await;
+    assert!(
+        refused
+            .failure_message()
+            .contains("`racer` is too fast for this base"),
+        "{}",
+        refused.failure_message()
+    );
+    assert_eq!(writer(&started).await, None);
+}
+
+/// A writer that crashed writes no more. Its next process is another writer,
+/// which takes the endpoint again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_that_crashed_is_another_writer_after_its_restart() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    let pid = start(
+        &started,
+        DRIVER,
+        "driver",
+        &[&endpoint(&started).device],
+        on_failure(),
+    )
+    .await;
+    let (_, first_process) = writer(&started).await.expect("the driver writes");
+
+    signal_process(pid, "-KILL");
+    let next = async {
+        loop {
+            match writer(&started).await {
+                Some((_, process)) if process != first_process => return,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, next)
+        .await
+        .expect("the next process of the driver writes");
+    let turns = base.turns.lock().unwrap().clone();
+    let holders: Vec<Option<&str>> = turns
+        .iter()
+        .map(|turn| turn.as_ref().map(|(_, writer)| writer.as_str()))
+        .collect();
+    assert_eq!(holders, [None, Some("driver"), None, Some("driver")]);
+    assert_eq!(state_of(&started, BASE_ID), Some(InstanceState::Running));
+}
+
+/// A writer that acquires on demand: its link alone gives it nothing, a second
+/// one is refused by name while the first one holds the endpoint, and each
+/// attempt that was released stays released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writers_on_demand_take_turns() {
+    let (started, dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let device = endpoint(&started).device;
+    let _headset = Process::of(&started, COMMANDER, "headset").await;
+    let _tablet = Process::of(&started, COMMANDER, "tablet").await;
+    let mut writers = Vec::new();
+    for instance_id in ["headset", "tablet"] {
+        let pid = start(
+            &started,
+            COMMANDER,
+            instance_id,
+            &[&device],
+            common::never(),
+        )
+        .await;
+        writers.push(OnDemand {
+            handle: started.handle_of(instance_id),
+            writer: WriterRef {
+                instance: ProducerRef::new(&started.core_node_name, instance_id),
+                link_id: SLOT.to_owned(),
+                process: process_of(&dirs[0], pid),
+            },
+        });
+    }
+    let [headset, tablet] = <[OnDemand; 2]>::try_from(writers)
+        .ok()
+        .expect("two writers");
+    assert_eq!(writer(&started).await, None);
+
+    let granted = headset.acquire(&started, 1).await;
+    assert_matches!(&granted, WriteAcquireResponse::Granted(state) if state.turn.is_some());
+    assert_eq!(base.takes().as_deref(), Some("headset"));
+    assert_eq!(headset.acquire(&started, 1).await, granted, "asked again");
+    assert_eq!(
+        tablet.acquire(&started, 1).await,
+        WriteAcquireResponse::Held(headset.writer.clone())
+    );
+    headset.release(&started, 1).await;
+    assert_eq!(base.takes(), None);
+    assert_matches!(
+        headset.acquire(&started, 1).await,
+        WriteAcquireResponse::Refused(_),
+        "a released attempt"
+    );
+    assert_matches!(
+        tablet.acquire(&started, 2).await,
+        WriteAcquireResponse::Granted(_)
+    );
+
+    let stolen = ask_as(
+        &started,
+        &headset.handle,
+        &started.core_node_name,
+        "headset",
+        &WriteReleaseRequest {
+            endpoint: endpoint(&started),
+            writer: tablet.writer.clone(),
+            attempt: 2,
+        },
+    )
+    .await;
+    assert!(stolen.is_err(), "only the writer releases its turn");
+    assert_eq!(base.takes().as_deref(), Some("tablet"));
+}
+
+/// The process number in the boot config that the process `pid` wrote to
+/// `dumps`.
+fn process_of(dumps: &TempDir, pid: u32) -> ProcessId {
+    #[derive(serde::Deserialize)]
+    struct BootConfig {
+        node_instance: NodeInstance,
+    }
+    #[derive(serde::Deserialize)]
+    struct NodeInstance {
+        process: ProcessId,
+    }
+    poll_file(&dumps.path().join(format!("{pid}.json5")), |text| {
+        json5::from_str::<BootConfig>(text).ok()
+    })
+    .node_instance
+    .process
+}
+
+/// One writer that acquires on demand, on this machine or on another one.
+struct OnDemand {
+    handle: MessengerHandle,
+    writer: WriterRef,
+}
+
+impl OnDemand {
+    async fn acquire(&self, started: &StartedCoreNode, attempt: u64) -> WriteAcquireResponse {
+        let request = WriteAcquireRequest {
+            endpoint: endpoint(started),
+            writer: self.writer.clone(),
+            attempt,
+        };
+        self.ask(started, &request).await
+    }
+
+    async fn release(&self, started: &StartedCoreNode, attempt: u64) {
+        let request = WriteReleaseRequest {
+            endpoint: endpoint(started),
+            writer: self.writer.clone(),
+            attempt,
+        };
+        self.ask(started, &request).await;
+    }
+
+    async fn ask<R: ServiceRequest>(&self, started: &StartedCoreNode, request: &R) -> R::Response {
+        let ProducerRef {
+            core_node,
+            instance_id,
+            ..
+        } = &self.writer.instance;
+        ask_as(started, &self.handle, core_node, instance_id, request)
+            .await
+            .unwrap_or_else(|failure| panic!("the daemon answers: {failure}"))
+    }
+}
+
+/// What the daemon of [`CLOUD`] says about its writers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Says {
+    Linked,
+    Gone,
+    Nothing,
+}
+
+/// The daemon of another machine and the writers that it runs.
+struct Cloud {
+    handle: MessengerHandle,
+    boot: String,
+    says: Arc<AtomicU8>,
+    asked: Arc<AtomicUsize>,
+    _service: Mock,
+}
+
+impl Cloud {
+    async fn serve(started: &StartedCoreNode) -> Self {
+        let says = Arc::new(AtomicU8::new(Says::Linked as u8));
+        let asked = Arc::<AtomicUsize>::default();
+        let (answers, count) = (Arc::clone(&says), Arc::clone(&asked));
+        let service =
+            peer_daemon_service(started, CLOUD, ServiceId::WriterLinked, move |context| {
+                WriterLinkedRequest::decode(&context.message().payload_bytes())
+                    .expect("a question");
+                count.fetch_add(1, Ordering::SeqCst);
+                let said = answers.load(Ordering::SeqCst);
+                std::future::ready(if said == Says::Nothing as u8 {
+                    Err(attempt_failed("the machine is cut off"))
+                } else {
+                    WriterLinkedResponse {
+                        linked: said == Says::Linked as u8,
+                    }
+                    .encode()
+                    .map_err(attempt_failed)
+                })
+            })
+            .await;
+        let (handle, boot) = started.remote_daemon(CLOUD);
+        Self {
+            handle,
+            boot,
+            says,
+            asked,
+            _service: service,
+        }
+    }
+
+    fn says(&self, says: Says) {
+        self.says.store(says as u8, Ordering::SeqCst);
+    }
+
+    /// The writer `instance_id` of this machine, with no link yet.
+    fn writer(started: &StartedCoreNode, instance_id: &str, process: u64) -> OnDemand {
+        OnDemand {
+            handle: started.remote_handle_as(CLOUD, instance_id),
+            writer: WriterRef {
+                instance: ProducerRef::new(CLOUD, instance_id),
+                link_id: SLOT.to_owned(),
+                process: ProcessId(process),
+            },
+        }
+    }
+
+    async fn link(
+        &self,
+        started: &StartedCoreNode,
+        writer: &WriterRef,
+        access: WriteAccess,
+    ) -> Result<(), Failure> {
+        let request = WriteLinkRequest {
+            endpoint: endpoint(started),
+            writer: writer.clone(),
+            access,
+        };
+        self.ask(started, &request).await.map(|_| ())
+    }
+
+    async fn unlink(&self, started: &StartedCoreNode, writer: &WriterRef) -> Result<(), Failure> {
+        let request = WriteUnlinkRequest {
+            endpoint: endpoint(started),
+            writer: writer.clone(),
+        };
+        self.ask(started, &request).await.map(|_| ())
+    }
+
+    async fn ask<R: ServiceRequest>(
+        &self,
+        started: &StartedCoreNode,
+        request: &R,
+    ) -> Result<R::Response, Failure> {
+        ask_as(started, &self.handle, CLOUD, &self.boot, request).await
+    }
+}
+
+/// A writer on another machine is linked by its own daemon alone, keeps its
+/// turn while that daemon cannot say whether it runs, and loses it to another
+/// writer once the daemon says that it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remote_writer_is_gone_only_when_its_daemon_says_so() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let device = endpoint(&started).device;
+    let cloud = Cloud::serve(&started).await;
+    let remote = Cloud::writer(&started, "pilot", 7).writer;
+
+    let request = WriteLinkRequest {
+        endpoint: endpoint(&started),
+        writer: remote.clone(),
+        access: WriteAccess::WhileLinked,
+    };
+    let forged = ask_as(
+        &started,
+        &started.remote_handle_as(CLOUD, "pilot"),
+        CLOUD,
+        "pilot",
+        &request,
+    )
+    .await
+    .expect_err("a node links no writer");
+    assert!(forged.message().contains("only the daemon"), "{forged}");
+    assert_eq!(writer(&started).await, None);
+
+    cloud
+        .link(&started, &remote, WriteAccess::WhileLinked)
+        .await
+        .expect("the endpoint is free");
+    assert_eq!(base.takes().as_deref(), Some("pilot"));
+
+    for (says, reason) in [
+        (Says::Linked, "`pilot/base` on core node `cloud`"),
+        (Says::Nothing, "does not answer"),
+    ] {
+        cloud.says(says);
+        let _driver = Process::of(&started, DRIVER, "driver").await;
+        let refused = try_start(&started, DRIVER, "driver", &[&device], common::never()).await;
+        assert!(
+            refused.failure_message().contains(reason),
+            "{}",
+            refused.failure_message()
+        );
+        assert_eq!(base.takes().as_deref(), Some("pilot"));
+    }
+
+    cloud.says(Says::Gone);
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    start(&started, DRIVER, "driver", &[&device], common::never()).await;
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+    cloud
+        .unlink(&started, &remote)
+        .await
+        .expect("a late unlink of the lost writer");
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+}
+
+/// The daemon of a lost writer that comes back is asked about it, with no other
+/// writer in line: a writer that still runs keeps its turn, and one that is gone
+/// loses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_that_returns_is_asked_about_its_writers() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let cloud = Cloud::serve(&started).await;
+    let remote = Cloud::writer(&started, "pilot", 7).writer;
+    cloud
+        .link(&started, &remote, WriteAccess::WhileLinked)
+        .await
+        .expect("the endpoint is free");
+
+    let presence = CoreNodePresenceMessenger::declare(&cloud.handle, CLOUD, &cloud.boot)
+        .await
+        .expect("the daemon is present");
+    common::poll_until(WAIT, "the daemon is asked", || {
+        (cloud.asked.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    assert_eq!(base.takes().as_deref(), Some("pilot"));
+
+    drop(presence);
+    cloud.says(Says::Gone);
+    let _presence = CoreNodePresenceMessenger::declare(&cloud.handle, CLOUD, "cloud-next-boot")
+        .await
+        .expect("the next boot of the daemon is present");
+    wait_for_writer(&started, None).await;
+    assert_eq!(base.takes(), None);
+}
+
+/// An operator frees a base whose writer nobody can reach. The old writer gets
+/// nothing back by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_operator_frees_a_base_from_a_writer_that_nobody_can_reach() {
+    let (started, _dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let cloud = Cloud::serve(&started).await;
+    let stranded = Cloud::writer(&started, "pilot", 7);
+    cloud
+        .link(&started, &stranded.writer, WriteAccess::OnDemand)
+        .await
+        .expect("the endpoint is free");
+    assert_matches!(
+        stranded.acquire(&started, 1).await,
+        WriteAcquireResponse::Granted(_)
+    );
+    cloud.says(Says::Nothing);
+
+    let refused = ask(
+        &started,
+        &WriteFreeRequest {
+            instance_id: name(BASE_ID),
+            link_id: Some("arm".to_owned()),
+        },
+    )
+    .await
+    .expect_err("no such slot");
+    assert!(refused.message().contains("`arm`"), "{refused}");
+    let freed = ask(
+        &started,
+        &WriteFreeRequest {
+            instance_id: name(BASE_ID),
+            link_id: Some("drive_link".to_owned()),
+        },
+    )
+    .await
+    .expect("the base is freed")
+    .freed;
+    assert_eq!(
+        freed,
+        [FreedWriter {
+            contract: endpoint(&started).contract,
+            writer: stranded.writer.clone(),
+            held: true,
+        }]
+    );
+    assert_eq!(base.takes(), None);
+    assert_matches!(
+        stranded.acquire(&started, 1).await,
+        WriteAcquireResponse::Refused(_)
+    );
+
+    cloud.says(Says::Linked);
+    assert_matches!(
+        stranded.acquire(&started, 2).await,
+        WriteAcquireResponse::Granted(_),
+        "a new attempt of a writer that its daemon vouches for"
+    );
+}
+
+/// A node may not free a device: that is for an operator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_frees_no_device() {
+    let (started, _dirs) = daemon().await;
+    let _base = Base::start(&started).await;
+    let refused = ask_as(
+        &started,
+        &started.handle_of(BASE_ID),
+        &started.core_node_name,
+        BASE_ID,
+        &WriteFreeRequest {
+            instance_id: name(BASE_ID),
+            link_id: None,
+        },
+    )
+    .await;
+    assert!(refused.is_err());
+}
+
+/// A live change of the devices of a running writer: a gained device takes its
+/// commands and a lost one is free. A change with a device that has another
+/// writer changes neither the links nor the set of the writer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_change_links_the_gained_device_and_frees_the_lost_one() {
+    let started = empty_daemon().await;
+    let coordinator = started.remote_handle("coordinator");
+    let participant = async |request: &ParticipantSetsUpdateRequest| {
+        change_the_slice(&started, &coordinator, request).await
+    };
+    begin_the_launch(&started, &coordinator).await;
+    let _dirs = nodes(&started).await;
+    let base = Base::start(&started).await;
+    let device = endpoint(&started).device;
+    let _driver = Process::of(&started, DRIVER, "driver").await;
+    let _rival = Process::of(&started, DRIVER, "rival").await;
+    let (set_tx, set) =
+        tokio::sync::watch::channel(BoundSetState::seeded(BoundProducers::default()));
+    let _binding = common::AbortOnDrop(
+        peppylib::services::binding_update::listen_for_binding_update(
+            &started.caller_handle,
+            &started.core_node_name,
+            "driver",
+            common::test_node_target(DRIVER),
+            Arc::new(BTreeMap::from([(
+                SLOT.to_owned(),
+                SlotChannel::new(Cardinality::ZeroOrMore, set_tx),
+            )])),
+        )
+        .await
+        .expect("the driver takes sets"),
+    );
+    start(&started, DRIVER, "driver", &[], common::never()).await;
+    let update = |devices: &[&ProducerRef]| ParticipantSetsUpdateRequest {
+        launch_id: LAUNCH.to_owned(),
+        sets: vec![SlotSet {
+            instance_id: name("driver"),
+            link_id: SLOT.to_owned(),
+            members: SlotMembers::Producers(set_of(devices)),
+        }],
+    };
+
+    participant(&update(&[&device]))
+        .await
+        .expect("the base is free");
+    assert_eq!(base.takes().as_deref(), Some("driver"));
+    assert!(set.borrow().producers.contains(&device));
+
+    participant(&update(&[])).await.expect("a set may shrink");
+    assert_eq!(base.takes(), None);
+    assert!(!set.borrow().producers.contains(&device));
+
+    start(&started, DRIVER, "rival", &[&device], common::never()).await;
+    let refused = participant(&update(&[&device]))
+        .await
+        .expect_err("the base has another writer");
+    assert!(refused.message().contains("`rival/base`"), "{refused}");
+    assert_eq!(base.takes().as_deref(), Some("rival"));
+    assert!(!set.borrow().producers.contains(&device));
+}
+
+async fn begin_the_launch(started: &StartedCoreNode, coordinator: &MessengerHandle) {
+    reserving(started, coordinator, async || {
+        ask_as(
+            started,
+            coordinator,
+            "coordinator",
+            CALLER_INSTANCE_ID,
+            &ParticipantSliceBeginRequest::new(LAUNCH, Vec::new()),
+        )
+        .await
+        .expect("the slice begins");
+    })
+    .await;
+}
+
+async fn change_the_slice(
+    started: &StartedCoreNode,
+    coordinator: &MessengerHandle,
+    request: &ParticipantSetsUpdateRequest,
+) -> Result<(), Failure> {
+    reserving(started, coordinator, async || {
+        ask_as(
+            started,
+            coordinator,
+            "coordinator",
+            CALLER_INSTANCE_ID,
+            request,
+        )
+        .await
+        .map(|_| ())
+    })
+    .await
+}
+
+/// Runs `change` while the daemon is reserved for [`LAUNCH`].
+async fn reserving<T>(
+    started: &StartedCoreNode,
+    coordinator: &MessengerHandle,
+    change: impl AsyncFnOnce() -> T,
+) -> T {
+    ask_as(
+        started,
+        coordinator,
+        "coordinator",
+        CALLER_INSTANCE_ID,
+        &ParticipantReserveRequest::new(LAUNCH, "coordinator"),
+    )
+    .await
+    .expect("the daemon is free");
+    let changed = change().await;
+    ask_as(
+        started,
+        coordinator,
+        "coordinator",
+        CALLER_INSTANCE_ID,
+        &ParticipantReleaseRequest::new(LAUNCH),
+    )
+    .await
+    .expect("the daemon is released");
+    changed
+}
+
+/// A reset leaves no link behind: the same names start again and write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_removes_every_link() {
+    let (started, _dirs) = daemon().await;
+    let _base = Base::start(&started).await;
+    let cloud = Cloud::serve(&started).await;
+    let remote = Cloud::writer(&started, "pilot", 7).writer;
+    cloud
+        .link(&started, &remote, WriteAccess::WhileLinked)
+        .await
+        .expect("the endpoint is free");
+    cloud.says(Says::Nothing);
+
+    ask(&started, &StackResetRequest::new())
+        .await
+        .expect("the stack resets");
+    assert_eq!(writer(&started).await, None);
+    assert_eq!(state_of(&started, BASE_ID), None);
+}

@@ -382,14 +382,12 @@ fn each_emitted_topic_belongs_to_the_node_a_contract_or_a_pairing() {
             ("state (pairing arm_link:v1)".to_owned(), Some(250.0)),
         ]
     );
-    let pairing_links: Vec<Option<&str>> = topics
-        .emitted
-        .iter()
-        .map(|emitted| emitted.pairing_link_id.as_deref())
-        .collect();
-    assert_eq!(
-        pairing_links,
-        vec![None, None, None, None, None, Some("link")]
+    let (link, others) = topics.emitted.split_last().expect("the topics above");
+    assert_eq!(link.recipients, Recipients::PeersOf("link".to_owned()));
+    assert!(
+        others
+            .iter()
+            .all(|emitted| emitted.recipients == Recipients::Subscribers)
     );
 }
 
@@ -513,8 +511,8 @@ fn arm_watch() -> InstanceWatch {
 
 /// The pairing slot `link` of the arm, which holds `peers`: each one an
 /// instance on a core node, with the `link_id` of its own slot.
-fn link_slot(peers: &[(&str, &str, &str)]) -> BTreeMap<String, SerializedPairingSlot> {
-    BTreeMap::from([(
+fn link_slot(peers: &[(&str, &str, &str)]) -> SlotLinks {
+    let pairing_slots = BTreeMap::from([(
         "link".to_owned(),
         SerializedPairingSlot {
             pairing_name: "arm_link".to_owned(),
@@ -530,10 +528,14 @@ fn link_slot(peers: &[(&str, &str, &str)]) -> BTreeMap<String, SerializedPairing
                 .collect(),
             cardinality: config::node::Cardinality::default(),
         },
-    )])
+    )]);
+    SlotLinks {
+        pairing_slots,
+        slot_bindings: SlotBindings::new(),
+    }
 }
 
-fn no_peer() -> BTreeMap<String, SerializedPairingSlot> {
+fn no_peer() -> SlotLinks {
     link_slot(&[])
 }
 
@@ -718,6 +720,67 @@ fn the_published_topics_carry_the_count_the_rate_and_the_check_of_each_key() {
     assert_eq!(events.published, 0);
     assert_eq!(events.rate_hz, Some(MeasuredHz::ZERO));
     assert_eq!(events.check, RateCheck::Unchecked);
+}
+
+/// A writer publishes a topic of a contract to each device of its slot. The
+/// topic of an `on_demand` writer is never judged: it is silent between its
+/// turns.
+#[test]
+fn a_command_has_one_key_for_each_device_of_its_slot() {
+    let watch_of = |write_access: &str| {
+        let config = NodeConfigParser::from_content(&format!(
+            r#"{{
+                peppy_schema: "node/v1",
+                manifest: {{
+                    name: "driver", tag: "v1", description: ["A test node."],
+                    depends_on: {{ contracts: [{{
+                        name: "arm", tag: "v1", link_id: "arms",
+                        cardinality: "zero_or_more", write_access: "{write_access}",
+                    }}] }},
+                }},
+                interfaces: {{ topics: {{ emits: [{{ link_id: "arms", name: "wrench" }}] }} }},
+                execution: {{ language: "rust", run_cmd: ["./bin"] }},
+            }}"#
+        ))
+        .expect("the node should parse");
+        let topics = InstanceTopics::resolve(
+            &config,
+            &document_rates(),
+            &BTreeMap::new(),
+            &TopicRateOverrides::default(),
+        );
+        InstanceWatch::new(
+            ProducerRef::new("core_a", "driver_1"),
+            "driver",
+            "v1",
+            topics,
+            ClockHost::Machine,
+        )
+    };
+    let device = ProducerRef::new("core_b", "arm_1");
+    let links = SlotLinks {
+        slot_bindings: SlotBindings::from([("arms".to_owned(), device.clone().into())]),
+        ..SlotLinks::default()
+    };
+
+    for (write_access, check) in [
+        ("while_linked", RateCheck::BelowRate(hertz(500.0))),
+        ("on_demand", RateCheck::Unchecked),
+    ] {
+        let mut watch = watch_of(write_access);
+        assert!(watch.published_topics().is_empty());
+        for second in 0..8 {
+            watch.observe(&answer_at(second, Vec::new()), &links);
+        }
+        let published = watch.published_topics();
+        assert_eq!(published.len(), 1, "{published:?}");
+        assert_eq!(published[0].to_peer.as_ref(), Some(&device));
+        assert!(published[0].keyexpr.starts_with("core_b/core_a/arm_1/"));
+        assert_eq!(published[0].check, check, "{write_access}");
+
+        watch.observe(&answer_at(8, Vec::new()), &no_peer());
+        assert!(watch.published_topics().is_empty(), "the device left");
+    }
 }
 
 /// A slot with no peer publishes nothing, so its pairing topic has no key and
