@@ -225,6 +225,17 @@ pub struct CommandSlot {
     pub read: Vec<CommandTopic>,
 }
 
+impl CommandSlot {
+    /// A slot that uses no command of the contract of `dependency`.
+    pub fn new(dependency: DependencyContext) -> Self {
+        Self {
+            dependency,
+            written: None,
+            read: Vec::new(),
+        }
+    }
+}
+
 /// The commands that a node sends on one contract slot, and how it gets the
 /// turn that it sends them under.
 #[derive(Debug, Clone)]

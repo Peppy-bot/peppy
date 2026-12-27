@@ -77,6 +77,12 @@ ARM = """// A note for the maintainers, which no reader gets.
                     },
                 },
             },
+            {
+                name: "setpoint",
+                description: "Where the arm goes.",
+                emitted_by: "consumer",
+                message_format: { x: "f64" },
+            },
         ],
         services: [
             {
@@ -152,6 +158,8 @@ def test_the_contract_gives_its_descriptions_formats_enums_and_marks(arm):
     assert (arm.name, arm.tag, arm.labels) == ("arm", "v1", ["robot"])
     assert arm.description == ["An arm with a gripper.", "Positions are in meters."]
     assert (arm.topics, arm.services, arm.actions) == (["state"], ["home"], ["move"])
+    assert arm.consumer_topics == ["setpoint"]
+    assert arm.message_format("topic", "setpoint", "message") == {"x": "f64"}
     assert repr(arm) == 'Contract("arm", "v1")'
 
     assert arm.message_format("service", "home", "request") == {

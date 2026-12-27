@@ -11,6 +11,7 @@ use super::book::{WriteBook, turn_ended};
 use config::node::WriteAccess;
 use config::write_access::{WriteEndpoint, WriteState, WriterRef};
 use core_node_api::encoding::WriteAcquireResponse;
+use futures::future::join_all;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -299,27 +300,30 @@ impl<P: WritePorts> WriteAuthority<P> {
     /// Removes from each of `endpoints` the writer that holds it and every
     /// writer whose daemon does not say that it is linked.
     pub async fn free(&self, endpoints: &[WriteEndpoint]) -> Vec<Freed> {
-        let mut freed = Vec::new();
-        for endpoint in endpoints {
-            let holder = self.book().state(endpoint).turn.map(|turn| turn.writer);
-            let links = self.book().links(endpoint);
-            for link in links {
-                let holds = holder.as_ref() == Some(&link.writer);
-                if !holds
-                    && self.ports.standing(endpoint, &link.writer).await == WriterStanding::Linked
-                {
-                    continue;
-                }
-                let held = self.book().unlink(endpoint, &link.writer);
-                freed.push(Freed {
-                    endpoint: endpoint.clone(),
-                    writer: link.writer,
-                    held,
-                });
-            }
-            if let Err(reason) = self.settle_in_order(endpoint).await {
-                tracing::warn!("{endpoint} was freed: {reason}");
-            }
+        let freed = join_all(endpoints.iter().map(|endpoint| self.free_one(endpoint))).await;
+        freed.into_iter().flatten().collect()
+    }
+
+    async fn free_one(&self, endpoint: &WriteEndpoint) -> Vec<Freed> {
+        let holder = self.book().state(endpoint).turn.map(|turn| turn.writer);
+        let links = self.book().links(endpoint);
+        let unwanted = join_all(links.into_iter().map(async |link| {
+            let stays = holder.as_ref() != Some(&link.writer)
+                && self.ports.standing(endpoint, &link.writer).await == WriterStanding::Linked;
+            (!stays).then_some(link.writer)
+        }))
+        .await;
+        let freed = unwanted
+            .into_iter()
+            .flatten()
+            .map(|writer| Freed {
+                endpoint: endpoint.clone(),
+                held: self.book().unlink(endpoint, &writer),
+                writer,
+            })
+            .collect();
+        if let Err(reason) = self.settle_in_order(endpoint).await {
+            tracing::warn!("{endpoint} was freed: {reason}");
         }
         freed
     }

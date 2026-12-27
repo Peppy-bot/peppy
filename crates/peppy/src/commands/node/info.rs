@@ -1,4 +1,4 @@
-use config::node::{Interfaces, ResolvedRestart, TopicRetention};
+use config::node::{Interfaces, Manifest, ResolvedRestart, TopicRetention};
 use config::{DefaultValue, ParameterSpec, type_token_name};
 use core_node_api::encoding::NodeInstanceInfo;
 use core_node_api::encoding::{NodeInfo, NodeInfoRequest, NodeInfoResponse};
@@ -197,8 +197,8 @@ fn format_node_info(out: &mut String, response: &NodeInfo, max_width: Option<usi
         }
     }
 
-    write_dependencies(out, &config.interfaces);
-    write_exposed_interfaces(out, &config.interfaces);
+    write_dependencies(out, manifest, &config.interfaces);
+    write_exposed_interfaces(out, manifest, &config.interfaces);
     write_consumed_interfaces(out, &config.interfaces);
 
     write_section_heading(out, "Integrity");
@@ -228,18 +228,30 @@ fn filter_non_empty<T>(list: Option<&[T]>) -> Option<&[T]> {
     list.filter(|entries| !entries.is_empty())
 }
 
-/// Writes the slots the node consumes through, once each and sorted; the
-/// section is left out when the node consumes nothing.
-fn write_dependencies(out: &mut String, interfaces: &Interfaces) {
-    let mut dependencies: BTreeSet<&str> = BTreeSet::new();
+/// Whether `link_id` is a slot of a contract that the node implements.
+fn is_implements_slot(manifest: &Manifest, link_id: &str) -> bool {
+    manifest
+        .implements
+        .iter()
+        .any(|slot| slot.link_id == link_id)
+}
 
-    if let Some(topics) = &interfaces.topics
-        && let Some(expected) = &topics.consumes
-    {
-        for topic in expected {
-            dependencies.insert(&topic.link_id);
-        }
-    }
+/// Writes the slots the node consumes through or writes commands on, once
+/// each and sorted; the section is left out when there is none.
+fn write_dependencies(out: &mut String, manifest: &Manifest, interfaces: &Interfaces) {
+    let mut dependencies: BTreeSet<&str> = interfaces
+        .consumed_topics()
+        .iter()
+        .map(|topic| topic.link_id.as_str())
+        .chain(
+            interfaces
+                .emitted_topics()
+                .iter()
+                .filter_map(|topic| topic.link_id()),
+        )
+        .filter(|link_id| !is_implements_slot(manifest, link_id))
+        .collect();
+
     if let Some(services) = &interfaces.services
         && let Some(consumed) = &services.consumes
     {
@@ -268,7 +280,7 @@ fn write_dependencies(out: &mut String, interfaces: &Interfaces) {
 
 /// Writes the topics the node emits and the services and actions it exposes;
 /// the section is left out when every list is empty.
-fn write_exposed_interfaces(out: &mut String, interfaces: &Interfaces) {
+fn write_exposed_interfaces(out: &mut String, manifest: &Manifest, interfaces: &Interfaces) {
     let emitted_topics =
         filter_non_empty(interfaces.topics.as_ref().and_then(|t| t.emits.as_deref()));
     let services = filter_non_empty(
@@ -302,7 +314,12 @@ fn write_exposed_interfaces(out: &mut String, interfaces: &Interfaces) {
                     );
                 }
                 None => {
-                    let _ = writeln!(out, "  - {}{}", topic.name(), via_slot(topic.link_id()));
+                    let _ = writeln!(
+                        out,
+                        "  - {}{}",
+                        topic.name(),
+                        via_slot(manifest, topic.link_id())
+                    );
                 }
             }
         }
@@ -310,13 +327,23 @@ fn write_exposed_interfaces(out: &mut String, interfaces: &Interfaces) {
     if let Some(services) = services {
         let _ = writeln!(out, "Services:");
         for service in services {
-            let _ = writeln!(out, "  - {}{}", service.name(), via_slot(service.link_id()));
+            let _ = writeln!(
+                out,
+                "  - {}{}",
+                service.name(),
+                via_slot(manifest, service.link_id())
+            );
         }
     }
     if let Some(actions) = actions {
         let _ = writeln!(out, "Actions:");
         for action in actions {
-            let _ = writeln!(out, "  - {}{}", action.name(), via_slot(action.link_id()));
+            let _ = writeln!(
+                out,
+                "  - {}{}",
+                action.name(),
+                via_slot(manifest, action.link_id())
+            );
         }
     }
 }
@@ -376,10 +403,18 @@ pub(super) fn retention_note(retention: TopicRetention) -> String {
     }
 }
 
-/// Suffix naming the `manifest.implements` slot a contract-backed produced
-/// entry resolves through; empty for a native entry.
-fn via_slot(link_id: Option<&str>) -> String {
-    link_id.map_or_default(|link_id| format!(" (via implements slot: {link_id})"))
+/// Suffix naming the slot a document-backed produced entry resolves through:
+/// one of `manifest.implements`, or the dependency that takes the topic. Empty
+/// for a native entry.
+fn via_slot(manifest: &Manifest, link_id: Option<&str>) -> String {
+    link_id.map_or_default(|link_id| {
+        let kind = if is_implements_slot(manifest, link_id) {
+            "implements slot"
+        } else {
+            "slot"
+        };
+        format!(" (via {kind}: {link_id})")
+    })
 }
 
 /// Render a parameter declaration: a primitive shows its type and optional
@@ -1092,6 +1127,7 @@ mod tests {
                     description: ["A test node."],
                     implements: [{ name: "rgb_camera", tag: "v1", link_id: "camera" }],
                     depends_on: {
+                        contracts: [{ name: "drive_link", tag: "v1", link_id: "base" }],
                         nodes: [
                             { name: "camera_node", tag: "v1", link_id: "source" },
                             { name: "config_node", tag: "v1", link_id: "config" },
@@ -1104,10 +1140,12 @@ mod tests {
                         emits: [
                             { name: "joint_state", description: "A test topic.", qos_profile: "sensor_data", message_format: { position: "f64" } },
                             { link_id: "camera", name: "video_stream" },
+                            { link_id: "base", name: "drive_setpoints" },
                         ],
                         consumes: [
                             { link_id: "source", name: "video_stream" },
                             { link_id: "source", name: "depth_stream" },
+                            { link_id: "camera", name: "exposure" },
                         ],
                     },
                     services: {
@@ -1128,6 +1166,7 @@ mod tests {
             "",
             "Dependencies",
             &rule,
+            "  - base",
             "  - config",
             "  - nav",
             "  - source",
@@ -1137,6 +1176,7 @@ mod tests {
             "Emitted Topics:",
             "  - joint_state (qos: SensorData)",
             "  - video_stream (via implements slot: camera)",
+            "  - drive_setpoints (via slot: base)",
             "Services:",
             "  - get_status",
             "Actions:",
@@ -1147,6 +1187,7 @@ mod tests {
             "Consumed Topics:",
             "  - video_stream (via slot: source)",
             "  - depth_stream (via slot: source)",
+            "  - exposure (via slot: camera)",
             "Services:",
             "  - get_config (via slot: config)",
             "Actions:",

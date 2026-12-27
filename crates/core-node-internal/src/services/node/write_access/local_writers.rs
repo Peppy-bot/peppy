@@ -36,7 +36,7 @@ pub(super) fn slots_of(node: &NodeConfig) -> BTreeMap<String, Slot> {
 struct Process {
     id: ProcessId,
     slots: BTreeMap<String, Slot>,
-    /// The links that were made, and those that are being made.
+    /// The links that were made, and those that are going to be made.
     links: BTreeSet<WriterLink>,
 }
 
@@ -106,7 +106,7 @@ impl LocalWriters {
     }
 
     /// Whether the process of `writer` runs and is linked to `endpoint`, or is
-    /// being linked to it.
+    /// going to be linked to it.
     pub(super) fn is_linked(&self, writer: &WriterRef, endpoint: &WriteEndpoint) -> bool {
         self.edit(writer, |process| {
             process.links.contains(&link_of(writer, endpoint))

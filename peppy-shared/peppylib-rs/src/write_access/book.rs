@@ -14,15 +14,6 @@ pub(super) struct Link {
     pub(super) access: WriteAccess,
 }
 
-impl Link {
-    /// Whether this link and a link of another slot with `access` cannot
-    /// exist on one endpoint: an endpoint takes one `while_linked` writer or
-    /// any number of `on_demand` writers.
-    fn excludes(&self, access: WriteAccess) -> bool {
-        self.access == WriteAccess::WhileLinked || access == WriteAccess::WhileLinked
-    }
-}
-
 #[derive(Debug)]
 struct Held {
     turn: WriteTurn,
@@ -163,7 +154,7 @@ impl WriteBook {
         self.get(endpoint)?
             .links
             .iter()
-            .find(|link| !link.writer.is_same_slot(writer) && link.excludes(access))
+            .find(|link| !link.writer.is_same_slot(writer) && link.access.excludes(access))
             .cloned()
     }
 

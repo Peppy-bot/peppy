@@ -1810,10 +1810,12 @@ async fn process_node_run(
         }
     };
 
-    ctx.action
-        .relationships
-        .write_access()
-        .process_started(instance_id_str, process, &node_config);
+    ctx.action.relationships.write_access().process_started(
+        instance_id_str,
+        process,
+        &node_config,
+        &runtime_config.node_instance.slot_bindings,
+    );
 
     let abandon = StartAbandon {
         ctx: &ctx,

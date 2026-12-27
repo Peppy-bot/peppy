@@ -7,8 +7,9 @@
 //!   implement such a contract: it holds the links of the writers, on this
 //!   machine and on the others, and gives one turn at a time.
 //! - It knows the processes of its writers, the instances that emit such a
-//!   topic: it links each of them to its devices after its ready signal and at
-//!   each live change, and removes the links once the process ended. It alone
+//!   topic, and the devices each of them is bound to: it links each of them
+//!   to its devices after its ready signal and at each live change, and
+//!   removes the links once the process ended. It alone
 //!   can say whether a process of its own still runs, so the daemon of a device
 //!   takes a writer on another machine for gone only when this daemon says so.
 
@@ -127,10 +128,22 @@ impl WriteAccessCoordinator {
         }
     }
 
-    /// Records the process `process` of `instance_id`, which was just spawned.
-    pub(crate) fn process_started(&self, instance_id: &str, process: ProcessId, node: &NodeConfig) {
+    /// Records the process `process` of `instance_id`, which was just spawned
+    /// with `bindings`. The process may acquire a device before
+    /// [`Self::link_process`] linked it there: the daemon of the device asks
+    /// this one, which answers from this record.
+    pub(crate) fn process_started(
+        &self,
+        instance_id: &str,
+        process: ProcessId,
+        node: &NodeConfig,
+        bindings: &SlotBindings,
+    ) {
         self.writers
             .start(instance_id, process, local_writers::slots_of(node));
+        for (link, _) in self.links_of(instance_id, bindings) {
+            self.writers.link(&link.writer, &link.endpoint);
+        }
     }
 
     /// Links each writer slot of the process of `instance_id` to each device
@@ -140,9 +153,7 @@ impl WriteAccessCoordinator {
         instance_id: &str,
         bindings: &SlotBindings,
     ) -> Vec<String> {
-        let links = bindings
-            .iter()
-            .flat_map(|(link_id, producers)| self.links_to(instance_id, link_id, producers));
+        let links = self.links_of(instance_id, bindings);
         join_all(links.map(async |(link, access)| {
             self.link(&link, access)
                 .await
@@ -357,6 +368,17 @@ impl WriteAccessCoordinator {
                 (slot.link_id.clone(), endpoint)
             },
         )
+    }
+
+    /// The links of every writer slot of `instance_id` that `bindings` binds.
+    fn links_of(
+        &self,
+        instance_id: &str,
+        bindings: &SlotBindings,
+    ) -> impl Iterator<Item = (WriterLink, WriteAccess)> {
+        bindings
+            .iter()
+            .flat_map(move |(link_id, producers)| self.links_to(instance_id, link_id, producers))
     }
 
     /// The links of the slot `link_id` of `instance_id` to `producers`: none

@@ -21,9 +21,7 @@ use config::peppy_config::DEFAULT_SHUTDOWN_GRACE_SECS;
 use config::runtime::{BoundProducers, ProducerRef, SlotBindings};
 use config::write_access::{ContractKey, ProcessId, TurnId, WriteEndpoint, WriteState, WriterRef};
 use core_node::HealthMonitorPolicy;
-use core_node::test_support::{
-    dump_runtime_config, instant_restart_backoff, poll_file, signal_process,
-};
+use core_node::test_support::{dump_runtime_config, instant_restart_backoff, signal_process};
 use core_node_api::encoding::{
     FreedWriter, NodeRunResult, NodeStopRequest, ParticipantReleaseRequest,
     ParticipantReserveRequest, ParticipantSetsUpdateRequest, ParticipantSliceBeginRequest,
@@ -570,9 +568,8 @@ async fn writers_on_demand_take_turns() {
     let device = endpoint(&started).device;
     let _headset = Process::of(&started, COMMANDER, "headset").await;
     let _tablet = Process::of(&started, COMMANDER, "tablet").await;
-    let mut writers = Vec::new();
     for instance_id in ["headset", "tablet"] {
-        let pid = start(
+        start(
             &started,
             COMMANDER,
             instance_id,
@@ -580,18 +577,9 @@ async fn writers_on_demand_take_turns() {
             common::never(),
         )
         .await;
-        writers.push(OnDemand {
-            handle: started.handle_of(instance_id),
-            writer: WriterRef {
-                instance: ProducerRef::new(&started.core_node_name, instance_id),
-                link_id: SLOT.to_owned(),
-                process: process_of(&dirs[0], pid),
-            },
-        });
     }
-    let [headset, tablet] = <[OnDemand; 2]>::try_from(writers)
-        .ok()
-        .expect("two writers");
+    let headset = OnDemand::running(&started, &dirs[0], "headset").await;
+    let tablet = OnDemand::running(&started, &dirs[0], "tablet").await;
     assert_eq!(writer(&started).await, None);
 
     let granted = headset.acquire(&started, 1).await;
@@ -630,22 +618,63 @@ async fn writers_on_demand_take_turns() {
     assert_eq!(base.takes().as_deref(), Some("tablet"));
 }
 
-/// The process number in the boot config that the process `pid` wrote to
-/// `dumps`.
-fn process_of(dumps: &TempDir, pid: u32) -> ProcessId {
+/// A process may acquire before the daemon finished its start: its boot config
+/// names its devices, so nothing tells it to wait. The link that the start
+/// makes afterwards leaves the turn as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_acquires_before_its_start_is_over() {
+    let (started, dirs) = daemon().await;
+    let base = Base::start(&started).await;
+    let device = endpoint(&started).device;
+    let acquire = async {
+        let headset = OnDemand::running(&started, &dirs[0], "headset").await;
+        let granted = headset.acquire(&started, 1).await;
+        assert_matches!(granted, WriteAcquireResponse::Granted(_));
+        (
+            state(&started).await,
+            Process::of(&started, COMMANDER, "headset").await,
+        )
+    };
+    let devices = [&device];
+    let ((granted, _process), _pid) = tokio::join!(
+        acquire,
+        start(&started, COMMANDER, "headset", &devices, common::never()),
+    );
+    assert_eq!(state(&started).await, granted);
+    assert_eq!(base.takes().as_deref(), Some("headset"));
+}
+
+/// The process number of `instance_id`, from the boot config that its process
+/// wrote to `dumps`.
+async fn process_of(dumps: &TempDir, instance_id: &str) -> ProcessId {
     #[derive(serde::Deserialize)]
     struct BootConfig {
         node_instance: NodeInstance,
     }
     #[derive(serde::Deserialize)]
     struct NodeInstance {
+        instance_id: String,
         process: ProcessId,
     }
-    poll_file(&dumps.path().join(format!("{pid}.json5")), |text| {
-        json5::from_str::<BootConfig>(text).ok()
-    })
-    .node_instance
-    .process
+    let written = || {
+        std::fs::read_dir(dumps.path())
+            .expect("the directory of the boot configs")
+            .filter_map(|file| std::fs::read_to_string(file.ok()?.path()).ok())
+            .filter_map(|text| json5::from_str::<BootConfig>(&text).ok())
+            .map(|config| config.node_instance)
+            .find(|config| config.instance_id == instance_id)
+    };
+    let process = async {
+        loop {
+            if let Some(config) = written() {
+                return config.process;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, process)
+        .await
+        .unwrap_or_else(|_| panic!("the process of `{instance_id}` writes its boot config"))
 }
 
 /// One writer that acquires on demand, on this machine or on another one.
@@ -655,6 +684,20 @@ struct OnDemand {
 }
 
 impl OnDemand {
+    /// The process of `instance_id` that this daemon spawned, which wrote its
+    /// boot config to `dumps`.
+    async fn running(started: &StartedCoreNode, dumps: &TempDir, instance_id: &str) -> Self {
+        let process = process_of(dumps, instance_id).await;
+        Self {
+            handle: started.handle_of(instance_id),
+            writer: WriterRef {
+                instance: ProducerRef::new(&started.core_node_name, instance_id),
+                link_id: SLOT.to_owned(),
+                process,
+            },
+        }
+    }
+
     async fn acquire(&self, started: &StartedCoreNode, attempt: u64) -> WriteAcquireResponse {
         let request = WriteAcquireRequest {
             endpoint: endpoint(started),

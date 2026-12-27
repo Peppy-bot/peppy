@@ -1690,6 +1690,13 @@ impl WriteAccess {
             Self::OnDemand => "on_demand",
         }
     }
+
+    /// Whether a writer with this access and a writer with `other` cannot be
+    /// linked to one endpoint: an endpoint takes one `while_linked` writer or
+    /// any number of `on_demand` writers.
+    pub fn excludes(self, other: Self) -> bool {
+        self == Self::WhileLinked || other == Self::WhileLinked
+    }
 }
 
 impl fmt::Display for WriteAccess {

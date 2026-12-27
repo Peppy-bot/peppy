@@ -118,6 +118,9 @@ pub struct ContractCoverageMismatch {
     /// kind (e.g. a contract topic listed under `services.exposes`),
     /// rendered as `name (declared as X, contract declares Y)`.
     pub wrong_kind: Vec<String>,
+    /// Manifest entries naming a topic that the other side of the contract
+    /// emits, rendered as `name (reason)`.
+    pub wrong_side: Vec<String>,
 }
 
 impl std::fmt::Display for ContractCoverageMismatch {
@@ -136,6 +139,7 @@ impl std::fmt::Display for ContractCoverageMismatch {
                 ("unknown", &self.unknown),
                 ("duplicated", &self.duplicated),
                 ("wrong kind", &self.wrong_kind),
+                ("wrong side", &self.wrong_side),
             ],
         )
     }

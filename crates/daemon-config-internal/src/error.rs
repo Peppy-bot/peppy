@@ -200,6 +200,28 @@ pub struct BindingMemberOutsideCopy {
     pub link_id: String,
 }
 
+/// Payload for [`ParsingError::WritersExclude`]. Two slots of a plan write to
+/// one contract of one instance, and at least one of them holds the write
+/// access for as long as it is linked.
+#[derive(Debug, Clone, Error)]
+#[error(
+    "link `{link_id}` of instance `{owner_instance_id}` writes to `{contract}` of \
+     `{device_instance_id}` with `write_access: \"{access}\"`, and link `{existing_link_id}` of \
+     instance `{existing_instance_id}` writes to it with `write_access: \"{existing_access}\"`. An \
+     endpoint takes one `while_linked` writer or any number of `on_demand` writers: remove one of \
+     the two links, or give both nodes `write_access: \"on_demand\"`"
+)]
+pub struct WritersExclude {
+    pub owner_instance_id: String,
+    pub link_id: String,
+    pub access: config::node::WriteAccess,
+    pub contract: String,
+    pub device_instance_id: String,
+    pub existing_instance_id: String,
+    pub existing_link_id: String,
+    pub existing_access: config::node::WriteAccess,
+}
+
 /// Payload for [`ParsingError::ClockMismatch`]. Two instances a
 /// clock-dependent connection joins read different clocks, so one side would
 /// be interpreting the other's timestamps against a clock that never produced
@@ -801,6 +823,8 @@ pub enum ParsingError {
     },
     #[error(transparent)]
     ClockMismatch(Box<ClockMismatch>),
+    #[error(transparent)]
+    WritersExclude(Box<WritersExclude>),
 
     // -- launcher/CLI: pairings
     #[error(transparent)]
