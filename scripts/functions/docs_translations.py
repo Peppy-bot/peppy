@@ -48,10 +48,14 @@ from .docs import (
 SOURCE_HASHES_FILE = f"{DOCS_DIR}/src/content/i18n/source-hashes.json"
 
 _TRANSLATION_CONCURRENCY = 4
-# Stop starting new Claude translation runs after this budget so earlier docs
-# fixes, video updates, and finished translations still reach a pull request
-# before the 60-minute prepare job timeout.
+# Default translation sync budget when called standalone. In a release,
+# release_docs_gate measures the remaining budget from the start of
+# verify_docs_gate so earlier docs/video work is counted against the 60-minute
+# prepare job timeout and 1-hour GitHub App token.
 _SYNC_TIME_BUDGET_SECONDS = 35 * 60.0
+# Cap any single translation or repair Claude run so an in-flight call cannot
+# outrun the remaining job budget.
+_PER_TRANSLATION_TIMEOUT_SECONDS = 5 * 60.0
 # Stop starting new runs when consecutive Claude CLI calls fail (for example an
 # API outage or exhausted quota), without tripping on per-page parity failures.
 _MAX_CONSECUTIVE_CLAUDE_FAILURES = 3
@@ -216,7 +220,9 @@ rule below:
    `OpenArm`) verbatim. Never drop, alter, or add inline CLI commands.
 5. Keep stable English heading anchors by preserving exact heading levels and
    appending ` [#<english-slug>]` to every Markdown heading (`##`, `###`, etc.)
-   in document order. Expected headings for this page:
+   in document order. Wrap anchors containing `--` or `__` in backticks
+   (for example `` `[#--detach]` `` or `` `[#__init__]` ``) so Markdown bold
+   and SmartyPants leave them intact. Expected headings for this page:
 {headings}
 6. Prefix internal Markdown links (`](/...)`) with `/{locale_key}/...`, keeping
    `#fragment` anchors identical to English. Leave `/releases/...`,
@@ -324,18 +330,21 @@ def _strip_prose_markdown(segment: str) -> str:
 
 
 def _strip_markdown_inline(text: str) -> str:
-    # Split on inline code spans first so literal `<...>` and `__...__` inside
-    # code spans stay intact, matching Astro/Starlight heading slugs.
-    parts: list[str] = []
-    last = 0
-    for match in re.finditer(r"(`+)([^`]+?)\1", text):
-        if match.start() > last:
-            parts.append(_strip_prose_markdown(text[last : match.start()]))
-        parts.append(match.group(2))
-        last = match.end()
-    if last < len(text):
-        parts.append(_strip_prose_markdown(text[last:]))
-    return "".join(parts).strip()
+    # Replace inline code spans with placeholders first so literal `<...>` and
+    # `__...__` inside code stay intact while links around code spans
+    # (for example `[`foo`](/guides/x/)`) still match as a whole.
+    code_spans: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        index = len(code_spans)
+        code_spans.append(match.group(2))
+        return f"\x00CODE{index}\x00"
+
+    masked = re.sub(r"(`+)([^`]+?)\1", _stash, text)
+    stripped = _strip_prose_markdown(masked)
+    for index, span in enumerate(code_spans):
+        stripped = stripped.replace(f"\x00CODE{index}\x00", span)
+    return stripped.strip()
 
 
 def github_slug(text: str, seen: dict[str, int]) -> str:
@@ -375,8 +384,8 @@ def extract_translated_headings(source: str) -> list[tuple[int, str | None]]:
         match = re.match(r"^(#{2,6})\s+(.+?)\s*$", line)
         if not match:
             continue
-        id_match = re.search(r"\s+\[#([A-Za-z0-9_-]+)\]\s*$", match.group(2))
-        headings.append((len(match.group(1)), id_match.group(1) if id_match else None))
+        id_match = re.search(r"\s+(`?)\[#([A-Za-z0-9_-]+)\]\1\s*$", match.group(2))
+        headings.append((len(match.group(1)), id_match.group(2) if id_match else None))
     return headings
 
 
@@ -702,9 +711,15 @@ def _format_expected_headings(english_source: str) -> str:
     headings = extract_english_headings(english_source)
     if not headings:
         return "   (none)"
-    return "\n".join(
-        f"   - {'#' * level} ... [#{slug}]" for level, slug in headings
-    )
+    lines = []
+    for level, slug in headings:
+        suffix = (
+            f"`[#{slug}]`"
+            if "--" in slug or "__" in slug
+            else f"[#{slug}]"
+        )
+        lines.append(f"   - {'#' * level} ... {suffix}")
+    return "\n".join(lines)
 
 
 class _ClaudeRunError(ReleaseError):
@@ -718,26 +733,31 @@ class _SyncGuard:
         self,
         *,
         time_budget_seconds: float,
+        per_run_timeout_seconds: float,
         clock: Callable[[], float],
         max_consecutive_claude_failures: int,
     ) -> None:
         self._lock = threading.Lock()
         self._clock = clock
-        self._deadline = clock() + time_budget_seconds
+        self._deadline = clock() + max(0.0, time_budget_seconds)
+        self._per_run_timeout = per_run_timeout_seconds
         self._max_failures = max_consecutive_claude_failures
         self._consecutive_claude_failures = 0
         self._abort_reason: str | None = None
 
-    def check_before_start(self) -> str | None:
+    def next_run_timeout(self) -> tuple[float | None, str | None]:
+        """Return ``(timeout_seconds, None)`` if a run may start, else ``(None, reason)``."""
         with self._lock:
             if self._abort_reason is not None:
-                return self._abort_reason
-            if self._clock() >= self._deadline:
+                return None, self._abort_reason
+            remaining = self._deadline - self._clock()
+            if remaining <= 0:
                 return (
+                    None,
                     "skipped: translation sync time budget reached; remaining "
-                    "pages will sync on the next run"
+                    "pages will sync on the next run",
                 )
-            return None
+            return min(self._per_run_timeout, remaining), None
 
     def record_claude_success(self) -> None:
         with self._lock:
@@ -756,7 +776,9 @@ class _SyncGuard:
                 )
 
 
-def _invoke_claude(prompt: str, *, repo_root: Path, activity: str) -> None:
+def _invoke_claude(
+    prompt: str, *, repo_root: Path, activity: str, timeout: float
+) -> None:
     try:
         run_claude(
             prompt,
@@ -766,13 +788,17 @@ def _invoke_claude(prompt: str, *, repo_root: Path, activity: str) -> None:
             json_schema=_TRANSLATION_SCHEMA,
             activity=activity,
             tools="Read Edit Write",
+            timeout=timeout,
         )
     except ReleaseError as err:
         raise _ClaudeRunError(str(err)) from err
 
 
 def _translate_one(
-    repo_root: Path, target: TranslationTarget, guard: _SyncGuard
+    repo_root: Path,
+    target: TranslationTarget,
+    guard: _SyncGuard,
+    initial_timeout: float,
 ) -> TranslationTarget:
     docs_root = repo_root / USER_DOCS_PREFIX
     english_path = docs_root / target.page
@@ -802,6 +828,7 @@ def _translate_one(
         prompt,
         repo_root=repo_root,
         activity=f"translating {target.page} ({target.locale.key})",
+        timeout=initial_timeout,
     )
     guard.record_claude_success()
 
@@ -821,8 +848,8 @@ def _translate_one(
         translated_path=target_path,
     )
     if errors:
-        stop_reason = guard.check_before_start()
-        if stop_reason is not None:
+        repair_timeout, stop_reason = guard.next_run_timeout()
+        if stop_reason is not None or repair_timeout is None:
             raise ReleaseError(
                 f"translation '{target.repo_path}' failed parity checks and "
                 f"repair was {stop_reason}:\n"
@@ -842,6 +869,7 @@ def _translate_one(
             repair_prompt,
             repo_root=repo_root,
             activity=f"repairing {target.translated_rel}",
+            timeout=repair_timeout,
         )
         guard.record_claude_success()
         translated_source = target_path.read_text(encoding="utf-8")
@@ -868,15 +896,15 @@ def _translate_one_resilient(
     guard: _SyncGuard,
 ) -> TranslationTarget | TranslationFailure:
     """Translate *target*, restoring its prior file state if it fails."""
-    stop_reason = guard.check_before_start()
-    if stop_reason is not None:
-        return TranslationFailure(target=target, reason=stop_reason)
+    timeout, stop_reason = guard.next_run_timeout()
+    if stop_reason is not None or timeout is None:
+        return TranslationFailure(target=target, reason=stop_reason or "skipped")
 
     docs_root = repo_root / USER_DOCS_PREFIX
     locale_root = docs_root / target.locale.key
     target_path = locale_root / target.page
     try:
-        return _translate_one(repo_root, target, guard)
+        return _translate_one(repo_root, target, guard, timeout)
     except _ClaudeRunError as err:
         guard.record_claude_failure()
         _restore_file(target_path, locale_root, previous)
@@ -897,6 +925,7 @@ def sync_translations(
     plan: TranslationPlan,
     *,
     time_budget_seconds: float = _SYNC_TIME_BUDGET_SECONDS,
+    per_run_timeout_seconds: float = _PER_TRANSLATION_TIMEOUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
     max_consecutive_claude_failures: int = _MAX_CONSECUTIVE_CLAUDE_FAILURES,
 ) -> TranslationSyncResult:
@@ -907,7 +936,8 @@ def sync_translations(
     target that passes verification is kept and recorded so partial progress
     and earlier docs or video updates reach the pull request. Consecutive
     Claude CLI failures or exceeding *time_budget_seconds* stops queueing new
-    runs so the pull request still opens before the release job times out.
+    runs, and each run is capped to *per_run_timeout_seconds* or the remaining
+    budget so in-flight runs cannot push past the job deadline.
     """
     if plan.is_empty:
         return TranslationSyncResult()
@@ -924,6 +954,7 @@ def sync_translations(
 
     guard = _SyncGuard(
         time_budget_seconds=time_budget_seconds,
+        per_run_timeout_seconds=per_run_timeout_seconds,
         clock=clock,
         max_consecutive_claude_failures=max_consecutive_claude_failures,
     )
@@ -950,12 +981,16 @@ def sync_translations(
                 succeeded.append(outcome)
 
     if succeeded:
-        try:
-            reword_added_em_dashes(em_dashes_before, repo_root)
-        except ReleaseError as err:
-            console.print(
-                f"[yellow]Em-dash cleanup left unresolved lines: {err}[/yellow]"
-            )
+        reword_timeout, stop_reason = guard.next_run_timeout()
+        if stop_reason is None and reword_timeout is not None:
+            try:
+                reword_added_em_dashes(
+                    em_dashes_before, repo_root, timeout=reword_timeout
+                )
+            except ReleaseError as err:
+                console.print(
+                    f"[yellow]Em-dash cleanup left unresolved lines: {err}[/yellow]"
+                )
 
     for locale_key in TRANSLATION_LOCALE_KEYS:
         duplicated = docs_root / locale_key / "guides" / "snippets"

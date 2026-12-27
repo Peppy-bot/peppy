@@ -163,7 +163,7 @@ peppy status
 		}
 	});
 
-	it('preserves literal <...> and __...__ inside inline code headings when computing slugs', () => {
+	it('preserves literal <...>, __...__, and links around inline code in heading slugs', () => {
 		const md = [
 			'---',
 			'title: CLI',
@@ -172,6 +172,7 @@ peppy status
 			'## `peppy node add <path>`',
 			'### `__init__`',
 			'### `--detach`',
+			'## [`foo`](/guides/x/)',
 		].join('\n');
 		assert.deepEqual(
 			extractEnglishHeadings(md).map((h) => [h.level, h.slug]),
@@ -179,7 +180,29 @@ peppy status
 				[2, 'peppy-node-add-path'],
 				[3, '__init__'],
 				[3, '--detach'],
+				[2, 'foo'],
 			]
+		);
+
+		const translated = [
+			'---',
+			'title: CLI',
+			'---',
+			'',
+			'## `peppy node add <path>` [#peppy-node-add-path]',
+			'### `__init__` `[#__init__]`',
+			'### `--detach` `[#--detach]`',
+			'## [`foo`](/fr/guides/x/) [#foo]',
+		].join('\n');
+		assert.deepEqual(
+			checkTranslationParity({
+				englishSource: md,
+				englishRelativePath: 'cli.mdx',
+				translatedSource: translated,
+				translatedRelativePath: 'fr/cli.mdx',
+				localeKey: 'fr',
+			}),
+			[]
 		);
 	});
 

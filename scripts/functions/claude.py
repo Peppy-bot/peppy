@@ -47,6 +47,7 @@ def run_claude(
     activity: str,
     tools: str | None = None,
     effort: str = CLAUDE_EFFORT,
+    timeout: float | None = None,
 ) -> dict:
     """Run ``claude -p`` and return its schema-validated structured output.
 
@@ -97,9 +98,20 @@ def run_claude(
     )
     ticker.start()
     try:
-        result = subprocess.run(
-            cmd, cwd=cwd, input=prompt, capture_output=True, text=True, check=False
-        )
+        run_kwargs: dict = {
+            "cwd": cwd,
+            "input": prompt,
+            "capture_output": True,
+            "text": True,
+            "check": False,
+        }
+        if timeout is not None:
+            run_kwargs["timeout"] = timeout
+        result = subprocess.run(cmd, **run_kwargs)
+    except subprocess.TimeoutExpired as e:
+        raise ReleaseError(
+            f"claude CLI timed out after {timeout:.0f}s while {activity}"
+        ) from e
     finally:
         stop.set()
         ticker.join()

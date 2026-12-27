@@ -29,6 +29,7 @@ orphaned translation into the same pull request.
 from __future__ import annotations
 
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,6 +96,12 @@ VIDEO_SYNC_BRANCH_PREFIX = "auto/video-update-"
 # Prefix of the branch carrying synced translations when both the docs check
 # and the concepts video check were skipped.
 TRANSLATIONS_SYNC_BRANCH_PREFIX = "auto/translations-update-"
+
+# Total wall-clock budget for the docs gate (including docs check/update,
+# concepts video sync, and translation sync). Leaves margin for checkout,
+# host setup, git push, and PR creation inside the 60-minute prepare job and
+# its 1-hour GitHub App token.
+_GATE_TIME_BUDGET_SECONDS = 45 * 60.0
 
 # Prefix of the branch carrying the optional minor doc polish a release asked
 # for. Separate from the sync prefix so a rerun that finds a blocking gap never
@@ -812,6 +819,8 @@ def _sync_translations(
     slug: RepoSlug,
     branch: str,
     repo_root: Path,
+    *,
+    time_budget_seconds: float,
 ) -> TranslationSyncResult | None:
     """Update missing/outdated translations and remove orphans in the working tree."""
     console.print("Checking translated docs against the English pages...")
@@ -827,7 +836,9 @@ def _sync_translations(
         f"Syncing {len(plan.stale)} translated page(s) and removing "
         f"{len(plan.orphans)} orphan(s)..."
     )
-    result = sync_translations(repo_root, plan)
+    result = sync_translations(
+        repo_root, plan, time_budget_seconds=time_budget_seconds
+    )
     if result.failed and not has_changes_in_paths([repo_root / DOCS_DIR]):
         details = "\n".join(
             f"- {failure.target.translated_rel}: {failure.reason}"
@@ -986,6 +997,7 @@ def verify_docs_gate(
     (`_open_minor_docs_pr`). *skip_docs_check*, *skip_video_check*, and
     *skip_translations_check* each leave one check out.
     """
+    gate_started = time.monotonic()
     docs_dir = repo_root / DOCS_DIR
     if has_changes_in_paths([docs_dir]):
         raise ReleaseError(
@@ -1022,10 +1034,15 @@ def verify_docs_gate(
         else _sync_video(client, slug, branch, shipped, repo_root)
     )
 
+    remaining_budget = max(
+        0.0, _GATE_TIME_BUDGET_SECONDS - (time.monotonic() - gate_started)
+    )
     translations = (
         None
         if skip_translations_check
-        else _sync_translations(client, slug, branch, repo_root)
+        else _sync_translations(
+            client, slug, branch, repo_root, time_budget_seconds=remaining_budget
+        )
     )
 
     if has_changes_in_paths([docs_dir]):

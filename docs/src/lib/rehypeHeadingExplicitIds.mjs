@@ -12,12 +12,37 @@
 
 const HEADING_RE = /^h[1-6]$/;
 const EXPLICIT_ID_RE = /\s+\[#([A-Za-z0-9_-]+)\]$/;
+const CODE_EXPLICIT_ID_RE = /^\[#([A-Za-z0-9_-]+)\]$/;
 
 /** @param {Element} heading */
 function applyExplicitId(heading) {
 	const children = heading.children;
 	if (!children || children.length === 0) return;
 	const last = children[children.length - 1];
+
+	// Accept `[#id]` wrapped in inline code (immune to Markdown bold and SmartyPants).
+	if (
+		children.length >= 2 &&
+		last.type === 'element' &&
+		last.tagName === 'code' &&
+		last.children.length === 1 &&
+		last.children[0].type === 'text'
+	) {
+		const prev = children[children.length - 2];
+		if (prev.type === 'text' && /\s+$/.test(prev.value)) {
+			const codeMatch = CODE_EXPLICIT_ID_RE.exec(last.children[0].value);
+			if (codeMatch) {
+				heading.properties = heading.properties ?? {};
+				heading.properties.id = codeMatch[1];
+				children.pop();
+				const trimmed = prev.value.replace(/\s+$/, '');
+				if (trimmed) prev.value = trimmed;
+				else children.pop();
+				return;
+			}
+		}
+	}
+
 	if (last.type !== 'text') return;
 	const match = EXPLICIT_ID_RE.exec(last.value);
 	if (!match) return;

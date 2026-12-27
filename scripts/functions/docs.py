@@ -755,7 +755,12 @@ def _render_em_dash_lines(lines: tuple[EmDashLine, ...]) -> str:
     return "\n".join(f"- `{line.file}` line {line.line}: {line.text}" for line in lines)
 
 
-def reword_added_em_dashes(before: tuple[EmDashLine, ...], repo_root: Path) -> None:
+def reword_added_em_dashes(
+    before: tuple[EmDashLine, ...],
+    repo_root: Path,
+    *,
+    timeout: float | None = None,
+) -> None:
     """Remove the em-dashes an edit added under ``docs/``, or stop.
 
     The update prompt already forbids them; this is what guarantees none
@@ -777,6 +782,7 @@ def reword_added_em_dashes(before: tuple[EmDashLine, ...], repo_root: Path) -> N
         json_schema=_REWORD_SCHEMA,
         activity="rewording the em-dash lines",
         tools="Read Edit",
+        timeout=timeout,
     )
     remaining = _added_em_dash_lines(before, repo_root)
     if remaining:

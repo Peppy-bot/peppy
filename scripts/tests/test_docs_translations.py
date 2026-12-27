@@ -341,18 +341,42 @@ def test_sync_translations_collects_failures_restores_failed_file_and_keeps_succ
     assert saved == {"index.md": {"fr": "oldhash", "ja": _sha256(en_text)}}
 
 
-def test_extract_english_headings_preserves_inline_code_angle_brackets_and_dunders() -> None:
+def test_extract_english_headings_preserves_inline_code_angle_brackets_dunders_and_links() -> None:
     md = (
         "---\ntitle: CLI\n---\n\n"
         "## `peppy node add <path>`\n"
         "### `__init__`\n"
         "### `--detach`\n"
+        "## [`foo`](/guides/x/)\n"
     )
     assert extract_english_headings(md) == [
         (2, "peppy-node-add-path"),
         (3, "__init__"),
         (3, "--detach"),
+        (2, "foo"),
     ]
+
+
+def test_check_translation_parity_accepts_backticked_explicit_heading_ids(
+    tmp_path: Path,
+) -> None:
+    docs = tmp_path / "docs/src/content/docs"
+    en = "---\ntitle: CLI\n---\n\n### `__init__`\n### `--detach`\n"
+    fr = "---\ntitle: CLI\n---\n\n### `__init__` `[#__init__]`\n### `--detach` `[#--detach]`\n"
+    fr_path = docs / "fr/cli.mdx"
+    _write(fr_path, fr)
+
+    assert (
+        check_translation_parity(
+            english_source=en,
+            english_rel="cli.mdx",
+            translated_source=fr,
+            translated_rel="fr/cli.mdx",
+            locale_key="fr",
+            translated_path=fr_path,
+        )
+        == []
+    )
 
 
 def test_sync_translations_removes_copied_snippets_dir_without_aborting_other_targets(
@@ -458,12 +482,15 @@ def test_sync_translations_stops_queue_after_consecutive_claude_failures_and_res
     assert len(result.failed) == 4
     assert sum("consecutive Claude CLI failures" in f.reason for f in result.failed) == 2
 
-    # 2. Time budget cutoff preserves completed targets and skips the rest.
-    ticks = iter([0.0, 5.0, 20.0, 20.0, 20.0])
+    # 2. Time budget cutoff preserves completed targets, caps per-run timeout,
+    # and skips remaining targets.
+    ticks = iter([0.0, 4.0, 20.0, 20.0, 20.0, 20.0])
+    seen_timeouts: list[float | None] = []
 
     def budget_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
         if cmd[:2] == ["git", "grep"]:
             return _git_grep_no_match()
+        seen_timeouts.append(kwargs.get("timeout"))
         _write(docs / "fr/index.md", "---\ntitle: Accueil\n---\n\nBonjour.\n")
         return claude_answer({"summary": "fr"})
 
@@ -476,9 +503,12 @@ def test_sync_translations_stops_queue_after_consecutive_claude_failures_and_res
             tmp_path,
             plan,
             time_budget_seconds=10.0,
+            per_run_timeout_seconds=300.0,
             clock=lambda: next(ticks),
         )
 
+    # Remaining budget at start of first run was 10.0 - 4.0 = 6.0s (< 300s cap).
+    assert seen_timeouts == [6.0]
     assert budget_result.updated == (targets[0],)
     assert len(budget_result.failed) == 3
     assert all("time budget reached" in f.reason for f in budget_result.failed)

@@ -35,23 +35,20 @@ function stripProseMarkdown(segment: string): string {
 }
 
 function stripMarkdownInline(text: string): string {
-	// Split on inline code spans first so literal `<...>` and `__...__` inside
-	// code spans are preserved verbatim, matching Astro/Starlight heading slugs.
-	const parts: string[] = [];
-	const codeRe = /(`+)([^`]+?)\1/g;
-	let lastIndex = 0;
-	for (const match of text.matchAll(codeRe)) {
-		const idx = match.index ?? 0;
-		if (idx > lastIndex) {
-			parts.push(stripProseMarkdown(text.slice(lastIndex, idx)));
-		}
-		parts.push(match[2]);
-		lastIndex = idx + match[0].length;
+	// Replace inline code spans with placeholders first so literal `<...>` and
+	// `__...__` inside code stay intact while links around code spans
+	// (e.g. `[`foo`](/guides/x/)`) still match as a whole.
+	const codeSpans: string[] = [];
+	const masked = text.replace(/(`+)([^`]+?)\1/g, (_full, _ticks: string, body: string) => {
+		const idx = codeSpans.length;
+		codeSpans.push(body);
+		return `\x00CODE${idx}\x00`;
+	});
+	let stripped = stripProseMarkdown(masked);
+	for (let i = 0; i < codeSpans.length; i += 1) {
+		stripped = stripped.replaceAll(`\x00CODE${i}\x00`, codeSpans[i]);
 	}
-	if (lastIndex < text.length) {
-		parts.push(stripProseMarkdown(text.slice(lastIndex)));
-	}
-	return parts.join('').trim();
+	return stripped.trim();
 }
 
 export function githubSlug(text: string, seen: Map<string, number>): string {
@@ -86,10 +83,10 @@ export function extractTranslatedHeadings(source: string): HeadingAnchor[] {
 	for (const line of prose.split(/\r?\n/)) {
 		const match = /^(#{2,6})\s+(.+?)\s*$/.exec(line);
 		if (!match) continue;
-		const idMatch = /\s+\[#([A-Za-z0-9_-]+)\]\s*$/.exec(match[2]);
+		const idMatch = /\s+(`?)\[#([A-Za-z0-9_-]+)\]\1\s*$/.exec(match[2]);
 		headings.push({
 			level: match[1].length,
-			slug: idMatch ? idMatch[1] : null,
+			slug: idMatch ? idMatch[2] : null,
 			raw: match[2],
 		});
 	}

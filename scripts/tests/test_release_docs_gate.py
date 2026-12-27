@@ -1315,7 +1315,9 @@ def test_docs_gate_opens_one_pr_when_only_translations_are_stale(
         _docs_gate()
 
     assert excinfo.value.code == 1
-    gate.sync_translations.assert_called_once_with(REPO_ROOT, plan)
+    assert gate.sync_translations.call_count == 1
+    assert gate.sync_translations.call_args.args == (REPO_ROOT, plan)
+    assert gate.sync_translations.call_args.kwargs["time_budget_seconds"] > 0
     gate.push_branch.assert_called_once_with(
         SYNC_BRANCH, Path("/repo/docs"), "docs: sync translations with English"
     )
@@ -1445,3 +1447,23 @@ def test_docs_gate_raises_when_all_translations_fail_and_nothing_else_changed(
 
     with pytest.raises(ReleaseError, match="translation sync failed for every target"):
         _docs_gate()
+
+
+def test_docs_gate_subtracts_elapsed_gate_time_from_translation_budget(
+    gate: GateCollaborators,
+) -> None:
+    gate.plan_translations.return_value = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.sync_translations.side_effect = _editing(
+        gate.tree,
+        "docs/src/content/docs/fr/quickstart.mdx",
+        TranslationSyncResult(updated=(_STALE_TARGET,)),
+    )
+    # 1200 seconds elapsed before translation sync starts leaves 1500s of the 2700s budget.
+    ticks = iter([100.0, 1300.0])
+    with (
+        patch("functions.release_docs_gate.time.monotonic", side_effect=lambda: next(ticks)),
+        pytest.raises(SystemExit),
+    ):
+        _docs_gate()
+
+    assert gate.sync_translations.call_args.kwargs["time_budget_seconds"] == pytest.approx(1500.0)
