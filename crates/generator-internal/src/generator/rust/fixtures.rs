@@ -128,8 +128,8 @@ fn render_emitted_topic(
             schema_key: &schema_key,
             struct_prefix: &schema_prefix,
             format: &spec.format,
-            context_label: &format!("fixtures observe {topic_name}"),
         },
+        &format!("fixtures observe {topic_name}"),
         &deserialize_ident,
     )?;
 
@@ -263,13 +263,12 @@ fn render_exposed_service(
                     schema_key: &request_key,
                     struct_prefix: &schema_prefix,
                     format,
-                    context_label: &format!("fixtures poll {service_name}"),
                 },
                 &quote!(RequestData),
             )?);
             (
                 quote!(request: &RequestData,),
-                quote!(serialize_request(request)?),
+                quote!(serialize_request(request)),
             )
         }
         None => (quote!(), quote!(peppylib::Payload::new())),
@@ -285,8 +284,8 @@ fn render_exposed_service(
                     schema_key: &response_key,
                     struct_prefix: &format!("{schema_prefix}Response"),
                     format,
-                    context_label: &format!("fixtures poll {service_name} response"),
                 },
+                &format!("fixtures poll {service_name} response"),
                 &quote!(Response),
                 "Response",
             )?);
@@ -411,13 +410,12 @@ fn render_exposed_action(
                     schema_key: &goal_key,
                     struct_prefix: &format!("{action_prefix}Goal"),
                     format,
-                    context_label: &format!("fixtures send_goal {action_name}"),
                 },
                 &quote!(GoalRequestData),
             )?);
             (
                 quote!(request: &GoalRequestData,),
-                quote!(serialize_goal_request(request)?),
+                quote!(serialize_goal_request(request)),
             )
         }
         None => (quote!(), quote!(peppylib::Payload::new())),
@@ -435,8 +433,8 @@ fn render_exposed_action(
                     schema_key: &goal_response_key,
                     struct_prefix: &format!("{action_prefix}GoalResponse"),
                     format,
-                    context_label: &format!("fixtures {action_name} goal response"),
                 },
+                &format!("fixtures {action_name} goal response"),
                 &quote!(GoalResponse),
                 "GoalResponse",
             )?);
@@ -469,8 +467,8 @@ fn render_exposed_action(
                     schema_key: &feedback_key,
                     struct_prefix: &format!("{action_prefix}Feedback"),
                     format,
-                    context_label: &format!("fixtures {action_name} feedback"),
                 },
+                &format!("fixtures {action_name} feedback"),
                 "Feedback",
                 &Ident::new("deserialize_feedback", Span::call_site()),
             )?;
@@ -506,8 +504,8 @@ fn render_exposed_action(
                     schema_key: &result_key,
                     struct_prefix: &format!("{action_prefix}ResultResponse"),
                     format,
-                    context_label: &format!("fixtures {action_name} result"),
                 },
+                &format!("fixtures {action_name} result"),
                 data_name,
                 &fn_ident,
             )?;

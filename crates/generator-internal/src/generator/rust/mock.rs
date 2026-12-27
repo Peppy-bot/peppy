@@ -98,17 +98,16 @@ fn claim_member_name(
 }
 
 /// The schema-side inputs every generated codec shares: the schema key it
-/// registers on, the struct prefix its capnp artifacts carry, the message
-/// format it walks, and the label its errors carry.
+/// registers on, the struct prefix its capnp artifacts carry, and the message
+/// format it walks.
 #[derive(Clone, Copy)]
 pub(super) struct CodecSpec<'a> {
     pub schema_key: &'a str,
     pub struct_prefix: &'a str,
     pub format: &'a MessageFormat,
-    pub context_label: &'a str,
 }
 
-/// A `fn #fn_ident(value: &#ty) -> crate::Result<peppylib::Payload>`
+/// A `fn #fn_ident(value: &#ty) -> peppylib::Payload`
 /// serializer over an existing struct, registered on the spec's schema key
 /// (dedupes onto the production schema file).
 pub(super) fn build_struct_serializer(
@@ -121,7 +120,6 @@ pub(super) fn build_struct_serializer(
         schema_key,
         struct_prefix,
         format,
-        context_label,
     } = spec;
     let artifacts = map_declared_message_format(schema_key, format)?;
     let info = generator.register_schema(schema_key, struct_prefix, &artifacts)?;
@@ -129,11 +127,10 @@ pub(super) fn build_struct_serializer(
     let builder_ident = Ident::new("root", Span::call_site());
     let value_ident = Ident::new("value", Span::call_site());
     let assignments = generate_assignments_from_struct(&builder_ident, format, &value_ident)?;
-    let error_context = quote!(String::from(#context_label));
-    let body = build_serialize_payload(&builder_type, &[], &assignments, &error_context);
+    let body = build_serialize_payload(&builder_type, &[], &assignments);
     Ok(quote! {
-        fn #fn_ident(value: &#value_ty) -> crate::Result<peppylib::Payload> {
-            Ok(#body)
+        fn #fn_ident(value: &#value_ty) -> peppylib::Payload {
+            #body
         }
     })
 }
@@ -142,10 +139,12 @@ pub(super) fn build_struct_serializer(
 /// constructing `#return_ty { … }`. `nested_prefix` must match the prefix the
 /// module defining `#return_ty` used for its nested companion structs, so the
 /// emitted references resolve (the veneer glob-imports that module).
+/// `context_label` names the message in the errors of the deserializer.
 pub(super) fn build_struct_deserializer(
     generator: &mut RustGenerator,
     fn_ident: &Ident,
     spec: CodecSpec<'_>,
+    context_label: &str,
     return_ty: &TokenStream,
     nested_prefix: &str,
 ) -> Result<TokenStream> {
@@ -153,7 +152,6 @@ pub(super) fn build_struct_deserializer(
         schema_key,
         struct_prefix,
         format,
-        context_label,
     } = spec;
     let artifacts = map_declared_message_format(schema_key, format)?;
     let info = generator.register_schema(schema_key, struct_prefix, &artifacts)?;
@@ -187,6 +185,7 @@ pub(super) struct LocalStructCodec {
 pub(super) fn build_local_struct_with_deserializer(
     generator: &mut RustGenerator,
     spec: CodecSpec<'_>,
+    context_label: &str,
     struct_name: &str,
     fn_ident: &Ident,
 ) -> Result<LocalStructCodec> {
@@ -194,7 +193,6 @@ pub(super) fn build_local_struct_with_deserializer(
         schema_key,
         struct_prefix,
         format,
-        context_label,
     } = spec;
     let artifacts = map_declared_message_format(schema_key, format)?;
     let mut context = GenerationContext::default();
@@ -230,12 +228,13 @@ pub(super) fn build_local_struct_with_deserializer(
 pub(super) fn build_local_message_with_deserializer(
     generator: &mut RustGenerator,
     spec: CodecSpec<'_>,
+    context_label: &str,
     fn_ident: &Ident,
 ) -> Result<TokenStream> {
     let LocalStructCodec {
         struct_items,
         deserializer,
-    } = build_local_struct_with_deserializer(generator, spec, "Message", fn_ident)?;
+    } = build_local_struct_with_deserializer(generator, spec, context_label, "Message", fn_ident)?;
     Ok(quote! {
         #( #struct_items )*
         #deserializer
@@ -425,7 +424,6 @@ fn render_dep_topic(
             schema_key: &schema_key,
             struct_prefix: &struct_prefix,
             format: &spec.format,
-            context_label: &format!("mock publish {topic_name}"),
         },
         &quote!(Message),
     )?;
@@ -470,7 +468,7 @@ fn render_dep_topic(
                 /// Publishes one typed message; lazily waits for the node's
                 /// subscription before the first delivery.
                 pub async fn publish(&self, message: &Message) -> crate::Result<()> {
-                    self.core.publish(serialize_message(message)?).await
+                    self.core.publish(serialize_message(message)).await
                 }
 
                 /// Waits until the node's subscription for this topic is
@@ -522,8 +520,8 @@ fn render_dep_service(
                 schema_key: &request_key,
                 struct_prefix: &struct_prefix,
                 format,
-                context_label: &format!("mock {service_name} request"),
             },
+            &format!("mock {service_name} request"),
             &quote!(Request),
             &struct_prefix,
         )?),
@@ -537,7 +535,6 @@ fn render_dep_service(
                 schema_key: &response_key,
                 struct_prefix: &struct_prefix,
                 format,
-                context_label: &format!("mock {service_name} response"),
             },
             &quote!(ResponseData),
         )?),
@@ -554,7 +551,7 @@ fn render_dep_service(
         .map(|_| quote!(pub use #production::ResponseData;));
 
     let response_payload = if spec.response.is_some() {
-        quote!(serialize_response(&response)?)
+        quote!(serialize_response(&response))
     } else {
         quote!(peppylib::Payload::new())
     };
@@ -749,8 +746,8 @@ fn render_dep_action(
                 schema_key: &keys.goal_request,
                 struct_prefix: &format!("{action_struct_name}GoalMessage"),
                 format,
-                context_label: &format!("mock {action_name} goal request"),
             },
+            &format!("mock {action_name} goal request"),
             &quote!(GoalRequest),
             &format!("{action_struct_name}Goal"),
         )?);
@@ -783,13 +780,12 @@ fn render_dep_action(
                 schema_key: &keys.goal_response,
                 struct_prefix: &format!("{action_struct_name}GoalResponse"),
                 format,
-                context_label: &format!("mock {action_name} goal response"),
             },
             &quote!(GoalResponseData),
         )?);
         (
             quote!(response: GoalResponseData),
-            quote!(serialize_goal_response(&response)?),
+            quote!(serialize_goal_response(&response)),
         )
     } else {
         (quote!(), quote!(peppylib::Payload::new()))
@@ -804,7 +800,6 @@ fn render_dep_action(
                 schema_key: &keys.feedback,
                 struct_prefix: &format!("{action_struct_name}FeedbackMessage"),
                 format,
-                context_label: &format!("mock {action_name} feedback"),
             },
             &quote!(FeedbackMessage),
         )?);
@@ -814,7 +809,7 @@ fn render_dep_action(
                 &self,
                 feedback: &FeedbackMessage,
             ) -> crate::Result<()> {
-                let payload = serialize_feedback(feedback)?;
+                let payload = serialize_feedback(feedback);
                 let payload = peppylib::messaging::NonEmptyPayload::try_new(payload)
                     .map_err(|_| peppylib::PeppyError::Io(std::io::Error::other(
                         "feedback serialized to zero bytes; empty is reserved for \
@@ -837,13 +832,12 @@ fn render_dep_action(
                 schema_key: &keys.result_response,
                 struct_prefix: &format!("{action_struct_name}ResultResponse"),
                 format,
-                context_label: &format!("mock {action_name} result"),
             },
             &quote!(ResultResponseData),
         )?);
         (
             Some(quote!(result: &ResultResponseData)),
-            quote!(serialize_result(result)?),
+            quote!(serialize_result(result)),
         )
     } else {
         (None, quote!(peppylib::Payload::new()))
@@ -1164,7 +1158,6 @@ fn render_pair_publisher(
             schema_key: &schema_key,
             struct_prefix: &schema_prefix,
             format: &spec.format,
-            context_label: &format!("mock peer publish {topic_name}"),
         },
         &quote!(Message),
     )?;
@@ -1208,7 +1201,7 @@ fn render_pair_publisher(
                 /// Publishes one typed message; lazily waits for the node's
                 /// pinned subscription before the first delivery.
                 pub async fn publish(&self, message: &Message) -> crate::Result<()> {
-                    self.core.publish(serialize_message(message)?).await
+                    self.core.publish(serialize_message(message)).await
                 }
 
                 /// Waits until the node's pinned subscription is visible;
@@ -1255,8 +1248,8 @@ fn render_pair_subscription(
             schema_key: &schema_key,
             struct_prefix: &schema_prefix,
             format: &spec.format,
-            context_label: &format!("mock peer receive {topic_name}"),
         },
+        &format!("mock peer receive {topic_name}"),
         &deserialize_ident,
     )?;
 
@@ -1475,7 +1468,6 @@ fn render_observed_publisher(
             schema_key: &schema_key,
             struct_prefix: &schema_prefix,
             format: &spec.format,
-            context_label: &format!("mock observed publish {topic_name}"),
         },
         &quote!(Message),
     )?;
@@ -1518,7 +1510,7 @@ fn render_observed_publisher(
                 /// Publishes one typed message; lazily waits for the node's
                 /// observation subscription before the first delivery.
                 pub async fn publish(&self, message: &Message) -> crate::Result<()> {
-                    self.core.publish(serialize_message(message)?).await
+                    self.core.publish(serialize_message(message)).await
                 }
 
                 /// Waits until the node's observation subscription is

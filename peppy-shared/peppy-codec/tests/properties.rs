@@ -1,7 +1,8 @@
 //! Properties of the codec over drawn message formats and values:
 //!
-//! - A value of a drawn format decodes from its encoding to the same value,
-//!   with its fields in the same order and each number written the same.
+//! - A value of a drawn format is encoded in one segment, and decodes from its
+//!   encoding to the same value, with its fields in the same order and each
+//!   number written the same.
 //! - Decoding drawn bytes returns a value or an error: raw bytes, bytes
 //!   framed as the one segment of a message, and the encoding of a value of
 //!   another drawn format.
@@ -523,6 +524,11 @@ fn field_nanoseconds(tc: &TestCase, schema: &SchemaType, field: &Value) -> (Valu
 fn a_value_decodes_from_its_encoding_to_itself(tc: TestCase) {
     let written = tc.draw(formats(false));
     let encoded = tc.draw(encoded_values(&written));
+    assert!(
+        encoded.bytes.starts_with(&[0; size_of::<u32>()]),
+        "the encoding of {} has more than one segment",
+        encoded.value
+    );
     let decoded = encoded
         .codec
         .decode(&encoded.bytes)

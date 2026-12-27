@@ -11,14 +11,14 @@
 //! encodes the fixture JSON into the request, the generated handler decodes it
 //! into its typed structs and encodes them back as the response. The response
 //! bytes must be the request bytes, so the generated accessors and the runtime
-//! codec write the same bytes for the same values, and decode the bytes of each
-//! other to the same values. A generated publisher then drives a camera-sized
-//! frame to the runtime's subscription, and the runtime walks the `count`
-//! action through admission, feedback, completion, cancellation with its
-//! reason, a refusal and a failure with a kind of the contract. The `busy`
-//! service answers with an error reply of a kind of the contract, and the
-//! `ping` service answers two calls with no deadline, the second sent right
-//! after the first reply.
+//! codec write the same bytes for the same values, all in one segment, and
+//! decode the bytes of each other to the same values. A generated publisher
+//! then drives a camera-sized frame to the runtime's subscription, and the
+//! runtime walks the `count` action through admission, feedback, completion,
+//! cancellation with its reason, a refusal and a failure with a kind of the
+//! contract. The `busy` service answers with an error reply of a kind of the
+//! contract, and the `ping` service answers two calls with no deadline, the
+//! second sent right after the first reply.
 
 use crate::helpers::{
     DEFAULT_WAIT_TIMEOUT, OPTIONAL_SCALARS_FORMAT, OPTIONAL_SCALARS_VALUES,
@@ -74,6 +74,9 @@ const EVERYTHING_FULL: &str =
     include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/everything.full.json");
 const EVERYTHING_MINIMAL: &str =
     include_str!("../../../../peppy-shared/peppy-codec/tests/fixtures/everything.minimal.json");
+
+/// The segment count less one that starts a message of one segment.
+const ONE_SEGMENT: [u8; 4] = [0; 4];
 
 const GOAL_FORMAT: &str =
     r#"{ steps: "u32", label: "string", options: { $type: "object", uppercase: "bool" } }"#;
@@ -398,11 +401,36 @@ async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("{what} did not happen within {DEFAULT_WAIT_TIMEOUT:?}"))
 }
 
+/// The `everything` fixture with each text and each list with no `$length`
+/// repeated, so that the message outgrows the first segment of a default
+/// Cap'n Proto message.
+fn large_everything() -> Value {
+    let repeats = 1021;
+    let mut value: Value = serde_json::from_str(EVERYTHING_FULL).expect("fixture json");
+    for field in ["label", "note"] {
+        value[field] = Value::from(value[field].as_str().expect("a text").repeat(repeats));
+    }
+    for field in [
+        "flags",
+        "counters",
+        "deltas",
+        "weights",
+        "tags",
+        "chunks",
+        "samples",
+        "maybe_tags",
+    ] {
+        let items = value[field].as_array().expect("a list").clone();
+        value[field] = Value::from(vec![items; repeats].concat());
+    }
+    value
+}
+
 /// Calls the echo service `member` with the bytes that `codec` encodes for
 /// `value` and proves that the generated handler writes the same bytes: it
 /// decodes the request into its typed structs, and the response it encodes
-/// from them is byte for byte the request, which `codec` decodes back to
-/// `value`.
+/// from them is byte for byte the request, in one segment, which `codec`
+/// decodes back to `value`.
 async fn assert_echo_round_trips(
     messenger: &peppylib::MessengerHandle,
     identity: &ConsumerIdentity,
@@ -432,6 +460,10 @@ async fn assert_echo_round_trips(
         echoed.as_ref(),
         request.as_slice(),
         "the generated handler of {member} writes the bytes the runtime codec wrote for {value}"
+    );
+    assert!(
+        echoed.starts_with(&ONE_SEGMENT),
+        "the generated handler of {member} counts the words of its response"
     );
     assert_eq!(
         codec.decode(echoed.as_ref()).expect("the echo decodes"),
@@ -495,8 +527,9 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
 
     // --- Every shape, both directions, through the echo services.
     let everything = codec("echo_everything", EVERYTHING_FORMAT);
-    for fixture in [EVERYTHING_FULL, EVERYTHING_MINIMAL] {
-        let value: Value = serde_json::from_str(fixture).expect("fixture json");
+    let fixtures = [EVERYTHING_FULL, EVERYTHING_MINIMAL]
+        .map(|fixture| serde_json::from_str(fixture).expect("fixture json"));
+    for value in fixtures.into_iter().chain([large_everything()]) {
         assert_echo_round_trips(
             &messenger,
             &identity,
@@ -613,6 +646,10 @@ async fn the_runtime_codec_exchanges_every_message_shape_with_a_generated_node()
         frames.codec().encode(&frame).expect("the frame re-encodes"),
         message.payload_bytes().as_ref(),
         "the runtime re-encodes the generated publisher's bytes exactly"
+    );
+    assert!(
+        message.payload_bytes().starts_with(&ONE_SEGMENT),
+        "the generated publisher counts the words of a camera frame"
     );
     shutdown.cancel();
 

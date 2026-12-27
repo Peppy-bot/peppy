@@ -1,8 +1,10 @@
-// peppylib's shipped library contains no `unsafe` in production code paths.
-// This denies any new unsafe crate-wide; the only opt-out is the scoped
-// `#[expect(unsafe_code)]` fd-limit helper in the `testing` module (never
-// compiled into production builds: the `testing` feature is enabled via
-// dev-dependencies only), whose FFI has no safe equivalent.
+// Denies `unsafe` crate-wide. Two scoped `#[expect(unsafe_code)]` opt out:
+// - the segment allocator of `encoding::wire_message`, which writes a message
+//   straight into its wire buffer: `capnp::message::Allocator` is an `unsafe`
+//   trait. It is the only `unsafe` in production code.
+// - the fd-limit helper of the `testing` module, whose FFI has no safe
+//   equivalent. The `testing` feature is enabled via dev-dependencies only, so
+//   no production build compiles it.
 #![deny(unsafe_code)]
 
 mod error;

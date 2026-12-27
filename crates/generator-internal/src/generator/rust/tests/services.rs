@@ -131,8 +131,7 @@ fn expose_service() {
     );
 
     // Request processing: a request that does not decode gets an error reply
-    // of the kind `rejected`, a response that does not serialize one of the
-    // kind `attempt_failed`.
+    // of the kind `rejected`.
     assert_contains_all(
         &rendered,
         &[
@@ -141,9 +140,7 @@ fn expose_service() {
             ") -> std::result::Result<peppylib::Payload, Failure>",
             "FailureKind::Rejected",
             "request does not decode: {error}",
-            "fn serialize_response(response: Response) -> crate::Result<peppylib::Payload>",
-            "FailureKind::AttemptFailed",
-            "response does not serialize: {error}",
+            "fn serialize_response(response: Response) -> peppylib::Payload",
             ".map_err(|failure| failure.to_wire())",
         ],
     );

@@ -280,9 +280,7 @@ pub(super) fn build_goal_context_base_methods() -> TokenStream {
 pub(super) fn build_goal_context_publish_feedback(
     params: &[FunctionParam],
     encoding: &MessageEncodingSpec,
-    label: &str,
 ) -> TokenStream {
-    let label_literal = Literal::string(label);
     let method_ident = Ident::new("publish_feedback", Span::call_site());
 
     build_emit_method(EmitMethodSpec {
@@ -298,7 +296,6 @@ pub(super) fn build_goal_context_publish_feedback(
                 )))?;
             self.inner.publish_feedback(payload).await?;
         },
-        error_context: quote!(format!("{} {}", #label_literal, ACTION_NAME)),
     })
 }
 
@@ -320,11 +317,7 @@ pub(super) fn build_goal_context_complete(
     delivery: ResultDelivery,
     params: &[FunctionParam],
     encoding: Option<&MessageEncodingSpec>,
-    label: &str,
 ) -> TokenStream {
-    let label_literal = Literal::string(label);
-    let error_context = quote!(format!("{} {}", #label_literal, ACTION_NAME));
-
     let reason = Ident::new(
         &cancel_reason_parameter(|name| params.iter().any(|param| param.ident == name)),
         Span::call_site(),
@@ -340,7 +333,7 @@ pub(super) fn build_goal_context_complete(
     }));
 
     let serialize = if let Some(spec) = encoding {
-        build_serialize_payload(&spec.builder_type, &[], &spec.assignments, &error_context)
+        build_serialize_payload(&spec.builder_type, &[], &spec.assignments)
     } else {
         quote!(peppylib::Payload::new())
     };

@@ -15,6 +15,7 @@ mod serialization;
 mod services;
 mod topics;
 pub(crate) mod type_mapping;
+mod wire_words;
 
 pub(crate) use parameters::join_parameter_path;
 pub(crate) use parameters::{generate_parameters_struct, validate_parameter_schema};
@@ -258,12 +259,7 @@ impl RustGenerator {
                     &request_ident,
                 )?;
 
-                let error_context = quote!(format!(
-                    "fire_goal {} {}",
-                    TARGET_NODE_NAME, TARGET_ACTION_NAME
-                ));
-                let serialize_block =
-                    build_serialize_payload(&builder_type, &[], &assignments, &error_context);
+                let serialize_block = build_serialize_payload(&builder_type, &[], &assignments);
                 (
                     quote!(request: #goal_request_ident,),
                     quote! { let goal_payload = #serialize_block; },
@@ -1157,13 +1153,7 @@ impl LanguageGenerator for RustGenerator {
                     builder_type: schema_info.builder_type_tokens(),
                 };
                 let response_ident = Ident::new("response", Span::call_site());
-                let error_context =
-                    quote!(format!("{} {}", "handle_goal_next_request", ACTION_NAME));
-                Some(build_response_payload_tokens(
-                    &spec,
-                    &response_ident,
-                    &error_context,
-                )?)
+                Some(build_response_payload_tokens(&spec, &response_ident)?)
             } else {
                 None
             };
@@ -1179,7 +1169,6 @@ impl LanguageGenerator for RustGenerator {
 
         // Feedback → `GoalContext::publish_feedback`.
         if let Some(feedback) = action.feedback_topic.as_ref() {
-            let label = format!("publish_feedback {}", action.name);
             let struct_prefix = format!("{action_prefix}Feedback");
             let feedback_schema_key =
                 scoped_schema_key(origin, &format!("emit_{base_name}_feedback"));
@@ -1194,9 +1183,7 @@ impl LanguageGenerator for RustGenerator {
                 &params,
             )?;
 
-            goal_context_methods.push(build_goal_context_publish_feedback(
-                &params, &encoding, &label,
-            ));
+            goal_context_methods.push(build_goal_context_publish_feedback(&params, &encoding));
         }
 
         // Result → `GoalContext::complete` / `complete_cancelled`. An action
@@ -1205,9 +1192,8 @@ impl LanguageGenerator for RustGenerator {
             .result_service
             .as_ref()
             .and_then(|result| result.response_message_format.as_ref());
-        let label = format!("{base_name}_result");
         let schema_struct_prefix = format!("{action_prefix}Result");
-        let scoped_result_key = scoped_schema_key(origin, &format!("{label}_response"));
+        let scoped_result_key = scoped_schema_key(origin, &format!("{base_name}_result_response"));
         let response_artifacts = map_message_format(&scoped_result_key, result_format)?;
 
         // The result-response fields become `complete(fields…)` parameters.
@@ -1227,7 +1213,6 @@ impl LanguageGenerator for RustGenerator {
                 delivery,
                 &result_params,
                 encoding.as_ref(),
-                &label,
             ));
         }
 
@@ -1407,13 +1392,8 @@ impl LanguageGenerator for RustGenerator {
                 })
                 .collect();
 
-            let error_context = quote!(format!("poll {} {}", NODE_NAME, SERVICE_NAME));
-            let serialize_block = build_serialize_payload(
-                &spec.builder_type,
-                &unpacking,
-                &spec.assignments,
-                &error_context,
-            );
+            let serialize_block =
+                build_serialize_payload(&spec.builder_type, &unpacking, &spec.assignments);
             quote! { let request_payload = #serialize_block; }
         } else {
             quote! {
@@ -1448,6 +1428,7 @@ impl LanguageGenerator for RustGenerator {
         };
 
         let response_struct_ident = Ident::new("Response", Span::call_site());
+        let has_response = response_artifacts.is_some();
 
         let (return_ty, response_tokens, poll_tokens, deserialize_fn_tokens) =
             if let Some(response_artifacts) = response_artifacts.as_ref() {
@@ -1514,8 +1495,10 @@ impl LanguageGenerator for RustGenerator {
         let node_name_literal = Literal::string(dependency_node_name);
         let link_id_literal = Literal::string(&dependency.link_id);
 
+        let node_name_constant =
+            has_response.then(|| quote!(const NODE_NAME: &str = #node_name_literal;));
         let constants_tokens = quote! {
-            const NODE_NAME: &str = #node_name_literal;
+            #node_name_constant
             const SERVICE_NAME: &str = #service_name_literal;
             const LINK_ID: &str = #link_id_literal;
         };
@@ -1680,8 +1663,7 @@ impl LanguageGenerator for RustGenerator {
         let goal_response_format = non_empty_message_format(messages.goal_response.as_ref());
         let feedback_format = non_empty_message_format(messages.feedback.as_ref());
         let result_response_format = non_empty_message_format(messages.result_response.as_ref());
-        let target_node_name_constant = if goal_request_format.is_some()
-            || goal_response_format.is_some()
+        let target_node_name_constant = if goal_response_format.is_some()
             || feedback_format.is_some()
             || result_response_format.is_some()
         {

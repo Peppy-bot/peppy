@@ -120,11 +120,15 @@ fn emit_topic() {
     );
     let rendered = artifacts.into_iter().next().expect("artifact is present");
 
-    // Core message building
+    // Core message building. The words that do not depend on the value: the
+    // root pointer, the root struct (three pointers and one word of data), the
+    // header (one pointer and one word of data) and its timestamp (two words).
     assert_contains_all(
         &rendered,
         &[
-            "let mut capnp_msg = capnp::message::Builder::new_default();",
+            "peppylib::encoding::WireMessage::with_capacity(",
+            "9 + peppylib::encoding::text_words(encoding.len())",
+            "+ peppylib::encoding::scalar_list_words(frame.len(), 8),",
             "crate::capnp::video_stream_message_capnp::video_stream_message::Builder",
         ],
     );

@@ -3,8 +3,8 @@
 //!
 //! For each fixture message the typed side builds the message the way a
 //! generated node's serializer does: fields in declaration order, every
-//! pointer target allocated at its field, into a default heap allocator,
-//! framed with `write_message`. The codec must produce the identical bytes
+//! pointer target allocated at its field, in one segment, framed with
+//! `write_message`. The codec must produce the identical bytes
 //! from the fixture's JSON, decode the typed bytes back to that JSON, and
 //! the typed readers must read the codec's bytes back to the same values.
 
@@ -52,7 +52,16 @@ fn codec(name: &str) -> MessageCodec {
     MessageCodec::new(name, &format).expect("the fixture format lays out")
 }
 
-fn frame_bytes(message: &capnp::message::Builder<capnp::message::HeapAllocator>) -> Vec<u8> {
+type TypedMessage = capnp::message::Builder<capnp::message::HeapAllocator>;
+
+/// A message whose first segment holds each message of this file.
+fn one_segment_message() -> TypedMessage {
+    let one_megaword = 1 << 20;
+    TypedMessage::new(capnp::message::HeapAllocator::new().first_segment_words(one_megaword))
+}
+
+fn frame_bytes(message: &TypedMessage) -> Vec<u8> {
+    assert_eq!(message.get_segments_for_output().len(), 1);
     let mut bytes = Vec::new();
     capnp::serialize::write_message(&mut bytes, message).expect("frames");
     bytes
@@ -94,7 +103,7 @@ fn typed_everything(value: &Value) -> Vec<u8> {
             .collect()
     };
 
-    let mut message = capnp::message::Builder::new_default();
+    let mut message = one_segment_message();
     {
         let mut root = message.init_root::<message::Builder<'_>>();
         root.set_flag(field("flag").as_bool().unwrap());
@@ -332,7 +341,7 @@ fn typed_optional_scalars(value: &Value) -> Vec<u8> {
     let uint = |value: &Value| value.as_u64().unwrap();
     let decimal = |value: &Value| value.as_str().unwrap().to_owned();
 
-    let mut message = capnp::message::Builder::new_default();
+    let mut message = one_segment_message();
     {
         let mut root = message.init_root::<message::Builder<'_>>();
         root.set_label(value["label"].as_str().unwrap());
@@ -580,7 +589,7 @@ fn a_camera_frame_matches_the_typed_builder() {
         "stamp": "2026-08-24T12:00:00.000000000Z",
     });
 
-    let mut message = capnp::message::Builder::new_default();
+    let mut message = one_segment_message();
     {
         let mut root = message.init_root::<message::Builder<'_>>();
         root.set_frame(&pixels);
@@ -596,9 +605,6 @@ fn a_camera_frame_matches_the_typed_builder() {
 
     let codec = codec("frame");
     let runtime = codec.encode(&value).expect("the frame encodes");
-    assert_eq!(
-        runtime, typed,
-        "a frame larger than one segment lays out identically"
-    );
+    assert_eq!(runtime, typed, "a frame of many pages lays out identically");
     assert_eq!(codec.decode(&typed).expect("decodes"), value);
 }

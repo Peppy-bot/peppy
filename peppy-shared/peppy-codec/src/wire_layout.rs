@@ -20,6 +20,13 @@ use capnp::schema_capnp::{field, node, type_};
 use config::node::{ArraySchema, MessageFormat, PrimitiveSchema, SchemaType, TypeToken};
 use indexmap::IndexMap;
 
+/// The words of a pointer.
+pub const POINTER_WORDS: usize = 1;
+
+/// The words before the items of a list of structs, which hold their count
+/// and their shape.
+pub const STRUCT_LIST_TAG_WORDS: usize = 1;
+
 /// A struct's section sizes: the number of 64-bit words in its data section
 /// and the number of pointers that follow them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +67,16 @@ impl Scalar {
             TypeToken::F32 => Some(Self::F32),
             TypeToken::F64 => Some(Self::F64),
             TypeToken::Bool | TypeToken::String | TypeToken::Bytes | TypeToken::Time => None,
+        }
+    }
+
+    /// The width of the scalar on the wire.
+    pub const fn bits(self) -> usize {
+        match self {
+            Self::U8 | Self::I8 => 8,
+            Self::U16 | Self::I16 => 16,
+            Self::U32 | Self::I32 | Self::F32 => 32,
+            Self::U64 | Self::I64 | Self::F64 => 64,
         }
     }
 }
@@ -154,6 +171,15 @@ pub enum PointerTarget {
 pub struct FieldLayout {
     pub name: String,
     pub kind: FieldKind,
+}
+
+impl FieldLayout {
+    pub(crate) fn is_optional(&self) -> bool {
+        matches!(
+            self.kind,
+            FieldKind::OptionalScalar { .. } | FieldKind::Pointer { optional: true, .. }
+        )
+    }
 }
 
 /// A struct and its fields, in message-format declaration order.

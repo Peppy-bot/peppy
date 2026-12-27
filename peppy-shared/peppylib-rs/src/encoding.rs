@@ -5,6 +5,7 @@ pub mod observation_update;
 pub mod peer_update;
 pub mod ready;
 pub mod slot_update;
+mod wire_message;
 
 use crate::error::Result;
 use crate::types::Payload;
@@ -51,6 +52,7 @@ use capnp::serialize;
 pub(crate) use capnp_empty_message;
 pub use core_node_api::encoding::reader_options;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+pub use wire_message::{WireMessage, data_words, scalar_list_words, text_words};
 
 const NANOS_PER_SEC: u32 = 1_000_000_000;
 
