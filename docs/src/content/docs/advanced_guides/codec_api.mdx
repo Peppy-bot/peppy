@@ -12,7 +12,7 @@ Normally, a node calls contracts declared in its `peppy.json5` through compile-t
 It has three components:
 
 - **Contract parser**: Reads a `contract/v1` document and exposes its [descriptions](/reference/concepts/#descriptions), member schemas, field [enums](/reference/message_format/#enum-modifier), [marks](/reference/message_format/#marks-modifier), and [failure kinds](/advanced_guides/contract_implementation/#failure-kinds).
-- **Message codec**: Converts between canonical JSON values and the exact Cap'n Proto wire bytes generated nodes use.
+- **Message codec**: Converts between canonical JSON values and the Cap'n Proto wire encoding that generated nodes use.
 - **Dynamic clients**: Calls services, drives actions, and subscribes to topics on any producer instance.
 
 Peppy's built-in [MCP server](/advanced_guides/mcp/) and [`peppy node call`/`echo`](/advanced_guides/calling_instances/) use this same codec.

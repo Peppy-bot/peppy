@@ -165,9 +165,8 @@ pub(super) fn build_exposed_service_method(
             /// the handler is a success; its `Failure` gives the caller an
             /// error reply of a kind that this member declares. A request
             /// that does not decode gets an error reply of the kind
-            /// `rejected`, and a response that does not serialize one of the
-            /// kind `attempt_failed`. A reply that does not reach its caller
-            /// is logged, and the service answers the next request. Returns
+            /// `rejected`. A reply that does not reach its caller is logged,
+            /// and the service answers the next request. Returns
             /// `Ok(())` when the request stream ends, and an error when the
             /// service cannot listen.
             pub async fn #handler_fn_name<F>(
@@ -297,29 +296,23 @@ pub(super) fn build_response_serialization_code(
         });
     };
 
-    let error_context = quote!(format!("handle_request_payload {SERVICE_NAME}"));
     let uses_response_data = !spec.format.0.is_empty();
     let response_ident = if uses_response_data {
         Ident::new("response", Span::call_site())
     } else {
         Ident::new("_response", Span::call_site())
     };
-    let serialization = build_response_payload_tokens(spec, &response_ident, &error_context)?;
+    let serialization = build_response_payload_tokens(spec, &response_ident)?;
     let struct_ident = &spec.struct_ident;
 
     Ok(ResponseSerialization {
         answer: quote! {
             let response = #callback_call?;
-            serialize_response(response).map_err(|error| {
-                Failure::new(
-                    FailureKind::AttemptFailed,
-                    format!("response does not serialize: {error}"),
-                )
-            })
+            Ok(serialize_response(response))
         },
         serializer: Some(quote! {
-            fn serialize_response(#response_ident: #struct_ident) -> crate::Result<peppylib::Payload> {
-                Ok(#serialization)
+            fn serialize_response(#response_ident: #struct_ident) -> peppylib::Payload {
+                #serialization
             }
         }),
     })
@@ -400,7 +393,6 @@ pub(super) fn build_result_expr_from_values(
 pub(super) fn build_response_payload_tokens(
     spec: &ServiceResponseSpec<'_>,
     response_ident: &Ident,
-    error_context: &TokenStream,
 ) -> Result<TokenStream> {
     let assignments = generate_assignments_from_struct(
         &Ident::new("root", Span::call_site()),
@@ -411,6 +403,5 @@ pub(super) fn build_response_payload_tokens(
         &spec.builder_type,
         &[],
         &assignments,
-        error_context,
     ))
 }

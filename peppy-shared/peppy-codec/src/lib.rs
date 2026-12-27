@@ -36,6 +36,7 @@ mod dynamic;
 pub mod schema;
 pub mod value;
 pub mod wire_layout;
+mod wire_words;
 
 pub use codec::{CodecError, ConversionError, MessageCodec};
 

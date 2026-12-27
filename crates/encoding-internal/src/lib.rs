@@ -16,6 +16,8 @@ pub use types::FunctionParam;
 /// The one field of the wrapper struct of an `$optional` scalar, which the
 /// generated readers and writers of such a field go through.
 pub use peppy_codec::schema::OPTIONAL_SCALAR_VALUE_FIELD;
+/// The sizes that the generated writers count the words of a message with.
+pub use peppy_codec::wire_layout::{POINTER_WORDS, STRUCT_LIST_TAG_WORDS, Scalar};
 
 pub(crate) use config::ConfigError as Error;
 /// Crate-wide result type, propagating [`config::ConfigError`] so callers in

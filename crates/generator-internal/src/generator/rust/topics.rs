@@ -32,8 +32,6 @@ pub(super) struct EmitMethodSpec<'a> {
     pub receiver: TokenStream,
     /// The code that publishes a serialized payload.
     pub publish_body: TokenStream,
-    /// Expression for the error context of the serialization failure path.
-    pub error_context: TokenStream,
 }
 
 /// Builds an emit-style async method that serializes params and publishes.
@@ -48,7 +46,6 @@ pub(super) fn build_emit_method(spec: EmitMethodSpec<'_>) -> TokenStream {
         encoding,
         receiver,
         publish_body,
-        error_context,
     } = spec;
 
     let mut method_param_tokens = Vec::new();
@@ -68,12 +65,8 @@ pub(super) fn build_emit_method(spec: EmitMethodSpec<'_>) -> TokenStream {
         quote!(#receiver, #(#method_param_tokens),*)
     };
 
-    let serialize_block = build_serialize_payload(
-        &encoding.builder_type,
-        &[],
-        &encoding.assignments,
-        &error_context,
-    );
+    let serialize_block =
+        build_serialize_payload(&encoding.builder_type, &[], &encoding.assignments);
 
     quote! {
         #[allow(clippy::too_many_arguments)]
@@ -166,11 +159,8 @@ fn build_topic_build_message(
         })
         .collect();
 
-    let error_context = quote!(String::from(#label_literal));
-
     if let Some(spec) = encoding {
-        let serialize_block =
-            build_serialize_payload(&spec.builder_type, &[], &spec.assignments, &error_context);
+        let serialize_block = build_serialize_payload(&spec.builder_type, &[], &spec.assignments);
 
         quote! {
             #[allow(clippy::too_many_arguments)]
@@ -193,7 +183,7 @@ fn build_topic_build_message(
             pub fn build_message(#(#method_param_tokens),*) -> crate::Result<peppylib::Payload> {
                 #(#ignore_params)*
                 Err(crate::Error::MessageFormatUnavailable {
-                    context: #error_context,
+                    context: String::from(#label_literal),
                 })
             }
         }

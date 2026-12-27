@@ -2,11 +2,11 @@
 //!
 //! Encoding visits the layout's fields in declaration order and allocates
 //! every pointer target (text, data, nested struct, list) at the point of
-//! its field, into a default heap allocator, then frames the message with
-//! [`capnp::serialize::write_message_to_words`], which writes the same
-//! stream framing as [`capnp::serialize::write_message`]. That is the
-//! sequence generated nodes follow, so the two produce the same bytes for
-//! the same values.
+//! its field, in a [`WireMessage`] with room for the whole message. That is
+//! the sequence generated Rust nodes follow, so the two produce the same
+//! bytes for the same values. A generated Python node writes the same
+//! message, and spreads a large one over more segments.
+//!
 //! Decoding reads each field back through the same accessors, in place in
 //! the framed bytes as the transport handed them over (no alignment is
 //! assumed of them), and renders it with the canonical value rules.
@@ -26,7 +26,7 @@ use crate::value;
 use crate::wire_layout::{
     DataSlot, FieldKind, ListItems, PointerTarget, Scalar, StructLayout, TimestampLayout,
 };
-use capnp::message::{Builder, HeapAllocator};
+use crate::wire_words::message_words;
 use capnp::private::layout::{
     ElementSize, PointerBuilder, PointerReader, PrimitiveElement, StructBuilder, StructReader,
 };
@@ -34,7 +34,8 @@ use capnp::traits::{FromPointerBuilder, FromPointerReader};
 use capnp::{data_list, primitive_list, serialize, text, text_list};
 use config::node::{MessageFormat, NativeEmittedTopic};
 use peppylib::encoding::{
-    CapnpTimestamp, ObjectBudget, convert_time, convert_time_from_capnp, reader_options,
+    CapnpTimestamp, ObjectBudget, WireMessage, convert_time, convert_time_from_capnp,
+    reader_options,
 };
 use serde_json::{Map, Value};
 use std::fmt;
@@ -109,15 +110,13 @@ impl MessageCodec {
 
     /// Encodes a JSON object into a framed message.
     pub fn encode(&self, value: &Value) -> Result<Vec<u8>, ConversionError> {
-        let mut message = Builder::new_default();
-        {
-            let root = message
-                .init_root::<RootBuilder<'_>>()
-                .0
-                .init_struct(struct_size(self.layout.shape));
-            encode_struct(root, &self.layout, value, ValuePath::Root)?;
-        }
-        Ok(frame(&message))
+        let mut message = WireMessage::with_capacity(message_words(&self.layout, value));
+        let root = message
+            .init_root::<RootBuilder<'_>>()
+            .0
+            .init_struct(struct_size(self.layout.shape));
+        encode_struct(root, &self.layout, value, ValuePath::Root)?;
+        Ok(message.into_bytes())
     }
 
     /// Decodes a framed message into a JSON object, reading it in place:
@@ -129,12 +128,6 @@ impl MessageCodec {
         let root = message.get_root::<RootReader<'_>>()?.0.get_struct(None)?;
         decode_struct(root, &self.layout, &mut budget)
     }
-}
-
-/// Frames the message into one buffer sized from the message up front, so
-/// a large frame is written once rather than grown into.
-fn frame(message: &Builder<HeapAllocator>) -> Vec<u8> {
-    serialize::write_message_to_words(message)
 }
 
 fn encode_struct(

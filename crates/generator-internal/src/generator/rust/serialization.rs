@@ -1,4 +1,5 @@
 use super::identifiers::{sanitize_rust_identifier, suffixed_rust_identifier};
+use super::wire_words::WireWords;
 use crate::generator::naming::sanitize_component;
 use crate::{error::Error, error::Result};
 use config::node::{MessageFormat, SchemaType, TypeToken};
@@ -6,12 +7,18 @@ use encoding::{FunctionParam, OPTIONAL_SCALAR_VALUE_FIELD};
 use indexmap::IndexMap;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
-use std::collections::HashMap;
 
 pub(super) struct MessageEncodingSpec {
     pub builder_type: TokenStream,
-    pub assignments: Vec<TokenStream>,
+    pub assignments: MessageAssignments,
     pub reader_type: TokenStream,
+}
+
+/// The statements that write the fields of a message through its root
+/// builder, and the words that they take on the wire.
+pub(super) struct MessageAssignments {
+    words: WireWords,
+    statements: Vec<TokenStream>,
 }
 
 #[derive(Default)]
@@ -39,64 +46,58 @@ impl NameGenerator {
     }
 }
 
+/// Assigns each field of `format` from the parameter of its name.
 pub(super) fn generate_assignments_for_format(
     builder_ident: &Ident,
     format: &MessageFormat,
     params: &[FunctionParam],
-) -> Result<Vec<TokenStream>> {
-    let mut param_lookup: HashMap<String, Ident> = HashMap::new();
-    for param in params {
-        param_lookup.insert(param.ident.to_string(), param.ident.clone());
-    }
-
-    let mut assignments = Vec::with_capacity(format.0.len());
-    let mut name_gen = NameGenerator::new();
-    let builder_expr = quote!(#builder_ident);
-
-    for (field_name, schema) in &format.0 {
+) -> Result<MessageAssignments> {
+    for field_name in format.0.keys() {
         let sanitized = sanitize_rust_identifier(field_name);
-        let param_ident =
-            param_lookup
-                .get(&sanitized)
-                .cloned()
-                .ok_or_else(|| Error::InvariantViolation {
-                    context: format!("missing parameter for field `{field_name}`"),
-                })?;
-        let value_expr = quote!(#param_ident);
-        assignments.push(generate_field_assignment(
-            &builder_expr,
-            field_name,
-            schema,
-            &value_expr,
-            &mut name_gen,
-        )?);
+        if !params.iter().any(|param| param.ident == sanitized) {
+            return Err(Error::InvariantViolation {
+                context: format!("missing parameter for field `{field_name}`"),
+            });
+        }
     }
-
-    Ok(assignments)
+    generate_assignments(builder_ident, format, |field| quote!(#field))
 }
 
+/// Assigns each field of `format` from the field of its name in the struct
+/// `struct_ident`.
 pub(super) fn generate_assignments_from_struct(
     builder_ident: &Ident,
     format: &MessageFormat,
     struct_ident: &Ident,
-) -> Result<Vec<TokenStream>> {
-    let mut assignments = Vec::with_capacity(format.0.len());
-    let mut name_gen = NameGenerator::new();
+) -> Result<MessageAssignments> {
+    generate_assignments(builder_ident, format, |field| quote!(#struct_ident.#field))
+}
+
+fn generate_assignments(
+    builder_ident: &Ident,
+    format: &MessageFormat,
+    value_of: impl Fn(&Ident) -> TokenStream,
+) -> Result<MessageAssignments> {
+    let mut names = NameGenerator::new();
     let builder_expr = quote!(#builder_ident);
-
-    for (field_name, schema) in &format.0 {
-        let field_ident = Ident::new(&sanitize_rust_identifier(field_name), Span::call_site());
-        let value_expr = quote!(#struct_ident.#field_ident);
-        assignments.push(generate_field_assignment(
-            &builder_expr,
-            field_name,
-            schema,
-            &value_expr,
-            &mut name_gen,
-        )?);
-    }
-
-    Ok(assignments)
+    let statements = format
+        .0
+        .iter()
+        .map(|(field_name, schema)| {
+            let field_ident = Ident::new(&sanitize_rust_identifier(field_name), Span::call_site());
+            generate_field_assignment(
+                &builder_expr,
+                field_name,
+                schema,
+                &value_of(&field_ident),
+                &mut names,
+            )
+        })
+        .collect::<Result<_>>()?;
+    Ok(MessageAssignments {
+        words: WireWords::of_message(&format.0, value_of)?,
+        statements,
+    })
 }
 
 pub(super) fn generate_field_assignment(
@@ -446,40 +447,31 @@ fn generate_nested_field_assignments(
     Ok(nested)
 }
 
-/// Generates a block expression that serializes fields into a Cap'n Proto message
-/// and returns `peppylib::Payload`.
+/// Generates a block expression that writes a message in its wire buffer and
+/// gives it as a `peppylib::Payload`.
 ///
-/// `pre_statements` are emitted before `init_root` (e.g. struct field unpacking).
-/// `error_context` must evaluate to `String` at runtime.
+/// `pre_statements` come before the words of the message are counted (e.g.
+/// struct field unpacking).
 pub(super) fn build_serialize_payload(
     builder_type: &TokenStream,
     pre_statements: &[TokenStream],
-    assignments: &[TokenStream],
-    error_context: &TokenStream,
+    assignments: &MessageAssignments,
 ) -> TokenStream {
-    let init_root_tokens = if assignments.is_empty() {
+    let MessageAssignments { words, statements } = assignments;
+    let init_root_tokens = if statements.is_empty() {
         quote!(let _ = capnp_msg.init_root::<#builder_type>();)
     } else {
         quote! {
             let mut root = capnp_msg.init_root::<#builder_type>();
-            #(#assignments)*
+            #(#statements)*
         }
     };
 
     quote!({
-        let mut capnp_msg = capnp::message::Builder::new_default();
-        {
-            #(#pre_statements)*
-            #init_root_tokens
-        }
-        let mut buffer = Vec::new();
-        capnp::serialize::write_message(&mut buffer, &capnp_msg).map_err(|source| {
-            let context = #error_context;
-            crate::Error::Serialization(
-                format!("{}: {}", context, source)
-            )
-        })?;
-        peppylib::Payload::from(buffer)
+        #(#pre_statements)*
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(#words);
+        #init_root_tokens
+        peppylib::Payload::from(capnp_msg.into_bytes())
     })
 }
 

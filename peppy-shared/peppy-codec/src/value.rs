@@ -129,6 +129,11 @@ pub fn value_bytes(value: &Value, name: impl Display) -> Result<Vec<u8>, String>
         .map_err(|_| format!("`{name}` is not valid base64"))
 }
 
+/// The most bytes that `text` decodes to.
+pub(crate) fn most_bytes_of_base64(text: &str) -> usize {
+    base64::decoded_len_estimate(text.len())
+}
+
 pub fn bytes_to_base64(bytes: &[u8]) -> String {
     BASE64.encode(bytes)
 }
