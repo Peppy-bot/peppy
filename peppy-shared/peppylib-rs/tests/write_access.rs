@@ -391,6 +391,34 @@ async fn a_while_linked_node_writes_for_as_long_as_its_link() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_the_daemon_was_not_asked_about_yet_did_not_lose_its_link() {
+    let router = EphemeralRouter::start().await.expect("a router");
+    let session = router.connect().await.expect("a session");
+    let mock = HarnessDevice::mock(&session, MOCK_CORE, "base_1", drive_link())
+        .await
+        .expect("a device");
+    let node = Node::start(
+        &router,
+        &consumer("emits", ""),
+        "navigator",
+        &[mock.endpoint()],
+    )
+    .await;
+    let device = &mock.endpoint().device;
+    mock.link(&node.identity, "base", WriteAccess::WhileLinked)
+        .await
+        .expect("linked");
+
+    let writer = node.runner.endpoint_writer("base", device).await.unwrap();
+    let mut unlinked = Box::pin(writer.wait_unlinked());
+    assert!(unlinked.as_mut().now_or_never().is_none(), "not asked yet");
+    assert!(writer.wait_linked().await);
+    assert!(unlinked.as_mut().now_or_never().is_none(), "linked");
+    mock.free().await;
+    assert!(unlinked.await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reader_sees_the_commands_that_the_device_takes_and_who_sends_them() {
     let router = EphemeralRouter::start().await.expect("a router");
     let session = router.connect().await.expect("a session");

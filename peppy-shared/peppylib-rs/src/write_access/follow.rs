@@ -5,7 +5,7 @@ use super::daemon::{DeviceDaemon, EndpointNews, News};
 use super::watch::WriterWatch;
 use crate::error::{Error, Result};
 use crate::runtime::{TaskHandle, spawn};
-use config::write_access::{TurnId, WriteEndpoint, WriteState, WriteTurn};
+use config::write_access::{TurnId, WriteEndpoint, WriteState, WriteTurn, WriterRef};
 use std::cmp::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -202,6 +202,20 @@ impl WriteFollow {
             Ok(known) => known.state.is_some(),
             Err(_) => false,
         }
+    }
+
+    /// Waits until the writer of the endpoint is known and `wanted`. Answers
+    /// `false` when the follower ends first.
+    pub(super) async fn wait_for_writer(
+        &self,
+        wanted: impl Fn(Option<&WriterRef>) -> bool,
+    ) -> bool {
+        let writer = |state: &WriteState| wanted(state.turn.as_ref().map(|turn| &turn.writer));
+        let mut known = self.follower.shared.known.subscribe();
+        known
+            .wait_for(|known| known.state.as_ref().is_some_and(writer))
+            .await
+            .is_ok()
     }
 
     /// Whether `turn` holds the endpoint, for all that is known here.

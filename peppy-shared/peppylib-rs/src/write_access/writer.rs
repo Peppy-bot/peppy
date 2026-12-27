@@ -156,11 +156,11 @@ impl EndpointWriter {
     }
 
     async fn wait_until_linked_is(&self, linked: bool) -> bool {
-        let mut turn = self.follow.turn();
+        let reached = self
+            .follow
+            .wait_for_writer(|writer| (writer == Some(&self.writer)) == linked);
         tokio::select! {
-            reached = turn.wait_for(|turn| {
-                turn.as_ref().is_some_and(|turn| turn.writer == self.writer) == linked
-            }) => reached.is_ok(),
+            reached = reached => reached,
             () = self.shutdown.cancelled() => false,
         }
     }
