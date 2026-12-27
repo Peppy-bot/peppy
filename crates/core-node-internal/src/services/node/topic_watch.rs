@@ -18,7 +18,7 @@ use config::AnyType;
 use config::node::{EmittedTopic, Manifest, NodeConfig, WriteAccess};
 use config::rate::{MeasuredHz, RateHz, TopicRateOverrides};
 use config::runtime::Name;
-use config::runtime::{ProducerRef, SlotBindings};
+use config::runtime::{BoundProducers, ProducerRef, SlotBindings};
 use core_node_api::encoding::{
     ClockOffset, DeliveryLatency, InstanceClockResponse, LatencyStats, NodeSubscriptionStats,
     NodeTopicStatsResponse, PublishedTopic, RateCheck, TopicName, TopicOwnerKind, TopicSource,
@@ -156,7 +156,7 @@ impl EmittedStackTopic {
                 .slot_bindings
                 .get(link_id)
                 .into_iter()
-                .flat_map(|devices| devices.producers())
+                .flat_map(BoundProducers::producers)
                 .filter_map(|device| self.key_for_device(producer, device))
                 .collect(),
         }

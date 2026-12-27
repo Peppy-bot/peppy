@@ -3,12 +3,12 @@
 use super::daemon::DeviceDaemon;
 use super::follow::WriteFollow;
 use crate::error::{Error, Result};
-use crate::runtime::{CancellationToken, spawn};
+use crate::runtime::CancellationToken;
 use config::runtime::ProducerRef;
 use config::write_access::{TurnId, WriteEndpoint, WriterRef};
 use core_node_api::encoding::WriteAcquireResponse;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -85,7 +85,8 @@ impl EndpointWriter {
             attempt: self.attempts.next(),
             daemon: Arc::clone(&self.daemon),
             shutdown: self.shutdown.clone(),
-            held: true,
+            runtime: tokio::runtime::Handle::current(),
+            held: AtomicBool::new(true),
         };
         let answer = claim.acquire().await?;
         match answer {
@@ -134,6 +135,13 @@ impl EndpointWriter {
             .map(|turn| turn.id)
     }
 
+    /// Waits until the daemon of the device was asked once, so that
+    /// [`linked_turn`](Self::linked_turn) no longer answers `None` for the lack
+    /// of an answer.
+    pub(crate) async fn wait_asked(&self) {
+        self.follow.wait_asked().await;
+    }
+
     /// Waits until the link of a `while_linked` writer has its turn. Answers
     /// `false` when the node stops first.
     pub async fn wait_linked(&self) -> bool {
@@ -155,7 +163,9 @@ struct Claim {
     attempt: u64,
     daemon: Arc<dyn DeviceDaemon>,
     shutdown: CancellationToken,
-    held: bool,
+    /// Lets go of the claim, also when a thread of its own drops it.
+    runtime: tokio::runtime::Handle,
+    held: AtomicBool,
 }
 
 impl std::fmt::Debug for Claim {
@@ -187,23 +197,23 @@ impl Claim {
     }
 
     /// Ends a claim that got nothing, so there is nothing to let go of.
-    fn forget(mut self) {
-        self.held = false;
+    fn forget(self) {
+        self.held.store(false, Ordering::Relaxed);
     }
 
     /// Starts to let go. The receiver closes once the daemon of the device
     /// confirmed, or once the node stops: the end of the process ends its
     /// turns too.
-    fn let_go(&mut self) -> watch::Receiver<()> {
+    fn let_go(&self) -> watch::Receiver<()> {
         let (confirmed, wait) = watch::channel(());
-        if !std::mem::take(&mut self.held) {
+        if !self.held.swap(false, Ordering::Relaxed) {
             return wait;
         }
         let daemon = Arc::clone(&self.daemon);
         let shutdown = self.shutdown.clone();
         let (endpoint, writer, attempt) =
             (self.endpoint.clone(), self.writer.clone(), self.attempt);
-        spawn(async move {
+        self.runtime.spawn(async move {
             let _confirmed = confirmed;
             let mut delay = FIRST_RELEASE_DELAY;
             loop {
@@ -259,10 +269,10 @@ impl WriteGrant {
     /// Whether the device still takes the commands of this grant. An operator
     /// can free the device, and a device that stops ends the grant.
     pub fn is_active(&self) -> bool {
-        self.follow.is_active(self.turn)
+        self.claim.held.load(Ordering::Relaxed) && self.follow.is_active(self.turn)
     }
 
-    /// Waits until the grant ends without a release by this node.
+    /// Waits until the grant ended.
     pub async fn ended(&self) {
         let mut turn = self.follow.turn();
         // An error means that the follower ended, which it does with the last
@@ -276,7 +286,14 @@ impl WriteGrant {
     /// confirms: no command of this grant can have an effect any more, and
     /// another writer can have the device. The release goes on without the
     /// caller when the call is dropped.
-    pub async fn release(mut self) {
+    pub async fn release(self) {
+        self.release_shared().await;
+    }
+
+    /// [`release`](Self::release) for a grant that more than one holder has:
+    /// nothing is published with it any more. Only the first release waits for
+    /// the daemon.
+    pub async fn release_shared(&self) {
         let mut confirmed = self.claim.let_go();
         // The task that lets go never sends: it closes the channel when it is
         // done.

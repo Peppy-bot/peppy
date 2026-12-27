@@ -12299,6 +12299,7 @@ impl Harness {
                 target: peppylib::messaging::SenderTarget::pairing("arm_link", "v1")?,
                 link_id: Some("controller_one".to_string()),
                 peer: Some(crate::mock::pairings::controller_one::peer_info()),
+                device: None,
                 topic: "joint_states".to_string(),
             });
         publisher_readiness
@@ -12306,6 +12307,7 @@ impl Harness {
                 target: peppylib::messaging::SenderTarget::pairing("arm_link", "v1")?,
                 link_id: Some("controller_zero_or_one".to_string()),
                 peer: Some(crate::mock::pairings::controller_zero_or_one::peer_info()),
+                device: None,
                 topic: "joint_states".to_string(),
             });
         for member in &controller_one_or_more_member_specs {
@@ -12321,6 +12323,7 @@ impl Harness {
                             &member.instance_id,
                         ),
                     ),
+                    device: None,
                     topic: "joint_states".to_string(),
                 });
         }
@@ -12337,6 +12340,7 @@ impl Harness {
                             &member.instance_id,
                         ),
                     ),
+                    device: None,
                     topic: "joint_states".to_string(),
                 });
         }
@@ -12345,6 +12349,7 @@ impl Harness {
                 target: peppylib::messaging::SenderTarget::node("relay_node", "v1")?,
                 link_id: None,
                 peer: None,
+                device: None,
                 topic: "video_stream".to_string(),
             });
         publisher_readiness
@@ -12355,6 +12360,7 @@ impl Harness {
                 )?,
                 link_id: None,
                 peer: None,
+                device: None,
                 topic: "video_stream".to_string(),
             });
         publisher_readiness
@@ -12362,6 +12368,7 @@ impl Harness {
                 target: peppylib::messaging::SenderTarget::node("relay_node", "v1")?,
                 link_id: None,
                 peer: None,
+                device: None,
                 topic: "heartbeat".to_string(),
             });
         publisher_readiness
@@ -12369,6 +12376,7 @@ impl Harness {
                 target: peppylib::messaging::SenderTarget::node("relay_node", "v1")?,
                 link_id: None,
                 peer: None,
+                device: None,
                 topic: "camera_state".to_string(),
             });
         let mut service_readiness: Vec<peppylib::testing::ServiceReadiness> = Vec::new();
@@ -20324,6 +20332,7 @@ impl Harness {
                 target: peppylib::messaging::SenderTarget::node("rich_node", "v1")?,
                 link_id: None,
                 peer: None,
+                device: None,
                 topic: "rich_stream".to_string(),
             });
         let mut service_readiness: Vec<peppylib::testing::ServiceReadiness> = Vec::new();
@@ -23097,6 +23106,2011 @@ struct OptionalFloat64 {
 
 struct OptionalUInt32 {
   value @0 :UInt32;
+}
+
+
+================================================================
+ConsumedTopic :: drive/drive_setpoints
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub motion_epoch: u64,
+    pub twist: MessageTwist,
+}
+/// A held subscription to the commands of the writer that
+/// has the turn on this node. A command of any other writer
+/// never surfaces.
+pub struct Subscription {
+    inner: peppylib::runtime::CommandSubscription,
+}
+impl Subscription {
+    /// Awaits the next command.
+    ///
+    /// Returns `Ok(Some((turn, message)))` for each command,
+    /// `Ok(None)` once the node is shutting down, and `Err(..)`
+    /// if a received payload fails to deserialize.
+    ///
+    /// The turn can end after this call returned and before the
+    /// command is applied, and then the command must have no
+    /// effect. Keep `turn` with the command, and change what the
+    /// command changes only while the permit of
+    /// `turn.try_apply()` is held. `turn.is_active()` answers
+    /// whether an applied command may still have an effect.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(
+        &mut self,
+    ) -> crate::Result<Option<(peppylib::write_access::Turn, Message)>> {
+        let Some((turn, message)) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let payload = message.payload_bytes();
+        let message = deseralize_payload(payload.as_ref())?;
+        Ok(Some((turn, message)))
+    }
+}
+/// Subscribes to the commands that the consumers of the
+/// contract send to this node on this topic. Call this once,
+/// then loop on `Subscription::next`.
+pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscription> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let inner = peppylib::runtime::subscribe_commands(
+            node_runner,
+            "drive",
+            "drive_setpoints",
+            qos,
+        )
+        .await?;
+    Ok(Subscription { inner })
+}
+fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::drive_link_v1_drive_setpoints_message_capnp::drive_setpoints_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let motion_epoch_0 = root.reborrow().get_motion_epoch();
+    let reader_1 = root
+        .reborrow()
+        .get_twist()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("Message");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "twist", context, source),
+            )
+        })?;
+    let linear_2 = reader_1.reborrow().get_linear();
+    let angular_3 = reader_1.reborrow().get_angular();
+    let twist_4 = MessageTwist {
+        linear: linear_2,
+        angular: angular_3,
+    };
+    Ok(Message {
+        motion_epoch: motion_epoch_0,
+        twist: twist_4,
+    })
+}
+
+
+================================================================
+WriteAccess :: drive
+================================================================
+/// The writer whose commands this node takes now, or `None`.
+pub fn writer(
+    node_runner: &crate::NodeRunner,
+) -> crate::Result<Option<peppylib::write_access::WriterRef>> {
+    Ok(node_runner.device_endpoint("drive")?.writer())
+}
+/// The writer of this node and every change of it, "no writer"
+/// included.
+pub fn watch_writer(
+    node_runner: &crate::NodeRunner,
+) -> crate::Result<peppylib::write_access::WriterWatch> {
+    Ok(node_runner.device_endpoint("drive")?.watch_writer())
+}
+/// Decides which writers this node takes, also while it has none:
+/// `admit` answers `Ok`, or the reason that the writer is refused with.
+/// It is asked when a writer is linked, not at each turn. Every writer
+/// is taken until it is set, so set it during setup.
+pub fn admit_writers(
+    node_runner: &crate::NodeRunner,
+    admit: impl Fn(
+        &peppylib::write_access::WriterRef,
+        peppylib::write_access::WriteAccess,
+    ) -> std::result::Result<(), String> + Send + Sync + 'static,
+) -> crate::Result<()> {
+    node_runner.device_endpoint("drive")?.admit_writers(admit);
+    Ok(())
+}
+
+
+================================================================
+EmittedTopic :: driven_bases/drive_setpoints
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[allow(clippy::too_many_arguments)]
+pub fn build_message(
+    motion_epoch: u64,
+    twist: MessageTwist,
+) -> crate::Result<peppylib::Payload> {
+    let payload = {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::on_next_driven_bases_drive_setpoints_message_capnp::driven_bases_drive_setpoints_message::Builder,
+            >();
+        root.set_motion_epoch(motion_epoch);
+        let mut builder_0 = root.reborrow().init_twist();
+        builder_0.set_linear((twist).linear);
+        builder_0.set_angular((twist).angular);
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    };
+    Ok(payload)
+}
+/// Declares the publisher of this topic. `publish` sends a message
+/// under a grant, to the device of that grant: get one with
+/// `acquire` of this slot's `write_access` module. A grant that
+/// ended is refused.
+pub async fn declare_publisher(
+    node_runner: &crate::NodeRunner,
+) -> crate::Result<peppylib::runtime::GrantedPublisher> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    peppylib::runtime::declare_granted_publisher(
+        node_runner,
+        "driven_bases",
+        "drive_setpoints",
+        qos,
+    )
+}
+
+
+================================================================
+WriteAccess :: driven_bases
+================================================================
+/// The producer set currently bound to this module's slot, in plan order.
+/// A join can grow the set and a removal shrink it, so call the accessor at the
+/// point of use; a producer disconnecting never changes it. Every generated module
+/// referencing this slot reads the same set.
+/// This slot declares cardinality `zero_or_more`: the set may be empty, so
+/// callers handle the empty case.
+pub fn bound_producers(
+    node_runner: &crate::NodeRunner,
+) -> Vec<peppylib::messaging::ProducerRef> {
+    node_runner.processor().bound_producers("driven_bases")
+}
+/// The members of the set currently bound to this module's slot, in plan order.
+/// Each member is a producer with the copy its instance belongs to, `None` for
+/// one the launcher deploys outside any copy. The same set `bound_producers()`
+/// answers by producer alone, read under the same rules; a node that groups
+/// producers by copy reads this one.
+/// This slot declares cardinality `zero_or_more`: the set may be empty, so
+/// callers handle the empty case.
+pub fn bound_members(
+    node_runner: &crate::NodeRunner,
+) -> Vec<peppylib::messaging::BoundMember> {
+    node_runner.processor().bound_members("driven_bases")
+}
+/// Asks for the exclusive write access to `device`, one of the
+/// devices bound to this slot. The answer comes at once: the grant,
+/// or `Error::WriteAccessHeld` with the writer that has it, or
+/// `Error::WriteAccessRefused` with another reason.
+///
+/// The access stays with this node until `release`, also while the
+/// node sends nothing. Dropping the grant releases it too.
+/// `WriteGrant::ended` answers when it ends without a release.
+pub async fn acquire(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<peppylib::write_access::WriteGrant> {
+    node_runner.endpoint_writer("driven_bases", device).await?.acquire().await
+}
+/// Who writes to `device`, one of the devices bound to this slot, and
+/// every change of it, "no writer" included. Asks the daemon of the
+/// device first, and fails when that daemon does not answer.
+pub async fn watch_writer(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<peppylib::write_access::WriterWatch> {
+    node_runner.watch_writer("driven_bases", device).await
+}
+
+
+================================================================
+EmittedTopic :: driven_base/drive_setpoints
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[allow(clippy::too_many_arguments)]
+pub fn build_message(
+    motion_epoch: u64,
+    twist: MessageTwist,
+) -> crate::Result<peppylib::Payload> {
+    let payload = {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::on_next_driven_base_drive_setpoints_message_capnp::driven_base_drive_setpoints_message::Builder,
+            >();
+        root.set_motion_epoch(motion_epoch);
+        let mut builder_0 = root.reborrow().init_twist();
+        builder_0.set_linear((twist).linear);
+        builder_0.set_angular((twist).angular);
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    };
+    Ok(payload)
+}
+/// Declares the publisher of this topic. `publish` names the bound
+/// device that a message is for. It is refused while the link to
+/// that device has no turn, which `wait_linked` of this slot's
+/// `write_access` module waits for.
+pub async fn declare_publisher(
+    node_runner: &crate::NodeRunner,
+) -> crate::Result<peppylib::runtime::LinkedPublisher> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    peppylib::runtime::declare_linked_publisher(
+        node_runner,
+        "driven_base",
+        "drive_setpoints",
+        qos,
+    )
+}
+
+
+================================================================
+WriteAccess :: driven_base
+================================================================
+/// The producer bound to this module's slot.
+/// The binding is fixed when the node starts (no live discovery; a
+/// producer disconnecting never rebinds it) and shared by every
+/// generated module referencing this slot. This slot declares
+/// cardinality `one`: launch validation resolved exactly one producer,
+/// so the accessor is singular and infallible.
+pub fn bound_producer(
+    node_runner: &crate::NodeRunner,
+) -> &peppylib::messaging::ProducerRef {
+    node_runner.processor().sole_bound_producer("driven_base")
+}
+/// Waits until this node has the write access to `device`, one of
+/// the devices bound to this slot. The access comes with the link,
+/// as soon as both nodes run, and stays until one of them ends or an
+/// operator frees the device. Answers `false` when this node shuts
+/// down first.
+pub async fn wait_linked(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<bool> {
+    Ok(node_runner.endpoint_writer("driven_base", device).await?.wait_linked().await)
+}
+/// Who writes to `device`, one of the devices bound to this slot, and
+/// every change of it, "no writer" included. Asks the daemon of the
+/// device first, and fails when that daemon does not answer.
+pub async fn watch_writer(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<peppylib::write_access::WriterWatch> {
+    node_runner.watch_writer("driven_base", device).await
+}
+
+
+================================================================
+ConsumedTopic :: watched_base/drive_setpoints
+================================================================
+/// The producer bound to this module's slot, if any.
+/// The binding is fixed when the node starts (no live discovery; a
+/// producer disconnecting never rebinds it) and shared by every
+/// generated module referencing this slot.
+/// This slot declares cardinality `zero_or_one`: launch validation
+/// resolved at most one producer, and nothing is bound wherever the
+/// deployment wrote the slot vacant.
+pub fn bound_producer(
+    node_runner: &crate::NodeRunner,
+) -> Option<&peppylib::messaging::ProducerRef> {
+    node_runner.processor().optional_bound_producer("watched_base")
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub motion_epoch: u64,
+    pub twist: MessageTwist,
+}
+/// A held subscription to the commands that the devices
+/// bound to this slot take from their writers. A command
+/// of a writer without the turn never surfaces.
+pub struct Subscription {
+    inner: peppylib::runtime::WrittenSubscription,
+}
+impl Subscription {
+    /// Awaits the next command that a bound device takes.
+    ///
+    /// Returns `Ok(Some((device, message)))` for each
+    /// command, `Ok(None)` once the node is shutting down,
+    /// and `Err(..)` if a received payload fails to
+    /// deserialize.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(
+        &mut self,
+    ) -> crate::Result<Option<(peppylib::messaging::ProducerRef, Message)>> {
+        let Some((device, message)) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let payload = message.payload_bytes();
+        let message = deseralize_payload(payload.as_ref())?;
+        Ok(Some((device, message)))
+    }
+}
+/// Subscribes to what the devices bound to this slot are
+/// commanded on this topic. This node only looks at the
+/// commands: it needs no write access, and it never holds
+/// up a writer.
+pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscription> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let inner = peppylib::runtime::subscribe_written(
+            node_runner,
+            "watched_base",
+            "drive_setpoints",
+            qos,
+        )
+        .await?;
+    Ok(Subscription { inner })
+}
+fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::on_next_watched_base_drive_setpoints_message_capnp::watched_base_drive_setpoints_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let motion_epoch_0 = root.reborrow().get_motion_epoch();
+    let reader_1 = root
+        .reborrow()
+        .get_twist()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("Message");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "twist", context, source),
+            )
+        })?;
+    let linear_2 = reader_1.reborrow().get_linear();
+    let angular_3 = reader_1.reborrow().get_angular();
+    let twist_4 = MessageTwist {
+        linear: linear_2,
+        angular: angular_3,
+    };
+    Ok(Message {
+        motion_epoch: motion_epoch_0,
+        twist: twist_4,
+    })
+}
+
+
+================================================================
+WriteAccess :: watched_base
+================================================================
+/// The producer bound to this module's slot, if any.
+/// The binding is fixed when the node starts (no live discovery; a
+/// producer disconnecting never rebinds it) and shared by every
+/// generated module referencing this slot.
+/// This slot declares cardinality `zero_or_one`: launch validation
+/// resolved at most one producer, and nothing is bound wherever the
+/// deployment wrote the slot vacant.
+pub fn bound_producer(
+    node_runner: &crate::NodeRunner,
+) -> Option<&peppylib::messaging::ProducerRef> {
+    node_runner.processor().optional_bound_producer("watched_base")
+}
+/// Who writes to `device`, one of the devices bound to this slot, and
+/// every change of it, "no writer" included. Asks the daemon of the
+/// device first, and fails when that daemon does not answer.
+pub async fn watch_writer(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<peppylib::write_access::WriterWatch> {
+    node_runner.watch_writer("watched_base", device).await
+}
+
+
+================================================================
+EmittedTopic :: shared_bases/drive_setpoints
+================================================================
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[allow(clippy::too_many_arguments)]
+pub fn build_message(
+    motion_epoch: u64,
+    twist: MessageTwist,
+) -> crate::Result<peppylib::Payload> {
+    let payload = {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::on_next_shared_bases_drive_setpoints_message_capnp::shared_bases_drive_setpoints_message::Builder,
+            >();
+        root.set_motion_epoch(motion_epoch);
+        let mut builder_0 = root.reborrow().init_twist();
+        builder_0.set_linear((twist).linear);
+        builder_0.set_angular((twist).angular);
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    };
+    Ok(payload)
+}
+/// Declares the publisher of this topic. `publish` sends a message
+/// under a grant, to the device of that grant: get one with
+/// `acquire` of this slot's `write_access` module. A grant that
+/// ended is refused.
+pub async fn declare_publisher(
+    node_runner: &crate::NodeRunner,
+) -> crate::Result<peppylib::runtime::GrantedPublisher> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    peppylib::runtime::declare_granted_publisher(
+        node_runner,
+        "shared_bases",
+        "drive_setpoints",
+        qos,
+    )
+}
+
+
+================================================================
+ConsumedTopic :: shared_bases/drive_setpoints
+================================================================
+/// The producer set currently bound to this module's slot, in plan order.
+/// A join can grow the set and a removal shrink it, so call the accessor at the
+/// point of use; a producer disconnecting never changes it. Every generated module
+/// referencing this slot reads the same set.
+/// This slot declares cardinality `one_or_more`: the set is never empty, so
+/// `first()` is infallible.
+pub fn bound_producers(
+    node_runner: &crate::NodeRunner,
+) -> peppylib::messaging::NonEmptyProducers {
+    node_runner.processor().non_empty_bound_producers("shared_bases")
+}
+/// The members of the set currently bound to this module's slot, in plan order.
+/// Each member is a producer with the copy its instance belongs to, `None` for
+/// one the launcher deploys outside any copy. The same set `bound_producers()`
+/// answers by producer alone, read under the same rules; a node that groups
+/// producers by copy reads this one.
+/// This slot declares cardinality `one_or_more`: the set is never empty, so
+/// `first()` is infallible.
+pub fn bound_members(
+    node_runner: &crate::NodeRunner,
+) -> peppylib::messaging::NonEmptyMembers {
+    node_runner.processor().non_empty_bound_members("shared_bases")
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub motion_epoch: u64,
+    pub twist: MessageTwist,
+}
+/// A held subscription to the commands that the devices
+/// bound to this slot take from their writers. A command
+/// of a writer without the turn never surfaces.
+/// The subscription follows the set as a join grows it or a removal shrinks it.
+pub struct Subscription {
+    inner: peppylib::runtime::WrittenSubscription,
+}
+impl Subscription {
+    /// Awaits the next command that a bound device takes.
+    ///
+    /// Returns `Ok(Some((device, message)))` for each
+    /// command, `Ok(None)` once the node is shutting down,
+    /// and `Err(..)` if a received payload fails to
+    /// deserialize.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(
+        &mut self,
+    ) -> crate::Result<Option<(peppylib::messaging::ProducerRef, Message)>> {
+        let Some((device, message)) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let payload = message.payload_bytes();
+        let message = deseralize_payload(payload.as_ref())?;
+        Ok(Some((device, message)))
+    }
+}
+/// Subscribes to what the devices bound to this slot are
+/// commanded on this topic. This node only looks at the
+/// commands: it needs no write access, and it never holds
+/// up a writer.
+pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscription> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let inner = peppylib::runtime::subscribe_written(
+            node_runner,
+            "shared_bases",
+            "drive_setpoints",
+            qos,
+        )
+        .await?;
+    Ok(Subscription { inner })
+}
+fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::on_next_shared_bases_drive_setpoints_message_capnp::shared_bases_drive_setpoints_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let motion_epoch_0 = root.reborrow().get_motion_epoch();
+    let reader_1 = root
+        .reborrow()
+        .get_twist()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("Message");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "twist", context, source),
+            )
+        })?;
+    let linear_2 = reader_1.reborrow().get_linear();
+    let angular_3 = reader_1.reborrow().get_angular();
+    let twist_4 = MessageTwist {
+        linear: linear_2,
+        angular: angular_3,
+    };
+    Ok(Message {
+        motion_epoch: motion_epoch_0,
+        twist: twist_4,
+    })
+}
+
+
+================================================================
+ConsumedTopic :: shared_bases/drive_limits
+================================================================
+/// The producer set currently bound to this module's slot, in plan order.
+/// A join can grow the set and a removal shrink it, so call the accessor at the
+/// point of use; a producer disconnecting never changes it. Every generated module
+/// referencing this slot reads the same set.
+/// This slot declares cardinality `one_or_more`: the set is never empty, so
+/// `first()` is infallible.
+pub fn bound_producers(
+    node_runner: &crate::NodeRunner,
+) -> peppylib::messaging::NonEmptyProducers {
+    node_runner.processor().non_empty_bound_producers("shared_bases")
+}
+/// The members of the set currently bound to this module's slot, in plan order.
+/// Each member is a producer with the copy its instance belongs to, `None` for
+/// one the launcher deploys outside any copy. The same set `bound_producers()`
+/// answers by producer alone, read under the same rules; a node that groups
+/// producers by copy reads this one.
+/// This slot declares cardinality `one_or_more`: the set is never empty, so
+/// `first()` is infallible.
+pub fn bound_members(
+    node_runner: &crate::NodeRunner,
+) -> peppylib::messaging::NonEmptyMembers {
+    node_runner.processor().non_empty_bound_members("shared_bases")
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct MessageTwist {
+    pub linear: f64,
+    pub angular: f64,
+}
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct Message {
+    pub motion_epoch: u64,
+    pub twist: MessageTwist,
+}
+/// A held subscription to the commands that the devices
+/// bound to this slot take from their writers. A command
+/// of a writer without the turn never surfaces.
+/// The subscription follows the set as a join grows it or a removal shrinks it.
+pub struct Subscription {
+    inner: peppylib::runtime::WrittenSubscription,
+}
+impl Subscription {
+    /// Awaits the next command that a bound device takes.
+    ///
+    /// Returns `Ok(Some((device, message)))` for each
+    /// command, `Ok(None)` once the node is shutting down,
+    /// and `Err(..)` if a received payload fails to
+    /// deserialize.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next(
+        &mut self,
+    ) -> crate::Result<Option<(peppylib::messaging::ProducerRef, Message)>> {
+        let Some((device, message)) = self.inner.on_next_message().await else {
+            return Ok(None);
+        };
+        let payload = message.payload_bytes();
+        let message = deseralize_payload(payload.as_ref())?;
+        Ok(Some((device, message)))
+    }
+}
+/// Subscribes to what the devices bound to this slot are
+/// commanded on this topic. This node only looks at the
+/// commands: it needs no write access, and it never holds
+/// up a writer.
+pub async fn subscribe(node_runner: &crate::NodeRunner) -> crate::Result<Subscription> {
+    let qos = peppylib::config::QoSProfile::SensorData;
+    let inner = peppylib::runtime::subscribe_written(
+            node_runner,
+            "shared_bases",
+            "drive_limits",
+            qos,
+        )
+        .await?;
+    Ok(Subscription { inner })
+}
+fn deseralize_payload(payload: &[u8]) -> crate::Result<Message> {
+    #[allow(clippy::all)]
+    let context = String::from("Message");
+    let options = peppylib::encoding::reader_options(payload);
+    let mut payload = payload;
+    let message_reader = capnp::serialize::read_message_from_flat_slice(
+            &mut payload,
+            options,
+        )
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let root = message_reader
+        .get_root::<
+            crate::capnp::on_next_shared_bases_drive_limits_message_capnp::shared_bases_drive_limits_message::Reader,
+        >()
+        .map_err(|source| crate::Error::Deserialization(
+            format!("{}: {}", context, source),
+        ))?;
+    let motion_epoch_0 = root.reborrow().get_motion_epoch();
+    let reader_1 = root
+        .reborrow()
+        .get_twist()
+        .map_err(|source| {
+            #[allow(clippy::all)]
+            let context = String::from("Message");
+            crate::Error::Deserialization(
+                format!("field '{}' in {}: {}", "twist", context, source),
+            )
+        })?;
+    let linear_2 = reader_1.reborrow().get_linear();
+    let angular_3 = reader_1.reborrow().get_angular();
+    let twist_4 = MessageTwist {
+        linear: linear_2,
+        angular: angular_3,
+    };
+    Ok(Message {
+        motion_epoch: motion_epoch_0,
+        twist: twist_4,
+    })
+}
+
+
+================================================================
+WriteAccess :: shared_bases
+================================================================
+/// The producer set currently bound to this module's slot, in plan order.
+/// A join can grow the set and a removal shrink it, so call the accessor at the
+/// point of use; a producer disconnecting never changes it. Every generated module
+/// referencing this slot reads the same set.
+/// This slot declares cardinality `one_or_more`: the set is never empty, so
+/// `first()` is infallible.
+pub fn bound_producers(
+    node_runner: &crate::NodeRunner,
+) -> peppylib::messaging::NonEmptyProducers {
+    node_runner.processor().non_empty_bound_producers("shared_bases")
+}
+/// The members of the set currently bound to this module's slot, in plan order.
+/// Each member is a producer with the copy its instance belongs to, `None` for
+/// one the launcher deploys outside any copy. The same set `bound_producers()`
+/// answers by producer alone, read under the same rules; a node that groups
+/// producers by copy reads this one.
+/// This slot declares cardinality `one_or_more`: the set is never empty, so
+/// `first()` is infallible.
+pub fn bound_members(
+    node_runner: &crate::NodeRunner,
+) -> peppylib::messaging::NonEmptyMembers {
+    node_runner.processor().non_empty_bound_members("shared_bases")
+}
+/// Asks for the exclusive write access to `device`, one of the
+/// devices bound to this slot. The answer comes at once: the grant,
+/// or `Error::WriteAccessHeld` with the writer that has it, or
+/// `Error::WriteAccessRefused` with another reason.
+///
+/// The access stays with this node until `release`, also while the
+/// node sends nothing. Dropping the grant releases it too.
+/// `WriteGrant::ended` answers when it ends without a release.
+pub async fn acquire(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<peppylib::write_access::WriteGrant> {
+    node_runner.endpoint_writer("shared_bases", device).await?.acquire().await
+}
+/// Who writes to `device`, one of the devices bound to this slot, and
+/// every change of it, "no writer" included. Asks the daemon of the
+/// device first, and fails when that daemon does not answer.
+pub async fn watch_writer(
+    node_runner: &crate::NodeRunner,
+    device: &peppylib::messaging::ProducerRef,
+) -> crate::Result<peppylib::write_access::WriterWatch> {
+    node_runner.watch_writer("shared_bases", device).await
+}
+
+
+================================================================
+Mock :: deps/driven_bases
+================================================================
+//!Mock producer for the `driven_bases` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so [`Mock::stop`] is a whole-producer loss.
+/// This node's consumer-slot link_id.
+pub const LINK_ID: &str = "driven_bases";
+/// Core-node segment of the mock's wire identity.
+pub const MOCK_CORE_NODE: &str = "mock-core";
+/// Default instance segment of the mock's wire identity.
+pub const MOCK_INSTANCE_ID: &str = "mock-driven_bases";
+/// The default mock's wire identity, as the harness seeds it.
+pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+    producer_ref_for(MOCK_INSTANCE_ID)
+}
+/// [`producer_ref`] under an explicit instance id (multi-instance slots).
+pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
+    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+}
+/// One mocked producer instance for this slot. Fields are the typed
+/// per-interface surfaces; construct with [`Mock::start`].
+pub struct Mock {
+    _session: peppylib::MessengerHandle,
+    /// The mock as a device: who writes to it, other writers beside the
+    /// node, and the end of a turn.
+    pub device: peppylib::testing::HarnessDevice,
+    pub drive_setpoints: drive_setpoints::Subscription,
+}
+impl Mock {
+    /// Connects a dedicated session and declares every interface of
+    /// this dependency now (publishers, queryables, action engines),
+    /// under the default [`MOCK_INSTANCE_ID`].
+    pub async fn start(
+        router: &peppylib::testing::EphemeralRouter,
+    ) -> crate::Result<Self> {
+        Self::start_as(router, MOCK_INSTANCE_ID).await
+    }
+    /// [`Mock::start`] under an explicit instance id, for slots bound
+    /// to several mock instances.
+    pub async fn start_as(
+        router: &peppylib::testing::EphemeralRouter,
+        instance_id: &str,
+    ) -> crate::Result<Self> {
+        let session = router.connect().await?;
+        let device = peppylib::testing::HarnessDevice::mock(
+                &session,
+                MOCK_CORE_NODE,
+                instance_id,
+                peppylib::write_access::ContractKey::new("drive_link", "v1"),
+            )
+            .await?;
+        let drive_setpoints = drive_setpoints::Subscription::open(&device).await?;
+        Ok(Self {
+            _session: session,
+            device,
+            drive_setpoints,
+        })
+    }
+    /// Simulates this producer dying mid-flight, deterministically:
+    /// live action goals are disarmed (their eventual drop emits no
+    /// clean close), then every declaration and the session drop,
+    /// releasing the liveliness tokens consumers latch on.
+    pub fn stop(self) {
+        self.device.stop();
+    }
+}
+///Typed commands of this mocked device.
+pub mod drive_setpoints {
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    pub struct MessageTwist {
+        pub linear: f64,
+        pub angular: f64,
+    }
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    pub struct Message {
+        pub motion_epoch: u64,
+        pub twist: MessageTwist,
+    }
+    fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
+        #[allow(clippy::all)]
+        let context = String::from("mock device receive drive_setpoints");
+        let options = peppylib::encoding::reader_options(payload);
+        let mut payload = payload;
+        let message_reader = capnp::serialize::read_message_from_flat_slice(
+                &mut payload,
+                options,
+            )
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let root = message_reader
+            .get_root::<
+                crate::capnp::on_next_driven_bases_drive_setpoints_message_capnp::driven_bases_drive_setpoints_message::Reader,
+            >()
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let motion_epoch_0 = root.reborrow().get_motion_epoch();
+        let reader_1 = root
+            .reborrow()
+            .get_twist()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock device receive drive_setpoints");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "twist", context, source),
+                )
+            })?;
+        let linear_2 = reader_1.reborrow().get_linear();
+        let angular_3 = reader_1.reborrow().get_angular();
+        let twist_4 = MessageTwist {
+            linear: linear_2,
+            angular: angular_3,
+        };
+        Ok(Message {
+            motion_epoch: motion_epoch_0,
+            twist: twist_4,
+        })
+    }
+    /// A held subscription to every command that the node sends to this
+    /// mock on this topic. It keeps the newest commands the test has not
+    /// read, up to the queue size of the topic's QoS tier, and its
+    /// unread commands never hold up the other messages to the mock's
+    /// session.
+    pub struct Subscription {
+        inner: peppylib::testing::HarnessCommands,
+    }
+    impl Subscription {
+        pub(super) async fn open(
+            device: &peppylib::testing::HarnessDevice,
+        ) -> crate::Result<Self> {
+            let inner = device
+                .commands("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+                .await?;
+            Ok(Self { inner })
+        }
+        /// Awaits the node's next command, with the turn that it was
+        /// sent under: `device.turn()` is the one that the mock takes
+        /// commands of now. `Ok(None)` once the mock's session closes.
+        #[allow(clippy::should_implement_trait)]
+        pub async fn next(
+            &mut self,
+        ) -> crate::Result<Option<(peppylib::write_access::TurnId, Message)>> {
+            let Some((turn, message)) = self.inner.on_next_message().await else {
+                return Ok(None);
+            };
+            let message = deserialize_message(message.payload_bytes().as_ref())?;
+            Ok(Some((turn, message)))
+        }
+    }
+}
+
+
+================================================================
+Mock :: deps/driven_base
+================================================================
+//!Mock producer for the `driven_base` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so [`Mock::stop`] is a whole-producer loss.
+/// This node's consumer-slot link_id.
+pub const LINK_ID: &str = "driven_base";
+/// Core-node segment of the mock's wire identity.
+pub const MOCK_CORE_NODE: &str = "mock-core";
+/// Default instance segment of the mock's wire identity.
+pub const MOCK_INSTANCE_ID: &str = "mock-driven_base";
+/// The default mock's wire identity, as the harness seeds it.
+pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+    producer_ref_for(MOCK_INSTANCE_ID)
+}
+/// [`producer_ref`] under an explicit instance id (multi-instance slots).
+pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
+    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+}
+/// One mocked producer instance for this slot. Fields are the typed
+/// per-interface surfaces; construct with [`Mock::start`].
+pub struct Mock {
+    _session: peppylib::MessengerHandle,
+    /// The mock as a device: who writes to it, other writers beside the
+    /// node, and the end of a turn.
+    pub device: peppylib::testing::HarnessDevice,
+    pub drive_setpoints: drive_setpoints::Subscription,
+}
+impl Mock {
+    /// Connects a dedicated session and declares every interface of
+    /// this dependency now (publishers, queryables, action engines),
+    /// under the default [`MOCK_INSTANCE_ID`].
+    pub async fn start(
+        router: &peppylib::testing::EphemeralRouter,
+    ) -> crate::Result<Self> {
+        Self::start_as(router, MOCK_INSTANCE_ID).await
+    }
+    /// [`Mock::start`] under an explicit instance id, for slots bound
+    /// to several mock instances.
+    pub async fn start_as(
+        router: &peppylib::testing::EphemeralRouter,
+        instance_id: &str,
+    ) -> crate::Result<Self> {
+        let session = router.connect().await?;
+        let device = peppylib::testing::HarnessDevice::mock(
+                &session,
+                MOCK_CORE_NODE,
+                instance_id,
+                peppylib::write_access::ContractKey::new("drive_link", "v1"),
+            )
+            .await?;
+        let drive_setpoints = drive_setpoints::Subscription::open(&device).await?;
+        Ok(Self {
+            _session: session,
+            device,
+            drive_setpoints,
+        })
+    }
+    /// Simulates this producer dying mid-flight, deterministically:
+    /// live action goals are disarmed (their eventual drop emits no
+    /// clean close), then every declaration and the session drop,
+    /// releasing the liveliness tokens consumers latch on.
+    pub fn stop(self) {
+        self.device.stop();
+    }
+}
+///Typed commands of this mocked device.
+pub mod drive_setpoints {
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    pub struct MessageTwist {
+        pub linear: f64,
+        pub angular: f64,
+    }
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    pub struct Message {
+        pub motion_epoch: u64,
+        pub twist: MessageTwist,
+    }
+    fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
+        #[allow(clippy::all)]
+        let context = String::from("mock device receive drive_setpoints");
+        let options = peppylib::encoding::reader_options(payload);
+        let mut payload = payload;
+        let message_reader = capnp::serialize::read_message_from_flat_slice(
+                &mut payload,
+                options,
+            )
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let root = message_reader
+            .get_root::<
+                crate::capnp::on_next_driven_base_drive_setpoints_message_capnp::driven_base_drive_setpoints_message::Reader,
+            >()
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let motion_epoch_0 = root.reborrow().get_motion_epoch();
+        let reader_1 = root
+            .reborrow()
+            .get_twist()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock device receive drive_setpoints");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "twist", context, source),
+                )
+            })?;
+        let linear_2 = reader_1.reborrow().get_linear();
+        let angular_3 = reader_1.reborrow().get_angular();
+        let twist_4 = MessageTwist {
+            linear: linear_2,
+            angular: angular_3,
+        };
+        Ok(Message {
+            motion_epoch: motion_epoch_0,
+            twist: twist_4,
+        })
+    }
+    /// A held subscription to every command that the node sends to this
+    /// mock on this topic. It keeps the newest commands the test has not
+    /// read, up to the queue size of the topic's QoS tier, and its
+    /// unread commands never hold up the other messages to the mock's
+    /// session.
+    pub struct Subscription {
+        inner: peppylib::testing::HarnessCommands,
+    }
+    impl Subscription {
+        pub(super) async fn open(
+            device: &peppylib::testing::HarnessDevice,
+        ) -> crate::Result<Self> {
+            let inner = device
+                .commands("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+                .await?;
+            Ok(Self { inner })
+        }
+        /// Awaits the node's next command, with the turn that it was
+        /// sent under: `device.turn()` is the one that the mock takes
+        /// commands of now. `Ok(None)` once the mock's session closes.
+        #[allow(clippy::should_implement_trait)]
+        pub async fn next(
+            &mut self,
+        ) -> crate::Result<Option<(peppylib::write_access::TurnId, Message)>> {
+            let Some((turn, message)) = self.inner.on_next_message().await else {
+                return Ok(None);
+            };
+            let message = deserialize_message(message.payload_bytes().as_ref())?;
+            Ok(Some((turn, message)))
+        }
+    }
+}
+
+
+================================================================
+Mock :: deps/watched_base
+================================================================
+//!Mock producer for the `watched_base` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so [`Mock::stop`] is a whole-producer loss.
+/// This node's consumer-slot link_id.
+pub const LINK_ID: &str = "watched_base";
+/// Core-node segment of the mock's wire identity.
+pub const MOCK_CORE_NODE: &str = "mock-core";
+/// Default instance segment of the mock's wire identity.
+pub const MOCK_INSTANCE_ID: &str = "mock-watched_base";
+/// The default mock's wire identity, as the harness seeds it.
+pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+    producer_ref_for(MOCK_INSTANCE_ID)
+}
+/// [`producer_ref`] under an explicit instance id (multi-instance slots).
+pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
+    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+}
+/// One mocked producer instance for this slot. Fields are the typed
+/// per-interface surfaces; construct with [`Mock::start`].
+pub struct Mock {
+    _session: peppylib::MessengerHandle,
+    /// The mock as a device: who writes to it, other writers beside the
+    /// node, and the end of a turn.
+    pub device: peppylib::testing::HarnessDevice,
+}
+impl Mock {
+    /// Connects a dedicated session and declares every interface of
+    /// this dependency now (publishers, queryables, action engines),
+    /// under the default [`MOCK_INSTANCE_ID`].
+    pub async fn start(
+        router: &peppylib::testing::EphemeralRouter,
+    ) -> crate::Result<Self> {
+        Self::start_as(router, MOCK_INSTANCE_ID).await
+    }
+    /// [`Mock::start`] under an explicit instance id, for slots bound
+    /// to several mock instances.
+    pub async fn start_as(
+        router: &peppylib::testing::EphemeralRouter,
+        instance_id: &str,
+    ) -> crate::Result<Self> {
+        let session = router.connect().await?;
+        let device = peppylib::testing::HarnessDevice::mock(
+                &session,
+                MOCK_CORE_NODE,
+                instance_id,
+                peppylib::write_access::ContractKey::new("drive_link", "v1"),
+            )
+            .await?;
+        Ok(Self { _session: session, device })
+    }
+    /// Simulates this producer dying mid-flight, deterministically:
+    /// live action goals are disarmed (their eventual drop emits no
+    /// clean close), then every declaration and the session drop,
+    /// releasing the liveliness tokens consumers latch on.
+    pub fn stop(self) {
+        self.device.stop();
+    }
+}
+///Typed commands of this mocked device.
+pub mod drive_setpoints {
+    pub use crate::consumed_topics::watched_base::drive_setpoints::Message;
+    #[allow(unused_imports)]
+    use crate::consumed_topics::watched_base::drive_setpoints::*;
+    /// The commands of one mocked writer on this topic.
+    pub struct Publisher {
+        core: peppylib::testing::MockCommandPublisher,
+    }
+    impl Publisher {
+        /// Declares the publisher of `writer`, which
+        /// `HarnessDevice::writer_as` links to the device.
+        pub async fn declare(
+            writer: &peppylib::testing::MockWriter,
+        ) -> crate::Result<Self> {
+            let core = writer
+                .publisher("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+                .await?;
+            Ok(Self { core })
+        }
+        /// Publishes one command under the turn that the writer has now, or
+        /// under none while it has none. The first publish waits for the
+        /// subscription of the device.
+        pub async fn publish(&self, message: &Message) -> crate::Result<()> {
+            self.core.publish(serialize_message(message)).await
+        }
+        /// Publishes one command under `turn`, which may have ended: a late
+        /// command that the device must drop.
+        pub async fn publish_in_turn(
+            &self,
+            turn: peppylib::write_access::TurnId,
+            message: &Message,
+        ) -> crate::Result<()> {
+            self.core.publish_in_turn(turn, serialize_message(message)).await
+        }
+    }
+    fn serialize_message(value: &Message) -> peppylib::Payload {
+        {
+            let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::on_next_watched_base_drive_setpoints_message_capnp::watched_base_drive_setpoints_message::Builder,
+                >();
+            root.set_motion_epoch(value.motion_epoch);
+            let mut builder_0 = root.reborrow().init_twist();
+            builder_0.set_linear((value.twist).linear);
+            builder_0.set_angular((value.twist).angular);
+            peppylib::Payload::from(capnp_msg.into_bytes())
+        }
+    }
+}
+
+
+================================================================
+Mock :: deps/shared_bases
+================================================================
+//!Mock producer for the `shared_bases` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so [`Mock::stop`] is a whole-producer loss.
+/// This node's consumer-slot link_id.
+pub const LINK_ID: &str = "shared_bases";
+/// Core-node segment of the mock's wire identity.
+pub const MOCK_CORE_NODE: &str = "mock-core";
+/// Default instance segment of the mock's wire identity.
+pub const MOCK_INSTANCE_ID: &str = "mock-shared_bases";
+/// The default mock's wire identity, as the harness seeds it.
+pub fn producer_ref() -> peppylib::messaging::ProducerRef {
+    producer_ref_for(MOCK_INSTANCE_ID)
+}
+/// [`producer_ref`] under an explicit instance id (multi-instance slots).
+pub fn producer_ref_for(instance_id: &str) -> peppylib::messaging::ProducerRef {
+    peppylib::messaging::ProducerRef::new(MOCK_CORE_NODE, instance_id)
+}
+/// One mocked producer instance for this slot. Fields are the typed
+/// per-interface surfaces; construct with [`Mock::start`].
+pub struct Mock {
+    _session: peppylib::MessengerHandle,
+    /// The mock as a device: who writes to it, other writers beside the
+    /// node, and the end of a turn.
+    pub device: peppylib::testing::HarnessDevice,
+    pub drive_setpoints: drive_setpoints::Subscription,
+}
+impl Mock {
+    /// Connects a dedicated session and declares every interface of
+    /// this dependency now (publishers, queryables, action engines),
+    /// under the default [`MOCK_INSTANCE_ID`].
+    pub async fn start(
+        router: &peppylib::testing::EphemeralRouter,
+    ) -> crate::Result<Self> {
+        Self::start_as(router, MOCK_INSTANCE_ID).await
+    }
+    /// [`Mock::start`] under an explicit instance id, for slots bound
+    /// to several mock instances.
+    pub async fn start_as(
+        router: &peppylib::testing::EphemeralRouter,
+        instance_id: &str,
+    ) -> crate::Result<Self> {
+        let session = router.connect().await?;
+        let device = peppylib::testing::HarnessDevice::mock(
+                &session,
+                MOCK_CORE_NODE,
+                instance_id,
+                peppylib::write_access::ContractKey::new("drive_link", "v1"),
+            )
+            .await?;
+        let drive_setpoints = drive_setpoints::Subscription::open(&device).await?;
+        Ok(Self {
+            _session: session,
+            device,
+            drive_setpoints,
+        })
+    }
+    /// Simulates this producer dying mid-flight, deterministically:
+    /// live action goals are disarmed (their eventual drop emits no
+    /// clean close), then every declaration and the session drop,
+    /// releasing the liveliness tokens consumers latch on.
+    pub fn stop(self) {
+        self.device.stop();
+    }
+}
+///Typed commands of this mocked device.
+pub mod drive_setpoints {
+    pub use crate::consumed_topics::shared_bases::drive_setpoints::Message;
+    #[allow(unused_imports)]
+    use crate::consumed_topics::shared_bases::drive_setpoints::*;
+    /// The commands of one mocked writer on this topic.
+    pub struct Publisher {
+        core: peppylib::testing::MockCommandPublisher,
+    }
+    impl Publisher {
+        /// Declares the publisher of `writer`, which
+        /// `HarnessDevice::writer_as` links to the device.
+        pub async fn declare(
+            writer: &peppylib::testing::MockWriter,
+        ) -> crate::Result<Self> {
+            let core = writer
+                .publisher("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+                .await?;
+            Ok(Self { core })
+        }
+        /// Publishes one command under the turn that the writer has now, or
+        /// under none while it has none. The first publish waits for the
+        /// subscription of the device.
+        pub async fn publish(&self, message: &Message) -> crate::Result<()> {
+            self.core.publish(serialize_message(message)).await
+        }
+        /// Publishes one command under `turn`, which may have ended: a late
+        /// command that the device must drop.
+        pub async fn publish_in_turn(
+            &self,
+            turn: peppylib::write_access::TurnId,
+            message: &Message,
+        ) -> crate::Result<()> {
+            self.core.publish_in_turn(turn, serialize_message(message)).await
+        }
+    }
+    fn serialize_message(value: &Message) -> peppylib::Payload {
+        {
+            let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::on_next_shared_bases_drive_setpoints_message_capnp::shared_bases_drive_setpoints_message::Builder,
+                >();
+            root.set_motion_epoch(value.motion_epoch);
+            let mut builder_0 = root.reborrow().init_twist();
+            builder_0.set_linear((value.twist).linear);
+            builder_0.set_angular((value.twist).angular);
+            peppylib::Payload::from(capnp_msg.into_bytes())
+        }
+    }
+    fn deserialize_message(payload: &[u8]) -> crate::Result<Message> {
+        #[allow(clippy::all)]
+        let context = String::from("mock device receive drive_setpoints");
+        let options = peppylib::encoding::reader_options(payload);
+        let mut payload = payload;
+        let message_reader = capnp::serialize::read_message_from_flat_slice(
+                &mut payload,
+                options,
+            )
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let root = message_reader
+            .get_root::<
+                crate::capnp::on_next_shared_bases_drive_setpoints_message_capnp::shared_bases_drive_setpoints_message::Reader,
+            >()
+            .map_err(|source| crate::Error::Deserialization(
+                format!("{}: {}", context, source),
+            ))?;
+        let motion_epoch_0 = root.reborrow().get_motion_epoch();
+        let reader_1 = root
+            .reborrow()
+            .get_twist()
+            .map_err(|source| {
+                #[allow(clippy::all)]
+                let context = String::from("mock device receive drive_setpoints");
+                crate::Error::Deserialization(
+                    format!("field '{}' in {}: {}", "twist", context, source),
+                )
+            })?;
+        let linear_2 = reader_1.reborrow().get_linear();
+        let angular_3 = reader_1.reborrow().get_angular();
+        let twist_4 = MessageTwist {
+            linear: linear_2,
+            angular: angular_3,
+        };
+        Ok(Message {
+            motion_epoch: motion_epoch_0,
+            twist: twist_4,
+        })
+    }
+    /// A held subscription to every command that the node sends to this
+    /// mock on this topic. It keeps the newest commands the test has not
+    /// read, up to the queue size of the topic's QoS tier, and its
+    /// unread commands never hold up the other messages to the mock's
+    /// session.
+    pub struct Subscription {
+        inner: peppylib::testing::HarnessCommands,
+    }
+    impl Subscription {
+        pub(super) async fn open(
+            device: &peppylib::testing::HarnessDevice,
+        ) -> crate::Result<Self> {
+            let inner = device
+                .commands("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+                .await?;
+            Ok(Self { inner })
+        }
+        /// Awaits the node's next command, with the turn that it was
+        /// sent under: `device.turn()` is the one that the mock takes
+        /// commands of now. `Ok(None)` once the mock's session closes.
+        #[allow(clippy::should_implement_trait)]
+        pub async fn next(
+            &mut self,
+        ) -> crate::Result<Option<(peppylib::write_access::TurnId, Message)>> {
+            let Some((turn, message)) = self.inner.on_next_message().await else {
+                return Ok(None);
+            };
+            let message = deserialize_message(message.payload_bytes().as_ref())?;
+            Ok(Some((turn, message)))
+        }
+    }
+}
+///Typed commands of this mocked device.
+pub mod drive_limits {
+    pub use crate::consumed_topics::shared_bases::drive_limits::Message;
+    #[allow(unused_imports)]
+    use crate::consumed_topics::shared_bases::drive_limits::*;
+    /// The commands of one mocked writer on this topic.
+    pub struct Publisher {
+        core: peppylib::testing::MockCommandPublisher,
+    }
+    impl Publisher {
+        /// Declares the publisher of `writer`, which
+        /// `HarnessDevice::writer_as` links to the device.
+        pub async fn declare(
+            writer: &peppylib::testing::MockWriter,
+        ) -> crate::Result<Self> {
+            let core = writer
+                .publisher("drive_limits", peppylib::config::QoSProfile::SensorData)
+                .await?;
+            Ok(Self { core })
+        }
+        /// Publishes one command under the turn that the writer has now, or
+        /// under none while it has none. The first publish waits for the
+        /// subscription of the device.
+        pub async fn publish(&self, message: &Message) -> crate::Result<()> {
+            self.core.publish(serialize_message(message)).await
+        }
+        /// Publishes one command under `turn`, which may have ended: a late
+        /// command that the device must drop.
+        pub async fn publish_in_turn(
+            &self,
+            turn: peppylib::write_access::TurnId,
+            message: &Message,
+        ) -> crate::Result<()> {
+            self.core.publish_in_turn(turn, serialize_message(message)).await
+        }
+    }
+    fn serialize_message(value: &Message) -> peppylib::Payload {
+        {
+            let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+            let mut root = capnp_msg
+                .init_root::<
+                    crate::capnp::on_next_shared_bases_drive_limits_message_capnp::shared_bases_drive_limits_message::Builder,
+                >();
+            root.set_motion_epoch(value.motion_epoch);
+            let mut builder_0 = root.reborrow().init_twist();
+            builder_0.set_linear((value.twist).linear);
+            builder_0.set_angular((value.twist).angular);
+            peppylib::Payload::from(capnp_msg.into_bytes())
+        }
+    }
+}
+
+
+================================================================
+Fixture :: consumed_topics/drive/drive_setpoints
+================================================================
+//!Typed commands to the node on `drive_setpoints`: a mocked writer sends them, which `Harness::devices` links to the node.
+pub use crate::consumed_topics::drive::drive_setpoints::Message;
+#[allow(unused_imports)]
+use crate::consumed_topics::drive::drive_setpoints::*;
+/// The commands of one mocked writer on this topic.
+pub struct Publisher {
+    core: peppylib::testing::MockCommandPublisher,
+}
+impl Publisher {
+    /// Declares the publisher of `writer`, which
+    /// `HarnessDevice::writer_as` links to the device.
+    pub async fn declare(writer: &peppylib::testing::MockWriter) -> crate::Result<Self> {
+        let core = writer
+            .publisher("drive_setpoints", peppylib::config::QoSProfile::SensorData)
+            .await?;
+        Ok(Self { core })
+    }
+    /// Publishes one command under the turn that the writer has now, or
+    /// under none while it has none. The first publish waits for the
+    /// subscription of the device.
+    pub async fn publish(&self, message: &Message) -> crate::Result<()> {
+        self.core.publish(serialize_message(message)).await
+    }
+    /// Publishes one command under `turn`, which may have ended: a late
+    /// command that the device must drop.
+    pub async fn publish_in_turn(
+        &self,
+        turn: peppylib::write_access::TurnId,
+        message: &Message,
+    ) -> crate::Result<()> {
+        self.core.publish_in_turn(turn, serialize_message(message)).await
+    }
+}
+fn serialize_message(value: &Message) -> peppylib::Payload {
+    {
+        let mut capnp_msg = peppylib::encoding::WireMessage::with_capacity(5);
+        let mut root = capnp_msg
+            .init_root::<
+                crate::capnp::drive_link_v1_drive_setpoints_message_capnp::drive_setpoints_message::Builder,
+            >();
+        root.set_motion_epoch(value.motion_epoch);
+        let mut builder_0 = root.reborrow().init_twist();
+        builder_0.set_linear((value.twist).linear);
+        builder_0.set_angular((value.twist).angular);
+        peppylib::Payload::from(capnp_msg.into_bytes())
+    }
+}
+
+
+================================================================
+Fixture :: harness
+================================================================
+//!Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with [`Harness::start`] (or [`Harness::start_with`] for parameter/slot overrides); tear down with [`Harness::shutdown`].
+/// Wire identity of the fixture caller/observer session.
+pub const FIXTURE_CORE_NODE: &str = "fixture-core";
+pub const FIXTURE_INSTANCE_ID: &str = "fixture-observer";
+/// The node's manifest identity, baked at sync time.
+pub const NODE_NAME: &str = "commander_node";
+pub const NODE_TAG: &str = "v1";
+/// The node's `peppy.json5`, resolved relative to the generated
+/// crate's manifest (always `<node>/.peppy/libs/peppygen`).
+pub const PEPPY_CONFIG_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"), "/../../../peppy.json5"
+);
+/// One mock peer of a multi pairing slot, as [`Config`] names it:
+/// its instance id and the copy it belongs to, `None` outside a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerMemberSpec {
+    pub instance_id: String,
+    pub copy: Option<String>,
+}
+/// Optional overrides for [`Harness::start_with`].
+pub struct Config {
+    /// Typed parameters for the node; `None` uses the schema
+    /// defaults (an error at boot if a required parameter has none).
+    pub parameters: Option<crate::Parameters>,
+    /// Explicit node instance id; `None` generates a unique one.
+    pub instance_id: Option<String>,
+    /// Which clock the node boots on, the test-side spelling of a
+    /// deployment's `framework.clock`.
+    ///
+    /// `Wall` (the default) reads OS wall time, which the harness
+    /// clock ticks like a daemon. `Consumer` binds the node to the
+    /// harness's simulated domain, where `peppygen::clock::now_ns`
+    /// reads no time until the test advances it with
+    /// [`Harness::clock`]'s `tick`. `Publisher` makes the node the
+    /// instance supplying that domain: it publishes its own instants
+    /// and the test reads them back with
+    /// `peppylib::clock::subscribe(harness.node_runner(),
+    /// peppylib::messaging::TopicBuffer::KeepLatest)`, which keeps
+    /// the newest ticks and never holds up the node's session when
+    /// the test reads late.
+    pub clock: peppylib::testing::HarnessClock,
+    ///How many mock producer instances to start and bind for the `driven_bases` dependency slot.
+    pub driven_bases_instances: usize,
+    ///Explicit instance ids for the `driven_bases` mock producers, overriding `driven_bases_instances` when non-empty. For nodes that classify producers by instance name.
+    pub driven_bases_instance_ids: Vec<String>,
+    ///Leave the `watched_base` dependency slot vacant (its cardinality admits an empty binding).
+    pub watched_base_vacant: bool,
+    ///How many mock producer instances to start and bind for the `shared_bases` dependency slot.
+    pub shared_bases_instances: usize,
+    ///Explicit instance ids for the `shared_bases` mock producers, overriding `shared_bases_instances` when non-empty. For nodes that classify producers by instance name.
+    pub shared_bases_instance_ids: Vec<String>,
+}
+#[allow(clippy::derivable_impls)]
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            parameters: None,
+            instance_id: None,
+            clock: peppylib::testing::HarnessClock::Wall,
+            driven_bases_instances: 0usize,
+            driven_bases_instance_ids: Vec::new(),
+            watched_base_vacant: false,
+            shared_bases_instances: 1usize,
+            shared_bases_instance_ids: Vec::new(),
+        }
+    }
+}
+/// Every started mock, one field per link. Returned alongside the
+/// harness so a test can consume an individual mock (`stop()` is
+/// producer-loss) without giving up the harness.
+pub struct Mocks {
+    pub deps: DepMocks,
+    pub pairings: PairingMocks,
+    pub observed: ObservedMocks,
+}
+pub struct DepMocks {
+    pub driven_bases: Vec<crate::mock::deps::driven_bases::Mock>,
+    pub driven_base: crate::mock::deps::driven_base::Mock,
+    pub watched_base: Option<crate::mock::deps::watched_base::Mock>,
+    pub shared_bases: Vec<crate::mock::deps::shared_bases::Mock>,
+}
+pub struct PairingMocks {}
+pub struct ObservedMocks {}
+/// Typed subscriptions to the node's emitted topics, opened before
+/// the node booted (so its very first publish is captured). Each
+/// keeps the newest messages the test has not read and never holds
+/// up the harness's session.
+pub struct Emitted {}
+/// The contracts whose commands the node takes, one field per
+/// implementation slot. `writer_as` links a mocked writer once the
+/// node's `setup` returned; the `Publisher` of a topic under
+/// `fixtures::consumed_topics` sends the commands of that writer.
+pub struct Devices {
+    pub drive: peppylib::testing::HarnessDevice,
+}
+pub struct Harness {
+    core: peppylib::testing::HarnessCore,
+    /// Observation subscriptions to the node's own emissions.
+    pub emitted: Emitted,
+    /// The node as the device of mocked writers.
+    pub devices: Devices,
+    /// The daemon-clock stand-in serving `peppylib`'s
+    /// `clock::synchronize` and the `clock` topic, in the shape
+    /// `Config::clock` asked for. The service answers wall time in
+    /// every mode (skewable via `set_offset_ns`); `tick` drives the
+    /// simulated domain, is only accepted under
+    /// `HarnessClock::Consumer`, and resolves once the instance's
+    /// clock has read the tick.
+    pub clock: peppylib::testing::MockClock,
+    session: peppylib::MessengerHandle,
+    router: Option<peppylib::testing::EphemeralRouter>,
+    instance_id: String,
+}
+impl Harness {
+    /// Boots the full fixture under default configuration. `setup`
+    /// is the node's real entry point (the exact closure shape
+    /// `NodeBuilder::run` takes), spawned only after every readiness
+    /// barrier passed.
+    pub async fn start<F, Fut>(setup: F) -> crate::Result<(Self, Mocks)>
+    where
+        F: FnOnce(crate::Parameters, std::sync::Arc<crate::NodeRunner>) -> Fut,
+        Fut: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        Self::start_with(Config::default(), setup).await
+    }
+    /// [`Harness::start`] with parameter / slot overrides.
+    #[allow(clippy::vec_init_then_push)]
+    pub async fn start_with<F, Fut>(
+        config: Config,
+        setup: F,
+    ) -> crate::Result<(Self, Mocks)>
+    where
+        F: FnOnce(crate::Parameters, std::sync::Arc<crate::NodeRunner>) -> Fut,
+        Fut: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        let router = peppylib::testing::EphemeralRouter::start().await?;
+        let instance_id = config
+            .instance_id
+            .clone()
+            .unwrap_or_else(peppylib::testing::unique_test_instance_id);
+        let driven_bases_member_ids: Vec<String> = if config
+            .driven_bases_instance_ids
+            .is_empty()
+        {
+            (0..config.driven_bases_instances)
+                .map(|index| {
+                    format!(
+                        "{}-{}", crate ::mock::deps::driven_bases::MOCK_INSTANCE_ID,
+                        index
+                    )
+                })
+                .collect()
+        } else {
+            config.driven_bases_instance_ids.clone()
+        };
+        let mut driven_bases = Vec::new();
+        for member_instance_id in &driven_bases_member_ids {
+            driven_bases
+                .push({
+                    let mock = crate::mock::deps::driven_bases::Mock::start_as(
+                            &router,
+                            member_instance_id,
+                        )
+                        .await?;
+                    let node = peppylib::messaging::ProducerRef::new(
+                        peppylib::testing::STANDALONE_CORE_NODE,
+                        &instance_id,
+                    );
+                    mock.device
+                        .link(
+                            &node,
+                            "driven_bases",
+                            peppylib::write_access::WriteAccess::OnDemand,
+                        )
+                        .await?;
+                    mock
+                });
+        }
+        let driven_base = {
+            let mock = crate::mock::deps::driven_base::Mock::start(&router).await?;
+            let node = peppylib::messaging::ProducerRef::new(
+                peppylib::testing::STANDALONE_CORE_NODE,
+                &instance_id,
+            );
+            mock.device
+                .link(
+                    &node,
+                    "driven_base",
+                    peppylib::write_access::WriteAccess::WhileLinked,
+                )
+                .await?;
+            mock
+        };
+        let watched_base = if config.watched_base_vacant {
+            None
+        } else {
+            Some(crate::mock::deps::watched_base::Mock::start(&router).await?)
+        };
+        let shared_bases_member_ids: Vec<String> = if config
+            .shared_bases_instance_ids
+            .is_empty()
+        {
+            (0..config.shared_bases_instances)
+                .map(|index| {
+                    format!(
+                        "{}-{}", crate ::mock::deps::shared_bases::MOCK_INSTANCE_ID,
+                        index
+                    )
+                })
+                .collect()
+        } else {
+            config.shared_bases_instance_ids.clone()
+        };
+        let mut shared_bases = Vec::new();
+        for member_instance_id in &shared_bases_member_ids {
+            shared_bases
+                .push({
+                    let mock = crate::mock::deps::shared_bases::Mock::start_as(
+                            &router,
+                            member_instance_id,
+                        )
+                        .await?;
+                    let node = peppylib::messaging::ProducerRef::new(
+                        peppylib::testing::STANDALONE_CORE_NODE,
+                        &instance_id,
+                    );
+                    mock.device
+                        .link(
+                            &node,
+                            "shared_bases",
+                            peppylib::write_access::WriteAccess::OnDemand,
+                        )
+                        .await?;
+                    mock
+                });
+        }
+        let session = router.connect().await?;
+        let mut clock = peppylib::testing::MockClock::start(
+                &session,
+                peppylib::testing::STANDALONE_CORE_NODE,
+                peppylib::testing::MOCK_CLOCK_INSTANCE_ID,
+                config.clock,
+            )
+            .await?;
+        let mut standalone = peppylib::runtime::StandaloneConfig::new()
+            .with_messaging(router.host(), router.port())
+            .with_instance_id(instance_id.clone())
+            .with_clock(clock.binding()?);
+        if let Some(parameters) = &config.parameters {
+            standalone = standalone.with_parameters(parameters);
+        }
+        for member_instance_id in &driven_bases_member_ids {
+            standalone = standalone
+                .with_bound_producer(
+                    "driven_bases",
+                    crate::mock::deps::driven_bases::MOCK_CORE_NODE,
+                    member_instance_id.clone(),
+                );
+        }
+        standalone = standalone
+            .with_bound_producer(
+                "driven_base",
+                crate::mock::deps::driven_base::MOCK_CORE_NODE,
+                crate::mock::deps::driven_base::MOCK_INSTANCE_ID,
+            );
+        if config.watched_base_vacant {
+            standalone = standalone.with_vacant_producer_slot("watched_base");
+        } else {
+            standalone = standalone
+                .with_bound_producer(
+                    "watched_base",
+                    crate::mock::deps::watched_base::MOCK_CORE_NODE,
+                    crate::mock::deps::watched_base::MOCK_INSTANCE_ID,
+                );
+        }
+        for member_instance_id in &shared_bases_member_ids {
+            standalone = standalone
+                .with_bound_producer(
+                    "shared_bases",
+                    crate::mock::deps::shared_bases::MOCK_CORE_NODE,
+                    member_instance_id.clone(),
+                );
+        }
+        let mut publisher_readiness: Vec<peppylib::testing::PublisherReadiness> = Vec::new();
+        for member_instance_id in &driven_bases_member_ids {
+            let member_instance_id = member_instance_id.as_str();
+            publisher_readiness
+                .push(peppylib::testing::PublisherReadiness {
+                    target: peppylib::messaging::SenderTarget::contract(
+                        "drive_link",
+                        "v1",
+                    )?,
+                    link_id: None,
+                    peer: None,
+                    device: Some(
+                        crate::mock::deps::driven_bases::producer_ref_for(
+                            member_instance_id,
+                        ),
+                    ),
+                    topic: "drive_setpoints".to_string(),
+                });
+        }
+        publisher_readiness
+            .push(peppylib::testing::PublisherReadiness {
+                target: peppylib::messaging::SenderTarget::contract("drive_link", "v1")?,
+                link_id: None,
+                peer: None,
+                device: Some(
+                    crate::mock::deps::driven_base::producer_ref_for(
+                        crate::mock::deps::driven_base::MOCK_INSTANCE_ID,
+                    ),
+                ),
+                topic: "drive_setpoints".to_string(),
+            });
+        for member_instance_id in &shared_bases_member_ids {
+            let member_instance_id = member_instance_id.as_str();
+            publisher_readiness
+                .push(peppylib::testing::PublisherReadiness {
+                    target: peppylib::messaging::SenderTarget::contract(
+                        "drive_link",
+                        "v1",
+                    )?,
+                    link_id: None,
+                    peer: None,
+                    device: Some(
+                        crate::mock::deps::shared_bases::producer_ref_for(
+                            member_instance_id,
+                        ),
+                    ),
+                    topic: "drive_setpoints".to_string(),
+                });
+        }
+        let mut service_readiness: Vec<peppylib::testing::ServiceReadiness> = Vec::new();
+        service_readiness.push(clock.readiness()?);
+        let core = peppylib::testing::HarnessCore::start::<
+            crate::Parameters,
+            _,
+            _,
+        >(PEPPY_CONFIG_PATH, standalone, &publisher_readiness, &service_readiness, setup)
+            .await?;
+        clock.attach(core.node_runner()).await?;
+        let harness = Harness {
+            devices: Devices {
+                drive: core.device(&session, "drive").await?,
+            },
+            core,
+            emitted: Emitted {},
+            clock,
+            session,
+            router: Some(router),
+            instance_id,
+        };
+        let mocks = Mocks {
+            deps: DepMocks {
+                driven_bases,
+                driven_base,
+                watched_base,
+                shared_bases,
+            },
+            pairings: PairingMocks {},
+            observed: ObservedMocks {},
+        };
+        Ok((harness, mocks))
+    }
+    /// The running node, for calling its runtime surface directly.
+    pub fn node_runner(&self) -> &std::sync::Arc<crate::NodeRunner> {
+        self.core.node_runner()
+    }
+    /// The fixture caller/observer session (not the node's).
+    pub fn session(&self) -> &peppylib::MessengerHandle {
+        &self.session
+    }
+    /// The node-under-test's instance id.
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+    /// The node-under-test's wire identity.
+    pub fn node_producer_ref(&self) -> peppylib::messaging::ProducerRef {
+        peppylib::messaging::ProducerRef::new(
+            self.core.bound_core_node(),
+            &self.instance_id,
+        )
+    }
+    /// Whether the node's `setup` has returned.
+    pub fn setup_finished(&self) -> bool {
+        self.core.setup_finished()
+    }
+    /// Tears the fixture down in lifecycle order: node convergence
+    /// (cancel → bounded setup await → shutdown hooks, propagating a
+    /// setup error or the failure that ended the node), then the
+    /// clock stand-in, then the fixture session, then the router.
+    pub async fn shutdown(self) -> crate::Result<()> {
+        let Harness { core, devices, clock, session, router, .. } = self;
+        let result = core.shutdown().await;
+        drop(clock);
+        drop(devices);
+        drop(session);
+        if let Some(router) = router {
+            router.shutdown().await?;
+        }
+        result
+    }
+}
+
+
+================================================================
+CapnpSchema :: drive_link_v1_drive_setpoints_message (key drive_link_v1_drive_setpoints, module drive_setpoints_message)
+================================================================
+@0xcdc039357144fd7d;
+
+struct DriveSetpointsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
+}
+
+
+================================================================
+CapnpSchema :: on_next_driven_base_drive_setpoints_message (key on_next_driven_base_drive_setpoints, module driven_base_drive_setpoints_message)
+================================================================
+@0x8f5ed944dc01e4b7;
+
+struct DrivenBaseDriveSetpointsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
+}
+
+
+================================================================
+CapnpSchema :: on_next_driven_bases_drive_setpoints_message (key on_next_driven_bases_drive_setpoints, module driven_bases_drive_setpoints_message)
+================================================================
+@0x8a6321001d05d737;
+
+struct DrivenBasesDriveSetpointsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
+}
+
+
+================================================================
+CapnpSchema :: on_next_shared_bases_drive_limits_message (key on_next_shared_bases_drive_limits, module shared_bases_drive_limits_message)
+================================================================
+@0xf17f622ec4ede4b1;
+
+struct SharedBasesDriveLimitsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
+}
+
+
+================================================================
+CapnpSchema :: on_next_shared_bases_drive_setpoints_message (key on_next_shared_bases_drive_setpoints, module shared_bases_drive_setpoints_message)
+================================================================
+@0x9fdabbbb40f8f073;
+
+struct SharedBasesDriveSetpointsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
+}
+
+
+================================================================
+CapnpSchema :: on_next_watched_base_drive_setpoints_message (key on_next_watched_base_drive_setpoints, module watched_base_drive_setpoints_message)
+================================================================
+@0x85f33dfb5697eb09;
+
+struct WatchedBaseDriveSetpointsMessage {
+  motionEpoch @0 :UInt64;
+  twist @1 :TwistStruct;
+
+  struct TwistStruct {
+    linear @0 :Float64;
+    angular @1 :Float64;
+  }
 }
 
 

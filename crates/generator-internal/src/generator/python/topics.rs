@@ -66,7 +66,7 @@ pub(crate) fn emit_capnp_schema_loader(
 /// nested dataclasses of the message. Returns the top-level fields, the
 /// parameters of `build_message`. A topic without a message format has no
 /// fields.
-fn emit_published_message_types(
+pub(super) fn emit_published_message_types(
     builder: &mut PythonCodeBuilder,
     message_format: Option<&MessageFormat>,
     schema_info: Option<&PythonSchemaInfo>,
@@ -92,7 +92,7 @@ fn emit_published_message_types(
 /// publish loop can build the payload off the asyncio event loop thread
 /// and hand only the finished bytes to the loop, keeping per-message
 /// serialization off the loop's GIL time.
-fn emit_build_message_fn(
+pub(super) fn emit_build_message_fn(
     builder: &mut PythonCodeBuilder,
     fields: &[PythonField],
     schema_info: Option<&PythonSchemaInfo>,
@@ -119,23 +119,24 @@ fn emit_build_message_fn(
 /// The tag's Python type annotation, spliced into `next()`'s signature.
 fn tag_annotation(tag: SubscriptionTag) -> &'static str {
     match tag {
-        SubscriptionTag::Producer => "peppylib.ProducerRef",
+        SubscriptionTag::Producer | SubscriptionTag::Device => "peppylib.ProducerRef",
         SubscriptionTag::Peer => "peppylib.PeerInfo",
         SubscriptionTag::ObservedSource => "peppylib.ObservedSource",
+        SubscriptionTag::Turn => "peppylib.Turn",
     }
 }
 
 /// The set-following sentence as a docstring suffix, empty on a scalar slot.
-fn follows_the_set_suffix(cardinality: Cardinality) -> String {
+pub(super) fn follows_the_set_suffix(cardinality: Cardinality) -> String {
     crate::generator::types::follows_the_set_doc(cardinality)
         .map_or_default(|sentence| format!(" {sentence}"))
 }
 
-/// Emits what a consumer module decodes into, shared by the bound-set, peer
-/// and observer consumers: the capnp schema loader, the `Message` dataclass
+/// Emits what a consumer module decodes into, shared by the bound-set, peer,
+/// observer and command consumers: the capnp schema loader, the `Message` dataclass
 /// after its nested dataclasses (dependency order), then the
 /// `_deserialize_payload` helper that `Subscription.next` calls.
-fn emit_consumed_message(
+pub(super) fn emit_consumed_message(
     builder: &mut PythonCodeBuilder,
     arguments: &MessageFormat,
     schema_info: &PythonSchemaInfo,
@@ -160,11 +161,15 @@ fn emit_consumed_message(
     Ok(())
 }
 
-/// Emits the held-`Subscription` class shared by the bound-set, peer, and
-/// observer consumer modules; the docstring and the identity tag differ.
+/// Emits the held-`Subscription` class shared by the bound-set, peer,
+/// observer and command consumer modules; the docstring and the identity tag differ.
 /// `next()` mirrors the Rust `Subscription::next`: a `(tag, message)` tuple,
 /// or `None` once the subscription has closed.
-fn emit_subscription_class(builder: &mut PythonCodeBuilder, docstring: &str, tag: SubscriptionTag) {
+pub(super) fn emit_subscription_class(
+    builder: &mut PythonCodeBuilder,
+    docstring: &str,
+    tag: SubscriptionTag,
+) {
     let annotation = tag_annotation(tag);
     let binding = tag.binding();
     builder.block("class Subscription:", |builder| {

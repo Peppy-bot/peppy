@@ -16,12 +16,14 @@ mod serialization;
 mod services;
 mod topics;
 mod type_mapping;
+mod write_access;
 
 use super::naming::{peer_schema_key, resolve_schema_file_stem, to_camel_case};
 use super::types::{
-    CapnpSchema, ConsumedActionMessage, ContractOrigin, DependencyContext, InterfaceArtifact,
-    InterfaceKind, LanguageGenerator, PairTopicConsumerKind, PeerContext, ensure_no_peer_collision,
-    non_empty_message_format, scoped_schema_key, validate_generatable_message_format,
+    CapnpSchema, CommandSlot, ConsumedActionMessage, ContractOrigin, DependencyContext, DeviceSlot,
+    InterfaceArtifact, InterfaceKind, LanguageGenerator, PairTopicConsumerKind, PeerContext,
+    ensure_no_peer_collision, non_empty_message_format, scoped_schema_key,
+    validate_generatable_message_format,
 };
 use crate::error::Result;
 use config::node::{
@@ -437,6 +439,16 @@ impl LanguageGenerator for PythonGenerator {
             observer,
             PairTopicConsumerKind::Observed(cardinality),
         )
+    }
+
+    fn add_device_slot(&mut self, slot: &DeviceSlot) -> Result<()> {
+        self.testgen.record_device_slot(slot);
+        write_access::add_device_slot(self, slot)
+    }
+
+    fn add_command_slot(&mut self, slot: &CommandSlot) -> Result<()> {
+        self.testgen.record_command_slot(slot);
+        write_access::add_command_slot(self, slot)
     }
 
     fn add_consumed_action(

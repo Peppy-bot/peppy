@@ -21,8 +21,8 @@ use crate::generator::golden_support::{
     CONSUMED_ACTION, CONSUMED_SERVICE, CONSUMED_SERVICE_REQUEST, CONSUMED_SERVICE_RESPONSE,
     CONSUMED_TOPIC, CONSUMED_TOPIC_FORMAT, GoldenDocument, PEER_TOPIC, arm_control_dependency,
     assert_matches_golden, full_action_messages, parse, peer, push_artifact_section,
-    register_bodyless_dependency, register_optional_scalar_services, register_own_emitted_topics,
-    register_own_services_and_actions,
+    register_bodyless_dependency, register_command_slots, register_optional_scalar_services,
+    register_own_emitted_topics, register_own_services_and_actions,
 };
 use tempfile::TempDir;
 
@@ -146,6 +146,18 @@ fn render_bodyless_surface(node_dir: &Path) -> Vec<InterfaceArtifact> {
     generator.into_artifacts()
 }
 
+/// The slots of [`register_command_slots`]: the commands that the node takes,
+/// writes and reads, with the write access of each slot.
+fn render_command_slots(node_dir: &Path) -> Vec<InterfaceArtifact> {
+    let mut generator = PythonGenerator::new();
+    generator.set_node_identity("commander_node", "v1");
+    register_command_slots(&mut generator);
+    let registry = std::mem::take(&mut generator.testgen);
+    mock::render(&mut generator, &registry).unwrap();
+    fixtures::render(&mut generator, &registry, node_dir).unwrap();
+    generator.into_artifacts()
+}
+
 /// The two harness branches no dependency-bearing node reaches: a node with
 /// no slots and no own surface at all, and a parameter schema with an
 /// undefaulted leaf.
@@ -190,6 +202,7 @@ fn render_all_scenarios(node_dir: &Path) -> Vec<InterfaceArtifact> {
     artifacts.extend(render_bare_harness(node_dir));
     artifacts.extend(render_staged_harness(node_dir));
     artifacts.extend(render_optional_scalar_formats(node_dir));
+    artifacts.extend(render_command_slots(node_dir));
     artifacts
 }
 

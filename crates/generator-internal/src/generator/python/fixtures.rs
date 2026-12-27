@@ -19,38 +19,51 @@ use super::super::testgen::{
 use super::PythonGenerator;
 use super::code_builder::{PythonCodeBuilder, python_string_literal};
 use super::mock::{
-    emit_local_message_with_deserializer, emit_value_deserializer, emit_value_serializer,
-    production_import_line, production_module_path, target_python_expr,
+    CommandPublisher, emit_command_publisher, emit_local_message_with_deserializer,
+    emit_value_deserializer, emit_value_serializer, production_import_line, production_module_path,
+    target_python_expr,
 };
 use super::scaffold::sanitize_python_module_name;
 use super::type_mapping::{qos_profile_python, retention_python};
+use super::write_access::device_schema_key;
 use crate::error::Result;
 use crate::generator::naming::claim_sanitized_name;
-use crate::generator::types::{InterfaceArtifact, InterfaceKind, scoped_schema_key};
-use config::node::Cardinality;
+use crate::generator::types::{DeviceSlot, InterfaceArtifact, InterfaceKind, scoped_schema_key};
+use config::node::{Cardinality, WriteAccess};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 /// One `publisher_readiness.append(PublisherReadiness(...))` statement's
-/// source lines: `link_id` and the mock peer's identity only for
-/// pairing-slot topics (the node's slot and the peer it publishes to).
+/// source lines, for the mock that the topic addresses, if any.
 fn publisher_readiness_lines(
     target: &str,
     topic: &str,
-    pairing: Option<(&str, &str)>,
+    addressee: Option<&Addressee<'_>>,
 ) -> Vec<String> {
     let mut lines = vec![
         "publisher_readiness.append(peppylib.testing.PublisherReadiness(".to_string(),
         format!("    target={target},"),
         format!("    topic={topic:?},"),
     ];
-    if let Some((link_id, peer_expr)) = pairing {
-        lines.push(format!("    link_id={link_id:?},"));
-        lines.push(format!("    peer={peer_expr},"));
+    match addressee {
+        None => {}
+        Some(Addressee::Peer { link_id, peer }) => {
+            lines.push(format!("    link_id={link_id:?},"));
+            lines.push(format!("    peer={peer},"));
+        }
+        Some(Addressee::Device(device)) => lines.push(format!("    device={device},")),
     }
     lines.push("))".to_string());
     lines
+}
+
+/// The mock that a topic of the node addresses, as Python expressions.
+enum Addressee<'a> {
+    /// The peer of the node's pairing slot `link_id`.
+    Peer { link_id: &'a str, peer: &'a str },
+    /// The device that the node writes to.
+    Device(&'a str),
 }
 
 /// `attr=local` kwargs for one mocks group: every local binding is the
@@ -90,6 +103,10 @@ pub(super) fn render(
     for spec in &registry.own.actions {
         let artifact = render_exposed_action(generator, &node_name, &node_tag, spec)?;
         generator.push_section(artifact);
+    }
+
+    for slot in &registry.own.devices {
+        render_commands(generator, slot)?;
     }
 
     let node_dir = match generator.node_tree {
@@ -303,6 +320,52 @@ class Subscription:
             target_expr: target,
         },
     ))
+}
+
+// ---------------------------------------------------------------------------
+// commands of a contract that the node implements
+// ---------------------------------------------------------------------------
+
+fn render_commands(generator: &mut PythonGenerator, slot: &DeviceSlot) -> Result<()> {
+    let link_id = slot.origin.link_id.as_str();
+    for topic in &slot.commands {
+        let topic_name = topic.name.as_str();
+        let mut builder = PythonCodeBuilder::new();
+        builder.add_import("import peppylib");
+        builder.add_import("import peppylib.testing");
+        builder.add_import(&production_import_line(
+            &production_module_path("consumed_topics", &[link_id, topic_name]),
+            "_production",
+        ));
+        builder.line("Message = _production.Message");
+        builder.blank_line();
+        emit_command_publisher(
+            generator,
+            &mut builder,
+            &mut HashSet::new(),
+            &CommandPublisher {
+                class: "Publisher".to_string(),
+                serialize_fn: "_serialize_message".to_string(),
+                message: "_production.Message".to_string(),
+                schema_key: device_schema_key(&slot.origin, topic),
+                topic,
+            },
+        )?;
+        let doc = format!(
+            "Typed commands to the node on `{topic_name}`: a mocked writer sends them, \
+             which `Harness.devices` links to the node."
+        );
+        generator.push_section(InterfaceArtifact {
+            module_path: vec![
+                "consumed_topics".to_string(),
+                link_id.to_string(),
+                topic_name.to_string(),
+            ],
+            kind: InterfaceKind::Fixture,
+            code_output: format!("\"\"\"{doc}\"\"\"\n\n{}", builder.build()),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -991,6 +1054,29 @@ Mocks = peppylib.testing.Mocks
         &emitted_attrs,
     );
 
+    let device_slots: Vec<(String, &str)> = registry
+        .own
+        .devices
+        .iter()
+        .map(|slot| {
+            let link_id = slot.origin.link_id.as_str();
+            (sanitize_python_module_name(link_id), link_id)
+        })
+        .collect();
+    let takes_commands = !device_slots.is_empty();
+    if takes_commands {
+        let attrs: Vec<String> = device_slots.iter().map(|(attr, _)| attr.clone()).collect();
+        emit_namespace_class(
+            &mut builder,
+            "Devices",
+            "The contracts whose commands the node takes, one attribute per \
+             implementation slot. `writer_as` links a mocked writer once the node's \
+             `setup` returned; the `Publisher` of a topic under \
+             `fixtures.consumed_topics` sends the commands of that writer.",
+            &attrs,
+        );
+    }
+
     builder.block("class Harness:", |builder| {
         builder.docstring(
             "Generated test harness: ephemeral router + started mocks + seeded \
@@ -1000,7 +1086,9 @@ Mocks = peppylib.testing.Mocks
         );
         builder.blank_line();
         builder.py(r#"
-def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+def __init__(
+    self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+) -> None:
     self._core = core
     #: Every started mock, one attribute-group per namespace.
     self.mocks = mocks
@@ -1018,6 +1106,9 @@ def __init__(self, core, mocks, emitted, clock, session, router, instance_id) ->
     self._router = router
     #: The node-under-test's instance id.
     self.instance_id = instance_id
+    #: The node as the device of mocked writers, or `None` for a node that
+    #: takes no commands.
+    self.devices = devices
 
 @property
 def node_runner(self):
@@ -1045,6 +1136,7 @@ async def shutdown(self) -> None:
         if clock is not None:
             await clock.close()
         self.emitted = None
+        self.devices = None
         self.session = None
         mocks = self.mocks
         self.mocks = None
@@ -1225,6 +1317,15 @@ if parameters is not None:
                         "router=router,",
                         "instance_id=instance_id,",
                     ]);
+                    if takes_commands {
+                        let devices: Vec<String> = device_slots
+                            .iter()
+                            .map(|(attr, link_id)| {
+                                format!("{attr}=await core.device(session, {link_id:?})")
+                            })
+                            .collect();
+                        builder.line(&format!("devices=Devices({}),", devices.join(", ")));
+                    }
                 });
                 builder.line(")");
             });
@@ -1257,7 +1358,8 @@ fn default_instance_count(cardinality: Cardinality) -> usize {
 
 /// Starts one mock per instance id of a dependency or observer set slot:
 /// the ids come from the `ids_kwarg` override when given, else `count_kwarg`
-/// of them are generated. Returns the local holding the ids, which the
+/// of them are generated. `after_start` runs after each start, when `{local}`
+/// ends with the started mock. Returns the local holding the ids, which the
 /// slot's seeding iterates.
 fn push_instance_set_mock_starts(
     parts: &mut HarnessParts,
@@ -1265,6 +1367,7 @@ fn push_instance_set_mock_starts(
     local: &str,
     count_kwarg: &str,
     ids_kwarg: &str,
+    after_start: Option<&str>,
 ) -> String {
     let ids_local = format!("{local}_member_ids");
     parts.mock_starts.push(format!(
@@ -1278,6 +1381,9 @@ fn push_instance_set_mock_starts(
     parts.mock_starts.push(format!(
         "    {local}.append(await {alias}.Mock.start(router, member_instance_id))"
     ));
+    if let Some(statement) = after_start {
+        parts.mock_starts.push(format!("    {statement}"));
+    }
     ids_local
 }
 
@@ -1303,7 +1409,11 @@ fn render_pairing_harness_parts(
         spec.node_emits
             .iter()
             .map(|topic| {
-                publisher_readiness_lines(&pairing_target, &topic.name, Some((link_id, peer_expr)))
+                let peer = Addressee::Peer {
+                    link_id,
+                    peer: peer_expr,
+                };
+                publisher_readiness_lines(&pairing_target, &topic.name, Some(&peer))
             })
             .collect()
     };
@@ -1472,7 +1582,8 @@ fn render_observed_harness_parts(
                      classify sources by instance name."
                 ),
             });
-            let ids_local = push_instance_set_mock_starts(parts, alias, local, &kwarg, &ids_kwarg);
+            let ids_local =
+                push_instance_set_mock_starts(parts, alias, local, &kwarg, &ids_kwarg, None);
             parts
                 .seeding
                 .push(format!("for member_instance_id in {ids_local}:"));
@@ -1520,11 +1631,60 @@ fn render_dep_harness_parts(
         entries
     };
 
+    let written = spec
+        .commands
+        .as_ref()
+        .and_then(|commands| commands.written.as_ref());
+    // One PublisherReadiness entry per command that the node sends, per mock
+    // instance: the mock subscribes before the node exists.
+    let per_instance_commands = |instance_expr: &str| -> Vec<Vec<String>> {
+        let device = format!("{alias}.producer_ref_for({instance_expr})");
+        written
+            .iter()
+            .flat_map(|written| &written.topics)
+            .map(|topic| {
+                publisher_readiness_lines(&target, &topic.name, Some(&Addressee::Device(&device)))
+            })
+            .collect()
+    };
+    let guarded = |guard: &str, entries: Vec<Vec<String>>| -> Vec<Vec<String>> {
+        if entries.is_empty() {
+            return entries;
+        }
+        let mut block = vec![guard.to_string()];
+        block.extend(
+            entries
+                .into_iter()
+                .flatten()
+                .map(|line| format!("    {line}")),
+        );
+        vec![block]
+    };
+    // The node's slot is linked to each mock that the node writes to, as the
+    // daemon of the node does before its setup.
+    let link = |mock: &str| {
+        written.map(|written| {
+            let access = match written.access {
+                WriteAccess::WhileLinked => "WhileLinked",
+                WriteAccess::OnDemand => "OnDemand",
+            };
+            format!(
+                "await {mock}.device.link(peppylib.ProducerRef(\
+                 peppylib.testing.STANDALONE_CORE_NODE, instance_id), {link_id:?}, \
+                 peppylib.WriteAccess.{access})"
+            )
+        })
+    };
+
     match spec.cardinality {
         Cardinality::One => {
             parts
                 .mock_starts
                 .push(format!("{local} = await {alias}.Mock.start(router)"));
+            parts.mock_starts.extend(link(local));
+            parts
+                .publisher_readiness
+                .extend(per_instance_commands(&format!("{alias}.MOCK_INSTANCE_ID")));
             parts.seeding.push(format!(
                 "standalone = standalone.with_bound_producer({link_id:?}, \
                  {alias}.MOCK_CORE_NODE, {alias}.MOCK_INSTANCE_ID)"
@@ -1549,6 +1709,13 @@ fn render_dep_harness_parts(
             parts
                 .mock_starts
                 .push(format!("    {local} = await {alias}.Mock.start(router)"));
+            parts
+                .mock_starts
+                .extend(link(local).map(|statement| format!("    {statement}")));
+            parts.publisher_readiness.extend(guarded(
+                &format!("if not {kwarg}:"),
+                per_instance_commands(&format!("{alias}.MOCK_INSTANCE_ID")),
+            ));
             parts.seeding.push(format!("if {kwarg}:"));
             parts.seeding.push(format!(
                 "    standalone = standalone.with_vacant_producer_slot({link_id:?})"
@@ -1584,7 +1751,18 @@ fn render_dep_harness_parts(
                      classify producers by instance name."
                 ),
             });
-            let ids_local = push_instance_set_mock_starts(parts, alias, local, &kwarg, &ids_kwarg);
+            let ids_local = push_instance_set_mock_starts(
+                parts,
+                alias,
+                local,
+                &kwarg,
+                &ids_kwarg,
+                link(&format!("{local}[-1]")).as_deref(),
+            );
+            parts.publisher_readiness.extend(guarded(
+                &format!("for member_instance_id in {ids_local}:"),
+                per_instance_commands("member_instance_id"),
+            ));
             parts
                 .seeding
                 .push(format!("for member_instance_id in {ids_local}:"));

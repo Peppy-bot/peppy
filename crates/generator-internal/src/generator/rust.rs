@@ -16,6 +16,7 @@ mod services;
 mod topics;
 pub(crate) mod type_mapping;
 mod wire_words;
+mod write_access;
 
 pub(crate) use parameters::join_parameter_path;
 pub(crate) use parameters::{generate_parameters_struct, validate_parameter_schema};
@@ -32,9 +33,9 @@ pub(crate) fn name_released_honez_in_lockfile(node_dir: &Path) -> std::io::Resul
 }
 
 use super::types::{
-    CapnpSchema, ConsumedActionMessage, ContractOrigin, DependencyContext, InterfaceArtifact,
-    InterfaceKind, LanguageGenerator, PairTopicConsumerKind, member_failure_kinds,
-    non_empty_message_format, scoped_schema_key,
+    CapnpSchema, CommandSlot, ConsumedActionMessage, ContractOrigin, DependencyContext, DeviceSlot,
+    InterfaceArtifact, InterfaceKind, LanguageGenerator, PairTopicConsumerKind,
+    member_failure_kinds, non_empty_message_format, scoped_schema_key,
 };
 use crate::error::{Error, Result};
 use crate::generator::naming::{
@@ -1627,6 +1628,16 @@ impl LanguageGenerator for RustGenerator {
             observer,
             PairTopicConsumerKind::Observed(cardinality),
         )
+    }
+
+    fn add_device_slot(&mut self, slot: &DeviceSlot) -> Result<()> {
+        self.testgen.record_device_slot(slot);
+        write_access::add_device_slot(self, slot)
+    }
+
+    fn add_command_slot(&mut self, slot: &CommandSlot) -> Result<()> {
+        self.testgen.record_command_slot(slot);
+        write_access::add_command_slot(self, slot)
     }
 
     fn add_consumed_action(

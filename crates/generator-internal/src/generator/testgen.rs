@@ -18,7 +18,8 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 
 use super::types::{
-    ConsumedActionMessage, ContractOrigin, DependencyContext, PeerContext, non_empty_message_format,
+    CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DependencyContext,
+    DeviceSlot, PeerContext, WrittenCommands, non_empty_message_format,
 };
 
 /// Core-node segment every mock publishes/serves under.
@@ -45,6 +46,7 @@ pub(crate) fn mock_instance_id(link_id: &str) -> String {
 /// names the two languages give cannot drift apart.
 const RESERVED_MEMBER_NAMES: &[&str] = &[
     "cls",
+    "device",
     "instance_id",
     "node_instance_id",
     "router",
@@ -172,6 +174,18 @@ pub(crate) struct DepLinkSpec {
     pub topics: Vec<DepTopicSpec>,
     pub services: Vec<DepServiceSpec>,
     pub actions: Vec<DepActionSpec>,
+    /// The consumer-emitted topics of a contract slot, whose mock is a device.
+    pub commands: Option<CommandsSpec>,
+}
+
+/// The commands of a mocked device: those that the node sends it, and those
+/// that the node reads and the test sends as another writer.
+#[derive(Debug, Clone)]
+pub(crate) struct CommandsSpec {
+    pub contract_name: String,
+    pub contract_tag: String,
+    pub written: Option<WrittenCommands>,
+    pub read: Vec<CommandTopic>,
 }
 
 /// One pairing-slot topic (either direction).
@@ -259,6 +273,8 @@ pub(crate) struct OwnSurfaceSpec {
     pub emitted: Vec<EmittedSpec>,
     pub services: Vec<ExposedServiceSpec>,
     pub actions: Vec<ExposedActionSpec>,
+    /// The contracts whose commands the node takes from the test.
+    pub devices: Vec<DeviceSlot>,
 }
 
 /// Accumulates test-surface specs while the backend's `add_*` methods run;
@@ -309,6 +325,7 @@ impl TestGenRegistry {
                 topics: Vec::new(),
                 services: Vec::new(),
                 actions: Vec::new(),
+                commands: None,
             })
     }
 
@@ -419,6 +436,19 @@ impl TestGenRegistry {
         });
     }
 
+    pub(crate) fn record_device_slot(&mut self, slot: &DeviceSlot) {
+        self.own.devices.push(slot.clone());
+    }
+
+    pub(crate) fn record_command_slot(&mut self, slot: &CommandSlot) {
+        self.dep_entry(&slot.dependency).commands = Some(CommandsSpec {
+            contract_name: slot.dependency.producer_name.clone(),
+            contract_tag: slot.dependency.producer_tag.clone(),
+            written: slot.written.clone(),
+            read: slot.read.clone(),
+        });
+    }
+
     pub(crate) fn record_exposed_service(
         &mut self,
         service: &NativeExposedService,
@@ -475,6 +505,7 @@ impl TestGenRegistry {
                 }],
                 services: Vec::new(),
                 actions: Vec::new(),
+                commands: None,
             },
         );
         registry.own.emitted.push(EmittedSpec {

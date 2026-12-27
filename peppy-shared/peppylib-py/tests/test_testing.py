@@ -496,7 +496,11 @@ async def test_harness_core_shutdown_raises_the_failure_that_ended_the_node():
         raise RuntimeError("setup boom")
 
     for ran, error in [(setup, "the ticks ended"), (failing_setup, "setup boom")]:
-        harness = HarnessCore(_NodeThatTheRuntimeEnded(), asyncio.create_task(ran()))
+        harness = HarnessCore(
+            _NodeThatTheRuntimeEnded(),
+            asyncio.create_task(ran()),
+            peppy_testing._SetupSignal(),
+        )
         with pytest.raises(RuntimeError, match=error):
             await harness.shutdown()
 

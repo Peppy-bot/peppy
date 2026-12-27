@@ -252,6 +252,41 @@ impl PyTopicMessenger {
         })
     }
 
+    /// Waits until a subscriber of what this identity, a consumer of
+    /// `contract`, emits on `as_topic_name` to `device` is visible. Answers
+    /// whether one was within `timeout_secs`.
+    #[staticmethod]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are the parameters of the Python method"
+    )]
+    fn wait_for_device_subscriber<'py>(
+        py: Python<'py>,
+        messenger: &PyMessengerHandle,
+        as_core_node: String,
+        as_instance_id: String,
+        contract: PySenderTarget,
+        as_topic_name: String,
+        device: PyProducerRef,
+        timeout_secs: f64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let timeout = duration_from_secs_f64("timeout_secs", timeout_secs)?;
+        let handle = messenger.inner.clone();
+        crate::py_future::future_into_py(py, async move {
+            TopicMessenger::wait_for_device_subscriber(
+                &handle,
+                &as_core_node,
+                &as_instance_id,
+                contract.into_inner(),
+                &as_topic_name,
+                device.as_inner(),
+                timeout,
+            )
+            .await
+            .map_err(to_py_err)
+        })
+    }
+
     /// Declares a pairing publisher from the mock's slot `link_id` to `peer`
     /// (the node under test, on its slot): the wire shape a pairing emission
     /// has, for a mock playing the other end of a pair.

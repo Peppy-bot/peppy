@@ -9,6 +9,7 @@ pub mod exposed_services;
 pub mod consumed_actions;
 pub mod consumed_services;
 pub mod paired_topics;
+pub mod write_access;
 
 // Test-only surfaces, compiled only under the `testing` feature (enabled
 // from the node's dev-dependencies; never in production builds).
@@ -23,7 +24,11 @@ pub use peppylib::messaging::{
     PeerMember, ProducerRef,
 };
 pub use peppylib::runtime::{
-    EndpointBinding, NodeBuilder, NodeRunner, PeerPublisher, StandaloneConfig,
+    EndpointBinding, GrantedPublisher, LinkedPublisher, NodeBuilder, NodeRunner, PeerPublisher,
+    StandaloneConfig,
+};
+pub use peppylib::write_access::{
+    Turn, TurnPermit, WriteAccess, WriteGrant, WriterRef, WriterWatch,
 };
 pub use peppylib::{
     MessengerHandle, PeppyError as Error, PeppyResult as Result, ServiceMessenger,

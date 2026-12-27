@@ -1,3 +1,5 @@
+#[path = "support/command_fixtures.rs"]
+mod command_fixtures;
 #[path = "support/daemon_target_fixtures.rs"]
 mod daemon_target_fixtures;
 #[path = "helpers.rs"]
@@ -35,3 +37,5 @@ mod topics_communication;
 mod topics_implements;
 #[path = "python/wire_compat.rs"]
 mod wire_compat;
+#[path = "python/write_access.rs"]
+mod write_access;

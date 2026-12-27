@@ -218,9 +218,11 @@ impl LinkedPublisher {
     /// Publishes `payload` to `device`, one of the devices of the slot. Refused
     /// with [`Error::NoWriteAccess`] while the link to it has no turn: before
     /// the daemon made it, while the device does not run, and after an operator
-    /// freed the device.
+    /// freed the device. The first publish to a device waits for the answer of
+    /// its daemon.
     pub async fn publish(&self, device: &ProducerRef, payload: Payload) -> Result<()> {
         let writer = self.writer_to(device).await?;
+        writer.wait_asked().await;
         let turn = writer
             .linked_turn()
             .ok_or_else(|| no_write_access(writer.endpoint()))?;
@@ -366,22 +368,21 @@ impl WrittenSubscription {
             .follows
             .iter()
             .position(|follow| follow.endpoint().device == *device);
-        let at = match known {
-            Some(at) => at,
-            None => {
-                let endpoint = WriteEndpoint {
-                    device: device.clone(),
-                    contract: self.contract.clone(),
-                };
-                match self.hub.follow(&endpoint).await {
-                    Ok(follow) => self.follows.push(follow),
-                    Err(error) => {
-                        tracing::warn!("dropped a command to {endpoint}: {error}");
-                        return false;
-                    }
+        let at = if let Some(at) = known {
+            at
+        } else {
+            let endpoint = WriteEndpoint {
+                device: device.clone(),
+                contract: self.contract.clone(),
+            };
+            match self.hub.follow(&endpoint).await {
+                Ok(follow) => self.follows.push(follow),
+                Err(error) => {
+                    tracing::warn!("dropped a command to {endpoint}: {error}");
+                    return false;
                 }
-                self.follows.len() - 1
             }
+            self.follows.len() - 1
         };
         self.follows[at].takes(turn).await
     }

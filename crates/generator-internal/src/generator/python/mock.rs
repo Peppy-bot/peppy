@@ -14,9 +14,9 @@
 
 use super::super::naming::{claim_sanitized_name, to_camel_case};
 use super::super::testgen::{
-    DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE, MOCK_PEER_LINK_ID,
-    MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec, PairingLinkSpec, TargetSpec,
-    TestGenRegistry, dep_member_name, mock_instance_id, reserved_member_owners,
+    CommandsSpec, DepActionSpec, DepLinkSpec, DepServiceSpec, DepTopicSpec, MOCK_CORE_NODE,
+    MOCK_PEER_LINK_ID, MOCK_SOURCE_LINK_ID, ObservedLinkSpec, PairTopicSpec, PairingLinkSpec,
+    TargetSpec, TestGenRegistry, dep_member_name, mock_instance_id, reserved_member_owners,
     unreserved_member_name,
 };
 use super::code_builder::{PythonCodeBuilder, emit_format_as_dataclass};
@@ -25,9 +25,10 @@ use super::scaffold::sanitize_python_module_name;
 use super::serialization;
 use super::topics::{emit_capnp_loader_fn, emit_capnp_preamble};
 use super::type_mapping::{qos_profile_python, retention_python};
+use super::write_access::consumer_schema_key;
 use super::{PythonGenerator, PythonSchemaInfo};
 use crate::error::Result;
-use crate::generator::types::{InterfaceArtifact, InterfaceKind};
+use crate::generator::types::{CommandTopic, InterfaceArtifact, InterfaceKind};
 use config::node::MessageFormat;
 use std::collections::{HashMap, HashSet};
 
@@ -353,6 +354,17 @@ def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
             attr,
         )?);
     }
+    if let Some(commands) = &spec.commands {
+        render_device(
+            generator,
+            &mut builder,
+            &mut loaders,
+            link_id,
+            commands,
+            &mut owners,
+            &mut members,
+        )?;
+    }
 
     let doc = format!(
         "Mock producer for the `{link_id}` dependency slot: plays the dependency over \
@@ -380,6 +392,252 @@ def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
     let module_doc =
         format!("Mock producer for the `{link_id}` dependency slot (generated; see `Mock`).");
     Ok(format!("\"\"\"{module_doc}\"\"\"\n\n{}", builder.build()))
+}
+
+/// Makes the mock of a contract slot with consumer-emitted topics a device:
+/// its `device`, a subscription to each command that the node sends, and a
+/// publisher class for each command that the node reads, which the test
+/// declares for a mocked writer.
+fn render_device(
+    generator: &mut PythonGenerator,
+    builder: &mut PythonCodeBuilder,
+    loaders: &mut HashSet<String>,
+    link_id: &str,
+    spec: &CommandsSpec,
+    owners: &mut HashMap<String, String>,
+    members: &mut Vec<MockMember>,
+) -> Result<()> {
+    members.push(MockMember {
+        attr: "device".to_string(),
+        construct: format!(
+            "device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, \
+             instance_id, {:?}, {:?})",
+            spec.contract_name, spec.contract_tag
+        ),
+        action_stop: Some("self.device.stop()".to_string()),
+        service_close: None,
+    });
+    let mut read_attrs: HashMap<&str, String> = HashMap::new();
+    for topic in &spec.read {
+        let attr = claim_member_name(link_id, &topic.name, owners)?;
+        let production = production_module_path("consumed_topics", &[link_id, topic.name.as_str()]);
+        let alias = format!("_{attr}");
+        builder.add_import(&production_import_line(&production, &alias));
+        let camel = to_camel_case(&attr);
+        builder.line(&format!("{camel}Message = {alias}.Message"));
+        builder.blank_line();
+        emit_command_publisher(
+            generator,
+            builder,
+            loaders,
+            &CommandPublisher {
+                class: format!("{camel}Publisher"),
+                serialize_fn: format!("_serialize_{attr}_message"),
+                message: format!("{alias}.Message"),
+                schema_key: consumer_schema_key(link_id, topic),
+                topic,
+            },
+        )?;
+        read_attrs.insert(&topic.name, attr);
+    }
+    for topic in spec.written.iter().flat_map(|written| &written.topics) {
+        let read_attr = read_attrs.get(topic.name.as_str());
+        let attr = match read_attr {
+            Some(attr) => attr.clone(),
+            None => claim_member_name(link_id, &topic.name, owners)?,
+        };
+        members.push(render_command_subscription(
+            generator,
+            builder,
+            loaders,
+            link_id,
+            topic,
+            attr,
+            read_attr.is_some(),
+        )?);
+    }
+    Ok(())
+}
+
+/// The subscription of a mocked device to one command that the node sends.
+/// `message_defined` when the publisher of the same command already brought its
+/// message class.
+fn render_command_subscription(
+    generator: &mut PythonGenerator,
+    builder: &mut PythonCodeBuilder,
+    loaders: &mut HashSet<String>,
+    link_id: &str,
+    topic: &CommandTopic,
+    attr: String,
+    message_defined: bool,
+) -> Result<MockMember> {
+    let topic_name = topic.name.as_str();
+    let camel = to_camel_case(&attr);
+    let message_class = format!("{camel}Message");
+    let deserialize_fn = format!("_deserialize_{attr}_message");
+    let schema_key = consumer_schema_key(link_id, topic);
+    if message_defined {
+        emit_value_deserializer(
+            generator,
+            builder,
+            loaders,
+            &deserialize_fn,
+            &schema_key,
+            &topic.message_format,
+            &format!("_{attr}.Message"),
+        )?;
+    } else {
+        emit_local_message_with_deserializer(
+            generator,
+            builder,
+            loaders,
+            &schema_key,
+            &topic.message_format,
+            &message_class,
+            &deserialize_fn,
+        )?;
+    }
+    builder.add_import("from typing import Optional, Tuple");
+
+    let qos = qos_profile_python(&topic.qos_profile);
+    builder.block(&format!("class {camel}Subscription:"), |builder| {
+        builder.multiline_docstring(
+            &format!("Every command that the node sends to this mock on `{topic_name}`."),
+            [
+                "It keeps the newest commands the test has not read, up to the queue size of",
+                "the topic's QoS tier, and its unread commands never hold up the other",
+                "messages to the mock's session.",
+            ],
+        );
+        builder.blank_line();
+        builder.py(r"
+def __init__(self, inner) -> None:
+    self._inner = inner
+");
+        builder.blank_line();
+        builder.line("@classmethod");
+        builder.block("async def _open(cls, device):", |builder| {
+            builder.line(&format!(
+                "return cls(await device.commands({topic_name:?}, {qos}))"
+            ));
+        });
+        builder.blank_line();
+        builder.block(
+            &format!("async def next(self) -> Optional[Tuple[int, {message_class}]]:"),
+            |builder| {
+                builder.docstring(
+                    "Awaits the node's next command, with the turn that it was sent under: \
+                     `device.turn()` is the one that the mock takes commands of now. `None` \
+                     once the mock's session closes.",
+                );
+                builder.py(r"
+item = await self._inner.on_next_message()
+if item is None:
+    return None
+turn, message = item
+");
+                builder.line(&format!("return turn, {deserialize_fn}(message.payload)"));
+            },
+        );
+    });
+    builder.blank_line();
+
+    Ok(MockMember {
+        construct: format!("{attr} = await {camel}Subscription._open(device)"),
+        attr,
+        action_stop: None,
+        service_close: None,
+    })
+}
+
+/// The names of a generated publisher of one command, and what it serializes.
+pub(super) struct CommandPublisher<'a> {
+    pub class: String,
+    pub serialize_fn: String,
+    /// The message class in scope.
+    pub message: String,
+    pub schema_key: String,
+    pub topic: &'a CommandTopic,
+}
+
+/// The typed publisher of a command that a mocked writer sends.
+pub(super) fn emit_command_publisher(
+    generator: &mut PythonGenerator,
+    builder: &mut PythonCodeBuilder,
+    loaders: &mut HashSet<String>,
+    publisher: &CommandPublisher<'_>,
+) -> Result<()> {
+    let CommandPublisher {
+        class,
+        serialize_fn,
+        message,
+        schema_key,
+        topic,
+    } = publisher;
+    emit_value_serializer(
+        generator,
+        builder,
+        loaders,
+        serialize_fn,
+        schema_key,
+        &topic.message_format,
+        message,
+    )?;
+    let topic_name = topic.name.as_str();
+    let qos = qos_profile_python(&topic.qos_profile);
+    builder.block(&format!("class {class}:"), |builder| {
+        builder.docstring(&format!(
+            "The commands of one mocked writer on `{topic_name}`."
+        ));
+        builder.blank_line();
+        builder.py(r"
+def __init__(self, core) -> None:
+    self._core = core
+");
+        builder.blank_line();
+        builder.line("@classmethod");
+        builder.block(
+            &format!("async def declare(cls, writer: peppylib.testing.MockWriter) -> \"{class}\":"),
+            |builder| {
+                builder.docstring(
+                    "Declares the publisher of `writer`, which `HarnessDevice.writer_as` links \
+                     to the device.",
+                );
+                builder.line(&format!(
+                    "return cls(await writer.publisher({topic_name:?}, {qos}))"
+                ));
+            },
+        );
+        builder.blank_line();
+        builder.block(
+            &format!("async def publish(self, message: {message}) -> None:"),
+            |builder| {
+                builder.docstring(
+                    "Publishes one command under the turn that the writer has now, or under \
+                     none while it has none. The first publish waits for the subscription of \
+                     the device.",
+                );
+                builder.line(&format!(
+                    "await self._core.publish({serialize_fn}(message))"
+                ));
+            },
+        );
+        builder.blank_line();
+        builder.block(
+            &format!("async def publish_in_turn(self, turn: int, message: {message}) -> None:"),
+            |builder| {
+                builder.docstring(
+                    "Publishes one command under `turn`, which may have ended: a late command \
+                     that the device must drop.",
+                );
+                builder.line(&format!(
+                    "await self._core.publish_in_turn(turn, {serialize_fn}(message))"
+                ));
+            },
+        );
+    });
+    builder.blank_line();
+    Ok(())
 }
 
 fn render_dep_topic(

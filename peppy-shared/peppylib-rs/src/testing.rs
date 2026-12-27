@@ -50,7 +50,7 @@ use tracing::warn;
 // the literal (see [`crate::runtime::processor::STANDALONE_CORE_NODE`]).
 pub use crate::runtime::STANDALONE_CORE_NODE;
 use config::runtime::{ClockDomainId, ClockIncarnation};
-pub use write_access::{MockCommandPublisher, MockDevice, MockWriter, WriteDaemon};
+pub use write_access::{HarnessCommands, HarnessDevice, MockCommandPublisher, MockWriter};
 
 /// How long readiness waits (subscriber matching, service/action reachability)
 /// and a tick's delivery to the instance's clock may take before failing
@@ -1359,6 +1359,8 @@ pub struct HarnessCore {
     node_runner: Arc<NodeRunner>,
     cancellation_token: CancellationToken,
     setup_task: Option<TaskHandle<Result<()>>>,
+    /// Whether `setup` returned well, for the devices of the node.
+    set_up: tokio::sync::watch::Receiver<bool>,
 }
 
 impl HarnessCore {
@@ -1440,12 +1442,15 @@ impl HarnessCore {
 
         // Setup ends with the same check production runs: every endpoint the
         // manifest declares was announced, and nothing can be announced after.
+        let (setup_returned, set_up) = tokio::sync::watch::channel(false);
         let setup_future = setup(params, Arc::clone(&node_runner));
         let setup_task = spawn({
             let node_runner = Arc::clone(&node_runner);
             async move {
                 setup_future.await?;
-                node_runner.seal_endpoints().map(drop)
+                node_runner.seal_endpoints()?;
+                setup_returned.send_replace(true);
+                Ok(())
             }
         });
 
@@ -1453,7 +1458,14 @@ impl HarnessCore {
             node_runner,
             cancellation_token,
             setup_task: Some(setup_task),
+            set_up,
         })
+    }
+
+    /// The contract that the node implements at `link_id`, as the device of the
+    /// writers that a test links to it. `session` is one of the harness.
+    pub async fn device(&self, session: &MessengerHandle, link_id: &str) -> Result<HarnessDevice> {
+        HarnessDevice::of_node(session, &self.node_runner, link_id, self.set_up.clone()).await
     }
 
     /// The running node, for registering observation subscriptions or calling

@@ -377,7 +377,7 @@ impl TopicMessenger {
     /// Whether a subscriber of what this node, a consumer of `contract`, emits
     /// on `as_topic_name` to `device` is visible, within `timeout`.
     #[cfg(feature = "testing")]
-    pub(crate) async fn wait_for_device_subscriber(
+    pub async fn wait_for_device_subscriber(
         messenger: &MessengerHandle,
         as_core_node: &str,
         as_instance_id: &str,

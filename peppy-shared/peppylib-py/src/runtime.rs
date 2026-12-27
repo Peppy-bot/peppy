@@ -935,6 +935,10 @@ pub struct PyNodeRunner {
 }
 
 impl PyNodeRunner {
+    pub(crate) fn shared(&self) -> Arc<NodeRunner> {
+        Arc::clone(&self.inner)
+    }
+
     fn new(node_runner: Arc<NodeRunner>) -> Self {
         Self::with_event_loop_slot(node_runner, Arc::new(Mutex::new(None)))
     }
@@ -1414,6 +1418,118 @@ impl PyNodeRunner {
             Ok(crate::messaging::PyPeerSubscription {
                 inner: Arc::new(tokio::sync::Mutex::new(subscription)),
             })
+        })
+    }
+
+    /// The contract that this node implements at `link_id`, for one with
+    /// topics that its consumers emit. Raises `ValueError` if the manifest
+    /// declares no such slot. Spliced by the generated
+    /// `peppygen.write_access.<link_id>` functions of an implementation slot.
+    fn device_endpoint(&self, link_id: &str) -> PyResult<crate::messaging::PyDeviceEndpoint> {
+        self.inner
+            .device_endpoint(link_id)
+            .map(|inner| crate::messaging::PyDeviceEndpoint { inner })
+            .map_err(crate::messaging::to_py_err)
+    }
+
+    /// Subscribes to one consumer-emitted topic of the contract that this
+    /// node implements at `link_id`. The subscription yields
+    /// `(turn, message)` tuples, of the writer that has the turn alone.
+    fn subscribe_commands<'py>(
+        &self,
+        py: Python<'py>,
+        link_id: String,
+        topic: String,
+        qos: crate::config::PyQoSProfile,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            peppylib::runtime::subscribe_commands(&node_runner, &link_id, &topic, qos.into())
+                .await
+                .map(crate::messaging::PyCommandSubscription::from)
+                .map_err(crate::messaging::to_py_err)
+        })
+    }
+
+    /// Subscribes to what the devices bound to the contract slot at `link_id`
+    /// are commanded on one topic. The subscription yields `(device, message)`
+    /// tuples, of the writer that has the turn on each device alone.
+    fn subscribe_written<'py>(
+        &self,
+        py: Python<'py>,
+        link_id: String,
+        topic: String,
+        qos: crate::config::PyQoSProfile,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            peppylib::runtime::subscribe_written(&node_runner, &link_id, &topic, qos.into())
+                .await
+                .map(crate::messaging::PyWrittenSubscription::from)
+                .map_err(crate::messaging::to_py_err)
+        })
+    }
+
+    /// Declares the publisher of one topic of the `on_demand` writer slot at
+    /// `link_id`.
+    fn declare_granted_publisher(
+        &self,
+        link_id: &str,
+        topic: &str,
+        qos: crate::config::PyQoSProfile,
+    ) -> PyResult<crate::messaging::PyGrantedPublisher> {
+        peppylib::runtime::declare_granted_publisher(&self.inner, link_id, topic, qos.into())
+            .map(crate::messaging::PyGrantedPublisher::from)
+            .map_err(crate::messaging::to_py_err)
+    }
+
+    /// Declares the publisher of one topic of the `while_linked` writer slot
+    /// at `link_id`.
+    fn declare_linked_publisher(
+        &self,
+        link_id: &str,
+        topic: &str,
+        qos: crate::config::PyQoSProfile,
+    ) -> PyResult<crate::messaging::PyLinkedPublisher> {
+        peppylib::runtime::declare_linked_publisher(&self.inner, link_id, topic, qos.into())
+            .map(crate::messaging::PyLinkedPublisher::from)
+            .map_err(crate::messaging::to_py_err)
+    }
+
+    /// The writer slot at `link_id` on `device`, one of the devices the slot
+    /// is bound to. Raises `ValueError` for any other device.
+    fn endpoint_writer<'py>(
+        &self,
+        py: Python<'py>,
+        link_id: String,
+        device: PyProducerRef,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            node_runner
+                .endpoint_writer(&link_id, device.as_inner())
+                .await
+                .map(|inner| crate::messaging::PyEndpointWriter { inner })
+                .map_err(crate::messaging::to_py_err)
+        })
+    }
+
+    /// Who writes to `device`, one of the devices that the contract slot at
+    /// `link_id` is bound to, and every change of it. Raises
+    /// `ConnectionError` when the daemon of the device does not answer.
+    fn watch_writer<'py>(
+        &self,
+        py: Python<'py>,
+        link_id: String,
+        device: PyProducerRef,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let node_runner = Arc::clone(&self.inner);
+        crate::py_future::future_into_py(py, async move {
+            node_runner
+                .watch_writer(&link_id, device.as_inner())
+                .await
+                .map(crate::messaging::PyWriterWatch::from)
+                .map_err(crate::messaging::to_py_err)
         })
     }
 

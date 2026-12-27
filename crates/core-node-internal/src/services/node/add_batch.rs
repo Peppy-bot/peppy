@@ -177,7 +177,14 @@ pub(crate) async fn run_pinned_add(
         }
     };
 
-    execute_pinned_batch(nodes, doc_pins_json5, goal, action_context, announcer).await
+    Box::pin(execute_pinned_batch(
+        nodes,
+        doc_pins_json5,
+        goal,
+        action_context,
+        announcer,
+    ))
+    .await
 }
 
 /// Adds a materialized pin set to the stack in dependency order.

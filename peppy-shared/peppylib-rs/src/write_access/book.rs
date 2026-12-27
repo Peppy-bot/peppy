@@ -144,8 +144,7 @@ impl WriteBook {
 
     pub(super) fn links(&self, endpoint: &WriteEndpoint) -> Vec<Link> {
         self.get(endpoint)
-            .map(|entry| entry.links.clone())
-            .unwrap_or_default()
+            .map_or_default(|entry| entry.links.clone())
     }
 
     pub(super) fn is_linked(&self, endpoint: &WriteEndpoint, writer: &WriterRef) -> bool {

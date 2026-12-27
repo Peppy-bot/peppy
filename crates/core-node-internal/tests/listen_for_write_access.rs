@@ -189,10 +189,13 @@ impl Process {
     }
 }
 
+/// A turn that the daemon gave a base, with its writer, or the end of one.
+type GivenTurn = Option<(TurnId, String)>;
+
 /// The base: it takes each writer that [`Self::exclude`] does not name, and
 /// records each turn that the daemon gives it.
 struct Base {
-    turns: Arc<Mutex<Vec<Option<(TurnId, String)>>>>,
+    turns: Arc<Mutex<Vec<GivenTurn>>>,
     excluded: Arc<Mutex<Option<String>>>,
     _mocks: (Process, Mock, Mock),
 }
@@ -947,7 +950,7 @@ async fn a_node_frees_no_device() {
         },
     )
     .await;
-    assert!(refused.is_err());
+    refused.unwrap_err();
 }
 
 /// A live change of the devices of a running writer: a gained device takes its

@@ -167,10 +167,6 @@ pub(crate) async fn answer_free(
 
 /// The daemon of a device asks whether a writer of this daemon still runs and
 /// is linked to it.
-#[expect(
-    clippy::unused_async,
-    reason = "every write access service has an async answer"
-)]
 pub(crate) async fn answer_writer_linked(
     context: ServiceRequestContext,
     access: Arc<WriteAccessCoordinator>,

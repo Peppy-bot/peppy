@@ -6800,7 +6800,9 @@ class Emitted:
 class Harness:
     """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
 
-    def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
         self._core = core
         #: Every started mock, one attribute-group per namespace.
         self.mocks = mocks
@@ -6818,6 +6820,9 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
+        #: The node as the device of mocked writers, or `None` for a node that
+        #: takes no commands.
+        self.devices = devices
 
     @property
     def node_runner(self):
@@ -6845,6 +6850,7 @@ class Harness:
             if clock is not None:
                 await clock.close()
             self.emitted = None
+            self.devices = None
             self.session = None
             mocks = self.mocks
             self.mocks = None
@@ -7570,7 +7576,9 @@ class Emitted:
 class Harness:
     """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
 
-    def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
         self._core = core
         #: Every started mock, one attribute-group per namespace.
         self.mocks = mocks
@@ -7588,6 +7596,9 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
+        #: The node as the device of mocked writers, or `None` for a node that
+        #: takes no commands.
+        self.devices = devices
 
     @property
     def node_runner(self):
@@ -7615,6 +7626,7 @@ class Harness:
             if clock is not None:
                 await clock.close()
             self.emitted = None
+            self.devices = None
             self.session = None
             mocks = self.mocks
             self.mocks = None
@@ -7783,7 +7795,9 @@ class Emitted:
 class Harness:
     """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
 
-    def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
         self._core = core
         #: Every started mock, one attribute-group per namespace.
         self.mocks = mocks
@@ -7801,6 +7815,9 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
+        #: The node as the device of mocked writers, or `None` for a node that
+        #: takes no commands.
+        self.devices = devices
 
     @property
     def node_runner(self):
@@ -7828,6 +7845,7 @@ class Harness:
             if clock is not None:
                 await clock.close()
             self.emitted = None
+            self.devices = None
             self.session = None
             mocks = self.mocks
             self.mocks = None
@@ -7989,7 +8007,9 @@ class Emitted:
 class Harness:
     """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
 
-    def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
         self._core = core
         #: Every started mock, one attribute-group per namespace.
         self.mocks = mocks
@@ -8007,6 +8027,9 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
+        #: The node as the device of mocked writers, or `None` for a node that
+        #: takes no commands.
+        self.devices = devices
 
     @property
     def node_runner(self):
@@ -8034,6 +8057,7 @@ class Harness:
             if clock is not None:
                 await clock.close()
             self.emitted = None
+            self.devices = None
             self.session = None
             mocks = self.mocks
             self.mocks = None
@@ -8719,7 +8743,9 @@ class Emitted:
 class Harness:
     """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
 
-    def __init__(self, core, mocks, emitted, clock, session, router, instance_id) -> None:
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
         self._core = core
         #: Every started mock, one attribute-group per namespace.
         self.mocks = mocks
@@ -8737,6 +8763,9 @@ class Harness:
         self._router = router
         #: The node-under-test's instance id.
         self.instance_id = instance_id
+        #: The node as the device of mocked writers, or `None` for a node that
+        #: takes no commands.
+        self.devices = devices
 
     @property
     def node_runner(self):
@@ -8764,6 +8793,7 @@ class Harness:
             if clock is not None:
                 await clock.close()
             self.emitted = None
+            self.devices = None
             self.session = None
             mocks = self.mocks
             self.mocks = None
@@ -8875,6 +8905,1433 @@ async def _start(setup, parameters, instance_id, node_dir, harness_clock) -> Har
             session=session,
             router=router,
             instance_id=instance_id,
+        )
+    except BaseException:
+        await router.shutdown()
+        raise
+
+================================================================
+ConsumedTopic :: drive/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _drive_link_v1_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "drive_link_v1_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class Message:
+    motion_epoch: int
+    twist: MessageTwist
+
+
+def _deserialize_payload(payload: bytes) -> Message:
+    with _drive_link_v1_drive_setpoints_message_capnp().DriveLinkV1DriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = MessageTwist(linear=linear_2, angular=angular_3)
+        return Message(motion_epoch=motion_epoch_0, twist=twist_4)
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "drive"
+QOS = peppylib.QoSProfile.SensorData
+
+class Subscription:
+    """A held subscription to the commands of the writer that has the turn on this node. A command of any other writer never surfaces. Each message comes with its turn, which can end before the command is applied, and then the command must have no effect: keep the turn with the command, and change what the command changes only while the permit of `turn.try_apply()` is held. `turn.is_active()` answers whether an applied command may still have an effect."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    async def next(self) -> Optional[Tuple[peppylib.Turn, Message]]:
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        turn, raw_message = item
+        message = _deserialize_payload(raw_message.payload)
+        return turn, message
+
+    def __aiter__(self) -> "Subscription":
+        return self
+
+    async def __anext__(self) -> Tuple[peppylib.Turn, Message]:
+        result = await self.next()
+        if result is None:
+            raise StopAsyncIteration
+        return result
+
+async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
+    """Subscribe to the commands that the consumers of the contract send to this node on this topic. Call this once, then loop on `Subscription.next`."""
+    return Subscription(await node_runner.subscribe_commands(LINK_ID, TOPIC_NAME, QOS))
+
+================================================================
+WriteAccess :: drive
+================================================================
+from typing import Callable, Optional
+import peppylib
+
+LINK_ID = "drive"
+
+def writer(node_runner: peppylib.NodeRunner) -> Optional[peppylib.WriterRef]:
+    """The writer whose commands this node takes now, or `None`."""
+    return node_runner.device_endpoint(LINK_ID).writer()
+
+def watch_writer(node_runner: peppylib.NodeRunner) -> peppylib.WriterWatch:
+    """The writer of this node and every change of it, "no writer" included."""
+    return node_runner.device_endpoint(LINK_ID).watch_writer()
+
+def admit_writers(
+    node_runner: peppylib.NodeRunner,
+    admit: Callable[[peppylib.WriterRef, peppylib.WriteAccess], Optional[str]],
+) -> None:
+    """Decides which writers this node takes, also while it has none.
+
+    `admit` answers `None` for a writer that is taken, or the reason that it is
+    refused with. It is asked when a writer is linked, not at each turn. Every
+    writer is taken until it is set, so set it during setup.
+    """
+    node_runner.device_endpoint(LINK_ID).admit_writers(admit)
+
+================================================================
+EmittedTopic :: driven_bases/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _on_next_driven_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_driven_bases_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "driven_bases"
+QOS = peppylib.QoSProfile.SensorData
+
+def build_message(motion_epoch: int, twist: MessageTwist) -> bytes:
+    capnp_msg = _on_next_driven_bases_drive_setpoints_message_capnp().OnNextDrivenBasesDriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = twist.linear
+    builder_0.angular = twist.angular
+    return capnp_msg.to_bytes()
+
+async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.GrantedPublisher:
+    """Declare the publisher of this topic. `publish(grant, payload)` sends a message under a grant, to the device of that grant: get one with `acquire` of this slot's `write_access` module. A grant that ended is refused."""
+    return node_runner.declare_granted_publisher(LINK_ID, TOPIC_NAME, QOS)
+
+================================================================
+WriteAccess :: driven_bases
+================================================================
+from typing import List
+import peppylib
+
+LINK_ID = "driven_bases"
+
+
+def bound_producers(node_runner: peppylib.NodeRunner) -> List[peppylib.ProducerRef]:
+    """The producer set currently bound to this module's slot, in plan order.
+
+    A join can grow the set and a removal shrink it, so call the accessor at the
+    point of use; a producer disconnecting never changes it. Every generated module
+    referencing this slot reads the same set.
+    This slot declares cardinality `zero_or_more`: the set may be empty, so
+    callers handle the empty case.
+    """
+    return node_runner.bound_producers("driven_bases")
+
+def bound_members(node_runner: peppylib.NodeRunner) -> List[peppylib.BoundMember]:
+    """The members of the set currently bound to this module's slot, in plan order.
+
+    Each member is a producer with the copy its instance belongs to, `None` for
+    one the launcher deploys outside any copy. The same set `bound_producers()`
+    answers by producer alone, read under the same rules; a node that groups
+    producers by copy reads this one.
+    This slot declares cardinality `zero_or_more`: the set may be empty, so
+    callers handle the empty case.
+    """
+    return node_runner.bound_members("driven_bases")
+
+
+async def acquire(
+    node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef
+) -> peppylib.WriteGrant:
+    """Asks for the exclusive write access to `device`, one of the devices bound to this slot.
+
+    The answer comes at once: the grant, or `peppylib.WriteAccessHeld` with the
+    writer that has it, or `peppylib.WriteAccessRefused` with another reason.
+
+    The access stays with this node until `release`, also while the node sends
+    nothing. The grant is an async context manager that releases it at the end
+    of the block. `WriteGrant.ended` answers when it ends without a release.
+    """
+    writer = await node_runner.endpoint_writer(LINK_ID, device)
+    return await writer.acquire()
+
+async def watch_writer(
+    node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef
+) -> peppylib.WriterWatch:
+    """Who writes to `device`, one of the devices bound to this slot, and every change of it,
+    "no writer" included.
+
+    Asks the daemon of the device first, and fails when that daemon does not
+    answer.
+    """
+    return await node_runner.watch_writer(LINK_ID, device)
+
+================================================================
+EmittedTopic :: driven_base/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _on_next_driven_base_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_driven_base_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "driven_base"
+QOS = peppylib.QoSProfile.SensorData
+
+def build_message(motion_epoch: int, twist: MessageTwist) -> bytes:
+    capnp_msg = _on_next_driven_base_drive_setpoints_message_capnp().OnNextDrivenBaseDriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = twist.linear
+    builder_0.angular = twist.angular
+    return capnp_msg.to_bytes()
+
+async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.LinkedPublisher:
+    """Declare the publisher of this topic. `publish(device, payload)` names the bound device that a message is for. It is refused while the link to that device has no turn, which `wait_linked` of this slot's `write_access` module waits for."""
+    return node_runner.declare_linked_publisher(LINK_ID, TOPIC_NAME, QOS)
+
+================================================================
+WriteAccess :: driven_base
+================================================================
+import peppylib
+
+LINK_ID = "driven_base"
+
+
+def bound_producer(node_runner: peppylib.NodeRunner) -> peppylib.ProducerRef:
+    """The producer bound to this module's slot.
+
+    The binding is fixed when the node starts (no live discovery; a
+    producer disconnecting never rebinds it) and shared by every
+    generated module referencing this slot. This slot declares
+    cardinality `one`: launch validation resolved exactly one producer,
+    so the accessor is singular and infallible.
+    """
+    return node_runner.bound_producer("driven_base")
+
+
+async def wait_linked(node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef) -> bool:
+    """Waits until this node has the write access to `device`, one of the devices bound to
+    this slot.
+
+    The access comes with the link, as soon as both nodes run, and stays until
+    one of them ends or an operator frees the device. Answers `False` when this
+    node shuts down first.
+    """
+    writer = await node_runner.endpoint_writer(LINK_ID, device)
+    return await writer.wait_linked()
+
+async def watch_writer(
+    node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef
+) -> peppylib.WriterWatch:
+    """Who writes to `device`, one of the devices bound to this slot, and every change of it,
+    "no writer" included.
+
+    Asks the daemon of the device first, and fails when that daemon does not
+    answer.
+    """
+    return await node_runner.watch_writer(LINK_ID, device)
+
+================================================================
+ConsumedTopic :: watched_base/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _on_next_watched_base_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_watched_base_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class Message:
+    motion_epoch: int
+    twist: MessageTwist
+
+
+def _deserialize_payload(payload: bytes) -> Message:
+    with _on_next_watched_base_drive_setpoints_message_capnp().OnNextWatchedBaseDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = MessageTwist(linear=linear_2, angular=angular_3)
+        return Message(motion_epoch=motion_epoch_0, twist=twist_4)
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "watched_base"
+QOS = peppylib.QoSProfile.SensorData
+
+
+def bound_producer(node_runner: peppylib.NodeRunner) -> Optional[peppylib.ProducerRef]:
+    """The producer bound to this module's slot, if any.
+
+    The binding is fixed when the node starts (no live discovery; a
+    producer disconnecting never rebinds it) and shared by every
+    generated module referencing this slot.
+    This slot declares cardinality `zero_or_one`: launch validation
+    resolved at most one producer, and nothing is bound wherever the
+    deployment wrote the slot vacant.
+    """
+    return node_runner.optional_bound_producer("watched_base")
+
+
+class Subscription:
+    """A held subscription to the commands that the devices bound to this slot take from their writers. A command of a writer without the turn never surfaces."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    async def next(self) -> Optional[Tuple[peppylib.ProducerRef, Message]]:
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        device, raw_message = item
+        message = _deserialize_payload(raw_message.payload)
+        return device, message
+
+    def __aiter__(self) -> "Subscription":
+        return self
+
+    async def __anext__(self) -> Tuple[peppylib.ProducerRef, Message]:
+        result = await self.next()
+        if result is None:
+            raise StopAsyncIteration
+        return result
+
+async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
+    """Subscribe to what the devices bound to this slot are commanded on this topic. This node only looks at the commands: it needs no write access, and it never holds up a writer."""
+    return Subscription(await node_runner.subscribe_written(LINK_ID, TOPIC_NAME, QOS))
+
+================================================================
+WriteAccess :: watched_base
+================================================================
+from typing import Optional
+import peppylib
+
+LINK_ID = "watched_base"
+
+
+def bound_producer(node_runner: peppylib.NodeRunner) -> Optional[peppylib.ProducerRef]:
+    """The producer bound to this module's slot, if any.
+
+    The binding is fixed when the node starts (no live discovery; a
+    producer disconnecting never rebinds it) and shared by every
+    generated module referencing this slot.
+    This slot declares cardinality `zero_or_one`: launch validation
+    resolved at most one producer, and nothing is bound wherever the
+    deployment wrote the slot vacant.
+    """
+    return node_runner.optional_bound_producer("watched_base")
+
+
+async def watch_writer(
+    node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef
+) -> peppylib.WriterWatch:
+    """Who writes to `device`, one of the devices bound to this slot, and every change of it,
+    "no writer" included.
+
+    Asks the daemon of the device first, and fails when that daemon does not
+    answer.
+    """
+    return await node_runner.watch_writer(LINK_ID, device)
+
+================================================================
+EmittedTopic :: shared_bases/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _on_next_shared_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_shared_bases_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "shared_bases"
+QOS = peppylib.QoSProfile.SensorData
+
+def build_message(motion_epoch: int, twist: MessageTwist) -> bytes:
+    capnp_msg = _on_next_shared_bases_drive_setpoints_message_capnp().OnNextSharedBasesDriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = twist.linear
+    builder_0.angular = twist.angular
+    return capnp_msg.to_bytes()
+
+async def declare_publisher(node_runner: peppylib.NodeRunner) -> peppylib.GrantedPublisher:
+    """Declare the publisher of this topic. `publish(grant, payload)` sends a message under a grant, to the device of that grant: get one with `acquire` of this slot's `write_access` module. A grant that ended is refused."""
+    return node_runner.declare_granted_publisher(LINK_ID, TOPIC_NAME, QOS)
+
+================================================================
+ConsumedTopic :: shared_bases/drive_setpoints
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import List
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _on_next_shared_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_shared_bases_drive_setpoints_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class Message:
+    motion_epoch: int
+    twist: MessageTwist
+
+
+def _deserialize_payload(payload: bytes) -> Message:
+    with _on_next_shared_bases_drive_setpoints_message_capnp().OnNextSharedBasesDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = MessageTwist(linear=linear_2, angular=angular_3)
+        return Message(motion_epoch=motion_epoch_0, twist=twist_4)
+TOPIC_NAME = "drive_setpoints"
+LINK_ID = "shared_bases"
+QOS = peppylib.QoSProfile.SensorData
+
+
+def bound_producers(node_runner: peppylib.NodeRunner) -> List[peppylib.ProducerRef]:
+    """The producer set currently bound to this module's slot, in plan order.
+
+    A join can grow the set and a removal shrink it, so call the accessor at the
+    point of use; a producer disconnecting never changes it. Every generated module
+    referencing this slot reads the same set.
+    This slot declares cardinality `one_or_more`: the set is never empty, so
+    `[0]` is always valid.
+    """
+    return node_runner.bound_producers("shared_bases")
+
+def bound_members(node_runner: peppylib.NodeRunner) -> List[peppylib.BoundMember]:
+    """The members of the set currently bound to this module's slot, in plan order.
+
+    Each member is a producer with the copy its instance belongs to, `None` for
+    one the launcher deploys outside any copy. The same set `bound_producers()`
+    answers by producer alone, read under the same rules; a node that groups
+    producers by copy reads this one.
+    This slot declares cardinality `one_or_more`: the set is never empty, so
+    `[0]` is always valid.
+    """
+    return node_runner.bound_members("shared_bases")
+
+
+class Subscription:
+    """A held subscription to the commands that the devices bound to this slot take from their writers. A command of a writer without the turn never surfaces. The subscription follows the set as a join grows it or a removal shrinks it."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    async def next(self) -> Optional[Tuple[peppylib.ProducerRef, Message]]:
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        device, raw_message = item
+        message = _deserialize_payload(raw_message.payload)
+        return device, message
+
+    def __aiter__(self) -> "Subscription":
+        return self
+
+    async def __anext__(self) -> Tuple[peppylib.ProducerRef, Message]:
+        result = await self.next()
+        if result is None:
+            raise StopAsyncIteration
+        return result
+
+async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
+    """Subscribe to what the devices bound to this slot are commanded on this topic. This node only looks at the commands: it needs no write access, and it never holds up a writer."""
+    return Subscription(await node_runner.subscribe_written(LINK_ID, TOPIC_NAME, QOS))
+
+================================================================
+ConsumedTopic :: shared_bases/drive_limits
+================================================================
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import List
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import types
+
+@lru_cache(maxsize=1)
+def _on_next_shared_bases_drive_limits_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_shared_bases_drive_limits_message.capnp"))
+
+@dataclass
+class MessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class Message:
+    motion_epoch: int
+    twist: MessageTwist
+
+
+def _deserialize_payload(payload: bytes) -> Message:
+    with _on_next_shared_bases_drive_limits_message_capnp().OnNextSharedBasesDriveLimitsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = MessageTwist(linear=linear_2, angular=angular_3)
+        return Message(motion_epoch=motion_epoch_0, twist=twist_4)
+TOPIC_NAME = "drive_limits"
+LINK_ID = "shared_bases"
+QOS = peppylib.QoSProfile.SensorData
+
+
+def bound_producers(node_runner: peppylib.NodeRunner) -> List[peppylib.ProducerRef]:
+    """The producer set currently bound to this module's slot, in plan order.
+
+    A join can grow the set and a removal shrink it, so call the accessor at the
+    point of use; a producer disconnecting never changes it. Every generated module
+    referencing this slot reads the same set.
+    This slot declares cardinality `one_or_more`: the set is never empty, so
+    `[0]` is always valid.
+    """
+    return node_runner.bound_producers("shared_bases")
+
+def bound_members(node_runner: peppylib.NodeRunner) -> List[peppylib.BoundMember]:
+    """The members of the set currently bound to this module's slot, in plan order.
+
+    Each member is a producer with the copy its instance belongs to, `None` for
+    one the launcher deploys outside any copy. The same set `bound_producers()`
+    answers by producer alone, read under the same rules; a node that groups
+    producers by copy reads this one.
+    This slot declares cardinality `one_or_more`: the set is never empty, so
+    `[0]` is always valid.
+    """
+    return node_runner.bound_members("shared_bases")
+
+
+class Subscription:
+    """A held subscription to the commands that the devices bound to this slot take from their writers. A command of a writer without the turn never surfaces. The subscription follows the set as a join grows it or a removal shrinks it."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    async def next(self) -> Optional[Tuple[peppylib.ProducerRef, Message]]:
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        device, raw_message = item
+        message = _deserialize_payload(raw_message.payload)
+        return device, message
+
+    def __aiter__(self) -> "Subscription":
+        return self
+
+    async def __anext__(self) -> Tuple[peppylib.ProducerRef, Message]:
+        result = await self.next()
+        if result is None:
+            raise StopAsyncIteration
+        return result
+
+async def subscribe(node_runner: peppylib.NodeRunner) -> Subscription:
+    """Subscribe to what the devices bound to this slot are commanded on this topic. This node only looks at the commands: it needs no write access, and it never holds up a writer."""
+    return Subscription(await node_runner.subscribe_written(LINK_ID, TOPIC_NAME, QOS))
+
+================================================================
+WriteAccess :: shared_bases
+================================================================
+from typing import List
+import peppylib
+
+LINK_ID = "shared_bases"
+
+
+def bound_producers(node_runner: peppylib.NodeRunner) -> List[peppylib.ProducerRef]:
+    """The producer set currently bound to this module's slot, in plan order.
+
+    A join can grow the set and a removal shrink it, so call the accessor at the
+    point of use; a producer disconnecting never changes it. Every generated module
+    referencing this slot reads the same set.
+    This slot declares cardinality `one_or_more`: the set is never empty, so
+    `[0]` is always valid.
+    """
+    return node_runner.bound_producers("shared_bases")
+
+def bound_members(node_runner: peppylib.NodeRunner) -> List[peppylib.BoundMember]:
+    """The members of the set currently bound to this module's slot, in plan order.
+
+    Each member is a producer with the copy its instance belongs to, `None` for
+    one the launcher deploys outside any copy. The same set `bound_producers()`
+    answers by producer alone, read under the same rules; a node that groups
+    producers by copy reads this one.
+    This slot declares cardinality `one_or_more`: the set is never empty, so
+    `[0]` is always valid.
+    """
+    return node_runner.bound_members("shared_bases")
+
+
+async def acquire(
+    node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef
+) -> peppylib.WriteGrant:
+    """Asks for the exclusive write access to `device`, one of the devices bound to this slot.
+
+    The answer comes at once: the grant, or `peppylib.WriteAccessHeld` with the
+    writer that has it, or `peppylib.WriteAccessRefused` with another reason.
+
+    The access stays with this node until `release`, also while the node sends
+    nothing. The grant is an async context manager that releases it at the end
+    of the block. `WriteGrant.ended` answers when it ends without a release.
+    """
+    writer = await node_runner.endpoint_writer(LINK_ID, device)
+    return await writer.acquire()
+
+async def watch_writer(
+    node_runner: peppylib.NodeRunner, device: peppylib.ProducerRef
+) -> peppylib.WriterWatch:
+    """Who writes to `device`, one of the devices bound to this slot, and every change of it,
+    "no writer" included.
+
+    Asks the daemon of the device first, and fails when that daemon does not
+    answer.
+    """
+    return await node_runner.watch_writer(LINK_ID, device)
+
+================================================================
+Mock :: deps/driven_bases
+================================================================
+"""Mock producer for the `driven_bases` dependency slot (generated; see `Mock`)."""
+
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+LINK_ID = "driven_bases"
+MOCK_CORE_NODE = "mock-core"
+MOCK_INSTANCE_ID = "mock-driven_bases"
+
+def producer_ref() -> peppylib.ProducerRef:
+    """The default mock's wire identity, as the harness seeds it."""
+    return producer_ref_for(MOCK_INSTANCE_ID)
+
+def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
+    """`producer_ref` under an explicit instance id (multi-instance slots)."""
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+
+@lru_cache(maxsize=1)
+def _on_next_driven_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_driven_bases_drive_setpoints_message.capnp"))
+
+@dataclass
+class DriveSetpointsMessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class DriveSetpointsMessage:
+    motion_epoch: int
+    twist: DriveSetpointsMessageTwist
+
+
+def _deserialize_drive_setpoints_message(payload: bytes) -> DriveSetpointsMessage:
+    with _on_next_driven_bases_drive_setpoints_message_capnp().OnNextDrivenBasesDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = DriveSetpointsMessageTwist(linear=linear_2, angular=angular_3)
+        return DriveSetpointsMessage(motion_epoch=motion_epoch_0, twist=twist_4)
+
+class DriveSetpointsSubscription:
+    """Every command that the node sends to this mock on `drive_setpoints`.
+
+    It keeps the newest commands the test has not read, up to the queue size of
+    the topic's QoS tier, and its unread commands never hold up the other
+    messages to the mock's session.
+    """
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    @classmethod
+    async def _open(cls, device):
+        return cls(await device.commands("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def next(self) -> Optional[Tuple[int, DriveSetpointsMessage]]:
+        """Awaits the node's next command, with the turn that it was sent under: `device.turn()` is the one that the mock takes commands of now. `None` once the mock's session closes."""
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        turn, message = item
+        return turn, _deserialize_drive_setpoints_message(message.payload)
+
+class Mock:
+    """Mock producer for the `driven_bases` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so `stop()` is a whole-producer loss."""
+
+    def __init__(self, session, device, drive_setpoints) -> None:
+        self._session = session
+        self._stopped = False
+        self.device = device
+        self.drive_setpoints = drive_setpoints
+
+    @classmethod
+    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
+        if instance_id is None:
+            instance_id = MOCK_INSTANCE_ID
+        session = await router.connect()
+        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        drive_setpoints = await DriveSetpointsSubscription._open(device)
+        return cls(session, device, drive_setpoints)
+
+    async def stop(self) -> None:
+        """Simulates this producer dying mid-flight, deterministically: live action goals are disarmed (their eventual release emits no clean close), then every declaration and the session are released, dropping the liveliness tokens consumers latch on."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self.device.stop()
+        self.device = None
+        self.drive_setpoints = None
+        self._session = None
+
+
+================================================================
+Mock :: deps/driven_base
+================================================================
+"""Mock producer for the `driven_base` dependency slot (generated; see `Mock`)."""
+
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Optional
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+LINK_ID = "driven_base"
+MOCK_CORE_NODE = "mock-core"
+MOCK_INSTANCE_ID = "mock-driven_base"
+
+def producer_ref() -> peppylib.ProducerRef:
+    """The default mock's wire identity, as the harness seeds it."""
+    return producer_ref_for(MOCK_INSTANCE_ID)
+
+def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
+    """`producer_ref` under an explicit instance id (multi-instance slots)."""
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+
+@lru_cache(maxsize=1)
+def _on_next_driven_base_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_driven_base_drive_setpoints_message.capnp"))
+
+@dataclass
+class DriveSetpointsMessageTwist:
+    linear: float
+    angular: float
+
+@dataclass
+class DriveSetpointsMessage:
+    motion_epoch: int
+    twist: DriveSetpointsMessageTwist
+
+
+def _deserialize_drive_setpoints_message(payload: bytes) -> DriveSetpointsMessage:
+    with _on_next_driven_base_drive_setpoints_message_capnp().OnNextDrivenBaseDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = DriveSetpointsMessageTwist(linear=linear_2, angular=angular_3)
+        return DriveSetpointsMessage(motion_epoch=motion_epoch_0, twist=twist_4)
+
+class DriveSetpointsSubscription:
+    """Every command that the node sends to this mock on `drive_setpoints`.
+
+    It keeps the newest commands the test has not read, up to the queue size of
+    the topic's QoS tier, and its unread commands never hold up the other
+    messages to the mock's session.
+    """
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    @classmethod
+    async def _open(cls, device):
+        return cls(await device.commands("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def next(self) -> Optional[Tuple[int, DriveSetpointsMessage]]:
+        """Awaits the node's next command, with the turn that it was sent under: `device.turn()` is the one that the mock takes commands of now. `None` once the mock's session closes."""
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        turn, message = item
+        return turn, _deserialize_drive_setpoints_message(message.payload)
+
+class Mock:
+    """Mock producer for the `driven_base` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so `stop()` is a whole-producer loss."""
+
+    def __init__(self, session, device, drive_setpoints) -> None:
+        self._session = session
+        self._stopped = False
+        self.device = device
+        self.drive_setpoints = drive_setpoints
+
+    @classmethod
+    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
+        if instance_id is None:
+            instance_id = MOCK_INSTANCE_ID
+        session = await router.connect()
+        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        drive_setpoints = await DriveSetpointsSubscription._open(device)
+        return cls(session, device, drive_setpoints)
+
+    async def stop(self) -> None:
+        """Simulates this producer dying mid-flight, deterministically: live action goals are disarmed (their eventual release emits no clean close), then every declaration and the session are released, dropping the liveliness tokens consumers latch on."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self.device.stop()
+        self.device = None
+        self.drive_setpoints = None
+        self._session = None
+
+
+================================================================
+Mock :: deps/watched_base
+================================================================
+"""Mock producer for the `watched_base` dependency slot (generated; see `Mock`)."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.consumed_topics.watched_base import drive_setpoints as _drive_setpoints
+from typing import Optional
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+LINK_ID = "watched_base"
+MOCK_CORE_NODE = "mock-core"
+MOCK_INSTANCE_ID = "mock-watched_base"
+
+def producer_ref() -> peppylib.ProducerRef:
+    """The default mock's wire identity, as the harness seeds it."""
+    return producer_ref_for(MOCK_INSTANCE_ID)
+
+def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
+    """`producer_ref` under an explicit instance id (multi-instance slots)."""
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+
+DriveSetpointsMessage = _drive_setpoints.Message
+
+@lru_cache(maxsize=1)
+def _on_next_watched_base_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_watched_base_drive_setpoints_message.capnp"))
+
+def _serialize_drive_setpoints_message(value: _drive_setpoints.Message) -> bytes:
+    capnp_msg = _on_next_watched_base_drive_setpoints_message_capnp().OnNextWatchedBaseDriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = value.motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = value.twist.linear
+    builder_0.angular = value.twist.angular
+    return capnp_msg.to_bytes()
+
+class DriveSetpointsPublisher:
+    """The commands of one mocked writer on `drive_setpoints`."""
+
+    def __init__(self, core) -> None:
+        self._core = core
+
+    @classmethod
+    async def declare(cls, writer: peppylib.testing.MockWriter) -> "DriveSetpointsPublisher":
+        """Declares the publisher of `writer`, which `HarnessDevice.writer_as` links to the device."""
+        return cls(await writer.publisher("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def publish(self, message: _drive_setpoints.Message) -> None:
+        """Publishes one command under the turn that the writer has now, or under none while it has none. The first publish waits for the subscription of the device."""
+        await self._core.publish(_serialize_drive_setpoints_message(message))
+
+    async def publish_in_turn(self, turn: int, message: _drive_setpoints.Message) -> None:
+        """Publishes one command under `turn`, which may have ended: a late command that the device must drop."""
+        await self._core.publish_in_turn(turn, _serialize_drive_setpoints_message(message))
+
+class Mock:
+    """Mock producer for the `watched_base` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so `stop()` is a whole-producer loss."""
+
+    def __init__(self, session, device) -> None:
+        self._session = session
+        self._stopped = False
+        self.device = device
+
+    @classmethod
+    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
+        if instance_id is None:
+            instance_id = MOCK_INSTANCE_ID
+        session = await router.connect()
+        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        return cls(session, device)
+
+    async def stop(self) -> None:
+        """Simulates this producer dying mid-flight, deterministically: live action goals are disarmed (their eventual release emits no clean close), then every declaration and the session are released, dropping the liveliness tokens consumers latch on."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self.device.stop()
+        self.device = None
+        self._session = None
+
+
+================================================================
+Mock :: deps/shared_bases
+================================================================
+"""Mock producer for the `shared_bases` dependency slot (generated; see `Mock`)."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.consumed_topics.shared_bases import drive_limits as _drive_limits
+from peppygen.consumed_topics.shared_bases import drive_setpoints as _drive_setpoints
+from typing import Optional
+from typing import Optional, Tuple
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+LINK_ID = "shared_bases"
+MOCK_CORE_NODE = "mock-core"
+MOCK_INSTANCE_ID = "mock-shared_bases"
+
+def producer_ref() -> peppylib.ProducerRef:
+    """The default mock's wire identity, as the harness seeds it."""
+    return producer_ref_for(MOCK_INSTANCE_ID)
+
+def producer_ref_for(instance_id: str) -> peppylib.ProducerRef:
+    """`producer_ref` under an explicit instance id (multi-instance slots)."""
+    return peppylib.ProducerRef(MOCK_CORE_NODE, instance_id)
+
+DriveSetpointsMessage = _drive_setpoints.Message
+
+@lru_cache(maxsize=1)
+def _on_next_shared_bases_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_shared_bases_drive_setpoints_message.capnp"))
+
+def _serialize_drive_setpoints_message(value: _drive_setpoints.Message) -> bytes:
+    capnp_msg = _on_next_shared_bases_drive_setpoints_message_capnp().OnNextSharedBasesDriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = value.motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = value.twist.linear
+    builder_0.angular = value.twist.angular
+    return capnp_msg.to_bytes()
+
+class DriveSetpointsPublisher:
+    """The commands of one mocked writer on `drive_setpoints`."""
+
+    def __init__(self, core) -> None:
+        self._core = core
+
+    @classmethod
+    async def declare(cls, writer: peppylib.testing.MockWriter) -> "DriveSetpointsPublisher":
+        """Declares the publisher of `writer`, which `HarnessDevice.writer_as` links to the device."""
+        return cls(await writer.publisher("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def publish(self, message: _drive_setpoints.Message) -> None:
+        """Publishes one command under the turn that the writer has now, or under none while it has none. The first publish waits for the subscription of the device."""
+        await self._core.publish(_serialize_drive_setpoints_message(message))
+
+    async def publish_in_turn(self, turn: int, message: _drive_setpoints.Message) -> None:
+        """Publishes one command under `turn`, which may have ended: a late command that the device must drop."""
+        await self._core.publish_in_turn(turn, _serialize_drive_setpoints_message(message))
+
+DriveLimitsMessage = _drive_limits.Message
+
+@lru_cache(maxsize=1)
+def _on_next_shared_bases_drive_limits_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "on_next_shared_bases_drive_limits_message.capnp"))
+
+def _serialize_drive_limits_message(value: _drive_limits.Message) -> bytes:
+    capnp_msg = _on_next_shared_bases_drive_limits_message_capnp().OnNextSharedBasesDriveLimitsMessage.new_message()
+    capnp_msg.motionEpoch = value.motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = value.twist.linear
+    builder_0.angular = value.twist.angular
+    return capnp_msg.to_bytes()
+
+class DriveLimitsPublisher:
+    """The commands of one mocked writer on `drive_limits`."""
+
+    def __init__(self, core) -> None:
+        self._core = core
+
+    @classmethod
+    async def declare(cls, writer: peppylib.testing.MockWriter) -> "DriveLimitsPublisher":
+        """Declares the publisher of `writer`, which `HarnessDevice.writer_as` links to the device."""
+        return cls(await writer.publisher("drive_limits", peppylib.QoSProfile.SensorData))
+
+    async def publish(self, message: _drive_limits.Message) -> None:
+        """Publishes one command under the turn that the writer has now, or under none while it has none. The first publish waits for the subscription of the device."""
+        await self._core.publish(_serialize_drive_limits_message(message))
+
+    async def publish_in_turn(self, turn: int, message: _drive_limits.Message) -> None:
+        """Publishes one command under `turn`, which may have ended: a late command that the device must drop."""
+        await self._core.publish_in_turn(turn, _serialize_drive_limits_message(message))
+
+
+def _deserialize_drive_setpoints_message(payload: bytes) -> _drive_setpoints.Message:
+    with _on_next_shared_bases_drive_setpoints_message_capnp().OnNextSharedBasesDriveSetpointsMessage.from_bytes(payload) as capnp_msg:
+        motion_epoch_0 = capnp_msg.motionEpoch
+        reader_1 = capnp_msg.twist
+        linear_2 = reader_1.linear
+        angular_3 = reader_1.angular
+        twist_4 = _drive_setpoints.MessageTwist(linear=linear_2, angular=angular_3)
+        return _drive_setpoints.Message(motion_epoch=motion_epoch_0, twist=twist_4)
+
+class DriveSetpointsSubscription:
+    """Every command that the node sends to this mock on `drive_setpoints`.
+
+    It keeps the newest commands the test has not read, up to the queue size of
+    the topic's QoS tier, and its unread commands never hold up the other
+    messages to the mock's session.
+    """
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    @classmethod
+    async def _open(cls, device):
+        return cls(await device.commands("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def next(self) -> Optional[Tuple[int, DriveSetpointsMessage]]:
+        """Awaits the node's next command, with the turn that it was sent under: `device.turn()` is the one that the mock takes commands of now. `None` once the mock's session closes."""
+        item = await self._inner.on_next_message()
+        if item is None:
+            return None
+        turn, message = item
+        return turn, _deserialize_drive_setpoints_message(message.payload)
+
+class Mock:
+    """Mock producer for the `shared_bases` dependency slot: plays the dependency over the real wire under the identity the harness seeds into the slot's bound set. One messaging session per mock, so `stop()` is a whole-producer loss."""
+
+    def __init__(self, session, device, drive_setpoints) -> None:
+        self._session = session
+        self._stopped = False
+        self.device = device
+        self.drive_setpoints = drive_setpoints
+
+    @classmethod
+    async def start(cls, router: peppylib.testing.EphemeralRouter, instance_id: Optional[str] = None) -> "Mock":
+        """Connects a dedicated session and declares every interface of this dependency now (publishers, queryables, action engines), under `MOCK_INSTANCE_ID` unless an explicit instance id is given (multi-instance slots)."""
+        if instance_id is None:
+            instance_id = MOCK_INSTANCE_ID
+        session = await router.connect()
+        device = await peppylib.testing.HarnessDevice.mock(session, MOCK_CORE_NODE, instance_id, "drive_link", "v1")
+        drive_setpoints = await DriveSetpointsSubscription._open(device)
+        return cls(session, device, drive_setpoints)
+
+    async def stop(self) -> None:
+        """Simulates this producer dying mid-flight, deterministically: live action goals are disarmed (their eventual release emits no clean close), then every declaration and the session are released, dropping the liveliness tokens consumers latch on."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self.device.stop()
+        self.device = None
+        self.drive_setpoints = None
+        self._session = None
+
+
+================================================================
+Fixture :: consumed_topics/drive/drive_setpoints
+================================================================
+"""Typed commands to the node on `drive_setpoints`: a mocked writer sends them, which `Harness.devices` links to the node."""
+
+from functools import lru_cache
+from importlib.resources import files
+from peppygen.consumed_topics.drive import drive_setpoints as _production
+import capnp
+import peppylib
+import peppylib.testing
+import types
+
+Message = _production.Message
+
+@lru_cache(maxsize=1)
+def _drive_link_v1_drive_setpoints_message_capnp() -> types.ModuleType:
+    return capnp.load(str(files("peppygen") / "capnp" / "drive_link_v1_drive_setpoints_message.capnp"))
+
+def _serialize_message(value: _production.Message) -> bytes:
+    capnp_msg = _drive_link_v1_drive_setpoints_message_capnp().DriveLinkV1DriveSetpointsMessage.new_message()
+    capnp_msg.motionEpoch = value.motion_epoch
+    builder_0 = capnp_msg.init("twist")
+    builder_0.linear = value.twist.linear
+    builder_0.angular = value.twist.angular
+    return capnp_msg.to_bytes()
+
+class Publisher:
+    """The commands of one mocked writer on `drive_setpoints`."""
+
+    def __init__(self, core) -> None:
+        self._core = core
+
+    @classmethod
+    async def declare(cls, writer: peppylib.testing.MockWriter) -> "Publisher":
+        """Declares the publisher of `writer`, which `HarnessDevice.writer_as` links to the device."""
+        return cls(await writer.publisher("drive_setpoints", peppylib.QoSProfile.SensorData))
+
+    async def publish(self, message: _production.Message) -> None:
+        """Publishes one command under the turn that the writer has now, or under none while it has none. The first publish waits for the subscription of the device."""
+        await self._core.publish(_serialize_message(message))
+
+    async def publish_in_turn(self, turn: int, message: _production.Message) -> None:
+        """Publishes one command under `turn`, which may have ended: a late command that the device must drop."""
+        await self._core.publish_in_turn(turn, _serialize_message(message))
+
+
+================================================================
+Fixture :: harness
+================================================================
+"""Generated test harness: ephemeral router + started mocks + seeded StandaloneConfig + the node running in-process behind the readiness barriers. Construct with `start(...)`."""
+
+from peppygen import parameters as _parameters
+from peppygen.mock.deps import driven_base as _dep_driven_base
+from peppygen.mock.deps import driven_bases as _dep_driven_bases
+from peppygen.mock.deps import shared_bases as _dep_shared_bases
+from peppygen.mock.deps import watched_base as _dep_watched_base
+import os
+import peppylib
+import peppylib.testing
+
+FIXTURE_CORE_NODE = "fixture-core"
+FIXTURE_INSTANCE_ID = "fixture-observer"
+NODE_NAME = "commander_node"
+NODE_TAG = "v1"
+_NODE_CONFIG_FILE = "peppy.json5"
+_SYNC_TIME_NODE_DIR = "<NODE_DIR>"
+_DEFAULT_PARAMETERS = {}
+
+def _hydrate_parameters(parameters):
+    """The typed Parameters `setup` receives: the caller's override
+    verbatim, or the schema defaults hydrated the way `NodeBuilder().run`
+    would hydrate them."""
+    if parameters is not None:
+        return parameters
+    if _DEFAULT_PARAMETERS is None:
+        return None
+    return _parameters.Parameters.from_dict(_DEFAULT_PARAMETERS)
+
+class DepMocks:
+    """One attribute per mocked dependency slot."""
+
+    def __init__(self, driven_bases, driven_base, watched_base, shared_bases) -> None:
+        self.driven_bases = driven_bases
+        self.driven_base = driven_base
+        self.watched_base = watched_base
+        self.shared_bases = shared_bases
+
+class PairingMocks:
+    """One attribute per mocked pairing slot."""
+
+class ObservedMocks:
+    """One attribute per mocked observer slot."""
+
+# Aggregates the three namespace classes above and tears the whole set down.
+# Node-invariant, so it lives in peppylib.testing; bound here under its
+# historical name so `harness.mocks`'s type stays importable from this module.
+Mocks = peppylib.testing.Mocks
+
+class Emitted:
+    """Typed subscriptions to the node's emitted topics, opened before the node booted (so its very first publish is captured). Each keeps the newest messages the test has not read and never holds up the harness's session."""
+
+class Devices:
+    """The contracts whose commands the node takes, one attribute per implementation slot. `writer_as` links a mocked writer once the node's `setup` returned; the `Publisher` of a topic under `fixtures.consumed_topics` sends the commands of that writer."""
+
+    def __init__(self, drive) -> None:
+        self.drive = drive
+
+class Harness:
+    """Generated test harness: ephemeral router + started mocks + seeded `StandaloneConfig` + the node running in-process behind the readiness barriers. Construct with `start(...)`; tear down with `await shutdown()` (or let `async with start(...)` do it)."""
+
+    def __init__(
+        self, core, mocks, emitted, clock, session, router, instance_id, devices=None
+    ) -> None:
+        self._core = core
+        #: Every started mock, one attribute-group per namespace.
+        self.mocks = mocks
+        #: Observation subscriptions to the node's own emissions.
+        self.emitted = emitted
+        #: The daemon-clock stand-in serving `peppylib.clock.synchronize` and
+        #: the `clock` topic, in the shape the `clock` argument asked for. The
+        #: service answers wall time in every mode (skewable via
+        #: `set_offset_ns`); `await clock.tick(...)` drives the simulated domain,
+        #: is only accepted under `clock="consumer"`, and returns once the
+        #: instance's clock has read the tick.
+        self.clock = clock
+        #: The fixture caller/observer session (not the node's).
+        self.session = session
+        self._router = router
+        #: The node-under-test's instance id.
+        self.instance_id = instance_id
+        #: The node as the device of mocked writers, or `None` for a node that
+        #: takes no commands.
+        self.devices = devices
+
+    @property
+    def node_runner(self):
+        """The running node, for calling its runtime surface directly."""
+        return self._core.node_runner
+
+    def node_producer_ref(self) -> peppylib.ProducerRef:
+        """The node-under-test's wire identity."""
+        return peppylib.ProducerRef(self._core.bound_core_node(), self.instance_id)
+
+    def setup_finished(self) -> bool:
+        """Whether the node's `setup` has returned."""
+        return self._core.setup_finished()
+
+    async def shutdown(self) -> None:
+        """Tears the fixture down in lifecycle order: node convergence
+        (cancel -> bounded setup await -> shutdown hooks, propagating a setup
+        error or the failure that ended the node), then the clock stand-in, the
+        fixture session and the mocks, then the router."""
+        try:
+            await self._core.shutdown()
+        finally:
+            clock = self.clock
+            self.clock = None
+            if clock is not None:
+                await clock.close()
+            self.emitted = None
+            self.devices = None
+            self.session = None
+            mocks = self.mocks
+            self.mocks = None
+            if mocks is not None:
+                await mocks.stop_all()
+            router = self._router
+            self._router = None
+            if router is not None:
+                await router.shutdown()
+
+class _HarnessStart:
+    """What `start` returns: awaitable (`harness = await start(...)`) and async context manager (`async with start(...) as harness:`, shutdown runs even when the test body fails)."""
+
+    def __init__(self, coro) -> None:
+        self._coro = coro
+        self._harness = None
+
+    def __await__(self):
+        return self._coro.__await__()
+
+    async def __aenter__(self) -> Harness:
+        self._harness = await self._coro
+        return self._harness
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        harness = self._harness
+        self._harness = None
+        if harness is not None:
+            await harness.shutdown()
+
+def start(setup, *, parameters=None, instance_id=None, node_dir=None, clock="wall", driven_bases_instances=0, driven_bases_instance_ids=None, watched_base_vacant=False, shared_bases_instances=1, shared_bases_instance_ids=None):
+    """Boots the full fixture: ephemeral router + started mocks + seeded
+    StandaloneConfig + the node running in-process behind the readiness
+    barriers. `setup` is the node's real entry point (the exact
+    `async def setup(params, node_runner)` shape `NodeBuilder().run`
+    takes), spawned only after every readiness barrier passed.
+
+    Usable both ways:
+
+        harness = await start(setup)   # then: await harness.shutdown()
+        async with start(setup) as harness: ...   # shutdown on exit
+
+    `parameters` is the typed `peppygen.parameters.Parameters` override
+    (`None` uses the schema defaults); `instance_id` overrides the unique
+    generated one; `node_dir` points at the directory holding the node's
+    peppy.json5 when neither the working directory nor the sync-time path
+    resolves it; `clock` is which clock the node boots on, the test-side
+    spelling of a deployment's `framework.clock`. `"wall"` (the default)
+    reads OS wall time, which the harness clock ticks like a daemon.
+    `"consumer"` binds the node to the harness's simulated domain, where
+    `peppygen.clock.now_ns` reads no time until the test advances it with
+    `await harness.clock.tick(...)`, which returns once the instance's clock
+    has read the tick. `"publisher"` makes the node the
+    instance supplying that domain: it publishes its own instants and the
+    test reads them back with
+    `peppylib.clock.subscribe(harness.node_runner, peppylib.TopicBuffer.KeepLatest)`,
+    which keeps the newest ticks and never holds up the node's session when the
+    test reads late.
+
+    driven_bases_instances: how many mock producer instances to start and bind for the `driven_bases` dependency slot.
+    driven_bases_instance_ids: explicit instance ids for the `driven_bases` mock producers, overriding `driven_bases_instances` when given. For nodes that classify producers by instance name.
+    watched_base_vacant: leave the `watched_base` dependency slot vacant (its cardinality admits an empty binding).
+    shared_bases_instances: how many mock producer instances to start and bind for the `shared_bases` dependency slot.
+    shared_bases_instance_ids: explicit instance ids for the `shared_bases` mock producers, overriding `shared_bases_instances` when given. For nodes that classify producers by instance name.
+    """
+    return _HarnessStart(_start(setup, parameters, instance_id, node_dir, clock, driven_bases_instances, driven_bases_instance_ids, watched_base_vacant, shared_bases_instances, shared_bases_instance_ids))
+
+async def _start(setup, parameters, instance_id, node_dir, harness_clock, driven_bases_instances, driven_bases_instance_ids, watched_base_vacant, shared_bases_instances, shared_bases_instance_ids) -> Harness:
+    node_dir = peppylib.testing.resolve_node_dir(node_dir, _SYNC_TIME_NODE_DIR, _NODE_CONFIG_FILE)
+    if instance_id is None:
+        instance_id = peppylib.testing.unique_test_instance_id()
+    router = await peppylib.testing.EphemeralRouter.start()
+    try:
+        dep_driven_bases_member_ids = list(driven_bases_instance_ids) if driven_bases_instance_ids is not None else [f"{_dep_driven_bases.MOCK_INSTANCE_ID}-{index}" for index in range(driven_bases_instances)]
+        dep_driven_bases = []
+        for member_instance_id in dep_driven_bases_member_ids:
+            dep_driven_bases.append(await _dep_driven_bases.Mock.start(router, member_instance_id))
+            await dep_driven_bases[-1].device.link(peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, instance_id), "driven_bases", peppylib.WriteAccess.OnDemand)
+        dep_driven_base = await _dep_driven_base.Mock.start(router)
+        await dep_driven_base.device.link(peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, instance_id), "driven_base", peppylib.WriteAccess.WhileLinked)
+        dep_watched_base = None
+        if not watched_base_vacant:
+            dep_watched_base = await _dep_watched_base.Mock.start(router)
+        dep_shared_bases_member_ids = list(shared_bases_instance_ids) if shared_bases_instance_ids is not None else [f"{_dep_shared_bases.MOCK_INSTANCE_ID}-{index}" for index in range(shared_bases_instances)]
+        dep_shared_bases = []
+        for member_instance_id in dep_shared_bases_member_ids:
+            dep_shared_bases.append(await _dep_shared_bases.Mock.start(router, member_instance_id))
+            await dep_shared_bases[-1].device.link(peppylib.ProducerRef(peppylib.testing.STANDALONE_CORE_NODE, instance_id), "shared_bases", peppylib.WriteAccess.OnDemand)
+        session = await router.connect()
+        # The daemon-clock stand-in lives on the fixture session under the
+        # standalone core-node identity, where the node's `synchronize` polls
+        # and its clock subscription listens.
+        clock = await peppylib.testing.MockClock.start(
+            session,
+            peppylib.testing.STANDALONE_CORE_NODE,
+            peppylib.testing.MOCK_CLOCK_INSTANCE_ID,
+            harness_clock,
+        )
+        standalone = (
+            peppylib.StandaloneConfig()
+            .with_messaging(router.host, router.port)
+            .with_instance_id(instance_id)
+            .with_clock(clock.binding())
+        )
+        if parameters is not None:
+            standalone = standalone.with_parameters(parameters)
+        for member_instance_id in dep_driven_bases_member_ids:
+            standalone = standalone.with_bound_producer("driven_bases", _dep_driven_bases.MOCK_CORE_NODE, member_instance_id)
+        standalone = standalone.with_bound_producer("driven_base", _dep_driven_base.MOCK_CORE_NODE, _dep_driven_base.MOCK_INSTANCE_ID)
+        if watched_base_vacant:
+            standalone = standalone.with_vacant_producer_slot("watched_base")
+        else:
+            standalone = standalone.with_bound_producer("watched_base", _dep_watched_base.MOCK_CORE_NODE, _dep_watched_base.MOCK_INSTANCE_ID)
+        for member_instance_id in dep_shared_bases_member_ids:
+            standalone = standalone.with_bound_producer("shared_bases", _dep_shared_bases.MOCK_CORE_NODE, member_instance_id)
+        publisher_readiness = []
+        for member_instance_id in dep_driven_bases_member_ids:
+            publisher_readiness.append(peppylib.testing.PublisherReadiness(
+                target=peppylib.SenderTarget.contract("drive_link", "v1"),
+                topic="drive_setpoints",
+                device=_dep_driven_bases.producer_ref_for(member_instance_id),
+            ))
+        publisher_readiness.append(peppylib.testing.PublisherReadiness(
+            target=peppylib.SenderTarget.contract("drive_link", "v1"),
+            topic="drive_setpoints",
+            device=_dep_driven_base.producer_ref_for(_dep_driven_base.MOCK_INSTANCE_ID),
+        ))
+        for member_instance_id in dep_shared_bases_member_ids:
+            publisher_readiness.append(peppylib.testing.PublisherReadiness(
+                target=peppylib.SenderTarget.contract("drive_link", "v1"),
+                topic="drive_setpoints",
+                device=_dep_shared_bases.producer_ref_for(member_instance_id),
+            ))
+        service_readiness = [clock.readiness()]
+        core = await peppylib.testing.HarnessCore.start(
+            os.path.join(node_dir, _NODE_CONFIG_FILE),
+            standalone,
+            publisher_readiness,
+            setup,
+            parameters=_hydrate_parameters(parameters),
+            service_readiness=service_readiness,
+        )
+        await clock.attach(core.node_runner)
+        return Harness(
+            core=core,
+            mocks=Mocks(
+                deps=DepMocks(driven_bases=dep_driven_bases, driven_base=dep_driven_base, watched_base=dep_watched_base, shared_bases=dep_shared_bases),
+                pairings=PairingMocks(),
+                observed=ObservedMocks(),
+            ),
+            emitted=Emitted(),
+            clock=clock,
+            session=session,
+            router=router,
+            instance_id=instance_id,
+            devices=Devices(drive=await core.device(session, "drive")),
         )
     except BaseException:
         await router.shutdown()

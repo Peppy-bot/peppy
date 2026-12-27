@@ -5,7 +5,7 @@ use config::failure_kind::{ContractKinds, MemberFailureKinds, MemberSection};
 use config::node::{
     Cardinality, ConsumedAction, ConsumedService, ConsumedTopic, FormatRuleViolation,
     MessageFormat, NativeEmittedTopic, NativeExposedAction, NativeExposedService, PeppygenLanguage,
-    SchemaType, TopicRetention,
+    QoSProfile, SchemaType, TopicRetention, WriteAccess,
 };
 use daemon_config::consts::PeppyDirs;
 use indexmap::IndexMap;
@@ -24,6 +24,8 @@ pub(crate) enum InterfaceKind {
     PeerEmittedTopic,
     PeerConsumedTopic,
     ObservedTopic,
+    /// The write access of a contract slot with consumer-emitted topics.
+    WriteAccess,
     /// Test-only per-link mock surface (`mock::deps/pairings/observed`).
     Mock,
     /// Test-only harness + own-surface observation clients (`fixtures`).
@@ -176,6 +178,10 @@ pub(crate) enum SubscriptionTag {
     Peer,
     /// `(ObservedSource, message)`: observer modules.
     ObservedSource,
+    /// `(Turn, message)`: the commands that a device takes.
+    Turn,
+    /// `(ProducerRef, message)`: the commands of a device, for a reader.
+    Device,
 }
 
 impl SubscriptionTag {
@@ -185,8 +191,46 @@ impl SubscriptionTag {
             Self::Producer => "producer",
             Self::Peer => "peer",
             Self::ObservedSource => "source",
+            Self::Turn => "turn",
+            Self::Device => "device",
         }
     }
+}
+
+/// A topic that the consumers of a contract emit, a command to the node that
+/// implements it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandTopic {
+    pub name: String,
+    pub qos_profile: QoSProfile,
+    pub message_format: MessageFormat,
+}
+
+/// A contract that this node implements and whose commands it takes.
+#[derive(Debug, Clone)]
+pub struct DeviceSlot {
+    pub origin: ContractOrigin,
+    pub commands: Vec<CommandTopic>,
+}
+
+/// The commands that this node uses on one contract that it depends on.
+#[derive(Debug, Clone)]
+pub struct CommandSlot {
+    /// The context of [`DependencyContext::contract`].
+    pub dependency: DependencyContext,
+    /// The commands that this node sends, or `None` for a node that only
+    /// reads them.
+    pub written: Option<WrittenCommands>,
+    /// The commands that this node reads.
+    pub read: Vec<CommandTopic>,
+}
+
+/// The commands that a node sends on one contract slot, and how it gets the
+/// turn that it sends them under.
+#[derive(Debug, Clone)]
+pub struct WrittenCommands {
+    pub access: WriteAccess,
+    pub topics: Vec<CommandTopic>,
 }
 
 /// Backstop for the pairing document's flat topic-name uniqueness rule:
@@ -701,6 +745,11 @@ pub enum InterfaceVariant {
         /// accessor shape from this field, not from `observer.cardinality`.
         cardinality: Cardinality,
     },
+    /// The commands that this node takes on a contract that it implements.
+    DeviceSlot(DeviceSlot),
+    /// The commands that this node sends or reads on a contract that it
+    /// depends on.
+    CommandSlot(CommandSlot),
 }
 
 /// Maps a deployment interface to the message format required to bind it.
@@ -795,6 +844,17 @@ impl DeploymentInterface {
             observer,
             cardinality,
         })
+    }
+
+    /// The commands that this node takes on a contract that it implements.
+    pub fn device_slot(slot: DeviceSlot) -> Self {
+        Self::new(InterfaceVariant::DeviceSlot(slot))
+    }
+
+    /// The commands that this node sends or reads on a contract that it
+    /// depends on.
+    pub fn command_slot(slot: CommandSlot) -> Self {
+        Self::new(InterfaceVariant::CommandSlot(slot))
     }
 
     pub fn interface(&self) -> &InterfaceVariant {
@@ -922,6 +982,15 @@ pub trait LanguageGenerator {
         observer: &PeerContext,
         cardinality: Cardinality,
     ) -> Result<()>;
+    /// The commands of a contract that this node implements: a
+    /// `subscribe_commands`-backed subscription for each of them, whose
+    /// messages come with the turn of their writer, and the slot's
+    /// `write_access` module.
+    fn add_device_slot(&mut self, slot: &DeviceSlot) -> Result<()>;
+    /// The commands of a contract that this node depends on: a publisher for
+    /// each one that it sends, a `subscribe_written`-backed subscription for
+    /// each one that it reads, and the slot's `write_access` module.
+    fn add_command_slot(&mut self, slot: &CommandSlot) -> Result<()>;
     /// Consumes the generator and writes the generated library to `to_path`.
     fn build(
         self,
@@ -971,6 +1040,8 @@ impl DeploymentInterface {
                 observer,
                 cardinality,
             } => backend.add_observed_topic(topic, observer, *cardinality),
+            InterfaceVariant::DeviceSlot(slot) => backend.add_device_slot(slot),
+            InterfaceVariant::CommandSlot(slot) => backend.add_command_slot(slot),
         }
     }
 }
@@ -1218,6 +1289,9 @@ pub(crate) enum ModuleCategory {
     ConsumedActions,
     /// Both directions of every pairing slot: `paired_topics/<link_id>/<topic>`.
     PairedTopics,
+    /// Who writes on each contract slot with consumer-emitted topics:
+    /// `write_access/<link_id>`.
+    WriteAccess,
     /// Test-only per-link mocks: `mock/{deps,pairings,observed}/<link_id>`.
     /// Compilation is gated behind the peppygen `testing` cargo feature.
     Mock,
@@ -1228,7 +1302,7 @@ pub(crate) enum ModuleCategory {
 }
 
 impl ModuleCategory {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::EmittedTopics,
         Self::ConsumedTopics,
         Self::ExposedServices,
@@ -1236,6 +1310,7 @@ impl ModuleCategory {
         Self::ExposedActions,
         Self::ConsumedActions,
         Self::PairedTopics,
+        Self::WriteAccess,
         Self::Mock,
         Self::Fixtures,
     ];
@@ -1251,6 +1326,7 @@ impl ModuleCategory {
             InterfaceKind::PeerEmittedTopic
             | InterfaceKind::PeerConsumedTopic
             | InterfaceKind::ObservedTopic => Self::PairedTopics,
+            InterfaceKind::WriteAccess => Self::WriteAccess,
             InterfaceKind::Mock => Self::Mock,
             InterfaceKind::Fixture => Self::Fixtures,
         }
@@ -1265,6 +1341,7 @@ impl ModuleCategory {
             Self::ExposedActions => "exposed_actions",
             Self::ConsumedActions => "consumed_actions",
             Self::PairedTopics => "paired_topics",
+            Self::WriteAccess => "write_access",
             Self::Mock => "mock",
             Self::Fixtures => "fixtures",
         }

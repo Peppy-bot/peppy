@@ -20,7 +20,9 @@
 //! [`DependencyContext`] (`native` / `contract`, each carrying the consumer
 //! manifest `link_id`). [`ContractOrigin`] tags contract-backed artifacts and carries the
 //! failure kinds of their contract.
-//! [`ConsumedActionMessage`] bundles an action's goal/feedback/result formats. These types form
+//! [`ConsumedActionMessage`] bundles an action's goal/feedback/result formats. [`DeviceSlot`] and
+//! [`CommandSlot`] each carry every consumer-emitted topic of one contract slot, on the side of
+//! the node that takes the commands and of a node that writes or reads them. These types form
 //! the deliberate, semver-relevant assembly contract between this crate and its consumer: their
 //! public fields are the construction protocol, so changes to them are breaking changes.
 //!
@@ -44,6 +46,7 @@ pub use generator::python::{
 };
 pub use generator::rust::RustGenerator;
 pub use generator::types::{
-    ConsumedActionMessage, ContractOrigin, DependencyContext, DeploymentInterface,
-    InterfaceVariant, LanguageGenerator, PeerContext,
+    CommandSlot, CommandTopic, ConsumedActionMessage, ContractOrigin, DependencyContext,
+    DeploymentInterface, DeviceSlot, InterfaceVariant, LanguageGenerator, PeerContext,
+    WrittenCommands,
 };

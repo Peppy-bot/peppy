@@ -57,6 +57,13 @@ from peppylib import (
     TopicRetention,
     HonezdInstance,
 )
+from peppylib._peppylib.testing import (  # type: ignore[import-not-found]
+    HarnessCommands as HarnessCommands,
+    HarnessDevice,
+    MockCommandPublisher as MockCommandPublisher,
+    MockWriter as MockWriter,
+    SetupSignal as _SetupSignal,
+)
 from peppylib.clock import (
     ClockBinding,
     ClockRequest,
@@ -370,12 +377,26 @@ async def _wait_for_matching_subscriber(
     topic: str,
     link_id: str | None,
     peer: PeerInfo | None,
+    device: ProducerRef | None,
     timeout: float,
 ) -> bool:
     """Wait until a subscriber matching the exact keyexpr that a publisher
-    with this identity emits on is visible, or ``timeout`` elapses: the
-    pairing keyexpr when the publisher addresses ``peer`` from its slot
-    ``link_id``, else the plain one scoped by ``link_id``."""
+    with this identity emits on is visible, or ``timeout`` elapses: the one of
+    the commands to ``device``, the pairing keyexpr when the publisher
+    addresses ``peer`` from its slot ``link_id``, else the plain one scoped by
+    ``link_id``."""
+    if device is not None:
+        return bool(
+            await TopicMessenger.wait_for_device_subscriber(
+                messenger,
+                as_core_node,
+                as_instance_id,
+                as_target,
+                topic,
+                device,
+                timeout,
+            )
+        )
     if peer is not None and link_id is not None:
         return bool(
             await TopicMessenger.wait_for_pairing_subscriber(
@@ -522,6 +543,7 @@ class TestTopicPublisher:
             self._topic,
             self._link_id,
             self._peer,
+            None,
             timeout,
         )
         if matched:
@@ -1172,6 +1194,9 @@ class PublisherReadiness:
     #: The mock peer a pairing publisher addresses; ``None`` for plain
     #: emitted topics.
     peer: PeerInfo | None = None
+    #: The mocked device that the node writes to, for a topic that it emits as
+    #: a consumer of a contract; ``None`` for every other topic.
+    device: ProducerRef | None = None
 
 
 @dataclass
@@ -1226,9 +1251,15 @@ class HarnessCore:
     ``HarnessCore``.
     """
 
-    def __init__(self, node_runner: NodeRunner, setup_task: asyncio.Task[None]) -> None:
+    def __init__(
+        self,
+        node_runner: NodeRunner,
+        setup_task: asyncio.Task[None],
+        set_up: _SetupSignal,
+    ) -> None:
         self._node_runner = node_runner
         self._setup_task: asyncio.Task[None] | None = setup_task
+        self._set_up = set_up
 
     @classmethod
     async def start(
@@ -1281,6 +1312,7 @@ class HarnessCore:
                 probe.topic,
                 probe.link_id,
                 probe.peer,
+                probe.device,
                 READINESS_TIMEOUT,
             )
             if not matched:
@@ -1306,15 +1338,19 @@ class HarnessCore:
                 READINESS_TIMEOUT,
             )
 
+        set_up = _SetupSignal()
+
         async def setup_then_seal() -> None:
             # Setup ends with the same check production runs: every endpoint
             # the manifest declares was announced, and nothing can be
             # announced after.
             await setup(parameters, node_runner)
             node_runner.seal_endpoints()
+            set_up.returned()
 
         setup_task = asyncio.create_task(setup_then_seal())
-        return cls(node_runner, setup_task)
+        setup_task.add_done_callback(lambda _task: set_up.ended())
+        return cls(node_runner, setup_task, set_up)
 
     @property
     def node_runner(self) -> NodeRunner:
@@ -1325,6 +1361,14 @@ class HarnessCore:
 
     def bound_core_node(self) -> str:
         return self._node_runner.bound_core_node()
+
+    async def device(self, session: MessengerHandle, link_id: str) -> HarnessDevice:
+        """The contract that the node implements at ``link_id``, as the device
+        of the writers that a test links to it. ``session`` is one of the
+        harness."""
+        return await HarnessDevice.of_node(
+            session, self._node_runner, link_id, self._set_up
+        )
 
     def setup_finished(self) -> bool:
         """Whether the spawned ``setup`` has already returned (many setups

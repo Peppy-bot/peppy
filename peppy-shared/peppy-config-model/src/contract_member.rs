@@ -30,6 +30,10 @@ pub enum TopicEmitter {
 }
 
 impl TopicEmitter {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "`skip_serializing_if` gives the field by reference"
+    )]
     fn is_implementer(&self) -> bool {
         matches!(self, Self::Implementer)
     }
