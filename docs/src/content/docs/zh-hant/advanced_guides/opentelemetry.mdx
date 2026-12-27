@@ -1,0 +1,225 @@
+---
+title: OpenTelemetry 日誌匯出
+description: 透過 OTLP/HTTP 將常駐程式的 launch、add、build、run 與 stack 日誌匯出為 OpenTelemetry 日誌記錄
+sidebar:
+  order: 22
+---
+
+常駐程式會在自己所在的機器上寫入日誌檔案：每次 `peppy stack launch`、`build`、`join` 與 `remove` 對應一份 launch 日誌、每個節點對應一份 add 日誌與一份 build 日誌、每個執行個體對應一份 run 日誌，以及一份 stack 日誌。只要設定了 `otlp_endpoint`，常駐程式就會同時透過標準 OTLP/HTTP，將寫入這些檔案的每一行匯出為一筆 [OpenTelemetry](https://opentelemetry.io/) 日誌記錄，讓每台機器的日誌都能集中到同一個位置，並依節點與機器進行篩選。
+
+匯出功能預設為關閉。`otlp_endpoint` 是唯一會啟用此功能的設定，而且記錄只會傳送至該 URL，不會送往其他任何地方：常駐程式不會讀取任何 `OTEL_*` 環境變數、不會跟隨重新導向，也不會使用環境中的 Proxy 設定。
+
+## 開啟日誌匯出 [#turning-it-on]
+
+在[常駐程式設定](/zh-hant/advanced_guides/daemon_config/#otlp_endpoint-export-the-log-files)中將 `otlp_endpoint` 設為 OpenTelemetry Collector 或接收端點的 OTLP/HTTP URL，然後重新啟動常駐程式：
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+此值為 Collector 或接收端點的基底 URL，常駐程式會將資料 POST 至 `<otlp_endpoint>/v1/logs`。若 URL 的路徑結尾已經是 `/v1/logs`，常駐程式就會直接 POST 至該 URL（不含結尾斜線）。請求本體採用 protobuf 格式（`Content-Type: application/x-protobuf`）。
+
+啟用匯出後，`peppy service serve` 在啟動時會印出一行訊息，並帶有與其餘輸出相同的前綴：
+
+```
+Exporting the log files to localhost:4318 over OTLP/HTTP
+```
+
+### 在同一台機器上執行 OpenTelemetry Collector [#an-opentelemetry-collector-on-the-same-machine]
+
+在機器人本機執行 Collector 是最常見的端點配置：它透過 loopback 接收記錄，再轉送至實際保存日誌的位置。以下設定會印出收到的每一筆記錄，足以用來驗證匯出功能是否正常運作：
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+docker run --rm --network host \
+  -v "$PWD/collector.yaml:/etc/otelcol-contrib/config.yaml" \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+若要將記錄轉送出去，請為 Collector 設定你的後端所對應的 exporter。搭配 `file_storage` 擴充套件後，Collector 會把尚未送出的記錄暫存在磁碟上，即使後端斷線或 Collector 重新啟動也不會遺失。以容器執行 Collector 時，需要從主機掛載該目錄：
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/storage
+    create_directory: true
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      x-api-key: ${env:OTLP_API_KEY}
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+```
+
+Collector 也是適合執行下列處理的地方：捨棄或抽樣記錄、加上環境名稱等額外屬性、在節點輸出離開機器前進行遮罩脫敏，以及透過 Proxy 連線至後端。
+
+## 匯出內容 [#what-is-exported]
+
+每一筆日誌檔項目都會成為一筆 OpenTelemetry 日誌記錄。通常一個項目就是一行。當指令失敗時，檔案項目還會在 `--- stderr (last lines) ---` 下方引用最後幾行 stderr；匯出的記錄會省略這些引用行，因為它們已經各自從該指令本身的日誌中單獨匯出了。
+
+| 日誌類型 | 檔案路徑 | 記錄包含的內容 |
+|---|---|---|
+| Launch | `~/.peppy/logs/launch/` | `peppy stack launch`、`build`、`join` 與 `remove` 的步驟、警告與錯誤 |
+| Add | `~/.peppy/logs/add/` | `peppy node add` 印出的步驟，以及任何失敗錯誤 |
+| Build | `~/.peppy/logs/build/` | 建置指令與其輸出 |
+| Run | `~/.peppy/logs/run/` | 執行指令與執行個體輸出 |
+| Stack | `~/.peppy/stack_log.log` | 執行個體生命週期事件：非預期結束（`finished` 或 `failed`）、`healthy`/`unhealthy` 狀態轉換、低於[宣告頻率](/zh-hant/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)或恢復正常的主題、健康檢查終止（以及因訊息傳遞中斷而暫緩的終止）、重新啟動事件（已排程、已完成、啟動失敗、遭拒絕，或已達 `max_restarts`），以及匯出捨棄回報 |
+
+由 `peppy node stop`、透過 `peppy node add` 覆寫、堆疊啟動/移除/重設、常駐程式關閉，或是 `peppy node remove`（在接管該執行個體之後）所造成的預期性結束，不會寫入 stack 日誌。若結束發生在 `peppy node remove` 送出關閉請求後、但尚未接管執行個體之前，則仍會記錄。
+
+無論匯出設定為何，本機日誌檔都會維持原有的路徑、格式與完整內容。下列各行只會保留在本機檔案中，**不會**被匯出：
+
+- **在 launch 日誌中重複出現的節點輸出行**：launch 日誌會內嵌它所啟動之各個節點的 add/build/run 輸出行。這些輸出行已從各節點自身的日誌匯出一次。
+- **從其他機器轉送而來的輸出行**：在[跨機聯邦啟動](/zh-hant/advanced_guides/federation/)中，協調器的 launch 日誌包含遠端常駐程式的輸出行。每台常駐程式只要自身設定了 `otlp_endpoint`，就會各自匯出自己的本機日誌。
+- **進度列重繪與空白行**：被覆寫的進度條片段，以及去除終端機跳脫序列後只剩空白字元的行。
+- **低於 `otlp_min_severity` 的輸出行**：設定 `otlp_min_severity` 後會予以過濾。
+
+重複的傳輸/建置進度取樣（例如 `received 120/480 objects` 與 `Build progress: 463.6 MB written`）只會顯示在終端機，既不會寫入日誌檔也不會匯出。常駐程式的 stdout（`peppy service serve`）與 Honez 路由器日誌同樣不會匯出。
+
+## 記錄欄位 [#the-fields-of-a-record]
+
+每一筆記錄都歸屬於一個資源（resource）。同一個常駐程式產生的所有記錄，除了 `service.name` 之外都具有相同的資源屬性：
+
+| 資源屬性 | 數值 |
+|---|---|
+| `service.name` | 該行所屬的節點名稱；若不屬於任何節點則為 `peppy` |
+| `service.namespace` | 常駐程式的核心節點名稱 |
+| `host.name` | 機器的主機名稱；若常駐程式無法讀取則為 `unknown` |
+| `peppy.core_node.name` | 常駐程式的核心節點名稱 |
+| `peppy.version` | Peppy 的版本 |
+
+當日誌本身歸屬於某個節點時，其中的輸出行就歸屬於該節點：build 日誌與 run 日誌的每一行、stack 日誌中與某個執行個體相關的每一行，以及 add 日誌中在常駐程式得知節點身分之後的每一行。從目錄、儲存庫項目或啟動器執行的 add，從第一行起就已知道所屬節點；而帶有相依項目的節點，其 add 日誌（包含關於其相依項目的行）也歸屬於該節點。若是從 git 或 HTTP URL 執行的 add，則會在讀取節點設定後才得知節點名稱，在此之前的步驟其 `service.name` 為 `peppy`。
+
+| 記錄欄位 | 數值 |
+|---|---|
+| Body | 該行的文字內容，不含檔案中的時間戳記、標記與終端機跳脫序列。內容上限為 16 KiB，超過會截斷 |
+| Severity number、severity text | 請參閱[嚴重性等級](#severity) |
+| Observed time | 常駐程式寫入或讀取該行時的時鐘時間（UTC） |
+| Time | 若為常駐程式自行寫入的行，則與 Observed time 相同。節點與建置輸出則不設定此欄位，因為常駐程式無法得知其自身時鐘 |
+| `peppy.log` | `launch`、`add`、`build`、`run` 或 `stack` |
+| `peppy.stack.action` | `launch`、`build`、`join` 或 `remove`（僅出現於 launch 日誌的記錄） |
+| `peppy.node.name`、`peppy.node.tag` | 該日誌所屬的節點（若有歸屬節點） |
+| `peppy.instance.id` | 執行個體 ID（出現於 run 日誌的記錄，以及 stack 日誌中關於某執行個體的記錄） |
+| `peppy.launch.id` | 該日誌對應的啟動作業 ID（若適用） |
+| `log.iostream` | `stdout` 或 `stderr`（僅出現於節點與建置輸出） |
+| `log.file.path` | 對應的日誌檔案路徑 |
+| `peppy.body.truncated` | 當記錄的 body 經過截斷時為 `true` |
+
+### 依節點與機器篩選 [#filtering-by-node-and-by-machine]
+
+凡是關於某個節點的每一筆記錄（它的 add、build、執行個體輸出以及後續狀態），其 `service.name` 都是該節點名稱；`service.namespace` 則是機器名稱。跨所有 namespace 查詢單一 `service.name` 就能追蹤某個節點在整個機群中的狀況，而查詢單一 `service.namespace` 則可檢視該台機器記錄的所有日誌。
+
+### 嚴重性等級 [#severity]
+
+常駐程式自行寫入的行具有固定的嚴重性等級：
+
+- **`ERROR`**：錯誤訊息、`failed` 結束、`start failed`、`restart refused`，以及 `` `max_restarts` reached ``。
+- **`WARN`**：警告訊息、`unhealthy` 執行個體、低於宣告頻率的主題、`restarting` 事件、健康檢查終止，以及因通訊中斷而暫緩的終止。
+- **`INFO`**：常駐程式寫入的所有其他行。
+
+針對節點與建置輸出，常駐程式會解析可選時間戳記之後的第一個單字：
+
+| 輸出行 | 嚴重性等級 |
+|---|---|
+| `2026-09-21T23:33:54.318976Z  WARN node::control: scouting delay elapsed`（Rust `tracing`） | `WARN` |
+| `2026-09-21 16:33:46,774 - ERROR - the arm stopped`（Python `logging`） | `ERROR` |
+| `WARNING:root:battery low`（Python `logging` 預設格式） | `WARN` |
+| `error[E0308]: mismatched types` 與 `warning: unused variable`（cargo） | `ERROR` 與 `WARN` |
+| `FATAL:   could not open image`（Apptainer） | `FATAL` |
+| `hello world count 3` | 無 |
+
+後方緊接 `:` 或 `[` 的單字採不分大小寫比對；後方緊接空白或 `]` 的單字則必須全部大寫，以免將 `Error handling is on` 這類一般句子誤判為等級。`WARNING` 對應至 `WARN`，`CRITICAL` 對應至 `FATAL`。原始印出的單字會保留在 `severity_text`；無法辨識出等級的行則不設定 severity number。
+
+## `otlp_min_severity`：匯出的最低嚴重性等級 [#otlp_min_severity-the-lowest-severity-exported]
+
+[常駐程式設定](/zh-hant/advanced_guides/daemon_config/#otlp_min_severity-lowest-exported-severity)中的 `otlp_min_severity` 用於指定常駐程式匯出的最低嚴重性等級：可為 `"trace"`、`"debug"`、`"info"`、`"warn"`，或預設值 `null`（匯出所有行）。
+
+```json5
+otlp_min_severity: "info",
+```
+
+無論是節點印出或常駐程式寫入的行，凡是低於 `otlp_min_severity` 的都只會留在本機日誌檔。未印出任何等級的行一律會匯出。當某個節點在高頻迴圈中持續印出 debug 等級日誌時，設定此項可為其他重要記錄保留匯出佇列空間。
+
+## 請求標頭 [#request-headers]
+
+若接收端點需要 API 金鑰或租戶識別碼，通常會透過請求標頭傳遞。標頭設定放在 `~/.peppy/conf/otlp_headers.json5`，內容為標頭名稱對應至值的 JSON5 物件：
+
+```json5
+{
+  "x-api-key": "<key>",
+}
+```
+
+建立此檔案時請設定為僅限擁有者可讀。常駐程式每次讀取時都會將其權限設為僅擁有者可讀寫（`0600`），做法與 `credentials.json5` 相同，且只有在設定了 `otlp_endpoint` 時才會讀取該檔案。標頭的值絕不會出現在任何日誌檔、任何錯誤訊息，或 `peppy service serve` 的輸出中。如果檔案無法解析，常駐程式在啟動時就會停止並回報錯誤，指出該檔案路徑與錯誤原因：語法錯誤的行與欄、不合法的標頭名稱、標頭無法攜帶的值，或是重複宣告的標頭名稱。
+
+當端點回應 `401` 或 `403` 時，常駐程式會重新讀取此檔案。若標頭內容有所變更，便會使用新標頭重送該次請求，因此輪換金鑰無須重新啟動常駐程式：只要將新金鑰寫入檔案，第一個因舊金鑰遭拒的請求就會自動載入新金鑰。
+
+請務必透過 `https` 傳送標頭。如果 `otlp_endpoint` 指向另一台機器上的純 `http` 且標頭檔內有設定標頭，`peppy service serve` 在啟動時會印出警告。對同一台機器上 Collector 使用純 `http` 則僅限於 loopback 介面。
+
+## 當端點無法連線時 [#when-the-endpoint-is-unreachable]
+
+不論匯出端點狀態如何，`peppy node add`、`build`、`run` 與 `peppy stack launch` 都會照常進行。日誌檔一律先寫入磁碟，絕不會等待匯出完成。
+
+- **重試機制**：未收到回應，或收到 `429`、`502`、`503`、`504` 的請求，會在等待一段時間後重送。首次等待介於 0.5 秒到 1 秒之間，之後每次最長加倍，上限為 30 秒。若回應附帶以秒數表示的 `Retry-After` 標頭，會將等待時間延長至該秒數（上限仍為 30 秒）。由於未收到回應的請求會重新傳送，在發生網路異常後，Collector 或接收端點可能會收到重複的記錄。
+- **佇列機制**：尚未送出的記錄會暫存在記憶體中，上限為 16 MiB。stack 日誌另有獨立的保留空間，確保建置或節點輸出不會擠掉執行個體的 `failed` 記錄。
+- **捨棄機制**：佇列已滿時到達的新記錄會被捨棄。被端點永久拒絕的請求其記錄也會捨棄：包含標頭檔未變更或無法重讀時的 `401`/`403`，以及所有其他非成功回應（例如 `400`、`404` 或重新導向）。當下一次請求成功送達或遭拒時，常駐程式會向 stack 日誌寫入一行並同時將其匯出：
+
+  ```
+  [2026-10-02T14:03:11.209+00:00] Log export discarded 4096 records while the queue was full or the endpoint refused requests
+  ```
+
+  常駐程式每分鐘最多寫入一行此類訊息，並在停止時針對前一行之後被捨棄的所有記錄再寫入最後一行（最後這一行只會寫入本機 stack 日誌檔）。此訊息屬於警告等級，而 `otlp_min_severity` 最高僅到 `"warn"`，因此在任何設定下都會被匯出。
+- **常駐程式停止**：當常駐程式停止或重新啟動時，會花最多 3 秒嘗試送出佇列中的資料（每個請求僅嘗試一次），其餘尚未送出的記錄則予以捨棄。
+
+遭到捨棄的記錄之後不會補送，在匯出關閉期間寫入的行也不會補送；本機日誌檔仍保有這些完整內容。
+
+當匯出遭遇問題時，`peppy service serve` 針對每次失敗會印出一次狀態，直到再次成功送達為止：
+
+```
+OTLP log export to collector.lan:4318: cannot connect (Connection refused (os error 111)); retrying
+OTLP log export to collector.lan:4318 recovered
+OTLP log export to otlp.example.com: the endpoint refused the request (401) and its records are discarded; check /home/ubuntu/.peppy/conf/otlp_headers.json5
+OTLP log export to otlp.example.com: the endpoint refused the request (404) and its records are discarded; set otlp_endpoint to the base URL of the collector, such as http://localhost:4318
+```
+
+## 離開機器的資料 [#what-leaves-the-machine]
+
+節點輸出與建置輸出會按原樣匯出。若節點印出機密資訊就會一併匯出，若建置過程印出權杖也會一併匯出。若在意敏感資料外洩，請在本機的 Collector 中進行遮罩處理。
+
+常駐程式自行寫入的行不會包含 git 或 HTTP 來源的認證資訊：無論在本機日誌檔或匯出的記錄中，常駐程式寫入這類 URL 時都會去除密碼與查詢字串，且除非是 `ssh` URL，否則也會去除使用者名稱。節點的 `build_cmd` 與 `run_cmd` 指令則會依照節點設定中的原樣寫入。
+
+build 日誌的資料量遠大於其他日誌：一次容器建置可能在幾秒內印出數萬行，而且多數沒有嚴重性等級。若不需要在遠端保存建置輸出，建議在 Collector 中依據 `peppy.log` 進行過濾。

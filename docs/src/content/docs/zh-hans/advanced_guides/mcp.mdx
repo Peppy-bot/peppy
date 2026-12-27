@@ -1,0 +1,835 @@
+---
+title: MCP 暴露
+description: 通过 peppy 内置的服务器，将 Peppy 栈中选定的部分作为资源、工具和任务发布给 MCP 客户端
+sidebar:
+  order: 21
+---
+
+import { Code } from '@astrojs/starlight/components';
+import cameraAndRecordingExposure from '../../guides/snippets/exposures/camera_and_recording.json5?raw';
+import mcpLauncher from '../../guides/snippets/launchers/mcp_camera_and_recording.json5?raw';
+import frameworkControlsExposure from '../../guides/snippets/exposures/framework_controls.json5?raw';
+import frameworkControlsLauncher from '../../guides/snippets/launchers/mcp_framework_controls.json5?raw';
+
+**MCP 暴露（MCP exposure）**可以将运行中的 Peppy 栈中选定的部分提供给 [Model Context Protocol](https://modelcontextprotocol.io) 客户端使用。客户端可以通过单个 HTTP 端点读取相机图像、查看相机画面、调用服务以及运行长耗时动作，而无需 Peppy 会话、无需访问消息层，甚至不需要知道底层系统使用的是 Peppy。
+
+暴露配置采用白名单机制。在单份文档中，你挑选要发布的契约成员，并为每个成员指定稳定的公开名称、描述与运行策略。启动器列出要对外提供的暴露配置后，守护进程会直接运行内置在 `peppy` 二进制中的 MCP 服务器：单个进程、单个回环端口、每份暴露配置对应一个端点，无需生成或构建任何代码。**凡是未在文档中列出的成员，都无法通过该端点访问。** 即使客户端猜出名称或知晓内部名称也依然如此。即便底层栈包含更多接口，客户端也只能看到选定的成员。
+
+你无需手写公开的请求和响应模式（schema）。Peppy 会在校验时以及服务器启动时根据所引用的契约和[守护进程接口](#daemon-targets)自动派生这些模式，因此对外发布的模式绝不会与底层定义发生漂移。
+
+## 暴露配置会发布什么 [#what-an-exposure-publishes]
+
+暴露配置的数据来源包括由节点实例实现的[契约](/zh-hans/advanced_guides/contract_implementation/)，以及由 Peppy 提供的[守护进程接口](#daemon-targets)。每种 Peppy 通信类型都对应一种 MCP 形态：
+
+| 契约成员 | 发布形态 | 客户端可执行的操作 |
+| --- | --- | --- |
+| [主题](/zh-hans/advanced_guides/topics/) | **资源（Resource）** | 读取最新且通过策略校验的快照，并订阅更新 |
+| 带 [`picture`](#picture-tools) 的[主题](/zh-hans/advanced_guides/topics/) | 伴随资源的**图像工具（Picture tool）** | 调用它并以图片形式获取最新画面，同时附带消息的其余字段 |
+| [服务](/zh-hans/advanced_guides/services/) | **工具（Tool）** | 调用它并在同一次请求中获得响应；配置了 [`representation`](#service-policies) 时，还将响应中的图像作为图片返回 |
+| [动作](/zh-hans/advanced_guides/actions/) | **动作支撑的工具（Action-backed tool）** | 在调用内直接运行目标，或作为 MCP 任务运行：获取任务句柄、观察进度、确认、取消及重连 |
+
+声明了 [`call_record`](#the-call-record) 的暴露配置还会额外发布一个自带工具，用于查询所有非只读工具的最近调用记录，包含发起调用的客户端及最终结果。
+
+服务器支持基于 Streamable HTTP 的 MCP 修订版 `2026-07-28`，并包含任务扩展（SEP-2663）。该扩展由客户端按请求选择启用：对声明了任务扩展的客户端，动作工具以任务形式运行；对未声明该扩展的客户端，则在单次调用内运行。
+
+## 暴露文档 [#the-exposure-document]
+
+暴露配置是一份独立的 JSON5 文档，声明 `peppy_schema: "mcp_exposure/v1"`。文件名不限，其身份由清单中的 `name:tag` 唯一标识；[`peppy repo index`](/zh-hans/advanced_guides/repositories/#index-a-repository) 按内容发现它，启动器则按该 `name:tag` 引用它。清单还可以携带 `labels`（自由格式字符串列表），供浏览仓库时使用。
+
+下面是一个包含两个目标的完整示例。相机目标提供一个图像资源、用于查看画面的图像工具以及两个工具；录制器目标提供一个会创建任务且需要确认的 `record_episode` 工具。
+
+<Code code={cameraAndRecordingExposure} lang="json5" title="exposures/camera_and_recording.json5" />
+
+该示例从以下两份契约中挑选成员：
+
+```json5
+// contracts/rgb_camera.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "rgb_camera",
+    tag: "v1",
+    description: ["A color camera: its pictures, the settings of its stream and its brightness."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, in its encoding." },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+      {
+        name: "set_brightness",
+        description: "Set the brightness of the camera, and give the brightness that it applied.",
+        request_message_format: { value: "i8" },
+        response_message_format: { applied: "i8" },
+      },
+    ],
+  },
+}
+```
+
+```json5
+// contracts/episode_recording.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "episode_recording",
+    tag: "v1",
+    description: ["A recorder of episodes: it records one episode for each goal, and counts the episodes of its session."],
+  },
+  interfaces: {
+    actions: [
+      {
+        name: "record_episode",
+        description: "Record an episode. The goal gives the name of the episode, each feedback gives the last frame that the recorder wrote, and the result gives the number of frames of the episode.",
+        goal_service: { request_message_format: { episode_name: "string" } },
+        feedback_topic: { message_format: { frame: "u32" } },
+        result_service: { response_message_format: { frames: "u32" } },
+      },
+    ],
+    services: [
+      {
+        name: "finish_session",
+        description: "End the session, and give the number of episodes that it recorded.",
+        response_message_format: { episodes_recorded: "u32" },
+      },
+    ],
+  },
+}
+```
+
+`finish_session` 虽然在运行中的录制器上存在，但未出现在暴露配置中，因此始终保持私有。
+
+### 目标是逻辑角色，而非具体实例 [#targets-are-logical-not-instances]
+
+`targets` 下的每个键命名的是一个**逻辑角色**，而不是某个正在运行的节点。每个目标只能指定一种来源：用 `contract` 引用契约成员，或用 `daemon` 引用[守护进程接口](#daemon-targets)成员。服务器派生出的清单会为每个契约目标声明一个 `depends_on.contracts` 槽位（以目标名作为 `link_id`），再由启动器在[部署时](#deploy-it)将该槽位连接到具体运行实例。因此，同一份暴露配置无需任何修改即可同时适配仿真相机和实体相机。由于目标名会成为槽位的 `link_id`，它必须遵守节点命名规则。
+
+每个目标至少要选择一个成员，每份暴露配置至少要声明一个目标。
+
+### 按标识引用契约，并可选固定内容 [#contracts-are-referenced-by-identity-and-optionally-by-content]
+
+目标中的 `contract` 按 `name:tag` 指定契约，并从该标识解析出的契约中选取成员。同一标签下的契约可能会随时间演进，例如修改消息字段或其声明的[失败类型](#refused-and-failed-calls)。`sha256` 为可选项，它属于[作者固定（author pin）](/zh-hans/advanced_guides/lockfiles/#author-pins-what-a-manifest-may-state)，语义与 Peppy 中所有内容固定一致：
+
+- **填写时**：解析出的契约字节指纹必须与该值完全一致。若启动或仓库校验解析到不同字节，操作会直接拒绝，并同时列出固定指纹与实际解析出的指纹。
+- **省略时**：启动时会锁定当时解析到的契约字节，并据此校验暴露配置；暴露配置会随契约仓库演进而更新。
+
+该值为契约文档原始字节的 SHA-256 哈希，可通过 `sha256sum contracts/rgb_camera.json5` 计算。当你希望向客户端发布的模式绝不能在未重新发布暴露配置的情况下悄然变更时，请填写此字段。
+
+### 守护进程目标 [#daemon-targets]
+
+**守护进程目标（daemon target）**使用 `daemon: { name, tag }` 而非 `contract`，用于暴露 Peppy 守护进程内置的操作（例如在栈中添加或移除机器人）。守护进程接口以契约格式编译进 `peppy` 中，由协调守护进程直接提供服务。
+
+<Code code={frameworkControlsExposure} lang="json5" title="exposures/framework_controls.json5" />
+
+守护进程目标的关键规则：
+
+- **无 `sha256` 固定**：每个 Peppy 发行版对每个守护进程接口只提供一个固定标签。
+- **相同的暴露语法**：公开名称、描述与策略写法与契约目标完全一致。
+- **仅限固定接口面**：不能出现在[按机器人路由接口面](#per-robot-surfaces)中（后者按 `robot` 路由所有工具）。
+- **配置作用域而非链接**：守护进程会在启动时自动绑定该槽位，因此启动器提供 [`daemon_scopes`](/zh-hans/guides/launch_files/#daemon_scopes-optional) 而非 `links`。
+- **修改类目标运行在协调节点**：会修改栈状态的目标（`robot_membership`，或作用域包含 `lease`、`halt`、`clear_halt` 的 `robot_leases`）必须运行在协调守护进程上（不能设置 `core_node`，也不能放在副本内）。作用域仅包含 `list`、`contract`、`check_move` 和 `changes` 的 `robot_leases` 目标则可以运行在任意机器上。
+
+节点也可以通过 `depends_on.daemon` 直接调用守护进程接口（参见[守护进程目标](/zh-hans/advanced_guides/core_node_functions/#daemon-targets)）。
+
+#### Peppy 提供的守护进程接口 [#the-interfaces-peppy-serves]
+
+| 接口 | 成员 | 用途 |
+| --- | --- | --- |
+| `robot_membership:v1` | `list`（服务），`join` / `remove`（动作） | 在跨联邦机器的允许选项与功能范围内，列出、加入和移除机器人[副本](/zh-hans/guides/launch_files/#copies)。 |
+| `robot_leases:v1` | `list`、`contract`、`take`、`release`、`offer`、`open`、`close`、`check_move`、`halt`、`clear_halt`（服务）；`changes`、`lease`（动作） | 查看车队状态、管理机器人租约、检查运动许可并触发栈停机（参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/)）。 |
+
+每个 MCP 服务器都会自动获得一个 `robot_leases:v1` 槽位（除非暴露配置已声明一个，否则自动命名为 `fleet`，因此 `fleet` 为该接口保留），用于强制执行 [`moves_robot`](#members-that-move-a-robot) 安全规则。所有守护进程调用都会依据经过验证的签名发送方完成鉴权（参见[守护进程调用发送方](/zh-hans/advanced_guides/call_senders/)）。
+
+**`robot_membership:v1` 成员：**
+
+- **`list`（服务，无请求体）**：返回 `options`（允许的 `{ option, model, description, features, kind, capabilities_json }`，其中 `capabilities_json` 为选项声明的 `capabilities` 的紧凑 JSON 文本，仅在选项声明时出现）、`core_nodes`（所有在线联邦守护进程）、`this_core_node`、当前活跃的 `copies`（`{ name, option, core_node, features, running }`）、`max_copies`、当前正在进行的 `change`（join/remove 执行期间为 `{ action, name, option }`）、`launcher` 以及 `launch_copies`（初始启动时拉起的副本列表）。
+- **`join`（动作）**：请求为 `{ name, option, core_node, features: [{ feature, core_node }] }`。持续流式返回 `{ step, line }` 反馈（`launch`、`add`、`build`、`run`），成功时返回空结果，失败时返回失败类型、原因与日志路径。等价于 `peppy stack join OPTION:NAME@CORE_NODE --with ...`。
+- **`remove`（动作）**：请求为 `{ name }`。随着实例停止持续流式返回 `{ step, line }` 反馈，完成后返回空结果。等价于 `peppy stack remove NAME`。
+
+除 Peppy 的五种内置失败类型外，`robot_membership:v1` 还定义了 `busy`（另一项栈或节点操作正在运行）、`halted`（栈处于停机状态）和 `leased`（另一客户端持有该机器人租约；参见[租约](/zh-hans/advanced_guides/fleet/#leases)）。
+
+#### 作用域（Scopes） [#scopes]
+
+启动器在 [`daemon_scopes`](/zh-hans/guides/launch_files/#daemon_scopes-optional)（或 `set_daemon_scopes`）中配置每个守护进程目标的权限范围。以 `robot_membership:v1` 为例：
+
+<Code code={frameworkControlsLauncher} lang="json5" title="launchers/mcp_framework_controls.json5" />
+
+- **`options`**：非空的唯一副本轴选项列表，每项包含 `model`（型号 ID，如 `openarm_v2`）、`description`（最多 200 字符）、可选的 `features`（1 到 6 项，拒绝 `features: []`；每个选项下名称和轴均唯一，每项将 `feature` 映射到 `{ axis, option, description }`）以及可选的 `capabilities`（非空 JSON 对象形式的能力元数据，序列化后不超过 16 KB 且嵌套深度不超过 8 层）。
+- **`max_copies`**：`1` 到 `65535` 之间的整数，限制这些选项同时运行的副本总数上限。
+
+在启动及执行 [`peppy stack resolve`](/zh-hans/guides/launch_files/#auditing-a-composed-launch) 时，Peppy 会分三个阶段递进校验作用域：
+1. 每个 `option` 都属于某个副本轴（`zero_or_more` / `one_or_more`）。
+2. 每个 `feature` 都在该机器人选项上选择了合法的自有轴及非空选项。
+3. 所有功能组合都能在裸栈上干净地组合成一次 join，且基础（无附加功能）副本本身不包含列表中的任何功能。这些组合涉及的全部节点都会在协调节点上作为[可加入节点](/zh-hans/guides/launch_files/#building-the-nodes-a-join-brings)预构建。
+
+**模式收窄（Schema narrowing）**：运行中的 MCP 服务器会根据生效的作用域收窄对外发布的 JSON Schema（将 `join.option` 限制为作用域内选项；将 `features` 限制为作用域内功能或 `[]`；名称按核心节点名校验且排除 `self`；`robot_leases` 只暴露作用域内成员以及所有作用域默认提供的 `check_move`）。超出作用域的调用在到达守护进程前就会被拒绝，并在[调用记录](#the-call-record)中记为 `refused`。（`peppy mcp catalog` 打印的是未收窄的模式，因为作用域属于具体实例。）
+
+#### `robot_membership` 工具的行为 [#what-the-tools-of-robot_membership-do]
+
+- **`list`**：每次调用都实时读取当前栈与联邦在线状态（因此新上线或离线的机器会立即反映出来）。当作用域内任意选项正在执行 join 或 remove 时返回 `change`，并返回初始启动拉起的 `launch_copies`（每一项都是合法的 `join` 输入）。
+- **`join`**：校验选项、功能、名称唯一性和 `max_copies`；检查目标机器存活状态；按默认 CLI 超时执行 join，并像 `peppy stack join` 一样为每个实例提供其 `env_vars` 以及栈启动时保留的 [`env_from_launch`](/zh-hans/guides/launch_files/#env_from_launch-optional) 值。本地协调节点上的 join 可复用预构建产物并在数秒内完成；远程部分或 `--no-prebuild` 启动则按需构建。同一时刻只允许一个 `robot_membership` `join` 运行（并发调用返回 `busy`）。失败的 join 会回滚并报告日志路径。
+- **`remove`**：拒绝超出作用域的名称（`rejected`），按启动逆序跨机器停止实例；若违反栈规则（例如 `one_or_more` 下限或存在活跃时钟发布者）则返回 `precondition_failed`，若另有操作在运行则返回 `busy`。
+- **取消与超时**：通过 `tasks/cancel` 取消、关闭直接调用或超过 `progress_timeout_ms`（此处按机器时钟计时）都会取消守护进程目标（`join` 会回滚，`remove` 会停止继续关闭其余实例）。请在 `list.change` 清空后再发起下一次变更。
+
+| [调用记录](#the-call-record)中的调用结果 | `outcome` | `failure_kind` |
+| --- | --- | --- |
+| 超出收窄后的模式 | `refused` | |
+| 无效功能、未知副本或未授权发送方 | `refused` | `rejected` |
+| 副本重名或已达 `max_copies` 上限 | `refused` | `precondition_failed` |
+| 并发 `join` 或其他栈/节点操作正在运行 | `refused` | `busy` |
+| 被租约或停机拦截 | `refused` | `leased` 或 `halted` |
+| 正常完成 | `completed` | |
+| 失败（包括目标机器离线） | `failed` | 守护进程返回的失败类型 |
+| 被客户端取消 | `cancelled` | |
+| 守护进程无响应或目标丢失 | `failed` | |
+
+### 公开名称 [#public-names]
+
+`resource`、`tool` 和 `picture.tool` 设定客户端看到的公开名称。你可以自由命名，不必与内部成员名一致。所有公开名称在**整份暴露配置内共享同一个命名空间**。即使分属不同目标，资源和工具也不能重名。名称长度必须为 1 到 128 个字符，仅允许 ASCII 字母、数字、`_`、`-` 或 `.`，且 `.` 不能位于开头或结尾，也不能连续出现。
+
+资源的 URI 由其名称派生为 `peppy://resource/<name>`。
+
+每份暴露配置都是独立端点并拥有独立目录，因此同一进程托管的两份暴露配置可以复用相同的公开名称而互不冲突。
+
+## 策略 [#policies]
+
+策略用于限制每个已发布成员的使用方式。你在暴露文档中为每个成员声明策略，运行中的服务器会强制执行。
+
+### 主题策略 [#topic-policies]
+
+| 字段 | 必填 | 作用 |
+| --- | --- | --- |
+| `freshness.max_age_ms` | 是 | 当快照按[服务器实例时钟](#which-clock-a-field-counts-on)计算的年龄超过此值时视为过期，不再作为当前数据返回 |
+| `update.max_hz` | 是 | 按服务器实例时钟限制快照刷新与通知订阅者的最高频率。超出速率的消息在解码或转码**之前**就会被丢弃 |
+| `representation` | 否 | 将消息解释为图像，并按指定编码将其画面作为独立于消息其余部分的二进制块（blob）发布（见下文） |
+| `max_result_bytes` | 条件必填 | 限制应用表示形式后的快照总大小：序列化文档加上（配置表示形式时）二进制块的 base64 文本长度 |
+| `on_oversize` | 条件必填 | 内容超过上限时的处理方式：`downscale`（重新缩放编码至满足上限）或 `reject`（将此次读取报为失败） |
+| `picture` | 否 | 同时通过[图像工具](#picture-tools)发布该画面。要求使用 `jpeg` 表示形式 |
+
+消息格式决定了体积策略是否必填：
+
+- 具有**静态最大体积**的载荷仅包含定长标量、定长数组或由它们组成的嵌套对象。此时 `max_result_bytes` 可选；若设置，则必须不小于其理论最大体积。不可设置 `on_oversize`，因为载荷不可能超过该上限。
+- **没有静态最大体积**的载荷包含 `string`、`bytes` 或变长数组（例如相机图像）。此时必须同时设置 `max_result_bytes` 和 `on_oversize`，以约束单次读取的返回体积。
+
+图像 `representation` 按角色指明主题消息格式中的对应成员：
+
+```json5
+representation: {
+  image: "jpeg",     // `png16` for a 16-bit single-channel picture, `png` for a grid of cells (see below), or `raw`, which passes the picture bytes through untouched
+  quality: 80,       // `jpeg` only; `png16` is lossless and `raw` has no encode step
+  fields: {
+    data: "data",         // `bytes` or an array of `u8`
+    encoding: "encoding", // `string`
+    width: "width",       // `u8`, `u16`, or `u32`
+    height: "height",     // `u8`, `u16`, or `u32`
+  },
+  depth_range: { near: 100, far: 10000 },  // `jpeg` only; how a `z16` depth picture renders
+}
+```
+
+这四个字段以及[栅格图像](#grid-pictures)的四个字段都必须指向类型正确、必填且非 `$optional` 的顶层成员，运行时需要全部四个值才能解释图像。`jpeg` 会转码 `rgb8` 和 `bgr8` 彩色图像，以及配置了 `depth_range` 的 `z16` 深度图像；`png16` 会转码每像素单个小端无符号 16 位采样、标注为 `z16`、`mono16` 或 `16UC1` 的图像（如深度图），并以 `png` 编码输出为 16 位 PNG。在 `jpeg` 下已标注为 `jpeg` 或 `mjpeg` 的图像会原样透传；在 `png16` 下标注为 `png` 的图像在确认可解码为 16 位单通道后原样透传，其余 PNG 一律拒绝。16 位图像保持每个输出像素对应一个源采样。
+
+`jpeg` 表示形式会将 `rgb8` 和 `bgr8` 渲染为彩色图像，并将标注为 `z16`、`mono16` 或 `16UC1` 的 16 位深度图（每像素一个小端 `u16` 读数，0 表示无读数）渲染为灰度图。`depth_range` 以深度图自身计数值规定该灰度图覆盖的量程，使客户端读取的所有画面中同一灰阶始终对应同一距离：小于等于 `near` 的读数渲染为白色，大于等于 `far` 的渲染为黑色，中间按线性映射，0 渲染为黑色。`near` 必须大于 0 且小于 `far`。如果未配置 `depth_range` 却收到 `z16` 图像，会被拒绝；在 `raw` 表示形式上配置 `depth_range` 则属于解析错误。
+
+带表示形式的快照包含两部分，读取时会分别作为独立内容块返回：
+
+- **文档（document）**：以 JSON 表示的消息，移除了 `fields.data` 指定的成员。转码后会携带发布图像的编码标签和尺寸；在 `png` 下携带绘制栅格的列数、行数和单元格尺寸。
+- **二进制块（blob）**：采用对应表示形式编码的图像，附带对应的 MIME 类型：
+
+| `representation.image` | Blob MIME 类型 |
+| --- | --- |
+| `jpeg` | `image/jpeg` |
+| `png` | `image/png` |
+| `png16` | `image/png` |
+| `raw` | `application/octet-stream` |
+
+不带表示形式的主题快照只有文档部分，即完整的 JSON 消息。
+
+同一个目标可以多次选中同一个主题成员，每条配置各自拥有独立的 `resource` 名称、表示形式和策略，并各自维护独立快照：例如将深度图同时发布为供模型判断距离的 `jpeg` 图像和供程序精确解码的无损 `png16` 图像。
+
+#### 栅格图像 [#grid-pictures]
+
+`png` 表示形式将单元格栅格（例如占用栅格地图或代价地图）绘制为可供模型阅读的无损图像，并需要通过 `grid` 说明单元格数据的语义：
+
+```json5
+representation: {
+  image: "png",
+  grid: "occupancy",   // or `costs`
+  fields: {
+    data: "cells",              // `bytes` or an array of `u8`: one byte per cell
+    width: "columns",           // `u8`, `u16`, or `u32`
+    height: "rows",             // `u8`, `u16`, or `u32`
+    cell_size: "cell_size_m",   // `f32` or `f64`: the side of a cell
+  },
+}
+```
+
+`data` 从最小 y 开始逐行存放单元格（每行从最小 x 开始），且 `fields` 不指定 `encoding`。绘制出的图像每个单元格对应 1 像素，最大 y 位于顶部。`grid: "occupancy"` 按 `nav_msgs/OccupancyGrid` 语义解析单元格（0 到 100，255 表示未知）并采用 RViz 地图配色：0 为白到 100 为黑，未知为灰绿色，协议未定义的 101 到 254 则采用 RViz 的绿/红到黄渐变。`grid: "costs"` 读取 Nav2 代价值，按 Nav2 代价地图发布器的方式将之映射到 0 到 100 并将未知（255）映射为 -1，再采用 RViz 代价地图配色绘制：蓝到红、内切障碍（253）青色、致命障碍（254）紫色、未知（255）灰绿色，自由空间（0）白色（在 RViz 中透明叠绘在地图上）。
+
+执行缩放（downscale）时，会像 Nav2 代价地图降采样器那样从最小 x 和 y 起以 2 × 2 单元格块减半，每块保留一个代表值：在 `costs` 下取最高代价值（因此未知优先于致命障碍，与 Nav2 一致）；在 `occupancy` 下依次优先取已占用（65 到 100）、其次未知（大于 100）、最后取最大值，从而保证单格宽的墙体在每次减半后都不会消失。每次减半后，文档中 `width` 和 `height` 对应的成员取向上取整的减半计数，`cell_size` 对应的成员加倍。图像左下角像素对应最小 x 和 y 处的单元格，因此奇数尺寸减半后，图像边缘最多会超出最大 x 或 y 方向一个源单元格。空栅格（0 个单元格）在主题和服务上都会只返回文档部分（不含 `fields.data` 成员）。
+
+#### 图像工具 [#picture-tools]
+
+`picture` 会在保留资源的同时，额外通过一个工具发布该主题的画面，方便模型主动查看画面：工具结果中的图像块正是客户端把画面递交给模型的标准形式。
+
+```json5
+picture: {
+  tool: "front_camera.look",  // a public name, in the one namespace of the exposure
+  description: "Look through the front-facing camera: its latest picture.",
+}
+```
+
+该主题必须配置 `representation.image: "jpeg"`（即面向模型查看的图像）。使用 `png16`、`raw` 或 `png` 的主题仅通过资源提供画面：`png16` 和 `raw` 是面向程序处理的数据，而 `png` 栅格为空时只有文档没有图像可供工具返回。此类主题请移除 `picture` 并直接读取其资源。图像工具在调用内直接返回，取用与读取该主题资源相同的快照及新鲜度策略，不会向 Peppy 图发送任何消息。在固定接口面上它不接受参数，在[按机器人路由接口面](#per-robot-surfaces)上则接收该目标的路由参数。
+
+### 服务策略 [#service-policies]
+
+| 字段 | 必填 | 作用 |
+| --- | --- | --- |
+| `operation` | 是 | 向客户端声明为 `read_only` 或 `mutating`。长耗时工作应使用动作，因此没有第三种取值 |
+| `deadline_ms` | 是 | 按机器时钟计算，调用在返回工具错误前最多等待的时间 |
+| `restrict` | 否 | 通过闭区间 `min`/`max` 收窄数值请求字段的范围 |
+| `representation` | 否 | 将响应解释为图像，并将画面与响应其余部分分开作为图片返回（见下文） |
+| `max_result_bytes` | 否 | 限制序列化工具结果的大小：序列化文档加上（配置表示形式时）图像的 base64 文本长度。超出时返回工具错误 |
+| `on_oversize` | 否 | 超出上限时的处理方式：`downscale`（将图像重新缩放编码至满足上限，需配置 `jpeg`、`png` 或 `png16` 表示形式）或 `reject`（返回工具错误）。必须同时设置 `max_result_bytes` |
+
+服务的 `representation` 与[主题 `representation`](#topic-policies)相同，只是作用于服务响应的成员：`fields.data` 指定携带图像的响应成员，其余三个字段指定编码标签和尺寸（或栅格的列数、行数和单元格尺寸），类型要求与主题一致。工具返回时会先给图像，再把响应其余部分作为文本和结构化内容返回。`jpeg`、`png` 和 `png16` 会按对应编码作为图像块返回（与[图像工具](#picture-tools)一致）。`raw` 图像面向程序处理，以 `application/octet-stream` 类型的嵌入式资源返回（URI 为 `peppy://tool/<tool>/frame`），客户端不会将其作为图片交给模型。该工具对外发布的输出模式即文档模式（移除图像字段后的响应结构）。若响应中的图像为空，则仅返回文档。服务无法应答时返回错误回复，在客户端表现为[失败调用](#refused-and-failed-calls)的工具错误。无法解码的图像同样返回工具错误。
+
+```json5
+{
+  member: "render_view",
+  tool: "scene.look",
+  description: "Look at the simulated world from a free viewpoint.",
+  operation: "read_only",
+  deadline_ms: 10000,
+  representation: {
+    image: "jpeg",
+    quality: 80,
+    fields: { data: "data", encoding: "encoding", width: "width", height: "height" },
+  },
+  max_result_bytes: 524288,
+  on_oversize: "downscale",
+}
+```
+
+`restrict` 在不改变契约类型的情况下收窄数值范围。每个键对应**请求格式的一个顶层成员**。Peppy 会将这些边界作为 `minimum` 和 `maximum` 写入对外发布的输入模式，让客户端清楚允许范围；端点也会在向 Peppy 图转发前直接拒绝越界值。
+
+每个边界值都必须落在该成员类型的合法范围内（例如校验会拒绝为 `i8` 设置 `min: -200`）。不能对 `u64` 或 `i64` 成员设置 `restrict`，因为它们的公开模式使用十进制字符串而非 JSON 数字；如需数值范围限制，请在契约中使用更窄的类型。
+
+### 动作策略 [#action-policies]
+
+| 字段 | 必填 | 作用 |
+| --- | --- | --- |
+| `operation` | 是 | 唯一合法值为 `long_running`，动作本质上即为长耗时操作 |
+| `deadline_ms` | 二选一 | 整个目标的总截止时长：按[服务器实例时钟](#which-clock-a-field-counts-on)计算，目标允许运行的最长时间 |
+| `progress_timeout_ms` | 二选一 | 按服务器实例时钟计算，目标在没有任何进展信号下允许持续的最长时间。只要持续产生进展，目标作为任务最长可运行一天。要求动作在契约中声明 `feedback_topic` |
+| `safety_sensitive` | 否 | 向客户端提示该调用会改变物理世界，默认为 `false` |
+| `confirmation_required` | 否 | 任务先停留在 `input_required` 状态，直到客户端在机器时钟的 `deadline_ms` 内通过 `tasks/update` 确认后才发送目标。不支持任务扩展的客户端无法调用该工具。不能与 `progress_timeout_ms` 同时使用。默认为 `false` |
+
+每个动作必须且只能声明 `deadline_ms` 或 `progress_timeout_ms` 之一：
+
+- **`deadline_ms`** 限制总运行时间，反馈不会延长该时限。超时后调用或任务会报超时错误失败，同时端点向提供者取消该目标。
+- **`progress_timeout_ms`** 限制相邻进展信号之间的静默时长（适合耗时依赖下载速度等外部因素的场景）。以下事件都会重置计时窗口：目标获准接纳、每条反馈消息（包括解码失败的反馈，后者会记入日志并向客户端隐藏）以及反馈流结束。反馈流结束后读取最终结果会额外获得一个按机器时钟计算的窗口。若某个窗口内毫无进展，调用或任务会以 `no progress within <N> ms; the endpoint stopped following the goal and cancelled it` 失败，同时取消该目标。
+
+这两个配置同时也会约束等待提供者接纳目标的初始时长（按机器时钟的 `deadline_ms` 或一个 `progress_timeout_ms` 窗口）。若初始等待超时，调用失败；仅当提供者已经确认收到目标时，端点才会发送取消请求。
+
+**在 `progress_timeout_ms` 下取消目标**：客户端发起取消时，端点会转发取消请求，并在同一个进展窗口下继续观察：
+
+- 若目标正常完成，按常规返回结果。
+- 若目标以取消结束，按[已取消目标](#cancelled-goals)返回提供者的结果。
+- 若静默满一个窗口，则以 `no progress within <N> ms; a cancel was sent and the provider did not answer it` 失败。
+- 若提供者回复目标已经结束，端点会立即拉取结果（若结果已过期，则以 `the goal ended, but its result is no longer readable` 失败）。
+- 若提供者不认识该目标，则以 `a cancel was sent and the provider does not know the goal` 失败。
+- 若发送取消失败或超时，则以 `a cancel was sent and failed: <error>` 失败并记录警告（目标此时可能仍在运行）。
+
+`progress_timeout_ms` 假定提供者仅在产生真实进展时才发送反馈（定时发送的心跳反馈会掩盖卡死的目标）。由于等待用户确认期间不会产生任何进展，`progress_timeout_ms` 不能与 `confirmation_required` 同时使用。
+
+[守护进程目标](#daemon-targets)工具同样遵循以上规则（参见[`robot_membership` 工具的行为](#what-the-tools-of-robot_membership-do)）。唯一例外是[会驱动机器人运动的成员](#members-that-move-a-robot)：静默窗口到期后，调用会以 `no progress within <N> ms; the goal moves a robot, so the endpoint follows it on until it ends, and cancels it at a halt of the stack` 失败，但端点不会取消该目标。
+
+### 各字段使用的时钟 [#which-clock-a-field-counts-on]
+
+MCP 服务器本身是栈中的一个实例，拥有自己的[时钟](/zh-hans/advanced_guides/system_clock/)：要么是机器时钟，要么是其 `framework.clock` 指定的仿真时钟域。
+
+| 字段 | 使用的时钟 |
+| --- | --- |
+| 动作的 `deadline_ms` 与 `progress_timeout_ms` | 服务器实例的时钟。但对于[守护进程目标](#daemon-targets)则使用机器时钟，因为守护进程的工作（例如构建新加入机器人的节点）消耗的是真实机器时间 |
+| `freshness.max_age_ms`、`update.max_hz` | 服务器实例的时钟 |
+| 服务的 `deadline_ms` | 机器时钟 |
+
+因此在仿真环境中，动作目标的时限与机器人运动所处的仿真时间保持一致。仿真暂停时时限随之暂停，半速运行时限在真实时间上翻倍。客户端随时可以取消目标（包括仿真暂停期间）：取消请求会送达提供者，目标按提供者的处理方式结束；如果提供者离线，目标以 abandoned 结束。
+
+仿真暂停时，资源快照的新鲜度也会停留在暂停那一刻。仿真重置时间时，重置前保存的快照全部失效：在新消息到达前，读取会像尚无快照的资源一样被拒绝；重置后的第一条消息会立即被接纳，不受 `update.max_hz` 节流限制。
+
+所有等待单次应答的操作均按机器时钟计时：目标接纳、取消应答、反馈结束后等待结果、任务确认，以及等待下一条消息的资源读取。任务的 TTL 同样按机器时钟计时（参见[客户端视角](#what-a-client-sees)）。
+
+### 会驱动机器人运动的成员 [#members-that-move-a-robot]
+
+契约通过 `moves_robot` 标记会引发物理运动或设备状态变更的成员（参见[标记](/zh-hans/advanced_guides/contract_implementation/#marks)）。对于由 `moves_robot` 成员支撑的任何工具，MCP 服务器都会强制执行栈的[车队安全规则](/zh-hans/advanced_guides/fleet/)：
+
+- **调用前运动检查**：转发调用前，服务器会针对目标实例调用协调守护进程的 `check_move`。若被拒绝，调用绝不会到达提供者，而是以 `the stack refused the move: <kind>: <message>` 失败（`<kind>` 为 `halted`、`leased` 或 `not_leased`），在 `structuredContent`（或任务错误）中写入 `outcome: "refused"`、`failure_kind` 和 `message`，并在[调用记录](#the-call-record)中记为 `refused`。若守护进程无响应，调用同样会被拒绝（`"the daemon did not answer the move check of <instance>: ..."`）。
+- **停机追踪**：`moves_robot` 目标运行期间，服务器会订阅车队的 `changes`。只要收到修订号晚于该目标 `check_move` 的停机事件，服务器就会立即取消该目标并等待提供者的终态结果（早于此次运动检查的陈旧停机事件会被忽略）。
+- **停机通道断开时默认安全拦截（Fail-closed）**：如果 `changes` 订阅意外断开（守护进程拒绝、断连或路由器重启），服务器会立即取消所有活跃的 `moves_robot` 目标，并在下一次目标启动时重新订阅。
+- **超时不自动取消**：若因 `deadline_ms`、`progress_timeout_ms` 或任务 TTL 导致客户端停止等待，服务器**不会**自动取消 `moves_robot` 目标，而是继续追踪直至结束（提供者存活期间持续重试拉取结果），并仍会在栈停机时取消它。客户端显式发起取消（`tasks/cancel` 或关闭调用）则照常取消目标。
+- **不主动持有租约**：MCP 服务器本身从不申请租约。若目标机器人正被其他客户端租用，调用会以 `leased` 被拒绝，直到持有者开放或释放该租约。
+
+### 调用记录 [#the-call-record]
+
+暴露配置可以记录该端点收到的所有状态变更调用，并通过一个专用工具对外发布：
+
+```json5
+// Beside `server` and `targets`.
+call_record: {
+  tool: "robot.recent_calls",  // a public name, in the one namespace of the exposure
+  description: "The last state-changing calls of this endpoint, newest first, each with how it ended: its outcome, and the failure kind and message of a refused or failed call.",
+  keep: 200,  // how many calls the endpoint keeps, 1 to 1000
+},
+```
+
+端点会记录每一个非只读工具的调用（所有 `mutating` 服务以及所有动作，无论是在调用内运行还是作为任务运行），并在进程生命周期内于内存中保留最近的 `keep` 条记录。该工具不接受参数、标记为只读、不会为自己留下记录，按最新优先顺序返回 `{ calls: [...] }`。每条记录包含以下字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `started_at` | 调用开始时间，采用宿主机挂钟的 RFC 3339 格式（即使端点的新鲜度按仿真时间运行也是如此） |
+| `client` | 客户端声明的实现 `name` 和 `version`；若请求未声明则为 `null` |
+| `tool` | 被调用的工具名称 |
+| `arguments` | 请求传入的参数（当其 JSON 不超过 1024 字节时保留，否则为 `null`） |
+| `arguments_bytes` | 参数 JSON 的字节长度 |
+| `outcome` | `running`、`completed`、`failed`、`cancelled` 或 `refused` |
+| `failure_kind` | 被拒绝或失败调用中由提供者给出的[失败类型](#refused-and-failed-calls)；其余情况为 `null` |
+| `message` | 未正常完成调用的终止原因：提供者给出的拒绝/失败消息、取消原因或端点生成的说明；运行中或已完成调用为 `null` |
+| `duration_ms` | 调用结束后的总耗时（毫秒） |
+
+记录不保存调用结果：目标完成或服务应答即表示成功。任务的记录在任务结束前保持 `running`；客户端提前关闭调用时，记录也会保持 `running`，直到提供者结束被取消的目标。各终态含义如下：
+
+- `completed`：目标正常完成或服务正常返回响应。
+- `refused`：提供者拒绝了目标（附带其给出的失败类型）；或调用未能到达提供者，例如参数未通过公开模式校验、指定了不存在的机器人或成员、客户端未声明必需的任务扩展，或未绑定任何提供者。只有提供者拒绝时才会填写 `failure_kind`。
+- `failed`：目标失败或服务返回错误回复（附带提供者给出的失败类型）；或调用未能获得提供者的正常结束，例如超时、确认超时、进展窗口内无进展、传输错误、提供者放弃目标、返回了成员未声明的失败类型、反馈缓冲区溢出、任务在目标结束前达到 TTL（`the task expired before its goal ended; the endpoint cancelled the goal`）或在目标启动前达到 TTL（`the task expired before its goal started`）。只有提供者报告失败时才会填写 `failure_kind`。
+- `cancelled`：目标以取消结束（附带原因，例如客户端取消任务或关闭调用）；或任务在目标发送前结束（例如确认被拒绝，或在等待确认期间客户端取消了任务）。
+
+调用记录仅记录通过该端点发起的 MCP 客户端调用。遥操作或栈内其他节点下发的运动指令不会出现在其中。当客户端发现机器人处于并非由它指令的状态时，调用记录可以说明是否是该端点的其他客户端所为，若无对应记录则表明并非任何 MCP 客户端所为。
+
+## 公开的模式映射 [#the-published-schemas]
+
+你无需在暴露文档中手写请求和响应数据结构。Peppy 会直接从契约的 [`message_format`](/zh-hans/reference/message_format/) 声明派生 JSON Schema，并在目录中记录所用映射规则的版本号。带表示形式的资源所发布的模式为其文档模式（移除图像二进制字段后的消息结构）；该主题图像工具的输出模式以及带表示形式的服务输出模式都遵循同样规则。
+
+大多数类型直接映射到 JSON，以下是关键映射规则（含 JSON 无法直接表示的类型）：
+
+| `message_format` | 公开的 JSON Schema | 原因 |
+| --- | --- | --- |
+| `bool`、`string`、`f32`、`f64` | `boolean`、`string`、`number` | 直接映射 |
+| `u8`…`u32`、`i8`…`i32` | 带 `minimum`/`maximum` 的 `integer` | 同步公开该类型自身的取值范围 |
+| `u64`、`i64` | 带规范十进制 `pattern` 的 `string` | JSON 数值在超过 2<sup>53</sup> 后会丢失精度 |
+| `time` | `string`，`format: "date-time"` | RFC 3339 格式，小数秒保留完整纳秒精度 |
+| `bytes`、`u8` 数组 | `string`，`contentEncoding: "base64"` | 线上编码完全一致，共用同一种表示；定长字节数组会固定精确的 base64 长度 |
+| 其他数组 | 带 `items` 的 `array`；定长数组会固定 `minItems`/`maxItems` | 直接映射 |
+| 嵌套对象 | 每个字段对应一个属性的 `object` | 直接映射 |
+| 任意深度的 `$optional` 字段 | 从所属对象的 `required` 列表中省略 | 直接映射 |
+| 字段的 [`$description`](/zh-hans/reference/message_format/#description-modifier) | 对应属性的 `description` | 直接映射 |
+
+每个工具、资源和任务的输入输出模式都会保留各字段的 `$description`，经[作用域](#scopes)收窄的属性同样保留其描述。工具、资源或任务本身的描述则取自暴露文档中的配置。
+
+公开属性名采用 DSL 的 `snake_case` 拼写，而内部传输编码使用 `lowerCamelCase`。所有派生出的对象模式都会设置 `additionalProperties: false`。
+
+## 校验暴露配置 [#check-it]
+
+暴露配置既会在发布仓库时由仓库校验检查，也会在每次启动服务时再次校验。两者都通过本地仓库缓存读取契约，因此请先在机器上运行 [`peppy repo refresh`](/zh-hans/advanced_guides/repositories/#refresh-the-index)；守护进程接口则直接从运行命令的 `peppy` 读取。两项检查都不需要运行中的守护进程。
+
+```sh
+peppy repo index . --check --validate-mcp-exposures   # the index, then every exposure against its contracts
+peppy mcp catalog camera_and_recording:v1             # the catalog an endpoint for the exposure advertises
+```
+
+`peppy repo index --check --validate-mcp-exposures` 会把仓库索引中列出的每份暴露配置与其引用的契约及守护进程接口逐一核对，并一次性报告**所有**暴露配置的**全部**违规项，让你一遍修完。缓存中无法解析的契约会明确报错并指明该契约，绝不会放行。如果某个文件声明了暴露模式但无法解析（例如重复使用了公开名称），它不会被任何索引收录，校验会直接按路径报告该文件，避免漏网。建议像 [mcp-hub](https://github.com/Peppy-bot/mcp-hub) 一样在仓库 CI 中运行该检查，防止任何启动时会报错的暴露配置被合入仓库。
+
+```text
+2 exposures do not validate:
+  - mcp_exposure `camera_and_recording:v1` (exposures/camera_and_recording.json5):
+    - target `front_camera` selects service member `set_brightnes`, but contract `rgb_camera:v1` declares no such service (declared services: `video_stream_info`, `set_brightness`)
+  - mcp_exposure `recording_only:v1` (exposures/recording_only.json5):
+    - contract `episode_recording:v1` not in contract cache; run `peppy repo refresh`
+```
+
+`peppy mcp catalog <name:tag>` 会打印服务器为单个暴露配置派生的完整目录：包含所有资源、工具、任务和图像工具及其公开名称、描述、策略与派生的 JSON Schema，声明了调用记录时包含调用记录工具，外加端点通告的身份信息、各契约目标对应的契约槽位（`contracts`）以及各守护进程目标指定的接口（`daemon_targets`）。这就是运行中端点通过发现接口与列表方法返回的内容，适合用来预览客户端将会看到什么。对于守护进程目标，它打印的是未经[作用域](#scopes)收窄的原始接口模式（因为作用域由启动器按实例赋予，不属于暴露文档本身）。该目录按需实时派生，绝不需要提交到仓库。
+
+```json
+{
+  "bundle_format": 1,
+  "schema_mapping_version": 1,
+  "exposure": { "name": "camera_and_recording", "tag": "v1" },
+  "server": {
+    "title": "OpenArm camera and recording",
+    "instructions": "Observe the front camera and record teleoperation episodes."
+  },
+  "contracts": [
+    { "name": "rgb_camera", "tag": "v1", "sha256": "44527ab0…fb736ab", "link_id": "front_camera" },
+    { "name": "episode_recording", "tag": "v1", "sha256": "a4cfd6ec…f177c0d2", "link_id": "recorder" }
+  ],
+  "resources": [ { "name": "front_camera.latest_frame", "uri": "peppy://resource/front_camera.latest_frame", "…": "…" } ],
+  "tools": [ { "name": "front_camera.info", "…": "…" }, { "name": "front_camera.set_brightness", "…": "…" } ],
+  "tasks": [ { "name": "recorder.record_episode", "…": "…" } ],
+  "pictures": [ { "name": "front_camera.look", "resource": "front_camera.latest_frame", "…": "…" } ]
+}
+```
+
+## 部署暴露配置 [#deploy-it]
+
+启动器通过 `source: { exposures: [...] }` 部署暴露配置，每项以 `"<name>:<tag>"` 列出。该部署接受一个参数 `port`，以及所列全部暴露配置中每个契约目标对应的一条 `links` 项，将每个逻辑角色连接到具体运行实例。[按机器人路由接口面](#per-robot-surfaces)不写 `links`，其目标由启动器在每个机器人选项下的 `adjustments` 填充。[守护进程目标](#daemon-targets)同样不写 `links`，而是配置作用域。
+
+<Code code={mcpLauncher} lang="json5" title="launchers/mcp_camera_and_recording.json5" />
+
+```sh
+peppy stack launch mcp_camera_and_recording
+```
+
+守护进程会通过本机的[仓库缓存](/zh-hans/advanced_guides/repositories/)解析每份暴露配置及其引用的全部契约，对照这些契约与守护进程提供的接口完成校验，然后据此派生出服务器节点：包括节点身份、节点清单（每个契约目标对应一个槽位，且精确消费所选成员）以及各端点目录。整个过程无需添加或构建节点。该节点会直接以已安装的 `peppy` 二进制作为制品进入栈并就绪运行，其实例执行 `peppy mcp serve`。你绝不应手动运行该命令：守护进程会通过环境变量传入锁定的文档，手动运行会直接拒绝并提示缺少 `PEPPY_MCP_SERVE_SPEC`。派生的清单及服务器读取的文档保存在 `~/.peppy/built_in/<node name>/` 下。在 Linux 上，若守护进程运行期间磁盘上的 `peppy` 二进制被替换（升级或重新编译），守护进程不会中断：它会继续使用自身正在运行的映像来托管内置节点，在添加日志中记录文件已被替换的警告，并在下次重启时启用新二进制。
+
+该节点的身份由其服务的暴露配置确定性派生，因此重新启动、其他对端以及 `peppy stack list` 看到的名称始终一致：`mcp` 后接按名称与标签排序的每个 `_<name>_<tag>`，标签固定为 `builtin`。上述启动器注册的节点标识为 `mcp_camera_and_recording_v1:builtin`。
+
+实例优先绑定 `127.0.0.1:<port>`（默认 `8900`），并在各自独立路径上提供每份暴露配置：
+
+```text
+http://127.0.0.1:8900/<exposure name>/<exposure tag>/mcp
+```
+
+其余所有路径一律返回 404（包括单独的 `/mcp`）。请将客户端指向 `http://127.0.0.1:8900/camera_and_recording/v1/mcp`。
+
+包含守护进程目标的暴露部署必须按目标名称为该目标提供作用域，写法与[作用域](#scopes)中的启动器示例一致。
+
+作用域随实例的运行时配置一起下发给服务器，服务器在启动时解析。栈启动与 join 都会在启动服务器前校验所有作用域。如果服务器启动时某个守护进程目标缺少作用域、作用域无法解析或作用域键指向了不存在的守护进程目标（例如直接用 `peppy node run` 运行该节点），服务器不会对外提供服务并立即停止，其运行日志会列出每个缺少作用域的守护进程目标并说明配置方式（在实例的 `daemon_scopes` 中配置，或通过实例上的 `set_daemon_scopes` 调整项配置）。
+
+`port` 是首选端口。如果端口空闲，服务器直接占用；如果已被其他进程占用，服务器会在同一回环地址上由操作系统分配可用端口，在运行日志中输出同时包含新旧端口的警告，并对外通告实际占用的端口。只有端口被占用才会回退：其他任何绑定失败都会使进程退出，运行日志输出 `cannot bind 127.0.0.1:<port>`，同时启动失败并指明该实例。你永远不必猜测服务器最终监听的 URL：启动或 join 结束时会在 `MCP endpoints:` 下打印完整地址，实例运行期间也可随时通过 [`peppy stack list`](#seeing-what-is-served) 查看。
+
+服务器仅响应运行在本机的非网页客户端。它会拒绝 `Host` 请求头不是回环域名或回环地址的请求，以及携带 `Origin` 请求头（浏览器会为网页请求自动添加）的请求，从而防止用户打开的外部网页（含 DNS 重绑定攻击）调用本地端点。
+
+派生的清单会为每份暴露配置在 `execution.endpoints` 中声明一个条目：标签为 `<name>_<tag>`（标签采用生成代码风格，`-` 转为 `_`），类型为 `mcp`，描述取自暴露配置的标题。服务器绑定端口后即上报这些端点，守护进程按该标签汇报完整 URL。由于服务器仅绑定回环地址，每份暴露配置对应唯一 URL，并在启动末尾展示于 `MCP endpoints:` 下：
+
+```text
+MCP endpoints:
+  mcp_server (mcp_camera_and_recording_v1:builtin) @cn-sweet-edison
+    camera_and_recording_v1  http://127.0.0.1:8900/camera_and_recording/v1/mcp
+Launch completed successfully
+```
+
+### 按机器人路由接口面 [#per-robot-surfaces]
+
+声明了 `robots` 的暴露配置是**按机器人路由接口面（per-robot surface）**：用单个端点统一暴露栈中的所有机器人（不论型号），每次调用都通过参数指明目标机器人。它的目标定义了一台机器人可能具备的契约，栈中的每台机器人各自用自己的实例填充对应目标。
+
+```json5
+{
+  peppy_schema: "mcp_exposure/v1",
+  manifest: { name: "robot_control", tag: "v1" },
+  server: { title: "Robots", instructions: "Call robot.list first; every other tool names a robot it lists." },
+  robots: {
+    list: { tool: "robot.list", description: "The robots of the stack, with what each one fills." },
+    describe: {
+      identity: { target: "identity", service: "get_identity" },
+      limbs: { target: "limb_state", service: "get_limbs" },
+    },
+  },
+  targets: {
+    identity: {
+      contract: { name: "robot_identity", tag: "v1" },
+      services: [
+        { member: "get_identity", tool: "robot.get_identity", description: "Who the robot is.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    limb_state: {
+      contract: { name: "limb_state", tag: "v1" },
+      topics: [
+        { member: "limb_states", resource: "robot.limb_state", description: "The robot's limbs.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, max_result_bytes: 65536, on_oversize: "reject" },
+      ],
+      services: [
+        { member: "get_limbs", tool: "robot.get_limbs", description: "The robot's arms and grippers, by name.", operation: "read_only", deadline_ms: 2000 },
+      ],
+    },
+    camera: {
+      contract: { name: "rgb_camera", tag: "v1" },
+      argument: "camera",
+      topics: [
+        { member: "video_stream", resource: "camera.latest_frame", description: "The camera's latest picture, JPEG encoded.", freshness: { max_age_ms: 2000 }, update: { max_hz: 2 }, representation: { image: "jpeg", fields: { data: "data", encoding: "encoding", width: "width", height: "height" } }, max_result_bytes: 524288, on_oversize: "downscale", picture: { tool: "camera.look", description: "Look through one of the robot's cameras." } },
+      ],
+    },
+  },
+}
+```
+
+**路由与接线机制：**
+
+- **必填 `robot` 参数**：按机器人路由接口面上的每个工具都要求传入 `robot`（与 `robots.list` 返回的副本名一致）。
+- **单成员目标与多成员目标**：不带 `argument` 的目标每台机器人至多填充一个实例（例如 `limb_state`）。带 `argument` 的目标（例如 `argument: "camera"`，不可为 `"robot"`）允许每台机器人填充多个实例，且每次调用必须传入该路由参数（值为未加前缀的片段实例 ID）。契约请求字段不能与路由参数重名。
+- **列表信息补充（`robots.describe`）**：将单成员目标上的无参只读服务映射为每个机器人条目的附加输出字段（不能覆盖保留键 `robot`、`tools`、`resources`、`members`、`notes`）。
+- **动态启动器接线**：每个目标都会成为 `zero_or_more` 契约槽位。服务器实例本身不写 `links`，而是在每个机器人选项下使用 `add_links`，使机器人能通过[副本](/zh-hans/guides/launch_files/#copies)动态加入或离开而无需重启服务器。只有副本实例才能填充按机器人目标（`launch`、`join` 与 `resolve` 均会强制校验）。
+
+```json5
+{
+  source: { exposures: ["robot_control:v1"] },
+  instances: [{ instance_id: "robot_control_inst", arguments: { port: 8900 } }],
+}
+```
+
+```json5
+// In the launcher, under the option that selects the robot: the robot's own
+// instances fill the targets.
+options: {
+  openarm: {
+    fragments: ["openarm/fragments/openarm.json5"],
+    adjustments: [
+      { target: "robot_control_inst",
+        add_links: { identity: ["init_inst"], limb_state: ["backbone_inst"] } },
+      { target: "robot_control_inst", when: { camera_rig: "cameras" },
+        add_links: { camera: ["wrist_left", "wrist_right"] } },
+    ],
+  },
+}
+```
+
+客户端在按机器人路由接口面上看到的内容：
+
+- **列表工具（`robot.list`）**：无参数，返回 `{ robots: [...] }`，包含每台机器人的 `robot` 名称、排序后的 `tools` 与 `resources`、带 `argument` 目标的各目标 `members`、`notes`（读取错误说明）以及每个 `describe` 字段（出错时为 `null`）。机器人加入或离开时会实时更新。
+- **工具**：所有目标工具（含图像工具）的静态并集。若调用了未知机器人、未填充的目标或不存在的成员，请求在到达 Peppy 前就会被拒绝并列出合法可选项（如果该成员名实际属于另一个目标，例如 `depth_camera` 而非 `camera`，还会给出提示）。
+- **资源**：按机器人和成员隔离 URI（`peppy://resource/alpha/robot.limb_state` 或 `peppy://resource/alpha/wrist_left/camera.latest_frame`）。`resources/list` 实时更新，并在机器人加入或移除时发送 `notifications/resources/list_changed`。
+
+### 单个部署托管多份暴露配置 [#several-exposures-on-one-endpoint]
+
+单个部署可以同时列出多份暴露配置（包括同一暴露配置的两个不同标签）。它们只共享同一个进程和同一个端口，其余完全隔离：每个端点维护各自的目录、快照、订阅和任务句柄，一个端点上的公开名称、订阅或任务句柄对其他端点均不可见。
+
+如果所列多份暴露配置中存在同名目标且指向同一份契约，它们会**共享同一个槽位**，派生的清单消费它们所选成员的并集，只需一条 `links` 配置即可同时为所有用到该目标的暴露配置接线。指向同一接口的同名守护进程目标也会共享同一个作用域。若同名目标绑定了不同来源（两份不同契约、契约与守护进程接口，或两个不同守护进程接口），启动会直接拒绝并指明两份暴露配置与两个冲突来源：共享目标名的暴露配置必须指向同一来源。
+
+```json5
+{
+  source: { exposures: ["camera_and_recording:v1", "camera_only:v2"] },
+  instances: [
+    {
+      instance_id: "mcp_server",
+      arguments: { port: 8900 },
+      // `front_camera` is a target of both exposures, bound to `rgb_camera:v1`
+      // in each, so one link fills it for both endpoints.
+      links: { front_camera: "front_cam_inst", recorder: "recorder_inst" },
+    },
+  ],
+}
+```
+
+出现以下任一情况时，启动会在任何实例运行前直接拒绝：
+
+- 暴露配置或其引用的契约不在缓存中，或暴露文档无法解析；
+- 暴露配置引用了当前 Peppy 未提供的守护进程接口或标签（报错会指明当前 Peppy 支持的标签）；
+- 暴露配置未能通过契约与守护进程接口校验（报告会一次性列出所有暴露配置的全部违规项）；
+- 暴露配置的 `sha256` 与启动时解析出的契约字节不符，或同一部署中的两份暴露配置对同一契约固定了不同字节（同一部署内每份契约只能有一份内容）；
+- 同一部署中重复列出了同一份暴露配置；
+- 两个部署列出了完全相同的暴露配置集合（它们会派生出相同的节点身份；报错会指出该集合并提示解决方式：如需在多台主机上提供同一集合，请写一个部署并按主机声明多个实例）；
+- 同一部署混用了按机器人路由接口面与固定接口面，或共享同一目标的两份接口面为成员指定了不同的路由参数；
+- `links` 中包含不属于任何目标的条目，或某个契约目标缺少链接（与普通节点槽位规则一致）；
+- 守护进程目标缺少作用域、作用域无法解析为该接口类型或不符合启动器校验，或作用域/链接写在了错误的实例或目标上（参见 [`daemon_scopes` 校验规则](/zh-hans/guides/launch_files/#daemon_scopes-optional)）；
+- 在[按机器人路由接口面](#per-robot-surfaces)上，同一台机器人对无 `argument` 的目标填充了两次，或副本之外的实例填充了按机器人目标。`peppy stack join` 在启动副本前也会拒绝这两类情况。
+
+同一台机器上可以运行任意数量的服务器实例，不论它们各自声明了什么首选端口。先绑定端口的实例占用该端口，其余实例自动改用其他端口；因此如果启动器需要每个服务器都有可预知的固定 URL，请为各自配置不同的 `port`，新加入副本时则通过 `--set-arguments <instance>.port=<n>` 指定。同时启动且首选相同端口的两个服务器会自行协商决定谁持有该端口。使用 [`peppy node info`](/zh-hans/guides/node_stack/#inspecting-a-node-with-peppy-node-info) 加上该节点身份即可查看服务器的运行日志。
+
+### 查看正在提供的端点 [#seeing-what-is-served]
+
+只要有任何实例对外提供端点，`peppy stack list` 就会附加一张 **`Instance endpoints`** 表，列出每个端点 URL、所属节点和实例、端点类型及标签。
+
+```text
+Instance endpoints
+
+┌──────────────────────────────────────┬────────────┬──────┬─────────────────────────┬───────────────────────────────────────────────────┐
+│ NODE                                 │ INSTANCE   │ KIND │ LABEL                   │ ENDPOINT                                          │
+├──────────────────────────────────────┼────────────┼──────┼─────────────────────────┼───────────────────────────────────────────────────┤
+│ mcp_camera_and_recording_v1:builtin  │ mcp_server │ mcp  │ camera_and_recording_v1 │ http://127.0.0.1:8900/camera_and_recording/v1/mcp │
+└──────────────────────────────────────┴────────────┴──────┴─────────────────────────┴───────────────────────────────────────────────────┘
+```
+
+`peppy node info mcp_camera_and_recording_v1:builtin` 也会在该实例下以 `camera_and_recording_v1 (mcp)  http://127.0.0.1:8900/camera_and_recording/v1/mcp` 列出同一端点。
+
+`peppy stack resolve` 会基于同一套缓存派生节点并校验部署的 `links` 与槽位，便于在实际启动前预先审计启动器。参见[审计组合启动器](/zh-hans/guides/launch_files/#auditing-a-composed-launch)。
+
+### 部署位置 [#placement]
+
+暴露配置的部署位置与其他节点一致：实例上的 `core_node` 指定其运行的机器，协调节点会将锁定的暴露文档及其引用的契约下发过去，由目标机器派生出完全相同的服务器。唯一例外是包含栈变更类[守护进程目标](#daemon-targets)的实例：它必须运行在协调节点上，因此不能声明 `core_node` 且不能归属任何副本。[联邦限制](/zh-hans/advanced_guides/federation/#limits)同样适用：从本地文件系统仓库解析出的暴露配置或契约无法用于部署到其他机器上的实例。由于 MCP 服务器与其他节点一样直接从消息层读取数据，包含高带宽主题的暴露配置适合放在生产该主题的同一台机器上。
+
+## 客户端视角 [#what-a-client-sees]
+
+**服务发现（Discovery）**：`server/discover` 返回暴露配置的 `title`、`instructions`、实现身份（暴露配置的名称与标签）以及唯一支持的协议修订版 `2026-07-28`。发现接口与 `tools/list` 附带一小时 TTL 的私有缓存提示，固定接口面的 `resources/list` 同样如此；[按机器人路由接口面](#per-robot-surfaces)的资源列表会随机器人动态变化，因此不附带缓存提示。服务器运行期间工具列表不会变化；如需修改，请更新暴露文档、刷新仓库并重新启动。
+
+**资源（Resources）**：读取资源会以该资源的 URI 返回通过策略校验的快照内容：文档部分为 `application/json` 文本，若配置了表示形式则紧随其后返回对应编码 MIME 类型的图像二进制块。`resources/list` 对带表示形式的资源标注其二进制块的 MIME 类型，其余资源标注 `application/json`。读取结果中的 `ttlMs` 告知该快照还能保持新鲜多久。首条发布消息到达前资源不可用。即使底层主题启用了[保留最新值](/zh-hans/advanced_guides/topics/#retaining-the-latest-value)，资源也只读取实时消息。保存的快照超过 `freshness.max_age_ms` 后，读取会报告快照已过期，而不会把旧数据当成当前状态返回。如果新快照因体积策略被拒绝，服务器会继续保留上一份快照直至其过期。
+
+每次读取都会等待并返回端点收到该读取请求之后的**第一条**消息，不论 `update.max_hz` 是否允许常规刷新：这样客户端在执行状态变更后立即读取时，拿到的必定是变更之后的新消息，而不是上个节流窗口留下的旧快照。等待时间受机器挂钟的 `freshness.max_age_ms` 限制；若主题在此期间保持静默，则当已有快照仍新鲜时返回已有快照，已过期时返回过期拒绝。同时等待的多个读请求共享同一条消息，因此每条消息最多解码一次。订阅者的推送频率不受影响：仅为等待读请求放行的消息不会触发 `notifications/resources/updated`，而每个节流间隔放行的消息仍照常触发（唯一例外是落后订阅者的追赶通知，见下文）。订阅从收到 `subscriptions/listen` 请求那一刻即生效，而非等客户端收到确认后才生效：请求之后（包括确认返回之前）发生的资源更新与列表变更都会通知它，请求之前的则不会。
+
+上述新鲜度保证针对的是**端点收到消息的时刻**，而非数据源采集画面的时刻。消息携带着数据源按自身时钟（仿真中为仿真时间）打上的时间戳；如果数据源在状态变更前采集了一帧、却在读请求到达后才送达端点，该帧显示的仍是旧状态。需要严格确认画面晚于变更的客户端应检查消息时间戳。
+
+端点会为全部资源统一保留最近 256 条事件（即使订阅过滤器未选中的资源更新也计入其中）。如果客户端消费通知的速度慢于端点发布事件的速度，订阅就会落后并丢失更早的事件。此时端点会发出一轮追赶通知来替代此前所有遗漏事件：在按机器人路由接口面上，若过滤器包含列表变更则先发一条 `notifications/resources/list_changed`，随后为过滤器中当前正在发布的每个资源各发一条 `notifications/resources/updated`（正在发布的资源指固定接口面上的所有资源，或按机器人路由接口面上所属机器人在栈中且对应成员已接线的资源）。即使过滤器多次匹配同一资源，追赶通知也只列出一次，之后继续正常推送后续事件。因此，只要客户端在每次收到通知后读取资源，即便落后也能追回最新快照。
+
+单次追赶通知最多包含 64 条通知（与 rmcp 客户端单个订阅的默认缓冲上限一致）。若追赶通知超出 64 条，端点会以错误终止该订阅，客户端应重新订阅并读取其过滤器下的所有资源。
+
+**工具（Tools）**：端点在向 Peppy 图发送任何消息前，会先对照公开模式（含 `restrict` 边界）校验输入，直接拒绝非法输入和未知工具名。若服务在 `deadline_ms` 内未响应，客户端会收到可读的工具错误。服务返回错误回复时，调用以[失败调用](#refused-and-failed-calls)的工具错误结束。配置了 [`representation`](#service-policies) 的服务会先以图像块（`raw` 图像则为嵌入式资源）返回画面，再以文本和结构化内容返回响应的其余字段；响应无图像时仅返回文档。
+
+**图像工具（Picture tools）**：图像工具标记为只读（`readOnlyHint: true`、`destructiveHint: false`），对所有客户端都在单次调用内直接返回，绝不作为任务运行。其返回结果与当时读取对应资源得到的快照一致：
+
+```json
+{
+  "content": [
+    { "type": "image", "data": "<base64>", "mimeType": "image/jpeg" },
+    { "type": "text", "text": "{\"encoding\":\"mjpeg\",\"width\":1280,\"height\":720}" }
+  ],
+  "structuredContent": { "encoding": "mjpeg", "width": 1280, "height": 720 },
+  "isError": false
+}
+```
+
+当对应资源尚无快照或快照已过期时，图像工具返回工具错误，其文本与直接读取该资源时返回的错误一致。与读取资源相同，它也会等待下一条消息。
+
+**动作（Actions）**：动作支撑的工具会根据调用方客户端的能力按次决定运行模式。
+
+对于声明了任务扩展（在 `extensions` 中包含 `io.modelcontextprotocol/tasks`）的客户端，调用返回任务句柄并按以下流程推进：
+
+1. 若设置了 `confirmation_required`，任务停留在 `input_required` 等待客户端通过 `tasks/update` 确认，确认前不发送目标。
+2. 服务器发送目标，动作反馈实时更新任务状态消息。
+3. `tasks/cancel` 将取消请求转发给动作的协作取消路径，这是客户端取消任务的唯一方式。拒绝确认或在确认前取消都会令任务以 `cancelled` 结束，且不发送目标。
+4. 目标正常完成时，任务完成并携带结构化结果；目标以取消结束时，任务以 `cancelled` 结束，状态消息按[已取消目标](#cancelled-goals)说明原因；提供者拒绝或失败时，任务以 `failed` 结束，错误信息遵循[被拒绝和失败的调用](#refused-and-failed-calls)；目标被放弃、过期或超时时，任务以 `failed` 结束并指明具体事件。
+
+任务句柄的生命周期长于单次网络连接，但不超过服务器进程生命周期。目标运行期间客户端断连不会取消目标，目标会继续运行，客户端重连后可继续查询与操作同一任务。停止栈会终止该端点正在运行的所有任务（参见[目标与连接](#goals-and-connections)）。
+
+任务的 TTL 从任务创建起按机器时钟计时。使用 `deadline_ms` 的任务声明的 TTL 为截止时间加 1 小时（额外 1 小时预留给仿真运行可能超出真实时间的耗时）。使用 `progress_timeout_ms` 的任务声明的 TTL 为 1 天（86400000 ms），即持续有进展的目标作为任务允许运行的最长时长。耗时过长或无进展的目标会先被动作时限判定失败。未在 `deadline_ms` 内获得确认的任务会以 `the confirmation did not come within <N> ms: the goal never ran` 失败。TTL 到期时，任务以通用过期错误失败，端点向提供者发送取消请求，[调用记录](#the-call-record)将该任务记为 `failed`。所有任务在结束后还会继续保留一个 TTL 时长供客户端读取。
+
+对于未声明任务扩展的客户端，目标直接在单次调用内运行：
+
+1. 服务器发送目标并保持调用打开，直至目标结束或触达时限失败。在 `progress_timeout_ms` 下端点不限制调用总时长：只要持续有进展，目标会一直运行直到结束或客户端关闭调用。
+2. 动作反馈在最终结果前按序作为 `notifications/progress` 在调用的 progress token 下发送。第一条通知同时触发发送响应头。端点每次只为客户端持有一条待取通知：在客户端未读走前，端点暂停从目标读取更多反馈，新反馈暂存在目标的反馈缓冲区中（见下文）。未携带 progress token 的调用不会收到反馈，在目标结束前也不会收到任何数据（包括响应头）。
+3. 关闭调用会立即向动作的协作取消路径发送取消请求，即使此时仍有通知等待客户端读取（参见[目标与连接](#goals-and-connections)）。端点会继续等待提供者处理取消并给出终态，[调用记录](#the-call-record)按该终态记录（提供者响应取消时记为 `cancelled`）。
+4. 目标完成时返回结构化结果；目标取消时按[已取消目标](#cancelled-goals)返回工具错误；提供者拒绝或失败时按[被拒绝和失败的调用](#refused-and-failed-calls)返回工具错误；目标被放弃、过期或超时时返回可读工具错误并指明具体事件。
+
+在两种模式下，目标的每条反馈都会暂存在[反馈缓冲区](/zh-hans/advanced_guides/actions/#receiving-feedback)中等待端点投递，默认上限为 1024 条未读消息。在任务模式下端点随到随展示；在调用模式下端点等客户端取走上一条再发下一条，因此读取缓慢的客户端会让消息在缓冲区积压。若未读反馈超出上限，缓冲区会丢弃未读消息并取消目标，调用或任务以 `the action failed: the endpoint fell behind the feedback of the goal by more than 1024 unread messages, so it cancelled the goal` 失败。
+
+带 `confirmation_required` 的工具不能在单次调用内运行，因为确认属于仅任务模式支持的用户输入请求。端点会返回错误码 `-32021`（Missing Required Client Capability），在消息中指明工具与所需扩展并在错误数据中列出所需能力。
+
+### 目标与连接 [#goals-and-connections]
+
+MCP 服务器是其所有工具目标的实际发送方：提供者看到的是服务器节点，绝不会看到 MCP 客户端。目标在以下时机结束：提供者结束目标、客户端取消目标、端点停止追踪目标或服务器停止。服务器进程停止时，提供者会检测到发送方离线并在其发送方宽限期后自动取消目标。
+
+客户端取消目标的方式取决于运行模式：
+
+- 任务独立于发起它的网络连接。客户端在目标运行期间断开不会取消任何操作，重连后可继续读取同一任务。`tasks/cancel` 是取消任务的唯一方式。
+- 在调用内运行的目标会在调用关闭时取消。在 Streamable HTTP 中，客户端通过关闭调用来取消请求，而网络断连同样表现为调用关闭：端点无法区分二者，统一视作取消并向提供者转发取消请求，因此用户中断等待时正在运动的机器人会立即停下。需要在客户端断连后继续运行目标的客户端应声明任务扩展。
+
+当客户端取消任务或关闭调用时，端点会代为取消目标。端点在目标结束前停止追踪它时同样会取消目标：包括达到总截止时间、`progress_timeout_ms` 静默窗口到期、任务 TTL 到期，以及未读反馈超出缓冲上限（参见[客户端视角](#what-a-client-sees)），此时调用或任务失败，不会留下无人看管的目标继续运行。唯一例外是[会驱动机器人运动的成员](#members-that-move-a-robot)：端点会持续追踪直至目标结束，并在栈停机时取消它。端点对同一个目标至多发送一次取消请求。
+
+### 被拒绝和失败的调用 [#refused-and-failed-calls]
+
+当提供者拒绝目标、令目标失败或为服务返回错误回复时，都会给出一个**失败类型**和一条消息。失败类型可以是 Peppy 内置的五种通用类型（任意提供者均可返回），也可以是该成员所属契约中列出的自定义类型（例如 `move_arm` 的 `unreachable`）。[守护进程接口](#the-interfaces-peppy-serves)也以同样方式声明自身失败类型（例如 `robot_membership:v1` 的 `busy`）：
+
+| Peppy 内置失败类型 | 含义 |
+| --- | --- |
+| `attempt_failed` | 尝试执行但未获得结果 |
+| `timeout` | 超出提供者自身时限 |
+| `precondition_failed` | 前置条件不满足 |
+| `resource_unavailable` | 机器人、肢体或主机不可用 |
+| `rejected` | 提供者拒绝了目标，且无更具体的失败类型 |
+
+在直接调用中，端点返回工具错误：
+
+- `isError` 为 `true`。
+- 唯一文本说明发生的情况及失败类型与消息：`the provider refused the goal: <kind>: <message>`、`the provider failed the goal: <kind>: <message>` 或 `the provider gave an error reply: <kind>: <message>`。
+- `structuredContent` 包含 `outcome`（被拒绝未运行的目标为 `refused`，失败目标或服务错误回复为 `failed`）、`failure_kind` 和 `message`。它不属于工具的正常输出模式，因此客户端应先检查 `isError`。
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "the provider refused the goal: unreachable: no plan reaches the pose" }
+  ],
+  "structuredContent": {
+    "outcome": "refused",
+    "failure_kind": "unreachable",
+    "message": "no plan reaches the pose"
+  },
+  "isError": true
+}
+```
+
+在任务模式中，任务以 `failed` 结束，其 `error` 的 `message` 和 `data` 与上述文本和对象结构完全一致：
+
+```json
+{
+  "code": -32603,
+  "message": "the provider failed the goal: unreachable: no plan reaches the pose",
+  "data": { "outcome": "failed", "failure_kind": "unreachable", "message": "no plan reaches the pose" }
+}
+```
+
+失败的目标不返回结果。[调用记录](#the-call-record)会保留该调用的 `outcome`、`failure_kind` 和 `message`。
+
+提供者只能返回 Peppy 内置类型或该成员契约声明的类型。若返回了两者都未声明的类型，视作提供者故障：调用以可读工具错误失败并指明成员与非法类型（例如 ``the action failed: the provider of `move_arm` gave the failure kind `melted`, which neither peppy nor the contract of the member declares``），且不附带结构化内容。
+
+### 已取消的目标 [#cancelled-goals]
+
+当客户端取消任务或关闭调用，或提供者因自身原因取消目标（例如被更新的目标取代，或另一客户端停止了机器人）时，目标均以取消结束，由提供者返回一份结果和取消原因。
+
+在仍打开的调用中，端点以工具错误返回该结果：
+
+- 无论结果内容如何，`isError` 均为 `true`（目标未执行至正常完成）。
+- 第一段文本说明目标已被取消及原因：`the action was cancelled: <reason>`，采用提供者给出的原因。
+- `structuredContent` 为符合工具输出模式的提供者结果，第二段文本为同一结果的 JSON 字符串。
+
+在任务模式中，任务以 `cancelled` 结束（不单独携带结果字段），其状态消息由上述第一段文本加上 `: ` 与提供者结果的 JSON 拼接而成。
+
+[调用记录](#the-call-record)会将该取消原因保存为调用的 `message`。
+
+## 校验会拒绝哪些配置 [#what-validation-refuses]
+
+校验会一次性报告**所有**违规项，方便一次改完。出现以下情况时暴露配置会被拒绝：
+
+- 所选成员在契约中不存在，或属于不同通信类型（报错会列出契约的全部成员，若该名称存在于其他类型下还会给出提示）。
+- 某个消息定义无法转换为公开 JSON Schema。
+- 表示形式中的角色指向了缺失、`$optional` 或类型不匹配的成员（无论是主题消息还是服务响应）。
+- `restrict` 边界超出成员类型范围、指向非数值成员，或作用于 `u64`/`i64`。
+- `max_result_bytes` 小于载荷的静态最大体积，或无界载荷的主题遗漏了体积策略。
+- 配置了 `progress_timeout_ms` 的动作在契约中未声明 `feedback_topic`。
+- 契约 `sha256` 与解析出的文档字节不匹配。
+- 守护进程目标指定了当前 Peppy 未提供的接口或标签（报错会指明当前支持的标签，或未知接口名时列出所有受支持的接口）。
+
+解析阶段会在上述契约校验之前先拦截文档级错误，例如：
+
+- 暴露文档没有声明任何目标，或某个目标没有选择任何成员。
+- 某个目标同时指定了 `contract` 和 `daemon`，或两者均未指定。
+- 守护进程目标填写了 `sha256`（守护进程接口编译在 Peppy 内部，从不进行哈希固定）。
+- 带 `robots` 的文档中包含守护进程目标（按机器人路由接口面的每个工具都必须按 `robot` 路由）。
+- 文档内任意位置重复使用了公开名称（含图像工具名和调用记录工具名），或同一目标两次选中了同一服务或动作成员。
+- 未声明 `robots` 的文档中出现目标 `argument`、目标 `argument` 设为 `robot`、`describe` 条目指向了机器人可填充任意次数的目标或未被目标选作工具的服务，或参数名不是 `snake_case`。
+- `title`、`instructions` 或 `description` 为空字符串。
+- 动作同时声明或同时省略 `deadline_ms` 与 `progress_timeout_ms`，或同时声明 `progress_timeout_ms` 与 `confirmation_required`。
+- `deadline_ms` 或 `progress_timeout_ms` 为 0，或 `max_hz` 不是有限正数。
+- 在 `raw`、`png` 或 `png16` 表示形式上设置了 `quality`。
+- 在 `raw`、`png` 或 `png16` 表示形式上设置了 `depth_range`，或 `near` 为 0 或不小于 `far`。
+- `png` 表示形式缺少 `grid`，或其他表示形式设置了 `grid`。
+- `png` 表示形式的 `fields` 包含 `encoding` 或缺少 `cell_size`，或其他表示形式的 `fields` 包含 `cell_size` 或缺少 `encoding`。
+- 主题或服务配置了 `on_oversize` 却未配置 `max_result_bytes`。
+- 主题或服务配置了 `downscale` 却未配置 `jpeg`、`png` 或 `png16` 表示形式。
+- `call_record` 的 `keep` 为 0 或大于 1000。
+- 对 `png`、`png16`、`raw` 或无表示形式的主题配置了 `picture`。
+- `restrict` 条目既无上限也无下限，或 `min` 大于 `max`。
+
+## 哪些内容保持私有 [#what-stays-private]
+
+未选定的一切内容都保持私有：
+
+- MCP 端点**不是**通往消息层的通用网桥。它既不能透传任意消息，也不能访问暴露配置未选中的内部成员（例如运行栈中包含 `finish_session`，但暴露配置不会对外发布它）。
+- 目录中严格只包含选定的成员。`tools/list` 和 `resources/list` 仅返回目录内容，端点会直接拒绝任何未知名称。
+- 同一进程托管的多个端点彼此完全隔离：名称、订阅和任务句柄仅归属于创建它们的那个端点。
+- 端点默认只绑定在 `127.0.0.1`，除非你刻意配置网络转发，否则无法从其他机器访问。

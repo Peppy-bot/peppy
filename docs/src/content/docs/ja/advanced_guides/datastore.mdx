@@ -1,0 +1,332 @@
+---
+title: データストア
+description: コアノードのインメモリKey/Valueストアを通じてノード間で小さな値を共有する方法
+sidebar:
+  order: 14
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+トピックやサービスは、同時に稼働しているノード間でデータをやり取りします。しかし、別のノードが後から取り出せるように値を *置いておきたい* 場合や、再起動したノードが再起動前に書き込んだ値を読み戻したい場合もあります。**データストア（datastore）** はそのための場所であり、コアノード内に存在しスタック内のすべてのノードから共有される小型のインメモリKey/Valueストアです。
+
+`peppylib::datastore` は次の5つのヘルパーを提供します。
+
+- `store`：キーに対して値をアップサート（新規登録または上書き）します。
+- `store_exclusive`：キーに対して値を保存し、呼び出し元インスタンスのプロセスが稼働している間、そのインスタンスを唯一の書き込み者（排他的所有者）にします。
+- `get`：値を読み戻します。キーに値がない場合は `None` を返します。
+- `list`：値のバイト列は含めず、すべてのキーのメタデータ（エンコーディングと最終書き込み者）を一覧取得します。
+- `remove`：キーを削除し、そのキーが存在していたかどうかを返します。
+
+各値は *生のバイト列* と *エンコーディングタグ*（`"text/plain"`、`"application/json"`、`"application/octet-stream"` などの短い文字列）のペアです。これはHonezの `(payload, encoding)` 値モデルに対応しており、ストアはバイト列をそのまま保持し、指定されたタグをそのまま返すため、どのような型の値でも正確にラウンドトリップできます。ストアがいずれのフィールドも解釈することはありません。
+
+また、ストアは各キーについて最後に書き込んだノードの `instance_id` も記録します。`get`（返却される `StoredValue` 上）と `list` の両方で、この値は `last_modified_by` として参照できます。`store_exclusive` で書き込まれたキーでは、これが所有者の `instance_id` になります。`get` や `list` はキーが所有されているかどうかを示しません。インスタンスがキーの所有状態を知るのは、自身の `store_exclusive`、`store`、または `remove` が拒否されたときです。
+
+`peppylib::datastore` には一般的なタグの定数を提供する `Encoding` ヘルパーが含まれています。Rustでは `Encoding::TEXT_PLAIN`、`Encoding::APPLICATION_JSON`、`Encoding::APPLICATION_OCTET_STREAM` として、Pythonでは `Encoding`（`StrEnum`）の同名メンバーとして利用できます。Honez自身のエンコーディングと同様にこの集合は **オープン** です。定数は便宜上のものにすぎず、任意の文字列が有効なタグとなるため、一覧にあるものに縛られる必要はありません。
+
+Rustでは `peppylib::datastore::{store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding}`、Pythonでは `from peppylib.datastore import store, store_exclusive, get, list, remove, StoredValue, DatastoreEntry, ExclusiveStore, Encoding` で利用できます。他のコアノードヘルパーと同様に `peppygen` からは再エクスポートされないため、`peppylib::datastore` から直接インポートしてください。
+
+いずれも、Pythonの `NodeBuilder().run(...)` / Rustの `NodeBuilder::new().run(...)` でノードが受け取るのと同じハンドルである `NodeRunner` を受け取り（一般的なセットアップは [サービスガイド](/ja/advanced_guides/services/) を参照してください）、そのノードがバインドされているコアノードと通信します。
+
+## どのようなときに使うか [#when-to-use-this]
+
+- **共有ブラックボード**：あるノードが値（キャリブレーション結果、選択されたターゲット、モードフラグなど）を計算し、別のノードが後からそれを読み取ります。読み取り側は必要なときにいつでもキーを取得でき、書き込み側が停止した後でも読み取れます。[最新値を保持するトピック](/ja/advanced_guides/topics/#retaining-the-latest-value) も遅れて参加したサブスクライバーへ最新値を渡しますが、それはプロデューサーが実行中の間に限られます。
+- **最終既知値の引き継ぎ**：再起動したノードは、コアノードが稼働し続けている限り、どのインスタンスも所有していないキーに保存しておいた値を読み戻せます。
+- **サービスコントラクトを作るほどではない小さなノード間状態**：リクエスト／レスポンスのサービスを定義するほど大げさにする必要がないデータであれば、既知のキー1つで十分なことがよくあります。
+- **同時書き込み者を1つに制限する**：左アームの制御など、2つのインスタンスが同時に1つの対象を駆動してはならない場合、駆動するインスタンスがそのプロセスの生存中 `store_exclusive` でキーを所有します。別のインスタンスが試みると拒否され、現在どのインスタンスがキーを所有しているかを知ることができます。一方、キャリブレーション結果のように書き込み者の終了後も残すべき値は `store` で保存してください。
+
+データストアはデータベースでは **ありません**。ストアはインメモリかつコアノードプロセス内に閉じているため（下記の注意点を参照）、ストリーミングデータにはトピックを、リクエストに応じてノードに *動作* させたい場合はサービスを、永続性が必要な場合は専用の永続化レイヤーを使ってください。通信手段の全体像は [通信パターンの選び方](/ja/advanced_guides/communication_patterns/) を参照してください。
+
+## `store` [#store]
+
+`store` は、ノードがバインドされているコアノード上の `key` に対して、`encoding` タグを付けた `value`（任意のバイト列）を書き込みます。コアノードが書き込みを承認した時点で戻ります。すでに存在するキーに書き込むと、以前の値とエンコーディングが上書きされます。別のインスタンスが [`store_exclusive`](#store_exclusive) で所有しているキーに書き込もうとすると、所有者名を含むメッセージとともに `precondition_failed` 種別のエラー応答で失敗します（Rustでは `PeppyError::ServiceFailed`、Pythonでは `peppylib.FailureError`）。
+
+最後の引数は応答タイムアウトです。Rustでは `Option<Duration>` に変換可能な任意の値、Pythonでは秒単位の `float` を渡します。`None` を渡す（Pythonでは省略も可）と、デフォルトの10秒が使われます。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import store, Encoding
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        await store(
+            node_runner,
+            "calibration/wrist_offset",
+            b'{"x": 0.1, "y": -0.4}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        print("stored wrist offset")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store, Encoding};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            store(
+                &node_runner,
+                "calibration/wrist_offset",
+                br#"{"x": 0.1, "y": -0.4}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            println!("stored wrist offset");
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `store_exclusive` [#store_exclusive]
+
+`store_exclusive` は `store` と同じ引数を受け取り、値を書き込んだうえで呼び出し元プロセスをそのキーの **排他的所有者** にします。
+
+- **所有権の強制**：他のすべてのインスタンスによるそのキーへの `store` または `remove` は、所有者名を含む `precondition_failed` で失敗します（Rustでは `PeppyError::ServiceFailed`、Pythonでは `peppylib.FailureError`）。所有者自身は `store` や `store_exclusive` で値を更新したり、`remove` で削除したりできます。
+- **プロセス終了時の自動クリーンアップ**：所有プロセスが終了すると（正常終了、停止、クラッシュ、強制終了、再起動のいずれであっても）、コアノードが自動的にそのキーを削除するため、別のインスタンスが次の `store_exclusive` で所有権を取得できます。再起動しても所有権は *引き継がれない* ため、再起動後のプロセスは改めて `store_exclusive` を呼び出す必要があります。（*注意：処理中のリクエストには `instance_id` のみが含まれるため、高速な再起動の直前直後に到着した古い `store_exclusive` や `remove` が新しいプロセスに適用される可能性があります。*）
+- **戻り値**：成功時は `ExclusiveStore::Stored`（Pythonでは `ExclusiveStore.Stored()`）を返し、別のインスタンスがそのキーを所有している場合は `ExclusiveStore::Refused { current }`（Pythonでは `ExclusiveStore.Refused(current)`）を返します（`current.last_modified_by` に所有者名が入ります）。
+- **固定されたキー種別とローカル所有者限定**：`store` で書き込まれた既存の未所有キーに対して `store_exclusive` を呼び出すと `precondition_failed` で失敗します（キーを削除するか別の名前を選んでください）。排他キーを所有できるのはローカルのコアノード上で動作しているインスタンスのみです。不明な `instance_id` やリモートのフェデレーションインスタンスは `precondition_failed` で拒否されます。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import Encoding, ExclusiveStore, store_exclusive
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        answer = await store_exclusive(
+            node_runner,
+            "arm/left/driver",
+            b'{"mode": "teleop"}',
+            Encoding.APPLICATION_JSON,
+            3.0,
+        )
+        match answer:
+            case ExclusiveStore.Stored():
+                print("this instance drives the left arm")
+            case ExclusiveStore.Refused(current=current):
+                print(f"{current.last_modified_by} drives the left arm")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::{store_exclusive, Encoding, ExclusiveStore};
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let answer = store_exclusive(
+                &node_runner,
+                "arm/left/driver",
+                br#"{"mode": "teleop"}"#.to_vec(),
+                Encoding::APPLICATION_JSON,
+                Duration::from_secs(3),
+            )
+            .await?;
+            match answer {
+                ExclusiveStore::Stored => println!("this instance drives the left arm"),
+                ExclusiveStore::Refused { current } => {
+                    println!("{} drives the left arm", current.last_modified_by)
+                }
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `get` [#get]
+
+`get` は、ノードがバインドされているコアノードから `key` に保存された値を読み取ります。値が存在しないキー（一度も保存されていない、削除された、または所有プロセスが終了した）は `None` になります。このヘルパーはワイヤ応答の `found` フラグを `Option::None`（Rust）/ `None`（Python）へ変換します。
+
+キーが存在する場合は、次の3つのフィールドを持つ `StoredValue` が返されます。
+
+- `value`：保存されたままの生のバイト列（Rustでは `Vec<u8>`、Pythonでは `bytes`）。
+- `encoding`：保存時に指定されたエンコーディングタグ。
+- `last_modified_by`：このキーに最後に書き込んだノードの `instance_id`。
+
+第2引数は先ほどと同じ応答タイムアウトです。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import get
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        stored = await get(node_runner, "calibration/wrist_offset", 3.0)
+        if stored is None:
+            print("no wrist offset stored yet")
+        else:
+            print(f"wrist offset ({stored.encoding}): {stored.value!r}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::get;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            match get(&node_runner, key, Duration::from_secs(3)).await? {
+                Some(stored) => println!("wrist offset ({}): {:?}", stored.encoding, stored.value),
+                None => println!("no wrist offset stored yet"),
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `list` [#list]
+
+`list` は、現在ストア内にある **すべて** のキーのメタデータ（`key`、`encoding` タグ、および最後に書き込んだノードの `instance_id` である `last_modified_by`）をキーごとに1エントリずつ返します。値のバイト列は意図的に **含まれません**。これにより値がどれほど大きくても一覧取得は低コストに保たれます。特定のキーのバイト列が必要な場合は `get` で取得してください。エントリはキー順に並び、応答時点のスナップショットとなります（直後に別のノードがキーを保存・削除する可能性があります）。
+
+唯一の引数は先ほどと同じ応答タイムアウトです。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import list
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        entries = await list(node_runner, 3.0)
+        for entry in entries:
+            print(f"{entry.key} ({entry.encoding}) last written by {entry.last_modified_by}")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::list;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            for entry in list(&node_runner, Duration::from_secs(3)).await? {
+                println!(
+                    "{} ({}) last written by {}",
+                    entry.key, entry.encoding, entry.last_modified_by
+                );
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `remove` [#remove]
+
+`remove` はストアから `key` を削除（アンセット）します。キーが存在して削除された場合は `true`、すでに存在しなかった場合は `false` という真偽値を返すため、存在しないキーを削除してもエラーにならずノーオペレーションになります。別のインスタンスが [`store_exclusive`](#store_exclusive) で所有しているキーを削除しようとすると、所有者名を含むメッセージとともに `precondition_failed` 種別のエラー応答で失敗します（Rustでは `PeppyError::ServiceFailed`、Pythonでは `peppylib.FailureError`）。
+
+第2引数は先ほどと同じ応答タイムアウトです。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.datastore import remove
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        removed = await remove(node_runner, "calibration/wrist_offset", 3.0)
+        print("removed" if removed else "key was already absent")
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::Duration;
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::datastore::remove;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let key = "calibration/wrist_offset";
+            if remove(&node_runner, key, Duration::from_secs(3)).await? {
+                println!("removed {key}");
+            } else {
+                println!("{key} was already absent");
+            }
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## 動作に関する注意点 [#behavior-notes]
+
+- **インメモリであり、ディスクには書き出されません。** ストアはコアノードプロセス内に存在します。どのインスタンスも所有していないキーはコアノードが生きている間だけ保持され、コアノードを再起動すると空のストアから始まります。永続ストレージではなく、高速な共有スクラッチ領域として扱ってください。
+- **スタック全体で共有され、名前空間の分離はありません。** 同じコアノードにバインドされたすべてのノードが1つのフラットなキー空間を読み書きします。2つのノードが誤って互いの値を上書きしないよう、キーの命名規則（`calibration/...` のようなプレフィックス規約が有効です）を合わせてください。
+- **キーは任意の空でない文字列です。** キーはHonezのkeyexprではなくリクエストペイロード内に格納されるため、スラッシュ、スペース、`*`、`{}` など任意の文字を使用できます。`"robot/state**{1}"` も完全に有効なキーであり、拒否されるのは空文字列だけです（リクエスト送信前に拒否されます）。
+- **`store` はアップサートであり、後勝ちです。** 既存のキーに後から `store` を実行すると、値・エンコーディング・記録される書き込み者が上書きされます。ストアは書き込みのたびに書き込み元ノードの `instance_id` を記録し、`get` や `list` で `last_modified_by` として公開します。アトミックなRead-Modify-Writeはないため、2つのノードが同じキーに対して get してから store すると競合が発生します。キーの書き込み者を1つに限定する必要がある場合は `store_exclusive` で保存してください。
+- **所有されたキーは1プロセスの生存中、書き込み者が1つに限定されます。** コアノードは他のすべてのインスタンスからの `store` と `remove` を拒否し、保存したプロセスが終了した理由を問わず終了時にキーを削除します。2つのインスタンスが同時に同じキーへ `store_exclusive` を呼び出した場合、所有権を得られるのは一方のみで、もう一方は拒否されて現在の所有者が通知されます。
+- **`list` はメタデータのスナップショットです。** すべてのキーの `encoding` と `last_modified_by` をキー順で返しますが、値のバイト列は含めません（バイト列は `get` で取得します）。応答した時点のストアの状態を反映します。
+- **エンコーディングタグの解釈は利用者側で行います。** ストアはタグを不透明なラベルとして扱い、変更せずにそのまま返します。一般的なタグには `Encoding` 定数を使い、その他には任意の文字列（Honez風のMIMEライクなタグがおすすめです）を指定して、複数の値型を扱う場合は読み取り側でタグに応じて分岐してください。`StoredValue.encoding` から読み戻したタグは対応する `Encoding` メンバーと等価比較できるため、`stored.encoding == Encoding.APPLICATION_JSON`（Python）/ `stored.encoding == Encoding::APPLICATION_JSON`（Rust）のように記述できます。
+- **デフォルトのタイムアウトは10秒です。** レイテンシに敏感な処理経路から呼び出す場合は、応答の遅いコアノードや到達不能なコアノードによってノードが停止しないよう明示的なタイムアウトを指定してください。

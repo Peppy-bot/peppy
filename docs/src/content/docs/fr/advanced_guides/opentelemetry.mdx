@@ -1,0 +1,225 @@
+---
+title: Export des journaux OpenTelemetry
+description: Exporter les journaux de lancement, d'ajout, de compilation, d'exécution et de stack d'un démon en tant qu'enregistrements de journaux OpenTelemetry via OTLP/HTTP
+sidebar:
+  order: 22
+---
+
+Le démon écrit des fichiers journaux sur sa propre machine : un journal de lancement pour chaque `peppy stack launch`, `build`, `join` et `remove`, un journal d'ajout et un journal de compilation pour chaque nœud, un journal d'exécution pour chaque instance, ainsi que le journal de stack. Lorsque `otlp_endpoint` est défini, le démon exporte également chaque ligne qu'il écrit dans ces fichiers en tant qu'enregistrement de journal [OpenTelemetry](https://opentelemetry.io/), via le protocole standard OTLP/HTTP, afin que les journaux de toutes les machines convergent vers un point unique où ils peuvent être filtrés par nœud et par machine.
+
+L'export est désactivé par défaut. `otlp_endpoint` est le seul paramètre qui l'active, et les enregistrements sont envoyés uniquement à cette URL et nulle part ailleurs : le démon ne lit aucune variable d'environnement `OTEL_*`, ne suit aucune redirection et n'utilise aucun proxy défini dans son environnement.
+
+## Activation [#turning-it-on]
+
+Définissez `otlp_endpoint` dans la [configuration du démon](/fr/advanced_guides/daemon_config/#otlp_endpoint-export-the-log-files) sur l'URL OTLP/HTTP d'un collecteur OpenTelemetry ou d'un point d'ingestion, puis redémarrez le démon :
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+La valeur correspond à l'URL de base du collecteur ou du point d'ingestion, et le démon envoie ses requêtes POST à `<otlp_endpoint>/v1/logs`. Une URL dont le chemin se termine déjà par `/v1/logs` est utilisée telle quelle par le démon, sans barre oblique finale. Les requêtes transportent un corps protobuf (`Content-Type: application/x-protobuf`).
+
+Lorsque l'export est activé, `peppy service serve` affiche une ligne au démarrage, préfixée comme toutes les autres lignes de sa sortie :
+
+```
+Exporting the log files to localhost:4318 over OTLP/HTTP
+```
+
+### Un collecteur OpenTelemetry sur la même machine [#an-opentelemetry-collector-on-the-same-machine]
+
+Un collecteur sur le robot constitue le point de terminaison habituel : il reçoit les enregistrements sur la boucle locale (loopback) et les transfère vers le système de stockage des journaux. Cette configuration affiche chaque enregistrement reçu, ce qui suffit pour vérifier le bon fonctionnement de l'export :
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+docker run --rm --network host \
+  -v "$PWD/collector.yaml:/etc/otelcol-contrib/config.yaml" \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+Pour transférer les enregistrements, configurez dans le collecteur l'exportateur de votre backend. Avec l'extension `file_storage`, le collecteur conserve sur disque les enregistrements non encore livrés, afin qu'ils survivent à une indisponibilité du backend ou à un redémarrage du collecteur. Un collecteur exécuté dans un conteneur nécessite que ce répertoire soit monté depuis l'hôte :
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/storage
+    create_directory: true
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      x-api-key: ${env:OTLP_API_KEY}
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+```
+
+Le collecteur est également l'endroit approprié pour filtrer ou échantillonner les enregistrements, ajouter des attributs tels qu'un nom d'environnement, masquer des données sensibles dans la sortie d'un nœud avant qu'elle ne quitte la machine, et joindre un backend via un proxy.
+
+## Ce qui est exporté [#what-is-exported]
+
+Chaque entrée d'un fichier journal devient un enregistrement de journal OpenTelemetry. En temps normal, une entrée correspond à une seule ligne. Lorsqu'une commande échoue, l'entrée du fichier cite aussi les dernières lignes de stderr sous `--- stderr (last lines) ---` ; l'enregistrement exporté omet ces lignes citées car elles sont déjà exportées individuellement depuis le propre journal de la commande.
+
+| Journal | Fichier | Contenu de ses enregistrements |
+|---|---|---|
+| Lancement | `~/.peppy/logs/launch/` | Étapes, avertissements et erreurs de `peppy stack launch`, `build`, `join` et `remove` |
+| Ajout | `~/.peppy/logs/add/` | Étapes affichées par `peppy node add`, ainsi que toute erreur en cas d'échec |
+| Compilation | `~/.peppy/logs/build/` | Commandes de compilation et leur sortie |
+| Exécution | `~/.peppy/logs/run/` | Commandes d'exécution et sortie des instances |
+| Stack | `~/.peppy/stack_log.log` | Événements du cycle de vie des instances : sorties inattendues (`finished` ou `failed`), transitions `healthy`/`unhealthy`, topics passant sous leur [fréquence déclarée](/fr/advanced_guides/stack_topics/#a-topic-below-its-declared-rate) ou rétablis, arrêts forcés de santé (et arrêts suspendus en cas de panne de messagerie), événements de redémarrage (planifié, terminé, échec au démarrage, refusé ou limite `max_restarts` atteinte), ainsi que les rapports de perte d'export |
+
+Les arrêts intentionnels causés par `peppy node stop`, l'écrasement via `peppy node add`, le lancement/suppression/réinitialisation de stack, l'arrêt du démon ou `peppy node remove` (une fois qu'il a pris en charge l'instance) ne sont pas écrits dans le journal de stack. Une sortie survenant pendant la requête d'arrêt de `peppy node remove` avant qu'il ne prenne en charge l'instance reste journalisée.
+
+Les fichiers journaux locaux conservent leurs chemins, leur format et leur contenu intégral, quels que soient les réglages d'export. Les lignes suivantes restent uniquement dans les fichiers locaux et ne sont **pas** exportées :
+
+- **Lignes de nœud répétées dans un journal de lancement :** un journal de lancement intègre les lignes d'ajout, de compilation et d'exécution des nœuds qu'il démarre. Ces lignes sont exportées une seule fois depuis le propre journal de chaque nœud.
+- **Lignes relayées depuis d'autres machines :** dans un [lancement fédéré](/fr/advanced_guides/federation/), le journal de lancement du coordinateur inclut les lignes des démons distants. Chaque démon exporte ses propres journaux locaux si son propre `otlp_endpoint` est défini.
+- **Redessins de barres de progression et lignes vides :** fragments de barre de progression écrasés et lignes ne contenant que des espaces blancs après suppression des séquences d'échappement du terminal.
+- **Lignes inférieures à `otlp_min_severity` :** filtrées lorsque `otlp_min_severity` est configuré.
+
+Les échantillons répétés de progression de transfert ou de compilation (tels que `received 120/480 objects` et `Build progress: 463.6 MB written`) n'apparaissent que dans le terminal et ne sont ni écrits dans les fichiers journaux ni exportés. La sortie standard du démon (`peppy service serve`) et le journal du routeur Honez ne sont pas non plus exportés.
+
+## Les champs d'un enregistrement [#the-fields-of-a-record]
+
+Chaque enregistrement appartient à une ressource. Tous les enregistrements d'un même démon partagent les mêmes attributs de ressource, à l'exception de `service.name` :
+
+| Attribut de ressource | Valeur |
+|---|---|
+| `service.name` | Le nom du nœud auquel appartient la ligne, ou `peppy` pour une ligne qui n'appartient à aucun nœud |
+| `service.namespace` | Le nom du nœud principal (core node) du démon |
+| `host.name` | Le nom d'hôte de la machine, ou `unknown` lorsque le démon ne peut pas le lire |
+| `peppy.core_node.name` | Le nom du nœud principal du démon |
+| `peppy.version` | La version de peppy |
+
+Une ligne appartient à un nœud lorsque son journal lui appartient : chaque ligne d'un journal de compilation et d'un journal d'exécution, chaque ligne du journal de stack concernant une instance, et les lignes d'un journal d'ajout dès que le démon connaît le nœud. Un ajout depuis un répertoire, une entrée de dépôt ou un lanceur connaît son nœud dès la première ligne, et le journal d'ajout d'un nœud comportant des dépendances appartient à ce nœud, y compris les lignes relatives à ses dépendances. Un ajout depuis une URL git ou HTTP découvre son nœud une fois la configuration du nœud lue : les étapes précédentes portent `service.name` à `peppy`.
+
+| Champ d'enregistrement | Valeur |
+|---|---|
+| Body | Le texte de la ligne, sans l'horodatage ni le marqueur du fichier et sans les séquences d'échappement du terminal. Un corps est tronqué à 16 KiB |
+| Severity number, severity text | Voir [Sévérité](#severity) |
+| Observed time | L'horloge du démon, en UTC, au moment où il a écrit ou lu la ligne |
+| Time | Le même instant pour une ligne écrite par le démon lui-même. Non défini pour la sortie d'un nœud ou d'une compilation, dont le démon ignore l'horloge propre |
+| `peppy.log` | `launch`, `add`, `build`, `run` ou `stack` |
+| `peppy.stack.action` | `launch`, `build`, `join` ou `remove`, sur les enregistrements d'un journal de lancement |
+| `peppy.node.name`, `peppy.node.tag` | Le nœud auquel appartient le journal, lorsqu'il appartient à un nœud |
+| `peppy.instance.id` | L'instance, sur les enregistrements d'un journal d'exécution et sur les enregistrements du journal de stack concernant une instance |
+| `peppy.launch.id` | Le lancement pour lequel le journal a été écrit, le cas échéant |
+| `log.iostream` | `stdout` ou `stderr`, sur la sortie des nœuds et des compilations |
+| `log.file.path` | Le chemin du fichier journal |
+| `peppy.body.truncated` | `true` sur un enregistrement dont le corps a été tronqué |
+
+### Filtrage par nœud et par machine [#filtering-by-node-and-by-machine]
+
+`service.name` désigne le nœud, sur chaque enregistrement concernant ce nœud : son ajout, sa compilation, la sortie de ses instances et ce qu'elles deviennent. `service.namespace` désigne la machine. Une requête sur un `service.name` donné à travers tous les espaces de noms suit un nœud sur l'ensemble de la flotte, tandis qu'une requête sur un `service.namespace` affiche tout ce qu'une machine a journalisé.
+
+### Sévérité [#severity]
+
+Les lignes écrites par le démon lui-même ont des sévérités fixes :
+
+- **`ERROR`** : erreurs, sorties `failed`, `start failed`, `restart refused` et `` `max_restarts` reached ``.
+- **`WARN`** : avertissements, instances `unhealthy`, topics sous leur fréquence déclarée, événements `restarting`, arrêts forcés de santé et arrêts suspendus pour panne de messagerie.
+- **`INFO`** : toutes les autres lignes écrites par le démon.
+
+Pour la sortie des nœuds et des compilations, le démon analyse le premier mot après un éventuel horodatage :
+
+| Ligne | Sévérité |
+|---|---|
+| `2026-09-21T23:33:54.318976Z  WARN node::control: scouting delay elapsed` (Rust `tracing`) | `WARN` |
+| `2026-09-21 16:33:46,774 - ERROR - the arm stopped` (Python `logging`) | `ERROR` |
+| `WARNING:root:battery low` (Python `logging`, format par défaut) | `WARN` |
+| `error[E0308]: mismatched types` et `warning: unused variable` (cargo) | `ERROR` et `WARN` |
+| `FATAL:   could not open image` (Apptainer) | `FATAL` |
+| `hello world count 3` | aucune |
+
+Les mots suivis de `:` ou `[` sont reconnus sans tenir compte de la casse ; les mots suivis d'un espace ou de `]` doivent être en majuscules afin que des phrases ordinaires comme `Error handling is on` ne soient pas mal classées. `WARNING` correspond à `WARN` et `CRITICAL` correspond à `FATAL`. Le mot affiché à l'origine est conservé dans `severity_text` ; les lignes sans niveau reconnu laissent le numéro de sévérité non défini.
+
+## `otlp_min_severity` : la sévérité minimale exportée [#otlp_min_severity-the-lowest-severity-exported]
+
+`otlp_min_severity` dans la [configuration du démon](/fr/advanced_guides/daemon_config/#otlp_min_severity-lowest-exported-severity) définit la sévérité minimale exportée par le démon : l'une des valeurs `"trace"`, `"debug"`, `"info"`, `"warn"`, ou `null` (par défaut) pour exporter toutes les lignes.
+
+```json5
+otlp_min_severity: "info",
+```
+
+Une ligne inférieure à `otlp_min_severity` reste uniquement dans son fichier journal, qu'elle ait été affichée par un nœud ou écrite par le démon. Une ligne qui n'affiche aucun niveau est toujours exportée. Configurez ce paramètre lorsqu'un nœud journalise au niveau debug dans une boucle rapide, afin que ces lignes laissent de la place aux autres dans la file d'export.
+
+## En-têtes de requête [#request-headers]
+
+Un point d'ingestion qui nécessite une clé API ou un identifiant de locataire (tenant) le reçoit sous forme d'en-tête HTTP. Les en-têtes se placent dans `~/.peppy/conf/otlp_headers.json5`, un objet JSON5 associant chaque nom d'en-tête à sa valeur :
+
+```json5
+{
+  "x-api-key": "<key>",
+}
+```
+
+Créez ce fichier lisible uniquement par son propriétaire. Le démon applique les permissions réservées au propriétaire (`0600`) chaque fois qu'il le lit, comme pour `credentials.json5`, et ne lit le fichier que lorsque `otlp_endpoint` est défini. Les valeurs des en-têtes n'apparaissent dans aucun fichier journal, dans aucune erreur, ni dans la sortie de `peppy service serve`. Un fichier qui ne peut pas être analysé empêche le démon de démarrer avec une erreur indiquant le fichier et la cause précise : la ligne et la colonne d'une erreur de syntaxe, un nom d'en-tête invalide, une valeur impossible pour un en-tête, ou un en-tête déclaré deux fois.
+
+Lorsque le point de terminaison répond `401` ou `403`, le démon relit le fichier. Si les en-têtes ont changé, il renvoie la requête avec les nouveaux, ce qui permet de faire tourner une clé sans redémarrer le démon : écrivez la nouvelle clé dans le fichier, et la première requête refusée avec l'ancienne clé chargera automatiquement la nouvelle.
+
+Envoyez les en-têtes via `https`. Lorsque `otlp_endpoint` utilise `http` en clair vers une autre machine et que le fichier d'en-têtes contient des entrées, `peppy service serve` affiche un avertissement au démarrage. Le `http` en clair vers un collecteur sur la même machine reste sur la boucle locale.
+
+## Lorsque le point de terminaison est injoignable [#when-the-endpoint-is-unreachable]
+
+`peppy node add`, `build`, `run` et `peppy stack launch` suivent leur cours habituel quoi que fasse le point de terminaison. Les fichiers journaux sont écrits en premier et n'attendent jamais l'export.
+
+- **Nouvelles tentatives.** Une requête sans réponse, ou recevant `429`, `502`, `503` ou `504`, est renvoyée après un délai. La première attente est comprise entre une demi-seconde et une seconde, et chaque suivante peut doubler, jusqu'à 30 secondes. Un en-tête `Retry-After` indiquant un nombre de secondes prolonge l'attente, jusqu'à 30 secondes. Comme une requête sans réponse est renvoyée, le collecteur ou le point d'ingestion peut recevoir deux fois les mêmes enregistrements après une panne réseau.
+- **La file d'attente.** Les enregistrements en attente d'envoi restent en mémoire, jusqu'à 16 MiB. Le journal de stack dispose en plus de son propre espace réservé, de sorte que la sortie d'une compilation ou d'un nœud n'évince jamais l'enregistrement `failed` d'une instance.
+- **Pertes (discards).** Un enregistrement arrivant alors que la file est pleine est écarté. Il en va de même pour les enregistrements d'une requête définitivement refusée par le point de terminaison : un `401` ou `403` lorsque le fichier d'en-têtes n'a pas changé ou ne peut pas être relu, ainsi que toute autre réponse qui n'est pas un succès, comme `400`, `404` ou une redirection. Lorsqu'une requête suivante est livrée ou refusée, le démon écrit une ligne dans le journal de stack et l'exporte :
+
+  ```
+  [2026-10-02T14:03:11.209+00:00] Log export discarded 4096 records while the queue was full or the endpoint refused requests
+  ```
+
+  Le démon écrit cette ligne au plus une fois par minute, puis une dernière fois lorsqu'il s'arrête, pour comptabiliser chaque enregistrement écarté depuis la ligne précédente ; cette dernière ligne n'est écrite que dans le fichier journal de stack. Cette ligne est un avertissement, et `otlp_min_severity` s'arrête à `"warn"`, de sorte que chaque réglage l'exporte.
+- **Arrêt du démon.** Lorsque le démon s'arrête ou redémarre, il tente d'envoyer ce qui se trouve dans la file pendant 3 secondes au maximum, à raison d'une tentative par requête, puis écarte le reste.
+
+Les enregistrements écartés ne sont pas exportés ultérieurement, pas plus que les lignes écrites pendant que l'export était désactivé. Ils restent présents dans les fichiers journaux locaux.
+
+`peppy service serve` affiche les incidents rencontrés par l'export, une fois par défaillance jusqu'à ce qu'une requête soit de nouveau livrée :
+
+```
+OTLP log export to collector.lan:4318: cannot connect (Connection refused (os error 111)); retrying
+OTLP log export to collector.lan:4318 recovered
+OTLP log export to otlp.example.com: the endpoint refused the request (401) and its records are discarded; check /home/ubuntu/.peppy/conf/otlp_headers.json5
+OTLP log export to otlp.example.com: the endpoint refused the request (404) and its records are discarded; set otlp_endpoint to the base URL of the collector, such as http://localhost:4318
+```
+
+## Ce qui quitte la machine [#what-leaves-the-machine]
+
+La sortie des nœuds et des compilations est exportée telle qu'elle est affichée. Un nœud qui affiche un secret l'exporte, et une compilation qui affiche un jeton l'exporte également. Masquez ces valeurs dans un collecteur sur la machine lorsque cela est nécessaire.
+
+Les lignes écrites par le démon lui-même ne contiennent aucun identifiant d'une source git ou HTTP : le démon écrit ces URL sans leur mot de passe ni leur chaîne de requête, et sans leur nom d'utilisateur sauf s'il s'agit d'une URL `ssh`, aussi bien dans les fichiers journaux que dans les enregistrements. Les commandes `build_cmd` et `run_cmd` d'un nœud sont écrites exactement comme la configuration du nœud les formule.
+
+Un journal de compilation est de loin le plus volumineux : la compilation d'un conteneur produit des dizaines de milliers de lignes en quelques secondes, dont la plupart ne portent aucun niveau. Filtrez sur `peppy.log` dans un collecteur lorsque la conservation distante des sorties de compilation n'est pas utile.

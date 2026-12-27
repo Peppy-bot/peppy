@@ -1,0 +1,142 @@
+---
+title: 关闭生命周期
+description: "节点如何停止：停止路径、取消令牌、关闭钩子、宽限窗口与强制终止兜底机制。"
+sidebar:
+  order: 17
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+节点实例很少能自行决定何时停止，而机器人节点如果草率退出，就可能让电机保持通电、实例锁未释放、状态未落盘。本指南完整规定了节点的关闭契约：哪些事件会触发关闭、运行时在关闭期间对你的代码提供哪些保证（以及不提供哪些保证），以及宽限窗口如何约束每个步骤。如需快速入门，参见第一个节点指南中的[优雅关闭](/zh-hans/guides/first_node/#graceful-shutdown)；如需守护进程侧的运维视角，参见[守护进程关闭与孤儿进程防护](/zh-hans/guides/node_stack/#daemon-shutdown-and-orphan-prevention)。
+
+运行时为节点提供了两种关闭原语，它们在设计上有明确分工：
+
+- **取消令牌**（`node_runner.cancellation_token()`）是一个*信号*：关闭开始时触发，让进行中的工作感知并停止。运行时不会等待令牌触发后的后续代码执行完毕。
+- **关闭钩子**（`node_runner.on_shutdown(...)`）是*会被等待的清理义务*：注册的清理逻辑会由运行时在 `run()` 返回前驱动执行直至完成（受宽限窗口约束）。
+
+用取消令牌停止业务工作，用关闭钩子完成资源清理。
+
+## 停止路径 [#the-stop-paths]
+
+请求节点停止的每一种方式最终都会汇聚到同一个取消令牌，并按下方同一套顺序执行：
+
+- [`peppy node stop <instance>`](/zh-hans/guides/node_stack/#stopping-your-node)：守护进程通过消息层发送带内关闭请求，不涉及 Unix 信号。
+- **守护进程退出**：守护进程正常关闭（`Ctrl+C`、`systemctl stop` 或关闭终端）会向每个已启动的节点发送同样的带内请求；当 `peppy node add` 替换正在运行实例的节点时也是如此。
+- **就绪信号之后被守护进程放弃的启动过程**：超过[初始化预算](/zh-hans/guides/node_stack/#how-an-instance-starts)的启动、端点步骤失败、超出运行预算的 launch 或 join、启动期间执行 `peppy stack reset`，以及取消启动该实例的目标（对 `peppy node run` 或 `peppy stack launch` 按下 Ctrl+C，或等待中的命令断开）都会向正在启动的实例发送同样的带内关闭请求。运行时在回报就绪之前就已开始监听该请求，因此被守护进程中断的 setup 仍会执行它已注册的钩子。而在就绪信号之前就放弃的启动不会收到请求：守护进程会立即向实例的进程组发送强制终止信号，且不运行任何钩子。
+- **发送给节点进程的 `SIGINT` / `SIGTERM`**：运行时会自行安装信号处理器，因此普通的 `kill`（或对独立运行节点按下 `Ctrl+C`）同样会导向该取消令牌。信号处理器在运行时调用你的 setup 函数之前即已就位，因此 setup 期间到达的信号同样会取消该令牌：运行时会在下一个 `await` 点中止 setup，并运行 setup 已注册的钩子。你的节点无需自行处理信号。
+- **守护进程失活**：节点看门狗在连续 `daemon_grace_secs` 未收到所属守护进程心跳时，或收到同核心节点新守护进程的首个心跳时，会取消令牌，让孤儿节点自行退出。由于已退出的守护进程原本负责读取节点的标准输出与标准错误，运行时会在关闭前将这些输出重定向到 `/dev/null`，避免关闭钩子中的日志输出因此报错。
+- **setup 出错**：如果你的 setup 函数返回错误，运行时仍会取消令牌并执行此前已注册的钩子（从而确保即使启动中途失败，早期在 setup 中获取的锁也能释放）。
+- **代码主动取消**：你的代码可以自行取消令牌，从节点内部请求关闭。一次性任务节点就是通过这种方式在工作完成后自行结束的。自行退出的节点仍会保留在列表中：若其[重启策略](/zh-hans/guides/launch_files/#restart-policy)会重启它，则状态为 `restarting`；否则进入终态，取消后正常返回记为 `finished`，出错退出记为 `failed`。一次性节点应在 `peppy.json5` 中声明 `framework: { restart: "never" }`，以免被启动器根级的 `always` 策略再次拉起。参见[实例健康与生命周期](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)。
+
+## 关闭顺序 [#the-shutdown-sequence]
+
+只要上述任一路径触发，运行时就会驱动一套固定的有序流程：
+
+1. **取消令牌被取消。** 所有 `token.cancelled()` 都会就绪；监听它的循环应立即停止新工作。后台任务此时仍在运行，健康检查与节点自身的服务端点也仍可访问。
+2. **执行关闭钩子**，按**注册的逆序**（后注册先执行）串行运行，且所有钩子共享**同一个宽限窗口**（`lifecycle.shutdown_grace_secs`）。此时消息客户端仍处于连接状态，钩子可以正常访问[数据存储](/zh-hans/advanced_guides/datastore/)、服务和主题。
+3. **任务回收。** 在 Python 中，运行时随后会取消节点剩余的 asyncio 任务并等待它们结束（它们的 `try`/`finally` 块会尽力执行）。在 Rust 中，`run()` 返回并销毁 tokio 运行时：已派生任务会在上次让出执行权的位置直接被丢弃，因此清理逻辑绝不能放在后台任务中。
+4. **进程退出。** 在由守护进程驱动的停止路径上，守护进程从第 1 步起就在并行等待。它不会在钩子截止时间一到就强制终止，而是为节点预留完整的协作退出时间（钩子宽限窗口、任务回收，以及 Python 的事件循环回收与解释器收尾），仅当节点在更晚的强制终止截止时间仍未退出时，才向其进程组发送 `SIGKILL`，并将其报告为强制终止。
+
+逆序执行与资源的获取顺序一一对应：setup 先获取锁再启动硬件，因此关闭时先停用硬件再释放锁，就像析构函数一样。
+
+## 注册钩子 [#registering-hooks]
+
+在 setup 阶段、所释放的资源一经创建就立即注册钩子。关闭开始后才注册的钩子可能永远不会执行。
+
+<Tabs>
+  <TabItem label="Python">
+    回调可以是普通函数，也可以是 `async def`；若返回可等待对象，它会在节点的事件循环上执行。某个钩子抛出异常会被打印出来，但其余钩子仍会继续执行：
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            await remove(node_runner, LATEST_KEY, response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    钩子可以是任意 `Future<Output = ()> + Send + 'static`。如果清理逻辑需要发消息，请捕获一份 `Arc<NodeRunner>` 克隆；发生 panic 的钩子会被捕获并记入日志，其余钩子仍会继续执行：
+
+    ```rust
+    NodeBuilder::new().run(async |params: Parameters, node_runner| {
+        let runner = node_runner.clone();
+        node_runner.on_shutdown(async move {
+            if let Err(e) = datastore::remove(&runner, LATEST_KEY, TIMEOUT).await {
+                tracing::warn!("failed to clear the latest value: {e}");
+            }
+        });
+
+        Ok(())
+    })
+    ```
+  </TabItem>
+</Tabs>
+
+长期运行的工作仍应放在监听取消令牌的派生任务中：
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    token = node_runner.cancellation_token()
+    steps = (await clock.init(node_runner)).steps(period_s)
+    while not token.is_cancelled():
+        do_work()
+        await steps.next_step()
+    # stop working; cleanup happens in hooks
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let mut steps = peppygen::clock::init(&node_runner).await?.steps(period)?;
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => break, // stop working; cleanup happens in hooks
+            _ = steps.next_step() => { /* do work */ }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+在钩子内部，取消令牌已经处于已取消状态，因此 `token.is_cancelled()` 返回真，等待 `token.cancelled()` 也会立即返回。
+
+## 宽限窗口 [#grace-windows]
+
+`~/.peppy/conf/peppy_config.json5` 中的两项配置用于约束关闭生命周期（参见[守护进程配置](/zh-hans/advanced_guides/daemon_config/)）；守护进程会统一解析这两项配置，并下发给它启动的每个节点：
+
+- **`lifecycle.shutdown_grace_secs`**（默认 **5**，最小为 1）是节点的协作清理预算，约束两个嵌套的窗口。在节点侧，运行时用该值约束*整个钩子阶段*，避免卡死的钩子阻碍节点自行退出。在守护进程侧，停止路径会等待该窗口**再加上**一段固定的运行时回收余量（包括受 5 秒内部兜底上限约束的 asyncio 事件循环回收，以及解释器收尾），超时后才会强制终止，从而确保用满钩子预算但正常退出的节点不会被误判为卡死。如果你的节点确实需要更长时间让执行器安全归位，请调大该值，守护进程的强制终止截止时间也会随之延后。
+- **`lifecycle.daemon_grace_secs`**（默认 **180**，最小为 30）决定守护进程失活路径上*何时*开始关闭（即节点在自行退出前容忍守护进程静默多久）。同核心节点的新守护进程会在首个心跳时提前触发关闭，不必等到该周期结束。该配置不会改变关闭开始后的清理时长。
+
+:::caution
+在守护进程失活路径上没有强制终止兜底：原本负责发送 `SIGKILL` 的守护进程已经不存在了。节点侧对钩子阶段的时限约束，是防止卡住的清理逻辑变成孤儿进程的唯一屏障，这也是所有钩子必须共享同一个硬性窗口、而非各自独享窗口的原因。
+:::
+
+该窗口只在 await 点生效。同步阻塞的钩子（例如卡住的 CAN 读取或 `while True: pass`）无法被节点自身打断；在守护进程驱动的停止路径上会有强制终止兜底，而在守护进程失活路径上则无能为力。因此请尽量缩短钩子中的同步操作。
+
+## Python 特有行为 [#python-specifics]
+
+Python 节点遵循同样的关闭顺序，并具有以下额外机制：
+
+- 钩子协程在节点自己的 asyncio 事件循环上运行，而此时后台任务仍在服务。只有在最后一个钩子结束后，运行时才会取消其余任务，因此钩子依然可以等待节点其他部分产出的结果。
+- 钩子结束后，运行时会取消剩余任务并汇总等待：`try`/`finally` 块会执行，但由于被取消的代码与进程退出竞态，只能尽力而为。必须执行的清理逻辑（或需要收发消息的清理）应放在 `on_shutdown` 中，而不是 `finally` 中。
+- setup 函数为同步函数的节点没有常驻事件循环；其异步钩子会改在一个专用的一次性事件循环（`asyncio.run`）上执行。同步钩子在两种情况下都直接调用。
+- 在 `run()` 返回前会回收事件循环线程（受 5 秒内部兜底上限约束），确保解释器收尾时不会有任何 Python 帧正在执行原生代码。
+- 若**异步 setup** 仍在运行期间收到了带内停止请求、信号、守护进程看门狗触发或令牌取消，运行时会在下一个 `await` 点取消该 setup。运行器会等待 setup 展开完毕（执行其 `except` 和 `finally` 块），再执行停止前已注册的钩子，然后在 setup 未完成的情况下退出。节点的其他任务会一直运行到钩子结束。等待 setup 展开属于钩子阶段的一部分，并共享其宽限窗口；因此，如果 setup 捕获了取消异常并继续 await，就会一直阻塞钩子执行，直到宽限窗口耗尽。
+- 有一项限制：**同步 setup** 在返回前会一直占用运行器，因此其运行期间到达的停止请求要等 setup 返回后才能生效。若同步 setup 在强制终止截止时间前仍未返回，守护进程会将其强制终止。
+
+## 强制终止兜底 [#force-backstops]
+
+协作关闭在每一层都有边界，因此任何异常节点都能被可靠清除：
+
+- **守护进程强制终止**：一旦超过强制终止截止时间（钩子宽限窗口加上运行时回收余量，参见[宽限窗口](#grace-windows)），任意由守护进程驱动的停止路径都会向节点的整个进程组发送 `SIGKILL`。`peppy node stop` 会报告实例是优雅退出还是被迫强制终止。在就绪信号之前就放弃的启动会跳过关闭请求与等待期限，直接向进程组发送 `SIGKILL`。
+- **被强制终止的节点会遗留什么**：`SIGKILL` 不会运行任何钩子，进程中止（abort）、OOM 终止或断电同样如此。操作系统会自动关闭进程打开的文件、套接字和文件锁，但不会清理其他任何资源：执行器会保持通电，不属于任何实例的数据存储键也会在守护进程重启前一直保留（因为数据存储位于守护进程内存中）。当进程结束时，守护进程会自动移除该节点通过 [`store_exclusive`](/zh-hans/advanced_guides/datastore/#store_exclusive) 持有的键。因此，请把排他性绑定到进程生命周期上：硬件设备使用文件锁（还能排除 Peppy 之外的其他进程），仅允许单个 Peppy 实例驱动的资源使用 `store_exclusive` 持有的键；而把关闭钩子留给只有节点自己能完成的工作（如将执行器归位）。
+- **二次信号**：当信号触发的关闭正在进行时，第二次 `SIGINT`/`SIGTERM` 会让节点跳过剩余清理，立即以惯例退出码 `128 + signo`（130 或 143）退出。连续按两次 `Ctrl+C` 始终有效。
+
+## 节点绝不需要做的事 [#what-a-node-never-needs]
+
+运行时完整托管了节点生命周期，因此节点代码不应包含以下任何内容（它们要么与运行时重复，要么会破坏运行时的保证）：
+
+- **自行注册信号处理器。** `SIGINT`/`SIGTERM` 已经由运行时统一路由到取消令牌。
+- **在派生任务中做清理。** 监听令牌的后台任务会与[关闭顺序](#the-shutdown-sequence)第 3 步的任务回收竞态，令牌触发后无法保证能继续执行；只有 `on_shutdown` 钩子会被等待完成。
+- **清理后调用 `std::process::exit` / `sys.exit`。** 钩子结束后 `run()` 会正常返回并退出进程，显式调用退出会跳过后续收尾。要从节点内部停止自身，只需取消令牌并返回。通过这种方式正常退出时，守护进程会将实例记为终态 `finished`；非零退出或崩溃则记为 `failed`，除非其重启策略会再次启动它（参见[实例健康与生命周期](/zh-hans/guides/node_stack/#instance-health-and-lifecycle)）。

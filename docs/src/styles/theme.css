@@ -95,6 +95,26 @@
 	--sl-font-mono: 'JetBrains Mono';
 }
 
+/* Per-language font stacks: Latin digits and product names stay in IBM Plex,
+   while French extended Latin and each CJK locale resolve to its own script
+   family (loaded exclusively on pages of that locale by Head.astro). */
+:root[lang='fr'] {
+	--sl-font: var(--font-plex-sans), 'IBM Plex Sans Extended', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'IBM Plex Sans Condensed Extended', sans-serif;
+}
+:root[lang='zh-Hant'] {
+	--sl-font: var(--font-plex-sans), 'Noto Sans TC', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'Noto Sans TC', sans-serif;
+}
+:root[lang='zh-Hans'] {
+	--sl-font: var(--font-plex-sans), 'Noto Sans SC', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'Noto Sans SC', sans-serif;
+}
+:root[lang='ja'] {
+	--sl-font: var(--font-plex-sans), 'Noto Sans JP', system-ui, sans-serif;
+	--peppy-font-heading: var(--font-plex-condensed), 'Noto Sans JP', sans-serif;
+}
+
 /* Native controls, such as checkboxes, take the action colour. */
 :root {
 	accent-color: var(--peppy-action);

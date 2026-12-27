@@ -1,0 +1,225 @@
+---
+title: OpenTelemetry 日志导出
+description: 通过 OTLP/HTTP 将守护进程的 launch、add、build、run 和 stack 日志导出为 OpenTelemetry 日志记录
+sidebar:
+  order: 22
+---
+
+守护进程会在本机写入多类日志文件：每次执行 `peppy stack launch`、`build`、`join` 和 `remove` 对应的启动日志（launch），每个节点的添加日志（add）和构建日志（build），每个实例的运行日志（run），以及栈日志（stack）。配置 `otlp_endpoint` 后，守护进程还会通过标准 OTLP/HTTP 将写入这些文件的每一行同步导出为一条 [OpenTelemetry](https://opentelemetry.io/) 日志记录，让所有机器的日志汇集到同一处，便于按节点和按机器筛选。
+
+导出功能默认关闭。`otlp_endpoint` 是唯一开启它的配置项，日志记录也只会发送到该 URL：守护进程不读取任何 `OTEL_*` 环境变量，不跟随重定向，也不使用环境中的代理设置。
+
+## 开启导出 [#turning-it-on]
+
+在[守护进程配置](/zh-hans/advanced_guides/daemon_config/#otlp_endpoint-export-the-log-files)中将 `otlp_endpoint` 设为 OpenTelemetry Collector 或日志接收端点的 OTLP/HTTP URL，然后重启守护进程：
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+该值为 Collector 或接收端点的基础 URL，守护进程会向 `<otlp_endpoint>/v1/logs` 发起 POST 请求。如果 URL 路径本身已以 `/v1/logs` 结尾，则直接向该 URL 发起请求（不带末尾斜杠）。请求体为 protobuf 格式（`Content-Type: application/x-protobuf`）。
+
+开启导出后，`peppy service serve` 会在启动时打印一行提示，并带有与其常规输出相同的前缀：
+
+```
+Exporting the log files to localhost:4318 over OTLP/HTTP
+```
+
+### 在同一台机器上运行 OpenTelemetry Collector [#an-opentelemetry-collector-on-the-same-machine]
+
+通常会在机器人本机部署一个 Collector：它通过回环地址接收日志记录，再转发到最终的日志存储位置。以下配置会将收到的每条记录打印出来，足以验证导出是否生效：
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+docker run --rm --network host \
+  -v "$PWD/collector.yaml:/etc/otelcol-contrib/config.yaml" \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+若要转发日志记录，请为 Collector 配置对应后端的 exporter。启用 `file_storage` 扩展后，Collector 会把尚未投递的记录持久化到磁盘，使其在后端故障或 Collector 重启后依然不丢失。在容器中运行 Collector 时，需要从宿主机挂载该目录：
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/storage
+    create_directory: true
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      x-api-key: ${env:OTLP_API_KEY}
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+```
+
+Collector 也是丢弃或采样记录、补充环境名称等属性、在数据离开本机前脱敏节点输出以及经由代理访问后端的理想位置。
+
+## 导出内容 [#what-is-exported]
+
+日志文件中的每条记录都会成为一条 OpenTelemetry 日志记录。正常情况下每条记录为单行。当命令失败时，日志文件条目还会在 `--- stderr (last lines) ---` 下摘录末尾若干行标准错误；导出的记录会略去这些摘录行，因为它们已经各自从命令自身的日志中单独导出。
+
+| 日志 | 文件 | 记录包含的内容 |
+|---|---|---|
+| Launch | `~/.peppy/logs/launch/` | `peppy stack launch`、`build`、`join` 和 `remove` 的步骤、警告和错误 |
+| Add | `~/.peppy/logs/add/` | `peppy node add` 打印的步骤以及任何失败错误 |
+| Build | `~/.peppy/logs/build/` | 构建命令及其输出 |
+| Run | `~/.peppy/logs/run/` | 运行命令及实例输出 |
+| Stack | `~/.peppy/stack_log.log` | 实例生命周期事件：意外退出（`finished` 或 `failed`）、`healthy`/`unhealthy` 状态切换、主题低于[声明速率](/zh-hans/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)或恢复、健康检查终止（以及因消息层中断暂缓的终止）、重启事件（已排期、已完成、启动失败、被拒绝或达到 `max_restarts`）以及导出丢弃报告 |
+
+由 `peppy node stop`、通过 `peppy node add` 覆盖、栈启动/移除/重置、守护进程关闭或 `peppy node remove`（在其接管实例之后）引起的预期退出不会写入栈日志。但在 `peppy node remove` 发起关闭请求且尚未接管实例期间发生的退出仍会被记录。
+
+无论导出如何配置，本地日志文件都会保留原有路径、格式和完整内容。以下几类行仅保留在本地文件中，**不会**被导出：
+
+- **启动日志中重复出现的节点日志行**：启动日志会内嵌它所启动节点的 add/build/run 日志行。这些行会各自从节点自身的日志中导出一次。
+- **从其他机器中继而来的日志行**：在[联邦式启动](/zh-hans/advanced_guides/federation/)中，协调节点的启动日志包含远程守护进程发来的行。只要各台机器上的守护进程配置了各自的 `otlp_endpoint`，它们就会自行导出各自的本地日志。
+- **进度条重绘行与空行**：被覆盖的进度条片段，以及去除终端转义序列后只剩空白字符的行。
+- **低于 `otlp_min_severity` 的行**：在配置了 `otlp_min_severity` 时会被过滤。
+
+重复的传输或构建进度采样（例如 `received 120/480 objects` 和 `Build progress: 463.6 MB written`）只会显示在终端中，既不会写入日志文件也不会导出。守护进程标准输出（`peppy service serve`）和 Honez 路由器日志同样不会被导出。
+
+## 记录字段 [#the-fields-of-a-record]
+
+每条记录都归属于一个资源（resource）。同一个守护进程的所有记录共享相同的资源属性，仅 `service.name` 随归属变化：
+
+| 资源属性 | 值 |
+|---|---|
+| `service.name` | 该行所属节点的名称；若不属于任何节点则为 `peppy` |
+| `service.namespace` | 守护进程的核心节点名称 |
+| `host.name` | 机器的主机名；守护进程无法读取时为 `unknown` |
+| `peppy.core_node.name` | 守护进程的核心节点名称 |
+| `peppy.version` | Peppy 的版本号 |
+
+只要所在日志归属某个节点，该行就归属该节点：包括构建日志与运行日志的每一行、栈日志中关于实例的每一行，以及添加日志中守护进程获知节点身份后的各行。从本地目录、仓库条目或启动器执行添加时，从第一行起就已知节点身份；带依赖的节点的添加日志（包含涉及其依赖的行）也归属于该节点。从 git 或 HTTP URL 添加时，则要等读完节点配置后才知道节点身份，此前的步骤行其 `service.name` 为 `peppy`。
+
+| 记录字段 | 值 |
+|---|---|
+| Body | 去除时间戳、文件标记及终端转义序列后的行文本。正文超过 16 KiB 时会被截断 |
+| Severity number、severity text | 参见[严重级别](#severity) |
+| Observed time | 守护进程写入或读取该行时的自身时钟（UTC） |
+| Time | 守护进程自身写入的行与 Observed time 相同；节点与构建输出则不设置，因为守护进程不知道它们自己的时钟 |
+| `peppy.log` | `launch`、`add`、`build`、`run` 或 `stack` |
+| `peppy.stack.action` | `launch`、`build`、`join` 或 `remove`，仅出现在启动日志的记录中 |
+| `peppy.node.name`、`peppy.node.tag` | 日志归属某个节点时填写该节点信息 |
+| `peppy.instance.id` | 对应实例 ID，出现在运行日志以及栈日志中关于实例的记录里 |
+| `peppy.launch.id` | 该日志所对应的启动 ID（如果存在） |
+| `log.iostream` | `stdout` 或 `stderr`，用于节点和构建输出 |
+| `log.file.path` | 对应日志文件路径 |
+| `peppy.body.truncated` | 正文发生截断时为 `true` |
+
+### 按节点和按机器筛选 [#filtering-by-node-and-by-machine]
+
+关于某个节点的每一条记录（添加、构建、实例输出及其状态变化）都以该节点作为 `service.name`，以所在机器作为 `service.namespace`。跨所有命名空间查询单个 `service.name` 可以追踪某个节点在整支机器人车队中的运行情况，而按单个 `service.namespace` 查询则可查看某台机器的全部日志。
+
+### 严重级别 [#severity]
+
+由守护进程自身写入的行具有固定的严重级别：
+
+- **`ERROR`**：错误、`failed` 退出、`start failed`、`restart refused` 以及 `` `max_restarts` reached ``。
+- **`WARN`**：警告、`unhealthy` 实例、低于声明速率的主题、`restarting` 事件、健康检查终止以及因消息中断暂缓的终止。
+- **`INFO`**：守护进程写入的所有其他行。
+
+对于节点和构建输出，守护进程会解析可选时间戳之后的第一个词：
+
+| 日志行 | 严重级别 |
+|---|---|
+| `2026-09-21T23:33:54.318976Z  WARN node::control: scouting delay elapsed`（Rust `tracing`） | `WARN` |
+| `2026-09-21 16:33:46,774 - ERROR - the arm stopped`（Python `logging`） | `ERROR` |
+| `WARNING:root:battery low`（Python `logging` 默认格式） | `WARN` |
+| `error[E0308]: mismatched types` 与 `warning: unused variable`（cargo） | `ERROR` 与 `WARN` |
+| `FATAL:   could not open image`（Apptainer） | `FATAL` |
+| `hello world count 3` | 无 |
+
+后接 `:` 或 `[` 的词不区分大小写匹配；后接空格或 `]` 的词则必须全部大写，以免像 `Error handling is on` 这样的普通句子被误判。`WARNING` 会映射到 `WARN`，`CRITICAL` 会映射到 `FATAL`。原始打印的词会保留为 `severity_text`；没有可识别级别的行不设置严重级别编号。
+
+## `otlp_min_severity`：导出的最低严重级别 [#otlp_min_severity-the-lowest-severity-exported]
+
+[守护进程配置](/zh-hans/advanced_guides/daemon_config/#otlp_min_severity-lowest-exported-severity)中的 `otlp_min_severity` 用于设置守护进程导出的最低严重级别：可选 `"trace"`、`"debug"`、`"info"`、`"warn"`，或 `null`（默认值，表示导出所有行）。
+
+```json5
+otlp_min_severity: "info",
+```
+
+无论是节点打印的还是守护进程写入的，低于 `otlp_min_severity` 的行都只留在本地日志文件中。没有打印严重级别的行始终会被导出。如果某个节点在高频循环中输出大量 debug 日志，配置此项可以为其他更重要的日志留出导出队列空间。
+
+## 请求头 [#request-headers]
+
+如果日志接收端点需要 API 密钥或租户标识，可通过请求头传递。请求头配置在 `~/.peppy/conf/otlp_headers.json5` 中，内容为请求头名称到值的 JSON5 对象：
+
+```json5
+{
+  "x-api-key": "<key>",
+}
+```
+
+请将该文件创建为仅所有者可读。守护进程每次读取该文件时都会将其权限设为仅所有者可读写（`0600`），与 `credentials.json5` 相同，且仅在设置了 `otlp_endpoint` 时读取该文件。请求头的值不会出现在任何日志文件、错误信息或 `peppy service serve` 的输出中。若该文件无法解析，守护进程会在启动时停止运行并报错指出文件名与具体问题：语法错误的行列号、无效的请求头名称、请求头无法承载的值或重复声明的同名请求头。
+
+当端点返回 `401` 或 `403` 时，守护进程会重新读取该文件。如果请求头发生变化，就会使用新请求头重发请求，因此轮换密钥无需重启守护进程：将新密钥写入文件后，第一个因旧密钥被拒的请求就会自动加载新密钥。
+
+请通过 `https` 发送请求头。当 `otlp_endpoint` 指向另一台机器的明文 `http` 且请求头文件中配置了请求头时，`peppy service serve` 会在启动时打印警告。指向本机 Collector 的明文 `http` 流量仅留在回环接口内。
+
+## 端点不可达时的行为 [#when-the-endpoint-is-unreachable]
+
+无论日志导出端点状态如何，`peppy node add`、`build`、`run` 和 `peppy stack launch` 都会照常执行。日志始终先写入本地文件，绝不会阻塞等待导出。
+
+- **重试**：没有收到响应或返回 `429`、`502`、`503`、`504` 的请求会在等待后重发。首次等待时间为 0.5 到 1 秒之间，之后每次最多翻倍，上限为 30 秒。如果响应携带以秒为单位的 `Retry-After` 请求头，等待时间会延长至该值（最高同样为 30 秒）。由于无响应的请求会重发，网络故障恢复后 Collector 或接收端点可能会收到重复记录。
+- **队列**：尚未发送的记录暂存在内存中，上限为 16 MiB。栈日志在此之外享有独立预留空间，因此构建日志或节点日志绝不会挤掉实例的 `failed` 记录。
+- **丢弃**：队列满时新到达的记录会被丢弃；被端点永久拒绝的请求中的记录也会被丢弃（包括请求头文件未变化或无法重新读取时返回的 `401`/`403`，以及 `400`、`404`、重定向等一切非成功响应）。当后续请求再次成功送达或被拒绝时，守护进程会在栈日志中写入一行记录并将其导出：
+
+  ```
+  [2026-10-02T14:03:11.209+00:00] Log export discarded 4096 records while the queue was full or the endpoint refused requests
+  ```
+
+  守护进程最多每分钟写一次这类提示，并在停止时再写一次，统计自上一条提示以来丢弃的全部记录；停止前的最后一条仅写入本地栈日志文件。该行级别为警告，而 `otlp_min_severity` 最高只到 `"warn"`，因此任意配置下都会导出它。
+- **守护进程停止**：守护进程停止或重启时，最多花费 3 秒发送队列中积压的记录（每个请求仅尝试一次），剩余未发出的记录将被丢弃。
+
+已经丢弃的记录以及在导出关闭期间写入的行不会补发，它们仍完整保存在本地日志文件中。
+
+`peppy service serve` 会在导出遇到故障时输出状态，每次连续故障只打印一次，直到请求再次成功送达：
+
+```
+OTLP log export to collector.lan:4318: cannot connect (Connection refused (os error 111)); retrying
+OTLP log export to collector.lan:4318 recovered
+OTLP log export to otlp.example.com: the endpoint refused the request (401) and its records are discarded; check /home/ubuntu/.peppy/conf/otlp_headers.json5
+OTLP log export to otlp.example.com: the endpoint refused the request (404) and its records are discarded; set otlp_endpoint to the base URL of the collector, such as http://localhost:4318
+```
+
+## 哪些内容会离开本机 [#what-leaves-the-machine]
+
+节点和构建输出会按原样导出。节点若打印了密钥，密钥会被导出；构建过程若打印了令牌，令牌同样会被导出。如果对此敏感，请在本机 Collector 中进行脱敏处理。
+
+守护进程自身写入的行不会包含 git 或 HTTP 源的凭据：无论是本地日志文件还是导出记录，守护进程都会剥离此类 URL 中的密码和查询参数，而且除非是 `ssh` URL，否则也会剥离用户名。节点的 `build_cmd` 和 `run_cmd` 命令则会按节点配置中的原始写法记录。
+
+构建日志是体积最大的一类日志：一次容器构建往往在几秒内打印数万行，而且其中大部分没有严重级别。如果不需要远程保存构建输出，请在 Collector 中按 `peppy.log` 进行过滤。

@@ -1,0 +1,125 @@
+---
+title: 堆疊基準測試
+description: 量測執行中堆疊裡每個介面的訊息傳輸延遲
+sidebar:
+  order: 16
+---
+
+`peppy stack benchmark` 會針對**執行中**的堆疊，量測各個節點與其相依項目之間所連接的主題、服務與動作的**延遲**。它會在一張表格中印出每個介面的 p50 / p90 / mean，資料來源為**合成探測（synthetic probes）**：不經過處理常式的往返測試，並依據訊息結構描述（schema）決定酬載大小。這反映的是每個主題、服務與動作在每一條連線邊上的固定訊息管線成本。
+
+主題上的即時訊息不包含在內：[`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 會持續顯示即時訊息的頻率、遺失量與端對端投遞延遲（含完整酬載）。串流數 MB 畫面的攝影機主題，其投遞耗時達到自身管線成本的 30 倍完全合理，其中的差異來自酬載本身，而非額外負擔。
+
+基準測試涵蓋節點相依於另一節點的**兩種**方式：
+
+- **直接**相依（`depends_on.nodes`），以細箭頭 `→` 標示；以及
+- 透過**合約實作**解析的相依（`depends_on.contracts` 對應至生產者的 `manifest.implements`），以粗箭頭 `➔` 標示。請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)。
+
+由[配對或觀察者插槽](/zh-hant/advanced_guides/pairing/)（`depends_on.pairings` / `depends_on.pairing_observers`）支撐的主題不在基準測試範圍內，不會出現在表格中。
+
+每份報告涵蓋單一常駐程式所負責的那部分堆疊：基準測試目標只會送往一台常駐程式，且只列舉該常駐程式自己的節點堆疊。在跨機聯邦啟動中，請使用全域 `--core-node <name>` 旗標指定參與機器，分別對每台機器執行基準測試。
+
+你可以用它來回答「這個服務往返是否如我預期那麼快？」或「我剛剛的修改是否讓熱路徑變慢了？」（每次執行都會與同一台機器的前一次結果比較）。
+
+## 執行基準測試 [#running-it]
+
+常駐程式必須正在執行且已啟動堆疊（請參閱[核心節點函式](/zh-hant/advanced_guides/core_node_functions/)）。
+
+```sh
+# Benchmark every dependency edge with the defaults (200 samples, 20 warmup).
+peppy stack benchmark
+
+# Tune the sample counts and per-sample timeout.
+peppy stack benchmark --samples 500 --warmup 50 --per-sample-timeout-ms 1000
+```
+
+| 旗標 | 預設值 | 說明 |
+| --- | --- | --- |
+| `--samples` | `200` | 暖機後每個介面計時的取樣次數。 |
+| `--warmup` | `20` | 每個介面在正式量測前先執行並捨棄的暖機取樣次數。 |
+| `--per-sample-timeout-ms` | `2000` | 單次探測取樣的逾時毫秒數。 |
+
+報告開頭會印出一行 `env:` 摘要主機 CPU 資訊，讓與前次執行的 `Δp50` 比較有據可循；若因渦輪加速（turbo）或共享主機負載可能導致各次執行的絕對延遲波動，也會附上警告。若執行中的堆疊沒有任何介面連線邊，則會印出 `No interface edges found in the running stack; nothing to benchmark.`；若在已有基準測試進行中時啟動第二次測試，則會以失敗類型 `busy` 遭到拒絕。
+
+按下 Ctrl+C 會向常駐程式送出取消請求：正在進行的量測會停止，不會開始下一個介面的量測，指令會印出 `Benchmark was cancelled by its caller.` 並以結束碼 5（已取消目標的結束狀態）結束。基準測試不會對堆疊造成任何變更，因此隨時可以立刻執行下一次。取消請求送達常駐程式後，再按第二次 Ctrl+C 會停止等待測試結束並以結束碼 130 結束，按第三次則立刻終止指令。
+
+## 解讀結果表格 [#reading-the-table]
+
+表格會針對**每一個被消費的介面項目**（消費端連接的每一個主題、服務或動作）輸出一列，因此若某節點同時消費同一生產者的某個主題與某個服務，就會各佔一列。即使多筆連線共用同一個生產者，`edge` 與 `binding` 兩欄合起來也能明確區分每一列。
+
+每一列都是不觸發處理常式的往返探測，使用單一時鐘計時，酬載大小依訊息結構描述推算，因此各列之間可以直接互相比較：
+
+```
+Synthetic probes: handler-free round-trips, schema-sized payloads (200 samples/interface)
+┌──────────────────┬──────────┬────────────┬────────┬────────┬────────┬─────┬──────┬────────────────────┐
+│ edge             │ binding  │ measure    │ p50    │ p90    │ mean   │ n   │ Δp50 │ note               │
+├──────────────────┼──────────┼────────────┼────────┼────────┼────────┼─────┼──────┼────────────────────┤
+│ brain:v1         │ left_arm │ act-probe  │ 240µs  │ 310µs  │ 255µs  │ 200 │ -    │ payload 32B → 16B  │
+│ → arm:v1         │          │            │        │        │        │     │      │                    │
+│   /move_arm      │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ node-probe │ 195µs  │ 250µs  │ 207µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥56B          │
+│   /frames        │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ svc-probe  │ 180µs  │ 220µs  │ 191µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥32B          │
+│   /frame_info    │          │            │        │        │        │     │      │                    │
+└──────────────────┴──────────┴────────────┴────────┴────────┴────────┴─────┴──────┴────────────────────┘
+```
+
+- **edge**：相依連線，分三行顯示：第一行為**消費端**，第二行為種類箭頭加上**生產端**，第三行為消費的 `/介面名稱`（主題、服務或動作名稱）。`→` 代表直接的 `depends_on.nodes` 連線；`➔` 代表透過合約實作解析的連線（`note` 欄會標明合約名稱）。
+- **binding**：量測此連線時所經由的相依繫結（`link_id`）。單一節點可能透過多個繫結消費同一生產者的同一介面，此欄可區分這些列。
+- **measure**：該列的探測方式，在終端機中會以顏色區分方便快速掃描：**svc-probe**（服務往返，藍色）、**act-probe**（動作往返，洋紅色）與 **node-probe**（主題連線的生產者節點往返，青色）。各項量測內容詳見下文。
+- **p50 / p90 / mean**：延遲分佈，單位為 ns / µs / ms。
+- **n**：實際收集到的樣本數（無法連線的邊會顯示 `0`）。
+- **Δp50**：中位數相較於**同一台機器**前次執行的變化量（基準值僅存於本機，絕不跨機器比較）。
+- **note**：針對 `➔` 列顯示解析所經的合約名稱、實際量測的酬載大小（請參閱[酬載大小設定](#payload-sizing)），以及任何診斷附註。
+
+表格下方還會印出彙整上述說明的圖例：
+
+```
+Legend:
+  edge       →  direct dependency (depends_on.nodes)
+             ➔  resolved through contract implementation (the note names the contract)
+  synthetic  round-trips on a single clock; the producer's framework replies and
+             handlers never run, with payloads sized from the message schema
+             svc-probe   round-trip to the service
+             act-probe   round-trip to the action's goal service (no goal is created)
+             node-probe  topic edge: round-trip to the producer node's framework,
+                         reply sized from the topic schema (the topic itself is
+                         never published; topic QoS does not apply)
+  binding    the dependency binding this edge was measured through; a node can
+             consume the same interface from one producer via several bindings
+  note       the contract (➔ edges) and, for probe rows, the measured payload
+             sizes (request → response; `≥` = schema lower bound)
+  Δp50       median vs the previous run on this machine
+
+Benchmarking never triggers a real handler, never publishes onto a real topic,
+and never creates a goal. `peppy stack topics` shows the rate, the losses and
+the delivery latency of the live messages of each topic.
+```
+
+## 各項指標的意義（以及它不代表什麼） [#what-each-metric-means-and-what-it-does-not]
+
+- **`svc-probe` / `act-probe`（服務與動作）**：框架向端點發送**探測（probe）**的往返時間：呼叫端 → 路由器 → 生產端 → 框架回覆 → 返回。探測會攜帶**與真實酬載等大**的請求，並要求生產端回傳與真實酬載等大的回應本體，因此往返耗時反映了真實的序列化與傳輸成本。不過框架會在你的處理常式執行**之前**直接回應，因此**不包含處理常式本身的執行時間**（探測動作的目標服務也**不會建立目標**）。由於是單一時鐘下的往返量測，不受跨主機時鐘同步誤差影響，結果在任何主機配置下都可靠。
+- **`node-probe`（主題連線）**：主題在網路線上屬於射後不理（fire-and-forget），若不發布真實流量，主題路徑上就沒有對象能回應探測。因此主題連線的列會透過該主題所使用的同一工作階段與連線，轉而探測**生產者節點常駐開啟的框架服務**（`node_health`），並要求回傳大小符合該**主題訊息結構描述**的回覆。與其他探測一樣，它不依賴跨機時鐘同步，也不會執行任何處理常式。須留意兩點限制：第一，它走的是查詢路徑，因此主題的 QoS（優先級 / 壅塞控制 / express）不會套用；第二，對於含有可變長度欄位的結構描述，酬載大小只是下限，因此 `≥56B` 的探測結果無法反映傳送真實 6MB 畫面的耗時。那部分的成本應透過 [`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/#delivery-latency-and-clocks) 的投遞延遲來觀察。
+
+探測衡量的是管線成本，而 `peppy stack topics` 的投遞延遲衡量的則是酬載傳輸：對同一個主題比對這兩組數字，就能看出*時間花在哪裡*（固定訊息成本 vs 酬載傳輸）。
+
+服務與動作**刻意設計**為只以探測方式量測：被動量測真實服務呼叫需要有真實呼叫端，而由工具自行發起真實呼叫則會觸發你的處理常式（請參閱[安全性：基準測試絕不會觸發你的處理常式](#safety-benchmarking-never-triggers-your-handlers)）。
+
+### 酬載大小設定 [#payload-sizing]
+
+探測列會以 `payload request → response` 格式標註量測的酬載大小（例如 `payload 32B → 16B`），依介面訊息結構描述推算。`node-probe` 列的回應端依**主題**訊息結構描述決定大小（主題沒有請求端，因此請求端顯示 `0B`）：
+
+- `≥` 前綴（例如 `≥32B`）表示**結構描述下限**：格式中含有可變長度欄位（字串、位元組陣列或無上限陣列），因此真實訊息至少會有這麼大。
+- `payload 0B → …` 表示請求端不包含任何結構描述欄位（探測在網路上仍會攜帶極小的框架標頭）。
+
+若某列附註了 **`(rebuild producer for sized replies)`**，表示該生產者節點並未回傳所要求的回應大小，原因是它的框架版本尚未支援指定大小的探測回覆，因此回應端並未真正測得。請重新建置該生產者節點後再重新執行。（這與常駐程式及 CLI 的版本無關，只取決於*生產者節點本身*建置時的框架版本。）
+
+## 安全性：基準測試絕不會觸發你的處理常式 [#safety-benchmarking-never-triggers-your-handlers]
+
+從設計結構上，基準測試訊息**絕不會**觸發任何主題、服務或動作的真實處理常式：
+
+- 服務與動作只透過框架**探測**查詢量測，由框架自動回覆，因此絕不會呼叫你的服務處理常式，探測動作的目標服務也**不會建立目標**或啟動動作引擎。探測所攜帶的等大酬載本體純粹用來模擬傳輸大小；框架只讀取其精簡的大小標頭以產生對應尺寸的回覆，從不將本體解碼成請求，也不會交給你的處理常式。
+- 主題連線的 **node-probe** 是以相同的自動回覆探測查詢，呼叫生產者節點內建的 `node_health` 框架服務：它**絕不會在主題上發布任何訊息**，因此訂閱者絕不會收到合成訊息，生產端也不會執行任何使用者程式碼。
+
+因此你可以安心在執行中的正式環境堆疊上進行基準測試，不會產生任何副作用。

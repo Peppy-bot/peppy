@@ -1,0 +1,234 @@
+---
+title: 核心概念
+description: Peppy 的各項核心概念說明
+---
+
+## 節點（Node） [#node]
+
+**Node（節點）**是 Peppy 中最基本的運算單元，代表一個可執行的應用程式或服務，能夠提供介面（主題、服務、動作）並使用其他節點的介面。若程式碼是供多個節點作為函式呼叫，則屬於共用函式庫而非節點；請參閱[在節點與共用函式庫之間做選擇](/zh-hant/advanced_guides/node_or_library/)。
+
+節點是由其**設定檔**（`peppy.json5`）定義，內容包含：
+
+- **`peppy_schema`**：結構描述識別碼，固定為 `"node/v1"`
+- **資訊清單（Manifest）**：節點的身分識別與說明
+- **執行設定（Execution）**：建置與執行節點的指令，以及節點接受的參數
+- **介面（Interfaces）**：節點提供與使用的介面（選填；沒有介面的節點可省略此區塊）
+- **框架（Framework）**：重啟原則，Peppy 會對所有節點以一致方式讀取此設定（選填）
+
+### 資訊清單 [#manifest]
+
+資訊清單定義節點的身分識別：
+
+| 欄位 | 說明 |
+|-------|-------------|
+| `name` | 經合法性驗證的識別碼（ASCII 字母、數字、`_`、`-`） |
+| `tag` | 簡短的合約識別標籤（例如 `v1`、`donut`）。必須以 ASCII 字母開頭；允許使用字母、數字、`_`、`-`，禁止使用句點。 |
+| `description` | 以段落清單描述節點的功能與執行需求。第一段為摘要。必填；請參閱[說明欄位](#descriptions) |
+| `labels` | 選填的中繼資料標籤 |
+| `implements` | 選填的清單，列出此節點實作的合約，使其具備填補合約插槽的資格；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/) |
+| `depends_on` | 選填的相依性宣告，分為五個清單：`nodes`、`contracts`、`daemon`、`pairings` 與 `pairing_observers`；請參閱[合約實作](/zh-hant/advanced_guides/contract_implementation/)、[常駐程式目標](/zh-hant/advanced_guides/core_node_functions/#daemon-targets)與[配對](/zh-hant/advanced_guides/pairing/) |
+
+節點透過 `name:tag` 的組合進行唯一識別。
+
+標籤**不是**語意化版本（semver）。遞增標籤一律代表「與前一版不相容」，不存在向下相容的修補或次版本概念。請選擇能識別合約的標籤（如 `v1`、`v2`、`donut`），而非版本編號。
+
+### 執行設定 [#execution]
+
+執行區塊定義如何準備並啟動節點：
+
+| 欄位 | 說明 |
+|-------|-------------|
+| `language` | 節點的程式語言（`rust` 或 `python`）。 |
+| `parameters` | 選填的執行時期設定參數結構描述。 |
+| `build_cmd` | 節點建置階段執行的指令。 |
+| `run_cmd` | 用於啟動程序節點的指令。 |
+| `container` | 選填的容器設定。`run_cmd` 與 `container` 只能擇一提供，不可同時設定。容器節點透過容器映像檔建置，因此不會使用 `build_cmd`。 |
+| `endpoints` | 選填的網路通訊端對應表，記錄節點於 setup 期間繫結的通訊端，鍵值為標籤（以小寫字母開頭，可含小寫字母、數字與底線）。每個項目須設定 `kind`（`page` 代表瀏覽器網址，或 `mcp` 代表 MCP 端點）與非空的 `description`。節點會在 setup 期間宣告每個已繫結的通訊端，讓常駐程式能回報其網址；若未宣告已定義的標籤，啟動將會失敗。 |
+| `setup_timeout_secs` | 選填的時間上限（1 至 540 秒，預設為 15 秒），控制常駐程式在節點回報就緒後等待 `setup` 回傳的最長時間。請參閱[實例的啟動流程](/zh-hant/guides/node_stack/#how-an-instance-starts)。 |
+
+### 框架 [#framework]
+
+`framework` 區塊保存由 Peppy 針對所有節點統一處理的執行時期設定。啟動器亦使用相同的 `framework` 鍵名。
+
+| 欄位 | 說明 |
+|-------|-------------|
+| `restart` | 選填的重啟原則，決定程序結束或停止回應健康檢查時的處理方式：`"never"`、`"on_failure"`（預設）、`"always"`，或 `{ policy, max_restarts }`。`max_restarts` 限制連續重啟嘗試次數（包含啟動失敗），達上限後實例將維持於 `failed` 狀態。在 `on_failure` 或 `always` 原則下，無回應的實例會被終止並重啟（請參閱[實例健康狀態與生命週期](/zh-hant/guides/node_stack/#instance-health-and-lifecycle)）。優先順序為：實例項目／CLI `--restart` > 節點 `peppy.json5` > 啟動器根層級 > 預設值（`on_failure`）。請參閱[重啟原則](/zh-hant/guides/launch_files/#restart-policy)。 |
+
+### 介面 [#interfaces]
+
+節點透過三種介面類型進行通訊：
+
+| 類型 | 說明 |
+|------|-------------|
+| **主題（Topic）** | 用於持續資料串流的發佈／訂閱訊息傳遞 |
+| **服務（Service）** | 用於同步呼叫的請求／回應通訊 |
+| **動作（Action）** | 支援進度回饋與取消機制的長時間執行任務 |
+
+節點可以**提供（expose）**介面讓其他節點使用，也可以**使用（consume）**來自其他節點的介面。
+
+在這三種基本類型之上，延伸出三種高階模式：
+
+- [**合約實作**](/zh-hant/advanced_guides/contract_implementation/)：由獨立合約定義介面，任何實作該合約的節點皆可填入消費者的插槽。
+- [**配對（Pairing）**](/zh-hant/advanced_guides/pairing/)：兩個特定實例之間專屬的一對一雙向主題連線。
+- [**觀察者插槽**](/zh-hant/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)：針對既有配對其中一側進行唯讀監聽。
+
+各機制的並列比較請參閱[選擇通訊模式](/zh-hant/advanced_guides/communication_patterns/)。
+
+## 說明欄位 [#descriptions]
+
+合約、配對、節點與啟動器皆將供人類與機器閱讀的**說明（descriptions）**直接儲存在 JSON5 檔案中。CLI 搜尋工具、檢視指令與 AI 模型皆會讀取這些欄位。
+
+| 文件或元素 | 鍵名 | 規則 |
+| --- | --- | --- |
+| 合約、配對或節點 | `manifest.description` | 必填。包含一個以上非空白段落的清單。 |
+| 啟動器 | `description`（位於根層級，因啟動器沒有資訊清單） | 必填。同為段落清單。 |
+| 合約中的主題、服務或動作，或配對中的主題 | `description`（置於 `name` 之後） | 必填。單一非空白字串。 |
+| 節點直接宣告的原生介面成員（未設定 `link_id` 的 `emits` 或 `exposes`） | `description`（置於 `name` 之後） | 必填。單一非空白字串。 |
+| 訊息格式欄位 | [`$description`](/zh-hant/reference/message_format/#description-modifier)（與 `$type` 並列） | 選填。單一非空白字串。 |
+
+文件的第一個段落是其**摘要**，會由 `peppy repo search` 印出。對於節點或啟動器，請說明執行所需的硬體或執行環境（例如 GPU、USB 裝置或模擬器）。對於動作，請說明其目標、回饋與結果。
+
+```json5
+// gripper/peppy.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "gripper",
+    tag: "v1",
+    description: [
+      "A gripper with two fingers: it moves its fingers to an opening and gives the measured opening.",
+      "Each opening is the distance between the two fingers, in meters.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "opening",
+        description: "The measured opening of the fingers, at the rate of the driver.",
+        qos_profile: "sensor_data",
+        message_format: {
+          opening: { $type: "f64", $description: "The distance between the fingers, in meters." },
+        },
+      },
+    ],
+    actions: [
+      {
+        name: "move_fingers",
+        description: "Move the fingers to an opening. The goal gives the target opening, each feedback gives the measured opening, and the result gives the opening at the end of the motion.",
+        goal_service: { request_message_format: { opening: "f64" } },
+        feedback_topic: { message_format: { opening: "f64" } },
+        result_service: { response_message_format: { opening: "f64" } },
+      },
+    ],
+  },
+}
+```
+
+驗證規則：
+
+- 缺少必填說明或內容為空白時，解析會直接失敗並回報精確的欄位路徑（例如 `manifest.description[1]: the description is blank; write what it describes` 或 ``Native entry `beat` in `topics.emits` has no `description` ``）。
+- 帶有 `link_id` 的項目（實作或使用合約、配對或生產者節點）**不可**設定 `description`；該說明歸定義文件所有。
+- 啟動器片段、MCP 公開設定檔與 `peppy_repository.json5` 檔案不包含文件說明（MCP 公開設定本身已各自帶有工具與資源說明）。
+- JSON5 註解僅供維護人員參考，Peppy 工具永遠不會對外顯示。
+- Peppy 永遠不會從說明文字中解析行為規則。請改用結構化欄位：[列舉](/zh-hant/reference/message_format/#enum-modifier)、[標記](/zh-hant/advanced_guides/contract_implementation/#marks)與[失敗類型](/zh-hant/advanced_guides/contract_implementation/#failure-kinds)。
+
+說明會顯示於下列位置：
+
+| 工具或 API | 顯示內容 |
+| --- | --- |
+| [`peppy repo search`](/zh-hant/advanced_guides/repositories/#search-the-repositories) | 文件摘要。加上 `--text` 時會一併搜尋說明內文。 |
+| [`peppy repo show`](/zh-hant/advanced_guides/repositories/#show-what-a-query-matches) | 所有段落，外加每個合約成員或配對主題的說明。 |
+| [`peppy node info`](/zh-hant/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | 節點說明的所有段落。 |
+| [`peppy node describe`](/zh-hant/advanced_guides/calling_instances/#peppy-node-describe) | 節點、其合約與配對、每個成員與每個欄位的說明。 |
+| [編解碼器 API（Codec API）](/zh-hant/advanced_guides/codec_api/#parse-a-contract) | 合約、其成員與欄位的說明。 |
+| [MCP 伺服器](/zh-hant/advanced_guides/mcp/#the-published-schemas) | 欄位的 `$description` 值會匯出為 JSON Schema 的屬性說明。 |
+| [機隊清單](/zh-hant/advanced_guides/fleet/#the-fleet-listing) | 每台機器人所釘選的合約文件，包含其說明內容。 |
+
+## 節點實例（Node Instance） [#node-instance]
+
+**節點實例（Node Instance）**是節點的一次執行中部署，具備唯一的 ID。若實例重新啟動，Peppy 會在相同的實例 ID 下啟動新的作業系統程序。
+
+每個實例皆追蹤下列資訊：
+
+- **實例 ID**：在重啟過程中保持不變的唯一識別碼。
+- **狀態（State）**：生命週期狀態：
+  - `starting`：程序正在啟動、回報就緒，並於 setup 逾時時間內執行 `setup`。
+  - `running`：setup 成功完成且實例運作中。
+  - `restarting`：程序已結束，常駐程式正依重啟原則等待重新啟動。
+  - `finished` / `failed`：終止狀態，分別代表正常結束（`finished`），或發生當機／已達重啟上限（`failed`）。
+- **健康狀態（Health）**：表示 `running` 中的實例是否回應核心節點的健康檢查（`healthy` 或 `unhealthy`）。連續三次未回應健康檢查即標記為 `unhealthy`。在 `restarting`、`finished` 或 `failed` 狀態下不適用。
+
+您可以同時執行同一個節點的多個實例（例如兩個各自連接不同 USB 裝置的攝影機節點實例）。
+
+## 節點堆疊（Node Stack） [#node-stack]
+
+**節點堆疊（Node Stack）**是一個有向無環圖（DAG），用於追蹤單一常駐程式上所有已註冊的節點及其相依性：
+
+- **頂點（Vertices）**為已註冊的節點。
+- **邊（Edges）**從相依節點指向其在 `depends_on.nodes` 中宣告的直接相依項目。（合約、配對與觀察者插槽是依實例繫結的，不會新增靜態 DAG 邊。）
+
+### 主要職責 [#key-responsibilities]
+
+1. **相依性管理**：追蹤直接節點相依性，並驗證必要的節點皆已存在。
+2. **介面驗證**：確認相依節點確實提供其下游節點所使用的所有主題、服務與動作。
+3. **實例生命週期**：啟動實例、監控健康狀態、依重啟原則重啟當機或無回應的實例，並正常停止實例。實例會持續保留在清單中，直到明確停止、移除或被新的啟動取代。請參閱[實例健康狀態與生命週期](/zh-hant/guides/node_stack/#instance-health-and-lifecycle)。
+4. **根節點**：永遠包含不可移除的核心節點作為根節點。
+
+### 相依性如何運作 [#how-dependencies-work]
+
+當您加入一個節點時，堆疊會執行下列步驟：
+
+1. 驗證所有必要的相依節點是否存在。
+2. 檢查每個相依節點是否提供所使用之介面。
+3. 若相依節點尚未就緒，追蹤待滿足的需求。
+4. 在對應的相依節點加入後，解析這些待滿足的需求。
+
+### 堆疊檢視 [#stack-inspection]
+
+stack-list API 會以 JSON 格式回傳節點與相依邊，供程式化使用。`peppy stack list` 則將同一張圖繪製為易讀表格，並為每個運作中的核心節點各自呈現一個面板。
+
+## 核心節點（The Core Node） [#the-core-node]
+
+**核心節點（Core Node）**即本機的 Peppy 常駐程式（`peppy service serve`），也是節點堆疊中永久存在的根節點。所有 `peppy` CLI 指令皆會與其通訊，由它負責：
+
+- **相依性連結**：依據 `depends_on.nodes` 建立相依邊，並驗證介面相容性。
+- **堆疊管理**：建置、啟動、健康檢查、重啟與停止節點實例，且不遺留任何孤兒程序。
+- **系統協調**：提供本機執行時期服務（資料存放區、系統時鐘、堆疊檢視與機隊協調）。
+
+在正常關機時，核心節點會請求每個已啟動的實例配合停止，並強制終止超過寬限期仍未退出的程序群組。若核心節點當機，各節點的看門狗會在寬限期過後自行關閉節點，或於替換常駐程式在同一個核心節點啟動時立即關閉。請參閱[常駐程式關機與孤兒程序防護](/zh-hant/guides/node_stack/#daemon-shutdown-and-orphan-prevention)。
+
+重要部署規則：
+
+- **每個資料根目錄僅限單一常駐程式**：`peppy service serve` 會對其 Peppy 資料根目錄取得獨佔鎖定；第一個常駐程式運作期間，第二個常駐程式會拒絕啟動。
+- **跨網路唯一名稱**：共用同一個 Honez 路由器或聯邦的每個核心節點都必須擁有唯一名稱。預設情況下，每個常駐程式會依機器推導出穩定的專屬名稱（`cn-...`），您也可以自行設定 [`core_node_name`](/zh-hant/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name)。若名稱已在網路中運作，常駐程式會拒絕啟動。
+- **分散式堆疊**：在多機[聯邦架構](/zh-hant/advanced_guides/federation/)中，每台機器各自執行自己的核心節點並管理本機堆疊。收到 `peppy stack launch` 的常駐程式會擔任協調器，統一解析所有部署，再指示各參與的核心節點執行對應實例。
+
+## 機隊（The fleet） [#the-fleet]
+
+**機隊（fleet）**是指堆疊中所有運作中的機器人集合，由該次啟動的核心節點負責協調。啟動中的每個[副本（copy）](/zh-hant/guides/launch_files/#copies)皆計為一台機器人（包含可控制的裝置，如智慧家電或治具）。
+
+核心節點透過 `robot_leases:v1` 常駐程式介面提供機隊協調功能（請參閱[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/)）：
+
+- **租約（Lease）**：授予單一用戶端獨佔移動特定機器人的權限。唯有經啟動器賦予 `robot_leases` 範圍（scope）的節點才能持有租約。
+- **標記（Mark）**：合約成員上的中繼資料標籤。標記為 `moves_robot` 的成員，在任何 Peppy MCP 伺服器、`peppy node call` 或租約持有者呼叫之前，都必須先向核心節點進行檢查。
+- **停機（Halt）**：立即撤銷所有租約，並封鎖整個堆疊中所有 `moves_robot` 呼叫，直到明確解除為止。停機狀態在核心節點重啟後仍會保留。
+- **機器人指揮端（Robot commander）**：機器人的本機手動控制器（例如主導手臂或瀏覽器控制面板），由啟動器中標記為 `role: "robot_commander"` 的軸線識別。機器人指揮端不受租約限制，可直接操控所屬機器人。發生停機時，會透過機器人的 backbone 停止該機器人，backbone 會追蹤 `changes` 並在堆疊處於停機狀態時將機器人保持靜止。
+
+租約與停機機制是用於防止多個軟體用戶端彼此爭搶同一台機器人的控制權，但它們**並非**安全系統；實體安全仍須仰賴硬體緊急停止開關與經認證的安全層負責。
+
+## 總覽 [#summary]
+
+```
+Node Stack
+├── Core Node (always present)
+│   └── Instance (always a single instance)
+│
+└── Other Nodes
+    ├── Node A
+    │   ├── Configuration
+    │   └── Instances (1 or more)
+    │
+    └── Node B
+        ├── Configuration
+        └── Instances (1 or more)
+```

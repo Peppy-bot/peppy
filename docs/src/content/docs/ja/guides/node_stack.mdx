@@ -1,0 +1,520 @@
+---
+title: ノードスタック
+description: Peppy スタックでノードを追加、起動、停止、管理する方法を学びます
+sidebar:
+  order: 4
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+**ノードスタック**は、Peppy におけるすべてのノードとその依存関係を管理する中心的なレジストリです。次のような有向グラフとして捉えられます。
+
+- **ノード**：複数の実行インスタンスを持てる登録済み設定
+- **エッジ**：ノードマニフェストの `depends_on` で明示的に宣言された依存関係
+
+ノードをスタックに追加すると、Peppy は必要な依存ノードがすでにスタックに存在し、そのノードがコンシュームするすべてのトピック・サービス・アクションを公開していることを検証します。ゼロ個のバインディングを許容するスロット（`cardinality: "zero_or_one"` または `"zero_or_more"`）は例外で、スタックに存在しない場合は[リポジトリキャッシュ](/ja/advanced_guides/repositories/#syncing-against-repositories)からインターフェースを解決してコード生成を続行します（どちらにも存在しない場合のみ失敗します）。起動時には、`zero_or_one` スロットには明示的な空（vacant）バインディングが必要ですが、`zero_or_more` スロットは省略できます。依存関係を事前に検証することで、インスタンス起動前に配線エラーを検出できます。
+
+スタックのルートには常に**コアノード**とそのインスタンスが 1 つ存在し、他のすべてのノードのライフサイクルを調整します。スタックを照会してノード間の依存関係を確認したり、ノードインスタンスを管理したりできます。
+**ノードスタック**はシステム上でデーモンとして動作しており、`peppy` バイナリがそのデーモンと通信してユーザー操作を実行します。
+
+:::note
+`peppy node` のライフサイクルコマンド（`add`、`build`、`run`、`stop`、`remove`）は、同じデーモン上のスタック操作と直列化されます。`stack launch`、`stack build`、`stack join`、`stack remove`、`stack reset` がスタックを占有している間はこれらのコマンドは拒否されます。また、`stack reset` の開始時にすでに実行中だった操作は、リセットが設けたクリーンアップ猶予の後にキャンセルされます。
+:::
+
+## `hello_world` をスタックに追加する [#adding-hello_world-to-the-stack]
+
+ノードディレクトリの中で、次のコマンドを実行して Peppy スタックにノードを追加します。
+
+```sh
+peppy node add .
+```
+
+このコマンドは、ソースディレクトリのスナップショットをステージングすることでノードをコアノードに登録します。追加に成功するとノードは `Added` ステージに入ります。この時点ではデーモンが設定を認識しただけで、`build_cmd` がまだ実行されていないため実行可能なアーティファクトは存在しません。実行可能なアーティファクトは、次のセクションで [`peppy node build`](#building-hello_world) を使って生成します。
+
+このコマンドの出力には有用な情報が含まれています。
+
+```
+Adding node from /private/tmp/hello_world...
+Log file: ~/.peppy/logs/add/hello_world_v1_20260121_224824_699Z.log
+Added node hello_world:v1 to the node stack
+```
+ログファイルには、デーモンが報告したすべての手順とエラーの詳細が記録されます。
+
+`peppy node add` の内部処理：
+
+- **ステージング**：Peppy はソースディレクトリを `~/.peppy/tmp/` 配下の一時スナップショットにコピーし、そこでバインディングを生成します（元のソースツリーは一切変更しません）。一時コピーは追加が失敗した場合や `peppy node remove` を実行した際に自動で削除されます。後の `peppy node build` では、スナップショットの内容フィンガープリントをファイル名として、実行可能なアーティファクトが `~/.peppy/built_nodes/<name>_<tag>/` に保存されます。
+- **既存の `name:tag` の置き換え**：スタック内に存在できるエントリーは 1 つの `name:tag` につき 1 つだけです。同じ `name:tag` を再追加すると置き換えられますが、次の 3 つの安全ルールが適用されます。
+  1. 他のノードがそのノードに依存しており、新しいバージョンでインターフェースが変わる場合、上書きは拒否されます。
+  2. いずれかのインスタンスが現在 `starting` 状態の場合、何も停止せず上書きは拒否されます。
+  3. 稼働中または再起動待ちのインスタンスが存在する場合、ローカルディレクトリや `name:tag` ソースでは `peppy node add` が確認プロンプトを表示し（Git/URL からの追加は確認なしで続行）、管理下のすべてのインスタンスを停止・消去（終了済みのものは確認なしで消去）してからノードを置き換えます。
+
+## `hello_world` をビルドする [#building-hello_world]
+
+追加されただけのノードには、ビルドするまで実行可能なアーティファクトがありません。ビルドでは、同じスナップショットからビルドされたアーティファクトがすでにキャッシュされている場合（後述）を除き、`peppy node add` でステージングしたスナップショットに対してノードの `build_cmd`（Python の `uv sync` や Rust の `cargo build --release` など）を実行します。
+
+```sh
+peppy node build hello_world:v1
+```
+
+すでにノードスタックに含まれているノードを指定する書式は `<node_name>:<tag>` です。ビルド実行中のノードは `Building` ステージとなり、完了すると `Ready` に遷移して実行可能になります。
+
+<Tabs>
+  <TabItem label="Python">
+    :::caution
+    システムに [uv](https://docs.astral.sh/uv/getting-started/installation/) がインストールされている必要があります。未インストールの場合、ビルドは `No such file or directory` エラーで失敗します。
+    :::
+
+    :::note
+    Peppy の Python ベースイメージを使ったコンテナービルドでは、uv がダウンロードするパッケージと Python インタープリターアーカイブが自動でキャッシュされるため、再ビルド時に再ダウンロードされません。詳細は[ビルドキャッシュ](/ja/advanced_guides/containers/#build-caching)を参照してください。
+    :::
+  </TabItem>
+  <TabItem label="Rust">
+    :::caution
+    システムに [cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html) がインストールされている必要があります。未インストールの場合、ビルドは `No such file or directory` エラーで失敗します。
+    :::
+
+    :::note
+    Rust のビルドを高速化するには、[sccache](https://github.com/mozilla/sccache#installation) をインストールしてください。システムの PATH 上で `sccache` が検出され、かつ `RUSTC_WRAPPER` が手動設定されていない場合、Peppy はプロセスノードのビルド時に自動で `RUSTC_WRAPPER=sccache` を設定します。Peppy のベースイメージを使ったコンテナービルドでは cargo レジストリと sccache アーティファクトが自動キャッシュされるため、追加のインストールは不要です。詳細は[ビルドキャッシュ](/ja/advanced_guides/containers/#build-caching)を参照してください。
+    :::
+  </TabItem>
+</Tabs>
+
+出力は次のようになります。
+
+```
+Building node hello_world:v1...
+Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+Built node hello_world:v1. Artifact: ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+アーティファクトは `.tar.zst` アーカイブです。`peppy node run` でインスタンスを起動すると、デーモンはこれをインスタンス専用ディレクトリに展開し、そこで `run_cmd` を実行します。
+
+ファイル名は、ステージングされたソースのフィンガープリントに Peppy バージョン、ホストプラットフォーム、アーティファクト種別を混ぜた値です。同じ Peppy バージョンおよび同じプラットフォーム上でバイト単位で同一のソースから再度ビルドすると、`build_cmd` を実行する代わりにキャッシュ済みアーティファクトが再利用され、ビルドログにその旨が記録されます。
+
+```
+Reusing cached build of hello_world:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst
+```
+
+ホスト側のツールチェインを更新した後など、強制的にソースからビルドし直したい場合は `peppy node build hello_world:v1 --rebuild` を実行します。新しい結果でキャッシュ済みアーティファクトが置き換わります。フィンガープリントの計算対象については[ビルドキャッシュ](/ja/advanced_guides/containers/#build-caching)を参照してください。
+
+## ノードを起動する [#starting-your-node]
+
+ノードを起動します。
+
+```sh
+peppy node run hello_world:v1
+```
+これにより、`peppy.json5` のプロセス設定にある `run_cmd` コマンドが実行されます。
+すでにノードスタックに含まれているノードを指定する書式は `<node_name>:<tag>` です。
+
+`peppy node run` はインスタンスが参照する[クロック](/ja/advanced_guides/system_clock/#clock-domains)も決定します。`--clock <DOMAIN>` はすでに稼働しているドメインにバインドします（`wall`、短い名前、あるいは同じ名前が複数マシンで動いている場合は修飾形式 `name@core_node` を指定します）。`--publish-clock <DOMAIN>` は新しいドメインを宣言し、このインスタンスをそのパブリッシャーとして起動します。これら 2 つのフラグは併用できず、どちらも指定しないインスタンスは実時間（ウォールタイム）を読み取ります。
+
+```sh
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+```
+
+`--restart POLICY` は、ノードの `framework.restart` を上書きしてインスタンスの[再起動ポリシー](/ja/guides/launch_files/#restart-policy)（`never`、`on_failure`、`always`）を設定します。`--max-restarts N` は連続再起動試行回数（起動失敗を含む）の上限を設定し、上限を超えた次の終了または起動失敗でインスタンスは `failed` 状態になります。このフラグには `--restart on_failure` または `--restart always` が必要です。
+
+マニフェストで [`execution.endpoints`](/ja/guides/first_node/#serving-a-page-or-an-mcp-endpoint) を宣言しているノードでは、`node run` の末尾にインスタンスが提供する URL がホストマシンの各アドレスごとに表示されます（ループバックが先頭になります）。
+
+```
+Started node instance 'panel_inst' (pid: 12345)
+Web pages:
+  panel_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel  http://127.0.0.1:8765
+           http://100.123.58.116:8765
+```
+
+`node run` コマンドは、ノードの出力を確認できるログファイルのパスを表示します。
+例：
+```sh
+cat /home/ubuntu/.peppy/logs/run/elegant-solomon-5423_20260217_101523_412Z.log
+[2026-02-17T10:15:23.599+00:00] Executing run_cmd: uv run hello_world (working_dir: /home/ubuntu/.peppy/instances/elegant-solomon-5423)
+[2026-02-17T10:15:23.837+00:00] [stdout] hello world count 1
+[2026-02-17T10:15:26.848+00:00] [stdout] hello world count 2
+[2026-02-17T10:15:29.852+00:00] [stdout] hello world count 3
+```
+
+各行の先頭にはマシンの時刻がミリ秒単位で UTC オフセット付きで記録されるため、異なるタイムゾーンにある 2 台のマシンのログ行を時系列に並べられます。ログファイル名にはファイル作成時の UTC 時刻（末尾 `Z`）が含まれるため、1 つのインスタンスのログファイルは名前順で時系列に並びます。
+
+### インスタンスの起動手順 [#how-an-instance-starts]
+
+`peppy node run`、`peppy stack launch`、`peppy stack join` はいずれも 3 つのフェーズでインスタンスを起動します。
+
+1. **準備完了（Ready、最大 600 秒）**：デーモンは `run_cmd`（またはコンテナー）を新しいプロセスグループのリーダーとして起動し、`peppylib` からの準備完了シグナルを待ちます。`peppylib` はメッセージングに接続してシャットダウン要求の待ち受けを開始した直後、*ユーザーの `setup` 関数が実行される前*に準備完了シグナルを送信します。
+2. **セットアップ（`setup_timeout_secs`、デフォルト 15 秒）**：デーモンは `setup` 関数が返るのを待ちます。外部ハードウェア、シミュレーター、リモートサービスを待つノードでは、`peppy.json5` の `execution.setup_timeout_secs`（1 から 540 秒）でこの値を増やせます。ハングしたセットアップを速やかに失敗させるため、必要以上に長くしすぎないでください。タイムアウト時のエラーには、タイムアウト秒数とそれがマニフェスト由来かデフォルト値かも記載されます。
+3. **エンドポイント（最大 15 秒）**：マニフェストが [`execution.endpoints`](/ja/guides/first_node/#serving-a-page-or-an-mcp-endpoint) を宣言している場合、デーモンは宣言されたすべてのソケットが通知されるのを待ちます。
+
+```json5 title="peppy.json5"
+{
+  // ...
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_driver"],
+    // The setup waits for the arm controller, which can take two minutes to boot.
+    setup_timeout_secs: 180,
+  },
+}
+```
+
+ノードは実行時に有効なセットアップタイムアウト値を読み取れるため（Rust では `Duration` を返す `node_runner.setup_timeout()`、Python では `int` を返す `node_runner.setup_timeout_secs()`）、デーモン側でタイムアウトする前に分かりやすいエラーを自前で報告できます。スタンドアロンノードや[テストハーネス](/ja/advanced_guides/testing/)もマニフェストから同じ値を読み取ります。
+
+インスタンスが準備完了を通知すると、デーモンは起動時の実行アイドルタイマー（[起動タイムアウト](/ja/guides/launch_files/#launch-timeouts)）をリセットする進捗行を出力します。セットアップ時間枠の上限（540 秒）はデフォルトの実行アイドルタイムアウト（600 秒）より短いため、出力を出さずにハングしたセットアップでは汎用的なアイドルタイムアウトではなく、より明確なセットアップタイムアウトエラーが常に報告されます。
+
+**起動が中断された場合**（セットアップタイムアウト、エンドポイント通知の失敗、起動タイムアウト、`peppy stack reset`、または CLI の Ctrl+C）：
+
+- **準備完了シグナルより前**：ノードはまだシャットダウン要求を受信できないため、デーモンはプロセスグループ全体を即座に強制終了します。
+- **準備完了シグナルより後**：デーモンは通常の「グレースフル停止の後に強制終了」手順（[`peppy node stop`](#stopping-your-node)）を実行し、シャットダウン要求を送ってシャットダウン猶予とランタイム終了処理を待ったあと、プロセスグループを強制終了します。登録済みの[シャットダウンフック](/ja/guides/first_node/#graceful-shutdown)が実行されるため、途中まで初期化されたロックやシミュレーション状態も安全に解放されます。`peppy stack reset` はこの停止処理が完了するのを待ってからスタックをクリアします。
+
+Python では、`async def setup` は次の `await` でキャンセルされますが、同期関数として書かれた `setup` は戻るまで（あるいは期限で強制終了されるまで）シャットダウン処理をブロックします。詳細は[シャットダウンライフサイクルガイド](/ja/advanced_guides/shutdown/)を参照してください。
+
+### 追加・ビルド・起動をまとめて実行する [#chaining-add-build-and-run]
+
+3 つの手順を理解したところで、`peppy node add` にはこれらを連続実行できるフラグが用意されています。
+
+- `--build`（`-b`）：追加成功直後に `peppy node build` を実行します。
+- `--run`（`-r`）：ビルド完了後にインスタンスも起動します（`--build` を暗黙的に含みます）。
+- `--sync`（`-s`）：追加の**前に** `peppy node sync` を実行し、`peppy.json5` への編集をスナップショットへ反映します。ローカルファイルシステムのソースにのみ有効です（リモートの Git/HTTP ソースは取得時にサーバー側で同期されます）。
+
+```sh
+peppy node add -sb .    # sync, then add, then build
+peppy node add -sr .    # sync, then add, then build, then run an instance
+```
+
+:::tip
+`-sb` と `-sr` は開発中に頻繁に使う短縮形です。典型的な開発サイクルは、`peppy.json5` やソースを編集し、`peppy node add -sr .` を実行し、ログを確認して反復する流れになります。`-s` を忘れると古い `.peppy/` バインディングをデーモンが読み込む原因になり、`-r` がないと追加・ビルドのたびに別途 `peppy node run` を実行する手間がかかります。これらをまとめることで、「編集して動かす」サイクルを 1 コマンドに短縮できます。
+
+実行専用オプション（末尾の `key=value` 引数、`--instance-id`、`--link KEY@VALUE`、`--vacant-link SLOT=<why>`、`--clock DOMAIN`、`--publish-clock DOMAIN`、`--restart POLICY`、`--max-restarts N`）は `-r`/`--run` と併用した場合のみ受け付けられます。通常の `peppy node add` と組み合わせるとパース時に拒否されるため、意図した引数が黙って無視されることはありません。ソース位置引数と混同されないよう、`key=value` 引数はソースパスの**後ろ**に置いてください（例：`peppy node add -sr . frequency=30`）。`--link` は `peppy node run --link` フラグと同じ動作をし、同じバリデーターを実行します。詳細は[バインディングとルーティング](/ja/advanced_guides/topics/#bindings-and-routing)を参照してください。
+:::
+
+### ノードコマンドが途中で終了した場合 [#when-a-node-command-ends-early]
+
+`peppy node add`、`build`、`run` はそれぞれデーモンにゴールを送信し、完了まで追跡します。デーモンがゴールを拒否または失敗させた場合、CLI は[失敗種別](/ja/guides/launch_files/#how-a-stack-command-ends)、理由、および（失敗時は）ログパスを表示し、終了コード `3`（拒否）または `4`（失敗）で終了します。詳細は[その他コマンドの終了ステータス](/ja/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands)を参照してください。
+
+```
+Error: Node add refused (busy): action already in progress (times out in 590s), use `--force` to force adding the node
+Error: Node build failed (attempt_failed): build_cmd `uv sync` failed with status exit status: 2. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**ビジーによる拒否**：競合する別の操作（スタック変更、`peppy stack reset`、リモート起動の予約、または同一ノードに対する並行した add/build/run）がスタックを保持している間、デーモンは `add`、`build`、`run`、`stop`、`remove` を種別 `busy` で拒否します。その処理が終わってから再試行するか、`peppy node add` / `peppy node build` に `--force` を渡して進行中の add や build をキャンセルして上書きしてください（上書きされた元のコマンドは終了コード `5` で終了します）。
+
+**Ctrl+C と切断**：
+
+- **1 回目の Ctrl+C**：デーモンへキャンセル要求を送信します。デーモンは現在のステップで中断します（キャンセルされた add は何も公開せず、キャンセルされた build は `build_cmd` を停止してノードを `Added` のまま残し、キャンセルされた run は起動中のインスタンスを停止します）。CLI は `--max-timeout` のみの上限でクリーンアップを待ち、ゴールの結果に応じたコード（キャンセル時は `5`、すでに完了していた場合は `0`、すでに失敗していた場合は `4`）で終了します。連鎖コマンド（`peppy node add --run`、`--build`、またはビルドを伴う `peppy node run`）では、実行中のステップが先に完了した場合でも Ctrl+C により終了コード `130` で終了し、後続ステップはすべてスキップされます。
+- **2 回目の Ctrl+C**：キャンセルがデーモンに届いた時点でクリーンアップの待機を打ち切り（クリーンアップ自体はバックグラウンドで続行されます）、終了コード `130` で終了します。
+- **3 回目の Ctrl+C**：直ちに終了します。
+- **プロセスやターミナルが閉じられた場合**：キャンセルを送らずに CLI が消滅した場合、デーモンは呼び出し元の喪失を検知し、1 分後にゴールをキャンセルします（[スタックコマンド](/ja/guides/launch_files/#how-a-stack-command-ends)と同じ挙動です）。
+
+```
+Cancelling the node build; press Ctrl-C again to stop waiting for its end
+Error: Node build was cancelled by its caller. Log file: ~/.peppy/logs/build/hello_world_v1_20260121_224901_312Z.log
+```
+
+**タイムアウトと出力遅延**：
+
+- `--idle-timeout` と `--max-timeout` は CLI の待機上限を制御します。上限を超えると CLI は終了コード `1` で終了し、デーモン側でゴールがキャンセルされます。
+- CLI は未読の出力行を最大 65,536 行までバッファリングします。これ以上出力が滞留すると、CLI はゴールをキャンセルして遅延を報告し、終了コード `1` で終了します。
+
+## ノードの状態を確認する [#checking-node-status]
+
+追加済みおよび稼働中のすべてのノードを表示します。
+
+```sh
+peppy stack list
+```
+
+次のような出力が表示されます。
+
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────────────────────────────────────────────────────┐  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH                                                         │  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────────────────────────────────────────────────────┤  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin                                                 │  │
+│ │ hello_world:v1                          │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_world_v1/3f9a1c2e5d7b8a4f.tar.zst │  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────────────────────────────────────────────────────┘  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ hello_world:v1                          │ suspicious-swanson-5880         │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+デフォルトでは、`peppy stack list` は同じメッセージング名前空間にあるすべての稼働中コアノードを検出し、コアノードごとに 1 つのパネルを表示します（ローカルが先頭、以降はアルファベット順）。
+
+- **1 台のマシンに絞り込む**：`peppy stack list --core-node <name>`。
+- **停止（halt）やリースを確認する**：コーディネーターまたはスタンドアロンデーモンのパネルで確認できます。アクティブなリースはそのコピーの下に表示され、削除済みコピーに対するリースは別途表示されます。停止（halt）はパネルの先頭およびレポート末尾に表示されます。
+- **JSON で読み取る**：`peppy stack list --json` を使用します。`core_nodes` 内の各エントリーには、デーモンの識別情報、`launch`、`reservation`、[`copies`、`copy_change`、`launch_copies`](/ja/guides/launch_files/#copies)、[`halted`、`halted_by`、`leases`](/ja/advanced_guides/fleet/#the-command-line)、および `stack` グラフ（`nodes`、`edges`）または `error` が含まれます。参加者ノードでは halt と lease 関連フィールドは `null` になります。リース照会が失敗した場合もこれらのフィールドは `null` のままになり、グラフと並んで `lease_error` が報告され、コマンドは非ゼロで終了します。
+- **該当する場合に表示される追加パネル**：`Instance endpoints`（Web ページと MCP URL）、`Instance pairings`、および起動の所有権を示す行（`Slice of launch ...`、または予約を解除するリセットコマンド付きの `Reserved for launch ...`）。
+- **エッジケース**：稼働中の 2 つのデーモンで名前が衝突している場合、1 つの警告パネルにまとめて表示されます。照会中にコアノードが消えた場合でも他のパネルは出力され、消えたコアノードにはエラーが表示されてコマンドは非ゼロで終了します。テーブルはターミナル幅に合わせて自動折り返しされ、パイプ接続時には折り返されません。
+
+`STAGE` 列は各ノードのビルドライフサイクルを示します。
+
+- **`Added`**：登録とステージングは完了していますが、まだビルドされていません。
+- **`Building`**：ビルド実行中です。並行して実行された `peppy node build` は、キャンセルして置き換えるための `--force` が指定されない限り拒否されます。一致するキャッシュ済みアーティファクトがある場合は、`--rebuild` を渡さない限り `build_cmd` はスキップされます。
+- **`Ready`**：ビルド済みアーティファクトがディスク上にあり、実行可能です（インスタンス数は 0 以上）。
+- **`Root`**：組み込みのコアノードです（常に 1 インスタンスが稼働しています）。
+
+`INSTANCES` 列はインスタンスごとの状態（`starting`、`running`、`restarting`、`finished`、`failed`）を集計して表示します。個別のインスタンス ID やログを確認するには [`peppy node info`](#inspecting-a-node-with-peppy-node-info) を使用してください。
+
+**`Instance bindings`** テーブルには、インスタンスごとに 1 行（少なくとも 1 つのインスタンスを持つノードについて）表示され、解決済みの `depends_on` バインディングが確認できます。
+
+- **プロデューサースロット**（`depends_on.nodes` / `depends_on.contracts`）：`link_id → producer` として表示されます（複数カーディナリティのスロットはプラン順に全メンバーを表示し、空の `zero_or_more` または空（vacant）の `zero_or_one` スロットは `(empty set)` と表示されます）。
+- **デーモンターゲット**（[`depends_on.daemon`](/ja/advanced_guides/core_node_functions/#daemon-targets)）：ホストしているデーモンの起動ごとのインスタンス ID に自動バインドされます。
+- **`(none)`**：プロデューサーバインディングを持たないインスタンスです（ペアリングスロットとオブザーバースロットは別の `Instance pairings` テーブルに表示されます）。
+
+スロットのルールと `--link` については[バインディングとルーティング](/ja/advanced_guides/topics/#bindings-and-routing)を参照してください。
+
+### インスタンスのヘルスとライフサイクル [#instance-health-and-lifecycle]
+
+`Instance bindings` テーブルでは、各インスタンスについて 4 つの実行時列を追跡します。
+
+- **`STATUS`**：
+  - `starting`：プロセスが起動中であり、起動時ヘルスゲートを通過しようとしている状態。
+  - `running`：起動が完了して稼働中の状態。
+  - `restarting`：終了後、[再起動ポリシー](/ja/guides/launch_files/#restart-policy)のバックオフタイマーを待っている状態。再起動が失敗した場合は `max_restarts` に達する（またはデーモンが再起動を拒否する）まで `restarting` に戻り、最終的に `failed` になります。
+  - `finished` / `failed`：正常終了（`finished`）またはクラッシュ・強制終了（`failed`）後の終端状態。
+- **`HEALTH`**：`running` インスタンスの場合は `healthy`、`degraded`、`unhealthy` のいずれか。プロセスが動いていない状態（`restarting`、`finished`、`failed`）では `-`。`degraded` は、ヘルスチェックには応答しているものの、宣言されたレートを下回ってトピックをパブリッシュしている状態です（[トピックの配信レート](#topic-rates)を参照）。
+- **`RESTARTS`**：再起動されたプロセスが `running` に到達した回数。
+- **`CLOCK`**：`wall`、またはシミュレーションドメイン（`name@core_node`）。[システムクロック](/ja/advanced_guides/system_clock/)を参照。
+
+#### ヘルス監視 [#health-monitoring]
+
+インスタンスが `running` である間、デーモンは **5 秒**ごとにヘルスチェックを実行します（1 回あたりタイムアウト 3 秒）。
+
+- **1 から 2 回の連続失敗**：`healthy` のまま維持されます（ホストや VM の一時的な停止はデバッグレベルでのみ記録されます）。
+- **3 回連続の失敗（約 20 秒）**：`unhealthy` とマークされます。プロセス自体は生きていますが、応答していません（デッドロックやメッセージング切断など）。
+- **1 回の成功**：`healthy` に復帰します。
+- **60 秒間応答がない場合（`on_failure` または `always` ポリシー時）**：デーモンは応答のないプロセスを強制停止し（`SIGTERM` を送り、シャットダウン猶予＋ランタイム終了待機（デフォルト 12 秒）後にプロセスグループへ `SIGKILL`）、再起動ポリシー上の失敗として扱います。
+  - 強制停止はノードが応答を失ってから 52 から 68 秒後（最後の応答から 60 秒＋実行中チェックの待機時間）に発生します。これはマネージド Honez ルーターのウォッチドッグ再起動（最大 45.5 秒＋実行中チェック）より意図的に長くなっており、ルーター復旧中に健全なノードが誤って停止されるのを防ぎます。
+  - **全体障害ガード**：デーモン上で 2 つ以上の非コアインスタンスが稼働していて、そのうち*1 つも* healthy でない場合、デーモンはローカルのメッセージング障害と判断し、少なくとも 1 つが再び応答するまで強制停止を保留します。単独で稼働している無応答インスタンスは通常どおり停止されます。
+  - `never` ポリシーでは、`unhealthy` なインスタンスが停止されることはありません。
+
+#### トピックの配信レート [#topic-rates]
+
+トピックには維持すべき配信レートを `rate_hz` として宣言できます。インスタンスが `running` の間、デーモンは該当する各トピックの実際のパブリッシュレートと宣言レートを比較します。宣言レートを下回っているトピックがあるインスタンスは `degraded`（黄色）と表示され、テーブルの下の `Flagged topics` セクションに各トピックの実測レートと宣言レートが一覧表示されます。デーモンがトピックを判定するのはインスタンスのプロセスが稼働中で停止処理が進行していない間のみであるため、プロセスを持たないインスタンスにフラグ付きトピックは表示されません。
+
+```
+Flagged topics
+
+  arm_inst
+    joint_state (contract arm:v1) at 31.2 Hz, declared 100 Hz
+```
+
+`degraded` になったことを理由にインスタンスが停止・再起動されることはありません。トピックのレートとヘルスチェックは別個に扱われ、ヘルスチェックに応答しないインスタンスはトピックの状況にかかわらず `unhealthy` になります。[`peppy node info`](#inspecting-a-node-with-peppy-node-info) でも同じヘルス状態が表示され、レート未達のトピックごとにインスタンスの下に `below rate:` 行が並びます。`peppy stack list --json` は各インスタンスについて、ヘルスチェック単独の結果である `healthy` と並べて `health`（`healthy`、`degraded`、`unhealthy`、またはプロセスがない場合は `null`）を出力し、`flagged_topics` に `topic`、`declared_hz`、`measured_hz` を含めます。
+
+[`peppy stack topics`](/ja/advanced_guides/stack_topics/) ではスタック内の全トピックのレート、ドロップ、配送レイテンシーを確認でき、[スタックトピック](/ja/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)でフラグ判定のルールを解説しています。
+
+#### 終了済みプロセスとクリーンアップ [#exited-processes-and-cleanup]
+
+プロセスが自発的に終了した場合、デーモンはヘルスチェックを待たずに終了を直接検出し、プロセスグループ内に残った子プロセスをすべて終了させたあと（macOS の Lima コンテナーでは最大 30 秒待機）、再起動ポリシーに従って `restarting`、`finished`、`failed` のいずれかへ遷移させます。
+
+何が起きたかを後から調査できるよう、`unhealthy`、`finished`、`failed` になったインスタンスがスタックから**自動削除されることはありません**。クリアするには、[`peppy node stop`](#stopping-your-node)（`restarting` 中のインスタンスもキャンセルできます）、[`peppy node remove`](#removing-your-node)、または新しい起動を実行してください。復旧手順については[失敗したインスタンスをもう一度起動する](/ja/guides/launch_files/#starting-a-failed-instance-again)を参照してください。
+
+すべてのライフサイクルイベント（ヘルス変化、宣言レートを下回った・回復したトピック、終了、ヘルス監視による強制停止、全体障害による保留、再起動）は `~/.peppy/stack_log.log` に記録され、[OpenTelemetry ログエクスポート](/ja/advanced_guides/opentelemetry/)が有効な場合はエクスポートされます。
+
+### デーモン終了と孤立プロセスの防止 [#daemon-shutdown-and-orphan-prevention]
+
+Peppy は、どのノード（およびノードが生成した子プロセス）もデーモン終了後に孤立して生き残らないように保証します。
+
+- **終了時のプロセスグループクリーンアップ**：ノードが（正常終了、クラッシュ、ヘルス監視による停止のいずれで）終了したとき、または起動に失敗したとき、Peppy はそのプロセスグループ全体を終了させます（新しいプロセスグループやセッションへ明示的にデタッチした子プロセスはこのグループの対象外です）。
+- **デーモンの正常終了（`Ctrl+C`、`systemctl stop`、`SIGTERM`、または `peppy service serve` を実行していたターミナルが閉じた際の `SIGHUP`）**：デーモンは起動したすべてのノードに協調シャットダウン要求を送信し（キャンセルトークンと[シャットダウンフック](/ja/advanced_guides/shutdown/)を発火させ）、`shutdown_grace_secs`（デフォルト **5 秒**）と短いランタイム終了待機を経て、残っているプロセスグループを強制終了します。このとき `daemon_grace_secs` は待ちません。`nohup` で起動されたデーモンは `SIGHUP` を無視したまま維持するため、ターミナルを閉じても動作を続けます。
+- **デーモンの異常終了（クラッシュ、OOM、`SIGKILL`）**：
+  - **ルーターの挙動**：Linux ではデーモンが死ぬとカーネルが `honezd` も停止させます。macOS でターミナルから起動したデーモンでは `honezd` が残ることがあります（次回起動時にポート使用中エラーが出る場合は `pkill -f honezd_config_<port>.json5` で停止してください）。インストール済みの macOS `launchd` サービス配下では `launchd` がデーモンのプロセスグループを片付けて再起動します。Linux の `systemd` 配下では `systemd` がユニット内の全プロセス（ノードを含む）を停止し、デーモンを再起動します。
+  - **ノードウォッチドッグ**：起動された各ノードは自身を起動したデーモン固有のブート ID を追跡しており、次のいずれかを検知すると自ら終了します。
+    1. 自身のデーモンからのハートビートが `daemon_grace_secs`（デフォルト **180 秒**、最小 30 秒）途絶えた場合。余裕のある時間枠により、一時的なストールやマネージドルーター再起動（デーモンのブート ID は変わらない）での誤終了を防ぎます。
+    2. 古いデーモンの存在が消えた後、同じコアノードの*新しい*デーモンからハートビートが届いた場合。新しいデーモンは空のスタックで開始されるため、孤立ノードは 3 分待つことなく即座に終了します（別コアノード、別ポート、または名前が衝突している別デーモンによって自分のノードが止められることはありません）。
+  - **ノードの出力**：デーモンは各ノードの標準出力と標準エラーを読み取っているため、デーモンが異常終了すると出力の読み手がなくなり、書き込みが失敗するようになります。ログ出力がシャットダウンを妨げないよう、ノードはその出力を `/dev/null` へ切り替えます。Linux では読み手が消えた直後に、その他のシステムではウォッチドッグまたは `SIGINT`/`SIGTERM` によるシャットダウン開始前に切り替わります。
+
+両方の猶予期間は `~/.peppy/conf/peppy_config.json5` で設定でき（[デーモン設定](/ja/advanced_guides/daemon_config/)）、変更を反映するにはデーモンを再起動します。
+
+```json5
+// peppy_config.json5
+{
+  lifecycle: {
+    // Seconds a node waits without a daemon heartbeat before it self-terminates
+    // to avoid orphaning. Default: 180 (3 minutes). Minimum: 30.
+    daemon_grace_secs: 180,
+
+    // Seconds a clean shutdown and `peppy node stop` wait for a node to exit
+    // cooperatively before force-killing it. Raise it for nodes that need longer
+    // to park actuators or release hardware. Default: 5. Minimum: 1.
+    shutdown_grace_secs: 5,
+  },
+}
+```
+
+:::caution
+一時的なストールやルーター再起動でノードウォッチドッグが誤作動しないよう、`daemon_grace_secs` は 30 秒以上にする必要があります。`shutdown_grace_secs` は 1 秒以上にする必要があります。
+:::
+
+## `peppy node info` でノードを調べる [#inspecting-a-node-with-peppy-node-info]
+
+`stack list` の 1 行表示よりも詳しい情報が必要な場合、`peppy node info` を実行するとノードの[説明](/ja/reference/concepts/#descriptions)、ステージ、現在追跡中のインスタンスそれぞれの状態と最新ヘルス、追加ログと各インスタンスの実行ログのパスを出力します。引数には**すでにスタックに追加されている**ノードの `<node_name>:<node_tag>` を指定します。ファイルシステムや Git/HTTP ソースにはアクセスしないため、まだスタックにないノードの場合は先に `peppy node add` を実行してください。
+
+```sh
+peppy node info hello_world:v1
+```
+
+```
+[INFO] Getting node info for hello_world:v1...
+
+Node Information
+==================================================
+
+Name:      hello_world
+Tag:       v1
+Language:  Python
+Build cmd:   uv sync
+Run cmd: uv run hello_world
+
+Description
+--------------------------------------------------
+A node that publishes a greeting with a count, every 3 seconds.
+
+Node Stack Status
+--------------------------------------------------
+Stage:     Ready
+Instances: 2 tracked
+           - suspicious-swanson-5880  [running]  healthy  restart on_failure (default), 0 restarts
+           - flamboyant-penrose-9622  [running]  healthy  restart on_failure (default), 0 restarts
+
+Logs
+--------------------------------------------------
+hello_world:v1
+  Add log: /home/ubuntu/.peppy/logs/add/hello_world_v1_20260416_101124_613Z.log
+  Run logs:
+    - suspicious-swanson-5880: /home/ubuntu/.peppy/logs/run/suspicious-swanson-5880_20260416_101131_207Z.log
+    - flamboyant-penrose-9622: /home/ubuntu/.peppy/logs/run/flamboyant-penrose-9622_20260416_101131_318Z.log
+
+Exposed Interfaces
+--------------------------------------------------
+Emitted Topics:
+  - message_stream (qos: SensorData)
+
+Integrity
+--------------------------------------------------
+Config SHA256: 67505086f8ac099d0861cb5dfa539b1c8c3c9354ad90ed7713a5147c7cb43342
+```
+
+「このノードはもうビルド済みか」「特定のインスタンスのログはどこにあるか」を確認する最も手早い方法です。`Add log` は `peppy node add` の出力先であり、実行ログは 1 つのインスタンスプロセスごとに `<instance_id>_<timestamp>.log` として作成されます。そのため再起動すると新しいファイルが開かれ、一覧には最新のものが表示されます。ビルドログは `~/.peppy/logs/build/` に保存され、`peppy node build` 実行時に直接表示されます。
+
+各インスタンス行の末尾には、[再起動ポリシー](/ja/guides/launch_files/#restart-policy)とそれを指定したレベル、さらにこれまでの再起動回数が表示されます。
+
+- レベルは `instance entry`（ランチャーのエントリーまたは調整）、`--restart`（`peppy node run` や `peppy node add --run` のフラグ）、`peppy.json5`（ノード自身の `framework.restart`）、`launcher root`、または `default`（どのレベルでも指定されていない場合の `on_failure`）のいずれかです。上限がある場合はポリシーの横に `max_restarts N` と表示されます。
+- `restarting` のインスタンスには待機中の試行回数と `next start in N s` が追記され、待機時間が経過しても再起動が開始されていない場合は ``next start due; it waits for the last exit's notices to other daemons, or for a stack launch, build, join or removal or a `peppy node remove` in progress on this daemon`` と表示されます。
+- `failed` のインスタンスには、上限到達によって再起動が打ち切られた場合に ``attempt N refused: max_restarts M reached, failed starts included``、デーモンが再起動を拒否した場合に `attempt N refused`（理由はスタックログに記録）が追記されます。
+- 終了したことのあるインスタンスには、`last exit: exit code 1`、`last exit: signal 9 (SIGKILL)`、`last exit: killed after 60 s without an answered health check` のような前回の終了理由、あるいは起動失敗の理由が追記されます。
+
+ノードの基本情報の後に `Description` セクションが続き、`manifest.description` の各段落がターミナル幅で折り返されて表示されます。`Exposed Interfaces` は `peppy.json5` に基づいてノードが公開するトピック・サービス・アクションを要約し、コンシュームするインターフェースがある場合は `Consumed Interfaces`、経由するスロット（`link_id`）がある場合は `Dependencies` が表示されます。パラメーターを持つノードには `Parameters` セクションも追加され、ラベルやコンテナーブロックがある場合は `Node Information` の下に `Labels:` や `Container:` 行が追加されます（上記の出力のように空の場合は省略されます）。`Emitted Topics` の下では、ネイティブトピック（自身の `peppy.json5` で型を宣言しているトピック）は上の `message_stream` のように QoS を表示します。後から参加するサブスクライバー向けに最新メッセージを保持するネイティブトピックでは保持数も併記されます（例：`  - robot_mode (qos: Reliable, retention: latest 3)`）。[コントラクト実装](/ja/advanced_guides/contract_implementation/)または[ペアリング](/ja/advanced_guides/pairing/)に基づくトピックでは、QoS の代わりにスロット名が表示されます（例：`  - video_stream (via implements slot: cam)`）。これらの QoS はコントラクトやペアリング側から継承され、コントラクト由来のトピックはコントラクトから保持設定を引き継ぎ、ペアリング由来のトピックは常にライブ配信のみとなります。`Config SHA256` は peppygen に渡された設定のフィンガープリントであり、`peppy node add` が古いスナップショットを拒否して `peppy node sync` の実行を促す際の照合値です。
+
+[`execution.endpoints`](/ja/guides/first_node/#serving-a-page-or-an-mcp-endpoint) を宣言するノードのインスタンスでは、インスタンス行の下に `label (kind)  url` の形式で URL ごとに 1 行ずつ一覧表示されます。
+
+```
+Instances: 1 tracked
+           - panel_inst  [running]  healthy  restart on_failure (default), 0 restarts
+               panel (page)  http://127.0.0.1:8765
+               panel (page)  http://100.123.58.116:8765
+```
+
+## 稼働中のインスタンスを呼び出す [#calling-a-running-instance]
+
+自前のコードを書かなくても、`peppy node describe <instance>` で稼働中インスタンスのトピック・サービス・アクションの説明とメッセージ形式を確認でき、`peppy node call <instance> <member>` でサービスやアクションを呼び出せます。また、`peppy node echo <instance> <topic>` でトピックのメッセージを表示できます。
+
+```sh
+peppy node call camera_inst camera.set_brightness --set value=12
+```
+
+```text
+{"outcome":"completed","response":{"applied":true}}
+```
+
+メンバー名の指定方法、メッセージを渡すフラグ、出力形式、終了ステータスについては、[稼働中のインスタンスを呼び出す](/ja/advanced_guides/calling_instances/)を参照してください。
+
+## ノードを停止する [#stopping-your-node]
+
+作業が終わったらノードを停止できます。
+
+```sh
+peppy node stop <instance-id>
+```
+
+これにより `hello_world:v1` ノードの**1 つのインスタンス**が停止されますが、ノード自体はノードスタックに残ります。`peppy node stop` は `finished`、`failed`、`restarting` 状態のインスタンスもクリアし、[再起動ポリシー](/ja/guides/launch_files/#restart-policy)によって再起動中のインスタンスの起動も中断します。なお、初回起動が進行中の場合は完了するまで拒否されます。
+
+停止処理は**グレースフル停止の後に強制終了**という二段階で行われ、コマンドはインスタンスのプロセスが実際に終了するまでブロックします。
+
+1. デーモンはインスタンスへ協調シャットダウンを要求し、クリーンアップ処理のための猶予期間（`shutdown_grace_secs`、デフォルト 5 秒。[デーモン終了と孤立プロセスの防止](#daemon-shutdown-and-orphan-prevention)を参照）を与えます。ロボットノードでは、ここでアクチュエーターの退避、ハードウェア解放、状態のフラッシュを行います。ノード内部では、この要求によってランタイムのキャンセルトークンが発火し、登録済みのシャットダウンフックが実行されます。概要は[グレースフルシャットダウン](/ja/guides/first_node/#graceful-shutdown)を、ノード側の完全な仕様は[シャットダウンライフサイクルガイド](/ja/advanced_guides/shutdown/)を参照してください。
+2. 猶予期間内（猶予ウィンドウ＋直後の短いランタイム終了処理）にインスタンスが協調終了しない場合、デーモンは**プロセスグループ全体を強制終了**（ノードとその子プロセスすべて）し、プロセスが残らないようにします。
+
+強制終了が必要だった場合、`peppy node stop` は正常停止の代わりに警告を表示します。
+
+```
+WARN Node instance 'hello_world-...' did not shut down gracefully within the grace period and was force-killed
+```
+
+:::caution
+強制終了は即座にプロセスを断ち切るため、ノード自身のシャットダウン処理は一切実行されません。ハードウェアを安全に停止する必要があるノードは、協調シャットダウンシグナルを適切に処理して猶予期間内に速やかに終了してください。デーモン自身の終了時にもすべてのノードに対して同じ「グレースフル停止の後に強制終了」手順が実行されます（[デーモン終了と孤立プロセスの防止](#daemon-shutdown-and-orphan-prevention)を参照）。
+:::
+
+## ノードを削除する [#removing-your-node]
+
+ノードスタックからノードを削除するには、次を実行します。
+```sh
+peppy node remove hello_world:v1
+```
+
+ノードに追跡中のインスタンスが残っている場合は `--stop-instances` を渡してください（省略すると確認プロンプトが表示されます）。インスタンスを停止する際の挙動は次のとおりです。
+
+- デーモンは稼働中の各インスタンスに協調シャットダウン要求を送信し（シャットダウンサービスに到達できないコンテナーには `SIGTERM` を送信）、強制終了期限（`shutdown_grace_secs`＋ランタイム終了待機、デフォルト 12 秒）まで待ちます。
+- 期限時点でまだ生きているインスタンスはプロセスグループ全体が強制終了され、それぞれに警告が表示されます。
+- シャットダウン要求自体が失敗した場合、残りのインスタンスを強制終了せずに削除処理が中断されます。失敗したインスタンスは [`peppy node stop`](#stopping-your-node) で手動停止してください。
+- いずれかのインスタンスが現在 `starting` 状態である（または削除開始後に `running` へ遷移した）場合、削除はそのインスタンス名を示して失敗します。起動が完了してから `peppy node remove <name>:<tag> --stop-instances` を再実行してください。
+
+もう一度 `peppy stack list` を実行すると、コアノードだけが残っていることが確認できます。
+```
+$ peppy stack list
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-funny-salamander (host: robot-host)                                                                               │
+├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                      │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬───────┬───────────┬──────────────┐                                                  │
+│ │ NODE                                    │ STAGE │ INSTANCES │ PATH         │                                                  │
+│ ├─────────────────────────────────────────┼───────┼───────────┼──────────────┤                                                  │
+│ │ cn-funny-salamander:v0.10.0             │ Root  │ 1 running │ ~/.peppy/bin │                                                  │
+│ └─────────────────────────────────────────┴───────┴───────────┴──────────────┘                                                  │
+│                                                                                                                                 │
+│ Instance bindings                                                                                                               │
+│                                                                                                                                 │
+│ ┌─────────────────────────────────────────┬─────────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐ │
+│ │ NODE                                    │ INSTANCE                        │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │ │
+│ ├─────────────────────────────────────────┼─────────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤ │
+│ │ cn-funny-salamander:v0.10.0             │ cn-funny-salamander             │ running │ healthy │ 0        │ wall  │ (none)   │ │
+│ └─────────────────────────────────────────┴─────────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘ │
+│                                                                                                                                 │
+│ Dependencies                                                                                                                    │
+│   (none)                                                                                                                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 次のステップ [#next-steps]
+
+スタック内でノードを管理できるようになったので、次は以下へ進みましょう。
+
+- 他のノードと通信するための[インターフェース](/ja/reference/concepts/#interfaces)を追加する
+- ノードの[パラメーター](/ja/reference/concepts/#manifest)を設定する
+- [ランチファイル](/ja/guides/launch_files/)を使って複数のノードをまとめて起動する

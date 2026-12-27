@@ -1,0 +1,5 @@
+/* Simplified Chinese faces (Noto Sans SC) loaded only on /zh-hans/ pages via
+   Head.astro. Each Fontsource stylesheet splits glyphs by unicode-range so the
+   browser downloads only the slices rendered on the page. */
+@import '@fontsource/noto-sans-sc/400.css';
+@import '@fontsource/noto-sans-sc/700.css';

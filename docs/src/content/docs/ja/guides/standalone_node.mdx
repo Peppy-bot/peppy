@@ -1,0 +1,188 @@
+---
+title: スタンドアロンノード
+description: ノードスタックに追加する前にノードをデバッグする方法を学びます
+sidebar:
+  order: 8
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import standaloneRust from '../../guides/snippets/rust/standalone/src/main.rs?raw';
+import standaloneRustConfig from '../../guides/snippets/rust/standalone/peppy.json5?raw';
+import standaloneRustParams from '../../guides/snippets/rust/standalone/params.json?raw';
+
+import standalonePython from '../../guides/snippets/python/standalone/src/standalone/__main__.py?raw';
+import standalonePythonConfig from '../../guides/snippets/python/standalone/peppy.json5?raw';
+import standalonePythonParams from '../../guides/snippets/python/standalone/params.json?raw';
+
+開発中に毎回ノードスタックへノードを追加・起動し直すのは非常に非効率です。
+そのような場面では、ノードを通常の Rust または Python プログラムとして実行し、普段使っている IDE でデバッグしたいはずです。
+
+## ノードのデバッグ [#debugging-a-node]
+
+ログを基にノードをデバッグするのも有効ですが、Peppy ノードスタック内で動作するはずのコードを直接デバッガーで追えることに勝るものはありません。
+これを実現するために、`peppy` ではノードを「スタンドアロンモード」で実行できます。スタック内の他のノードと通信しつつもスタック外の通常プログラムとして動作するため、標準的なデバッグツールをそのまま利用できます。
+新しいノードを作成してみましょう。
+
+<Steps>
+1. ノードを初期化します。
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv standalone "A node with no topic, service or action, which takes the parameters of a camera."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo standalone "A node with no topic, service or action, which takes the parameters of a camera."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. ディレクトリに移動します。
+   ```sh
+   cd standalone
+   ```
+</Steps>
+
+次に、`peppy.json5` 設定ファイルを次のように編集します。
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+ノードを同期します。
+```sh
+peppy node sync
+```
+
+（同期と追加を 1 ステップで行いたい場合は `peppy node add` に `--sync`/`-s` を渡すこともできます。たとえば `peppy node add . -sb` で同期・追加・ビルドをまとめて実行できます。）
+
+ここでノードを実行してみます。
+
+<Tabs>
+  <TabItem label="Python">
+    ```sh
+    uv run standalone
+    ```
+    次のエラーが発生します。
+    ```text
+    RuntimeError: missing required parameter(s) for standalone mode: device_path, video. Provide them via StandaloneConfig().with_parameters()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    cargo run
+    ```
+    次のエラーが発生します。
+    ```text
+    Error: NodeArgumentsValidation(MissingParameters(["device_path", "video"]))
+    ```
+  </TabItem>
+</Tabs>
+
+これらのパラメーターは通常 `peppy node run` の実行時に渡されますが、このノードをスタンドアロンプログラムとして動作させるため、Peppy デーモン環境の外からパラメーターを渡す必要があります。
+プロジェクトのルートに `params.json` ファイルを作成してパラメーターを定義できます。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePythonParams} lang="json" title="params.json" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRustParams} lang="json" title="params.json" />
+  </TabItem>
+</Tabs>
+
+次に、このファイルを読み込むようにソースファイルを編集します。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={standalonePython} lang="python" title="src/standalone/__main__.py" />
+    では、次のコマンドをもう一度実行します。
+    ```sh
+    uv run standalone
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={standaloneRust} lang="rust" title="src/main.rs" />
+    では、次のコマンドをもう一度実行します。
+    ```sh
+    cargo run
+    ```
+  </TabItem>
+</Tabs>
+
+これでノードがクラッシュせずに起動するはずです。
+スタンドアロン設定オブジェクトを使うことで外部の JSON ファイルからパラメーターを読み込んでノードに渡せるようになり、通常の Rust または Python プログラムとして実行できます。
+なお、`peppy node run` でノードを起動した場合、スタンドアロン設定は完全に無視され、`node run` 時に渡されたすべてのパラメーターが優先されます。
+
+## スロットの事前設定 [#seeding-slots]
+
+デーモン管理下でノードを実行すると、デーモンが[ペアリング](/ja/advanced_guides/pairing/)、[プロデューサースロット](/ja/advanced_guides/topics/#bindings-and-routing)、[オブザーバースロット](/ja/advanced_guides/pairing/#observing-several-pairings-through-one-slot)の解決済みバインディングを注入します。スタンドアロンモードにはデーモンが存在しないため、これらのバインディングを `StandaloneConfig` に直接指定します。
+
+| ビルダーメソッド | 対応するランチャー / CLI の配線 |
+|---|---|
+| `with_peer_pin(slot, core_node, peer_id, peer_slot)` | `depends_on.pairings` スロットをピアインスタンスとペアリングします。 |
+| `with_peer_pin_in_copy(slot, core_node, peer_id, peer_slot, copy_name)` | `with_peer_pin` と同様ですが、ピアがランチャーのコピーに属することをタグ付けします。 |
+| `with_bound_producer(slot, core_node, producer_id)` | `depends_on.nodes` または `depends_on.contracts` スロットをプロデューサーインスタンスにバインドします。 |
+| `with_bound_producer_in_copy(slot, core_node, copy_name, fragment_id)` | コピー内のプロデューサーに対する `with_bound_producer` です（コピーメタデータ付きで `<copy_name>_<fragment_id>` として解決されます）。 |
+| `with_vacant_producer_slot(slot)` | `zero_or_one` プロデューサースロットを意図的に空（`{ vacant: "..." }`）としてマークします。 |
+| `with_observed_source(slot, core_node, source_id, source_slot)` | `depends_on.pairing_observers` スロットに観測対象ソースを追加します。 |
+
+<Tabs>
+  <TabItem label="Python">
+```python
+standalone_config = (
+    StandaloneConfig()
+    .with_parameters(params)
+    .with_peer_pin("arm", "core_x", "arm_1", "controller")
+    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_vacant_producer_slot("greeter")
+    .with_observed_source("watch", "core_x", "arm_1", "controller")
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let standalone_config = StandaloneConfig::new()
+    .with_parameters(&params)
+    .with_peer_pin("arm", "core_x", "arm_1", "controller")
+    .with_bound_producer("camera", "core_x", "front_camera")
+    .with_vacant_producer_slot("greeter")
+    .with_observed_source("watch", "core_x", "arm_1", "controller");
+```
+  </TabItem>
+</Tabs>
+
+スタンドアロンモードでのスロットルールは、起動時の検証ルールと一致しています。
+
+- **複数回の呼び出しは順番に蓄積されます**：複数カーディナリティのスロットでは、複数回の呼び出しが順に追加されます（`--link` フラグを複数指定した場合と同じです）。
+- **起動時にカーディナリティが検証されます**：`one` は厳密に 1 件、`one_or_more` は 1 件以上、`zero_or_more` は省略可能、`zero_or_one` は 1 件または `with_vacant_producer_slot(...)` が必要です。
+- **未知の `link_id`**：起動をクラッシュさせる代わりに警告をログ出力して無視されます。
+
+## クロックの選択 [#choosing-the-clock]
+
+スタンドアロンモードでノードの[クロックドメイン](/ja/advanced_guides/system_clock/#clock-domains)を選択するには、`with_clock(ClockBinding)` を使用します。
+
+| バインディング | 役割 |
+|---|---|
+| `ClockBinding.wall()` | デフォルトの OS ウォールクロック。 |
+| `ClockBinding.consumer(domain, domain_core, incarnation, pub_core, pub_id)` | 別のインスタンスがパブリッシュするシミュレーションクロックドメインを読み取ります。 |
+| `ClockBinding.publisher(domain, domain_core, incarnation)` | シミュレーションクロックドメインをパブリッシュします（`ClockPublisher.for_node` を有効化します）。 |
+
+`peppygen.clock.init`（Rust では `peppygen::clock::init`）が返す[インスタンスのクロック](/ja/advanced_guides/system_clock/#reading-the-clock-in-a-node)は、デーモン管理下と同じくこのバインディングに従います。`wall()` の場合はマシンのクロックを読み取ります。`consumer(...)` の場合は指定したパブリッシャーのティックを読み取り、そのパブリッシャーがパブリッシュを開始するまでは `now_ns` が未準備（not-ready）を返し、`started()`、待機処理、ループステップは待機します。`publisher(...)` の場合はノード自身の `ClockPublisher` がコミットした時刻を読み取ります。
+
+```python
+from peppylib.clock import ClockBinding
+
+standalone_config = (
+    StandaloneConfig()
+    .with_parameters(params)
+    .with_clock(
+        ClockBinding.consumer("simulation", "core_x", 1, "core_x", "simulation_inst")
+    )
+)
+```

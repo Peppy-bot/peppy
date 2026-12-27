@@ -1,0 +1,112 @@
+---
+title: Choisir entre un nœud et une bibliothèque partagée
+description: Décidez si un morceau de code robotique doit s'exécuter comme un nœud indépendant ou comme une bibliothèque partagée dans les nœuds qui l'appellent
+sidebar:
+  order: 0
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Du code partagé entre plusieurs parties d'un robot peut vivre à deux endroits :
+
+- Un [**nœud**](/fr/reference/concepts/#node) est un processus système indépendant géré par le démon Peppy. Les autres nœuds communiquent avec lui via des [topics](/fr/advanced_guides/topics/), des [services](/fr/advanced_guides/services/) et des [actions](/fr/advanced_guides/actions/).
+- Une **bibliothèque partagée** est une crate Rust ou un paquet Python standard, compilé ou importé directement dans chaque nœud qui l'appelle.
+
+Utilisez cette page pour choisir la bonne approche. Une fois que vous optez pour un nœud, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+
+La décision repose sur deux questions :
+
+1. **Le code a-t-il besoin de son propre cycle de vie ?** Les nœuds démarrent, s'arrêtent, plantent et redémarrent indépendamment, sous la supervision de Peppy. Les bibliothèques partagent le cycle de vie et le processus de leur appelant.
+2. **Chaque appel peut-il supporter le coût de la messagerie ?** Appeler un nœud sérialise un message sur la couche de transport. Appeler une bibliothèque est un appel de fonction direct dans le même processus.
+
+## Comparaison côte à côte [#side-by-side]
+
+| | Nœud | Bibliothèque partagée |
+|---|---|---|
+| Exécution | Processus système dédié par instance | S'exécute dans le processus de chaque nœud appelant |
+| Interface | Déclarée dans `peppy.json5` (topics, services, actions) | Fonctions et types natifs du langage |
+| Appelants | Nœuds Rust ou Python sur n'importe quelle machine, `peppy node call` et [MCP](/fr/advanced_guides/mcp/) | Nœuds écrits dans le même langage de programmation |
+| Données échangées | [Formats de message](/fr/reference/message_format/) déclarés (copiés sur le réseau) | N'importe quel type du langage, par valeur ou par référence |
+| Coût d'appel | Sérialisation + saut de messagerie + désérialisation | Appel de fonction |
+| Isolation des pannes | Isolée ; régie par sa propre [politique de redémarrage](/fr/guides/launch_files/#restart-policy) | Fait planter le nœud appelant |
+| Observabilité | Statut, santé, redémarrages, journal d'exécution, export OpenTelemetry | Aucune séparément (intégrée aux journaux de l'appelant) |
+| État | État unique partagé entre consommateurs | Copie distincte par nœud appelant |
+| Gestion des versions | Une seule version résolue par lancement | Version indépendante épinglée par nœud |
+| Distribution | [Dépôt](/fr/advanced_guides/repositories/) Peppy | Gestionnaire de paquets du langage (`cargo`, `uv`, etc.) |
+
+## En faire un nœud [#make-it-a-node]
+
+Choisissez un **nœud** dans l'un des cas suivants :
+
+- **Sous-système robotique autonome** : les pilotes de caméra, contrôleurs de bras et planificateurs de mouvement ont des entrées/sorties claires et peuvent fonctionner indépendamment. Les déclarer dans `peppy.json5` les rend inspectables (`peppy node describe`) et appelables (`peppy node call`) sans code supplémentaire.
+- **Réutilisable entre stacks** : les lanceurs configurent les instances à l'aide de [paramètres](/fr/guides/parameters/) et de liaisons, et les équipes les récupèrent par `name:tag` depuis un [dépôt](/fr/advanced_guides/repositories/) ([Partager des nœuds](/fr/guides/sharing_nodes/)).
+- **Besoin d'enregistrement, de surveillance ou de benchmark** : les enregistreurs et tableaux de bord ne peuvent capter que les données transitant par les interfaces Peppy ([contrats](/fr/advanced_guides/contract_implementation/), [observateurs](/fr/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it), [`peppy stack topics`](/fr/advanced_guides/stack_topics/), [`peppy stack benchmark`](/fr/advanced_guides/stack_benchmark/)). Les valeurs de retour d'une bibliothèque en mémoire sont invisibles aux autres nœuds.
+- **Appelants multilingues** : les nœuds Rust et Python échangent des messages de façon transparente grâce aux liaisons `peppygen` générées, sans écrire de ponts FFI.
+- **Multi-robot ou interchangeable** : un nœud générique unique peut desservir plusieurs robots via des paramètres et des [contrats](/fr/advanced_guides/contract_implementation/).
+- **Besoin d'isolation des pannes ou de redémarrages automatiques** : chaque instance possède sa propre [politique de redémarrage](/fr/guides/launch_files/#restart-policy) (temporisation exponentielle de 1 s à 60 s) et ses vérifications d'état (3 vérifications manquées = `unhealthy`, 60 s de silence = arrêt forcé et redémarrage sous `on_failure`/`always` ; voir [Santé et cycle de vie d'une instance](/fr/guides/node_stack/#instance-health-and-lifecycle)). Les consommateurs se reconnectent automatiquement.
+- **Besoin d'observabilité par composant** : apparaît dans [`peppy stack list`](/fr/guides/node_stack/#checking-node-status), dispose de son propre journal d'exécution et étiquette les journaux [OpenTelemetry](/fr/advanced_guides/opentelemetry/#filtering-by-node-and-by-machine) avec `service.name` (nœud) et `service.namespace` (machine).
+- **Besoin d'un environnement d'exécution ou d'un hôte dédié** : peut s'exécuter dans un [conteneur](/fr/advanced_guides/containers/) avec des dépendances système isolées ou être placé sur un hôte GPU via la [fédération](/fr/advanced_guides/federation/).
+- **Possède une ressource exclusive** : les bus matériels, cartes partagées ou modèles chargés sur GPU relèvent d'un unique nœud propriétaire qui sert plusieurs consommateurs.
+
+## En faire une bibliothèque partagée [#make-it-a-shared-library]
+
+Choisissez une **bibliothèque partagée** dans l'un des cas suivants :
+
+- **Au cœur d'une boucle de contrôle serrée** : les boucles haute fréquence (comme une cinématique inverse à 1 kHz) ne peuvent pas se permettre la latence de messagerie. Mesurez le surcoût réel de messagerie sur votre matériel avec [`peppy stack benchmark`](/fr/advanced_guides/stack_benchmark/) pour trancher.
+- **Tolérance zéro aux défaillances de transport** : les vérifications critiques (comme les limites de sécurité moteur) doivent s'exécuter de manière synchrone dans le même processus, sans risque de délai dépassé ou de lien rompu.
+- **Calcul pur sans cycle de vie** : les utilitaires mathématiques, analyseurs, protocoles réseau et définitions cinématiques de robot n'ont ni état indépendant ni flux.
+- **Types riches en mémoire** : les fonctions passant des références vers de grandes structures, des fermetures (closures) ou des types génériques ne se prêtent pas aux [formats de message](/fr/reference/message_format/) sérialisés.
+
+Compromis d'une bibliothèque : elle plante avec son appelant, reste invisible à la supervision Peppy, se limite à un seul langage (sauf à maintenir des liaisons FFI), et chaque nœud embarque son propre état et sa propre version épinglée.
+
+## Un nœud construit sur une bibliothèque [#a-node-built-on-a-library]
+
+Vous pouvez combiner les deux approches : placez la logique pure dans une bibliothèque partagée indépendante du transport, puis enveloppez-la dans un nœud léger qui gère les interfaces et paramètres `peppy.json5`.
+
+- Les nœuds haute fréquence lient la bibliothèque directement, tandis que les consommateurs plus lents appellent le nœud enveloppe.
+- Les pilotes matériels et les jumeaux simulés partagent la même bibliothèque et implémentent le même [contrat](/fr/advanced_guides/contract_implementation/).
+- Les tests unitaires vérifient directement la bibliothèque avec `cargo test` ou `pytest`, tandis que le [harnais de test](/fr/advanced_guides/testing/) vérifie le nœud enveloppe.
+
+Les hubs Peppy suivent ce modèle : [`public-peppy-libs`](https://github.com/Peppy-bot/public-peppy-libs) regroupe des bibliothèques de cinématique, de géométrie de collision et de planification de mouvement indépendantes du transport, tandis que [`nodes-hub`](https://github.com/Peppy-bot/nodes-hub) les enveloppe dans des nœuds de bras et dans `motion_planner`.
+
+## Comment un nœud consomme une bibliothèque partagée [#how-a-node-takes-a-shared-library]
+
+Les nœuds récupèrent leurs bibliothèques via leur gestionnaire de paquets natif (`cargo` ou `uv`) :
+
+- **Dans le répertoire du nœud** : utilisez une dépendance par chemin local (pour du code privé utilisé uniquement par ce nœud).
+- **Partagée entre plusieurs nœuds** : récupérez-la depuis un dépôt Git ou un registre de paquets. Comme [`peppy node add`](/fr/guides/node_stack/#adding-hello_world-to-the-stack) ne capture que le répertoire du nœud et ne suit jamais les liens symboliques, les chemins relatifs sortant du répertoire du nœud (`../shared`) échouent à la compilation.
+
+Épinglez un commit Git exact (`rev`), et non une branche, afin que les compilations restent reproductibles d'une machine à l'autre :
+
+<Tabs>
+  <TabItem label="Python">
+    ```toml title="pyproject.toml"
+    [project]
+    dependencies = ["arm_kinematics"]
+
+    [tool.uv.sources.arm_kinematics]
+    git = "https://github.com/acme/robot-libs"
+    subdirectory = "arm_kinematics"
+    rev = "<commit>"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml title="Cargo.toml"
+    [dependencies]
+    arm_kinematics = { git = "https://github.com/acme/robot-libs", rev = "<commit>" }
+    ```
+  </TabItem>
+</Tabs>
+
+Lorsque deux nœuds qui communiquent doivent s'accorder sur des calculs partagés (tels que des conversions d'unités), épinglez-les sur le même commit.
+
+## Exemple complet : un bras robotique [#worked-example-one-arm]
+
+- **Protocole moteur (bibliothèque)** : appelé à chaque cycle de contrôle dans le pilote ; aucun état partagé.
+- **Pilote de bras (nœud)** : possède le bus moteur, redémarre indépendamment, publie l'état des articulations vers les contrôleurs, tableaux de bord et enregistreurs.
+- **Cinématique (bibliothèque)** : appelée dans la boucle de contrôle à 1 kHz ainsi que dans le planificateur de mouvement.
+- **Planificateur de mouvement (nœud)** : prend environ 1 s par requête (le coût de la messagerie est négligeable), fonctionne avec tout robot implémentant ses contrats et peut s'exécuter sur une machine de calcul distante.
+- **Description du robot (bibliothèque)** : limites articulaires et maillages épinglés à un même commit afin que pilote, simulateur et planificateur s'accordent.
+- **Enregistreur (nœud)** : capte les sorties du pilote et de la caméra sans modifier aucun de ces nœuds.
+
+**Règle générale :** un code disposant de son propre cycle de vie ou de consommateurs externes est un **nœud** ; un code qui se contente de calculer pour son appelant est une **bibliothèque**.

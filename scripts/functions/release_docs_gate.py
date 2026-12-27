@@ -19,6 +19,11 @@ them. A video that states what the docs no longer state stops the release like
 a blocking gap does, and its corrected transcript goes into the same pull
 request as the docs, never into a second one. A docs section that changed and
 left the video correct stops nothing.
+
+Finally, the gate keeps the translated docs (`docs_translations.py`) in sync
+with the English pages in the working tree: authors edit only English pages in
+regular pull requests, and the release updates every missing, outdated, or
+orphaned translation into the same pull request.
 """
 
 from __future__ import annotations
@@ -52,6 +57,12 @@ from .docs import (
     print_minor_changes,
     update_docs,
 )
+from .docs_translations import (
+    TranslationPlan,
+    TranslationSyncResult,
+    plan_translation_sync,
+    sync_translations,
+)
 from .github import RepoSlug, github_api
 from .release_line import (
     ALIGNED_BRANCH,
@@ -80,6 +91,10 @@ DOCS_SYNC_BRANCH_PREFIX = "auto/docs-update-"
 # vouches that the docs check judged the code up to its commit
 # (`_judged_commit_of`), which a branch cut without that check must not do.
 VIDEO_SYNC_BRANCH_PREFIX = "auto/video-update-"
+
+# Prefix of the branch carrying synced translations when both the docs check
+# and the concepts video check were skipped.
+TRANSLATIONS_SYNC_BRANCH_PREFIX = "auto/translations-update-"
 
 # Prefix of the branch carrying the optional minor doc polish a release asked
 # for. Separate from the sync prefix so a rerun that finds a blocking gap never
@@ -228,10 +243,10 @@ def _docs_check_base(
 # --- the docs pull requests ---
 
 # Subject of the commit and of the pull request that close blocking docs gaps,
-# with or without a corrected concepts video, and of those that carry a
-# corrected concepts video alone.
+# sync the concepts video, or sync translated pages with English.
 _DOCS_SYNC_SUBJECT = "docs: sync with the code being released"
 _VIDEO_SYNC_SUBJECT = "docs: sync the concepts video with the docs being released"
+_TRANSLATIONS_SYNC_SUBJECT = "docs: sync translations with English"
 
 # How a pull request names what the update did about a segment of the video.
 _STATUS_WORDS = {
@@ -257,11 +272,18 @@ class VideoSync:
     update: VideoUpdate
 
 
-def _sync_branch(release_commit: str, *, docs_checked: bool) -> str:
+def _sync_branch(
+    release_commit: str, *, docs_checked: bool, video_checked: bool = True
+) -> str:
     """The branch of the pull request that stops the release at
-    *release_commit* (see `DOCS_SYNC_BRANCH_PREFIX` and
-    `VIDEO_SYNC_BRANCH_PREFIX`)."""
-    prefix = DOCS_SYNC_BRANCH_PREFIX if docs_checked else VIDEO_SYNC_BRANCH_PREFIX
+    *release_commit* (see `DOCS_SYNC_BRANCH_PREFIX`,
+    `VIDEO_SYNC_BRANCH_PREFIX`, and `TRANSLATIONS_SYNC_BRANCH_PREFIX`)."""
+    if docs_checked:
+        prefix = DOCS_SYNC_BRANCH_PREFIX
+    elif video_checked:
+        prefix = VIDEO_SYNC_BRANCH_PREFIX
+    else:
+        prefix = TRANSLATIONS_SYNC_BRANCH_PREFIX
     return f"{prefix}{release_commit[:12]}"
 
 
@@ -305,14 +327,34 @@ def _video_pr_lines(video: VideoSync, remaining: VideoCheck) -> list[str]:
     return lines
 
 
+def _translations_pr_lines(translations: TranslationSyncResult) -> list[str]:
+    """The part of the pull request body about synced doc translations."""
+    lines = [
+        (
+            "Translations synced with the English pages "
+            + "(`scripts/functions/docs_translations.py`):"
+        ),
+        "",
+    ]
+    by_page: dict[str, list[str]] = {}
+    for target in translations.updated:
+        by_page.setdefault(target.page, []).append(target.locale.key)
+    for page, locales in sorted(by_page.items()):
+        lines.append(f"- Updated `{page}` ({', '.join(locales)})")
+    for orphan in translations.removed:
+        lines.append(f"- Removed `{orphan.translated_rel}` (English page removed)")
+    return lines
+
+
 def _docs_sync_pr_body(
     release_commit: str,
     changes: tuple[RequiredChange, ...],
     video: VideoSync | None = None,
     remaining: VideoCheck | None = None,
+    translations: TranslationSyncResult | None = None,
 ) -> str:
     """Render the body of the pull request that stops the release: the docs
-    gaps it closes, and what it did about the concepts video."""
+    gaps it closes, what it did about the concepts video, and synced translations."""
     if changes:
         lines = [
             (
@@ -321,7 +363,7 @@ def _docs_sync_pr_body(
                 + "at the commit the release was being cut from."
             )
         ]
-    else:
+    elif video is not None and (video.update.changed or translations is None):
         lines = [
             (
                 "Automated update of the concepts video produced by the release "
@@ -330,12 +372,23 @@ def _docs_sync_pr_body(
                 + "release was being cut from."
             )
         ]
+    else:
+        lines = [
+            (
+                "Automated translation update produced by the release script "
+                + "(`scripts/functions/docs_translations.py`), which found "
+                + "translated docs pages lagging behind English at the commit "
+                + "the release was being cut from."
+            )
+        ]
     lines += ["", f"Release commit: {release_commit}"]
     if changes:
         lines += ["", "Gaps the check reported:", ""]
         lines += [f"- `{c.file}`: {c.change}" for c in changes]
     if video is not None and remaining is not None:
         lines += ["", *_video_pr_lines(video, remaining)]
+    if translations is not None and translations.changed:
+        lines += ["", *_translations_pr_lines(translations)]
     lines += [
         "",
         f"Merge this into `{RELEASE_BRANCH}`, then re-run the release.",
@@ -729,6 +782,52 @@ def _require_video_agrees(video: VideoSync) -> None:
     )
 
 
+def _print_translation_plan(plan: TranslationPlan) -> None:
+    console.print(
+        "[yellow]Translated documentation pages lag behind English:[/yellow]"
+    )
+    by_page: dict[str, list[str]] = {}
+    for target in plan.stale:
+        by_page.setdefault(target.page, []).append(target.locale.key)
+    for page, locales in sorted(by_page.items()):
+        console.print(f"  [bold]{page}[/bold]: {', '.join(locales)}")
+    for orphan in plan.orphans:
+        console.print(
+            f"  [bold]{orphan.translated_rel}[/bold]: English page removed"
+        )
+
+
+def _sync_translations(
+    client: httpx.Client,
+    slug: RepoSlug,
+    branch: str,
+    repo_root: Path,
+) -> TranslationSyncResult | None:
+    """Update missing/outdated translations and remove orphans in the working tree."""
+    console.print("Checking translated docs against the English pages...")
+    plan = plan_translation_sync(repo_root)
+    if plan.is_empty:
+        console.print("[green]Translated docs match the English pages.[/green]")
+        return None
+    _print_translation_plan(plan)
+
+    _stop_on_open_docs_pr(client, slug, branch)
+
+    console.print(
+        f"Syncing {len(plan.stale)} translated page(s) and removing "
+        f"{len(plan.orphans)} orphan(s)..."
+    )
+    result = sync_translations(repo_root, plan)
+    if result.changed and not has_changes_in_paths([repo_root / DOCS_DIR]):
+        raise ReleaseError(
+            f"translation sync reported changes, but nothing changed under "
+            f"'{DOCS_DIR}/', so there is no pull request to open. Update the "
+            f"translations by hand and push them to '{RELEASE_BRANCH}', or run "
+            f"the release again with --skip-translations-check."
+        )
+    return result
+
+
 def _open_sync_pr_and_stop(
     client: httpx.Client,
     slug: RepoSlug,
@@ -737,14 +836,15 @@ def _open_sync_pr_and_stop(
     repo_root: Path,
     gaps: tuple[RequiredChange, ...],
     video: VideoSync | None,
+    translations: TranslationSyncResult | None = None,
 ) -> None:
     """Open the one pull request carrying every edit of the gate under
     `docs/`, and stop the release.
 
     The edits are pushed to *branch*, named after the release commit, and a
-    pull request against `dev` is opened: the docs and the video land through
-    review like any other change rather than being folded into a release
-    nobody reads.
+    pull request against `dev` is opened: the docs, the video, and the
+    translations land through review like any other change rather than being
+    folded into a release nobody reads.
 
     When the video was read, the transcript first records the present text of
     every docs section it names, so the rerun that follows the merge does not
@@ -757,14 +857,21 @@ def _open_sync_pr_and_stop(
         record_sections(repo_root)
         remaining = check_video(repo_root, None)
 
-    subject = _DOCS_SYNC_SUBJECT if gaps else _VIDEO_SYNC_SUBJECT
+    if gaps:
+        subject = _DOCS_SYNC_SUBJECT
+    elif video is not None and video.update.changed:
+        subject = _VIDEO_SYNC_SUBJECT
+    elif translations is not None and translations.changed:
+        subject = _TRANSLATIONS_SYNC_SUBJECT
+    else:
+        subject = _VIDEO_SYNC_SUBJECT
     _push_docs_branch(branch, repo_root / DOCS_DIR, subject)
     pull = _open_docs_pr(
         client,
         slug,
         branch,
         f"{subject} ({release_commit[:12]})",
-        _docs_sync_pr_body(release_commit, gaps, video, remaining),
+        _docs_sync_pr_body(release_commit, gaps, video, remaining, translations),
     )
     if remaining is not None and not remaining.upload_is_current:
         _comment_on_docs_pr(
@@ -830,9 +937,10 @@ def verify_docs_gate(
     open_minor_docs_pr: bool,
     skip_docs_check: bool,
     skip_video_check: bool,
+    skip_translations_check: bool = False,
 ) -> None:
-    """Stop the release while `docs/` lags the code about to ship, or the
-    concepts video lags those docs.
+    """Stop the release while `docs/` lags the code about to ship, the
+    concepts video lags those docs, or translated pages lag English.
 
     The docs check diffs the code from the last shipped commit (`origin/main`
     as a rule, or the latest release's tag when `main` was left behind it),
@@ -840,19 +948,22 @@ def verify_docs_gate(
     (`_docs_check_base`). Claude closes its blocking gaps in the working tree
     (`_close_blocking_docs_gaps`). The concepts video is then read against
     the docs of that tree, and Claude corrects its transcript there
-    (`_sync_video`).
+    (`_sync_video`). Finally, translated pages whose English source changed or
+    was added/removed are synchronized in the same working tree
+    (`_sync_translations`).
 
-    Whatever those two steps changed under `docs/` goes into one pull request
+    Whatever those steps changed under `docs/` goes into one pull request
     against `dev`, which stops the release (`_open_sync_pr_and_stop`). A
     rerun on the same commit finds that pull request and stops on it, so
     nothing published is ever rewritten; once it is merged, the rerun checks
-    the code from the commit it was cut for and finds the docs sections of
-    the video recorded, so neither is judged a second time.
+    the code from the commit it was cut for, finds the docs sections of the
+    video recorded, and finds the translation source hashes current, so none
+    is judged a second time.
 
     Minor docs suggestions are printed, and *open_minor_docs_pr* decides
     whether a pull request applying them is opened on the side
-    (`_open_minor_docs_pr`). *skip_docs_check* and *skip_video_check* each
-    leave one of the two checks out.
+    (`_open_minor_docs_pr`). *skip_docs_check*, *skip_video_check*, and
+    *skip_translations_check* each leave one check out.
     """
     docs_dir = repo_root / DOCS_DIR
     if has_changes_in_paths([docs_dir]):
@@ -863,7 +974,11 @@ def verify_docs_gate(
         )
 
     shipped = _last_shipped_commit(client, slug, release_commit)
-    branch = _sync_branch(release_commit, docs_checked=not skip_docs_check)
+    branch = _sync_branch(
+        release_commit,
+        docs_checked=not skip_docs_check,
+        video_checked=not skip_video_check,
+    )
 
     base = shipped
     gaps: tuple[RequiredChange, ...] = ()
@@ -886,9 +1001,15 @@ def verify_docs_gate(
         else _sync_video(client, slug, branch, shipped, repo_root)
     )
 
+    translations = (
+        None
+        if skip_translations_check
+        else _sync_translations(client, slug, branch, repo_root)
+    )
+
     if has_changes_in_paths([docs_dir]):
         _open_sync_pr_and_stop(
-            client, slug, branch, release_commit, repo_root, gaps, video
+            client, slug, branch, release_commit, repo_root, gaps, video, translations
         )
         return
     if video is not None:

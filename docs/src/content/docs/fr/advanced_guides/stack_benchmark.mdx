@@ -1,0 +1,130 @@
+---
+title: Benchmark de stack
+description: Mesurer la latence de messagerie de chaque interface dans votre stack en cours d'exécution
+sidebar:
+  order: 16
+---
+
+`peppy stack benchmark` mesure la **latence** des topics, services et actions qui relient chaque nœud à ses dépendances, directement sur la stack **déjà en cours d'exécution**. La commande affiche p50 / p90 / moyenne par interface dans un tableau unique de **sondes synthétiques** : des allers-retours sans exécution de gestionnaire, dont les charges utiles sont dimensionnées à partir du schéma de message. Cela correspond au coût fixe de la plomberie de messagerie, par arête, pour chaque topic, service et action.
+
+Les messages en direct d'un topic n'en font pas partie : [`peppy stack topics`](/fr/advanced_guides/stack_topics/) affiche à tout moment leur fréquence, leurs pertes et leur latence de livraison, charge utile complète comprise. Un topic de caméra qui diffuse des images de plusieurs mégaoctets peut légitimement atteindre une latence 30× supérieure à son propre coût de plomberie, et cette différence tient à la charge utile, pas à un surcoût.
+
+Le benchmark couvre les **deux** façons dont un nœud peut dépendre d'un autre :
+
+- les dépendances **directes** (`depends_on.nodes`), représentées par une flèche fine `→` ; et
+- les dépendances résolues par **implémentation de contrat** (`depends_on.contracts`
+  associées au `manifest.implements` d'un producteur), représentées par une flèche épaisse `➔`.
+  Voir [Implémentation de contrat](/fr/advanced_guides/contract_implementation/).
+
+Les topics adossés à des [emplacements d'appairage ou d'observateur](/fr/advanced_guides/pairing/)
+(`depends_on.pairings` / `depends_on.pairing_observers`) ne sont pas mesurés :
+ces arêtes ne produisent aucune ligne.
+
+Le rapport couvre la portion de la stack gérée par un seul démon : l'objectif de benchmark s'adresse à un démon unique et n'énumère que sa propre stack de nœuds. Dans un lancement fédéré, lancez le benchmark sur chaque machine séparément en ciblant un participant avec l'option globale `--core-node <name>`.
+
+Utilisez-le pour répondre à des questions telles que « cet aller-retour de service est-il aussi rapide que prévu ? » ou « ma dernière modification a-t-elle ralenti un chemin critique ? » (chaque exécution est comparée à l'exécution précédente sur la même machine).
+
+## Exécution [#running-it]
+
+Le démon doit être en cours d'exécution avec une stack lancée (voir
+[Fonctions du nœud principal](/fr/advanced_guides/core_node_functions/)).
+
+```sh
+# Benchmark every dependency edge with the defaults (200 samples, 20 warmup).
+peppy stack benchmark
+
+# Tune the sample counts and per-sample timeout.
+peppy stack benchmark --samples 500 --warmup 50 --per-sample-timeout-ms 1000
+```
+
+| Option | Par défaut | Signification |
+| --- | --- | --- |
+| `--samples` | `200` | Nombre d'échantillons chronométrés par interface, après préchauffage. |
+| `--warmup` | `20` | Échantillons de préchauffage par interface, écartés avant la mesure. |
+| `--per-sample-timeout-ms` | `2000` | Délai d'expiration de la sonde par échantillon. |
+
+Le rapport s'ouvre sur une ligne `env:` résumant le processeur de l'hôte, ce qui rend les comparaisons `Δp50` par rapport à l'exécution précédente interprétables, accompagnée d'un avertissement lorsque le mode turbo ou la charge d'un hôte partagé fait varier la latence absolue d'une exécution à l'autre. S'il n'existe aucune arête d'interface dans la stack en cours d'exécution, il affiche `No interface edges found in the running stack; nothing to benchmark.`, et un second benchmark lancé alors qu'un premier est en cours est refusé avec le type d'échec `busy`.
+
+Un Ctrl+C envoie au démon une demande d'annulation : la mesure en cours s'interrompt, aucune autre ne démarre, et la commande affiche `Benchmark was cancelled by its caller.` puis quitte avec le code 5, le code de sortie d'un objectif annulé. Un benchmark ne modifie rien dans la stack, si bien que le suivant peut s'exécuter immédiatement. Un deuxième Ctrl+C interrompt l'attente de fin une fois l'annulation parvenue au démon et quitte avec le code 130, et un troisième met fin immédiatement à la commande.
+
+## Lire le tableau [#reading-the-table]
+
+Une ligne est émise **par artefact consommé** (chaque topic, service ou action auquel un consommateur est relié), de sorte qu'un nœud qui consomme à la fois un topic et un service du même producteur obtient une ligne pour chacun. Les colonnes `edge` et `binding` réunies distinguent les lignes même lorsque plusieurs partagent un même producteur.
+
+Chaque ligne est une sonde d'aller-retour sans gestionnaire, chronométrée sur une seule horloge, avec une charge utile dimensionnée d'après le schéma de message, ce qui rend les lignes comparables entre elles :
+
+```
+Synthetic probes: handler-free round-trips, schema-sized payloads (200 samples/interface)
+┌──────────────────┬──────────┬────────────┬────────┬────────┬────────┬─────┬──────┬────────────────────┐
+│ edge             │ binding  │ measure    │ p50    │ p90    │ mean   │ n   │ Δp50 │ note               │
+├──────────────────┼──────────┼────────────┼────────┼────────┼────────┼─────┼──────┼────────────────────┤
+│ brain:v1         │ left_arm │ act-probe  │ 240µs  │ 310µs  │ 255µs  │ 200 │ -    │ payload 32B → 16B  │
+│ → arm:v1         │          │            │        │        │        │     │      │                    │
+│   /move_arm      │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ node-probe │ 195µs  │ 250µs  │ 207µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥56B          │
+│   /frames        │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ svc-probe  │ 180µs  │ 220µs  │ 191µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥32B          │
+│   /frame_info    │          │            │        │        │        │     │      │                    │
+└──────────────────┴──────────┴────────────┴────────┴────────┴────────┴─────┴──────┴────────────────────┘
+```
+
+- **edge** : la dépendance, répartie sur trois lignes : le **consommateur**, puis la flèche de type + le **producteur**, puis l'`/interface` consommée (nom du topic, du service ou de l'action). `→` indique une arête directe `depends_on.nodes` ; `➔` indique une arête résolue par implémentation de contrat (la colonne `note` nomme le contrat).
+- **binding** : la liaison de dépendance (`link_id`) par laquelle cette arête a été mesurée. Un nœud peut consommer la même interface d'un même producteur via plusieurs liaisons ; cette colonne permet de distinguer ces lignes.
+- **measure** : la méthode de sondage de la ligne, colorée dans le terminal pour une lecture rapide : **svc-probe** (aller-retour de service, bleu), **act-probe** (aller-retour d'action, magenta) et **node-probe** (aller-retour vers le nœud producteur d'une arête de topic, cyan). Ce que mesure chacune est détaillé ci-dessous.
+- **p50 / p90 / mean** : la distribution des latences, en ns / µs / ms.
+- **n** : le nombre d'échantillons collectés (une arête injoignable affiche `0`).
+- **Δp50** : l'évolution de la médiane par rapport à l'exécution précédente **sur cette machine** (les références sont locales à la machine, les chiffres ne sont donc jamais comparés entre machines différentes).
+- **note** : pour les lignes `➔`, le contrat via lequel l'arête a été résolue ; les tailles de charge utile mesurées (voir [Dimensionnement de la charge utile](#payload-sizing)) ; ainsi que tout diagnostic éventuel.
+
+Une légende rappelant tous ces éléments s'affiche sous le tableau :
+
+```
+Legend:
+  edge       →  direct dependency (depends_on.nodes)
+             ➔  resolved through contract implementation (the note names the contract)
+  synthetic  round-trips on a single clock; the producer's framework replies and
+             handlers never run, with payloads sized from the message schema
+             svc-probe   round-trip to the service
+             act-probe   round-trip to the action's goal service (no goal is created)
+             node-probe  topic edge: round-trip to the producer node's framework,
+                         reply sized from the topic schema (the topic itself is
+                         never published; topic QoS does not apply)
+  binding    the dependency binding this edge was measured through; a node can
+             consume the same interface from one producer via several bindings
+  note       the contract (➔ edges) and, for probe rows, the measured payload
+             sizes (request → response; `≥` = schema lower bound)
+  Δp50       median vs the previous run on this machine
+
+Benchmarking never triggers a real handler, never publishes onto a real topic,
+and never creates a goal. `peppy stack topics` shows the rate, the losses and
+the delivery latency of the live messages of each topic.
+```
+
+## Ce que chaque métrique mesure (et ce qu'elle ne mesure pas) [#what-each-metric-means-and-what-it-does-not]
+
+- **`svc-probe` / `act-probe` (services et actions)** : le temps d'aller-retour d'une **sonde** du framework vers le point de terminaison : appelant → routeur → producteur → réponse du framework → retour. La sonde transporte une requête **de taille réaliste d'après le schéma** et demande au producteur de répondre avec un corps **de taille réaliste**, de sorte que l'aller-retour reflète la sérialisation et le transport réels. En revanche, le framework y répond **avant** l'exécution de votre gestionnaire, ce qui **exclut le temps d'exécution propre du gestionnaire** (et sonder le service d'objectif d'une action **ne crée aucun objectif**). La mesure est indépendante de la synchronisation d'horloge (aller-retour sur une seule horloge), elle est donc fiable quel que soit l'hôte ou la dérive des horloges.
+- **`node-probe` (arêtes de topic)** : un topic fonctionne en mode sans accusé de réception (fire-and-forget) sur le réseau, rien sur le chemin du topic ne peut donc répondre à une sonde sans publier de trafic réel. À la place, la ligne d'une arête de topic sonde le **service framework permanent du nœud producteur** (`node_health`) sur la même session et les mêmes liens que le topic, en demandant une réponse dimensionnée d'après le **schéma de message du topic**. Comme les autres sondes, la mesure est indépendante des horloges et n'exécute aucun gestionnaire. Deux nuances importantes : elle emprunte le chemin des requêtes, la QoS du topic (priorité / congestion / express) ne s'y applique donc pas ; et pour un schéma contenant des champs de longueur variable, la charge utile constitue une borne inférieure, si bien qu'une sonde `≥56B` ne dit rien du transfert d'une véritable image de 6 Mo. Ce coût-là est mesuré par la latence de livraison de [`peppy stack topics`](/fr/advanced_guides/stack_topics/#delivery-latency-and-clocks).
+
+Les sondes mesurent le coût de la plomberie et la latence de livraison de `peppy stack topics` mesure celui de la charge utile : comparer les deux pour un topic donné indique *où passe le temps* (coût fixe de messagerie par rapport au transfert de la charge utile).
+
+Les services et les actions ne sont mesurés que par sondes **par conception** : chronométrer passivement un appel réel exigerait de vrais appelants, et en émettre un nous-mêmes déclencherait votre gestionnaire (voir [Sécurité : le benchmark ne déclenche jamais vos gestionnaires](#safety-benchmarking-never-triggers-your-handlers)).
+
+### Dimensionnement de la charge utile [#payload-sizing]
+
+Les lignes de sonde indiquent la charge utile mesurée sous la forme `payload request → response` (par exemple `payload 32B → 16B`), calculée à partir du schéma de message de l'interface. Pour une ligne `node-probe`, le côté réponse est dimensionné d'après le schéma de message du **topic** (un topic n'ayant pas de requête, le côté requête affiche `0B`) :
+
+- Un préfixe `≥` (par exemple `≥32B`) signale une **borne inférieure du schéma** : le format contient un champ de longueur variable (chaîne, octets ou tableau non borné), le message réel est donc au moins aussi grand.
+- `payload 0B → …` signifie que le côté requête ne comporte aucun champ de schéma (la sonde envoie tout de même un minuscule en-tête de tramage sur le réseau).
+
+Si une ligne ajoute **`(rebuild producer for sized replies)`**, le nœud producteur n'a pas renvoyé la taille de réponse demandée parce que son framework ne prend pas en charge les réponses de sonde dimensionnées ; son côté réponse n'a donc pas été réellement mesuré. Recompilez ce nœud producteur et relancez le benchmark. (Les versions du démon et de la CLI n'importent pas ici : cela dépend uniquement de la version du framework du *nœud producteur*.)
+
+## Sécurité : le benchmark ne déclenche jamais vos gestionnaires [#safety-benchmarking-never-triggers-your-handlers]
+
+Un message de benchmark ne peut **jamais** exécuter le véritable gestionnaire d'un topic, d'un service ou d'une action, par construction :
+
+- Les services et les actions sont mesurés uniquement par des requêtes de **sonde** du framework auxquelles le framework répond automatiquement : votre gestionnaire de service n'est jamais appelé, et sonder le service d'objectif d'une action **ne crée aucun objectif** et ne démarre pas le moteur d'actions. La sonde transporte un corps dimensionné uniquement pour charger le transport ; le framework lit uniquement son petit en-tête de taille pour calibrer la réponse et ne décode jamais le corps en requête ni ne le transmet à votre gestionnaire.
+- La sonde **node-probe** d'une arête de topic cible le service framework intégré `node_health` du nœud producteur avec les mêmes requêtes de sonde à réponse automatique : elle **ne publie jamais sur le topic**, de sorte qu'aucun abonné ne reçoit jamais de message synthétique et qu'aucun code utilisateur ne s'exécute sur le producteur.
+
+Vous pouvez ainsi mesurer en toute sécurité une stack active en production sans aucun effet de bord.

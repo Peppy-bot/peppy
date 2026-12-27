@@ -1,0 +1,823 @@
+---
+title: コンテナ
+description: ノードを真にポータブルにする
+sidebar:
+  order: 8
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+コンテナは、ノードとそのすべての依存関係を1つの自己完結型イメージにパッケージ化します。
+コンテナ化されたノードはホスト環境に何がインストールされているかにかかわらず同一に動作するため、「自分のマシンでは動いたのに」という問題がなくなります。
+
+次のような要件がある場合にコンテナを使用してください。
+
+- **ポータビリティ**：システム依存関係を気にせず別のマシンへノードを配布する。
+- **再現性**：毎回同じランタイム環境を保証する。
+- **分離**：同じライブラリの異なるバージョンを必要とするノード同士の競合を防ぐ。
+
+Peppyはコンテナランタイムとして [Apptainer](https://apptainer.org/) を使用します。
+macOSでは、Apptainerは [Lima](https://lima-vm.io/) 仮想マシン内で透過的に動作するため、追加のセットアップは不要です。
+
+## セットアップ（Linux） [#setup-linux]
+
+Linuxでは、コンテナノードの実行に3つのディストリビューションパッケージと非特権ユーザー名前空間（AppArmorプロファイルが必要になる場合があります）が求められます。Peppyインストーラーはホスト上でもDocker/Podmanコンテナ内でもこれを自動構成します。スキップした場合や手動インストールした場合は次を実行してください。
+
+```sh
+peppy container setup
+```
+
+セットアップを実行すると（非rootユーザーは `sudo` 経由、rootは直接実行）、次の2つの処理が行われます。
+
+1. **システムパッケージ**：パッケージ一覧を更新（`apt-get update` のため、最小構成のコンテナイメージ内でも動作します）し、下表の不足パッケージをインストールします。`fuse2fs` は独立した最後のステップでインストールされ、ディストリビューションにパッケージがない場合でも警告をログ出力して他の修復を完了し、`0` で終了します。
+2. **AppArmorプロファイル**（非特権ユーザー名前空間を制限しているシステム向け）：Peppy同梱の `apptainer` と `starter` バイナリにユーザー名前空間の作成を許可するプロファイルをインストールして読み込みます（未読み込みの既存プロファイルがあれば再読み込みします）。
+
+対話型端末では変更前に確認プロンプトが表示されます。`n` と答えると代わりにコマンドを表示し、必須の修復が残っていれば `1` で（`fuse2fs` のみが不足している場合は `0` で）終了します。
+
+Peppy自体はApptainerを同梱していますが、Apptainerは次の3つのホストツールを呼び出します。
+
+| プログラム | パッケージ | 利用箇所 | 不足時の影響 |
+|---------|---------|--------------|-------------------|
+| `newuidmap` | `uidmap` | 非rootでのfakerootビルド | 非rootでのコンテナビルドが失敗します（rootで実行する場合は不要）。 |
+| `mksquashfs` | `squashfs-tools` | コンテナイメージのパッキング | すべてのコンテナビルドが失敗します。 |
+| `fuse2fs` | `fuse2fs` | EXT3イメージのマウント | コンテナ起動時に無害な警告（`fuse2fs not found, will not be able to mount EXT3 filesystems`）が表示されます。Peppyはsquashfsイメージをビルドするため動作には支障ありません。 |
+
+素の `ubuntu:24.04` や `debian:trixie` イメージには、これら3つのパッケージはいずれも含まれていません。
+
+システムを変更せずに前提条件だけを確認するには、次を実行します。
+
+```sh
+peppy container status
+```
+
+`status` はすべての必須チェックに合格すると `0` で終了し（`fuse2fs` 不足時は `WARNING` を出して `0`、rootの場合は `newuidmap` が `not required` と表示）、必須の前提条件に失敗すると `1` で終了します。`--packages`（`peppy container status --packages`）を渡すとディストリビューションパッケージのみをチェックし、不足分のインストールコマンドを表示します。
+
+**デーモン起動時のチェック：**
+
+- **AppArmorプロファイルの欠落**（必要な環境の場合）：デーモンは起動を拒否し、正確な修復コマンドを表示します。
+- **`newuidmap` または `mksquashfs` の欠落**：プロセスノードやビルド済みイメージを引き続き実行できるよう、デーモンは警告を出して起動します。コンテナビルドはApptainer起動前にインストールコマンド付きで失敗しますが、パッケージを追加インストールすればデーモンを再起動せずに認識されます。
+- **`fuse2fs` の欠落**：デーモンは通常どおり起動します。
+
+**ユーザー名前空間チェック：** `status` はビルドユーザー（`sudo` 経由で実行した場合は `sudo` 呼び出し元ユーザー）として `unshare --user /bin/true` をテストし、次のように報告します。
+
+| 出力 | 意味 |
+|--------|---------|
+| `OK` | カーネルが非特権ユーザー名前空間を許可しています。 |
+| `FAILED (<unshare error>)` | カーネルがユーザー名前空間をブロックしています（sysctlやDockerのseccompプロファイルなど）。`setup` では修復できないため、`status` は `1` で終了し、`setup` は他の項目を修復したうえで警告を出して `0` で終了します。 |
+| `not required` | ビルドユーザーがrootです（ビルドにユーザー名前空間は不要）。 |
+| `not tested (<reason>)` | `unshare` でのテストができませんでした（`unshare` が利用不可、または `apparmor.service` 停止中にAppArmorが `unshare` をブロックしている場合など。Apptainerは独自にインストールされたプロファイルを使用します）。 |
+
+`status` はさらに `Node images` 行で `mounted` または `unpacked at each start` も表示します（失敗ではありません。[overlayfs上のノードイメージ](#node-images-on-overlayfs) を参照してください）。
+
+:::note
+macOSではセットアップは不要です。コンテナは権限を透過的に処理するLima VM内で動作します。
+:::
+
+### コンテナ内のホストファイル [#host-files-in-a-container]
+
+Peppyの `apptainer.conf` は、コンテナがホストのタイムゾーンとホスト名を共有できるよう、ホストの `/etc/localtime` と `/etc/hosts` をバインドします。ホストにこれらのファイルの一方がない場合（たとえば `tzdata` を含まない最小のUbuntu Dockerイメージなど）、Peppyはそのバインドをスキップし、コンテナイメージ内のファイルへフォールバックします。
+
+### overlayfs上のノードイメージ [#node-images-on-overlayfs]
+
+通常、Apptainerはコンテナの `.sif` イメージをFUSE経由で直接マウントします。しかし、次の **両方** に該当する場合、Peppyはノードを起動する前に自動で `--unsquash` を渡してイメージをディスクへ展開します。
+
+1. デーモンが **非rootユーザー** で動作している。
+2. ノードから見える書き込み可能ディレクトリのいずれかが **overlayfs** 上にある（`/tmp`、`/var/tmp`、`$HOME`、データルート、または `mount_paths` のマウント元）。DockerやPodmanコンテナ内ではこれがデフォルトです。
+
+**理由：** 非rootのFUSEマウントは単一ユーザー名前空間内で動作するのに対し、overlayfsはマウント元ユーザーの資格情報でファイル操作を行うため、FUSEイメージからoverlayfs上へデータをコピーすると `Bad address (os error 14)` が発生します。イメージを展開することでFUSE自体を回避できます。
+
+**展開のトレードオフ：**
+
+- 起動時間がわずかに長くなります（`unsquashfs` により400 MBのイメージで約1秒）。
+- `<data_root>/tmp/container_scratch` 配下に非圧縮イメージサイズ分の一時ディスク容量を使用します（ノード終了時、再起動前、およびデーモン起動時にクリーンアップされます）。
+
+`peppy container status` は `Node images: mounted` または `unpacked at each start (<directories> are on overlayfs)` と報告します（`sudo` 下でカスタムの `PEPPY_HOME` を使っている場合は `sudo PEPPY_HOME=<dir> peppy container status` を実行してください）。Docker内で直接マウントを有効にするには、該当パスにボリュームやtmpfsをマウントする（例：`--tmpfs /tmp:exec --tmpfs /var/tmp:exec` とホーム用ボリューム）か、デーモンをrootで実行してください。
+
+### デーモンをrootとして実行する [#running-the-daemon-as-root]
+
+本物のrootデーモン（rootlessコンテナ内のrootではない）では、カーネルがイメージの圧縮形式をサポートしている限り、Linuxカーネルがユーザー名前空間なしで `.sif` イメージを直接マウントできます。
+
+Peppyは `.sif` イメージを **zstd** で圧縮しますが、一部のカーネル（WSL2 / Docker DesktopやNVIDIA Jetsonを含む）はzstdを直接マウントできません。rootとしてコンテナを起動する前に、Peppyは `/proc/config.gz` または `/boot/config-<release>` で `CONFIG_SQUASHFS_ZSTD=y` を確認します。
+
+- **サポートあり**：ユーザー名前空間なしで実行します（リアルタイム優先度などの完全なrootケイパビリティを保持します）。
+- **サポートなし**：Peppyは自動で `--userns` を渡してユーザー名前空間でのFUSEマウントへフォールバックします。このフォールバックではノードは真のrootケイパビリティを失い、Peppyのインストール先、ノードの作業ディレクトリ、およびマウント元パスは名前空間内のrootからたどれる必要があります（別ユーザーの非公開ホームディレクトリ配下にあってはなりません）。こうしたカーネル上で真のrootケイパビリティを維持したい場合は、`apptainer_build_extra_args: ["--mksquashfs-args", "-comp gzip"]`（[追加のランタイム引数](#extra-runtime-arguments)）を指定してgzipでビルドしてください。
+
+:::note
+カーネル設定が読み取れず、rootデーモンが `kernel reported a bad superblock for squashfs image partition` で失敗する場合は、デーモンの環境に `APPTAINER_USERNS=1` を設定してください。
+:::
+
+## コンテナノードの初期化 [#initializing-a-container-node]
+
+`peppy node init` に `--container` フラグを渡します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```sh
+    peppy node init --toolchain uv --container my_node "A node that runs in an Apptainer container."
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    peppy node init --toolchain cargo --container my_node "A node that runs in an Apptainer container."
+    ```
+  </TabItem>
+</Tabs>
+
+これにより通常のノードと同じプロジェクトひな形に加え、コンテナイメージのビルド方法を記述した `apptainer.def` ファイルが生成されます。
+
+## `peppy.json5` の設定 [#the-peppyjson5-configuration]
+
+コンテナノードでは、`execution` セクション内に通常の `build_cmd` と `run_cmd` の代わりに `container` ブロックを記述します。両者は排他的であり、ノードはコンテナノードかプロセスノードのどちらか一方になります。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs in an Apptainer container."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        container: {
+          def_file: "apptainer.def",
+        },
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs in an Apptainer container."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        container: {
+          def_file: "apptainer.def",
+        },
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`def_file` フィールドは、ノードルートからの相対パスでApptainer定義ファイルを指します。`def_file` を合わせて変更すればファイル名の変更や移動も可能です。
+
+参考として、代わりに `build_cmd` と `run_cmd` を定義する通常のプロセスノードと比較してください。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5 (process node)"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs as a process on its machine."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync", "--no-editable"],
+        run_cmd: ["./.venv/bin/python", "-m", "my_node"]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5 (process node)"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs as a process on its machine."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/my_node"]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+コンテナノードでは定義ファイルがビルドと実行の両方を担うため、`build_cmd` と `run_cmd` は不要です。
+
+## `apptainer.def` ファイル [#the-apptainerdef-file]
+
+生成される定義ファイルは標準的な [Apptainer定義ファイル](https://apptainer.org/docs/user/latest/definition_files.html) です。
+
+Peppyの公開ベースイメージは `ghcr.io/peppy-bot` から匿名でプルできます。カスタム定義に `peppybot/<image>` や `docker.io/peppybot/<image>` と書かれている場合は、`From:` 行を同じタグのまま `ghcr.io/peppy-bot/<image>` へ書き換えてください。ダイジェストでピン留めしたい場合は、`docker buildx imagetools inspect ghcr.io/peppy-bot/<image>:<tag>` でそのタグのGHCRダイジェストを調べます。Peppyは指定されたレジストリをそのまま使用し、参照を書き換えたりGHCRのプル失敗時にDocker Hubへリトライしたりすることはありません。
+
+`peppy node init --container` が生成する内容は次のとおりです。
+
+<Tabs>
+  <TabItem label="Python">
+    ```apptainer title="apptainer.def"
+    Bootstrap: docker
+    From: ghcr.io/peppy-bot/python-uv-base:latest
+
+    %labels
+        Name my_node
+        Version v1
+
+    %environment
+        export PATH="/opt/my_node/.venv/bin:$PATH"
+
+    %files
+        . /opt/my_node
+
+    %post
+        set -eux
+        export DEBIAN_FRONTEND=noninteractive
+
+        export UV_PYTHON_INSTALL_DIR=/opt/uv-python
+
+        cd /opt/my_node
+        uv python install
+        uv sync --no-editable
+
+    %runscript
+        cd /opt/my_node
+        exec ./.venv/bin/python -m my_node
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```apptainer title="apptainer.def"
+    Bootstrap: docker
+    From: ghcr.io/peppy-bot/rust-cargo-base:latest
+
+    %labels
+        Name my_node
+        Version v1
+
+    %files
+        . /opt/my_node
+
+    %post
+        set -eux
+
+        cd /opt/my_node
+        cargo build --release
+
+    %runscript
+        cd /opt/my_node
+        exec ./target/release/my_node
+    ```
+  </TabItem>
+</Tabs>
+
+各セクションの役割は次のとおりです。
+
+| セクション | 役割 |
+|---------|---------|
+| `Bootstrap` / `From` | ビルド元となるベースイメージ（デフォルトはUbuntu 24.04） |
+| `%labels` | イメージに埋め込むメタデータ |
+| `%environment` | コンテナ実行時に設定される環境変数 |
+| `%files` | ノードのソースをイメージ内の `/opt/<node_name>` へコピー |
+| `%post` | ビルド手順：システムパッケージ・ツールチェーンのインストールとノードのコンパイル |
+| `%runscript` | コンテナ起動時に実行されるエントリーポイント |
+
+:::note
+`%files` セクションはノードディレクトリ全体をコンテナ内へコピーします。Peppyは `peppylib` などの内部ライブラリがイメージ内で完全に利用できるよう、シンボリックリンクではなく実体コピーを自動で行います。
+:::
+
+:::caution
+ビルド成果物はコンテナユーザーのホームディレクトリ外に配置してください。実行時、Apptainerはデーモンを実行しているユーザーのホームディレクトリをイメージ自身のホームの上にマウントするため、ビルド時にホームへ置いたものはすべて隠れてしまいます。上記の `UV_PYTHON_INSTALL_DIR` はそのための設定です。これがないと uv が管理インタプリタを `$HOME`（`/root`）へインストールするため、rootで動作するデーモンがそれを覆い隠し、起動時に `./.venv/bin/python: not found` で失敗してしまいます。
+:::
+
+## コンテナノードの追加 [#adding-a-container-node]
+
+コンテナノードの追加手順も通常のノードと同じで、まずステージングしてからビルドします。
+
+```sh
+peppy node add ./my_node
+peppy node build my_node:v1
+```
+
+`peppy node add ./my_node --build`（短縮形 `-b`）で両ステップをまとめることもできます。`peppy.json5` を編集した直後なら `--sync`/`-s` も加え、`peppy node add ./my_node -sb` のように同期・追加・ビルドを一度に行えます。
+
+内部では、Peppyがビルドフェーズで `apptainer build` を実行して `.sif`（Singularity Image Format）ファイルを生成します。これがプロセスノードにおける `build_cmd` に相当し、定義ファイルの `%post` セクションに従ってコンテナ内部でビルド全体が行われます。
+
+生成された `.sif` ファイルは `~/.peppy/built_nodes/<name>_<tag>/` 配下にステージング済みソースのフィンガープリントを付けた名前で保存され（[ビルドキャッシュ](#build-caching) を参照）、起動可能な状態になります。
+
+:::note
+コンテナビルドはシステムパッケージやツールチェーンをゼロからインストールするため、通常のビルドより時間がかかる場合があります。
+:::
+
+## コンテナノードの起動 [#starting-a-container-node]
+
+コンテナノードの起動にも同じコマンドを使います。
+
+```sh
+peppy node run my_node:v1
+```
+
+Peppyはクリーンな環境で `apptainer run` を使って `.sif` イメージを実行し、デーモン自身の環境変数は引き継ぎません。インスタンスの環境変数（[ランタイム環境](/ja/guides/launch_files/#the-runtime-environment) のプロキシ変数、[`env_from_launch`](/ja/guides/launch_files/#env_from_launch-optional) の値、および宣言された [`env_vars`](/ja/guides/launch_files/#env_vars-optional) のうち `HOME` を除いたもの）と `PEPPY_RUNTIME_CONFIG` が明示的に渡され、イメージの `%environment` セクションは通常どおり適用されます。デーモン自身の環境に存在する `APPTAINERENV_` 変数はコンテナへ一切渡りません。各変数はコマンドライン引数ではなく `APPTAINERENV_` 変数としてApptainerに渡されます（Linuxではapptainerプロセスの環境変数経由、macOSではLima VM内コマンドの標準入力経由でシェルがexportしてからapptainerを起動します）。
+
+コンテナは `%runscript` セクションを実行し、コンパイル済みバイナリ（Rust）またはPythonモジュールのエントリーポイントを起動します。
+
+## コンテナノードから見えるデータルート [#what-a-container-node-sees-of-the-data-root]
+
+Peppyのデータルート（`~/.peppy` または `PEPPY_HOME`）には、デーモンのクライアントが呼び出しに署名するための鍵やマシン証明書が保存されています（[デーモンへの呼び出しの送信者](/ja/advanced_guides/call_senders/) を参照）。コンテナノードからデータルートは見えません。デーモンはデータルートの上に空ディレクトリをマウントし、その上からコンテナ自身の作業ディレクトリ、自身のランタイム設定、自身の鍵ファイルのみを見せるようにして、データルートの他のファイルは一切見えないようにしています。Apptainerはユーザーのホームディレクトリをコンテナ内にバインドするため、ノード自身のキャッシュやその他のファイルは引き続きホーム配下に保持できます。
+
+## ホストディレクトリのマウント [#mounting-host-directories]
+
+デフォルトではコンテナはホストのファイルシステムから分離されています。データセットの共有、出力の永続化、デバイスファイルの公開などを行うには、`mount_paths` を使ってホストディレクトリを稼働中のコンテナへバインドマウントします。
+
+`peppy.json5` の `execution` 内にある `container` ブロックへ `mount_paths` 配列を追加します。
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "my_node",
+    tag: "v1",
+    description: ["A node that runs in an Apptainer container."],
+  },
+  interfaces: {},
+  execution: {
+    language: "python",
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "/data/models:/opt/models:ro",
+        "/tmp/my_node_output:/output:rw"
+      ]
+    },
+  }
+}
+```
+
+各エントリは `host_path:container_path[:options]` 形式で記述します。
+
+| 形式 | 例 | 動作 |
+|--------|---------|-----------|
+| `host_path` | `"/data/models"` | コンテナ内の同じパスにマウントします |
+| `host_path:container_path` | `"/data/models:/opt/models"` | コンテナ内の異なるパスにマウントします |
+| `host_path:container_path:options` | `"/data/models:/opt/models:ro"` | 明示的なオプション付きでマウントします（`ro`：読み取り専用、`rw`：読み書き可能） |
+
+`host_path` は `~` で始めることができ、**そのインスタンスが実行されるマシン上でデーモンを実行しているユーザーのホームディレクトリ** に展開されます。フェデレーション起動では各マシンが自身のホームに対して `~` を展開するため、ユーザー名が異なるマシン間でも1つのマニフェストをそのまま使えます（`"~/.cache/my_node:/cache:rw"`）。`~user` 形式はサポートされておらず、スタックが置き換えられる前の起動検証時に拒否されます。展開されるのはホスト側のみであり、`container_path` 内の `~` はそのままコンテナへ渡されます。
+
+リマップなしの `/dev` 配下のソース（マウント先指定なし、またはマウント元とマウント先が同じ）はバインドではなくパススルーとして扱われます。ホストデバイスはApptainerのデバイスマウント経由でコンテナへ届き、リマップされたデバイスバインドに対してのみ明示的な `--bind` が発行されます。
+
+存在しないマウント元はコンテナ起動前にホスト上にディレクトリとして自動作成され、自動作成された各パス名が警告として表示されます（ファイルバインドのつもりでパスを打ち間違えた場合、予期せず空ディレクトリが作成されることで気づけるようになっています）。ホストのランタイムツリー（`/dev`、`/proc`、`/run`、`/sys`）配下のソースはそのまま使用され、自動作成はされません。
+
+:::note
+ホスト側・コンテナ側を問わず、`:` または `,` を含むバインドパスは拒否されます。Apptainerの `src:dest:opts` 指定はどちらの文字も区切り文字として解釈しエスケープ手段を持たないため、そのようなパスを表現できないためです。`${parameters:...}` の置換によって生成されたパスもパラメーター解決後に同様に検証されます。
+:::
+
+:::note
+マウント元がPeppyのデータルート自体、その配下のパス、またはデータルートを含むディレクトリ（デフォルトのデータルート `~/.peppy` の場合の `~` など）であるマウントは、コンテナノードにデータルートを見せないため、起動時のマウント準備段階およびインスタンス起動時にマウント名を示して拒否されます。
+:::
+
+:::note
+`/`、`/tmp`、`/var`、`/etc`、`/dev`、`/usr`、`/home`、`/opt`、`/bin`、`/sbin` といったトップレベルのシステムディレクトリ（およびmacOSにおける `/private/*` 相当の `/private/tmp`、`/private/var`、`/private/etc`）はマウント元として使用できません。これらのサブディレクトリであれば問題ありません（たとえば `/tmp` は不可ですが `/tmp/my_app_data` は許可されます）。
+:::
+
+:::note
+macOSでは、ホームディレクトリ外のパスも含め、マウントされたパスへゲスト内からアクセスできるようPeppyがLima VMを自動設定します。例外はホストのランタイムツリー（`/dev`、`/proc`、`/run`、`/sys`）配下のソースです。Macに接続されたデバイスをLinuxゲスト内へ転送することはできないため、そのようなバインドはパス名を示してエラーで拒否されます。そのノードはLinuxデーモン上で実行してください。
+
+VMに新しいパスを登録するとVMが再起動され、そのマシン上で稼働しているすべてのコンテナノードが停止します。`peppy stack launch` は何も起動する前にマシンのマウントパスを準備するため、必要な再起動はノードが稼働していない状態で完了し、起動中のノードを停止させることはありません。一方、すでにコンテナノードが動作している状態で新しいパスを導入しようとする `peppy node run` は、停止することになるインスタンス名を列挙して拒否されます。先にそれらを停止するか、まとめて起動してください。
+:::
+
+### マウントパスでパラメーターを使用する [#using-parameters-in-mount-paths]
+
+マウントパスでは `${parameters:<path>}` 構文を使って実行時 [パラメーター](/ja/guides/parameters/) を参照できます。これにより、設定に応じてノードインスタンスごとに異なるホストパスをマウントできます。
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "uvc_camera",
+    tag: "v1",
+    description: ["The driver of a UVC camera, in an Apptainer container. It needs a UVC camera at the device path that its parameter gives."],
+  },
+  interfaces: {},
+  execution: {
+    language: "rust",
+    parameters: {
+      device_path: "string",
+    },
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "${parameters:device_path}:/dev/video0:rw"
+      ]
+    },
+  },
+}
+```
+
+ノードの実行時、`${parameters:device_path}` はデプロイメント設定で与えられた実際の値に置き換わります。たとえばインスタンスに `device_path: "/dev/video2"` を渡した場合、バインドマウントは `/dev/video2:/dev/video0:rw` になります。
+
+ネストされたパラメーターにはドット記法を使用します。
+
+```json5 title="peppy.json5 (nested example)"
+{
+  // ...
+  execution: {
+    // ...
+    parameters: {
+      video: {
+        device_path: "string",
+        frame_rate: "u16",
+      },
+    },
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "${parameters:video.device_path}:/dev/video0:rw"
+      ]
+    },
+  },
+  // ...
+}
+```
+
+:::note
+マウントパスで参照できるのは型が `"string"` のパラメーターのみです。数値型やオブジェクト型のパラメーターはパース時に拒否されます。
+:::
+
+:::note
+リテラルで書かれた禁止マウント元（例：`/tmp`）はパース時に拒否されます。`${parameters:...}` を含むマウント元は、パスが解決された後の実行時に検証されます。
+:::
+
+## ビルドキャッシュ [#build-caching]
+
+### ビルド成果物キャッシュ [#build-artifact-cache]
+
+`peppy stack launch` や `peppy stack build` が各デプロイメントに対して実行するものも含め、すべての `peppy node build` はビルド前にステージング済みノードツリーのフィンガープリント（ノードのソース、`peppy.json5`、定義ファイル、生成された `.peppy/` コード、ベンダー化されたpeppylibに、Peppyバージョン、成果物のプラットフォーム、成果物の種別を混ぜた値）を算出します。成果物はそのフィンガープリントの下に保存され、コンテナノードのファイル名にはプラットフォーム（`linux-amd64` または `linux-arm64`）も含まれます。
+
+```
+~/.peppy/built_nodes/<name>_<tag>/<fingerprint>.linux-<arch>.sif   container node
+~/.peppy/built_nodes/<name>_<tag>/<fingerprint>.tar.zst            process node
+```
+
+そのフィンガープリントに対応する成果物がすでにディスク上に存在する場合、ビルドは `apptainer build`（プロセスノードでは `build_cmd`）を実行せずにキャッシュを再利用し、ビルドログに次の1行を記録します。
+
+```
+Reusing cached build of my_node:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/my_node_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
+```
+
+このキャッシュはコンテンツをキーとする通常のディレクトリツリーであるため、デーモンの再起動やマシン再起動をまたいで維持されます。また、あるマシンで準備したディスクを、同じPeppyバージョン・OS・アーキテクチャの別マシンで起動すればビルド済みノードをそのまま引き継げます（プロセスノードのアーカイブにはフィンガープリントに含まれないホストツールチェーンの生成物も入るため、互換性のあるビルド環境も必要です）。各ノード識別子はプラットフォームごとに1つの成果物を保持し、フィンガープリントが変わったビルドはそのプラットフォームの旧成果物を置き換えます。[`oci` リポジトリ](/ja/advanced_guides/repositories/#oci-repositories) が提供するノードはビルドではなくプルされ、そのイメージは `~/.peppy/built_nodes/<name>_<tag>/<sha256 of the image>.linux-<arch>.sif` として保存されます。
+
+一致する成果物が存在してもステージング済みソースから再ビルドしたい場合は、`peppy node build`、`peppy stack launch`、または `peppy stack build` に `--rebuild` を渡します（新しい結果で置き換わります）。フィンガープリント外の要素が変化した場合に使用してください。
+
+- 浮動ベースイメージタグ（`From: ghcr.io/peppy-bot/rust-cargo-base:latest`）が新しいイメージを指すようになった場合（定義ファイルで `@sha256:<digest>` をピン留めすればベースイメージ変更もフィンガープリントに含められます）。
+- プロセスノードでホストのツールチェーンや `build_cmd` の実行環境が変わった場合。
+
+`--rebuild` は、同一ノードの進行中ビルドをキャンセルする `--force` とは独立したフラグです。
+
+### コンテナビルド内のビルドキャッシュ [#build-caches-inside-container-builds]
+
+RustおよびPythonのコンテナビルドでは、ノードごとの設定なしにビルド間で共有キャッシュが再利用されます。デーモンは `~/.peppy/cache/container_build` をビルド時の `/peppy-cache` へバインドマウントし、`%post` 内のツールチェーンがそこを参照するよう設定します。
+
+Rustのコンテナビルドでは次のキャッシュが提供されます。
+
+- `CARGO_HOME` 経由の `cargo-home/` にある crates.io レジストリ（依存関係を毎ビルドではなく1回だけダウンロードします）。
+- `RUSTC_WRAPPER` と `SCCACHE_DIR` 経由の `sccache-cache/<arch>/` における [sccache](https://github.com/mozilla/sccache) による rustc 呼び出しキャッシュ（変更のないクレートの再コンパイルを避けます）。一方のアーキテクチャのコンパイラ出力は別アーキテクチャでは使えないため、アーキテクチャごとにディレクトリが分かれています。実行ファイルは `ghcr.io/peppy-bot/rust-cargo-base` に同梱されているため、LinuxでもmacOSでもホスト側へのインストールは不要です（このラッパーはそのイメージからブートストラップする定義ファイルでのみ有効化されます）。
+
+Pythonのコンテナビルドでは次のキャッシュが提供されます。
+
+- `UV_CACHE_DIR` 経由の `uv-cache/` に保存される、uv がダウンロード・ビルドしたパッケージ（再ビルド時はダウンロード済みパッケージをキャッシュからインストールします）。
+- `UV_PYTHON_CACHE_DIR` 経由の `uv-python/` に保存される、`uv python install` がダウンロードしたインタプリタアーカイブ（各Pythonバージョンを1回だけダウンロードします）。
+- `UV_LINK_MODE=copy`：uv はキャッシュからイメージ内へパッケージファイルをコピーしてインストールします。キャッシュはバインドマウントであるためイメージ内へハードリンクできず、コピーにすることでイメージ内の全ファイルがホストキャッシュから独立します。
+
+さらに両言語とも、`%post` がダウンロードするファイル用のディレクトリ `/peppy-cache/downloads` を指す `PEPPY_DOWNLOAD_CACHE` を受け取ります。ツールが自動的に読み取るわけではないため、ダウンロードを sha256 でピン留めしている定義ファイル側で、ダウンロード前にそのチェックサム名でキャッシュを確認し、チェックサム一致後にそこへ保存します。これにより再ビルド時は未取得のピンに対してのみネットワークへアクセスするようになります。
+
+定義ファイルでは `/peppy-cache` ではなく `PEPPY_DOWNLOAD_CACHE` の有無を判定してください。この変数はキャッシュがバインドマウントされているときだけ設定される一方、`/peppy-cache` 自体はベースイメージ内の通常ディレクトリとしても存在するため、未マウント時にそこへ書き込むとビルド後のイメージ内に残ってしまうためです。また共有ディレクトリであるため、キャッシュ済みファイルを使う前にピンと照合し、保存時は並行ビルドが書き込み途中のファイルを読まないよう一時ファイル名で書き込んでからリネームしてください。
+
+```bash
+# fetch_pinned URL SHA256 DEST
+fetch_pinned() {
+    local cached="${PEPPY_DOWNLOAD_CACHE:-}/$2" part
+    if [ -n "${PEPPY_DOWNLOAD_CACHE:-}" ] && [ -f "$cached" ] \
+        && echo "$2  $cached" | sha256sum -c --status; then
+        cp "$cached" "$3"
+        return
+    fi
+    curl -fsSL --retry 3 --retry-all-errors -o "$3" "$1"
+    echo "$2  $3" | sha256sum -c -
+    [ -n "${PEPPY_DOWNLOAD_CACHE:-}" ] || return 0
+    part=$(mktemp "$PEPPY_DOWNLOAD_CACHE/.$2.XXXXXX") \
+        && cp "$3" "$part" && mv -f "$part" "$cached" \
+        || { rm -f "$part"; echo "warning: $1 not stored in the download cache"; }
+}
+```
+
+両言語とも、`/peppy-cache/nodes/<arch>/<name>_<tag>` を指す `PEPPY_NODE_BUILD_CACHE` も受け取ります。これはビルド対象ノードとビルドアーキテクチャ専用のディレクトリであり、他ノードや別アーキテクチャのビルドからは使用されず、Peppyも読み込みません。定義ファイルは、入力が変わったときだけ再構築すればよいイメージの一部を入力ハッシュ付きで置いておくなど、次回ビルドで再利用したいものを保存できます。前のビルドがまだ終了処理中のまま新しいビルドが始まる場合（`--force` ビルド後など）もあるため、ダウンロードキャッシュと同様に一時名で書き込んでからリネームしてください。このディレクトリは自動削除されないため、新しいエントリを保存した定義ファイル側で不要になった旧エントリを削除してください。
+
+Peppyベースイメージ上のビルドでは、`/peppy-cache/apt-cache/<arch>/<name>_<tag>` を指すノード用のaptパッケージキャッシュ `PEPPY_APT_CACHE` も提供されます。ベースイメージの `apt-get` はダウンロードしたパッケージファイルをここに保持するため（[PeppyベースイメージのUbuntuスナップショット](#the-ubuntu-snapshot-of-the-peppy-base-images) を参照）、失敗したビルドのやり直しでは不足分のパッケージファイルだけをダウンロードします。ビルドが成功するとこのディレクトリは削除されます。同じノードの2つのビルドが同時にこのディレクトリを使う場合は、各 `apt-get` コマンドがもう一方のコマンド終了を待って順番に実行されます。
+
+:::caution
+ビルド時バインドはマウント先ディレクトリを自動作成できないため、キャッシュを使うにはベースイメージ内に `/peppy-cache` ディレクトリが存在している必要があります。Peppyのベースイメージ（`ghcr.io/peppy-bot/rust-cargo-base`、`ghcr.io/peppy-bot/python-uv-base`）にはあらかじめ含まれており、定義ファイルがそれらのいずれかからブートストラップする場合はデーモンが自動的にキャッシュを有効にします。それ以外のベースイメージを使う場合はイメージ側でディレクトリを作成し（Dockerfileで `RUN mkdir /peppy-cache`）、定義ファイル内で `/peppy-cache` に言及してオプトインする必要があります。その場合、Rustビルドではレジストリとダウンロードのキャッシュが有効になりますが sccache は無効です（sccacheは `ghcr.io/peppy-bot/rust-cargo-base` からのブートストラップ時のみ有効）。Pythonビルドでは uv のパッケージ・インタプリタ・ダウンロードの各キャッシュが有効になります。
+:::
+
+キャッシュはベストエフォートであり、キャッシュの問題でビルドが失敗することはありません。その言語のメインキャッシュディレクトリ（`cargo-home/` または `uv-cache/`）が使えない場合はキャッシュなしで通常どおりビルドされ、一部のキャッシュだけが使えない場合はその部分のみ無効化して続行します。キャッシュを完全に無効にするには、デーモンの環境に `PEPPY_NO_CONTAINER_BUILD_CACHE=1` を設定してください。また、定義ファイルまたは `apptainer_build_extra_args` にその言語の次のマーカーのいずれかが含まれる場合も、デーモンはそのビルドについてキャッシュをスキップします。
+
+| 言語 | マーカー |
+|---|---|
+| Rust | `rustup`（`%post` でのインストールは `CARGO_HOME` 上書きと競合）、`CARGO_HOME`、`RUSTC_WRAPPER`、`SCCACHE_DIR`、`SCCACHE_SERVER_PORT` |
+| Python | `UV_CACHE_DIR`、`UV_PYTHON_CACHE_DIR`、`UV_LINK_MODE`、`--link-mode`（uv のフラグが `UV_LINK_MODE` を上書きするため） |
+
+たとえばRust拡張をビルドするために rustup をインストールするPythonの定義ファイルでは、Pythonキャッシュはcargo変数を一切設定しないため、uvキャッシュは引き続き有効になります。
+
+キャッシュを使用して成功したPythonコンテナビルドの後、デーモンはそのビルドが作成したイメージ内の uv を使って `uv cache prune` を実行し、`uv-cache/` を整理します。ビルドのたびにノードのローカルプロジェクト（ノード自身とネイティブ拡張を含む `.peppy/libs/peppylib`）が新たにステージングされて uv が再ビルドするため、以後のビルドでは使われない過去ビルドが蓄積しますが、prune によってこれらが削除されます。また、`uv-cache/` 直下の uv のキャッシュディレクトリ以外のファイル・ディレクトリや、どのキャッシュエントリからも参照されない `archive-v0/` 内のアーカイブも削除され、uv のキャッシュディレクトリ内のその他のファイルは保持されます。ビルド出力には結果を示す行（例：`Container build cache: uv cache pruned: Removed 15 files (6.8MiB)`）が表示されます。
+
+prune が失敗してもビルド自体は失敗しません。失敗またはキャンセルされたビルドでは prune は実行されません。prune は他のPythonコンテナビルドがキャッシュを使用していないときにのみ実行され、使用中であれば後から成功したビルドが prune を行います。別ビルドの prune 実行中に開始されたPythonビルドは prune の終了を待ち、ビルド出力に `Container build cache: waiting for another build to prune the uv cache` と表示されます。
+
+prune は、`%environment` が `PATH` に追加する仮想環境が `%post` からは見えないのと同じく、イメージの `PATH` 上でPython仮想環境外にある最初の `uv` を実行します。該当する `uv` がイメージにない場合は prune を行わず、prune の実行時間が30秒を超えた場合はデーモンが停止します。prune 前にApptainerがイメージを展開する環境（[overlayfs上のノードイメージ](#node-images-on-overlayfs) を参照）では、展開時間としてさらに10分の猶予が加わります。なお uv は自身のキャッシュレイアウトと異なるエントリを削除するため、キャッシュレイアウトの異なるバージョンの uv を持つイメージ同士は互いのエントリを削除し合います。
+
+:::note
+キャッシュは `~/.peppy/cache/container_build` にあり、いつでも安全に削除できます（次回ビルド時に再作成されます）。`sccache-cache/` の各ディレクトリは sccache のサイズ上限（デフォルト 10 GiB）まで自動的にプルーニングされます。`cargo-home/` はこれまでにビルドしたすべての依存バージョンに応じて、`uv-python/` はインストールしたすべてのPythonバージョンに応じて、`downloads/` は取得したすべてのピンに応じて、`nodes/` は定義ファイルが保存した内容に応じて増加し、容量を回収するには削除する必要があります。`uv-cache/` もインストールしたすべてのパッケージバージョンに応じて増加します。ディレクトリは共有かつ書き込み可能なため、`%post` がそこに書き込んだ内容は同一マシン上の後続ビルドに残る可能性があります（ビルド自体がすでに持っているのと同じ信頼境界です）。macOSではビルドがLima VM内で実行され、キャッシュディレクトリがVM越しにバインドマウントされ環境変数もゲストコマンドへ渡されるため、Linuxと同じようにキャッシュされます。
+:::
+
+### Pythonビルド用のPyPIミラー [#pypi-mirror-for-python-builds]
+
+PythonビルドはPyPIからパッケージをダウンロードします。ホストからPyPIへの通信が遅い場合は、[デーモン設定](/ja/advanced_guides/daemon_config/#pypi_mirror-pypi-mirror-for-python-builds) の `pypi_mirror` にPyPIミラーのパッケージベースURLを設定し、デーモンを再起動してください。
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+コンテナノード・プロセスノードを問わず、Pythonノードのビルド前にデーモンはステージング済みコピー内の各 `uv.lock` を読み込みます。ロック内でレジストリパッケージ向けに sha256 ピン留めされており、`https://files.pythonhosted.org/packages/` 配下のURLを持つファイルを収集し、同時8並列の `HEAD` リクエストでミラーに問い合わせます。ロックに記録されたサイズと一致するファイルがミラーにある場合はURLをミラーへ書き換え、ミラーにまだないファイルは元のPyPI URLのまま残してPyPIから取得します。
+
+変更されるのはステージング済みコピーのみで、ノードのソースファイルは変更されません。また [ビルド成果物キャッシュ](#build-artifact-cache) は書き換え前のステージング済みツリーをキーにするため、ミラーの有無にかかわらず同じ成果物がヒットします。ノードのイメージまたはアーカイブには書き換え後の `uv.lock` が入ります。
+
+自社管理外のミラーであっても安全です。uv はダウンロードするすべてのファイルをロック内の sha256 と照合し、ロック自体はノードのリポジトリに由来するため、ミラーがビルドを遅くしたり失敗させたりすることはあっても、インストールされるパッケージ内容を改ざんすることはできません。書き換え後のロックは `uv sync`、`uv sync --locked`、`uv sync --frozen` のいずれでも受け入れられ、ミラーを変更・解除しても uv キャッシュはそのまま有効です。他のソース（直接URL、git、パス）からのパッケージ、別ホスト上のレジストリファイル（`download.pytorch.org` が独自配信するファイルなど）、およびロックにピン留めされていないファイルにはミラーは使用されません。ロックにピン留めされていないファイルには、ノードや `.peppy/libs` プロジェクトのビルド用に uv がインストールするビルド要件（hatchling や setuptools など）、Pythonインタプリタ、GitHubリリースアセット、aptパッケージ、ベースイメージレイヤーが含まれます。
+
+存在確認には、uv と同じくデーモン環境の `ALL_PROXY`、`HTTPS_PROXY`、`HTTP_PROXY`（HTTPまたはSOCKS）が使用され、`NO_PROXY` のホストはスキップされます。
+
+ミラーを使用する各ビルドでは、`uv.lock` ごとに1行ずつ（テスト用プロジェクトのロックなど、ビルドがすべてのロックを読まない場合があるためロック名付きで）次のように表示されます。
+
+```
+PyPI mirror: pypi.tuna.tsinghua.edu.cn; uv.lock: 868 of 870 locked files from the mirror, 2 from files.pythonhosted.org
+```
+
+確認に数秒以上かかる場合は確認済みのファイル数も表示されます。ミラーが応答しない場合、`uv.lock` の読み書きができない場合、またはチェックを実行できない場合は、警告を出して該当ファイルをPyPIからダウンロードします。ミラーが `HEAD` リクエストには応答したのに実ファイルの配信に失敗した場合は uv がビルドを失敗させるため、再ビルドするか `pypi_mirror` を `null` に戻してください。
+
+パッケージベースURLとは、ミラーが `https://files.pythonhosted.org/packages/` と同じパス構造でPyPIのファイルを配置しているURLのことです（ベースURL以降のファイルパスが双方で一致します）。`/simple/` で終わるミラーのインデックスURLではありません。代表的なミラーとそのパッケージベースURLは次のとおりです。
+
+| ミラー | 地域 | パッケージベースURL |
+|---|---|---|
+| OSSO | オランダ | `https://pypi.osso.nl/packages/` |
+| Yandex | ロシア | `https://mirror.yandex.ru/pypi/web/packages/` |
+| Tsinghua University (TUNA) | 中国 | `https://pypi.tuna.tsinghua.edu.cn/packages/` |
+| USTC | 中国 | `https://mirrors.ustc.edu.cn/pypi/packages/` |
+| Nanjing University | 中国 | `https://mirror.nju.edu.cn/pypi/web/packages/` |
+| SJTU | 中国 | `https://mirror.sjtu.edu.cn/pypi-packages/` |
+| Huawei Cloud | CDN | `https://repo.huaweicloud.com/repository/pypi/packages/` |
+
+ミラーにファイルが存在するか確認するには、`uv.lock` からファイルのURLを取り出し、`https://files.pythonhosted.org/packages/` をミラーのパッケージベースURLに置き換えてリダイレクト追従付きの `HEAD` リクエストを送ります。最終応答が `200` で、`Content-Length` がロック内の `size` と一致し、かつ応答元が `files.pythonhosted.org` でなければ、そのミラーにファイルがあります（すべてのファイルをPyPIへリダイレクトするミラーの場合、デーモンは元のPyPI URLを保持します）。
+
+```sh
+curl -sIL https://pypi.tuna.tsinghua.edu.cn/packages/76/c6/c88e154df9c4e1a2a66ccf0005a88dfb2650c1dffb6f5ce603dfbd452ce3/idna-3.10-py3-none-any.whl
+```
+
+ミラーはPyPIより数時間遅れることがあり、多くの地域ではPyPI自体が十分高速なため、ミラーはホストからPyPIが遅い場合にのみ設定してください。
+
+## 追加のランタイム引数 [#extra-runtime-arguments]
+
+`execution` 内の `container` ブロックで `apptainer_build_extra_args`、`apptainer_run_extra_args`、`lima_shell_extra_args` を使うと、ApptainerやLimaへ追加のコマンドライン引数を直接渡せます。
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "my_node",
+    tag: "v1",
+    description: ["A node that runs in an Apptainer container."],
+  },
+  interfaces: {},
+  execution: {
+    language: "python",
+    container: {
+      def_file: "apptainer.def",
+      apptainer_build_extra_args: ["--no-setgroups"],
+      apptainer_run_extra_args: ["--no-setgroups"],
+    },
+  }
+}
+```
+
+| フィールド | 用途 |
+|------------------------------|------------------------------------------------------------------------|
+| `apptainer_build_extra_args` | `apptainer build` の末尾に追加するフラグ（例：`["--no-setgroups"]`） |
+| `apptainer_run_extra_args`   | `apptainer run` の末尾に追加するフラグ（例：`["--no-setgroups"]`）   |
+| `lima_shell_extra_args`      | Lima VM内でビルドが実行される際に `limactl shell` へ渡す追加フラグ（macOS上のすべてのコンテナビルド、およびLinux上でエミュレーションVMを使って別アーキテクチャ向けにビルドする `peppy node publish --platforms` や `peppy stack build --publish --platforms`）。自マシンと同じプラットフォームのネイティブLinuxビルドでは無視されます |
+
+すべてのフィールドは任意であり、省略時は空リストがデフォルトです。
+
+Peppyはビルド済みイメージをzstdレベル3（`--mksquashfs-args "-comp zstd -Xcompression-level 3"`）で圧縮します。これはgzipと同程度のサイズで約10倍高速です。`apptainer_build_extra_args` はそのフラグの後ろに追加され、Apptainerは最後の `--mksquashfs-args` を採用するため、圧縮方式を上書きできます（例：`["--mksquashfs-args", "-comp xz"]`）。
+
+**NVIDIA GPU（`--nv`）：** `apptainer_run_extra_args: ["--nv"]` を指定すると、ホストのGPUドライバーライブラリ（CUDA、EGL、GLX、NVML）をコンテナ内にバインドします。NVIDIA Jetsonボード（L4T）では、ノード起動前に `/etc/nvidia-container-runtime/host-files-for-container.d/*.csv` に記載された追加共有ライブラリをPeppyが自動的にApptainerのライブラリ一覧へマージするため、同じマニフェストがデスクトップGPUとJetsonの両方で動作します。
+
+**禁止されているマウントフラグ：** `apptainer_run_extra_args` では、ホストパスを公開したりマウントを変更したりするフラグ（`--bind`（`-B`）、`--mount`、`--home`（`-H`）、`--workdir`（`-W`）、`--overlay`（`-o`）、`--fusemount`、`--env-file`、`--no-mount`、および `-cB/data` のような結合短縮フラグに含まれるもの）は拒否されます。コンテナノードがホストパスを公開する手段は `mount_paths` のみに限定されており、これによってクライアント鍵やマシン証明書があるPeppyのデータルートをコンテナがマウントできないようデーモンが検証します。フラグの値が `-` で始まる場合は `=` で繋いで指定してください（例：`--hostname=-robot`）。
+
+それ以外のフラグはそのまま渡されます。無効なフラグを指定すると、ビルド時または起動時にApptainerまたはLimaがエラーで失敗します。
+
+## macOSサポート [#macos-support]
+
+macOSではApptainerをネイティブに実行できません。Peppyは軽量なLinuxゲスト内でApptainerを動かす [Lima](https://lima-vm.io/) 仮想マシンを同梱しています。
+これは透過的に管理され、追加のインストールや設定は不要です。`peppy node` コマンドはmacOSでもLinuxと同じように動作しますが、1点だけ例外があります。ホストのランタイムツリー（`/dev`、`/proc`、`/run`、`/sys`）配下のマウント元は、Macに接続されたデバイスをLinuxゲストへ転送できないため拒否されます。ゲストはMacと同じアーキテクチャを持つため、Appleシリコン搭載Macではノードは `linux/arm64` コンテナとして動作します。[別アーキテクチャ向けの公開](/ja/advanced_guides/publishing/#build-for-another-architecture) は、macOSでもLinuxでもQEMUでそのアーキテクチャをエミュレートする2つ目のVM内でビルドされます。
+
+## 定義ファイルのカスタマイズ [#customizing-the-definition-file]
+
+生成された `apptainer.def` は出発点にすぎず、必要に応じて自由に編集できます。よくあるカスタマイズ例は次のとおりです。
+
+### システム依存関係の追加 [#adding-system-dependencies]
+
+`%post` セクションにパッケージを追加します。
+
+```apptainer
+%post
+    apt-get update
+    apt-get install -y --no-install-recommends \
+    libopencv-dev libudev-dev
+    rm -rf /var/lib/apt/lists/*
+```
+
+#### PeppyベースイメージのUbuntuスナップショット [#the-ubuntu-snapshot-of-the-peppy-base-images]
+
+Peppyの公式ベースイメージ（`ghcr.io/peppy-bot/python-uv-base`、`ghcr.io/peppy-bot/rust-cargo-base`）では、`apt` は [Ubuntuスナップショットサービス](https://snapshot.ubuntu.com) 上の固定日時のスナップショット（ベースイメージがビルドされる1時間前に取得されたもの）からUbuntuパッケージをインストールします。スナップショットサービスに到達できる間、次の特性が保たれます。
+
+- 同じベースイメージ上でビルドを繰り返すと、常に同一バージョンのUbuntuパッケージがインストールされます。
+- `apt-get install` の実行中にベースイメージのパッケージが予期せずアップグレードされることはありません。
+- セキュリティアップデートはそのスナップショット日時に一致します。スナップショットを新しくするには、より新しいベースイメージをプルして `--rebuild` を付けてビルドしてください（[ビルド成果物キャッシュ](#build-artifact-cache) を参照）。
+
+ビルド内の各 `apt-get update` はUbuntuパッケージの取得元を1つ選択して表示します。スナップショットサービスが各スイートのリリースファイルを返せる場合はスナップショットが選ばれ、そうでなければ最新のアーカイブバージョンを持つ通常のUbuntuミラー（`linux/amd64` では `archive.ubuntu.com`、`linux/arm64` では `ports.ubuntu.com`）が選ばれます。その更新とそれに続く各 `apt-get install` は選択されたソースのパッケージインデックスのみを読むため、パッケージインデックスとパッケージファイルがアーカイブの同一時点の状態から揃います。スナップショットが選ばれた場合、`apt` は各インデックスをスナップショットから読み、各パッケージファイルはまず通常ミラーから取得を試みて、通常ミラーにないファイルだけをスナップショットへ要求します（スナップショット後にUbuntuが更新していないパッケージのファイルは通常ミラーにも残っているため、スナップショット後に差し替えられたバージョンのファイルだけがスナップショットから取得されます）。`apt` はすべてのパッケージファイルをスナップショットのインデックスに記載されたサイズとハッシュで検証するため、どのホストから取得してもスナップショットのバージョンがインストールされ、スナップショットサービスが遅い場合でも通常ミラーの速度で取得できます。通常ミラーへの接続がネットワークで遮断される環境では、各 `apt-get` コマンドが `apt` の接続タイムアウト（約30秒）を1回待ったあとスナップショットからパッケージファイルを取得します。前回の更新と異なるソースが選ばれた更新では各インデックスが再ダウンロードされます。独自に `/etc/apt/sources.list.d/ubuntu.sources` を書き換えるレシピでは、そこに書いたソースがそのまま使われこの選択機構は変更しません。この選択機構はイメージ内からインデックスの取得元を判別するため、`/var/lib/apt/lists` はイメージ内に保持してください（ベースイメージ上のDockerfileでこのディレクトリをキャッシュマウントに置くと、別ソースのインデックスを `apt` が読んでしまう場合があります）。
+
+ベースイメージの `apt-get`（`/usr/local/bin/apt-get`）はUbuntuの `apt-get` をラップして実行します。リトライで回復しうる原因（接続拒否、タイムアウト、HTTP 5xx・408・429応答、インデックスと一致しないファイル）でダウンロードが失敗すると、5〜30秒の待機後に最大8回まで同じコマンドを再実行します。`apt` は取得済みファイルを保持しているため、再実行では不足ファイルのみをダウンロードします。ノードビルドでは [ビルドキャッシュ](#build-caches-inside-container-builds) に保持されるため、失敗後にやり直したビルドでも不足ファイルのみをダウンロードします。一方、404のような他のHTTP 4xx応答でアーカイブが拒否したダウンロードや、存在しないパッケージ名のような別原因での失敗は即座に失敗します（通常ミラーではUbuntuのアップデート公開後数時間ほどホストがインデックスの状態に追いつかず404になることがありますが、この場合も同様です）。スナップショットが選択されている場合は、インデックスに記載されたすべてのパッケージファイルをスナップショットが保持しているため、通常ミラーもスナップショットもファイルを返さなかったときには応答内容にかかわらずベースイメージの `apt-get` がコマンドを再実行します。各実行の標準エラー出力はビルドログ上でその実行の標準出力の後ろに表示されます。`apptainer.def` 内では `apt-get` をコマンド名で呼び出してください（`/usr/bin/apt-get` や `apt` はこの自動再実行なしに実行されます）。
+
+`%post` では各 `apt-get` コマンドを独立した1行に記述してください。`set -e` を有効にしたスクリプトでは、行の最後の `&&` より前でコマンドが失敗してもシェルが停止しないため、`apt-get update && apt-get install ...` と書くと update が失敗した際に install がスキップされ、パッケージが入らないままビルドが続行してしまいます。
+
+スナップショットのタイムスタンプ（`YYYYMMDDTHHMMSSZ` UTC）は、イメージの `bot.peppy.apt-snapshot` ラベルで確認できます。
+
+```sh
+docker pull ghcr.io/peppy-bot/python-uv-base:latest
+docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' ghcr.io/peppy-bot/python-uv-base:latest
+```
+
+ビルド内部では `/etc/apt/peppy-ubuntu-mirrors.txt` に選択されたソースが記録され、ビルドログにも選択内容が表示されます。
+
+```text
+apt_snapshot.sh: apt reads the Ubuntu snapshot https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/, and package files from the regular Ubuntu mirror http://archive.ubuntu.com/ubuntu/ first
+```
+
+`apptainer.def` で追加したサードパーティリポジトリ（PPAやベンダーリポジトリなど）およびPeppy以外のベースイメージは、Ubuntuスナップショットではなくそれぞれ自身の設定済みミラーを使用します。
+
+### ベースイメージの変更 [#changing-the-base-image]
+
+別のベースイメージを使うには `From` 行を変更します。
+
+```apptainer
+Bootstrap: docker
+From: nvidia/cuda:12.4.0-devel-ubuntu24.04
+```
+
+### ビルド高速化のための事前ビルド済みベースイメージ利用 [#using-a-pre-built-base-image-for-faster-builds]
+
+`peppy node add` を実行するたびに `%post` セクション全体がゼロから実行され、システムパッケージやツールチェーンのインストール、依存関係のコンパイルが毎回走ります。重い依存関係を持つノードではこれに時間がかかります。
+
+時間のかかる手順をカスタムDockerイメージに焼き込んでベースイメージとして使えば、ビルドを高速化できます。コストがかかるのは最初のビルド1回だけで、以降の `node add` はキャッシュ済みイメージから開始し、アプリケーションコードのみを再ビルドします。
+
+1. ノードに必要な依存関係を含めた **`Dockerfile` を作成** します。
+
+   <Tabs>
+     <TabItem label="Python">
+       ```dockerfile title="Dockerfile"
+       FROM ubuntu:24.04
+
+       RUN set -eux \
+           && export DEBIAN_FRONTEND=noninteractive \
+           && apt-get update \
+           && apt-get install -y --no-install-recommends \
+               ca-certificates curl python3 python3-venv \
+           && rm -rf /var/lib/apt/lists/* \
+           && curl -LsSf https://astral.sh/uv/install.sh | sh
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```dockerfile title="Dockerfile"
+       FROM ubuntu:24.04
+
+       RUN set -eux \
+           && export DEBIAN_FRONTEND=noninteractive \
+           && apt-get update \
+           && apt-get install -y --no-install-recommends \
+               ca-certificates curl build-essential pkg-config \
+           && rm -rf /var/lib/apt/lists/* \
+           && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       ```
+     </TabItem>
+   </Tabs>
+
+2. ビルドマシンから到達可能なレジストリへ **イメージをビルドしてプッシュ** します。
+
+    ```sh
+    docker build -t my-registry/my_node-base:latest .
+    docker push my-registry/my_node-base:latest
+    ```
+
+3. **`apptainer.def` の参照先** を新しいイメージへ変更し、すでに焼き込んだ手順を削除します。
+
+   <Tabs>
+     <TabItem label="Python">
+       ```apptainer title="apptainer.def"
+       Bootstrap: docker
+       From: my-registry/my_node-base:latest
+
+       %labels
+           Name my_node
+           Version v1
+
+       %environment
+           export PATH="/root/.local/bin:/opt/my_node/.venv/bin:$PATH"
+
+       %files
+           . /opt/my_node
+
+       %post
+           set -eux
+           cd /opt/my_node
+           uv sync --no-editable
+
+       %runscript
+           cd /opt/my_node
+           exec ./.venv/bin/python -m my_node
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```apptainer title="apptainer.def"
+       Bootstrap: docker
+       From: my-registry/my_node-base:latest
+
+       %labels
+           Name my_node
+           Version v1
+
+       %environment
+           export PATH="/root/.cargo/bin:$PATH"
+
+       %files
+           . /opt/my_node
+
+       %post
+           set -eux
+           cd /opt/my_node
+           cargo build --release
+
+       %runscript
+           cd /opt/my_node
+           exec ./target/release/my_node
+       ```
+     </TabItem>
+   </Tabs>
+
+これで `peppy node add` はアプリケーション固有のビルド手順だけを実行するようになり、パッケージインストールとツールチェーン構築はベースイメージ側で完了済みになります。
+
+:::tip
+複数のノードが同じシステム依存関係を共有している場合は、1つのベースイメージを全ノードで共有できます。依存関係が変わったらベースイメージを更新し、ビルドの再現性を保つためにバージョンタグを付けてください。
+:::
+
+### プライベートレジストリからのプル [#pulling-from-a-private-registry]
+
+Linuxでは、ビルドはApptainerと同じファイルからレジストリ認証情報を読み込みます。優先順位は `$APPTAINER_AUTH_FILE`（設定時）、次に `~/.apptainer/docker-config.json`（`apptainer registry login` が作成、存在時）、最後に `~/.docker/config.json`（`docker login` が作成）です。ビルド前にいずれかのツールでベースイメージがあるレジストリへログインしてください。
+
+Peppyは、Dockerのブラウザログインが追加する `https://index.docker.io/v1/access-token` および `https://index.docker.io/v1/refresh-token` エントリを取り除いたコピーをApptainerに渡します。これらはレジストリパスワードではなくDocker自身のセッショントークンであり、取り除かないとApptainerがDocker Hubの認証情報の代わりにランダムにこれらを使ってしまうためです。Peppyは毎ビルド前にこのコピーを作成するため、新たに `docker login` してもデーモンを再起動せずに次回ビルドへ反映されます。ファイルを読み取れない場合やパースできない場合、ビルドはファイル名を示して失敗します。
+
+macOSではビルドがLimaゲスト内で実行されるため、ゲストユーザーのホームディレクトリにある認証情報ファイルが使用されます。
+
+### 環境変数の追加 [#adding-environment-variables]
+
+実行時に参照したい環境変数は `%environment` セクションに追加します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```apptainer
+    %environment
+        export PATH="/opt/my_node/.venv/bin:$PATH"
+        export PYTHONUNBUFFERED=1
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```apptainer
+    %environment
+        export PATH="/root/.cargo/bin:$PATH"
+        export RUST_LOG=info
+    ```
+  </TabItem>
+</Tabs>

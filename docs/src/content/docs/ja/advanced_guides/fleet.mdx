@@ -1,0 +1,120 @@
+---
+title: ロボットのリースと停止（halt）
+description: デーモンが robot_leases:v1 で提供するスタックのフリート、1つのクライアントに1台のロボットを動かす権利を与えるリース、動作チェック、停止（halt）、変更ストリームについて説明します
+sidebar:
+  order: 24
+---
+
+**フリート（fleet）** とは、スタックのコーディネーターデーモンが管理するロボットの集合です。起動に含まれる各 [コピー](/ja/guides/launch_files/#copies) が1台のロボットとして数えられます（スマート家電や治具などの制御可能なデバイスも含みます）。コピーに属さない単独のインスタンスはフリートに含まれません。
+
+コーディネーターデーモンは、組み込みの `robot_leases:v1` デーモンインターフェースを通じてフリート管理機能を提供します。
+
+- **フリート一覧**（`list`、`contract`）：実行中のロボット、そのインスタンス、およびピン留めされたコントラクトを検出します。
+- **リース**（`lease`、`take`、`release`、`offer`、`open`、`close`）：1つのクライアントにロボットを動かす排他的な権限を付与します。
+- **動作チェック**（`check_move`）：呼び出し元が動作コマンドを実行してよいかを検証します。
+- **停止（halt）**（`halt`、`clear_halt`）：すべてのリースを直ちに失効させ、スタック全体で動作呼び出しをブロックします。
+- **変更ストリーム**（`changes`）：フリートの状態遷移を順序付きでリアルタイムに配信します。
+
+| クライアント | `robot_leases:v1` の利用方法 |
+| --- | --- |
+| 組み込みMCPサーバー | `moves_robot` が付いたツールを呼び出す前に `check_move` を呼び出し、`changes` を監視して停止（halt）時に実行中のゴールをキャンセルします（[ロボットを動かすメンバー](/ja/advanced_guides/mcp/#members-that-move-a-robot)）。 |
+| `peppy node call` | MCPと同じチェックおよび停止追跡を、オペレーターに代わって直接実行します（[実行中インスタンスの呼び出し](/ja/advanced_guides/calling_instances/)）。 |
+| リース保持ノード（`depends_on.daemon`） | ランチャーのスコープ内で `lease`、`take`/`release`/`offer`/`open`/`close` を実行し、`changes` と `check_move` も利用します（[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)）。 |
+| ロボット自身のノード（コピー内のノード、たとえばバックボーン上の `depends_on.daemon`） | ロボットのマシン上でスコープなしに `changes` を購読し、各 `halt_start` と `halt_end` を読み取ります（[`daemon_scopes`](/ja/guides/launch_files/#daemon_scopes-optional)）。Peppy自体はロボットに何も強制せず、停止中にロボットがどう振る舞うかはノード側が決定します。コーディネーターとは別のマシン上では、ノードはそれを起動した時点のブートのコーディネーターデーモンに追従します。そのデーモンが再起動した後は、`peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE`（またはランチャーに列挙されたコピーの場合は `--place NAME@CORE_NODE`）でそのマシンのスタックを置き換えると再び追従できるようになります。 |
+| `peppy stack` CLI | コピーとリースの一覧表示、スタックの停止、停止の解除を行います（[コマンドライン](#the-command-line)）。 |
+
+:::caution
+リースと停止（halt）は、複数のソフトウェアクライアントが同じロボットを奪い合うのを防ぐための **協調的な調整ツール** です。これらは安全システムでは **ありません**。安全性の確保は、引き続き物理的な非常停止ボタン（E-stop）や認証済みの安全レイヤーが担います。
+:::
+
+デーモンへの呼び出しはすべて呼び出し元によって暗号署名され、デーモンは検証済みの送信者IDに対してスコープとリース所有権を強制します（[デーモンへの呼び出しの送信者](/ja/advanced_guides/call_senders/)）。
+
+## ロボットを動かすメンバー [#members-that-move-a-robot]
+
+コントラクトは、ロボットを動かしたり物理デバイスの状態を変更したりするすべてのメンバーに `marks: ["moves_robot"]` のタグを付けます（[マーク](/ja/advanced_guides/contract_implementation/#marks)）。すべてのMCPサーバー、`peppy node call`、およびリース保持ノードは、このマークが付いたメンバーを呼び出す前に `check_move` を呼び出します。下流のスキルノードやドライバーノードは、呼び出し元がすでに確認済みであるため、自身でリースを再チェックしません。ロボット側のノードは `changes` から各停止イベントを読み取ります。
+
+`check_move` は `instance`（対象インスタンスID）または `robot`（直接ストリーミングするクライアント向けのロボット名）のいずれかを受け取ります。フリートを読み取る他のすべてのメンバーと同様、スコープなしでどの送信者からも呼び出すことができ、現在のフリートの `revision` とオプションの `refusal` を返します。
+
+| フリートの状態 | `check_move` の結果 |
+| --- | --- |
+| スタックが停止（halt）中 | `halted` で拒否されます（コピー外のインスタンスに対しても同様）。 |
+| コピー外のインスタンス | 許可されます。 |
+| ロボットのリースが `open` | どのクライアントにも許可されます。 |
+| 呼び出し元がロボットをリース中 | 許可されます。 |
+| 別のクライアントがロボットをリース中 | `leased` で拒否されます（保持者とリース名を含みます）。 |
+| ロボットにリースがない | 非リース保持者（MCP、CLI）には許可されます。アクティブなリース保持者には `not_leased` で拒否されます（先に `take` する必要があります）。 |
+
+## フリート一覧 [#the-fleet-listing]
+
+完全なフリート一覧を取得するには、`robot_leases:v1` の `list` サービスまたは `fleet.list` MCPツールを使用します。どちらも次のフィールドを返します。
+
+- **スタックのメタデータ**：`version`（Peppyのリリースタグまたは `unknown`）、`core_node`（コーディネーター）、`launcher`、`halted`、`halted_by`。
+- **`robots`**（名前順）：`name`、`option`、`core_node`、`kind`（全インスタンスがシミュレーションクロックを参照していれば `simulated`、そうでなければ `physical`）、`clock`、`software`（全マシン上のすべてのインスタンスプロセスが実行中なら `running`、そうでなければ `stopped`）、`robot_commander`（ランチャーの `role: "robot_commander"` マーク付き軸におけるそのコピーのオプション。リース外でロボットを駆動します。スタックが停止中の間はロボットのバックボーンがロボットを保持します）、`instances`（フラグメント `name`、ランタイム `instance` ID、`core_node`、`node`、`node_tag`）、および `contracts`（`name`、`tag`、`sha256`、`instances`）。
+- **`leases`**（ロボット順）：`robot`、`holder` + `holder_core_node`、`name`、`open`、オプションの `giver` + `giver_core_node`（`offer` で譲渡された場合）、およびオプションの `receiver` + `receiver_core_node`（保留中のオファーがある場合）。
+- **`options`、`documents`、`nodes`**：参加可能な `robot_membership` オプション／機能、ピン留めされたコントラクトドキュメント、およびマシンをまたぐ全起動ノードとコミット。
+
+`contract(name, tag, sha256)` はピン留めされた生のコントラクトJSON5ドキュメントを返します（不明な場合は `rejected` で拒否されます）。これにより、クライアントは [コーデックAPI](/ja/advanced_guides/codec_api/#parse-a-contract) を使ってスキーマや説明をパースできます。
+
+## リース [#leases]
+
+リースを保持できるのは、`robot_leases` スコープで `lease` が付与されたノードのみです（MCPサーバーとCLIはリースを保持しません）。
+
+- **`lease`（長時間実行アクション）**：`lease` ゴールを1つ確立すると、そのプロセスはアクティブなリース保持者になります（1プロセスにつき最大1つ。再起動したプロセスの新しいゴールは古いものを置き換えます）。フィードバックとして `offer`、`offer_end`、`lease_end`、`lease_back` の各イベントが、`robot`、`giver`、`cause` とともにストリーミングされます。
+- **`take(robot, name)`**：表示名 `name` で `robot` の排他リースを取得します。`leased`（自身にオファーされている場合を除く）、`precondition_failed`（アクティブな `lease` ゴールがない、またはロボットが削除処理中）、`rejected`（不明なロボット）、または `halted` で拒否されます。
+- **`release(robot)`**：自分のリースを解放します。`offer` によって受け取ったリースであれば、所有権は元の `giver` に自動的に返還されます。
+- **`offer(robots, receiver)`**：自分で取得したリースを別の起動インスタンスへオファーします（譲渡されたリースを再オファーすることはできません）。`receiver` が `take` を呼び出すと、所有権がアトミックに移転します。オファーは取得、解放、別の受信者への再オファー、またはどちらかの切断によって自動的に終了します。
+- **`open(robot)` / `close(robot)`**：リースを保持したまま、一時的にどのクライアントからでもそのロボットを動かせるようにします（`close` で排他性を復元します）。
+
+**リースのライフタイム：** リースは `release`、`halt`、プロセス終了、`lease` ゴール終了、新しい起動、または `peppy stack reset` で終了します（譲渡されたリースは、元の `giver` がまだ生存していれば `giver` に返還されます）。再起動してもリースは引き継がれません。一方で、ロボットがスタックから削除された場合でも、リース自体は解放されるまで存続します。
+
+**`join` と `remove` への影響：** リース中のロボット名で参加（join）することや、他のクライアントがリース中のロボットを削除（remove）することは `leased` で拒否されます（削除できるのは保持者、または譲渡されたリースの元の `giver` のみです）。リース保持者が `robot_membership:v1` 経由でロボットを参加させると、そのロボットは自動的にリースされます（また停止中は参加できません）。
+
+## 停止（halt） [#the-halt]
+
+`halt`（または `peppy stack halt`）は、スタック全体の協調動作を直ちに停止します。
+
+1. すべてのリースを失効させ（譲渡されたリースも `giver` には返還されません）、すべてのオファーをキャンセルします。
+2. 停止マーカーをデーモンのデータルートに永続化し、**デーモンの再起動後も維持** されるようにします（ディスク満杯などで書き込みに失敗した場合でも、メモリ上の停止は再起動まで適用され、呼び出し自体は `attempt_failed` を返します）。
+3. すべての新規リースをブロックし、`check_move` がすべての `moves_robot` 呼び出しを `halted` で拒否するようにします。
+4. すべてのMCPサーバー、`peppy node call`、およびリース保持者は、実行中の `moves_robot` ゴールを直ちにキャンセルし、動作コマンドの送信を停止します（テレオペレーションのストリーマーは位置を保持するために短い現在姿勢保持バーストを送信し、ロボット側の安全レイヤーへ引き継ぐ場合があります）。非動作ゴールおよび `lease`/`changes` ストリームは開いたまま維持されます。
+
+停止を解除するには `clear_halt`（または `peppy stack clear-halt`）を実行します。解除後、クライアントはリースを再取得する必要があります。
+
+## 変更ストリーム（changes） [#changes]
+
+`changes` は長時間実行アクションで、最初にフリート一覧全体（`change: "listing"`）を出力し、その後はフリートイベントごとに順序付きの更新（`join`、`removal`、`software_stop`、`software_start`、`lease_start`、`lease_end`、`lease_open`、`lease_close`、`offer_start`、`offer_end`、`holder_change`、`halt_start`、`halt_end`）を単調増加する **`revision`** とともに送信します。
+
+クライアントは `check_move` と `changes` の `revision` 番号を比較することで、ゴールの動作チェックよりも *新しい* リビジョンでの停止のみがそのゴールをキャンセルするようにします。
+
+すべての送信者は、スコープの有無にかかわらず `changes` を購読できます。1つのプロセスがフリートを追跡するゴールは1つだけです。同じプロセスが新しい `changes` ゴールを開始すると、直前のゴールはキャンセルされて終了します。これはプロセスの新しい `lease` ゴールが前のものを置き換える動作と同じです（[リース](#leases) を参照）。各ゴールはクライアントがキャンセルするか終了するまで継続します。
+
+## スコープと直接呼び出し [#scopes-and-raw-calls]
+
+デーモンは、各呼び出しの検証済み送信者に対してアクセス制御を適用します。
+
+- **CLI**：すべての `robot_leases:v1` メンバーおよびすべての生デーモンサービスへのスコープなしアクセス権を持ちます。
+- **読み取り（全送信者に開放）**：`list`、`contract`、`check_move`、`changes` はスコープの有無にかかわらずあらゆる呼び出し元（コピー内のノード、MCPサーバー、`peppy node run` で起動されたノードを含む）に応答します。そのため、すべての送信者が一覧全体（起動スコープが提供するオプションや機能のピン留めされたコントラクト `documents` を含む）を読み取れ、`contract` を通じてデーモンのスタック上のノードがピン留めしている各コントラクトドキュメントを取得できます。
+- **書き込み（スコープが必要）**：起動インスタンスが `lease`（`take`、`release`、`offer`、`open`、`close` を含む）、`halt`、`clear_halt` を呼び出せるのは、[`daemon_scopes`](/ja/advanced_guides/core_node_functions/#scoping-a-daemon-target) で許可されている範囲に限られます（リモートインスタンスは起動によってそこに配置された場合のみ）。コピーに属するインスタンスにはこれらのスコープは付与できません。
+- **ノードからの生の状態変更呼び出しは不可**：インスタンスはデーモンの生の状態変更アクション／サービス（launch、join、remove、build、run、reset、stop、repo編集）を呼び出せず、これらは `rejected` で拒否されます。ノードが引き続き利用できるのは、読み取り専用およびランタイム系サービス（clock、datastore、health、info、stack list、node info、instance documents、repo list）のみです。
+
+## フェデレーション [#federation]
+
+[フェデレーション](/ja/advanced_guides/federation/) された起動では、**コーディネーター** がフリート全体の `robot_leases:v1` と `robot_membership:v1` を提供します。
+
+- 各参加デーモンはインスタンスの起動・停止をコーディネーターへ報告し、自身に対する直接の `robot_leases:v1`/`robot_membership:v1` 呼び出しを `precondition_failed`（コーディネーター名を含む）で拒否します。
+- どのマシンで実行されているインスタンスのデーモンターゲットも、自動的にコーディネーターへバインドされます。
+- `peppy stack halt` と `peppy stack clear-halt` は、`--core-node` で参加マシンを指定した場合でもコーディネーターに到達します。`peppy node call` の動作チェックも同じコーディネーターを使用します。
+
+## コマンドライン [#the-command-line]
+
+| コマンド | 動作 |
+| --- | --- |
+| `peppy stack list [--json]` | 各コアノード上のノード、コピー、アクティブなリース、停止状態を表示します。 |
+| `peppy stack halt` | スタックを停止（halt）します。 |
+| `peppy stack clear-halt` | 停止を解除します。何も自動的には再起動しません。 |
+
+どのマシンからでも `peppy stack list` を実行すると、稼働中のすべてのコアノードを検査できます。停止中のコーディネーターまたは単独デーモンは、スタックの上部に **HALTED** を表示し、レポート末尾にもリマインダーを表示します。各アクティブリースは対応するコピーの下に表示されます。削除されたコピーに紐づくリースは別枠で表示されます。
+
+`peppy stack list --json` では、`core_nodes` の各エントリに `halted`、`halted_by`、`leases` が含まれます。コーディネーターがスタック全体に対するこれらのフィールドを提供します。単独デーモンは起動が走っていない場合でもこれらを報告します。各リースは [フリート一覧](#the-fleet-listing) と同じフィールドを持ちます。参加マシンでは3つのフィールドすべてが `null` になります。`--core-node` で参加マシンを指定すると、そのスライスのみが表示されます。リースの問い合わせに失敗した場合は3つのフィールドが `null` になり、`lease_error` に理由が入ります。その場合でもスタックグラフやその `error` は引き続き表示されます。どちらの問い合わせが失敗してもコマンドは非ゼロのステータスで終了します。
+
+`peppy node call`、`peppy stack join`、および `peppy stack remove` は、リースまたは停止によって操作が拒否された場合、終了コード `3` で終了します。

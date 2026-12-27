@@ -1,0 +1,891 @@
+---
+title: コントラクトの実装
+description: 再利用可能なメッセージコントラクトを宣言し、ノードがそれを明示的に実装することで、コンシューマーが起動時に任意の実装プロデューサーへバインドできるようにする方法
+sidebar:
+  order: 7
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Peppyノードは、自身の `peppy.json5` で `topics`、`services`、`actions` をネイティブに宣言する代わりに、独立して定義された **コントラクト（contract）** を実装することができます。コントラクトは独自の `peppy_schema: "contract/v1"` を持つ独立したドキュメントであり、トピック・サービス・アクションの集合を定義します。プロデューサーはコントラクトを実装し、コンシューマーはコントラクトに依存します。双方が `(name, tag)` でコントラクトを参照し、ランチャーが起動時に実装プロデューサーをコンシューマーへバインドします。
+
+コントラクト実装は、複数のノードが同じ機能を提供するときに使う抽象化です。たとえば、`realsense_d405` ドライバー、`zed_2i` ドライバー、`mujoco_depth_camera_sim` はすべて同じ `video_stream` トピックを公開します。コントラクトがなければ、すべてのコンシューマーがそれらのプロデューサー名のいずれかをハードコードしなければなりません。コントラクトを使えば、コンシューマーは `depth_camera:v1` コントラクトを要求するだけで済み、どの実機ドライバー（またはシミュレーター相当品）をそのスロットに入れるかはランチャーが決定します。コントラクト実装と他のノード接続手段との比較は、[通信パターンの選び方](/ja/advanced_guides/communication_patterns/) を参照してください。
+
+## 3つの構成要素 [#the-three-pieces]
+
+### 1. コントラクトドキュメント [#1-the-contract-document]
+
+コントラクトは、Peppyがスキャンするリポジトリ配下の独立したファイルに置きます（[リポジトリ](/ja/advanced_guides/repositories/) を参照）。`peppy_schema: "contract/v1"` を使用し、ノードに書くのと同じ `topics` / `services` / `actions` の構造を宣言しますが、`interfaces` ブロック自体がコントラクトになるため `emits` / `consumes` の区別はありません。
+
+```json5
+// depth_camera/peppy.json5 (inside a registered repo)
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "depth_camera",
+    tag: "v1",
+    description: ["A depth camera: a stream of its frames, and a service that gives the settings of that stream."],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "video_stream",
+        description: "Each picture of the camera, with its size and its encoding.",
+        qos_profile: "sensor_data",
+        message_format: {
+          header: { $type: "object", frame: "string", timestamp: "time", capture_index: "u32" },
+          encoding: "string",
+          width: "u32",
+          height: "u32",
+          data: { $type: "array", $items: "u8", $description: "The pixels of the picture, row by row, in its encoding." },
+        },
+      },
+    ],
+    services: [
+      {
+        name: "video_stream_info",
+        description: "The size, the frame rate and the encoding of the stream.",
+        response_message_format: {
+          width: "u32",
+          height: "u32",
+          frames_per_second: "u8",
+          encoding: "string",
+        },
+      },
+    ],
+  },
+}
+```
+
+#### 失敗種別（failure kinds） [#failure-kinds]
+
+サービスのエラー応答および拒否・失敗したアクションゴールは、常に閉じた集合から選ばれる型付きの **失敗種別（failure kind）** を返します。すべてのプロバイダーはPeppy組み込みの次の5種類を返せます。
+
+| `failure_kind` | 意味 |
+| --- | --- |
+| `attempt_failed` | 実行が結果の生成に失敗しました。 |
+| `timeout` | プロバイダーの内部タイムアウトが経過しました。 |
+| `precondition_failed` | 必要な前提条件が満たされませんでした。 |
+| `resource_unavailable` | 対象のロボット、リム、またはホストが存在しません。 |
+| `rejected` | その他の理由によりリクエストまたはゴールが拒否されました。 |
+
+コントラクトは、トップレベルの `failure_kinds` マップ（名前 → 説明）でドメイン固有の失敗種別を追加し、各サービスまたはアクションの `failure_kinds` リストから参照できます。
+
+```json5
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "limb_motion", tag: "v1", description: ["The motions of the arms and the grippers of a robot."] },
+  failure_kinds: {
+    unreachable: "No plan to the target",
+    leader_streaming: "A leader streams a limb of the goal",
+  },
+  interfaces: {
+    actions: [
+      { name: "move_arm", /* ... */ failure_kinds: ["unreachable", "leader_streaming"] },
+      { name: "move_gripper", /* ... */ failure_kinds: ["leader_streaming"] },
+    ],
+  },
+}
+```
+
+ルール：
+
+- 種別名は1〜64文字のASCII小文字・数字・`_` で英字始まりとし、Peppyの組み込み種別と重複させることはできません。
+- すべての説明は空でない必要があり、リストに記載されたすべての種別は `failure_kinds` に宣言されている必要があり（重複不可）、宣言されたすべての種別は少なくとも1つのメンバーで使用されている必要があります。
+- コード生成はメンバーごとに `FailureKind` 列挙型と `Failure` 型を生成します。未宣言の種別はプロバイダー、クライアント、および [MCPサーバー](/ja/advanced_guides/mcp/) によって拒否されます。[ゴールの終了方法](/ja/advanced_guides/actions/#how-a-goal-ends) および [エラー応答](/ja/advanced_guides/services/#error-replies) を参照してください。
+
+#### マーク（marks） [#marks]
+
+コントラクトは `marks` リストを使って任意のトピック、サービス、アクションに意味的なタグを付与できます。Peppyは1つの組み込みマーク **`moves_robot`** に特別な振る舞いを割り当てており、ロボットを動かしたり（グリッパーを含む）物理デバイスの状態を変更したりする可能性のあるすべてのメンバーに付与します。動作を止めるだけのメンバー（robot_stopの `stop` など）や動作可否をチェックするだけのメンバー（`check_arm_move` など）には付けません。
+
+```json5
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "limb_motion", tag: "v1", description: ["The motions of the arms and the grippers of a robot."] },
+  interfaces: {
+    actions: [
+      { name: "move_arm", marks: ["moves_robot"], /* ... */ },
+    ],
+    services: [
+      { name: "check_arm_move", /* ... */ },
+    ],
+  },
+}
+```
+
+マーク名は `snake_case`（1〜64バイト、ASCII小文字・数字、各単語は英字始まり、単一の `_` 区切り）です。リストは空でなく重複がない必要があります。カスタムマークはそのまま保持され、[コーデックAPI](/ja/advanced_guides/codec_api/) 経由で参照できます。個々のメッセージフィールドにも `$marks` や `$enum` を宣言できます（[メッセージフォーマット](/ja/reference/message_format/#enum-modifier)）。
+
+#### 説明（descriptions） [#descriptions]
+
+すべてのコントラクトでは、`manifest.description`（段落のリストで、先頭が要約）と、すべてのトピック・サービス・アクションへの `description` が必須です。メッセージフィールドにも `$description` を含められます（[説明](/ja/reference/concepts/#descriptions)）。
+
+これらの説明は [コーデックAPI](/ja/advanced_guides/codec_api/#parse-a-contract)、`peppy repo show`、[`peppy node describe`](/ja/advanced_guides/calling_instances/#peppy-node-describe)、および [MCPサーバー](/ja/advanced_guides/mcp/#the-published-schemas) によって公開されます。JSON5のコメントはすべてのツールで無視されます。
+
+`peppy repo refresh` を実行すると、コントラクトはファイル名にかかわらず `name:tag` でキャッシュされます（`peppy_schema: "contract/v1"` で識別されます）。`peppy repo show <name>:<tag>` を実行すると、そのコントラクトを実装または消費しているすべてのノードが一覧表示されます（[クエリに一致する要素の表示](/ja/advanced_guides/repositories/#show-what-a-query-matches)）。
+
+### 2. コントラクトを実装するプロデューサー [#2-a-producer-that-implements-the-contract]
+
+プロデューサーノードは `manifest.implements` でコントラクトの実装を宣言します。各エントリで `(name, tag)` によりコントラクトを指定し、そのスロット用の `link_id` を定義します。そしてプロデューサーは、コントラクトの **すべて** のメンバーを、その `link_id` を参照するコントラクト裏付けの明示的なエントリとして `interfaces` セクションに列挙します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // realsense_d405/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "realsense_d405",
+        tag: "v1",
+        description: ["The driver of an Intel RealSense D405 depth camera. It needs a D405 on a USB port of its machine."],
+        implements: [
+          { name: "depth_camera", tag: "v1", link_id: "cam" },
+        ],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            { link_id: "cam", name: "video_stream" },
+          ],
+        },
+        services: {
+          exposes: [
+            { link_id: "cam", name: "video_stream_info" },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "realsense_d405"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // realsense_d405/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "realsense_d405",
+        tag: "v1",
+        description: ["The driver of an Intel RealSense D405 depth camera. It needs a D405 on a USB port of its machine."],
+        implements: [
+          { name: "depth_camera", tag: "v1", link_id: "cam" },
+        ],
+      },
+      interfaces: {
+        topics: {
+          emits: [
+            { link_id: "cam", name: "video_stream" },
+          ],
+        },
+        services: {
+          exposes: [
+            { link_id: "cam", name: "video_stream_info" },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/realsense_d405"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+コントラクト裏付けのエントリは `{link_id, name}` に加え、[後述](#refining-the-contracts-generic-arrays) の任意の `refine` ブロック、さらに `topics.emits` では任意の `rate_hz`（このノードがトピックをパブリッシュする [レート](/ja/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) であり、コントラクト側のレートを上書きします）を持てます。説明、データ形状、QoS、[保持（retention）](/ja/advanced_guides/topics/#retaining-the-latest-value) は常にコントラクトドキュメントから取得され、マニフェストからは取得されません。コントラクト裏付けのエントリに `description`、`message_format`、`qos_profile`、`retention`、あるいはサービス／アクションのペイロードフィールドをインライン記述するとパース時に拒否されます。`name` はコントラクトが宣言するメンバーとバイト単位で一致する厳密なセレクターです。
+
+プロデューサーノードの名前は `depth_camera` ではなく `realsense_d405` です。この2つの名前に結び付きはありません。`realsense_d405` を有効な `depth_camera` たらしめているのは明示的な `implements` 宣言だけです。`peppy node sync` を実行すると、ネイティブに形状を宣言したノードと同じ `video_stream` と `video_stream_info` モジュールが生成されますが、コントラクト名やタグではなく `implements` スロットの `link_id` 配下（`emitted_topics/cam/video_stream`）に配置されます。
+
+#### 完全な網羅が必須 [#full-coverage-is-mandatory]
+
+あるスロットを参照するコントラクト裏付けエントリの集合は、そのコントラクトのすべてのメンバーを過不足なく厳密に1回ずつ網羅する必要があります。部分的な実装は `node add` / `node sync` の時点で拒否され、壊れたスロットごとに欠落・未知・重複・種別不一致のすべてをまとめた1つの差分が出力されます。
+
+```
+contract `uvc_camera:v1` (implements slot `cam`) is not fully implemented: every
+contract member needs exactly one contract-backed entry in `interfaces`
+referencing link_id `cam`; missing: [video_stream_info (service), set_contrast (service)]
+```
+
+これこそが明示的エントリ設計の目的です。ノードの `peppy.json5` を見ればそのノードが実際に何を発行・公開しているかが分かり、デーモンがその一覧の完全性を保証します。
+
+#### `link_id` のルール [#link_id-rules]
+
+`implements` の `link_id` は `depends_on.{nodes,contracts,daemon,pairings,pairing_observers}` の `link_id` と1つのフラットな名前空間を共有しており、衝突はパース時に拒否されます。また方向も厳密に区別されます。
+
+- `services.exposes` と `actions.exposes` は `manifest.implements` スロットのみを参照できます。
+- `topics.emits` は `manifest.implements` スロットまたは `depends_on.pairings` スロットを参照できます（[ペアリング](/ja/advanced_guides/pairing/) のロールはドキュメントのトピックを消費するだけでなく発行もするため）。
+- `services.consumes` と `actions.consumes` は `depends_on.{nodes,contracts}` スロットのみを参照できます（ペアリングドキュメントはトピックのみを宣言するため、消費対象のサービスやアクションは存在しません）。
+- `topics.consumes` は上記に加え、相手ロールが発行するトピックを指定して `depends_on.pairings` スロットを、また監視対象ロールが発行するトピックを指定して `depends_on.pairing_observers` スロットを参照できます。
+
+`implements` の `link_id` には、コントラクト名をそのまま繰り返すのではなく、コンシューマー側と揃えて意味を表す短い名前（`cam`、`collision`、`hw_ready`、`moves` など）を付けてください。
+
+1つのノードが複数のコントラクト（例：`depth_camera:v1` と `uvc_camera:v1`）を別々の `link_id` で実装することもでき、その場合はいずれかを要求するコンシューマースロットも満たします。同一のコントラクト `(name, tag)` を1つのノードが実装できるのは最大1回までです。1つの機能を複数インスタンスで提供する用途は `implements` の重複ではなくノードインスタンスや [ペアリング](/ja/advanced_guides/pairing/) の役割です。一方、1つのノードが同じコントラクトを実装 *しつつ* 別の `link_id` でそのコントラクトに依存すること（リレー構成）は可能です。
+
+同一プロデューサー上でネイティブエントリとコントラクト裏付けエントリが同じ名前を共有することもできます。両者は生成モジュール、スキーマキー、ワイヤキーのすべてで別名前空間に分離されます。
+
+#### コントラクトの汎用配列を絞り込む（refine） [#refining-the-contracts-generic-arrays]
+
+配列の長さがインターフェース固有ではなく実装デバイスの性質に依存する場合、コントラクトではその配列を汎用の可変長として宣言します。たとえば `limb_motion` コントラクトは、すべてのアームの関節数を決め打ちできないため、「アームの関節ごとに1要素」として `joint_positions: { $type: "array", $items: "f64" }` を宣言します。特定のアームを駆動するノードは自身の関節数を知っているため、エントリ上の `refine` ブロックでそれを明示します。
+
+```json5
+actions: {
+  exposes: [
+    {
+      link_id: "moves",
+      name: "move_arm_joints",
+      // This arm has seven joints: pin the contract's generic joint vectors.
+      refine: {
+        goal_service: { request_message_format: { joint_positions: { $length: 7 } } },
+        result_service: { response_message_format: { final_joint_positions: { $length: 7 } } },
+      },
+    },
+  ],
+},
+```
+
+このブロックはメンバーの構造を対象配列までなぞり、末端に `{ $length: N }` を置きます。トピックエントリは `message_format` を、サービスエントリは `request_message_format` および／または `response_message_format` を、アクションエントリは `goal_service`、`feedback_topic`、および／または `result_service` を絞り込めます。ネストされたオブジェクトはフィールド名で、オブジェクト配列は `$items` でたどります。
+
+```json5
+refine: {
+  message_format: {
+    arm: { joint_positions: { $length: 7 } },
+    fingers: { $items: { joint_positions: { $length: 3 } } },
+  },
+},
+```
+
+生成されるコードはコントラクトの形状にその長さ指定だけを加えたものになります。Rustでは `Vec<f64>` の代わりに `[f64; 7]`、Pythonでは長さチェック付きの `list[float]` となり、ネイティブの `$length: 7` とまったく同じコードが生成されます。コンシューマー側はコントラクトの記述そのままからコード生成を続け、汎用的なまま保たれます。固定長配列と可変長配列は同一のワイヤエンコーディングを共有するため両者は相互運用でき、`$length` は絞り込んだノード側の型固定と長さチェックの追加だけを行います。ピン留めされた長さに合わない配列を持つゴールは、他のデコード失敗ゴールと同様にノード自身のゴールハンドラーが呼ばれる前に生成済みアクションサーバーによって拒否されます（[ゴールの処理](/ja/advanced_guides/actions/#handling-goals) を参照）。絞り込みは外部には見えず、MCP公開スキーマ、`stack benchmark`、起動時バインディング検証はいずれもコントラクトドキュメントを参照します。
+
+`refine` ブロックに書ける内容は、`node add` / `node sync` でコントラクトが解決される際に検証され、1エントリ内のすべての問題がまとめて報告されます。
+
+- ピン留めするすべてのパスはコントラクトが宣言する配列を指している必要があり、かつその配列が汎用（可変長）である必要があります。コントラクト側ですでに長さが固定されている配列は、長さが一致していても拒否されます（その長さの正本はコントラクトであるため）。
+- 配列の要素はスカラー型である必要があります（ネイティブの `$length` と同じルール）。`string`、`bytes`、`time`、オブジェクト要素はピン留めできません。
+- `$items` はオブジェクトの配列に対してのみ、ネストされたフィールド名はオブジェクトに対してのみ適用できます。
+
+```
+entry `move_arm_joints` (link_id `moves`) refines contract `limb_motion:v1` in ways the document
+does not admit: `goal_service.request_message_format.arm_id`: `$length` and `$items` apply to
+arrays, but the document declares a `u8`; `result_service.response_message_format.position`:
+the document already fixes the length at 3
+```
+
+スロットの網羅性エラーがある場合はそちらが先に報告され、スロットに正しいメンバーが揃った段階で絞り込みが検証されます。ブロック自身の構文（末端が厳密に `$length` のみであること、空ブロックでないこと、内部に `$type` などの形状修飾子がないこと）はパース時に検証され、ネイティブエントリに対する `refine` もパース時に拒否されます（ネイティブエントリは自身の形状を所有しているため、自分の `message_format` 内で `$length` を直接指定します）。
+
+絞り込みはコンシューマー側でも同じように機能します。バインド先のデバイスを把握しているコンシューマーでは、`topics.consumes`、`services.consumes`、`actions.consumes` 内の `depends_on.contracts` エントリに同じ `refine` ブロックを付けられます。一方、`depends_on.nodes` エントリには付けられません（ノード依存はプロデューサーのネイティブ形状をそのまま受け取るため）。ペアリング裏付けエントリも同様にペアリングドキュメントのトピックを絞り込めます（[ペアリングの汎用配列の絞り込み](/ja/advanced_guides/pairing/#refining-the-pairings-generic-arrays) を参照）。
+
+### 3. コントラクトに依存するコンシューマー [#3-a-consumer-that-depends-on-the-contract]
+
+コンシューマーは `depends_on.nodes` ではなく `manifest.depends_on.contracts` を通じてコントラクトを参照します。各コントラクト依存には（ノード依存とまったく同様に）`link_id` を付けますが、`(name, tag)` には具体的なプロデューサーではなくコントラクトを指定します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes a video from the frames of one depth camera. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "rear_camera" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              name: "video_stream",
+              link_id: "rear_camera",
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes a video from the frames of one depth camera. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "rear_camera" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            {
+              name: "video_stream",
+              link_id: "rear_camera",
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+コンシューマーがプロデューサーノードの名前を記述することはありません。コンシューマーはコントラクトだけを指定し、ランチャーが両者の結び付けを行います。
+
+#### ノード依存はネイティブインターフェースのみを公開する [#node-dependencies-expose-native-interfaces-only]
+
+`link_id` が `depends_on.nodes` スロットを指す消費エントリは、プロデューサーの **ネイティブ**（`link_id` なし）エントリに対してのみ解決されます。コントラクト裏付けのインターフェースを消費できるのは `depends_on.contracts` スロット経由のみです。この2つの名前空間は決して重ならないため、優先順位ルールを覚える必要はありません。プロデューサーがコントラクト裏付けでのみ提供している名前をノード依存で消費しようとすると、代わりに宣言すべきコントラクト依存を示すエラーで失敗します。これにより、ノード依存の消費は常にノードアドレス指定、コントラクト依存の消費は常にコントラクトアドレス指定となり、ワイヤ上のアドレッシングが曖昧になりません。
+
+## 実装プロデューサーのバインド [#binding-an-implementing-producer]
+
+バインディング時の適合条件はシンプルです。*プロデューサーの `manifest.implements` にスロットの `(name, tag)` が含まれていれば、そのプロデューサーはコントラクトスロットを満たします。* プロデューサー自身のノード名は関係ありません。`depth_camera:v1` を実装する `zed_2i:v1` ノードは、同じく実装する `realsense_d405:v1` ノードとまったく同様に `depth_camera:v1` スロットに対して有効です。
+
+また、両インスタンスは同じクロックを参照している必要があります。プロデューサーとコンシューマーが異なる [クロックドメイン](/ja/advanced_guides/system_clock/#clock-domains) に解決されるバインディングは、伝送されるタイムスタンプが相手側で意味を成さないため、何も起動する前に拒否されます。
+
+### コントラクトスロットのバインド [#binding-a-contract-slot]
+
+コントラクトスロットは `--link link_id@producer_instance_id`（またはランチャーの `links:` エントリ）を使って、要求されたコントラクトを実装するノードのインスタンスにバインドします。
+
+```json5
+// peppy_launcher.json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["A RealSense D405 camera and a video reconstruction of its frames. It needs a D405 on a USB port."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [{ instance_id: "depth_cam_inst1" }],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [{
+        instance_id: "video_rec_1",
+        links: { rear_camera: "depth_cam_inst1" },
+      }],
+    },
+  ],
+}
+```
+
+同じ例をコマンドラインから実行し、プロデューサーとコンシューマーを起動する場合は次のようになります。
+
+```sh
+peppy node run --instance-id depth_cam_inst1 realsense_d405:v1
+peppy node run --instance-id=video_rec_1 --link rear_camera@depth_cam_inst1 video_reconstruction:v1
+```
+
+仮に `depth_cam_inst1` が `implements` を持たないノードのインスタンスだった場合、ランチャーは期待するコントラクトとプロデューサーの実際の `(name, tag)` を示した `BindingContractNotImplemented` エラーでバインディングを拒否します。プロデューサー自身のノード名がコントラクト名と一致していても救済は **されません**。`depth_camera:v1` という名前のノードであっても `implements: [{ depth_camera, v1, link_id }]` を宣言していなければ、他の未実装ノードと同じように扱われます。
+
+### 実装プロデューサーごとに1スロット [#one-slot-per-implementing-producer]
+
+1つのスロットにいくつ実装プロデューサーをバインドできるかは、宣言された [カーディナリティ（cardinality）](/ja/advanced_guides/topics/#dependency-cardinality) で決まります。デフォルトは厳密に1つ、`zero_or_one` は最大1つ、`one_or_more` / `zero_or_more` はアプリケーションが選択する集合です。複数の実装プロデューサーから読み取るコンシューマーは、プロデューサーごとに1つずつコントラクトスロットを宣言する（コード上でそれぞれ異なる役割を与える）ことも、複数カーディナリティの1スロットに集合全体をバインドして単一のAPIで扱うこともできます。どちらの方法でも、メンバー構成をアプリケーション側で制御する多対一の消費（テレメトリ、監視、起動時に選んだプロデューサー群からのデータ受信など）にコントラクトスロットが自然に適合します。宣言されたすべての `one` / `one_or_more` スロットはバインド必須であり、`zero_or_one` スロットはバインドするか vacant（空）を宣言する必要があり、未充足のままの起動は拒否されます。（特定の2インスタンス間の排他的な1対1の双方向関係には、代わりに [ペアリング](/ja/advanced_guides/pairing/) を使用してください。）
+
+```json5
+manifest: {
+  depends_on: {
+    contracts: [
+      { name: "depth_camera", tag: "v1", link_id: "left_cam" },
+      { name: "depth_camera", tag: "v1", link_id: "right_cam" },
+      { name: "depth_camera", tag: "v1", link_id: "overhead_cam" },
+    ],
+  },
+}
+```
+
+各バインディングキーはスロットの `link_id` を直接指定し、バインドされるすべてのプロデューサーがそのコントラクトを実装している必要があります。ノード依存と同じルーティングルールが適用されます（[バインディングとルーティング](/ja/advanced_guides/topics/#bindings-and-routing) を参照）。
+
+#### 同一ノードIDの複数プロデューサーインスタンス [#multiple-producer-instances-under-the-same-node-identity]
+
+よくあるケースとして、同じ実装ノードの複数インスタンス（たとえば1台のロボットに接続された3台の `realsense_d405:v1` カメラ）があります。カメラごとに独立したスロットを用意し、コンシューマーはカメラごとに1つのコントラクト依存を宣言して、そのスロットの `link_id` 経由で各カメラのトピックを消費します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes one video from the frames of three depth cameras: front, back left and back right. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "front" },
+            { name: "depth_camera", tag: "v1", link_id: "back_left" },
+            { name: "depth_camera", tag: "v1", link_id: "back_right" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            { name: "video_stream", link_id: "front" },
+            { name: "video_stream", link_id: "back_left" },
+            { name: "video_stream", link_id: "back_right" },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // video_reconstruction/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "video_reconstruction",
+        tag: "v1",
+        description: ["A node that makes one video from the frames of three depth cameras: front, back left and back right. It needs no device."],
+        depends_on: {
+          contracts: [
+            { name: "depth_camera", tag: "v1", link_id: "front" },
+            { name: "depth_camera", tag: "v1", link_id: "back_left" },
+            { name: "depth_camera", tag: "v1", link_id: "back_right" },
+          ],
+        },
+      },
+      interfaces: {
+        topics: {
+          consumes: [
+            { name: "video_stream", link_id: "front" },
+            { name: "video_stream", link_id: "back_left" },
+            { name: "video_stream", link_id: "back_right" },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/video_reconstruction"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+続いて、ランチャーが各スロットをそれぞれのプロデューサーインスタンスへバインドします。
+
+```json5
+// peppy_launcher.json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["Three RealSense D405 cameras, front, back left and back right, and one video reconstruction of their frames. It needs the three cameras."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [
+        { instance_id: "rs_front" },
+        { instance_id: "rs_back_left" },
+        { instance_id: "rs_back_right" },
+      ],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [
+        {
+          instance_id: "recon_1",
+          links: {
+            front: "rs_front",
+            back_left: "rs_back_left",
+            back_right: "rs_back_right",
+          },
+        },
+      ],
+    },
+  ],
+}
+```
+
+3つのバインディングが3つのスロットにデータを供給し、コンシューマーは `front`、`back_left`、`back_right` スロット配下に生成された `video_stream` モジュール経由で各ストリームを受け取ります。スロットに割り当てずに起動した4台目のカメラはどのコンシューマーにも届きません（バインドされたプロデューサーだけがスロットへ供給します）。
+
+コンシューマー内部では、すべての消費トピックAPIがメッセージペイロードと一緒に **プロデューサーの完全な `(core_node, instance_id)` 識別子** を返します。コンシューマーはランチャー側のインスタンスIDをハードコードせず、返された識別子を実行時のキーとしてプロデューサーごとの状態（最新フレーム、フレーム数、最終受信時刻など）を保持し、スロットを1つの集約結果へ統合します。これにより、ランチャーがスロットの接続先を別の実装インスタンスへ差し替えてもコンシューマーのコードを変更する必要がありません。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppylib import ProducerRef
+    from peppygen.consumed_topics.front import video_stream as front_video_stream
+    from peppygen.consumed_topics.back_left import video_stream as back_left_video_stream
+    from peppygen.consumed_topics.back_right import video_stream as back_right_video_stream
+
+    frames_by_producer: dict[ProducerRef, Frame] = {}
+
+    async def pump(subscription):
+        async for producer, frame in subscription:
+            # Key by the returned ProducerRef (its full core_node/instance_id
+            # identity); do not compare against a hard-coded name.
+            frames_by_producer[producer] = frame
+            reconstruct(frames_by_producer)
+
+    await asyncio.gather(
+        pump(await front_video_stream.subscribe(node_runner)),
+        pump(await back_left_video_stream.subscribe(node_runner)),
+        pump(await back_right_video_stream.subscribe(node_runner)),
+    )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use peppygen::consumed_topics::{
+        front::video_stream as front_video_stream,
+        back_left::video_stream as back_left_video_stream,
+        back_right::video_stream as back_right_video_stream,
+    };
+    use peppylib::messaging::ProducerRef;
+    use std::collections::HashMap;
+
+    let mut frames_by_producer: HashMap<ProducerRef, Frame> = HashMap::new();
+
+    let mut front = front_video_stream::subscribe(&node_runner).await?;
+    let mut back_left = back_left_video_stream::subscribe(&node_runner).await?;
+    let mut back_right = back_right_video_stream::subscribe(&node_runner).await?;
+
+    loop {
+        let next = tokio::select! {
+            next = front.next() => next?,
+            next = back_left.next() => next?,
+            next = back_right.next() => next?,
+        };
+        let Some((producer, frame)) = next else { break };
+        // Key by the returned producer identity; do not compare against a
+        // hard-coded name.
+        frames_by_producer.insert(producer, frame);
+        reconstruct(&frames_by_producer);
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+各プロデューサーが `depth_camera:v1` を実装している限り、異なる種類のノードが混在していてもまったく同じ仕組みが使えます。適合条件はノードIDではなく `implements` 宣言であるため、ランチャーは `front` を `realsense_d405:v1` インスタンスに、`back_left` を `zed_2i:v1` インスタンスにバインドできます。各メッセージに付随する `(core_node, instance_id)` 識別子は、どのノード実装から届いたかにかかわらず正確なプロデューサーを一意に特定します。
+
+## sha256ピン留め [#sha256-pinning]
+
+プロデューサー・コンシューマー双方は、必要に応じて `sha256` で特定リビジョンのコントラクトをピン留めできます。
+
+```json5
+// consumer side
+depends_on: {
+  contracts: [{ name: "depth_camera", tag: "v1", sha256: "aaaa…", link_id: "rear_camera" }],
+}
+
+// producer side
+manifest: {
+  implements: [{ name: "depth_camera", tag: "v1", sha256: "aaaa…", link_id: "cam" }],
+}
+```
+
+双方はキャッシュ解決時に、自身がピン留めした `sha256` をディスク上のコントラクトドキュメントと独立に照合します。ピン留めされたコントラクトリビジョンがキャッシュにないノードは起動を拒否されます。両側同士でピンの有無を突き合わせることはないため、キャッシュ上のコントラクトに `sha256` でピン留めするプロデューサーとピン留めしないコンシューマーも、それぞれ自身のチェックを通過する限り問題なくバインドできます。`peppy repo show <name>:<tag>` は公開ドキュメントのフィンガープリントと並べてすべての実装側・消費側のピンを表示するため、同期時に拒否されるピンを事前に確認できます。
+
+## 実例：マルチカメラ再構成 [#worked-example-multi-camera-reconstruction]
+
+ここまでの要素を組み合わせた典型的な構成は次のようになります。
+
+```
+┌─ depth_camera:v1 (contract)
+│   topics: [video_stream]
+│   services: [video_stream_info]
+│
+├─ realsense_d405:v1          (node)  implements: [{depth_camera, v1, link_id: cam}]
+├─ zed_2i:v1                  (node)  implements: [{depth_camera, v1, link_id: cam}]
+└─ mujoco_depth_camera_sim:v1 (node)  implements: [{depth_camera, v1, link_id: cam}]
+
+video_reconstruction:v1 (consumer)
+   depends_on.contracts: [
+     { depth_camera, v1, link_id: left_cam },
+     { depth_camera, v1, link_id: right_cam },
+     { depth_camera, v1, link_id: overhead_cam },
+   ]
+```
+
+ランチャーは、実装プロデューサーの任意の組み合わせを3つのスロットへ配線できます。
+
+```json5
+{
+  peppy_schema: "launcher/v1",
+  description: ["Two RealSense D405 cameras and a ZED 2i camera, and a video reconstruction of their frames. It needs the three cameras."],
+  deployments: [
+    {
+      source: { name: "realsense_d405:v1" },
+      instances: [
+        { instance_id: "rs_left" },
+        { instance_id: "rs_right" },
+      ],
+    },
+    {
+      source: { name: "zed_2i:v1" },
+      instances: [
+        { instance_id: "zed_overhead" },
+      ],
+    },
+    {
+      source: { name: "video_reconstruction:v1" },
+      instances: [
+        {
+          instance_id: "recon_1",
+          links: {
+            left_cam: "rs_left",
+            right_cam: "rs_right",
+            overhead_cam: "zed_overhead",
+          },
+        },
+      ],
+    },
+  ],
+}
+```
+
+各バインディングキーはスロットの `link_id` を指定し、ランチャーは各ターゲットが `depth_camera:v1` を実装していることを検証します（`rs_left` と `rs_right` は `realsense_d405:v1` プロデューサーノード経由で、`zed_overhead` は `zed_2i:v1` 経由で満たします）。問題になるのはノードIDではなく `implements` 宣言だけです。
+
+ランチャー上で `realsense_d405:v1` を `mujoco_depth_camera_sim:v1` に入れ替えても、どちらのプロデューサーも同じコントラクトを実装しておりバインディングがそのまま成立するため、コンシューマーノードの変更は一切不要です。
+
+スタック起動後は、コントラクト経由で解決された依存関係も直接依存と並んで各種ツールに表示されます。`peppy stack list` は **Dependencies** セクションに `(via depth_camera:v1 contract implementation)` の注釈付きでこれらを表示し、[`peppy stack benchmark`](/ja/advanced_guides/stack_benchmark/) は解決済みエッジ越しに消費される各トピック・サービス・アクションを計測し、[`peppy stack topics`](/ja/advanced_guides/stack_topics/) は各コントラクトトピックのレート・損失・配信レイテンシを表示します。`peppy stack benchmark` はコントラクト実装エッジを直接の `depends_on.nodes` エッジ（`→`）と区別するために太い矢印 `➔` で描画します（`peppy stack list` ではすべての依存エッジに `➔` が使われ、`(via ...)` 注釈によってコントラクト解決エッジが区別されます）。
+
+## 呼び出し元駆動の循環依存は拒否される [#caller-driven-cycles-are-rejected]
+
+コントラクト依存は意図的にノード依存グラフからは不可視になっており、それによって2つのノードが構造的な循環を作らずに互いのコントラクトに依存できるようになっています（[ペアリング](/ja/advanced_guides/pairing/) もこの性質に依拠しています）。**トピック** の場合、これは常に安全です。トピック依存は受動的（「パブリッシュされたものを受け取る」）であるため、2つのノードが実行時の順序依存なしに互いに受信し合えます。
+
+**サービスとアクションは異なります。** サービスまたはアクションのコントラクトを消費することは「プロバイダーを能動的に呼び出して応答を待つ」ことを意味します。2つのノードが互いに相手のサービス（またはアクション）を呼び出し合うと、どちらも相手が処理を進めるまで先へ進めなくなり、リクエスト／レスポンスのデッドロックが発生します。呼び出しをコントラクト経由にしても静的グラフから循環が隠れるだけで、デッドロック自体は消えません。そのためPeppyは、`manifest.implements` を通じて各コントラクト依存を実装プロバイダーへ解決して *呼び出し元駆動（caller-driven）* のエッジを別途再構築し、サービス／アクションの循環を検出した場合は拒否します。
+
+### 拒否される例 [#an-example-that-is-rejected]
+
+それぞれのノードが1つずつ提供する2つのサービスコントラクトを考えます。
+
+```json5
+// pose_service/peppy.json5 (contract)
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "pose_service", tag: "v1", description: ["The pose of a robot on its map."] },
+  interfaces: {
+    services: [
+      {
+        name: "current_pose",
+        description: "The current position and heading of the robot on the map.",
+        response_message_format: { x: "f64", y: "f64", theta: "f64" },
+      },
+    ],
+  },
+}
+
+// obstacle_service/peppy.json5 (contract)
+{
+  peppy_schema: "contract/v1",
+  manifest: { name: "obstacle_service", tag: "v1", description: ["The obstacles of a map."] },
+  interfaces: {
+    services: [
+      {
+        name: "nearest_obstacle",
+        description: "The distance and the bearing of the obstacle nearest to a point of the map.",
+        request_message_format: { x: "f64", y: "f64" },
+        response_message_format: { distance: "f64", bearing: "f64" },
+      },
+    ],
+  },
+}
+```
+
+`localizer` は `pose_service` を提供して `obstacle_service` を *呼び出し*、`mapper` は `obstacle_service` を提供して `pose_service` を *呼び出し* ます。各ノードは自身が提供するコントラクトを実装し、呼び出すサービスを `link_id` 経由で消費します。相互トピック配線とそっくりですが、消費される両方のリンクが **サービス** である点が異なります。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    // localizer/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "localizer",
+        tag: "v1",
+        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
+        implements: [
+          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
+        ],
+        depends_on: {
+          contracts: [
+            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "pose_out", name: "current_pose" },
+          ],
+          consumes: [
+            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "localizer"],
+      },
+    }
+
+    // mapper/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "mapper",
+        tag: "v1",
+        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
+        implements: [
+          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
+        ],
+        depends_on: {
+          contracts: [
+            { name: "pose_service", tag: "v1", link_id: "pose" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "obstacles_out", name: "nearest_obstacle" },
+          ],
+          consumes: [
+            { name: "current_pose", link_id: "pose" }, // calls localizer
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "mapper"],
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    // localizer/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "localizer",
+        tag: "v1",
+        description: ["A localizer: it gives the pose of the robot on the map, and asks the mapper for the nearest obstacle."],
+        implements: [
+          { name: "pose_service", tag: "v1", link_id: "pose_out" }, // provides current_pose
+        ],
+        depends_on: {
+          contracts: [
+            { name: "obstacle_service", tag: "v1", link_id: "obstacles" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "pose_out", name: "current_pose" },
+          ],
+          consumes: [
+            { name: "nearest_obstacle", link_id: "obstacles" }, // calls mapper
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/localizer"],
+      },
+    }
+
+    // mapper/peppy.json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "mapper",
+        tag: "v1",
+        description: ["A mapper: it gives the obstacle nearest to a point, and asks the localizer for the pose of the robot."],
+        implements: [
+          { name: "obstacle_service", tag: "v1", link_id: "obstacles_out" }, // provides nearest_obstacle
+        ],
+        depends_on: {
+          contracts: [
+            { name: "pose_service", tag: "v1", link_id: "pose" },
+          ],
+        },
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            { link_id: "obstacles_out", name: "nearest_obstacle" },
+          ],
+          consumes: [
+            { name: "current_pose", link_id: "pose" }, // calls localizer
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/mapper"],
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+2つの呼び出し元駆動エッジが循環を形成します。
+
+```
+localizer ── calls obstacle_service (nearest_obstacle) ──▶ mapper
+    ▲                                                        │
+    └────────── calls pose_service (current_pose) ◀──────────┘
+```
+
+2番目に追加された方のノードが、追加時に `ServiceActionContractCycle` エラーで拒否されます。問題のあるノードはコミット **されず**、スタックは変更されません。
+
+```
+service dependency cycle through contracts involving localizer:v1 -> mapper:v1 (closing dependency `obstacle_service:v1`). service request/response cycles deadlock and are not allowed; only topics may be bidirectional. If these providers are not actually cross-bound, pin the binding or split the contract.
+```
+
+この拒否は配線の方法にかかわらず適用されます（`depends_on.nodes` による直接依存、コントラクト経由、ランチャー（`peppy stack launch`）、あるいは別々のコマンドで段階的に追加する場合でも同様です）。ノードを1つずつ起動してもルールは緩和されません。1つ目のノードはまだプロバイダーが存在しないため追加できますが、2つ目のノードによって双方向が解決可能になった瞬間にデーモンのスタック全体のチェックが循環を検出し、2つ目のノードを拒否します。
+
+### このチェックの2つの特性 [#two-properties-of-the-check]
+
+- **保守的（型レベル）である**：このチェックは特定の `--link` がどのプロデューサーに解決されるかではなく、ノードIDと宣言された `implements` に基づいて判定します。あるサービス／アクションコントラクトに複数の実装プロバイダーが存在し、そのうち1つだけが循環を閉じる場合であっても、循環するスロットに *どの* 実装プロバイダーもバインドされ得るため構成は拒否されます。これに該当した場合は、循環しないプロバイダーへバインディングを固定するか、循環を引き起こす機能が共有コントラクトに載らないようコントラクトを分割してください。
+- **トピックは一切カウントしない**：呼び出し元駆動のエッジを生むのは *サービス* または *アクション* として消費されるリンクだけです。まったく同じ2つのノードが互いの `link_id` を **トピック** として消費するよう配線されている場合は、受動的なサブスクリプションはデッドロックしないため受理されます（[ペアリング](/ja/advanced_guides/pairing/) はまさにこの仕組みに依存しています）。
+
+### 修正方法 [#how-to-fix-it]
+
+2つのノード間で本当に双方向のデータ交換が必要な場合は、呼び出し元駆動の循環なしにモデル化してください。
+
+- 少なくとも片方向をサービスやアクションではなく **トピック** ストリームにします（受動的なサブスクリプションは決してデッドロックしません）。2つのノードが排他的な1対1の関係を形成する場合は、両方向を [ペアリング](/ja/advanced_guides/pairing/) としてモデル化してください。
+- あるいは、リクエスト／レスポンスのやり取りを [アクション](/ja/advanced_guides/actions/) としてモデル化します。アクションは構造上単方向（クライアントがサーバーに依存する）であるため、逆向きのエッジを必要としません。
+
+トピック・サービス・アクションの区別に関する詳しい設計根拠は、[なぜトピックだけなのか？](/ja/advanced_guides/pairing/#why-topics-only) を参照してください。
+
+## コントラクト実装ではないもの [#what-contract-implementation-is-not]
+
+- **実装は明示的です。** ネイティブに `video_stream` を発行していても `implements: [{ depth_camera, v1, link_id }]` を宣言していないノードは、すべてのフィールドが一致していても `depth_camera:v1` コントラクトスロットを満たし **ません**。コントラクトは構造的なダックタイピングではなく、明示的な `implements` 宣言とメンバーごとの明示的エントリによって成り立ちます。
+- **ノードIDは無関係です。** ノード名とタグが偶然コントラクトの `(name, tag)` と一致するプロデューサーであっても、他のプロデューサーとまったく同じように扱われ、`implements` を宣言している場合にのみスロットを満たします。逆も同様で、`realsense_d405:v1` という名前のプロデューサーでも、そのコントラクトを実装していれば `depth_camera:v1` スロットを満たします。
+- **実装はノード依存越しには伝播しません。** `depends_on.nodes` は引き続き特定のプロデューサーノードを `(name, tag)` で指定し、そのノードの *ネイティブ* インターフェースのみを公開します。実装ベースのマッチングとコントラクトアドレス指定の消費を導入するのは `depends_on.contracts` です。同じコンシューマー上で両者を併用することもできます。

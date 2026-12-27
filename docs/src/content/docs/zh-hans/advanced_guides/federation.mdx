@@ -1,0 +1,297 @@
+---
+title: 联邦
+description: 在多台机器上运行同一个 Peppy 节点栈。在启动器中声明核心节点链接，使用 stack launch --place 完成映射，让生产者链接、配对和观察无缝跨越守护进程边界。
+sidebar:
+  order: 19
+---
+
+import { Code } from '@astrojs/starlight/components';
+import splitComputeLauncher from '../../guides/snippets/launchers/split_compute_manipulation.json5?raw';
+
+注册到同一个项目中的两台机器共享同一个命名空间，并且可以互相寻址。一个核心节点对应一台机器，通常也对应一台机器人，因此联邦就是由多台机器人及其配套计算机构成的网络。借助联邦，单个节点栈可以横跨整个网络：只需一份启动器文件、一条命令，即可编排出实例分布在多个核心节点上的同一张节点图。
+
+## 解决的问题 [#the-problem-it-solves]
+
+设想一套包含两个截然不同部分的机器人操作（manipulation）系统：
+
+一个**大型视觉-语言-动作（VLA）模型**在数十秒的时间尺度上进行规划。它的模型权重属于专有资产，不能下发到客户现场硬件；它需要移动平台无法搭载的数据中心级加速卡；同时它的推理频率大约只有 1 Hz，广域网往返延迟在其自身周期中只占很小比例，几乎可以忽略。
+
+一个**小型反应式策略**以 200 Hz 闭合控制环路，必须在微秒级延迟内直达硬件；一旦网络链路中断，它只能降级运行，绝不能停摆。
+
+这两个部分天然适合跑在完全不同的机器上。没有联邦时，你要么迁就一台机器做出妥协，要么手写桥接代码把两个独立的节点栈拼起来，代价是在接缝处丧失 Peppy 的连线校验、启动顺序和生命周期保障。
+
+**Peppy 提供的能力：** 一份启动器描述两端，一条命令统一启动；生产者链接、配对和观察全部原生跨机工作；无论实例落在哪台机器上，消费者依然保证在生产者之后启动。
+
+**Peppy 刻意不做的事：** 它不会假装网络分区不存在。详见[启动顺序、降级与故障处理](#ordering-degradation-and-failure)。
+
+## 前置条件 [#prerequisites]
+
+两台机器必须注册到同一个项目中且彼此可见：
+
+```bash
+peppy platform peers
+```
+
+```
+Project 550e8400-e29b-41d4-a716-446655440000
+
+PEER           STATUS     CERT EXPIRES  ID
+cn-robot-7     connected  2027-01-01    9d2c…  (this machine)
+cn-atlas-h100  connected  2027-01-01    41f0…
+```
+
+两行状态都必须为 `connected`，表示对应机器的路由器已与项目云端路由器建立实时连接。未显示 `connected` 的机器要么守护进程未运行（`peppy service serve`），要么尚未完成 [`peppy platform
+enroll`](/zh-hans/advanced_guides/platform/)；在该机器上运行 `peppy platform status` 可以确认具体原因。
+
+`peppy platform peers` 只是面向运维人员的查看视图，启动本身并不依赖它：启动时会对实时联邦执行连通性检查，真正重要的是协调器此时此刻能否与目标机器*直接通信*。
+
+联邦中的每一台守护进程都必须运行相同版本的 Peppy。混合版本的联邦会在启动前检查阶段被直接拒绝，报错会指明双方版本及需要升级的机器，系统绝不做版本协商。
+
+发往另一台机器守护进程的每次调用都携带发送方身份证明：接收守护进程会对照机器证书 CA 验证该证明（对于已注册机器即项目 CA，参见[联邦中的机器](/zh-hans/advanced_guides/call_senders/#machines-of-a-federation)）。由运维人员自行组建的联邦则需要在每台机器上配置自建 CA 颁发的证书（[`machine_certificate`](/zh-hans/advanced_guides/daemon_config/#machine_certificate-the-certificate-of-the-machine)）。各机器之间的挂钟时间差需保持在 30 秒以内，守护进程会拒绝时间戳与自身时钟偏差过大的调用。
+
+启动过程只依赖协调器的仓库配置。接收启动请求的守护进程会从自己的缓存解析全部部署，再以固定内容的形式下发给其他机器，因此只需保证提交启动命令的机器执行过 `peppy repo refresh`，其他机器的缓存即便陈旧、优先级不同或者完全为空也不受影响。
+
+## 核心节点链接 [#core-node-links]
+
+启动器文件不直接写死具体机器名，而是声明作为占位符的**核心节点链接（core node links）**：
+
+```json5
+core_nodes: ["robot_onboard", "cloud_inference"],
+```
+
+再由每个实例指明自己运行在哪个链接上：
+
+```json5
+{ instance_id: "planner_inst", core_node: "cloud_inference", /* ... */ }
+```
+
+文件描述的是*拓扑结构*，由启动命令将其绑定到当前实际硬件：
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+这种关注点分离正是设计核心：同一份启动器今天可以跑在租用的 H100 上，明天就能无缝切换到自有集群，全程无需修改启动器文件。
+
+以下规则都会在启动任何节点前完成校验：
+
+- 每个必需链接都必须映射且仅映射一次。声明为 `{ optional: "recorder" }` 的可选链接在省略 `--place recorder@<core-node>` 时，其实例默认运行在协调器上。
+- `--place` 只能指定启动器声明的链接，以及启动器文件中列出的[副本](#adding-copies)名称。文件中列出但未由 `--place` 指定的副本运行在协调器上；通过 `--join` 加入的副本运行在其 `--join OPTION:NAME@CORE_NODE` 指定的机器上，对其名称再传 `--place` 会被拒绝。
+- 多个链接可以映射到同一台机器，双机拓扑同样可以直接部署在单台机器上运行。
+- 在 `--place`、`--join` 和 `--with` 参数中，`self` 均指代接收本次启动命令的守护进程。`self` 是保留字，任何核心节点都不能命名为 `self`。
+- 实例上的 `core_node` 字段是**可选的**，省略时该实例运行在协调器上。
+
+### 无需第二台机器即可开发 [#developing-without-a-second-machine]
+
+```bash
+peppy stack launch --local split_compute_manipulation
+```
+
+`--local` 会将所有已声明的链接全部绑定到本机守护进程，从而让你在工作站上无需云账号、无需上行链路即可运行整套拓扑，且无需修改启动器文件。
+
+它被设计成命令行标志而非文件中的配置项，因为启动器作者定义的是逻辑拓扑，无法预知使用者手头有哪些机器。将 `--local` 与 `--place` 混用会报错，必须二选一指定部署方式。出于同样原因，在 `--local` 下，任何指明了机器名的 `--with` 项（包括 `@self`）以及指明了非 `self` 机器的 `--join` 副本都会被拒绝。
+
+## 实战示例 [#the-worked-example]
+
+<Code code={splitComputeLauncher} lang="json5" title="split_compute_manipulation.json5" />
+
+你可以在任意一台机器上发起启动。接收命令的守护进程即担任协调器，唯一变化的是 `self` 所绑定的机器：在机器人上执行时是 `--place robot_onboard@self`，而在云端主机上执行同一启动则是 `--place robot_onboard@cn-robot-7 --place cloud_inference@self`。协调器只是一个规划调度角色而非特权节点，因此最终拓扑与你在哪台机器敲命令无关。
+
+有一件事会跟随协调器位置，这也是本例建议从机器人发起的原因：省略 `core_node` 的实例默认运行在协调器守护进程上。
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+```
+This launch will REPLACE the node stack on 1 remote daemon(s): cn-atlas-h100
+Parsing launcher configuration
+Resolving 5 deployment(s)
+Retrieving node config for deliberative_planner:v1
+Validating dependencies
+Adding uvc_camera_python_mock:v1 on `cn-robot-7`
+Adding deliberative_planner:v1 on `cn-atlas-h100`
+[cn-atlas-h100] Materializing 1 pinned node(s) for node `deliberative_planner:v1`
+...
+Starting uvc_camera_python_mock:v1 instance wrist_cam_inst on `cn-robot-7`
+Starting my_python_robot_arm:v1 instance arm_inst on `cn-robot-7`
+Starting reactive_policy:v1 instance reflex_inst on `cn-robot-7`
+Starting deliberative_planner:v1 instance planner_inst on `cn-atlas-h100`
+Starting episode_recorder:v1 instance recorder_inst on `cn-atlas-h100`
+Node log files:
+...
+Launch configuration applied successfully
+```
+
+（此处略去了 `Node log files:` 列表，实际输出会以每行 `node:tag@core-node: path` 的形式列出每台机器上各节点的添加、构建和运行日志路径。每台守护进程在自身配置了 `otlp_endpoint` 时会各自[导出](/zh-hans/advanced_guides/opentelemetry/)本机写入的日志文件。）
+
+上述输出中有两点值得留意。第一行提示：一次启动会覆盖所涉及每一台机器上原有的节点栈，而你只输入了一条命令，因此 Peppy 会在真正替换之前明确列出即将被替换的远端守护进程。其次是 `[cn-atlas-h100]` 前缀：对等机器自身的输出会被实时转发到当前输出流并标明来源，因为如果有一半构建和启动过程发生在看不见的地方，故障将无从排查。
+
+每台机器都使用其自身守护进程的[运行环境](/zh-hans/guides/launch_files/#the-runtime-environment)构建和运行属于它的分片。发起启动命令所在机器上的任何环境都不会跨机传递，包括其 `PATH` 和 shell 环境变量。节点的 `build_cmd` 指定了所需工具链（默认 Python 模板为 `uv`，或节点自行声明的其他工具），每台分配了该节点的机器都必须在守护进程可找到的位置安装对应工具链，否则启动会失败并指明缺失的程序名。向远端实例传入环境值的唯一方式是在启动器文件中为该实例配置 `env_vars`，它无论实例部署在何处都会生效。
+
+发起启动的 shell 中的环境变量只保留在本机，因此部署在对等机器上的实例不会收到任何 [`env_from_launch`](/zh-hans/guides/launch_files/#env_from_launch-optional) 值。包含必需启动变量的实例只能在协调器所在机器上运行：将其放到对等机器上的启动或副本加入都会被拒绝，并指明实例和对等机器名。如果实例的所有启动变量均为可选，则它可以在对等机器上启动，获得该对等守护进程通过 [`launch_variables_from_environment`](/zh-hans/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 持有的变量，其余变量则不传。协调器与对等机器都需要运行支持该配置项的 Peppy 发行版；较旧的对等机器会在不传入这些变量的情况下启动实例。
+
+## 验证部署位置 [#verifying-placement]
+
+在任意一台机器上运行 `peppy stack list` 都可以同时看到两个分片，并分别标明提供它们的守护进程：
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-robot-7 (host: robot-7)                                                    │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ uvc_camera_python_mock:v1  │ wrist_cam_inst   │ running │ healthy │ 0        │ wall  │ │
+│ │ my_python_robot_arm:v1     │ arm_inst         │ running │ healthy │ 0        │ wall  │ │
+│ │ reactive_policy:v1         │ reflex_inst      │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-atlas-h100 (host: atlas)                                                   │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ deliberative_planner:v1    │ planner_inst     │ running │ healthy │ 0        │ wall  │ │
+│ │ episode_recorder:v1        │ recorder_inst    │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+（此处有所精简：实际输出在每节开头还包含 `Slice of launch ...` 归属行，以及 `Node stack` 表、`Instance pairings`、`Dependencies` 节和 `BINDINGS` 列，为突出部署分布在此略去。）
+
+两个分片报告的是同一个启动 ID 和同一个协调器。正是这两个字段将它们关联为一体，并且该归属信息记录在各自的分片上，而非只存在协调器内存中，因此即使协调器重启也不会丢失这次启动的归属关系。
+
+在任意一台机器上运行 [`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/) 会自动合并两台守护进程的测量结果：一台机器发布、另一台机器订阅的话题会汇总成同一行，同时展示两端频率、中间丢包数以及经两端时钟偏差校正后的投递延迟。
+
+## 跨越守护进程边界的内容 [#what-crosses-a-daemon-boundary]
+
+上述示例中，每种跨机机制都恰好出现了一次。
+
+**生产者链接。** 机器人上的相机 `wrist_cam_inst` 同时供数给两个消费者：反应式策略在本地通过清单中的 `camera` 槽位读取它，规划器在云端通过清单中的 `scene` 槽位读取它。槽位名不同只是因为各归各的节点，但两端的绑定写法完全一致，都不必提及生产者位于哪台机器：
+
+```json5 title="reflex_inst (on the robot)"
+links: { camera: "wrist_cam_inst" }
+```
+
+```json5 title="planner_inst (in the cloud)"
+links: { scene: "wrist_cam_inst" }
+```
+
+引用处无需记录生产者所在机器，部署位置只在实例自身声明一次。参见[节点栈](/zh-hans/guides/node_stack/)。
+
+**配对。** `deliberation` 连接了策略与规划器。之所以使用配对而非两条单向生产者链接，是因为两者是真正的双向独占关系：策略向上汇报状态并上报自己处理不了的情况，规划器向下下发子目标，双方都持有对方的固定视图。只需在一侧声明配对，即可同时覆盖两端的槽位。参见[配对](/zh-hans/advanced_guides/pairing/)。
+
+配对关系会同时记录在两台机器上，因为只有托管某节点的守护进程才能把对端交给该节点。后启动的一侧负责建立配对并请求另一台守护进程记录对端半边；如果对方拒绝，先建立的一侧会撤销自身记录，确保不会出现一侧已建好配对而另一侧缺失的不一致状态。
+
+**观察。** 录制器旁路采集该配对的 executor 一侧，但并不加入配对本身。观察者不占用任何槽位也不持有对端，无论其自身表现如何都不会干扰控制链路。
+
+由于数据源并不知道观察者的存在，它无法主动通知观察者。启动过程会自动算出哪些机器正在观察某个实例并告知该实例所属的守护进程，从而确保数据源重启时，远端观察者的订阅也能像本地观察者一样同步解除并重新声明。
+
+**代码与文档字节本身。** 协调器会统一解析本次启动中的每一个节点（包括部署在其他机器上的节点）：涵盖显式列出的节点、所有传递依赖，以及它们清单中引用的每一份契约和配对文档。跨机传递的是这份已固定的解析决策：通过指纹标识的精确内容，外加来源仓库、提交哈希和发布路径。如果对端机器已经持有同指纹的内容（无论来自哪个仓库），就会直接复用本地副本；否则拉取该固定提交。除协调器外，任何机器都不会重新按名称解析，因此对端机器缓存的新旧程度、仓库优先级和排除规则绝不会影响启动运行的内容。本例中，`cn-atlas-h100` 运行的是机器人缓存解析出来的规划器，即便两台机器的仓库刷新时间相差一周。[`exposures` 部署](/zh-hans/advanced_guides/mcp/#placement)也以完全相同的方式跨机传输：传递固定的暴露文档及其引用的契约，再由承载该实例的机器生成与协调器规划完全一致的 MCP 服务器。
+
+**时钟域。** 一个[时钟域](/zh-hans/advanced_guides/system_clock/#clock-domains)由单个实例提供，可供任意数量的实例读取，且这些实例可以分布在不同机器上。该时钟域的滴答消息通过发布者所在机器的 `clock` 话题传输，键中携带时钟域名称与代数（incarnation），消费者无论身处哪台机器都按这一完整标识寻址。单个守护进程可以同时承载系统挂钟和任意多个仿真时钟域，因此启动过程可以像分发普通节点一样将时钟域跨机铺开，而部署位置仅决定该时钟域标识中的发布机器名称。
+
+**容器绑定源路径。** [容器节点](/zh-hans/advanced_guides/containers/)声明需要挂载的宿主机路径，且路径中可以引用实例参数，因此某个实例实际绑定的路径只有解析出完整方案的协调器知晓。每台机器都在尚未启动任何实例时预先准备各自实例所需的挂载路径：参与方在收到替换分片指令时立即准备属于自己的部分，协调器则在所有机器的节点全部添加并构建完成后、全局首个实例启动之前准备自己的部分。准备工作会将缺失的路径创建为目录并使其对本机容器运行时可见；`/dev`、`/proc`、`/run` 或 `/sys` 下缺失的路径由宿主机自行提供，不会被自动创建。某台机器自动创建的路径会回传并在启动输出中标注在该机器名下，与本机运行时的警告完全相同，同样值得留意，因为拼错的文件绑定路径正会表现为被自动创建出一个空目录。
+
+值得注意的一点是：所有这些机制的写法与单机场景毫无二致。联邦改变的只是实例运行的位置，而不是它们的连线方式；每台机器最终运行的也都是提交启动命令的机器解析出的同一份字节。
+
+## 启动顺序、降级与故障处理 [#ordering-degradation-and-failure]
+
+**跨机器场景下，消费者依然在生产者之后启动。** 因为规划器的 `scene` 槽位绑定了 `wrist_cam_inst`，机器人上的 `wrist_cam_inst` 必定先进入 `Running` 状态，云端的 `planner_inst` 才会启动。协调器会计算出一份全局拓扑顺序，并严格按该顺序逐一启动实例，无论每个实例位于哪台机器，提供的保证与单机启动完全相同。
+
+而拉取和构建会在多台机器间并发进行，因为不同机器的构建互不依赖。由于构建通常占去启动的大部分耗时，双机启动的耗时并不会变成单机的两倍。
+
+**Peppy 保证伺服控制路径绝不跨越广域网。** 通过将相机、机械臂和策略部署在同一个守护进程上，200 Hz 控制闭环在架构上完全局限于本机。
+
+**Peppy 不保证网络分区时的瞬时通知。** 正常停止或崩溃的对端实例会触发跨守护进程的配对解除通知，但已失联的守护进程无法发出通知。因此，正确性依赖数据时效性的节点必须自行维护超时看门狗。在示例中就是 `subgoal_ttl_ms`：策略采纳一个子目标后仅在两秒内将其视作有效，超时后即回退到本机默认行为。云端上行链路是*能力增强通道*，而非强依赖。
+
+**启动在触碰任何节点栈之前会先预留所有参与机器。** 启动前检查会以全成功或全失败的方式预留涉及的每一台机器：只要有任意一台机器拒绝预留，刚刚拿到的所有预留都会立即释放，任何机器上的现有节点栈都不会被拆除。预留在有效期内作用于整台机器：处于预留状态的守护进程也会拒绝本地的 `peppy node add`、`peppy node run`、`peppy node remove` 和 `peppy node stop`，并提示持有预留的启动 ID 与协调器；`peppy stack list` 会显示 `Reserved for launch ...` 行并给出清除预留所需的精确重置命令。上述拒绝以及因其他操作正占用该机器节点栈而拒绝预留的情况，失败类型均为 `busy`，待相关启动或操作结束后重试同一命令即可成功。如果拒绝预留的所有机器给出的原因都是 `busy`，整次启动也会以 `busy` 失败。
+
+预留会在其协调器保持在联邦在线期间持续有效，一旦协调器离线即自动失效，防止协调器意外消失后将参与机器永久锁死。协调器发起的下一次启动也会自动接管自己遗留的陈旧预留，避免释放消息丢失阻塞发起方自身。
+
+当协调器不可达时，参与方仍会按照各实例的[重启策略](/zh-hans/guides/launch_files/#restart-policy)自行重启本地实例；重启前会等待上次退出向其他守护进程发出的通知送达，并等待本机上正在进行的节点栈启动、构建、加入、移除或 `peppy node remove` 操作结束。
+
+**无法兑现的固定引用会被直接拒绝，绝不静默回退。** 如果某台对等机器本地没有固定指纹对应的内容，又无法访问固定仓库，它会拒绝执行自身那部分启动并指出无法访问的位置。如果它拉取了固定提交却读出了与固定指纹不符的字节，则会拒绝启动并同时列出两个指纹，因为这意味着远端内容已被篡改或位置解析到了其他内容。无论哪种情况，对等机器都绝不会退回到使用自身缓存按名称解析，否则就会在无人察觉时重新引入各机各自解析的不一致风险。
+
+**一旦失败，启动会停止并清空它所启动的每一个分片。** 系统不提供回滚，因为启动语义是**替换**原有节点栈，等到可能失败的阶段时已无旧栈可回滚。取而代之，Peppy 会在触碰过的每台机器上留下干净的空分片并逐一列出。如果某台机器此时无法连通导致清理失败，输出同样会列出该机器并给出补救方法：在该机器本机运行 `peppy stack reset`，或远程指定 `peppy stack reset --core-node <name>`。
+
+```bash
+peppy stack reset --federated
+```
+
+该命令会拆除本次启动的所有分片及预留。它在联邦中的任意一台机器上均可执行，即便协调器已经重启也同样有效，因为它不是读取本地记忆列表，而是向联邦*重新发现*目标：所有持有对应分片**或预留**的机器都会被一并清理（若目标守护进程持有分片则按启动 ID 匹配，否则按该守护进程自身作为协调器的名称匹配）。因此，因启动中途失败而仅留有预留的卡死参与方仍可被清掉，而之前启动残留状态的守护进程也会同时按两种键完成清理。
+
+两种形式都支持全局 `--core-node <name>` 标志以指定目标守护进程：`peppy stack reset --core-node <name>` 仅清理该单台机器（即预留拒绝提示中给出的兜底命令），再加上 `--federated` 则会清理该守护进程所属的整次启动。
+
+不带 `--federated` 运行 `peppy stack reset` 只会清理当前单个守护进程的分片，并提醒还有哪些参与方仍在运行：
+
+```
+Note: `cn-atlas-h100` holds one slice of launch `launch-brave-otter`,
+coordinated by `cn-robot-7`. This clears only this daemon's slice; the other
+participants keep running. Use `peppy stack reset --federated` to tear down
+the whole launch.
+```
+
+## 限制 [#limits]
+
+- **所有参与方必须运行相同的 Peppy 版本。** 混合版本的联邦会在启动前检查阶段即被拒绝，不会触碰任何现有节点栈。
+- **文件系统仓库不能支撑部署在其他机器上的节点。** 部署会被固定到协调器缓存解析出的来源，而文件系统仓库条目（通过 `peppy repo add <path>` 注册的本地目录）只有协调器本机可读。有两种可行方案：将该部署的实例留在同一个核心节点上，或改由所有机器均可拉取的 Git 仓库提供该节点。这一限制同样适用于 `exposures` 部署（被固定的是其暴露文档与契约）。
+- **字节一致性的最小单位是单次启动。** 在两次启动之间如果仓库发生了更新，两次启动可能运行不同修订版本；单次启动内部保持严格一致，不同启动之间不做跨次同步。
+- **本地启动器文件路径不能指向远端守护进程。** 出于相同原因，`peppy stack launch
+  ./my_launcher.json5 --core-node cn-atlas-h100` 会被拒绝。请改用仓库中的启动器，或直接在持有该文件的机器上执行命令。
+- **不支持对运行中的实例动态迁移机器。** 将实例移动到另一台机器需要重新发起启动。
+
+## 动态添加副本 [#adding-copies]
+
+当启动器包含 `zero_or_more` 或 `one_or_more` 组件轴时，你可以在联邦节点栈其余部分保持运行的同时，动态加入或移除该轴的副本。协调器会在启动时对启动器做一次快照，并基于该快照编排后续每次 `join`：
+
+```sh
+peppy stack launch physical
+peppy stack join openarm:alpha@jetson-1 --with openarm_v2
+peppy stack join openarm:bravo@jetson-2 --with openarm_v1,lerobot_recorder@cn-storage-box
+peppy stack list
+peppy stack remove bravo
+peppy stack reset --federated
+```
+
+**部署位置与目标指定：**
+
+- 副本名称同时充当该副本的部署链接名，以及其创建的所有实例的名称前缀。
+- 指定副本主机器的方式：在 `peppy stack join` 或 `--join` 中使用 `OPTION:NAME@CORE_NODE`，对启动器文件中已列出的副本使用 `--place NAME@CORE_NODE`，或省略 `@CORE_NODE` 使其运行在协调器上。
+- 指定副本自身子轴引入的组件位置：在加入时使用 `option@CORE_NODE` 或 `axis=option@CORE_NODE`（或在启动时使用 `NAME.option@CORE_NODE`）。在上述示例中，`bravo` 运行在 `jetson-2` 上，而它的 `lerobot_recorder` 运行在 `cn-storage-box` 上。
+- `join` 和 `remove` 需要针对协调器执行（从其他机器调用时请加上 `--core-node <coordinator>`）。
+
+**预留与离线机器处理：**
+
+- 启动前检查会核验该副本涉及的每一台目标机器；只要有任意必需机器离线，就会在修改任何状态前拒绝加入，并在报错中列出当前在线的机器。
+- 加入操作会预留它触及的全部机器：副本自身的机器、它所链接的提供方所在机器、它所读取时钟的提供方所在机器，以及因本次加入而扩展依赖集合的实例所在机器。
+- 如果某个依赖集合将被扩展的实例所在机器处于离线状态，`join` 会被拒绝；但 `remove` 仍会继续执行，并报告离线机器上哪些集合未能同步更新。无关机器的离线状态既不阻塞 `join` 也不阻塞 `remove`。
+
+**`join`、`remove` 与 `reset` 的生命周期：**
+
+- `launch` 会替换所有参与方的分片；`join` 向各机器分片追加该副本的实例；`remove` 仅停止该副本（若仍有其他实例链接到它则会拒绝移除）。
+- `remove` 以及 `join` 失败后的回滚都会按启动的逆序跨机器逐个停止该副本的实例，并在停止每个实例前打印一行日志。
+- 执行 `remove` 时，离线机器会被跳过并打印警告，列出该机器重新上线后必须用 `peppy stack reset` 清理的实例；已不再持有分片的在线机器（例如之前已被手动重置）也会附带提示直接跳过。
+- `reset` 会取消任何正在进行的加入或移除操作，等待清理完成后再清空目标分片（传入 `--federated` 会清空所有机器，包括被取消的加入操作曾触及的机器）。
+
+关于参数覆盖、子轴部署语法以及可直接粘贴进 `peppy stack join` 的副本列表，请参见[副本](/zh-hans/guides/launch_files/#copies)。
+
+## 联邦启动中的机群 [#the-fleet-of-a-federated-launch]
+
+在联邦节点栈中，**协调器守护进程**统一掌控整个机群：由它提供 `robot_leases:v1`（机群列表、租约和停机）以及 `robot_membership:v1`（副本管理）。参见[机器人租约与停机](/zh-hans/advanced_guides/fleet/#federation)。
+
+- **身份校验**：只有当本次启动确实将某远端实例部署在了发起调用的那台机器上时，协调器才会认可该实例的身份调用。
+- **进程状态上报**：每个参与方守护进程都会将本地每个实例进程的启动与退出上报给协调器，因此机群列表能准确汇总跨所有机器的每台机器人的软件状态。
+- **自动路由**：任何参与方机器上的守护进程目标（例如运行在机器人上的 MCP 服务器的 `fleet` 槽位）都会自动路由到协调器。直接向非协调器参与方调用机群接口会被拒绝，并在错误中指明协调器名称。
+- **跨机一键停机与解除**：在任意机器上执行 `peppy stack halt` 或 `peppy stack clear-halt` 均可停机或解除整个节点栈。这两条命令以及 `peppy node call` 的移动校验都会自动触达协调器，即使 `--core-node` 指定的是某个参与方也不例外。
+- **查看整个联邦**：运行 `peppy stack list` 查询所有在线核心节点，协调器所在小节会显示副本、租约和停机状态；传入 `--core-node` 则仅显示指定守护进程的小节。

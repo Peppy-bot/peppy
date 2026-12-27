@@ -1,0 +1,714 @@
+---
+title: 系統時鐘
+description: 讀取執行個體所繫結的時鐘、在啟動器中宣告模擬時鐘領域，以及量測節點相對於核心節點的時鐘偏移量
+sidebar:
+  order: 13
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import simulatedRobotLauncher from '../../guides/snippets/launchers/simulated_robot.json5?raw';
+
+每個執行個體在整個生命週期中都只讀取一個時鐘，由其部署方式決定。預設是所在機器的作業系統掛鐘時間（wall clock）；啟動配置也可以改將它繫結至[時鐘領域](#clock-domains)，也就是由某個執行個體供應的具名時間軸。
+
+在單一主機上使用掛鐘時間通常沒有問題。當兩個節點需要比較彼此的時間戳記時，問題就出現了，例如將感測器讀值與觸發它的控制器指令對齊，或將多台機器的日誌合併到同一條時間軸上。兩台機器的時鐘會各自飄移，導致一台節點上的「1.7 秒前」不再對應到另一台節點上的同一個瞬間。
+
+`peppylib::clock` 提供兩個輔助函式，讓任何節點都能量測其本機時鐘與核心節點時鐘之間的偏移量：
+
+- `synchronize`：一次性的 NTP 風格請求/回應，回傳時鐘偏移量與觀測到的往返延遲（RTT）。
+- `subscribe`：持續訂閱核心節點定期發布的 `clock` 主題。每筆 `ClockTick` 都攜帶核心節點發射當下的時鐘時間。
+
+在 Rust 中可透過 `peppylib::clock::synchronize` 與 `peppylib::clock::subscribe` 呼叫，在 Python 中則是 `from peppylib.clock import synchronize, subscribe`。
+
+:::note
+這兩個輔助函式都不會修改本機作業系統時鐘。它們只負責量測與回報，時間戳記的對齊交由呼叫端處理（`local_now() + sync.offset_ns`）。
+:::
+
+## 何時使用哪一種方式 [#when-to-use-each]
+
+| | `synchronize` | `subscribe` |
+|---|---|---|
+| 模式 | 請求/回應 | 主題訂閱 |
+| 結果 | 偏移量**與**觀測到的 RTT | 此執行個體時鐘的快照 |
+| 過時誤差 | 受剛測得的 RTT 上界約束 | 約為單程網路延遲（未校正） |
+| 每次使用成本 | 一次網路往返 | 被動接收（預設 10 Hz 推送刻度） |
+| 適用時機 | 在替記錄資料打上時間戳記前需要精確偏移量 | 需要持續對齊參考，例如驅動狀態顯示畫面 |
+
+若不確定該選哪一個，請先從 `synchronize` 開始：它會同時提供兩項數值，而且可以在啟動時呼叫一次就好。需要穩定的時間節拍時，再使用 `subscribe`。
+
+## `synchronize` [#synchronize]
+
+`synchronize` 會對核心節點的 `clock` 服務執行標準的 NTP 四時間戳交換：輔助函式在送出前標記 `t0`，核心節點在收到時標記 `t1`、回應前標記 `t2`，輔助函式在收到回覆時標記 `t3`。回傳的 `ClockSync` 包含三個欄位：
+
+- `offset_ns`（Rust 為 `i64`，Python 為 `int`）：帶號奈秒值。`local + offset_ns ≈ core_node`。負值代表本機時鐘快於核心節點。
+- `round_trip_delay_ns`（Rust 為 `u64`，Python 為 `int`）：此次交換觀測到的往返延遲。
+- `raw`：包含 `server_recv_time`（t1）、`server_send_time`（t2）與回傳之 `client_send_time`（t0）的原始網路回應，供需要自行分析的呼叫端使用。
+
+這場交換的雙方讀取的都是作業系統掛鐘時間：呼叫端以自己機器的時鐘標記 `t0`/`t3`，而無論常駐程式底下的執行個體讀取哪個時鐘，常駐程式都一律以其所在機器的時鐘提供 `clock` 服務。因此無論在哪個領域中，量測到的都是同一件事：兩台機器掛鐘時間的偏移量。
+
+第二個引數為回應逾時時間。Rust 接受 `Option<Duration>`；Python 接受以秒為單位的 `float | None`。傳入 `None`（或在 Python 中省略）會使用預設的 10 秒。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import time
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.clock import synchronize
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        sync = await synchronize(node_runner, response_timeout_secs=3.0)
+
+        local_ns = time.time_ns()
+        aligned_ns = local_ns + sync.offset_ns
+        print(
+            f"offset {sync.offset_ns} ns, RTT {sync.round_trip_delay_ns} ns; "
+            f"local={local_ns}, aligned={aligned_ns}"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::synchronize;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let sync = synchronize(&node_runner, Some(Duration::from_secs(3))).await?;
+
+            let local_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock before unix epoch")
+                .as_nanos() as i128;
+            let aligned_ns = local_ns + sync.offset_ns as i128;
+
+            println!(
+                "offset {} ns, RTT {} ns; local={}, aligned={}",
+                sync.offset_ns, sync.round_trip_delay_ns, local_ns, aligned_ns,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `subscribe` [#subscribe]
+
+`subscribe` 會對本執行個體自身時鐘的刻度開啟長期訂閱並回傳 `ClockSubscription`。在掛鐘時間下訂閱的是所繫結核心節點的 `clock` 主題；在模擬領域中訂閱的則是該領域的串流（無論發布者執行在哪台機器）。在迴圈中呼叫 `on_next_tick` 即可逐筆接收刻度；當訂閱隨節點關閉與自身工作階段結束而關閉時，它會回傳 `None`。若發布者停止或重啟，訂閱仍保持開啟並靜待，待發布恢復後自動繼續接收刻度。
+
+`subscribe` 同時接受一個 `TopicBuffer` 政策，用來控制節點工作階段上尚未讀取的刻度：
+
+- **`KeepLatest`**（建議時鐘讀取者使用）：最多緩衝至[高吞吐量緩衝區大小](/zh-hant/advanced_guides/daemon_config/#honezmanagedsubscriber_buffers-subscriber-buffer-sizes)（預設 `1024` 筆刻度），滿載時丟棄最舊的未讀刻度，讓較慢的讀取者跳過過時刻度而不阻塞其他流量。
+- **`Backpressure`**：改採阻塞而不丟棄。如果刻度是透過網路連線送達（掛鐘時間或遠端/被消費的領域），緩衝區滿載會停滯該連線上到達的所有流量直到讀取者追上。若該節點本身即是此領域的發布者，它自己的發布呼叫會阻塞直到本機訂閱消化完畢。
+
+核心節點預設以 **10 Hz**（每 100 毫秒）發布掛鐘刻度：頻率足以跨節點對齊日誌，又不至於塞滿匯流排。此頻率可在核心節點端透過 `CoreNodeArguments.clock_publish_interval` 調整。模擬領域則在發布者每次發布時產生刻度。
+
+每筆 `ClockTick` 攜帶單一時間點，在 Rust 以 `time()` 讀取、在 Python 以 `time` 屬性讀取：代表發射當下所屬時鐘的奈秒數。掛鐘時間以 Unix 紀元為起點；模擬領域則以發布者定義的原點起算。此數值絕不會是 `0`（`0` 是網路線上的「尚未觀測到刻度」哨兵值）。由於刻度為單向傳遞，收到時會落後大約一次單程網路延遲且沒有 RTT 校正；若需要有上界保證的精準對齊，請改用 `synchronize`。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import TopicBuffer
+    from peppylib.clock import subscribe
+
+
+    async def follow_clock(node_runner: NodeRunner) -> None:
+        sub = await subscribe(node_runner, TopicBuffer.KeepLatest)
+        while True:
+            tick = await sub.on_next_tick()
+            if tick is None:
+                # The node's session closed: the node is shutting down.
+                return
+            print(f"clock: {tick.time} ns")
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        return [asyncio.create_task(follow_clock(node_runner))]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::subscribe;
+    use peppylib::messaging::TopicBuffer;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            tokio::spawn(async move {
+                let mut sub = subscribe(&node_runner, TopicBuffer::KeepLatest)
+                    .await
+                    .expect("subscribe should succeed");
+
+                while let Some(tick) = sub
+                    .on_next_tick()
+                    .await
+                    .expect("on_next_tick should not error")
+                {
+                    println!("clock: {} ns", tick.time());
+                }
+                // The node's session closed: the node is shutting down.
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## 行為說明 [#behavior-notes]
+
+- **QoS 設定檔為 `SensorData`。**在壅塞的連線上，傳輸層會直接丟棄刻度而非拖慢發布者：無法及時送達的時鐘值晚到也沒有意義。已經到達節點並等待讀取的刻度則遵循訂閱緩衝設定：`KeepLatest` 滿載時丟棄最舊未讀刻度，`Backpressure` 則保留每筆刻度並背壓送入刻度的連線（或節點自身的發布呼叫）。
+- **`synchronize` 對異常伺服器具有防護能力。**偏移量與延遲會先以較寬位元數運算，縮回 `i64` / `u64` 時再進行飽和截斷，因此對端回傳極端 `t1`/`t2` 也不會導致溢位繞回或正負號反轉。
+- **`on_next_tick` 僅在關閉時回傳一次 `None`。**訂閱隨節點自身的工作階段一起關閉。時鐘發布者停止或重啟期間訂閱會維持開啟並等待，發布者恢復後讀取者不需重新訂閱即可繼續收到下一個刻度。
+- **`synchronize` 的預設逾時為 10 秒。**在對延遲敏感的路徑上請明確傳入逾時值，避免緩慢或無法連線的核心節點拖住節點。
+
+## 時鐘領域 [#clock-domains]
+
+**時鐘領域（clock domain）**是一條具名的時間軸。`wall` 是內建領域，代表每台機器原本維護的時間。模擬領域則由單一執行個體供應，由它發布時間點讓所有繫結至該領域的執行個體讀取，使模擬器或資料集重播（bag replay）能直接驅動與實體機器人完全相同的節點二進位檔。
+
+單一常駐程式可同時承載掛鐘時間與任意數量的模擬領域，完全由啟動檔決定：要讓模擬環境與實體機器人並排運行，只需啟動即可。
+
+### 宣告領域 [#declaring-a-domain]
+
+啟動器或其選取的片段會在根層級的 `framework` 區塊中宣告領域：
+
+<Code code={simulatedRobotLauncher} lang="json5" title="simulated_robot.json5" />
+
+宣告可採以下兩種形式之一：
+
+- `{ publisher: "<instance_id>" }` 代表一個模擬領域。指定執行個體會同時將該領域與發布者角色指派給它，因此該執行個體的時鐘就只寫在這一個地方，且單一執行個體至多供應一個領域。發布者必須是這次啟動會部署的執行個體。
+- `"wall"` 是每台機器既有時間的別名。兩個這類名稱指向同一條時間軸，啟動器可藉此為掛鐘時間取一個能表達用途的名稱。
+
+`wall` 本身不可宣告：它是內建領域，所有執行個體皆可直接指定。
+
+### 將執行個體繫結至領域 [#binding-an-instance-to-a-domain]
+
+`deployments` 中的任何執行個體都可指定它要讀取的領域：
+
+```json5
+{ instance_id: "backbone_inst", framework: { clock: "simulation" } },
+```
+
+省略 `framework.clock` 的執行個體會讀取掛鐘時間。若指定了啟動檔未宣告的領域，系統會拒絕並列出該執行個體、錯誤的時鐘名稱以及實際存在的領域：
+
+```
+instance `backbone_inst` binds clock `sim`, which no `framework.clocks` entry declares. Declare it, or name one of `wall`, `operator_station`, `simulation`
+```
+
+若要繫結片段所部署的執行個體，可在啟動器中選取該片段的選項底下使用[調整項（adjustment）](/zh-hant/guides/launch_files/#adjustments)，這正是讓同一份指揮官片段同時服務實體機器人與模擬機器人的作法：
+
+```json5
+options: {
+  openarm_sim: {
+    fragments: ["openarm/fragments/openarm_sim.json5"],
+    adjustments: [
+      { target: "commander_inst", set_framework: { clock: "simulation" } },
+    ],
+  },
+},
+```
+
+片段自身專屬部署的執行個體可以直接在片段內宣告時鐘，因此只有實體與模擬共用的執行個體才需要透過調整項指定。
+
+### 組合宣告 [#composing-declarations]
+
+一次啟動的領域集合來自根啟動器與所有已選取片段的合併結果。兩份文件可以宣告同一個領域，只要宣告內容一致就會自動相容：機器人片段與其所處的模擬環境都能各自宣告同一條時間軸。若同一名稱出現兩種不同宣告則會遭拒並指出兩份文件。未被選取的片段不會產生任何影響。
+
+[副本（Copies）](/zh-hant/guides/launch_files/#copies)會繫結堆疊宣告的領域，名稱須與堆疊完全一致，並由副本的調整項將這些繫結寫到其產生的執行個體上。若副本同時寫入堆疊既有的執行個體，其設定（包含時鐘）必須與該執行個體目前執行的設定一致。
+
+### 在節點中讀取時鐘 [#reading-the-clock-in-a-node]
+
+節點透過產生的時鐘模組讀取執行個體所繫結的時鐘：Rust 為 `peppygen::clock`，Python 為 `peppygen.clock`。`init(node_runner)` 為非同步函式，會回傳執行個體時鐘的控制代碼（Rust 為 `peppygen::clock::PeppyClock`，Python 為 `peppygen.clock.PeppyClock`）。請在 setup 函式開頭呼叫它，並將控制代碼傳給每個需要讀取時間的任務。每次呼叫都會回傳各自獨立的控制代碼（在 Rust 中 `clone()` 亦然）。在模擬領域下，節點首次呼叫 `init` 時便會建立該節點對領域刻度的唯一訂閱，因此第一個刻度抵達後的讀取不會有建立訂閱的延遲。初始化另一個節點時會重新繫結模組，讓同一個程序內連續啟動的多個測試框架各自讀取自己的時鐘。
+
+模組也提供自由函式 `now()` 與 `now_ns()`，讀取最新一次 `init` 所繫結的時鐘，方便只負責幫訊息打時間戳記卻未持有控制代碼的程式碼使用。在尚未呼叫任何 `init` 前呼叫它們會回傳錯誤（Rust）或拋出 `RuntimeError`（Python），並提示應補上 `init`。
+
+`init` 返回後，控制代碼上的所有讀取與等待皆會成功，僅有以下例外：在模擬領域尚未收到第一個刻度前呼叫 `now()` 與 `now_ns()`，在 Rust 會回傳 `PeppyError::ClockNotReady`，在 Python 會拋出 `RuntimeError`；以零週期呼叫 `steps` 在 Rust 會回傳 `ZeroPeriod`，在 Python 若週期非大於零的有限秒數會拋出 `ValueError`；在 Python 中，傳給 `sleep_until` 非有限的截止時間會拋出 `ValueError`，第二個任務同時等待同一控制代碼的 `next_tick` 或同一迴圈的 `next_step` 會拋出 `RuntimeError`，第二個執行緒同時等待同一迴圈的 `next_step_blocking`，以及在模擬領域的步進物件上呼叫 `next_step_blocking`，同樣會拋出 `RuntimeError`。
+
+#### 節點該讀取哪一種時間 [#which-time-a-node-reads]
+
+| 時間用途 | 節點應讀取的方式 | 範例 |
+|---|---|---|
+| 網路訊息上的時間戳記 | `now()`，或以奈秒表示的 `now_ns()` | 節點寫入的每個 `timestamp` 欄位；依據時間戳記計算訊息新鮮度 |
+| 行為邏輯計時 | `monotonic()`，以及基於它的 `sleep_until` | 狀態新鮮度、指令失能保護（deadman）、軌跡時間、穩定或靜止視窗、動作耗時上限、記錄器影格格線、積分器步長 |
+| 行為迴圈節奏 | `steps(period)` | 控制器迴圈、微動（jog）積分器、記錄器迴圈 |
+| 裝置或 UI 迴圈節奏 | 機器時鐘的步進：Rust 為 `PeppyClock::wall().steps(period)`，Python 為 `PeppyClock.wall().steps(period_s)`，Python 執行緒內可用 `next_step_blocking()` | 裝置 I/O 迴圈、攝影機影格擷取、UI 畫面更新、進度回報 |
+| 傳輸層與機器操作 | 機器的單調時鐘：Rust 為 `tokio::time`，Python 為 `asyncio` 與 `time.monotonic()`。若需與執行個體控制代碼相同介面來約束傳輸或運算，可使用 Rust 的 `PeppyClock::wall()` 與 Python 的 `PeppyClock.wall()` | 等待請求回應、重試與退避、日誌節流 |
+
+在實體機器人上，`monotonic()` 就是機器的單調時鐘；在模擬環境中則是已流逝的模擬時間。以此計時的節點，無論模擬跑得多快或多慢，每一模擬秒的行為都會與實體機器人上的每一秒完全一致。裝置、UI 與網路在兩種環境下耗用的都是真實機器時間，因此最後兩列即使在模擬中依然讀取機器時鐘。
+
+#### 時鐘提供的介面 [#what-the-clock-gives]
+
+| 方法 | 掛鐘繫結（Wall） | 模擬領域（Simulated domain） |
+|---|---|---|
+| `now()` | 機器的作業系統掛鐘時間，型別與訊息的 [`time` 欄位](/zh-hant/reference/message_format/#primitive-types)一致 | 最新一筆刻度，型別相同；第一筆刻度前在 Rust 回傳 `Err(PeppyError::ClockNotReady)`，在 Python 拋出 `RuntimeError` |
+| `now_ns()` | 機器的作業系統掛鐘時間（自 Unix 紀元起的奈秒數） | 最新一筆刻度的奈秒數；第一筆刻度前尚未就緒，同 `now()` |
+| `monotonic()` | 機器的單調時鐘 | 原點加上自第一筆刻度起經過的模擬時間；第一筆刻度前維持在原點 |
+| `origin()` | `None` | 第一筆刻度前的 `monotonic()` 讀數：Rust 為 `Some` 包裝的 `Instant`，Python 為 `0.0` |
+| `sleep_until(deadline)` | 在到達截止時間時完成 | 在 `monotonic()` 首次達到截止時間的刻度時完成（誤差 1 µs 內即視為到達）；若已超過則立即完成 |
+| `started()` | 立即完成 | 在收到該領域第一筆刻度時完成；之後再呼叫則立即完成 |
+| `steps_back()` | `0` | 累計到目前為止早於前一筆刻度的倒退刻度次數 |
+| `next_tick()` | 永不完成 | 回傳最新一筆刻度的奈秒時間：若自此控制代碼上次返回後已有新刻度則立即回傳，否則等待下一筆刻度（不論時間是否推進） |
+| `steps(period)` | 以固定週期截止時間推進的迴圈步進器 | 以模擬時間固定週期格線推進的迴圈步進器 |
+
+在 Rust 中，`now()` 回傳 `std::time::SystemTime`，`monotonic()` 回傳 `std::time::Instant`（在掛鐘繫結下透過 tokio 讀取，使暫停的 tokio 測試時間能驅動它），`steps` 接受 `Duration`。在 Python 中，`now()` 回傳自 Unix 紀元起的浮點秒數，`monotonic()` 回傳浮點秒數（掛鐘繫結下為 `time.monotonic()`，模擬領域原點為 `0.0`），`sleep_until` 與 `steps` 皆以秒為單位，且掛鐘繫結下使用 asyncio 計時器等待。
+
+`next_tick` 適用於需要逐筆跟蹤刻度的節點（例如看門狗）。每個控制代碼都會獨立追蹤自己的進度（類似 tokio 的 `watch` 接收端），因此每個追蹤刻度的任務都應持有各自的控制代碼。在 Python 中，同一時間只允許一個任務等待同一控制代碼的 `next_tick` 或同一迴圈的 `next_step`：第二個嘗試等待的任務會拋出 `RuntimeError`，應透過 `init` 另取一份控制代碼。
+
+#### 迴圈的步進 [#the-steps-of-a-loop]
+
+`steps(period)` 會回傳一個依 `monotonic()` 每隔 `period` 步進一次的迴圈步進器。週期為零會遭到拒絕：Rust 回傳 `ZeroPeriod`（「a step period must be longer than zero, such as 10 ms」，透過 `?` 自動轉為節點的 `Error`），Python 拋出 `ValueError`。每次呼叫 `next_step()` 會等待下一個步進並回傳包含兩個欄位的 `Step`：`at` 為此步進在 `monotonic()` 尺度上代表的時間點，`late` 為實際執行時落後該時間點的程度（準時則為零）。請把 `step.at` 當作該步進的「現在」來使用：這樣步進內的限幅器、濾波器與積分器就會精準地每步計入一個週期。
+
+- **在掛鐘繫結下**：截止時間從呼叫 `steps` 之後的一個週期起等距排列。準時到達的步進會在截止點觸發，其 `at` 等於該截止點。若呼叫時截止點已過，步進器會先讓出執行階段（Rust 為 tokio，Python 為 asyncio 事件迴圈）一輪後才交出步進，確保迴圈超時期間節點的其他任務仍有機會執行。此時 `at` 為實際詢問的瞬間、`late` 為落後量，後續截止點再從該瞬間重新起算。
+- **在模擬領域下**：格線從呼叫 `steps` 當下的讀數起每隔一個週期排列，且只有收到刻度時時鐘才會推進。每次呼叫會依序交出時鐘已到達的下一個格點，其 `at` 為該格點、`late` 為零，因此執行稍慢於刻度的迴圈仍能完整補跑每一步。讀數在格點 1 µs 內即視為到達。這同樣會讓節點其他任務有機會執行。連續補跑的步進總跨度上限為 100 毫秒模擬時間（若單一週期大於 100 毫秒則為一步）。若待補跑的格點超出此跨度，步進器會直接交出當前時鐘讀數的一步，將略過的跨度記入 `late`，並從此處重新起算格線。若收到時間倒退的刻度，會捨棄尚未執行的格點並從新讀數重建格線。重複最新時間點的刻度則不會捨棄任何格點。
+- **週期短於相鄰兩筆刻度間隔時**：單一刻度會觸發多個步進，讀到相同的已投遞資料，迴圈會依序逐一執行。
+- **取消 `next_step` 不會遺失步進**：Rust 只在真正回傳步進時才推進格線；Python 則會把遭取消呼叫已領取的步進保留給下一次呼叫，因此迴圈以 select 同時等待步進與其他事件時不會掉步。
+- **遲到步進會自動回報**：步進器本身會統計所有 `late` 大於零的步進，並依機器時鐘每秒最多記錄一次警告（首次於呼叫 `steps` 一秒後），內容包含自上次警告以來的遲到步數、最嚴重遲到量與週期，例如 `3 late step(s) of a 10ms loop since the last report (worst 4ms late)`。Rust 透過 `tracing` 記錄，Python 透過 `peppylib.clock` logger 輸出。每個 `Step` 仍保留各自的 `late` 供迴圈自身邏輯判斷。
+- **在 Python 執行緒中以機器時鐘步進**：針對 `PeppyClock.wall()` 建立的步進器，可呼叫 `next_step_blocking()`（例如用來節流裝置阻塞式 I/O 的背景執行緒）。它會依掛鐘規則阻塞執行緒直到下一步，逾時則立即回傳並附帶遲到量。同一時間只允許一個執行緒等待。由於模擬領域的步進仰賴節點事件迴圈中的刻度，在其步進器上呼叫 `next_step_blocking()` 會拋出 `RuntimeError` 並提示改用 `await steps.next_step()`。
+
+#### 時間停滯、倒退或結束 [#time-that-stands-still-steps-back-or-ends]
+
+- **領域時鐘停滯**：當模擬暫停，或發布者處於停止或重啟期間時，`monotonic()` 會保持不動，所有等待該領域的 `sleep_until`、`started` 與 `next_step` 也會隨之暫停：迴圈不往前步進，進行中的動作既不推進也不會超時失敗。只要節點不在迴圈步進內處理服務請求，它在時鐘停滯期間仍可正常回應請求（因請求計時走的是機器時鐘）。時鐘本身不會主動回報領域停止推送刻度；若節點需要偵測停滯，應搭配機器時鐘逾時來等待 `next_tick`。
+- **領域時鐘倒退**：當發布者送出早於最新刻度的時間點（例如模擬器重設時間）時，`now()` 與 `now_ns()` 會跟著退回，`monotonic()` 在該刻度不推進並從新點起繼續累計流逝時間，`steps_back()` 則加一。以 `monotonic()` 計時動作的節點只要在每步檢查 `steps_back()`，就能在數值變化時中止該次動作。
+- **時鐘串流結束**：節點關閉時時鐘串流會隨之結束，之後任何等待都不會再完成。等待時鐘的任務應隨節點一起結束：Rust 透過 select 監看節點的[取消權杖](/zh-hant/advanced_guides/shutdown/)，Python 則由執行階段取消 `setup` 回傳的任務。若節點仍在執行期間串流意外結束，將使節點時間永遠停滯，因此執行階段會記錄指出領域名稱的錯誤並以失敗結束節點（Rust 為 `PeppyError::ClockTicksEnded`，Python 則由 `run` 拋出 `RuntimeError`）：程序會以非零結束碼退出，再由其[重啟政策](/zh-hant/guides/launch_files/#restart-policy)以全新串流重新啟動。
+
+#### 控制迴圈範例 [#a-control-loop]
+
+[配對指南](/zh-hant/advanced_guides/pairing/#example-robot-arm-control-loop)中的 `arm_controller` 是每收到一筆關節狀態就回送一次指令。下方同樣基於該配對的範例，則改以 100 Hz 的步進迴圈控制手臂：它會等待時鐘啟動、以 `monotonic()` 記錄每筆關節狀態的到達時間，並在狀態超過 100 毫秒未更新時停止發送指令，讓手臂在狀態中斷時保持靜止。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/arm_controller/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner, clock
+    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.parameters import Parameters
+
+    # The period of the control loop: 100 steps per second of the clock.
+    CONTROL_PERIOD_S = 0.01
+    # How long a joint state stays fresh after it arrives.
+    STATE_FRESH_FOR_S = 0.1
+
+
+    def compute_next_target(current: list[float]) -> list[float]:
+        # Trajectory planning logic
+        return [current[0] + 0.1, current[1], current[2]]
+
+
+    class ArmController:
+        def __init__(self, node_runner: NodeRunner, instance_clock: clock.PeppyClock) -> None:
+            self.node_runner = node_runner
+            self.clock = instance_clock
+            # The newest joint positions, with the monotonic reading at their arrival.
+            self.newest: tuple[list[float], float] | None = None
+
+        async def follow_states(self) -> None:
+            subscription = await joint_states.subscribe(self.node_runner)
+            while (received := await subscription.next()) is not None:
+                _peer, state = received
+                self.newest = (state.positions, self.clock.monotonic())
+
+        def fresh_positions(self, now: float) -> list[float] | None:
+            if self.newest is None:
+                return None
+            positions, arrived_at = self.newest
+            return positions if now - arrived_at < STATE_FRESH_FOR_S else None
+
+        async def control_loop(self) -> None:
+            publisher = await joint_commands.declare_publisher(self.node_runner)
+            # At once on a wall binding; at the first tick on a simulated domain.
+            await self.clock.started()
+            steps = self.clock.steps(CONTROL_PERIOD_S)
+            while True:
+                step = await steps.next_step()
+                positions = self.fresh_positions(step.at)
+                # A stale state commands nothing, so the arm holds its last command.
+                if positions is None:
+                    continue
+                target = compute_next_target(positions)
+                await publisher.publish(joint_commands.build_message(target, 1.0))
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        controller = ArmController(node_runner, await clock.init(node_runner))
+        return [
+            asyncio.create_task(controller.follow_states()),
+            asyncio.create_task(controller.control_loop()),
+        ]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use peppygen::clock::PeppyClock;
+    use peppygen::paired_topics::arm::{joint_commands, joint_states};
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+    /// The period of the control loop: 100 steps per second of the clock.
+    const CONTROL_PERIOD: Duration = Duration::from_millis(10);
+    /// How long a joint state stays fresh after it arrives.
+    const STATE_FRESH_FOR: Duration = Duration::from_millis(100);
+
+    /// The newest joint positions, with the monotonic reading at their arrival.
+    type NewestState = Arc<Mutex<Option<([f64; 3], Instant)>>>;
+
+    fn compute_next_target(current: &[f64; 3]) -> [f64; 3] {
+        // Trajectory planning logic
+        [current[0] + 0.1, current[1], current[2]]
+    }
+
+    async fn follow_states(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let mut subscription = joint_states::subscribe(&node_runner).await?;
+        while let Some((_, state)) = subscription.next().await? {
+            let arrived_at = clock.monotonic();
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((state.positions, arrived_at));
+        }
+        Ok(())
+    }
+
+    fn fresh_positions(newest: &NewestState, now: Instant) -> Option<[f64; 3]> {
+        let (positions, arrived_at) = (*newest.lock().unwrap_or_else(PoisonError::into_inner))?;
+        (now.saturating_duration_since(arrived_at) < STATE_FRESH_FOR).then_some(positions)
+    }
+
+    async fn control_loop(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let token = node_runner.cancellation_token();
+        // At once on a wall binding; at the first tick on a simulated domain.
+        tokio::select! {
+            () = token.cancelled() => return Ok(()),
+            () = clock.started() => {}
+        }
+        let mut steps = clock.steps(CONTROL_PERIOD)?;
+        loop {
+            let step = tokio::select! {
+                () = token.cancelled() => return Ok(()),
+                step = steps.next_step() => step,
+            };
+            // A stale state commands nothing, so the arm holds its last command.
+            let Some(positions) = fresh_positions(&newest, step.at) else {
+                continue;
+            };
+            let target = compute_next_target(&positions);
+            publisher
+                .publish(joint_commands::build_message(target, 1.0)?)
+                .await?;
+        }
+    }
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let clock = peppygen::clock::init(&node_runner).await?;
+            let newest = NewestState::default();
+
+            let states = follow_states(node_runner.clone(), clock.clone(), newest.clone());
+            tokio::spawn(async move {
+                if let Err(error) = states.await {
+                    eprintln!("joint states stopped: {error}");
+                }
+            });
+            let control = control_loop(node_runner.clone(), clock, newest);
+            tokio::spawn(async move {
+                if let Err(error) = control.await {
+                    eprintln!("control loop stopped: {error}");
+                }
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+#### 動作時間上限範例 [#a-bound-on-a-motion]
+
+動作最長可執行多久屬於行為時間，而等待動作結果屬於傳輸等待。呼叫端會將截止點設為 `monotonic()` 加上動作時間上限，並反覆等待結果，每次等待都與該截止點競速。若截止點先到，表示動作逾時，呼叫端便取消目標。每次結果等待本身則保留依機器時鐘計算的傳輸逾時，以防範無回應的伺服器；當傳輸逾時先到期而截止點尚未到達時，呼叫端會繼續下一輪等待。如此一來，模擬暫停時上限也會跟著暫停，模擬低於即時速度執行時上限也會等比例拉長。
+
+在 Rust 中，`clock.timeout_at(deadline, future)` 負責這場競速：它是執行個體時鐘版的 `tokio::time::timeout_at`，future 先完成時回傳其輸出，`monotonic()` 先到達截止點時則回傳 `Err(Elapsed)`（到達判斷同 `sleep_until`）。它會優先輪詢 future，因此剛好在截止點就緒的結果會勝出。`Elapsed` 位於 `peppygen::clock`。在 Python 中，`await clock.timeout_at(deadline_s, awaitable)` 執行相同的競速：awaitable 先完成（含剛好在截止點就緒）即回傳其結果，`monotonic()` 先到達截止點則取消 awaitable 並拋出 `TimeoutError`。由於單次結果等待逾時也會拋出 `TimeoutError`，呼叫端可藉由檢查 `result_wait` 是否被 `timeout_at` 取消來區分兩者。下列範例使用[動作指南](/zh-hant/advanced_guides/actions/#consuming-an-action)中的 `move_arm` 目標：
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppygen import NodeRunner
+    from peppygen.clock import PeppyClock
+    from peppygen.consumed_actions.brain import move_arm
+
+    # How long the move may take on the clock: simulated time in a simulation.
+    MOVE_BOUND_S = 10.0
+    # How long one wait for the result may take on the machine's clock.
+    RESULT_WAIT_S = 30.0
+    # How long a request to the action's server waits, on the machine's clock.
+    REQUEST_TIMEOUT_S = 5.0
+
+
+    async def move_within_bound(node_runner: NodeRunner, clock: PeppyClock) -> None:
+        arm = move_arm.bound_producer(node_runner)
+        request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+        action_handle = await move_arm.ActionHandle.fire_goal(
+            node_runner, arm, request, REQUEST_TIMEOUT_S, feedback_bound=None
+        )
+        if action_handle.refusal is not None:
+            print(f"goal refused: {action_handle.refusal.message}", flush=True)
+            return
+        motion_deadline_s = clock.monotonic() + MOVE_BOUND_S
+        while True:
+            result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
+            try:
+                result = await clock.timeout_at(motion_deadline_s, result_wait)
+            except TimeoutError:
+                if not result_wait.cancelled():
+                    # The server has not answered yet, and the move is within its bound.
+                    continue
+                await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
+                print("the move outlasted its bound and was cancelled", flush=True)
+                return
+            print(f"the move ended: {result.status}", flush=True)
+            return
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::time::Duration;
+
+    use peppygen::clock::{Elapsed, PeppyClock};
+    use peppygen::consumed_actions::brain::move_arm;
+    use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
+
+    /// How long the move may take on the clock: simulated time in a simulation.
+    const MOVE_BOUND: Duration = Duration::from_secs(10);
+    /// How long one wait for the result may take on the machine's clock.
+    const RESULT_WAIT: Duration = Duration::from_secs(30);
+    /// How long a request to the action's server waits, on the machine's clock.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn move_within_bound(node_runner: &NodeRunner, clock: &PeppyClock) -> Result<()> {
+        let arm = move_arm::bound_producer(node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            node_runner,
+            arm,
+            REQUEST_TIMEOUT,
+            request,
+            DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused: {}", refusal.message);
+            return Ok(());
+        }
+        let motion_deadline = clock.monotonic() + MOVE_BOUND;
+        loop {
+            let result_wait = action_handle.get_result(RESULT_WAIT);
+            match clock.timeout_at(motion_deadline, result_wait).await {
+                Err(Elapsed) => {
+                    action_handle.cancel_goal(REQUEST_TIMEOUT).await?;
+                    println!("the move outlasted its bound and was cancelled");
+                    return Ok(());
+                }
+                Ok(Ok(result)) => {
+                    println!("the move ended: {:?}", result.outcome);
+                    return Ok(());
+                }
+                // The server has not answered yet, and the move is within its bound.
+                Ok(Err(Error::ActionResultTimeout { .. })) => {}
+                Ok(Err(error)) => return Err(error),
+            }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+若需要有過時上界的偏移量請優先使用 `synchronize`，因為它會觀測一次往返並回報 RTT；若需要接收每一筆原始刻度，則選用 `subscribe`。
+
+### 發佈領域 [#publishing-a-domain]
+
+宣告中以 `publisher` 指定的執行個體負責供應其領域的時間。`ClockPublisher::for_node` 只有在該執行個體上會回傳 `Some`（Rust）或發布器物件（Python），在其他任何執行個體上都回傳 `None`，因此持有發布器就等同於擔任時間來源，可能成為來源的節點只需依此一次呼叫分流即可。`domain` 會回報它所供應的領域名稱，而每次呼叫 `publish` 都會先在本機提交該時間點再送出一筆刻度。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_simulator/__main__.py"
+    import asyncio
+
+    from peppylib.clock import ClockPublisher
+
+
+    async def setup(_params, node_runner) -> None:
+        # None unless this deployment named the instance a domain's
+        # publisher. Build it once and keep the handle.
+        engine.clock_publisher = await ClockPublisher.for_node(node_runner)
+        if engine.clock_publisher is None:
+            return
+        print(f"supplying clock {engine.clock_publisher.domain}")
+
+
+    # Called from the engine's step callback. `publish` is async, so an engine
+    # running its physics on its own thread schedules it onto the node loop
+    # rather than awaiting it there.
+    def on_step(engine) -> None:
+        if engine.clock_publisher is None:
+            return
+        loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(
+                engine.clock_publisher.publish(engine.time_ns())
+            )
+        )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppylib::clock::ClockPublisher;
+
+    // None unless this deployment named the instance a domain's publisher.
+    // Build it once and keep the handle.
+    if let Some(publisher) = ClockPublisher::for_node(&node_runner).await? {
+        println!("supplying clock {}", publisher.domain());
+        // Then publish the engine's own clock from each step. Every instance
+        // bound to the domain reads this instant, wherever it runs.
+        loop {
+            engine.step();
+            publisher.publish(engine.time_ns()).await?;
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`publish` 在送出網路訊息之前就會先提交該時間點，因此發布者自身的 `now_ns()` 會立刻反映它正要發布的時間，可直接拿來為該步發射的資料打上時間戳記。發布者自己的[時鐘](#reading-the-clock-in-a-node)其餘方法同樣讀取自己提交的刻度：`monotonic()` 累計自己發布的模擬時間，等待與步進也會在提交時解除阻塞。發布者自身的驅動迴圈則依機器時鐘控制節奏，因為它的領域只有在自己發布時才會往前走。
+
+發布者的發布頻率決定了整個領域的時間解析度：`now_ns` 回傳最後一筆刻度，因此 100 Hz 的發布者提供給所有讀取者的是 10 毫秒格線。請依讀取者需要比較的節奏來發布，不必綁在物理引擎的細部步進上（物理步進通常遠細於實際讀取需求）。這也決定了讀取者迴圈步進的粒度：週期短於兩筆刻度間隔的迴圈會在[單一刻度上連續執行多步](#the-steps-of-a-loop)。
+
+### 什麼決定兩個時鐘是否相同 [#what-makes-two-clocks-the-same]
+
+一個領域由三項要素唯一識別：名稱、託管其發布者的機器，以及為每次生命週期新鑄造的**世代（incarnation）**。書寫出來為 `simulation@cn-sim`。只有三者完全一致時兩個領域才算同一條時間軸，因此甲機器的 `simulation` 與乙機器的 `simulation` 是兩條獨立時間軸，而以相同名稱重新啟動後則是第三條：仍在讀取前一個生命期的任何節點會維持在舊時間軸上並凍結於最後一筆刻度。你不需要手動輸入世代編號，它由系統自動產生並顯示於 `peppy clock list --json`。
+
+### 每條連線都必須讀取同一個時鐘 [#every-connection-reads-one-clock]
+
+生產者繫結、配對與觀察關係都會傳遞由一方標記、另一方解讀的時間戳記，因此每一條連線所接起的兩個執行個體都必須讀取同一個時鐘。掛鐘時間的兩個別名本質上是同一條時間軸，可以自由互連；兩個模擬領域則絕不相同，無論它們的時間點跑得多接近。
+
+啟動時會在任何節點啟動前就先檢查此規則，若不符會同時指明兩端與各自時鐘：
+
+```
+`viewer_inst` reads clock wall and `arm_inst` reads simulation@cn-sim, so their binding `camera` would carry timestamps neither side can read on its own clock. Bind both instances to one domain, or give each domain its own instance of the node
+```
+
+`peppy stack resolve` 會在無常駐程式的情況下執行相同檢查，而將新執行個體連結至執行中執行個體的 `peppy node run` 同樣受此規則約束。
+
+### 命令列操作 [#on-the-command-line]
+
+`peppy node run` 可將單一執行個體放到指定時鐘上，這是在啟動器之外操作領域的方法：
+
+```sh
+# Start the simulation as a new domain's publisher.
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+
+# Start a consumer on it. `peppy clock list` shows what is running.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+
+# Qualify the name when one name runs on several machines.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation@cn-sim
+```
+
+`--clock` 接受 `wall`、簡稱或完整限定的 `name@core_node`，並指向已在執行中的領域：若名稱不存在會遭拒並提示查看 `peppy clock list`、`--publish-clock` 或針對重啟中發布者查看 `peppy stack list`；若簡稱跨多台機器產生歧義，則會列出可供挑選的完整限定名稱。`--publish-clock` 會在目標常駐程式上宣告新領域並鑄造新的生命期。這兩個旗標互斥，且 `peppy node add --run` 同樣支援兩者。
+
+`peppy clock list` 會彙整各託管常駐程式的資訊，印出整個聯邦中執行中的所有領域：
+
+```
+$ peppy clock list
+┌───────────────────┬───────────┬─────────────────┬────────────────────────────────────┬───────┬───────────┐
+│ CLOCK             │ SOURCE    │ PUBLISHER       │ OWNER                              │ READY │ CONSUMERS │
+├───────────────────┼───────────┼─────────────────┼────────────────────────────────────┼───────┼───────────┤
+│ wall              │ built-in  │ -               │ -                                  │ ready │ -         │
+│ simulation@cn-sim │ simulated │ simulation_inst │ launch launch-brave-otter (cn-sim) │ ready │ 3         │
+└───────────────────┴───────────┴─────────────────┴────────────────────────────────────┴───────┴───────────┘
+```
+
+`OWNER` 顯示啟動發布者的啟動作業，或透過命令宣告領域時的 `peppy node run`。`READY` 在領域的第一筆刻度抵達其主機前顯示 `waiting`，之後顯示 `ready`，讓你一眼就能看出尚未開始發布的發布者。`CONSUMERS` 統計聯邦中所有正在讀取該領域的執行個體數量。`--json` 會以 JSON 輸出完整清單，包含各領域的 `name`、`core_node`、`incarnation`、`last_tick_ns` 以及每個消費者的 `instance@core_node`。
+
+另外有兩條指令也會回報各執行個體的時鐘：`peppy stack list` 為每個執行個體加上顯示 `wall` 或 `name@core_node` 的 `CLOCK` 欄；而只要本機節點快取包含計畫中的所有資訊清單（`peppy repo refresh`），`peppy stack resolve` 就能在啟動前先回報計畫中每個執行個體的時鐘與重啟政策：
+
+```
+simulation_inst: publishes clock `simulation`, restart on_failure (default)
+arm_inst: clock `simulation`, restart on_failure (default)
+viewer_inst: clock `wall`, restart on_failure (default)
+```
+
+啟動過程也會在進度回饋中列出每個領域與其發布者：
+
+```
+instance `simulation_inst` publishes clock `simulation` (simulation@cn-sim)
+```
+
+### 生命期、取代與移除 [#lifetime-replacement-and-removal]
+
+`peppy stack launch` 會為所宣告的每個領域鑄造全新的生命期，因此以相同名稱重新啟動堆疊時會產生新的時間軸，就像產生新的執行個體一樣。`peppy stack join` 則會沿用堆疊既有的領域，且供應副本所讀時鐘的機器也會參與該次加入流程。
+
+`peppy stack remove` 會隨供應領域的執行個體一併移除該領域的生命期，但只要仍有其他對象正在讀取該領域就會遭到拒絕：
+
+```
+`alpha` supplies clock `simulation` to copies `bravo`; remove them first
+```
+
+```
+`alpha` supplies clock `simulation` to `backbone_inst` and to copies `bravo`; run peppy stack reset, then launch without `alpha`: drop its deployments entry from the launcher, or leave it out of the copies you join
+```
+
+**當發布者停止或重啟時：**
+
+- **發布者永久停止**（`peppy node stop`，或結束為 `finished`/`failed` 且不再重啟）：領域會凍結在最後提交的時間點，所有讀取者的等待與步進皆會[停滯](#time-that-stands-still-steps-back-or-ends)，該領域會從 `peppy clock list` 消失，其名稱也會釋放供替代發布者使用。
+- **發布者依據[重啟政策](/zh-hant/guides/launch_files/#restart-policy)重啟中**：發布者保留該領域的所有權。在等待退避計時器期間，該領域暫時不會出現在 `peppy clock list`，其名稱仍維持保留（阻擋其他替代發布者），已繫結的讀取者則凍結於最後一個時間點。待發布者重新啟動後，讀取者就會自動恢復接收新刻度。若模擬器將時間重設為零，讀取者的 `now()` 與 `now_ns()` 也會跟著歸零，而 `monotonic()` 在[時間倒退](#time-that-stands-still-steps-back-or-ends)當下不推進，且 `steps_back()` 會累計此事件。
+- **發布者重啟期間的同機讀取者**：在發布者尚在等待重啟時，同機器上的讀取者無法完成重啟；每次失敗嘗試都會計入讀取者的 `max_restarts`，直到發布者恢復執行後的第一次嘗試才會成功。在這段等待期間啟動新的讀取者（`peppy node run --clock` 或 `peppy stack join`）會遭到拒絕，並指出須等待處於 `restarting` 狀態的發布者。
+- **發布者永久結束後的同機讀取者**：若讀取者在發布者停止或永久結束後退出，系統會拒絕重新啟動它並讓它維持 `failed` 狀態（其 stack 日誌會指明已結束的領域以及目前佔用該名稱的任何擁有者；請參閱[重新啟動失敗的執行個體](/zh-hant/guides/launch_files/#starting-a-failed-instance-again)）。
+- **遠端機器上的讀取者**：位於其他機器的讀取者會依自身排程重啟，不受發布者狀態牽制。發布者停機（或永久停止）期間它收不到任何刻度，待發布者恢復發布（或堆疊重新啟動）後便會自動繼續。
+
+### 跨機器的時鐘領域 [#domains-across-machines]
+
+發布者與讀取它的執行個體可以位在不同的機器上。領域刻度會透過託管發布者之機器的 `clock` 主題傳輸，其鍵值攜帶領域名稱與世代，而消費者針對完整身分定址，因此不論啟動計畫將它配置在何處都能讀取同一條時間軸。配置位置對領域唯一決定的就是身分中的機器名稱，也就是發布者落腳的那台機器。請參閱[跨機聯邦](/zh-hant/advanced_guides/federation/)。

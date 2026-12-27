@@ -1,0 +1,568 @@
+---
+title: Appairage
+description: Communication bidirectionnelle de premier ordre entre instances de nœuds via un contrat nommé à deux rôles avec appairage explicite
+sidebar:
+  order: 5
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import armLinkPairing from '../../guides/snippets/pairings/arm_link/peppy.json5?raw';
+import robotArmPythonConfig from '../../guides/snippets/python/robot_arm/peppy.json5?raw';
+import robotArmRustConfig from '../../guides/snippets/rust/robot_arm/peppy.json5?raw';
+import armControllerPythonConfig from '../../guides/snippets/python/arm_controller/peppy.json5?raw';
+import armControllerRustConfig from '../../guides/snippets/rust/arm_controller/peppy.json5?raw';
+import robotArmPython from '../../guides/snippets/python/robot_arm/src/robot_arm/__main__.py?raw';
+import robotArmRust from '../../guides/snippets/rust/robot_arm/src/main.rs?raw';
+import armControllerPython from '../../guides/snippets/python/arm_controller/src/arm_controller/__main__.py?raw';
+import armControllerRust from '../../guides/snippets/rust/arm_controller/src/main.rs?raw';
+
+Dans une configuration Peppy standard, un nœud s'abonne aux topics de ses dépendances déclarées à l'aide de `link_id`.
+Cela crée un graphe orienté : si `arm_controller` dépend de `robot_arm`, il peut consommer les topics de `robot_arm`, mais pas l'inverse, car une dépendance retour rendrait le graphe circulaire.
+
+L'**appairage** (pairing) est le mécanisme de premier ordre de Peppy pour les cas où deux nœuds dialoguent véritablement entre eux. Un *appairage* est un contrat nommé et versionné comportant exactement **deux rôles** ; deux **instances** de nœuds (une par rôle) sont *appairées* sur ce contrat, et les topics de chaque côté ne circulent que vers son pair appairé :
+
+- **Explicite** : une paire est établie par une action de l'opérateur (`--link` sur `peppy node run`, ou `links:` dans un lanceur), jamais par découverte automatique.
+- **Exclusif** : une paire relie deux instances. Par défaut, un emplacement (slot) détient une seule paire ; le nombre de paires qu'il peut détenir correspond à sa [cardinalité](#pairing-with-several-peers-through-one-slot) déclarée. Une deuxième instance qui tente de s'appairer sur un emplacement scalaire déjà occupé est rejetée.
+- **Appairage avant trafic** : les paires sont établies au démarrage d'une instance. Tant qu'il n'est pas appairé, un emplacement reste silencieux : les publications ne partent nulle part et les abonnements ne reçoivent rien.
+- **Désappairage à l'arrêt** : lorsque l'une des deux instances s'arrête ou plante, la paire se dissout automatiquement. Le survivant continue de fonctionner avec son emplacement non appairé jusqu'à ce qu'une nouvelle instance pair soit démarrée contre lui.
+
+Une dépendance d'appairage est volontairement **invisible pour le graphe de dépendances des nœuds** : deux nœuds appairés ensemble ne forment jamais de cycle, et aucun des deux n'exige la présence de l'autre à la compilation. Les appairages portent **uniquement sur des topics** ; voir [Pourquoi uniquement des topics ?](#why-topics-only). Pour situer l'appairage parmi les autres mécanismes, consultez [Choisir un modèle de communication](/fr/advanced_guides/communication_patterns/).
+
+## Exemple : boucle de commande d'un bras robotique [#example-robot-arm-control-loop]
+
+Prenons un bras robotique qui nécessite une communication bidirectionnelle entre deux nœuds :
+
+- **`arm_controller`** : planifie les trajectoires et envoie les consignes articulaires.
+- **`robot_arm`** : pilote les articulations physiques et renvoie leur état.
+
+```
+        arm_controller (role: controller)      robot_arm (role: arm)
+              │                                       │
+  slot "arm"  │─ emits joint_commands ───────────────▶│  slot "controller"
+              │                                       │
+              │◀─────────────────── emits joint_states│
+              │                                       │
+              └───────────────  ⇌  ───────────────────┘
+                     one pair over arm_link/v1
+```
+
+Un seul document d'appairage modélise les deux sens. Chaque topic déclare quel **rôle** l'émet ; l'autre rôle le consomme.
+
+## Définir l'appairage [#define-the-pairing]
+
+Un appairage est un document autonome `pairing/v1` placé dans un dépôt analysé par Peppy (voir [Dépôts](/fr/advanced_guides/repositories/)). Comme dans un contrat, le `message_format` y est défini une seule fois et les deux côtés en héritent par référence, mais contrairement à un contrat, un appairage nomme les *deux* sens ainsi que les deux rôles qui les jouent.
+
+<Code code={armLinkPairing} lang="json5" title="pairings/arm_link/peppy.json5" />
+
+Les règles :
+
+- `roles` déclare **exactement deux** rôles distincts.
+- `topics` est une liste plate unique ; le champ `emitted_by` de chaque topic doit nommer l'un des deux rôles, et les noms de topics doivent être uniques dans toute la liste.
+- Les appairages déclarent **uniquement des topics** : pas de services, pas d'actions.
+- Un topic d'appairage est **en direct uniquement** : il n'accepte pas de `retention`.
+- Un topic peut déclarer la [fréquence](/fr/advanced_guides/stack_topics/#declaring-the-rate-of-a-topic) qu'il doit tenir, via `rate_hz`. Le démon signale toute instance appairée qui publie le topic en dessous de cette fréquence.
+- L'appairage se décrit dans `manifest.description`, et chaque topic dans un champ `description` après son `name` ; un champ de message peut ajouter un `$description`. Voir [Descriptions](/fr/reference/concepts/#descriptions).
+
+Après `peppy repo refresh`, l'appairage est mis en cache et adressable par `(name, tag)`. `peppy repo show <name>:<tag>` liste les nœuds indexés qui jouent ses rôles et ceux qui les observent, et `peppy repo show <node>:<tag>` répond à la même question du côté d'un nœud, avec une section par emplacement d'appairage qu'il déclare (voir [Afficher ce qui correspond à une requête](/fr/advanced_guides/repositories/#show-what-a-query-matches)).
+
+## Configurer les nœuds [#configure-the-nodes]
+
+Chaque nœud déclare un **emplacement d'appairage** sous `depends_on.pairings` : le contrat, le rôle que joue ce nœud et un `link_id` nommant l'emplacement. Le `link_id` est la manière dont le propre code du nœud et les commandes d'appairage désignent *l'autre extrémité* ; pendant l'appairage, une instance pair se trouve derrière chaque paire détenue par l'emplacement. Un emplacement détient une seule paire sauf indication contraire de sa `cardinality` (voir [S'appairer avec plusieurs pairs sur un même emplacement](#pairing-with-several-peers-through-one-slot)) ; le reste de cette page décrit ce comportement par défaut.
+
+L'emplacement indique *quelle* conversation le nœud rejoint. `interfaces.topics` indique *ce que le nœud utilise à travers lui*, exactement comme un implémenteur et un consommateur de contrat. Une entrée adossée à un appairage a la forme `{ link_id, name }`, avec un bloc `refine` facultatif (voir [ci-dessous](#refining-the-pairings-generic-arrays)) et, dans `topics.emits`, un `rate_hz` facultatif qui remplace la fréquence définie dans l'appairage : le document d'appairage reste la source unique pour la description, la structure et la QoS, si bien qu'un champ `description`, `message_format`, `qos_profile` ou `retention` en ligne sur l'une de ces entrées est rejeté.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPythonConfig} lang="json5" title="robot_arm/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRustConfig} lang="json5" title="robot_arm/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPythonConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRustConfig} lang="json5" title="arm_controller/peppy.json5" />
+  </TabItem>
+</Tabs>
+
+Les deux manifestes sont le miroir l'un de l'autre, ce qui rend la conversation lisible depuis n'importe lequel des deux côtés :
+
+| Nœud | Rôle dans `arm_link` | Emplacement (`link_id`) | Émet vers le pair | Consomme depuis le pair |
+|---|---|---|---|---|
+| `robot_arm` | `arm` | `controller` | `joint_states` | `joint_commands` |
+| `arm_controller` | `controller` | `arm` | `joint_commands` | `joint_states` |
+
+### Couverture : côté émission complet, côté consommation libre [#coverage-emit-side-complete-consume-side-free]
+
+Les deux sens sont vérifiés différemment, pour les mêmes raisons que les contrats :
+
+- **`emits` doit être exact.** Les entrées d'un emplacement doivent correspondre exactement aux topics du document dont `emitted_by` est le rôle de l'emplacement : aucune entrée manquante, aucun nom inconnu, aucun doublon, et jamais un topic émis par le rôle *complémentaire*. Un rôle qui cesserait silencieusement d'émettre l'un de ses topics casserait son pair, et le document d'appairage constitue la promesse qu'il n'en fera rien.
+- **`consumes` peut être partiel.** Listez n'importe quel sous-ensemble des topics du rôle complémentaire. En omettre un est une façon légitime d'ignorer une partie de l'appairage : aucun module n'est généré pour ce topic, si bien qu'aucun abonnement ne peut être créé dessus. C'est une décision locale sans effet sur le pair. Déclarer zéro consommation est tout à fait valide, y compris pour un emplacement dont le rôle complémentaire n'émet rien.
+
+Nommer sous `consumes` un topic émis par le propre rôle de ce nœud est une erreur, tout comme nommer un topic absent du document. Les deux erreurs sont signalées sous forme d'un diff agrégé unique par emplacement, afin qu'un manifeste contenant plusieurs entrées erronées produise un rapport lisible plutôt qu'une cascade d'erreurs.
+
+Chaque emplacement participant doit être couvert : démarrer l'instance sans appairer l'emplacement ni le déclarer vacant échoue explicitement. Un déploiement qui exécute le nœud avec un emplacement non appairé l'indique par `--vacant-link 'SLOT=<why>'` ou `links: { <slot>: { vacant: "<why>" } }`, et le motif est obligatoire, afin qu'un emplacement non appairé résulte toujours d'un choix documenté par le déploiement plutôt que d'un oubli.
+
+La possibilité même de laisser un emplacement vacant dépend du nœud lui-même, qui la déclare une fois pour toutes dans son manifeste avec `cardinality: "zero_or_one"` sur l'entrée `depends_on.pairings`. C'est la moitié indépendante du déploiement : quiconque lit le nœud sait quels emplacements peuvent fonctionner sans pair sans avoir à inspecter chaque lanceur, et un emplacement qui ne doit jamais démarrer sans pair ne peut être contourné par aucun déploiement. Le manifeste dit « peut être vide », le déploiement dit « est vide ici, parce que », et un emplacement que personne ne mentionne reste non couvert dans les deux cas. Une vacance sur un emplacement obligatoire est refusée en indiquant la clé de manifeste qui lèverait cette exigence.
+
+La couverture est une question propre au lancement et n'a aucune incidence sur ce que le nœud déclare via l'emplacement : un emplacement qui démarre vacant subit exactement les mêmes vérifications d'interface qu'un emplacement appairé.
+
+### Affiner les tableaux génériques de l'appairage [#refining-the-pairings-generic-arrays]
+
+Un appairage entre un contrôleur et n'importe quel mécanisme articulé laisse ses vecteurs articulaires génériques (`positions: { $type: "array", $items: "f64" }`, une entrée par articulation), car le document ne peut pas connaître le nombre d'articulations de chaque appareil. Le nœud de l'appareil le connaît et le fixe à l'aide d'un bloc `refine` sur ses entrées adossées à l'appairage, dans les deux sens de l'emplacement :
+
+```json5
+topics: {
+  emits: [
+    { link_id: "leader", name: "joint_states", refine: { message_format: { positions: { $length: 7 } } } },
+  ],
+  consumes: [
+    { link_id: "leader", name: "joint_setpoints", refine: { message_format: { positions: { $length: 7 } } } },
+  ],
+},
+```
+
+Les modules générés portent la longueur fixée (`[f64; 7]` en Rust, une `list[float]` à longueur vérifiée en Python) tandis que le pair, généré à partir du document tel qu'écrit, reste générique ; les deux encodent le tableau de la même façon sur le réseau. Les entrées `consumes` d'un observateur peuvent affiner les topics du rôle observé de la même manière. La syntaxe du bloc et les règles sur ce qu'il peut fixer sont identiques à celles des entrées de contrat, décrites dans [Implémentation de contrat](/fr/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays) ; un affinement irrecevable est signalé entrée par entrée une fois la couverture de l'emplacement validée, en nommant l'appairage via lequel l'emplacement a été résolu.
+
+## Établir des paires [#establishing-pairs]
+
+Les paires sont établies **au démarrage d'une instance** ; il n'existe aucune commande « pair » à chaud. L'instance en cours de démarrage nomme le pair avec lequel elle s'appaire ; ce pair doit déjà être en cours d'exécution (ou de démarrage) avec un emplacement complémentaire disponible.
+
+Le pair doit également lire la même horloge. Une paire dont les deux extrémités résolvent des [domaines d'horloge](/fr/advanced_guides/system_clock/#clock-domains) différents est refusée au moment où la paire est établie, au lancement comme avec `peppy node run`.
+
+```sh
+peppy repo refresh
+peppy node add -s ./robot_arm        # sync interfaces, then add to the stack
+peppy node add -s ./arm_controller
+
+# The first instance has no peer yet. Its manifest declares the slot
+# `cardinality: "zero_or_one"`, so this deployment may declare it vacant; it
+# boots with the slot silent.
+peppy node run --instance-id arm_1 robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after this arm'
+
+# The second instance pairs its `arm` slot with arm_1 at start.
+peppy node run --instance-id ctrl_1 arm_controller:v1 --link arm@arm_1
+```
+
+La valeur de `--link` a la forme `LINK_ID@PEER_INSTANCE[/PEER_LINK]` : votre emplacement, l'instance pair en cours d'exécution et (uniquement lorsque le pair déclare plusieurs emplacements complémentaires du même appairage) l'emplacement du pair à réserver. La valeur de `--vacant-link` a la forme `SLOT=<why>`, découpée au premier `=`, afin que le motif puisse lui-même contenir `=` sans nécessiter d'échappement. Lancer un nœud dont un emplacement n'est ni relié par `--link` ni déclaré vacant par `--vacant-link` provoque une erreur bloquante nommant l'emplacement manquant, et les solutions proposées suivent le manifeste. L'erreur d'un emplacement `zero_or_one` nomme les deux options :
+
+```sh
+$ peppy node run arm_controller:v1
+Error: instance `brave-lovelace-4821` declares pairing slot `arm` (pairing `arm_link:v1`,
+role `controller`, cardinality `zero_or_one`) with no pair. Pair it (launcher
+`links: { arm: "<peer_instance>" }` / `--link arm@<peer_instance>`), or leave it empty on purpose
+(`links: { arm: { vacant: "<why>" } }` / `--vacant-link 'arm=<why>'`)
+```
+
+L'erreur d'un emplacement `one` nomme l'appairage ainsi que les deux étapes nécessaires pour autoriser un emplacement vide (la clé de manifeste et la vacance), afin de ne jamais suggérer une échappatoire interdite par le nœud :
+
+```sh
+Error: instance `brave-lovelace-4821` declares pairing slot `arm` (pairing `arm_link:v1`,
+role `controller`, cardinality `one`) with no pair. Pair it (launcher
+`links: { arm: "<peer_instance>" }` / `--link arm@<peer_instance>`), or, if it is meant to run
+empty, declare `cardinality: "zero_or_one"` on its `depends_on.pairings` entry and then leave it
+empty on purpose (`links: { arm: { vacant: "<why>" } }` / `--vacant-link 'arm=<why>'`)
+```
+
+Dans un lanceur, la paire se déclare une seule fois, sur l'une ou l'autre des instances, via `links:` ; un emplacement laissé volontairement non appairé reçoit une valeur `{ vacant: "<why>" }` dans cette même table :
+
+```json5 title="peppy_launcher.json5"
+{
+  peppy_schema: "launcher/v1",
+  description: ["One arm and its controller, paired over arm_link:v1. It needs no device."],
+  deployments: [
+    {
+      source: { name: "robot_arm:v1" },
+      instances: [{ instance_id: "arm_1" }],
+    },
+    {
+      source: { name: "arm_controller:v1" },
+      instances: [{
+        instance_id: "ctrl_1",
+        // My `arm` slot pairs with the arm_1 instance. Declaring the same
+        // pair from arm_1's side instead (or as well) is equivalent.
+        links: { arm: "arm_1" },
+      }],
+    },
+  ],
+}
+```
+
+`peppy stack launch` valide l'ensemble du plan d'appairage en amont (couverture, complémentarité des rôles, exclusivité, absence d'ambiguïté) et établit chaque paire au moment où sa seconde extrémité démarre.
+
+`peppy stack list` affiche chaque emplacement participant d'appairage, appairé ou non, avec une flèche bidirectionnelle `⇌`, à raison d'une ligne par paire détenue par l'emplacement (les [emplacements d'observateur](#observers-watching-a-pairing-without-joining-it) n'y figurent pas) :
+
+```
+Instance pairings
+
+NODE                INSTANCE   PAIRINGS
+robot_arm:v1        arm_1      controller ⇌ ctrl_1:arm@cn-adoring-zebra (arm_link:v1)
+arm_controller:v1   ctrl_1     arm ⇌ arm_1:controller@cn-adoring-zebra (arm_link:v1)
+```
+
+## Utiliser l'API générée [#using-the-generated-api]
+
+`peppy node sync` génère un module par topic d'emplacement déclaré sous `peppygen.paired_topics.<link_id>.<topic>` (Python) / `peppygen::paired_topics::<link_id>::<topic>` (Rust) ; les deux sens d'un emplacement cohabitent sous le même `link_id`. Les modules reflètent les entrées du manifeste, et non la liste complète des topics du document : un topic du rôle complémentaire omis dans `consumes` n'a tout simplement aucun module généré. Les topics d'appairage n'apparaissent jamais sous `consumed_topics` ni `emitted_topics`, quel que soit leur sens. Émettre et consommer fonctionnent exactement comme des topics ordinaires, avec en plus l'état de l'emplacement sur chaque module : `paired()` renvoie l'identité du pair actuel (`None` lorsqu'il n'est pas appairé) et `wait_paired()` attend qu'un pair soit connecté. Un emplacement capable de détenir plusieurs paires expose `peers()` à leur place (voir [S'appairer avec plusieurs pairs sur un même emplacement](#pairing-with-several-peers-through-one-slot)).
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={robotArmPython} lang="python" title="src/robot_arm/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={robotArmRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+De l'autre côté, `arm_controller` émet `joint_commands` et consomme `joint_states` à travers son emplacement `arm` :
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={armControllerPython} lang="python" title="src/arm_controller/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={armControllerRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+Les garanties comportementales essentielles, toutes prises en charge par le runtime sans code applicatif :
+
+- **Silencieux hors appairage.** Publier sur un emplacement non appairé est une opération sans effet (no-op) légale, et un abonnement sur un emplacement non appairé attend simplement. Les nœuds n'ont jamais besoin d'encadrer leurs boucles de commande de conditions sur l'état d'appairage.
+- **Uniquement le pair appairé.** Un abonnement délivre les messages de l'instance pair appairée et rien d'autre : ni ceux d'autres instances du même nœud, ni ceux de tiers implémentant le contrat. Une publication n'atteint que le pair appairé, et une émission d'appairage est adressée à son destinataire précis, de sorte qu'un pair appairé ailleurs sur le même appairage n'en reçoit rien. L'emplacement *constitue* l'identité ; il n'y a aucun démultiplexage à écrire au niveau de la charge utile (champs `arm_id` ou équivalents).
+- **Un appairage est un flux en direct, pas une boîte aux lettres.** Les messages publiés avant l'établissement de la paire ne sont jamais livrés.
+- **Le ré-appairage est transparent.** Lorsque le démon ré-appaire un emplacement survivant vers un nouveau pair, l'abonnement actif bascule en interne ; aucun message obsolète de l'ancien pair ne fuit.
+
+## Cycle de vie : arrêt, basculement, exclusivité [#lifecycle-death-failover-exclusivity]
+
+Une paire n'existe que tant que ses deux extrémités sont actives :
+
+- **Plantage ou arrêt** : lorsque l'une des instances plante ou est arrêtée, le démon dissout la paire et notifie le survivant, dont l'emplacement devient immédiatement silencieux tout en laissant le survivant fonctionner.
+- **Ré-appairage automatique au redémarrage** : lorsque le démon redémarre une instance ayant planté en vertu de sa [politique de redémarrage](/fr/guides/launch_files/#restart-policy), il redemande automatiquement chaque paire que l'instance détenait :
+  - Si le pair est momentanément arrêté (`restarting`, `finished` ou `failed`), la paire reste mémorisée et se rétablit dès que l'un des deux côtés redémarre.
+  - Si une autre instance a pris l'emplacement scalaire du pair entre-temps (ou si le démon distant ne suit plus ce pair), l'ancienne paire est oubliée au lieu de détourner l'emplacement. Les journaux d'exécution inter-démons consignent cet événement et indiquent comment rétablir la situation (`peppy stack launch` sur le coordinateur, ou `peppy stack remove` + `peppy stack join` pour une copie).
+- **Un arrêt intentionnel oublie la paire** : arrêter explicitement une instance (`peppy node stop`, `node remove`, `node add`, `stack remove`) indique aux pairs survivants d'oublier la paire, afin que des redémarrages ultérieurs ne se reconnectent pas à une nouvelle instance qui réutiliserait le même identifiant (sauf si elle est lancée avec un nouveau `--link`). Si le démon d'un survivant était injoignable lors de l'arrêt, le démon du pair arrêté rejette toute tentative obsolète de ré-appairage au redémarrage.
+
+Le basculement (failover) revient donc simplement à passer un autre `--link` au démarrage :
+
+```sh
+# ctrl_1 died (or was stopped). arm_1 keeps running, slot unpaired.
+peppy node run --instance-id ctrl_2 arm_controller:v1 --link arm@arm_1
+```
+
+`ctrl_2` s'appaire avec le survivant `arm_1`, dont l'abonnement et l'éditeur basculent à chaud vers le nouveau pair ; le code du bras ne redémarre jamais et ne s'aperçoit de rien, hormis le fait que `paired()` renvoie une nouvelle identité.
+
+L'exclusivité est contrôlée à l'établissement : tant que l'emplacement de `arm_1` est appairé, une troisième instance lancée avec `--link arm@arm_1` est rejetée en nommant la paire existante. Pour confier un bras à un autre contrôleur, arrêtez d'abord l'ancien contrôleur (ou lancez le nouveau contre un autre bras). Un [emplacement multiple](#pairing-with-several-peers-through-one-slot) reste ouvert à tout pair qu'il ne détient pas déjà ; seule la déclaration en double d'une même paire est rejetée.
+
+:::note[Les paires ne survivent pas à un redémarrage du démon]
+L'état d'appairage réside dans le démon, aux côtés de la stack de nœuds elle-même. Comme la stack, il est en mémoire : après un redémarrage du démon, les instances disparaissent et leurs paires avec elles ; un nouveau lancement les rétablit.
+:::
+
+## Emplacements multiples : le contrôleur à deux bras [#multiple-slots-the-two-arm-commander]
+
+Comme l'emplacement, et non le nœud, est l'unité d'appairage, un nœud peut déclarer plusieurs emplacements du *même* appairage et détenir un pair par emplacement, chacun formant un flux totalement isolé.
+
+Chaque emplacement est déclaré et couvert indépendamment, de sorte que les deux bras restent séparés jusque dans les modules générés :
+
+```json5
+// two_arm_commander/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairings: [
+    { name: "arm_link", tag: "v1", role: "controller", link_id: "left_arm" },
+    { name: "arm_link", tag: "v1", role: "controller", link_id: "right_arm" },
+  ],
+},
+interfaces: {
+  topics: {
+    // Emit coverage is per slot, so the controller role's `joint_commands`
+    // is listed once for each arm.
+    emits: [
+      { link_id: "left_arm", name: "joint_commands" },
+      { link_id: "right_arm", name: "joint_commands" },
+    ],
+    consumes: [
+      { link_id: "left_arm", name: "joint_states" },
+      { link_id: "right_arm", name: "joint_states" },
+    ],
+  },
+},
+```
+
+```sh
+peppy node add -s ./two_arm_commander
+
+peppy node run --instance-id arm_l robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after both arms'
+peppy node run --instance-id arm_r robot_arm:v1 \
+  --vacant-link 'controller=the commander starts after both arms'
+peppy node run --instance-id cmd_1 two_arm_commander:v1 \
+  --link left_arm@arm_l --link right_arm@arm_r
+```
+
+Le code généré s'adresse à chaque bras via son module d'emplacement (`paired_topics.left_arm.joint_commands` et `paired_topics.right_arm.joint_commands` en Python, `paired_topics::left_arm::joint_commands` et `paired_topics::right_arm::joint_commands` en Rust), et chaque abonnement ne reçoit que les états de son propre bras. Lorsqu'une instance pair déclare plusieurs emplacements complémentaires (par exemple en appairant les bras de deux contrôleurs l'un à l'autre), levez l'ambiguïté sur la cible avec `--link left_arm@cmd_2/right_arm`.
+
+## S'appairer avec plusieurs pairs sur un même emplacement [#pairing-with-several-peers-through-one-slot]
+
+Un emplacement participant possède une [`cardinality`](/fr/advanced_guides/topics/#dependency-cardinality) de la même manière qu'un emplacement de liaison de producteur, comptée en paires : un moteur de simulation qui maintient la paire `arm_link` de chaque backbone via un unique emplacement `limbs`, ou un coordinateur de flotte appairé avec le planificateur de chaque robot. Chaque paire reste établie entre deux instances (l'emplacement de ce côté et un emplacement d'un pair de l'autre côté) et chaque sens de chaque paire forme un flux distinct.
+
+```json5
+// sim_engine/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairings: [
+    // One pair per backbone limb; a fleet with no robots yet holds none.
+    { name: "arm_link", tag: "v1", role: "arm", link_id: "limbs", cardinality: "zero_or_more" },
+  ],
+},
+```
+
+| `cardinality` | Valeur `links:` du lanceur | Omettre l'emplacement |
+|---|---|---|
+| `one` (par défaut) | un seul pair, `limbs: "ctrl_1"` | rejeté : il détient exactement une paire, un pair est donc requis |
+| `zero_or_one` | un seul pair, ou `{ vacant: "<why>" }` | rejeté : liez-le ou déclarez-le vacant |
+| `one_or_more` | un tableau, `limbs: ["ctrl_1", "ctrl_2"]` | rejeté : il n'a pas d'état vide, il exige au moins un pair |
+| `zero_or_more` | un tableau, éventuellement vide | valide, signifie aucune paire |
+
+En ligne de commande, le tableau se traduit par la répétition de l'option : `--link limbs@ctrl_1 --link limbs@ctrl_2`. Chaque cible constitue une paire distincte, si bien que l'emplacement du pair doit pouvoir l'accepter : un emplacement scalaire déjà appairé ailleurs est rejeté comme pour toute paire, tandis qu'un emplacement multiple ajoute la nouvelle paire à celles qu'il détient déjà. Déclarer deux fois la même paire sur un même emplacement est rejeté comme doublon.
+
+L'ensemble d'un emplacement multiple grandit et se réduit au rythme de la stack. `peppy stack join` appaire les instances d'une copie entrante dans l'emplacement multiple d'une instance déjà en cours d'exécution, afin qu'un robot ajouté à une flotte active appaire son backbone au moteur qui simule déjà les autres ; `peppy stack remove` dissout exactement ces paires, et une instance qui s'arrête emporte ses paires avec elle, comme sur un emplacement scalaire. Chaque paire conserve le nom de la copie dans laquelle son pair a été lancé, afin qu'un nœud détenant quatre paires de membres par robot puisse les regrouper par copie sans convention de nommage ; une instance lancée hors copie s'appaire sans nom de copie. `peppy stack list` affiche une ligne par paire.
+
+Chaque ligne nomme la copie dans laquelle son pair a été lancé, afin qu'un moteur simulant plusieurs robots les distingue sans convention de nommage (une paire dont le pair tourne hors copie ne porte pas de mention `[copy ...]`) :
+
+```
+Instance pairings
+
+NODE            INSTANCE    PAIRINGS
+sim_engine:v1   engine_1    limbs ⇌ alpha_backbone:engine@cn-adoring-zebra [copy alpha] (arm_link:v1)
+                            limbs ⇌ bravo_backbone:engine@cn-adoring-zebra [copy bravo] (arm_link:v1)
+```
+
+Avant qu'aucun robot ne rejoigne la stack, le même emplacement ne contient rien, ce qui s'affiche `(no pairs)` et non `(unpaired)` : un emplacement `zero_or_more` vide représente son état nominal plutôt qu'un emplacement privé d'un pair attendu.
+
+```
+Instance pairings
+
+NODE            INSTANCE    PAIRINGS
+sim_engine:v1   engine_1    limbs ⇌ (no pairs) [role arm of arm_link:v1]
+```
+
+La cardinalité déclarée détermine le nom de l'accesseur généré. Un emplacement scalaire (`one`, `zero_or_one`) expose `paired()` et `wait_paired()`. Un emplacement multiple (`one_or_more`, `zero_or_more`) expose `peers()`, qui renvoie sous forme de liste chaque paire détenue par l'emplacement. Le plancher d'un emplacement `one_or_more` correspond à ce que le plan garantit au lancement ; son accesseur lit donc l'ensemble en direct comme n'importe quel autre, et la liste devient vide une fois que tous les pairs se sont arrêtés. Chaque élément est un `PeerMember` : son champ `info` contient l'identité du pair (le même `PeerInfo` renvoyé par `paired()` sur un emplacement scalaire) et son champ `copy` indique la copie à laquelle le pair appartient. L'ensemble est mis à jour en direct et lu dans l'ordre d'établissement.
+
+La publication désigne le pair destinataire. Sur un emplacement multiple, `declare_publisher` renvoie un `PeerPublisher` dont `publish_to(peer, payload)` s'adresse à l'`info` d'un membre précis ; un pair que l'emplacement ne détient pas est refusé, de sorte qu'aucun message ne part jamais pour une paire terminée. Sur un emplacement scalaire, `declare_publisher` renvoie le même `TopicPublisher` qu'un topic ordinaire, dont `publish(payload)` atteint l'unique pair appairé et reste sans effet hors appairage. `subscribe` conserve la même forme quelle que soit la cardinalité et agrège l'ensemble des pairs en étiquetant chaque message avec le `PeerInfo` qui l'a publié.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.paired_topics.limbs import joint_commands, joint_states
+
+# `limbs` is zero_or_more: read every pair the slot holds, with the copy
+# each peer was launched in, and command each peer by name.
+commands = await joint_commands.declare_publisher(node_runner)
+for member in joint_commands.peers(node_runner):
+    print(member.info.producer.instance_id, member.copy)
+    await commands.publish_to(member.info, joint_commands.build_message([0.0, 0.5, 1.0], 0.25))
+
+# One subscription covers every pair; the peer tag says which limb spoke.
+subscription = await joint_states.subscribe(node_runner)
+async for peer, states in subscription:
+    print(peer.producer.instance_id, states.positions)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::paired_topics::limbs::{joint_commands, joint_states};
+
+// `limbs` is zero_or_more: read every pair the slot holds, with the copy
+// each peer was launched in, and command each peer by name.
+let commands = joint_commands::declare_publisher(&node_runner).await?;
+for member in joint_commands::peers(&node_runner)? {
+    println!("{} {:?}", member.info.producer.instance_id, member.copy);
+    commands
+        .publish_to(&member.info, joint_commands::build_message([0.0, 0.5, 1.0], 0.25)?)
+        .await?;
+}
+
+// One subscription covers every pair; the peer tag says which limb spoke.
+let mut subscription = joint_states::subscribe(&node_runner).await?;
+while let Some((peer, states)) = subscription.next().await? {
+    println!("{} {:?}", peer.producer.instance_id, states.positions);
+}
+```
+  </TabItem>
+</Tabs>
+
+La propre copie de l'instance est accessible via `node_runner.copy()` dans les deux langages (`None` hors d'une copie), afin qu'un nœud appairé dans plusieurs copies puisse distinguer la sienne de celles de ses pairs.
+
+## Observateurs : surveiller un appairage sans le rejoindre [#observers-watching-a-pairing-without-joining-it]
+
+Une paire est exclusive entre deux instances, mais un troisième nœud a parfois simplement besoin d'*observer* le flux d'un des deux côtés : un enregistreur qui consigne chaque `joint_states` émis par un bras, ou un tableau de bord qui suit les consignes d'un contrôleur. Rejoindre la paire n'est pas adapté (l'observateur n'a rien à renvoyer), et créer un contrat séparé dupliquerait la structure du topic. Un **emplacement d'observateur** résout ce besoin : il écoute passivement les topics émis par un rôle donné, en suivant le cycle de vie de l'instance source plutôt que celui d'une paire particulière.
+
+Un observateur lit également l'horloge de sa source : une observation dont l'observateur et la source résolvent des [domaines d'horloge](/fr/advanced_guides/system_clock/#clock-domains) différents est refusée, selon la même règle qui régit les paires et les liaisons de producteur.
+
+Déclarez un emplacement d'observateur dans `depends_on.pairing_observers`, où `role` nomme le rôle observé plutôt qu'un rôle joué par ce nœud, puis listez les topics écoutés dans `interfaces.topics.consumes` sous son `link_id`. Un observateur ne joue aucun rôle, ne réserve aucune extrémité et n'émet rien ; il n'exige donc aucune couverture en émission :
+
+```json5
+// recorder/peppy.json5 (manifest excerpt)
+depends_on: {
+  pairing_observers: [
+    // Watch whatever the `arm` role of arm_link/v1 publishes.
+    { name: "arm_link", tag: "v1", role: "arm", link_id: "watch" }
+  ]
+},
+interfaces: {
+  topics: {
+    // The `arm` role emits joint_states; tap it through the `watch` slot.
+    consumes: [{ link_id: "watch", name: "joint_states" }]
+  }
+}
+```
+
+Liez l'observateur à une **instance source** de la même manière que vous établissez un appairage, avec `--link` (ou une entrée `links:` dans un lanceur) ; la cible est l'instance à observer, et non un pair avec lequel s'appairer :
+
+```sh
+peppy node add -s ./recorder
+
+# Observe arm_1, whichever controller it happens to be paired with (or none).
+peppy node run --instance-id rec_1 recorder:v1 --link watch@arm_1
+```
+
+Les garanties d'exécution reflètent celles de l'appairage, avec la particularité de cycle de vie propre à l'observateur :
+
+- **Suit la source, pas une paire.** L'observateur reçoit les émissions de `arm_1` quel que soit le contrôleur auquel `arm_1` est appairé, et n'est pas affecté lorsque `arm_1` s'appaire à un autre contrôleur. Il est attaché à l'instance source elle-même. Tant que `arm_1` n'est pas appairé, son emplacement reste silencieux et l'observateur ne reçoit rien.
+- **Plusieurs observateurs pour une même source.** L'observation n'est pas exclusive : n'importe quel nombre d'enregistreurs peuvent observer le même bras simultanément, sans perturber la paire.
+- **Isolé par incarnation.** Si l'instance source redémarre, l'observateur abandonne de façon transparente l'ancien flux et bascule sur la nouvelle incarnation : cet abandon vide tout ce que son abonnement avait mis en tampon avant le basculement, de sorte qu'aucun message tamponné d'une exécution précédente de la source ne fuite dans le nouveau flux. Le basculement a lieu lorsque la notification de cycle de vie du démon enregistre et livre la nouvelle incarnation, ce qui suit le redémarrage du délai de cette notification ; l'isolation est garantie à cette frontière, et non par une simultanéité d'horloge réelle avec le redémarrage.
+- **Lecture seule.** Le module généré pour un topic d'observateur expose la même interface d'abonnement qu'un topic consommé, plus un accesseur indiquant les appairages observés par l'emplacement. Il n'y a ni éditeur ni `paired()` ; un observateur ne répond jamais.
+- **Non affiché dans `peppy stack list`.** Le tableau `Instance pairings` n'affiche que les emplacements participants ; inspectez les liens d'un observateur à l'aide de son accesseur de source généré.
+
+Les modules générés cohabitent avec les emplacements participants sous `peppygen.paired_topics.<link_id>.<topic>` (Python) / `peppygen::paired_topics::<link_id>::<topic>` (Rust).
+
+### Désigner une paire par son autre extrémité [#naming-a-pair-by-its-other-end]
+
+Un emplacement détenant plusieurs paires, par exemple un moteur de simulation jouant le rôle `arm` pour toute une flotte de contrôleurs via un seul emplacement `zero_or_more`, publie une copie de `joint_states` par paire, et `watch: "engine_1"` reçoit toutes ces copies sous la même étiquette source. Pour n'observer qu'une seule paire, désignez-la par son autre extrémité : la cible est l'instance et l'emplacement jouant *l'autre* rôle, et l'observation est épinglée à l'unique paire que détient cette extrémité.
+
+```json5
+// The recorder of copy `alpha` records its own controller's pair with the engine.
+links: { watch: "alpha_ctrl/arm" }
+```
+
+Le flux reste bien celui publié par le rôle `arm` : `source()` indique le moteur comme source et renseigne l'extrémité contrôleur dans `peer`, et l'abonnement ne reçoit que la copie de cette paire. Un emplacement `commanded` observant le rôle `controller` nomme la même paire par la même extrémité, `commanded: "alpha_ctrl/arm"`, ce qui permet au lanceur d'écrire une seule cible pour les deux sens d'une paire. L'extrémité nommée doit détenir exactement une paire dans le plan ou dans la stack en cours d'exécution ; une extrémité qui n'en détient aucune ou en détient plusieurs est refusée avec le correctif attendu.
+
+### Observer plusieurs appairages sur un même emplacement [#observing-several-pairings-through-one-slot]
+
+Un emplacement d'observateur possède une [`cardinality`](/fr/advanced_guides/topics/#dependency-cardinality) de la même façon qu'un emplacement de liaison de producteur, permettant à un seul emplacement de surveiller toute une flotte :
+
+| `cardinality` | Valeur `links:` du lanceur | Omettre l'emplacement |
+|---|---|---|
+| `one` (par défaut) | une cible unique, `watch: "arm_1"` | rejeté : il observe exactement un appairage, une source est donc requise |
+| `zero_or_one` | une cible unique, ou `{ vacant: "<why>" }` | rejeté : liez-le ou déclarez-le vacant |
+| `one_or_more` | un tableau, `watch: ["arm_1", "arm_2"]` | rejeté : il n'a pas d'état vide, il exige au moins une source |
+| `zero_or_more` | un tableau, éventuellement vide | valide, signifie l'ensemble vide |
+
+Parmi les emplacements d'observateur, la vacance ne concerne que la ligne `zero_or_one`, avec la même clé que pour un emplacement participant : c'est le nœud qui la déclare qui affirme pouvoir fonctionner sans rien observer. Un emplacement `one` observe exactement un appairage, un emplacement `one_or_more` n'a pas d'état vide à écrire, et un emplacement `zero_or_more` écrit déjà son ensemble vide sous la forme `[]`. Un emplacement de liaison de producteur interprète cette clé de la même façon (voir [cardinalité des dépendances](/fr/advanced_guides/topics/#dependency-cardinality)). Seul `zero_or_more` peut être omis, car c'est le seul cas dont l'absence ne constitue pas un mode d'échec ; tout autre emplacement exige une ligne explicite, ce qui permet de distinguer un emplacement oublié d'un emplacement vidé volontairement.
+
+En ligne de commande, le tableau se traduit par une répétition : `--link watch@arm_1 --link watch@arm_2`. Dans les deux cas, l'ordre d'écriture est celui dans lequel le nœud relit la liste, ce qui permet à un déploiement d'associer le N-ième appairage observé à son propre N-ième emplacement de commande.
+
+L'emplacement `one_or_more` ou `zero_or_more` d'un observateur en cours d'exécution s'agrandit lorsqu'une [copie rejoint la stack](/fr/guides/launch_files/#copies) en y ajoutant ses propres instances, et se réduit lorsque cette copie est retirée. Le démon transmet l'ensemble complet mis à jour : `sources()` le renvoie dès la lecture suivante, et un abonnement actif commence à recevoir les messages des nouveaux membres tout en cessant de recevoir ceux des membres partis, sans redémarrage. Un membre ajouté par un `join` se comporte exactement comme un membre déclaré au lancement : il garde sa position dans l'ordre d'arrivée des copies, il est isolé par incarnation et il est signalé inactif tant que sa source est arrêtée.
+
+La cardinalité déclarée type l'accesseur généré, tant par son nom que par son type de retour, de sorte qu'un changement de cardinalité remonte à chaque point d'appel plutôt que de lire silencieusement un seul membre parmi plusieurs ou un ensemble vide interdit par le plan. Un emplacement `one` expose `source()` renvoyant directement l'appairage observé, sans cas absent à traiter. Un emplacement `zero_or_one` expose le même `source()` au singulier, renvoyant `Optional[ObservedSource]` en Python et `Option<ObservedSource>` en Rust, vide lorsque le déploiement a déclaré l'emplacement vacant. Un emplacement `one_or_more` expose `sources()` renvoyant un ensemble jamais vide dont la tête ne nécessite aucun déballage (unwrap) : en Rust, il s'agit d'un `NonEmptyObservedSources` dont `first()` est infaillible, et en Python, d'une `List` documentée comme non vide (Python n'ayant pas de type de liste non vide, c'est le changement de nom qui signale le passage au pluriel). Un emplacement `zero_or_more` expose `sources()` renvoyant une liste simple, éventuellement vide, dans l'ordre du plan, de sorte que la branche vide existe précisément là où un déploiement peut la produire.
+
+`subscribe` conserve sa forme à chaque cardinalité et agrège l'ensemble des membres, en étiquetant chaque message avec l'`ObservedSource` qui l'a publié : l'adresse réseau du producteur plus le `link_id` côté producteur, ainsi que l'autre extrémité de la paire lorsque le lien a désigné la paire par celle-ci (voir [Désigner une paire par son autre extrémité](#naming-a-pair-by-its-other-end)), soit exactement l'identité énumérée par les accesseurs ; les membres restent ainsi distincts même lorsque plusieurs observent une même instance.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.paired_topics.watch import joint_states
+
+# `watch` is one_or_more: read the whole observed set, in plan order. The
+# set is never empty at that cardinality, so `[0]` is always valid.
+sources = joint_states.sources(node_runner)
+print("lead arm:", sources[0].producer.instance_id)
+for source in sources:
+    print(source.producer.instance_id, source.source_link_id)
+
+# One subscription covers every member; the source tag says which pairing
+# sent what, even when members share one instance.
+subscription = await joint_states.subscribe(node_runner)
+async for source, states in subscription:
+    print(source.producer.instance_id, source.source_link_id, states.positions)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::paired_topics::watch::joint_states;
+
+// `watch` is one_or_more: read the whole observed set, in plan order. The
+// set is never empty at that cardinality, so `first()` needs no unwrap.
+let sources = joint_states::sources(&node_runner)?;
+println!("lead arm: {}", sources.first().producer.instance_id);
+for source in &sources {
+    println!("{} {}", source.producer.instance_id, source.source_link_id);
+}
+
+// One subscription covers every member; the source tag says which pairing
+// sent what, even when members share one instance.
+let mut subscription = joint_states::subscribe(&node_runner).await?;
+while let Some((source, states)) = subscription.next().await? {
+    println!(
+        "{} {} {:?}",
+        source.producer.instance_id, source.source_link_id, states.positions
+    );
+}
+```
+  </TabItem>
+</Tabs>
+
+Un ensemble observé est **initialisé au démarrage puis mis à jour en direct**. La configuration de démarrage que le démon remet au processus contient l'ensemble planifié de chaque emplacement déclaré par le déploiement, estampillé avec l'incarnation et l'état de disponibilité de chaque source à cet instant, de sorte que `sources()` reflète la composition du déploiement dès la première instruction du nœud, `setup` inclus : un nœud peut ainsi découvrir la topologie du robot avant même de commencer à servir. Ensuite, l'ensemble vit en direct : le démon le remplace intégralement dès que les appairages observés du plan évoluent ou que la source d'un membre démarre, s'arrête ou redémarre, si bien que `sources()` peut renvoyer un ensemble différent entre deux lectures. Un membre dont la source est arrêtée (ou pas encore démarrée) reste présent dans l'ensemble, à sa position, afin que la forme de l'emplacement ne vacille pas au gré de la santé de la flotte. Un emplacement `zero_or_more` omis par le déploiement n'a aucune graine initiale et lit l'ensemble vide jusqu'à ce qu'une copie rejoigne la stack et y ajoute un membre.
+
+Le planificateur dimensionne chaque ensemble détenu par un emplacement au lancement ainsi qu'à chaque ajout ou suppression de copie, et le nœud revérifie sa graine initiale ainsi que chaque ensemble livré par le démon selon la même règle, de sorte que le plancher de chaque cardinalité reste respecté à chaque lecture : seuls `zero_or_one` et `zero_or_more` peuvent être vides à la lecture, et une lecture vide y signifie que le plan n'observe rien par cet emplacement. C'est ce qui garantit le typage fort de l'accesseur.
+
+## Pourquoi uniquement des topics ? [#why-topics-only]
+
+Peppy propose trois modèles de communication (topics, services et actions), mais un appairage ne peut déclarer **que des topics**. La raison tient à la distinction qui structure tout le modèle de dépendances : une dépendance de topic est passive, tandis que les dépendances de service et d'action sont pilotées par l'appelant.
+
+| | Topics | Services | Actions |
+|---|---|---|---|
+| Modèle | Publication-abonnement | Requête-réponse | Objectif-feedback-résultat |
+| Flux de données à l'exécution | Unidirectionnel : producteur → consommateur | Bidirectionnel : le consommateur appelle le fournisseur, qui répond | Multi-étapes : le consommateur pilote le cycle de vie du fournisseur |
+| Consommer signifie | « Je reçois passivement ces messages » | « J'appelle activement ce fournisseur » | « J'orchestre activement ce fournisseur » |
+| Autorisé dans un appairage ? | Oui | Non | Non |
+
+Les deux sens d'un appairage sont deux flux unidirectionnels indépendants : chaque côté publie dès qu'il a des données, et aucun ne *bloque jamais en attente* de l'autre au niveau du protocole. C'est ce qui permet de masquer sans danger cette relation mutuelle au graphe statique des dépendances. Les services et les actions sont pilotés par l'appelant : chaque côté invoquerait activement l'autre, créant un véritable cycle requête-réponse à l'exécution, soit précisément le risque d'interblocage (deadlock) que le modèle de dépendances acyclique vise à empêcher. La même règle s'applique à l'[implémentation de contrat](/fr/advanced_guides/contract_implementation/#caller-driven-cycles-are-rejected) : les relations mutuelles de service ou d'action sont rejetées, quelle que soit la façon dont elles sont câblées.
+
+Si deux nœuds appairés ont également besoin d'un échange borné requête-réponse, conservez les flux continus dans l'appairage et modélisez la tâche bornée sous forme d'une [action](/fr/advanced_guides/actions/) dans un seul sens (le client dépend du serveur, sans cycle).
+
+## Appairage et contrats [#pairing-vs-contracts]
+
+L'appairage et l'[implémentation de contrat](/fr/advanced_guides/contract_implementation/) découplent tous deux les nœuds via un contrat partagé, mais répondent à des besoins différents :
+
+| | Appairage | Contrat |
+|---|---|---|
+| Modèle de déclaration | Le nœud énumère ce qu'il utilise dans `interfaces.topics` ; le document définit la structure et la QoS | Le nœud énumère ce qu'il utilise dans `interfaces` ; le document définit la structure, la QoS et la rétention |
+| Couverture | Côté produit (`emits`) exact par emplacement, côté consommé libre | Côté produit (`implements`) exact par emplacement, côté consommé libre |
+| Cardinalité | Déclarée par emplacement, en paires : exactement une par défaut, au plus une pour `zero_or_one`, un ensemble en direct pour `one_or_more` / `zero_or_more` ; chaque paire est exclusive entre ses deux instances | Déclarée par emplacement : exactement un par défaut, au plus un pour `zero_or_one`, un ensemble choisi par l'application pour `one_or_more` / `zero_or_more` |
+| Directionnalité | Les deux sens dans un même contrat (deux rôles) | Un seul sens par contrat |
+| Établissement | Déclaré une seule fois sur l'un des côtés (`--link arm@peer`), couvrant les deux extrémités, au démarrage de l'instance | Chaque emplacement consommateur est lié à son ou ses producteurs (`--link slot@producer`), au démarrage de l'instance |
+| Identité du pair | L'emplacement *est* l'identité ; le runtime garantit la provenance des messages et chaque message transporte le `PeerInfo` du pair | `ProducerRef` par message ; le consommateur distingue lui-même les producteurs |
+| Cycle de vie | La paire se dissout à l'arrêt ; l'emplacement du survivant devient silencieux jusqu'au ré-appairage | Les producteurs apparaissent et disparaissent librement |
+| Cas d'usage naturel | Boucles de commande, téléopération, toute relation « ces deux instances précises vont ensemble » | Télémétrie, supervision, sources interchangeables (emplacements dédiés ou un emplacement multi-cardinalité) |
+
+Utilisez un **appairage** lorsque la relation est exclusive et que les deux sens appartiennent à une même conversation, comme un contrôleur et *son* bras. Utilisez des **contrats** lorsque plusieurs producteurs faiblement couplés doivent alimenter un consommateur, comme tous les bras d'un atelier publiant leurs diagnostics vers un même observateur (un emplacement `one_or_more` lié à tous les bras, ou un emplacement par bras lorsque chacun a un rôle distinct). Les deux se combinent : `robot_arm` peut être appairé à son contrôleur *et* implémenter un contrat unidirectionnel `joint_state_source` afin que des tableaux de bord puissent le consulter.
+
+## Appairage et actions [#pairing-vs-actions]
+
+L'appairage et les [actions](/fr/advanced_guides/actions/) peuvent tous deux ressembler à « deux nœuds qui échangent dans les deux sens », mais ils modélisent des interactions de nature différente. La distinction porte sur le **cycle de vie** : l'échange a-t-il un début et une fin définis, ou s'exécute-t-il en continu tant que les nœuds tournent ?
+
+|  | Appairage | Actions |
+|---|---|---|
+| Cycle de vie | Continu ; dure tant que la paire est active | Borné ; chaque objectif a un début explicite (objectif accepté) et une fin (résultat livré, annulé ou en erreur) |
+| Initiateur | Chaque côté publie dès qu'il a des données | Le client envoie un objectif ; le serveur répond |
+| Concurrence | Les deux flux circulent en parallèle, indéfiniment | Objectifs concurrents autorisés ; le gestionnaire d'objectifs du serveur fixe la politique d'acceptation |
+| Feedback par échange | Implicite (chaque côté publie son propre flux) | Canal de feedback explicite pendant l'exécution de l'objectif |
+| Annulation | Désappairer (arrêter une extrémité) ou simplement cesser de publier | Requête d'annulation de premier ordre en cours d'exécution |
+| Cas d'usage naturel | Boucles de commande internes, mise en miroir continue d'état | Tâches discrètes avec une condition de fin claire |
+
+Un test simple : si vous avez envie de dire *« le contrôleur demande au bras de faire X et attend que ce soit terminé »*, c'est une action. Si vous dites *« le contrôleur diffuse des consignes à 100 Hz et le bras renvoie son état à 1 kHz »*, c'est un appairage.
+
+Les deux formes peuvent coexister sur la même paire de nœuds. Un `robot_arm` peut ainsi exposer une action `calibrate` (lancée une fois au démarrage, avec une fin précise) **et** échanger `joint_commands` / `joint_states` en continu avec son contrôleur appairé.

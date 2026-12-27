@@ -1,0 +1,297 @@
+---
+title: 聯邦架構
+description: 跨多台機器執行單一 Peppy 堆疊。在啟動器中宣告核心節點連結，使用 stack launch --place 進行配置，並讓生產者連結、配對與觀察跨越守護程式邊界。
+sidebar:
+  order: 19
+---
+
+import { Code } from '@astrojs/starlight/components';
+import splitComputeLauncher from '../../guides/snippets/launchers/split_compute_manipulation.json5?raw';
+
+註冊在同一個專案下的兩台機器會共享同一個命名空間並能彼此定址。一個核心節點代表一台機器，通常也就是一台機器人，因此**聯邦（federation）**就是由多台機器人及支援它們的機器所組成的網路。聯邦功能讓你用單一啟動器檔案、單一命令與單一節點圖，將單一堆疊的執行個體分佈執行在多個核心節點之上。
+
+## 它解決的問題 [#the-problem-it-solves]
+
+設想一個包含兩個截然不同元件的機械操作系統。
+
+**大型視覺-語言-動作模型（VLA）**的規劃時間尺度為數十秒。它的模型權重屬於專有資產，不會部署到客戶端硬體上；它需要行動平台無法搭載的資料中心加速器；且其推論頻率約為 1 Hz，因此廣域網路（WAN）往返時間只佔單一週期的極小比例，延遲幾乎可忽略不計。
+
+**小型反應式策略（reactive policy）**則需要以 200 Hz 閉迴路控制硬體，存取延遲必須落在微秒級；即使外部連線中斷，系統也只能降級運作，絕不可直接停擺。
+
+這兩者需要截然相反的硬體環境。在沒有聯邦的情況下，你只能二選一妥協，或是自己土法煉鋼在兩個獨立堆疊之間手寫橋接層，進而放棄 Peppy 在接合處提供的串接驗證、啟動順序與生命週期保證。
+
+**Peppy 提供的保證**：以單一啟動器描述兩邊元件，一條命令同時啟動，生產者連結、配對與觀察全部無縫跨邊界運作，而且不論各執行個體位於哪一台機器，消費者依然保證在其生產者之後啟動。
+
+**Peppy 刻意不提供的保證**：它不會把網路分割偽裝成不存在。詳見[順序、降級與故障處理](#ordering-degradation-and-failure)。
+
+## 前置條件 [#prerequisites]
+
+兩台機器必須註冊至同一個專案且彼此可見：
+
+```bash
+peppy platform peers
+```
+
+```
+Project 550e8400-e29b-41d4-a716-446655440000
+
+PEER           STATUS     CERT EXPIRES  ID
+cn-robot-7     connected  2027-01-01    9d2c…  (this machine)
+cn-atlas-h100  connected  2027-01-01    41f0…
+```
+
+兩列狀態皆必須顯示為 `connected`，代表機器的路由器正與專案的雲端路由器保持活躍連線。未顯示 `connected` 的機器可能是守護程式（`peppy service serve`）已停止，或尚未完成 [`peppy platform
+enroll`](/zh-hant/advanced_guides/platform/)；在該機器上執行 `peppy platform status` 即可查明原因。
+
+`peppy platform peers` 是給人檢視的清單，實際啟動並不依賴它：系統會在啟動當下即時針對運作中的聯邦檢查存活狀態，因為真正重要的是協調器此刻能否與該機器*通訊*。
+
+聯邦中的每一台守護程式都必須執行相同的 Peppy 版本。版本混雜的聯邦會在啟動前檢查階段遭到拒絕，錯誤訊息會同時列出兩個版本與需要升級的機器；系統絕不進行版本協商。
+
+送往另一台機器守護程式的每筆呼叫都附有發送端身分證明：守護程式會以機器憑證的 CA 進行驗證（對已註冊機器而言即為專案 CA，詳見[聯邦的機器](/zh-hant/advanced_guides/call_senders/#machines-of-a-federation)）。由操作人員自建的聯邦則須在每台機器上設定自建 CA 核發的憑證（[`machine_certificate`](/zh-hant/advanced_guides/daemon_config/#machine_certificate-the-certificate-of-the-machine)）。各機器的系統牆上時鐘誤差必須維持在 30 秒以內：守護程式會拒絕時間戳記與自身時鐘相差過遠的呼叫。
+
+啟動作業只看協調器的版本庫。接收提交的守護程式會從自身快取解析每一個部署項目，並將結果以已釘選內容的形式送往其他機器，因此執行 `peppy repo refresh` 只需要在提交啟動的機器上完成，其他機器的快取就算過期、優先順序不同或完全為空也不影響。
+
+## 核心節點連結 [#core-node-links]
+
+啟動器不會直接寫死機器名稱，而是宣告作為佔位符的**核心節點連結（core node links）**：
+
+```json5
+core_nodes: ["robot_onboard", "cloud_inference"],
+```
+
+接著每個執行個體再指明自己要跑在哪一個連結上：
+
+```json5
+{ instance_id: "planner_inst", core_node: "cloud_inference", /* ... */ }
+```
+
+檔案只描述*拓撲結構*，由啟動命令將其繫結到當下的實體硬體：
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+這種分離正是其精髓所在。同一份啟動器今天可以對應租用的 H100，明天就能改配到自家機櫃，重新部署時完全不必修改啟動器檔案。
+
+所有規則都會在啟動任何項目之前先行檢查：
+
+- 每個必要連結必須恰好繫結一次。若連結宣告為 `{ optional: "recorder" }`，省略 `--place recorder@<core-node>` 時，其執行個體將執行於協調器上。
+- `--place` 只能指定啟動器宣告的連結，以及啟動器檔案中列出的[副本](#adding-copies)名稱。未由 `--place` 指定的已列副本會在協調器上執行。透過 `--join` 加入的副本會執行在 `--join OPTION:NAME@CORE_NODE` 指定的機器上，對其名稱使用 `--place` 會遭到拒絕。
+- 兩個連結可以共用同一台機器。雙機拓撲依然必須能在單一主機上執行。
+- 無論在 `--place`、`--join` 或 `--with` 參數中，`self` 一律代表接收此啟動命令的守護程式。它是保留字：任何核心節點都不得命名為 `self`。
+- 執行個體上的 `core_node` 欄位為**選填**；省略時該執行個體將執行於協調器上。
+
+### 在沒有第二台機器的情況下開發 [#developing-without-a-second-machine]
+
+```bash
+peppy stack launch --local split_compute_manipulation
+```
+
+`--local` 會將所有宣告的連結都繫結至本機守護程式，讓你無須雲端帳號或外部連線，就能在自己的工作站上執行整套拓撲，且完全不需修改啟動器。
+
+之所以做成命令列旗標而非檔案鍵值，是因為啟動器作者宣告的是拓撲，無從得知實際執行者手邊有哪些機器。混用 `--local` 與 `--place` 會直接報錯：請選擇其中一種指定配置的方式。基於相同理由，在 `--local` 模式下，任何指名機器的 `--with` 參數（包含 `@self`）以及指名 `self` 以外機器的 `--join` 副本都會遭到拒絕。
+
+## 實戰範例 [#the-worked-example]
+
+<Code code={splitComputeLauncher} lang="json5" title="split_compute_manipulation.json5" />
+
+從任一台機器執行皆可。接收命令的守護程式即擔任協調器，唯一改變的只是 `self` 所指向的機器：從機器人執行時寫成 `--place robot_onboard@self`，從雲端主機執行同一份啟動器時則寫成 `--place robot_onboard@cn-robot-7 --place cloud_inference@self`。協調器屬於規劃角色而非特權角色，因此拓撲結果與在哪一台機器輸入命令無關。
+
+不過有一件事確實跟隨協調器，這也是在此範例中較建議從機器人端執行的原因：省略 `core_node` 的執行個體會執行在擔任協調器的守護程式上。
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+```
+This launch will REPLACE the node stack on 1 remote daemon(s): cn-atlas-h100
+Parsing launcher configuration
+Resolving 5 deployment(s)
+Retrieving node config for deliberative_planner:v1
+Validating dependencies
+Adding uvc_camera_python_mock:v1 on `cn-robot-7`
+Adding deliberative_planner:v1 on `cn-atlas-h100`
+[cn-atlas-h100] Materializing 1 pinned node(s) for node `deliberative_planner:v1`
+...
+Starting uvc_camera_python_mock:v1 instance wrist_cam_inst on `cn-robot-7`
+Starting my_python_robot_arm:v1 instance arm_inst on `cn-robot-7`
+Starting reactive_policy:v1 instance reflex_inst on `cn-robot-7`
+Starting deliberative_planner:v1 instance planner_inst on `cn-atlas-h100`
+Starting episode_recorder:v1 instance recorder_inst on `cn-atlas-h100`
+Node log files:
+...
+Launch configuration applied successfully
+```
+
+（此處略去的 `Node log files:` 清單會列出每台機器上各節點的 add、build 與 run 日誌檔路徑，每行格式為 `node:tag@core-node: path`。只要各守護程式自身設定了 `otlp_endpoint`，就會各自[匯出](/zh-hant/advanced_guides/opentelemetry/)自己寫入的日誌檔。）
+
+這段輸出中有兩處值得特別注意。首先是第一行：一次啟動會破壞性地取代所有參與機器的既有堆疊，且你只下了一條命令，因此 Peppy 會在動手替換前明確點出即將被覆蓋堆疊的遠端守護程式。其次是 `[cn-atlas-h100]` 前綴：對等機器的輸出會加上來源標記並即時中繼到同一道輸出串流中，因為如果一半工作跑在你看不見的地方，就無從除錯。
+
+每台機器都會使用各自守護程式的[執行時期環境](/zh-hant/guides/launch_files/#the-runtime-environment)來建置與執行自己的切片。輸入命令那台機器的本機環境（包含其 `PATH` 或 shell 環境變數）完全不會跨機傳遞。節點的 `build_cmd` 會呼叫其工具鏈（預設 Python 範本為 `uv`，或節點自行宣告的其他工具），因此每台被配置該節點的機器都必須在守護程式找得到的位置安裝該工具鏈；缺少工具鏈的機器會導致啟動失敗並指明缺少的程式。將數值傳給遠端執行個體的正規方式是在啟動器檔案中設定該執行個體的 `env_vars`，它無論配置在哪台機器都會生效。
+
+啟動端 shell 中的變數只留在輸入命令的那台機器上，因此對等機器上的執行個體不會收到任何 [`env_from_launch`](/zh-hant/guides/launch_files/#env_from_launch-optional) 數值。要求必要啟動變數的執行個體只能在協調器機器上執行：將它配置到對等機器的啟動或加入作業會遭到拒絕，並指明該執行個體與對等機器名稱。如果執行個體的所有啟動變數都是選用的，它在對等機器上啟動時會取得該對等守護程式在 [`launch_variables_from_environment`](/zh-hant/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds) 中保存的對應變數值，其餘則略過。協調器與對等機器都必須執行支援該設定的 Peppy 版本；較舊版本的對等機器啟動該執行個體時不會傳入這些變數。
+
+## 驗證配置結果 [#verifying-placement]
+
+在任一台機器上執行 `peppy stack list` 都會顯示兩邊的切片，並清楚標註各自所屬的守護程式：
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-robot-7 (host: robot-7)                                                    │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ uvc_camera_python_mock:v1  │ wrist_cam_inst   │ running │ healthy │ 0        │ wall  │ │
+│ │ my_python_robot_arm:v1     │ arm_inst         │ running │ healthy │ 0        │ wall  │ │
+│ │ reactive_policy:v1         │ reflex_inst      │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-atlas-h100 (host: atlas)                                                   │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ deliberative_planner:v1    │ planner_inst     │ running │ healthy │ 0        │ wall  │ │
+│ │ episode_recorder:v1        │ recorder_inst    │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+（此處為精簡輸出：實際輸出在每個區段開頭還會顯示 `Slice of launch ...` 擁有權列，並附帶 `Node stack` 表格、`Instance pairings` 與 `Dependencies` 區段以及 `BINDINGS` 欄，在此略去以便突顯配置位置。）
+
+兩份切片都會回報相同的啟動 ID 與協調器名稱。這正是串起兩邊的關鍵，而且這項資訊是各自記錄在每個切片上而非只存在協調器記憶體中，因此即使協調器重啟也不會遺失啟動歸屬。
+
+從任一台機器執行 [`peppy stack topics`](/zh-hant/advanced_guides/stack_topics/) 也會彙整兩台守護程式的量測結果：在某台機器發佈、在另一台機器讀取的主題會呈現為單一列，同時顯示兩端速率、兩者間遺失的訊息數，以及經生產者與訂閱者時鐘偏移修正後的傳遞延遲。
+
+## 跨越守護程式邊界的項目 [#what-crosses-a-daemon-boundary]
+
+上述範例中每一種跨邊界機制恰好出現一次。
+
+**生產者連結（Producer link）。**位於機器人上的相機 `wrist_cam_inst` 同時供資料給兩個消費者。反應式策略透過其資訊清單中名為 `camera` 的插槽在本機讀取；雲端的規劃器則透過其資訊清單中名為 `scene` 的插槽遠端讀取。插槽名稱不同是因為它們各屬於不同節點，但兩邊指定生產者的方式完全相同，誰也不需要知道生產者在哪台機器上：
+
+```json5 title="reflex_inst (on the robot)"
+links: { camera: "wrist_cam_inst" }
+```
+
+```json5 title="planner_inst (in the cloud)"
+links: { scene: "wrist_cam_inst" }
+```
+
+使用端完全不記錄生產者所在的機器；配置位置只在執行個體上宣告一次。參閱[節點堆疊](/zh-hant/guides/node_stack/)。
+
+**配對（Pairing）。**`deliberation` 連接策略節點與規劃器。這裡採用配對而非兩條生產者連結，是因為兩者屬於真正的雙向獨佔關係：策略節點會上報當前情境並將無法自行解決的狀況升級，規劃器則下發子目標，雙方皆持有彼此的釘選檢視。只要在一端宣告配對，就會同時涵蓋雙方的插槽。參閱[配對](/zh-hant/advanced_guides/pairing/)。
+
+配對會同時記錄在兩台機器上，因為只有託管該節點的守護程式才能將對等端交給它。較晚啟動的一方會建立配對並請求對方守護程式記錄另一半；若遭拒絕，先建立的一方會撤銷自身的記錄，確保絕不會發生只有單邊建立配對的不一致狀態。
+
+**觀察（Observation）。**錄製器會旁聽該配對的執行者那一側而不加入配對本身。觀察者不佔用插槽也不持有對等端，因此無論其行為如何都絕不會干擾控制迴路。
+
+由於來源端並不知道自己有哪些觀察者，無法主動通知它們；啟動作業會計算出哪些機器正在觀察每個執行個體並告知該執行個體所屬的守護程式，因此當來源端重啟時，遠端觀察者的訂閱也能像本機觀察者一樣自動卸除並重新宣告。
+
+**位元組內容本身。**協調器會解析啟動中的所有節點（包含配置在其他機器上的節點）：主節點、所有遞移相依項目，以及其資訊清單參照的所有契約與配對文件。跨越邊界傳遞的是這份已釘選的解析決策：以指紋識別的確切內容，加上來源版本庫、commit 與發佈路徑。若目標機器已持有相同指紋的內容（不論來自哪個版本庫），便會直接重用本機副本；否則拉取該已釘選的 commit。除協調器外沒有任何機器會重新解析名稱，因此對等機器的快取新舊、版本庫優先順序與排除清單絕不會影響啟動實際執行的內容。在此範例中，即便 `cn-atlas-h100` 的快取與機器人相差了一週，它執行的依然是機器人快取所指定的規劃器版本。[`exposures` 部署](/zh-hant/advanced_guides/mcp/#placement)也以相同方式跨機傳遞：將已釘選的曝露文件與其參照的契約傳給託管該執行個體的機器，使它建出與協調器規劃完全一致的 MCP 伺服器。
+
+**時鐘領域（Clock domain）。**一個[時鐘領域](/zh-hant/advanced_guides/system_clock/#clock-domains)由單一執行個體供應，並可供任意數量的執行個體讀取，且這些執行個體可以分佈在不同機器上。該領域的時鐘滴答會走託管其發佈者之機器的 `clock` 主題，鍵名帶有領域名稱與化身識別，消費者不論位於何處都能定址這組完整身分。單一守護程式可同時託管牆上時鐘與任意數量的模擬時鐘領域，因此啟動作業能像分佈其他元件一樣將同一個時鐘領域橫跨多台機器。配置位置決定的正是領域身分，其中指明了其發佈者所在的機器。
+
+**容器繫結來源（Container bind sources）。**[容器節點](/zh-hant/advanced_guides/containers/)會宣告要掛載的主機路徑，而掛載路徑中可能參照執行個體參數，因此某個執行個體實際要繫結哪些路徑，只有完成整體計畫解析的協調器知道。每台機器都會在尚未啟動任何節點時先準備好自身執行個體所需的路徑：參與者在接到替換切片指示當下即開始準備自己那一份，協調器則在所有機器的節點皆已新增與建置完成、且任何執行個體都還沒啟動之前準備自身路徑。準備步驟會將缺少的路徑建立為目錄並讓該機器的容器執行環境可存取；缺少的 `/dev`、`/proc`、`/run` 或 `/sys` 路徑屬於主機執行時期資源，不會自動建立。若某台機器必須自動建立缺少的路徑，會將其回報並在啟動輸出中標註在該機器名下（與本機執行時的警告相同），同樣值得留意，因為想掛載檔案卻拼錯檔名時就會呈現為自動建立出空目錄。
+
+最值得留意的是，上述一切在寫法上與單機情境毫無差別。聯邦改變的只是執行個體*執行在哪裡*，而非它們*如何串接*，同時保證每台機器執行的都是提交機器所解析出的同一批位元組。
+
+## 順序、降級與故障處理 [#ordering-degradation-and-failure]
+
+**跨機器時，消費者依然在生產者之後啟動。**由於規劃器的 `scene` 插槽繫結至 `wrist_cam_inst`，因此機器人上的 `wrist_cam_inst` 一定會先進入 Running 狀態，雲端上的 `planner_inst` 才會啟動。協調器會算出單一全域順序，並嚴格沿該順序逐一啟動執行個體（不論各執行個體位於哪一台機器），提供的順序保證與單機啟動完全一致。
+
+拉取與建置則會跨機器並行執行，因為不同機器的建置之間彼此無須排隊。這正是啟動最耗時的階段，因此雙機啟動的時間不會變成單機啟動的兩倍。
+
+**Peppy 保證伺服路徑絕不跨越 WAN。**透過配置將相機、手臂與策略放在同一個守護程式上，從架構上就確保 200 Hz 控制迴路完全位於本機。
+
+**Peppy 不保證即時通知網路分割。**對等執行個體正常停止或死亡時會送出跨守護程式的解除通知，但失聯的守護程式自然無從發送通知。因此正確性仰賴資料新鮮度的節點必須自行實作過期看門狗。在上述範例中就是 `subgoal_ttl_ms`：策略節點採納子目標後僅在兩秒內將其視為有效，逾時便自動退回本機行為。雲端上行連線是*增強路徑*，而非硬性相依。
+
+**啟動會在動手前先預留所有參與機器。**啟動前檢查採全有或全無（all or nothing）機制預留每一台參與機器：只要有任何一台拒絕預留，剛剛取得的所有預留就會立刻釋放，任何地方的既有堆疊都不會被動到。預留有效期間涵蓋整台機器：遭預留的守護程式同樣會拒絕本機的 `peppy node add`、`peppy node run`、`peppy node remove` 與 `peppy node stop`，並指明持有預留的啟動與協調器名稱；`peppy stack list` 則會顯示 `Reserved for launch ...` 列並附上可清除該預留的確切重設命令。這些拒絕，以及因其他作業正佔用該機器堆疊而遭拒的預留，皆帶有失敗類型 `busy`：待該啟動或作業結束後重試同一命令即可成功。若所有拒絕預留的機器都是以 `busy` 拒絕，該次啟動也會以 `busy` 失敗。
+
+只要協調器仍存活於聯邦中，預留便持續有效；若協調器消失，預留會自動解除，不會讓被預留的機器永久卡死。協調器發起的下一次啟動也能接管自身遺留的過期預留，因此遺失釋放訊號絕不會鎖死發起機器。
+
+即使協調器暫時無法連線，參與者仍會依照各自的[重啟原則](/zh-hant/guides/launch_files/#restart-policy)重啟自身執行個體；重啟前會先等待前一次結束的通知送達其他守護程式，並等待該守護程式上正在進行的堆疊啟動、建置、加入、移除或 `peppy node remove` 完成。
+
+**無法兌現的釘選一律拒絕，絕不退回降級。**如果對等機器本機沒有某份已釘選內容且無法連上對應版本庫，它會拒絕自己負責的那部分啟動並指明無法連線的位址。如果它拉取了已釘選 commit，讀到的位元組指紋卻與釘選不符，它會拒絕並同時列出兩個指紋（這表示遠端在釘選之下被改寫或指向了不同資源）。無論哪種情況，對等機器絕不會退回用自己的快取解析名稱，否則會在沒人察覺的情況下重新引入各機器各自解析的不一致問題。
+
+**失敗時，啟動會停止並清除所有已啟動的切片。**這裡沒有回滾機制，因為一次啟動是「取代（REPLACE）」先前的堆疊：一旦進展到可能失敗的階段，原本就已經沒有舊狀態可回滾。Peppy 的做法是將每一台觸及的機器清成空切片並逐一列出。若有機器無法連線以致無法清除，同樣會列出該機器並提供補救指令：在該機器上執行 `peppy stack reset`，或從遠端透過 `peppy stack reset --core-node <name>` 針對它進行清除。
+
+```bash
+peppy stack reset --federated
+```
+
+此命令會拆除整個啟動的所有切片與預留。它在聯邦中的任何機器上都能執行，即使協調器已經重啟亦然，因為它是透過向整個聯邦查詢來*重新探索*目標，而非讀取過時的本機清單：任何持有切片**或預留**的機器都會被一併清除（若指向的守護程式持有切片則依啟動 ID 比對，否則依該守護程式自身的協調器名稱比對）。因此即使某個參與者因啟動中途夭折而卡在僅持有預留的狀態，依然可以被順利清除；自身舊啟動過期的守護程式則會同時依兩種鍵值進行清理。
+
+兩種形式皆支援全域 `--core-node <name>` 旗標來指定特定守護程式：`peppy stack reset --core-node <name>` 只清除該單一機器（即預留拒絕訊息所提供的逃生指令），加上 `--federated` 則會一併清除該守護程式所屬的整場啟動。
+
+不加 `--federated` 執行 `peppy stack reset` 只會清除單一守護程式的切片，並提醒你哪些部分仍在執行：
+
+```
+Note: `cn-atlas-h100` holds one slice of launch `launch-brave-otter`,
+coordinated by `cn-robot-7`. This clears only this daemon's slice; the other
+participants keep running. Use `peppy stack reset --federated` to tear down
+the whole launch.
+```
+
+## 限制 [#limits]
+
+- **所有參與者必須使用相同的 Peppy 版本。**版本混雜的聯邦會在動到任何堆疊前於啟動前檢查階段即遭拒絕。
+- **檔案系統版本庫不可用於配置在其他機器的部署。**部署會被釘選至協調器快取所解析的來源，而檔案系統版本庫項目（透過 `peppy repo add <path>` 註冊的目錄）是只有協調器讀得到的路徑。有兩種可行做法：將該部署的執行個體全部留在同一個核心節點，或是改由所有機器都能拉取的 Git 版本庫提供該節點。`exposures` 部署亦同（因其釘選的是曝露文件與契約）。
+- **位元組一致性的單位是單次啟動。**在兩次啟動之間若版本庫有新提交，這兩次啟動可能會執行不同修訂版；每次啟動內部保證一致，但兩次啟動之間不會互相強制同步。
+- **本機啟動器檔案路徑不可指定遠端守護程式。**基於相同理由，`peppy stack launch
+  ./my_launcher.json5 --core-node cn-atlas-h100` 會遭拒絕。請改用版本庫中的啟動器，或在持有該檔案的機器上執行命令。
+- **執行中的執行個體不支援即時遷移配置。**要將執行個體移到另一台機器，必須重新啟動堆疊。
+
+## 動態新增副本 [#adding-copies]
+
+當啟動器包含 `zero_or_more` 或 `one_or_more` 元件軸線時，你可以在聯邦堆疊其餘部分持續運作的情況下，動態新增與移除該軸線的副本。協調器會在啟動當下為啟動器建立快照，並針對該快照組合每一次 `join`：
+
+```sh
+peppy stack launch physical
+peppy stack join openarm:alpha@jetson-1 --with openarm_v2
+peppy stack join openarm:bravo@jetson-2 --with openarm_v1,lerobot_recorder@cn-storage-box
+peppy stack list
+peppy stack remove bravo
+peppy stack reset --federated
+```
+
+**配置與指定目標：**
+
+- 副本名稱同時作為其配置連結名稱，以及其建立之所有執行個體的前綴。
+- 使用 `OPTION:NAME@CORE_NODE`（於 `peppy stack join` 或 `--join`）或 `--place NAME@CORE_NODE`（針對啟動器檔案列出的副本）來指定副本的基準機器；省略 `@CORE_NODE` 則執行於協調器上。
+- 加入時可以透過 `option@CORE_NODE` 或 `axis=option@CORE_NODE`（啟動時則為 `NAME.option@CORE_NODE`）來配置該副本自身子軸線帶入的元件。在上方範例中，`bravo` 執行在 `jetson-2`，而其 `lerobot_recorder` 則執行在 `cn-storage-box`。
+- 請向協調器執行 `join` 與 `remove`（從其他機器執行時請加上 `--core-node <coordinator>`）。
+
+**預留與離線機器：**
+
+- 啟動前檢查會確認副本所需的每一台目標機器，只要有任何一台必要機器離線，就會在修改任何狀態前拒絕加入（並在錯誤訊息中列出線上機器）。
+- 一次加入作業會預留所有會受影響的機器：副本本身的機器、託管其連結對象（提供者）的機器、供應其讀取時鐘的機器，以及託管其相依集合會隨之擴增的執行個體之機器。
+- 若託管某個相依集合會擴增的執行個體之機器處於離線狀態，`join` 會遭拒絕；`remove` 仍會繼續執行，並回報該離線機器上有哪些集合無法更新。不相關的離線機器既不會阻擋 `join`，也不會阻擋 `remove`。
+
+**`join`、`remove` 與 `reset` 的生命週期：**
+
+- `launch` 會取代每台參與機器的切片；`join` 會將該副本的執行個體加進各機器的切片；`remove` 僅停止該副本（若仍有其他執行個體連結至該副本則會拒絕移除）。
+- `remove` 以及 `join` 失敗後的回復，都會跨機器依照啟動順序的相反次序逐一停止副本的執行個體，並在停止每個執行個體前印出一行訊息。
+- 執行 `remove` 期間，離線機器會被略過並印出警告，列出該機器恢復上線後你必須用 `peppy stack reset` 清除的執行個體。已不再持有切片的線上機器（例如曾被他人先重設）也會被略過並印出提示。
+- `reset` 會取消任何進行中的加入或移除作業、等待清理完成，再清除目標切片（加上 `--federated` 可清除所有機器，包含遭取消之加入作業曾觸及的機器）。
+
+關於參數覆寫、子軸線配置語法，以及可直接貼進 `peppy stack join` 的副本清單格式，請參閱[副本](/zh-hant/guides/launch_files/#copies)。
+
+## 聯邦啟動中的機隊 [#the-fleet-of-a-federated-launch]
+
+在聯邦堆疊中，由**協調器守護程式**掌管整個機隊：它負責提供 `robot_leases:v1`（機隊清單、租約與停機）與 `robot_membership:v1`（副本）。詳見[機器人租約與停機機制](/zh-hant/advanced_guides/fleet/#federation)。
+
+- **身分驗證**：只有當啟動作業確實將某遠端執行個體配置於該呼叫機器上時，協調器才會接受來自該機器以該執行個體身分發起的呼叫。
+- **程序回報**：每個參與者守護程式都會向協調器回報本機每個執行個體程序的啟動與離開，因此機隊清單能反映所有機器上每台機器人的軟體狀態。
+- **自動路由**：位於任何參與者上的守護程式目標（例如機器人上 MCP 伺服器的 `fleet` 插槽）都會自動路由至協調器。直接向非協調器參與者呼叫機隊介面會遭拒絕，並回報錯誤指出協調器名稱。
+- **從任意機器使整個堆疊停機或解除停機**：使用 `peppy stack halt` 或 `peppy stack clear-halt`。即使 `--core-node` 指定某台參與者，這兩個命令以及 `peppy node call` 中的移動檢查依然會送達協調器。
+- **檢視整個聯邦**：執行 `peppy stack list` 會查詢所有線上的核心節點。協調器的區段會顯示副本、租約與停機狀態；加上 `--core-node` 則僅顯示指定守護程式的區段。

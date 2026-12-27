@@ -1,0 +1,25 @@
+---
+title: 更新日志
+description: Peppy 的版本发布说明与历史记录
+---
+
+import { getCollection } from 'astro:content';
+import { releaseSlugFromVersion } from '../../../../lib/releaseEntry.js';
+import HtmlContent from '../../../../components/HtmlContent.astro';
+
+export const releases = (await getCollection('releases')).sort(
+  (a, b) => b.data.date.valueOf() - a.data.date.valueOf()
+);
+
+Peppy 的所有重要变更都会记录在本页面中。
+
+订阅 [Atom 源](/changelog.xml)以获取更新通知。
+
+{releases.map((release, index) => (
+  <details open={index === 0}>
+    <summary>
+      <strong><a href={`/releases/${releaseSlugFromVersion(release.data.version)}/`}>v{release.data.version} (Alpha)</a></strong>: <em>{release.data.description}</em>
+    </summary>
+    <HtmlContent html={release.body ?? ''} />
+  </details>
+))}

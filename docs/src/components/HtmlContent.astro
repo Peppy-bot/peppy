@@ -1,5 +1,29 @@
 ---
+import { getLocaleByCode, localeFromPathname, localizedPath } from '../lib/locale.ts';
+
 const { html = '' } = Astro.props;
+const current = getLocaleByCode(localeFromPathname(Astro.url.pathname));
+
+function localizeInternalLinks(markup: string): string {
+	if (!current.routePrefix) return markup;
+	return markup.replace(/\bhref=(["'])(\/[^"']*)\1/g, (full, quote: string, href: string) => {
+		if (
+			href.startsWith('/releases/') ||
+			href === '/changelog.xml' ||
+			href.startsWith('/llms') ||
+			href.startsWith('/_astro/') ||
+			href.startsWith(`${current.routePrefix}/`) ||
+			href === current.routePrefix
+		) {
+			return full;
+		}
+		const [pathPart, hashPart] = href.split('#');
+		const localized = localizedPath(pathPart, current.lang);
+		return `href=${quote}${hashPart ? `${localized}#${hashPart}` : localized}${quote}`;
+	});
+}
+
+const rendered = localizeInternalLinks(html);
 ---
 
-<Fragment set:html={html} />
+<Fragment set:html={rendered} />

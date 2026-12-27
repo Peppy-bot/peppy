@@ -1,0 +1,234 @@
+---
+title: コンセプト
+description: Peppy における各種コンセプト
+---
+
+## ノード [#node]
+
+**ノード**（Node）は Peppy における計算の基本単位です。トピック、サービス、アクションなどのインターフェースを公開（expose）したり、他のノードが公開するインターフェースを利用（consume）したりできる、実行可能なアプリケーションやサービスを表します。複数のノードから関数として呼び出されるコードは、ノードではなく共有ライブラリとして実装します。詳しくは[ノードと共有ライブラリの選び方](/ja/advanced_guides/node_or_library/)を参照してください。
+
+ノードは**設定ファイル**（`peppy.json5`）によって定義されます。設定ファイルには以下の要素が含まれます。
+
+- **`peppy_schema`**: スキーマ識別子。常に `"node/v1"` です。
+- **マニフェスト（Manifest）**: ノードの識別情報と説明
+- **実行（Execution）**: ノードのビルドコマンドおよび実行コマンドと、受け取るパラメーター
+- **インターフェース（Interfaces）**: ノードが公開および利用するインターフェース（任意。インターフェースを持たないノードでは省略します）
+- **フレームワーク（Framework）**: 再起動ポリシーなど、Peppy がすべてのノードに対して同じ方法で解釈する設定（任意）
+
+### マニフェスト [#manifest]
+
+マニフェストはノードの識別情報を定義します。
+
+| フィールド | 説明 |
+|-------|-------------|
+| `name` | 検証済みの識別子（ASCII 英字、数字、`_`、`-`） |
+| `tag` | 短いコントラクト識別子（例：`v1`、`donut`）。先頭は ASCII 英字でなければならず、使用できる文字は英字、数字、`_`、`-` です。ドットは禁止されています。 |
+| `description` | ノードの機能および実行に必要な要件を段落のリストで記述します。最初の段落が概要になります。必須項目です。詳しくは[説明](#descriptions)を参照してください。 |
+| `labels` | 任意のメタデータラベル |
+| `implements` | このノードが実装するコントラクトの任意リスト。指定することでコントラクトスロットに割り当て可能になります。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)を参照してください。 |
+| `depends_on` | 任意の依存関係宣言。`nodes`、`contracts`、`daemon`、`pairings`、`pairing_observers` の 5 つのリストで構成されます。詳しくは[コントラクト実装](/ja/advanced_guides/contract_implementation/)、[デーモンターゲット](/ja/advanced_guides/core_node_functions/#daemon-targets)、[ペアリング](/ja/advanced_guides/pairing/)を参照してください。 |
+
+ノードは `name:tag` の組み合わせによって一意に識別されます。
+
+タグはセマンティックバージョニング（semver）では**ありません**。タグを変更することは常に「以前のものとは互換性がない」ことを意味し、後方互換なパッチリリースやマイナーリリースという概念はありません。バージョン番号ではなく、コントラクトを識別するラベル（`v1`、`v2`、`donut`）を選んでください。
+
+### 実行 [#execution]
+
+実行セクションは、ノードの準備方法と起動方法を定義します。
+
+| フィールド | 説明 |
+|-------|-------------|
+| `language` | ノードのプログラミング言語（`rust` または `python`）。 |
+| `parameters` | 実行時設定用の任意のパラメータースキーマ。 |
+| `build_cmd` | ノードのビルドフェーズで実行されるコマンド。 |
+| `run_cmd` | プロセスノードを起動するために使用されるコマンド。 |
+| `container` | 任意のコンテナ設定。`run_cmd` と `container` のどちらか一方のみを指定し、両方は指定しないでください。コンテナノードはコンテナイメージを通じてビルドされるため、`build_cmd` は使用されません。 |
+| `endpoints` | セットアップ中にノードがバインドするネットワークソケットの任意マップ。キーはラベル（先頭が英字で、英小文字、数字、アンダースコアからなる文字列）です。各エントリには `kind`（ブラウザー URL 用の `page` または MCP エンドポイント用の `mcp`）と空でない `description` を指定します。ノードはセットアップ中にバインドした各ソケットを通知し、デーモンがその URL を報告できるようにします。宣言したラベルを通知できなかった場合、起動は失敗します。 |
+| `setup_timeout_secs` | ノードが準備完了を通知してから `setup` が返るまでデーモンが待機する任意の制限時間（1〜540 秒、デフォルトは 15 秒）。詳しくは[インスタンスの起動手順](/ja/guides/node_stack/#how-an-instance-starts)を参照してください。 |
+
+### フレームワーク [#framework]
+
+`framework` ブロックには、Peppy がすべてのノードに対して統一的に処理する実行時設定を記述します。ランチャーでも同じ `framework` キーを使用します。
+
+| フィールド | 説明 |
+|-------|-------------|
+| `restart` | プロセスが終了したとき、またはヘルスチェックに応答しなくなったときの任意の再起動ポリシー。`"never"`、`"on_failure"`（デフォルト）、`"always"`、または `{ policy, max_restarts }` を指定します。`max_restarts` は連続再起動試行回数（起動失敗を含む）の上限を設定し、上限に達したインスタンスは `failed` のままになります。`on_failure` または `always` の場合、無応答のインスタンスは強制終了されて再起動されます（[インスタンスの健全性とライフサイクル](/ja/guides/node_stack/#instance-health-and-lifecycle)を参照）。優先順位は、インスタンスエントリ / CLI の `--restart` > ノードの `peppy.json5` > ランチャーのルート > デフォルト（`on_failure`）です。詳しくは[再起動ポリシー](/ja/guides/launch_files/#restart-policy)を参照してください。 |
+
+### インターフェース [#interfaces]
+
+ノードは 3 種類のインターフェースを通じて通信します。
+
+| 種類 | 説明 |
+|------|-------------|
+| **トピック（Topic）** | 継続的なデータストリーム向けのパブリッシュ／サブスクライブ型メッセージング |
+| **サービス（Service）** | 同期的な呼び出し向けのリクエスト／レスポンス型通信 |
+| **アクション（Action）** | 進捗フィードバックとキャンセルに対応した長時間実行タスク |
+
+ノードはインターフェースを**公開（expose）**して他のノードから利用できるようにしたり、他のノードが公開するインターフェースを**利用（consume）**したりできます。
+
+これらを基盤として、さらに 3 つの高レベルパターンが構築されています。
+
+- [**コントラクト実装**](/ja/advanced_guides/contract_implementation/): 独立したコントラクトでインターフェースを定義し、そのコントラクトを実装する任意のノードをコンシューマーのスロットに割り当てられます。
+- [**ペアリング**](/ja/advanced_guides/pairing/): 特定の 2 つのインスタンス間で確立する排他的な 1 対 1 の双方向トピック接続です。
+- [**オブザーバースロット**](/ja/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it): 既存のペアリングの片側を読み取り専用で監視するタップです。
+
+各パターンの比較については[通信パターンの選び方](/ja/advanced_guides/communication_patterns/)を参照してください。
+
+## 説明 [#descriptions]
+
+コントラクト、ペアリング、ノード、ランチャーは、人間にも機械にも読み取れる**説明（description）**を JSON5 ファイル内に直接保持します。CLI の検索ツール、検査コマンド、AI モデルはいずれもこれらのフィールドを読み取ります。
+
+| ドキュメントまたは要素 | キー | ルール |
+| --- | --- | --- |
+| コントラクト、ペアリング、ノード | `manifest.description` | 必須。空でない段落のリスト（1 つ以上）。 |
+| ランチャー | `description`（ランチャーにはマニフェストがないためルートに配置） | 必須。同様に段落のリスト。 |
+| コントラクト内のトピック、サービス、アクション、またはペアリング内のトピック | `description`（`name` の後） | 必須。空でない単一の文字列。 |
+| ノードが直接宣言するネイティブメンバー（`link_id` を持たない `emits` または `exposes`） | `description`（`name` の後） | 必須。空でない単一の文字列。 |
+| メッセージ形式のフィールド | [`$description`](/ja/reference/message_format/#description-modifier)（`$type` と並列） | 任意。空でない単一の文字列。 |
+
+ドキュメントの最初の段落が**概要（summary）**となり、`peppy repo search` で表示されます。ノードやランチャーの場合は、実行に必要なハードウェアやランタイム（GPU、USB デバイス、シミュレーターなど）も含めてください。アクションの場合は、ゴール、フィードバック、結果を説明してください。
+
+```json5
+// gripper/peppy.json5
+{
+  peppy_schema: "contract/v1",
+  manifest: {
+    name: "gripper",
+    tag: "v1",
+    description: [
+      "A gripper with two fingers: it moves its fingers to an opening and gives the measured opening.",
+      "Each opening is the distance between the two fingers, in meters.",
+    ],
+  },
+  interfaces: {
+    topics: [
+      {
+        name: "opening",
+        description: "The measured opening of the fingers, at the rate of the driver.",
+        qos_profile: "sensor_data",
+        message_format: {
+          opening: { $type: "f64", $description: "The distance between the fingers, in meters." },
+        },
+      },
+    ],
+    actions: [
+      {
+        name: "move_fingers",
+        description: "Move the fingers to an opening. The goal gives the target opening, each feedback gives the measured opening, and the result gives the opening at the end of the motion.",
+        goal_service: { request_message_format: { opening: "f64" } },
+        feedback_topic: { message_format: { opening: "f64" } },
+        result_service: { response_message_format: { opening: "f64" } },
+      },
+    ],
+  },
+}
+```
+
+検証ルール：
+
+- 必須の説明が欠落している場合や空白のみの場合は、正確なフィールドパスを示してパースに失敗します（例：`manifest.description[1]: the description is blank; write what it describes` や ``Native entry `beat` in `topics.emits` has no `description` ``）。
+- `link_id` を持つエントリ（コントラクト、ペアリング、またはプロデューサーノードを実装または利用するエントリ）では `description` を設定しては**なりません**。説明の所有権は定義元のドキュメントにあります。
+- ランチャーフラグメント、MCP エクスポージャー、`peppy_repository.json5` ファイルにはドキュメント単位の説明はありません（MCP エクスポージャーはツールやリソースごとの説明を個別に持ちます）。
+- JSON5 のコメントは保守担当者向けであり、Peppy ツールには一切表示されません。
+- Peppy が説明テキストから動作ルールを解析することはありません。動作ルールには構造化フィールドを使用してください：[enum](/ja/reference/message_format/#enum-modifier)、[マーク](/ja/advanced_guides/contract_implementation/#marks)、[失敗種別](/ja/advanced_guides/contract_implementation/#failure-kinds)。
+
+説明が表示される場所：
+
+| ツールまたは API | 表示内容 |
+| --- | --- |
+| [`peppy repo search`](/ja/advanced_guides/repositories/#search-the-repositories) | ドキュメントの概要。`--text` を指定すると説明文の内部も検索対象になります。 |
+| [`peppy repo show`](/ja/advanced_guides/repositories/#show-what-a-query-matches) | すべての段落と、コントラクトの各メンバーやペアリングの各トピックの説明。 |
+| [`peppy node info`](/ja/guides/node_stack/#inspecting-a-node-with-peppy-node-info) | ノード説明のすべての段落。 |
+| [`peppy node describe`](/ja/advanced_guides/calling_instances/#peppy-node-describe) | ノード、そのコントラクトやペアリング、すべてのメンバー、およびすべてのフィールドの説明。 |
+| [Codec API](/ja/advanced_guides/codec_api/#parse-a-contract) | コントラクト、そのメンバー、およびフィールドの説明。 |
+| [MCP サーバー](/ja/advanced_guides/mcp/#the-published-schemas) | フィールドの `$description` 値が JSON Schema のプロパティ `description` として公開されます。 |
+| [フリート一覧](/ja/advanced_guides/fleet/#the-fleet-listing) | 各ロボットにピン留めされたコントラクトドキュメントとその説明。 |
+
+## ノードインスタンス [#node-instance]
+
+**ノードインスタンス**（Node Instance）は、一意の ID を持つノードの単一の実行デプロイです。インスタンスが再起動しても、Peppy は同じインスタンス ID のまま新しい OS プロセスを起動します。
+
+各インスタンスは以下を追跡します。
+
+- **インスタンス ID（Instance ID）**: 再起動をまたいで維持される一意の識別子。
+- **状態（State）**: ライフサイクルの状態：
+  - `starting`: プロセスが起動し、準備完了を通知し、セットアップタイムアウト内に `setup` を実行している状態です。
+  - `running`: セットアップが成功し、インスタンスが稼働している状態です。
+  - `restarting`: プロセスが終了し、再起動ポリシーに従ってデーモンが再起動を待っている状態です。
+  - `finished` / `failed`: 正常終了（`finished`）またはクラッシュ／再起動上限到達（`failed`）後の終了状態です。
+- **健全性（Health）**: `running` 状態のインスタンスがコアノードのヘルスチェックに応答しているかどうか（`healthy` または `unhealthy`）。3 回連続でチェックに応答しないと `unhealthy` とマークされます。`restarting`、`finished`、`failed` の間は該当しません。
+
+同じノードのインスタンスを複数同時に実行できます（たとえば、別々の USB デバイスに接続された 2 つのカメラノードインスタンス）。
+
+## ノードスタック [#node-stack]
+
+**ノードスタック**（Node Stack）は、デーモン上に登録されたすべてのノードとその依存関係を追跡する有向非巡回グラフ（DAG）です。
+
+- **頂点（Vertices）**は登録済みのノードです。
+- **辺（Edges）**は、依存側ノードから `depends_on.nodes` で宣言された直接の依存先ノードへ向かいます。（コントラクトスロット、ペアリングスロット、オブザーバースロットはインスタンス単位でバインドされるため、静的な DAG 辺は追加しません。）
+
+### 主な役割 [#key-responsibilities]
+
+1. **依存関係の管理**: ノードの直接的な依存関係を追跡し、必要なノードが存在することを検証します。
+2. **インターフェースの検証**: 依存先ノードが、依存側ノードの利用するすべてのトピック、サービス、アクションを公開していることを確認します。
+3. **インスタンスのライフサイクル管理**: インスタンスを起動し、健全性を監視し、再起動ポリシーに従ってクラッシュまたは無応答のインスタンスを再起動し、安全に停止します。インスタンスは明示的に停止、削除、または新しい起動で置き換えられるまで一覧に残ります。詳しくは[インスタンスの健全性とライフサイクル](/ja/guides/node_stack/#instance-health-and-lifecycle)を参照してください。
+4. **ルートノード**: 削除不可能なルートとして、常にコアノードを含みます。
+
+### 依存関係の仕組み [#how-dependencies-work]
+
+ノードを追加すると、スタックは次の処理を行います。
+
+1. 必要なすべての依存先が存在することを検証します。
+2. 各依存先が、利用されるインターフェースを公開していることを確認します。
+3. 依存先がまだ利用できない場合は、保留中の要件として追跡します。
+4. それらの依存先が追加された時点で、保留中の要件を解決します。
+
+### スタックの検査 [#stack-inspection]
+
+スタック一覧 API は、プログラムから利用できるようにノードと依存関係の辺を JSON で返します。`peppy stack list` は同じグラフを読みやすいテーブル形式で描画し、稼働中のコアノードごとに 1 つのパネルにまとめて表示します。
+
+## コアノード [#the-core-node]
+
+**コアノード**（Core Node）はローカルの Peppy デーモン（`peppy service serve`）であり、ノードスタックの永続的なルートです。すべての `peppy` CLI コマンドはコアノードと通信します。コアノードは以下を担います。
+
+- **依存関係の接続**: `depends_on.nodes` から依存関係の辺を追加し、インターフェースの互換性を検証します。
+- **スタック管理**: 孤立プロセスを残さずに、ノードインスタンスのビルド、起動、ヘルスチェック、再起動、停止を行います。
+- **システム連携**: ローカルのランタイムサービス（データストア、システムクロック、スタック検査、フリート連携）を提供します。
+
+正常終了時、コアノードは起動したすべてのインスタンスに協調停止を要求し、猶予期間内に終了しなかったプロセスグループを強制終了します。コアノードがクラッシュした場合、各ノードのウォッチドッグは猶予期間後にノードを停止するか、同じコアノード上で代替デーモンが起動した時点で即座に停止します。詳しくは[デーモン終了と孤立プロセス防止](/ja/guides/node_stack/#daemon-shutdown-and-orphan-prevention)を参照してください。
+
+デプロイ上の重要なルール：
+
+- **データルートごとにデーモンは 1 つ**: `peppy service serve` は自身の Peppy データルートに対して排他ロックを保持します。1 つ目のデーモンが稼働している間、2 つ目のデーモンは起動を拒否します。
+- **ネットワーク内で一意の名前**: 同じ Honez ルーターやフェデレーションを共有するすべてのコアノードには一意の名前が必要です。デフォルトでは各デーモンがマシン固有の安定した名前（`cn-...`）を導出しますが、[`core_node_name`](/ja/advanced_guides/daemon_config/#core_node_name-the-daemons-core-node-name) を設定することもできます。同じ名前がすでに稼働している場合、デーモンは起動を拒否します。
+- **分散スタック**: 複数マシンの[フェデレーション](/ja/advanced_guides/federation/)では、各マシンが独自のコアノードを実行し、自身のローカルスタックを管理します。`peppy stack launch` を受け取ったデーモンがコーディネーターとして機能し、すべてのデプロイメントを一度に解決して、参加する各コアノードに実行内容を指示します。
+
+## フリート [#the-fleet]
+
+**フリート**（fleet）は、スタック内で稼働し、起動元のコアノードによって協調制御されるロボットの集合です。起動時の各[コピー](/ja/guides/launch_files/#copies)が 1 台のロボットとして数えられます（スマート家電や治具などの制御可能なデバイスも含みます）。
+
+コアノードは `robot_leases:v1` デーモンインターフェースを通じてフリート連携を提供します（[ロボットリースとホルト](/ja/advanced_guides/fleet/)を参照）。
+
+- **リース（Lease）**: 1 つのクライアントに特定のロボットを動かす排他的権限を付与します。ランチャーによって `robot_leases` スコープを与えられたノードのみがリースを保持できます。
+- **マーク（Mark）**: コントラクトメンバーに付与されるメタデータタグです。`moves_robot` タグが付いたメンバーは、Peppy MCP サーバー、`peppy node call`、またはリース保持者が呼び出す前にコアノードへの確認を必要とします。
+- **ホルト（Halt）**: すべてのリースを即座に取り消し、明示的に解除されるまでスタック全体で `moves_robot` 呼び出しをすべてブロックします。この状態はコアノードを再起動しても維持されます。
+- **ロボットコマンダー（Robot commander）**: ランチャーの軸で `role: "robot_commander"` と指定された、ロボットのローカル手動コントローラー（リーダーアームやブラウザー操作パネルなど）です。ロボットコマンダーはリースを介さず自身のロボットを直接駆動します。ホルトが発生すると、`changes` を監視しているロボットのバックボーン経由でロボットが停止し、スタックがホルト状態の間そのまま保持されます。
+
+リースとホルトは、複数のソフトウェアクライアントが同じロボットを取り合うのを防ぐための仕組みです。安全システムでは**ありません**。物理的な安全は引き続きハードウェアの非常停止装置や認証済み安全レイヤーが担います。
+
+## まとめ [#summary]
+
+```
+Node Stack
+├── Core Node (always present)
+│   └── Instance (always a single instance)
+│
+└── Other Nodes
+    ├── Node A
+    │   ├── Configuration
+    │   └── Instances (1 or more)
+    │
+    └── Node B
+        ├── Configuration
+        └── Instances (1 or more)
+```

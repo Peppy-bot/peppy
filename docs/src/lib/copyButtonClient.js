@@ -20,6 +20,17 @@ export function copyButtonClient() {
 	const timers = new WeakMap();
 	let lastMessage = '';
 
+	/** @type {Record<string, { copied: string; failed: string; code: string }>} */
+	const messagesByLang = {
+		en: { copied: 'Copied', failed: 'Copy failed', code: 'Code' },
+		fr: { copied: 'Copié', failed: 'Échec de la copie', code: 'Code' },
+		'zh-hant': { copied: '已複製', failed: '複製失敗', code: '程式碼' },
+		'zh-hans': { copied: '已复制', failed: '复制失败', code: '代码' },
+		ja: { copied: 'コピーしました', failed: 'コピーに失敗しました', code: 'コード' },
+	};
+	const activeLang = (document.documentElement.lang || 'en').toLowerCase();
+	const messages = messagesByLang[activeLang] ?? messagesByLang.en;
+
 	/** @param {HTMLElement} button @param {boolean} ok */
 	function report(button, ok) {
 		const tip = /** @type {HTMLElement} */ (button.nextElementSibling);
@@ -27,7 +38,7 @@ export function copyButtonClient() {
 		button.removeAttribute('data-copied');
 		button.removeAttribute('data-failed');
 		tip.textContent = '';
-		let message = ok ? 'Copied' : 'Copy failed';
+		let message = ok ? messages.copied : messages.failed;
 		// VoiceOver skips a message equal to the previous one; a trailing
 		// no-break space makes it differ without being read aloud.
 		if (message === lastMessage) message += ' ';
@@ -75,7 +86,7 @@ export function copyButtonClient() {
 			return;
 		}
 		const caption = pre.closest('.frame')?.querySelector(':scope > figcaption');
-		pre.setAttribute('aria-label', caption?.textContent?.trim() || 'Code');
+		pre.setAttribute('aria-label', caption?.textContent?.trim() || messages.code);
 	}
 
 	document.querySelectorAll('.expressive-code pre[role="region"]').forEach(nameRegion);

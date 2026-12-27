@@ -59,3 +59,10 @@ test('a table inside an MDX component is wrapped too', () => {
 	assert.equal(wrapper.properties.ariaLabel, 'Table: Press');
 	assert.equal(wrapper.children[0], nested);
 });
+
+test('table region labels localize based on file path locale', () => {
+	const tree: Root = { type: 'root', children: [table('Page', 'Adresse')] };
+	rehypeScrollableTables()(tree, { path: '/docs/src/content/docs/fr/quickstart.mdx' });
+	const wrapper = tree.children[0] as Element;
+	assert.equal(wrapper.properties.ariaLabel, 'Tableau : Page, Adresse');
+});

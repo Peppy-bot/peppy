@@ -1,0 +1,789 @@
+---
+title: テスト
+description: "実際の依存ノードを立ち上げずにノードをテストします：生成される型付きモックと実ワイヤー上のインプロセスハーネスにより、スリープなしで決定的な準備完了待機を実現します"
+sidebar:
+  order: 6
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloReceiverRustLib from '../../guides/snippets/rust/hello_receiver/src/lib.rs?raw';
+import helloReceiverRustTest from '../../guides/snippets/rust/hello_receiver/tests/hello.rs?raw';
+import helloReceiverPythonMain from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
+import helloReceiverPythonTest from '../../guides/snippets/python/hello_receiver/tests/test_hello.py?raw';
+
+ノードを単体でテストできることはめったにありません。ノードはトピックを消費し、サービスを呼び出し、アクションを発行しますが、ユニットテストで実際の依存ノードをすべて立ち上げるのは現実的ではありません。そのため `peppy node sync` は本番バインディングと並べて**テストサーフェス**を生成します。実ワイヤー上で各依存スロットを演じる型付き**モック**と、それらに対してノードをインプロセスで起動する**ハーネス**です。
+
+これによって可能になるテストは、メッセージング層の偽のシミュレーションではありません。モックは実際の一時的な（テストごとの）Honez ルーター越しに本物の Cap'n Proto ペイロードをパブリッシュし、ノードは本物の生成バインディングに対して本物の `setup` を実行し、サービスやアクションは本番のプロデューサーとまったく同じエンジン上で動作します。省けるのはそれ以外のすべてです。デーモンも、スタックも、依存バイナリも、そしてスリープも不要になります。起動の各ステップがタイマーではなく決定的な準備完了バリアでゲートされているためです。
+
+## sync が生成するもの [#what-sync-generates]
+
+`peppy node sync` を実行すると、本番バインディングの隣に 2 つのモジュールツリーが生成され、sync のたびに再生成されます。
+
+- `peppygen.mock`（Python）/ `peppygen::mock`（Rust）は、各依存スロット、ペアリングスロット、オブザーバースロットごとに `link_id` で名付けられ名前空間別に分類されたモジュール（`mock.deps.<link_id>`、`mock.pairings.<link_id>`、`mock.observed.<link_id>`）を提供します。各モジュールは、そのスロットが持つインターフェースごとにインターフェース名の型付きサブサーフェスを備えた `Mock` を保持します。`Mock` 自身が使用する名前（`start`、`stop`、`session`、`router`、`instance_id`、`node_instance_id`、`self`、`cls`）と衝突するインターフェースは `<link_id>_<name>` で参照します（たとえば `robot_stop` スロットの `stop` サービスはモック自身の `stop()` の隣に `mocks.deps.robot_stop.robot_stop_stop` として配置されます）。
+- `peppygen.fixtures`（Python）/ `peppygen::fixtures`（Rust）は、ハーネス（`fixtures.harness`）に加え、ノード**自身**のサーフェスを型付きで観測・駆動するモジュール（`fixtures.emitted_topics.<topic>`、`fixtures.exposed_services.<service>`、`fixtures.exposed_actions.<action>`）を提供します。
+
+どちらのツリーも本番ビルドに混入することはありません。
+
+- Rust では、これらのモジュールは peppygen の `testing` フィーチャー下でのみコンパイルされ、sync がノードの **dev-dependencies** からそのフィーチャーを有効にします。
+
+  ```toml
+  [dev-dependencies]
+  peppygen = { path = ".peppy/libs/peppygen", features = ["testing"] }
+  ```
+
+  `cargo build` は dev-dependencies を解決しないため、テストサーフェスが存在するのは `cargo test` のみであり、本番バイナリから誤って参照されることはありません。このエントリは sync が自動で記述・維持します。
+- Python では、`mock` および `fixtures` パッケージは非アクティブな状態で配置されます。`peppygen/__init__.py` がそれらをインポートしないため、テストファイルから明示的にインポートしない限り一切読み込まれません。
+
+### lib と main の分離 [#the-libmain-split]
+
+ハーネスは `setup` 関数を直接呼び出してノードを起動するため、`setup` がテストコードからインポート可能である必要があります。`peppy node init` は最初からこの構成をスキャフォールドします。
+
+- **Python** はすでにこの構造になっており、`setup` は `src/<node>/__main__.py` に置かれ、`from <node>.__main__ import setup` でインポートできます。
+- **Rust** では lib/main に分離され、`src/lib.rs` に `pub async fn setup(...)` を置き、`src/main.rs` は委譲のみを行います。
+
+  ```rust
+  fn main() -> peppygen::Result<()> {
+      peppygen::NodeBuilder::new().run(my_node::setup)
+  }
+  ```
+
+`init` はまた、ハーネス経由でノードを起動して正常終了させるスモークテスト（`tests/smoke.rs` / `tests/test_smoke.py`）と、Python では `pytest` および `asyncio_mode = "auto"` 設定付きの `pytest-asyncio` を含む `dev` 依存グループも生成します。
+
+## 最初のテスト [#a-first-test]
+
+[`hello_receiver`](/ja/guides/communication/#consumed-interfaces) ノードは、`hello_world_param` 依存スロットから `message_stream` トピックを 1 つ消費します。ノードのコードは次のとおりです。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonMain} lang="python" title="src/hello_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustLib} lang="rust" title="src/lib.rs" />
+  </TabItem>
+</Tabs>
+
+そして完全なテストコードは次のとおりです。マシン上で他に何も起動していなくても、`cargo test` または `uv run --group dev pytest` で実行できます。
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonTest} lang="python" title="tests/test_hello.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustTest} lang="rust" title="tests/hello.rs" />
+  </TabItem>
+</Tabs>
+
+存在しないものに注目してください。`hello_world_param` プロセスも、デーモンも、ランチャーも、パブリッシュ前のスリープもありません。モックの最初のパブリッシュはノードのサブスクリプションがルーター上で可視になるのを待機するため、「ノードの準備ができた」ことは推測ではなく観測によって保証されます。
+
+アサーション自体も運任せではなく決定的です。パブリッシュが戻るのはノードのサブスクリプションが一致した後だけであり、そのサブスクリプションを開くのは `setup` が spawn したタスクで、そのタスクは `setup` が戻る前には動けません。したがってパブリッシュが戻った時点で `setup` が完了していることが証明され、`setup_finished()` が検証しているのはまさにその事実です（`setup` 自体が無限ループするノードでは設計上 `setup_finished()` は `false` のままになるため、代わりにサーフェス側でアサーションしてください）。
+
+## ハーネスのライフサイクル [#the-harness-lifecycle]
+
+`start` は `NodeBuilder().run` とまったく同じシグネチャの `setup` 関数を受け取り、ノードが稼働した状態で戻ります。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures import harness
+
+from my_node.__main__ import setup
+
+async def test_something():
+    # As a context manager, shutdown runs even when the test body fails:
+    async with harness.start(setup) as h:
+        assert h.instance_id  # the generated unique id
+        ...  # drive the node; assert on the mocks and h.emitted
+    # Or awaited directly, with an explicit shutdown:
+    h = await harness.start(setup)
+    ...
+    await h.shutdown()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::Harness;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_something() -> peppygen::Result<()> {
+    let (mut harness, mut mocks) = Harness::start(my_node::setup).await?;
+    assert!(harness.instance_id().starts_with("test-"));
+    // ... drive the node through `mocks` / `harness.emitted`, asserting as you go ...
+    harness.shutdown().await?;
+    Ok(())
+}
+```
+  </TabItem>
+</Tabs>
+
+`start` が戻るまでに、次の処理がこの順序ですべて完了しています。
+
+1. **一時的な Honez ルーターの起動**：このハーネス専用の空きポートで起動します。各テストは独自のルーターを持ち、他テストとメッセージング状態を一切共有しません。1 つのテストバイナリ内のルーター起動はプロセス全体ガードで直列化されているため（複数のピアメッシュを同時に動かすとゴシップディスカバリが不安定になるため）、並列テストは競合せず `start` で順番待ちします。
+2. **リンクごとに 1 つのモックを起動**：依存スロット、ペアリングスロット、オブザーバースロットのすべてについて起動します（`zero_or_more` スロットはデフォルトでは 0 個です。[設定](#configuration)を参照）。各モックは独自のメッセージングセッションを持ち、すべてのパブリッシャー、サービスクエリ受信部、アクションエンジンを事前に宣言します。Rust では起動されたモックは `start` のタプルの第 2 要素として返り（`mocks.deps.<link_id>`、`mocks.pairings.<link_id>`、`mocks.observed.<link_id>`）、Python ではハーネスの属性 `h.mocks.deps.<link_id>` などに配置されます。
+3. **ノードが発行する全トピックへの事前サブスクライブ**：ノード起動前にハーネスが購読を完了するため、`setup` がパブリッシュする最初の 1 通目でも確実に捕捉できます。
+4. **スタンドアロン設定のシード**：ランチャーが配線したのとまったく同じ条件（ルーターアドレス、一意なインスタンス ID、パラメータ、および各スロットについて対応するモックのワイヤー識別子を指すバインド済みプロデューサー・ピアピン・監視対象ソース）でノードが起動するよう設定を注入します。
+5. **準備完了バリアの通過**：ノードの発行トピックに対するハーネスのサブスクリプションがノードのセッションから可視になり、すべてのモックのサービスとアクションが到達確認プローブに応答するまで待ちます。その後に初めてノードの `setup` が実行されるため、`setup` が起動直後に依存サービスを呼んでもモック宣言と競合しません。
+
+`shutdown` はライフサイクル順に終了処理を行います。まずノードをキャンセルして収束を待ち（[シャットダウンフック](/ja/advanced_guides/shutdown/)が本番と同じ期限で実行され、`setup` が返したエラーや実行中にノードを終了させた[クロックフィードの終了](/ja/advanced_guides/system_clock/#time-that-stands-still-steps-back-or-ends)などの障害があれば `shutdown` がそのエラーで失敗します）、次に観測セッションとモックを閉じ、最後にルーターを停止します。Python では `async with` 構文がこれを自動実行します。Rust では `shutdown` を呼ばずにハーネスをドロップしてもノードのキャンセルと中断は行われますが、エラー伝播とシャットダウンフックがスキップされるため、テストは必ず `harness.shutdown().await` で終えてください。
+
+このエラー伝播自体も通常のアサーションで検証できます。`setup` は spawn されるだけなので失敗する運命の `setup` でも `start` は正常に戻り、エラーは `shutdown` から返ります。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import pytest
+
+from peppygen.fixtures import harness
+
+async def broken_setup(_params, _node_runner):
+    raise RuntimeError("hardware missing")
+
+async def test_a_failing_setup_fails_through_shutdown():
+    h = await harness.start(broken_setup)  # returns normally
+    with pytest.raises(RuntimeError, match="hardware missing"):
+        await h.shutdown()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::Harness;
+
+async fn broken_setup(
+    _parameters: peppygen::Parameters,
+    _node_runner: std::sync::Arc<peppygen::NodeRunner>,
+) -> peppygen::Result<()> {
+    Err(peppygen::Error::Io(std::io::Error::other("hardware missing")))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_setup_fails_through_shutdown() {
+    let (harness, _mocks) = Harness::start(broken_setup).await.unwrap(); // normal
+    let error = harness.shutdown().await.expect_err("the setup error surfaces here");
+    assert!(error.to_string().contains("hardware missing"));
+}
+```
+  </TabItem>
+</Tabs>
+
+ハーネスは実行中ノードへの直接アクセスも提供します。インプロセスでランタイム API を呼ぶ `node_runner()`（`h.node_runner`）、生成されたインスタンス ID の `instance_id()`（`h.instance_id`）、`setup` が戻ったか確認する `setup_finished()`、そして `fixtures` 呼び出し側がノードを駆動するフィクスチャ用セッション `session()`（`h.session`）です。ハーネス下では、ノードはその予算を適用するデーモン下と同様にマニフェストの[セットアップ予算](/ja/guides/node_stack/#how-an-instance-starts)（Rust では `setup_timeout()`、Python では `setup_timeout_secs()`）を読み取ります（ただしハーネス自体は予算超過でセットアップを強制停止しません）。
+
+## メッセージ配送 [#message-delivery]
+
+ハーネス下のノードはスタック内と同様に、マニフェストの `qos_profile` で各トピックを宣言します。通常のスタックでは、`sensor_data` または `standard` トピックはリンク上に 1 ミリ秒以内に空きが見つからないメッセージを[破棄](/ja/advanced_guides/topics/#emitting-a-topic)します。リンクに空きがなくなるのはメッセージを送信するタスクが実行できない間であり、空きコアがないテストホストでは起こり得ます。
+
+ハーネスはこの欠落をテストから排除します。ハーネスのルーター、ハーネス自身のセッション、各モックのセッション、およびテスト対象ノードのセッションはそれぞれ、`sensor_data` または `standard` メッセージにリンク上の空きを待つ猶予を最大 1 秒間与え、テスト側でもノード側でもパブリッシュ処理がそれに合わせて待機します。これにより、ホストの負荷によってテスト速度は遅くなっても、テストとノードが受け取るメッセージ自体は変わりません。テストが送ったすべてのメッセージとクロックティックをノードが受け取り、ノードがパブリッシュしたすべてのメッセージをテストが受け取ります。
+
+残る制限は次の 2 点です。
+
+- ハーネスやモックのサブスクリプションはテストがまだ読んでいない[最新メッセージを保持](#emitted-topics)し、満杯になると最古の未読メッセージを破棄します。
+- 1 つのリンクがメッセージを保持するのは最大 1 秒間（スタック時の 1000 倍）です。高負荷ホストの送信時間としては十分長いものの、反対側の読み取りがメッセージを一切受け取らなくなった場合（テストがパブリッシュし続けるトピックをノードが読まなくなった場合など）には 1 秒間空きができません。
+
+## 各サーフェスを駆動する [#driving-each-surface]
+
+以下の各節では 1 つのサンプルノードを用います。このノードは `camera` スロットから `video_stream` トピックと `enable_camera` サービスを消費し、`brain` スロットから `plan_motion` アクションを消費し、`arm` ペアリングに参加し（`joint_commands` を発行、`joint_states` を消費）、`observed_arm` オブザーバースロットで同じペアリングを監視し、さらに自身で `status` 発行トピック、`ping` サービス、`move_arm` アクションを公開しています。
+
+以降のコード断片はいずれも、[ライフサイクル](#the-harness-lifecycle)に従ってハーネスを起動したテスト本体の一部です（Python では `async with harness.start(setup) as h:` 内の `h`、Rust では `let (mut harness, mut mocks) = Harness::start(setup).await?;` の `harness` と `mocks`）。`assert` や `?` はそのテスト本体内で機能します。
+
+### 消費トピック [#consumed-topics]
+
+各消費トピックにはスロットのモック上に型付きパブリッシャーが用意されます。メッセージ型はノードのサブスクリプションが受け取るのと同じ生成済み `Message` 型です。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_topics.camera import video_stream
+
+# Wait for the node's subscription alone; the publish below then skips
+# its own lazy wait:
+assert await h.mocks.deps.camera.video_stream.wait_for_subscriber(10.0)
+
+await h.mocks.deps.camera.video_stream.publish(
+    video_stream.Message(width=640, data=b"\x01\x02")
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::camera::video_stream;
+use std::time::Duration;
+
+// Wait for the node's subscription alone; the publish below then skips
+// its own lazy wait:
+assert!(
+    mocks
+        .deps
+        .camera
+        .video_stream
+        .wait_for_subscriber(Duration::from_secs(10))
+        .await?
+);
+
+mocks
+    .deps
+    .camera
+    .video_stream
+    .publish(&video_stream::Message { width: 640, data: vec![1, 2] })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+最初の `publish` は配送前にノードのサブスクリプションが一致するのを遅延待機するため、初回メッセージが購読競合で失われることはなく、ノードが一度も購読しない場合は黙って破棄せず準備完了タイムアウト（10 秒）後に明確なエラーにします。「ノードが購読した」ことと「今すぐ配信する」ことを分けたい場合は、`wait_for_subscriber(timeout)` で一致だけを待ち、一致したかどうかを真偽値で受け取れます。
+
+### 消費サービス [#consumed-services]
+
+各消費サービスには型付きモックサーバーが用意されます。バックグラウンドポンプがすべての着信リクエストを捕捉し、次の 2 つのモードのいずれかで応答できます。
+
+**手動モード（Manual）**：`next_request` はノードがサービスを呼ぶまで待機し、デコード済みリクエストとワンショットのレスポンダーを返します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_services.camera import enable_camera
+
+request, responder = await h.mocks.deps.camera.enable_camera.next_request(10.0)
+assert request.enable
+await responder.respond(enable_camera.ResponseData(enabled=True))
+# or: await responder.respond_failure(
+#     enable_camera.FailureKind.RESOURCE_UNAVAILABLE, "hardware fault"
+# )
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::camera::enable_camera;
+use std::time::Duration;
+
+let (request, responder) = mocks
+    .deps
+    .camera
+    .enable_camera
+    .next_request(Duration::from_secs(10))
+    .await?;
+assert!(request.enable);
+responder.respond(enable_camera::ResponseData::new(true)).await?;
+// or: responder
+//     .respond_failure(enable_camera::FailureKind::ResourceUnavailable, "hardware fault")
+//     .await?;
+```
+  </TabItem>
+</Tabs>
+
+**スクリプトモード（Scripted）**：`enqueue_response` で型付きレスポンスをキューに積んでおくと、次の着信リクエストへ FIFO 順で自動応答します。`next_request` に渡されるのはスクリプト化されていないリクエストだけなので、リクエスト単位の細かなやり取りを気にしないテストではあらかじめ応答を積んでおき、実行後に検証できます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+h.mocks.deps.camera.enable_camera.enqueue_response(
+    enable_camera.ResponseData(enabled=True)
+)
+# ... let the node run ...
+requests = h.mocks.deps.camera.enable_camera.captured()
+assert [r.enable for r in requests] == [True]
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+mocks
+    .deps
+    .camera
+    .enable_camera
+    .enqueue_response(enable_camera::ResponseData::new(true))?;
+// ... let the node run ...
+let requests = mocks.deps.camera.enable_camera.captured()?;
+assert_eq!(requests.len(), 1);
+```
+  </TabItem>
+</Tabs>
+
+`respond_failure` は[エラー応答](/ja/advanced_guides/services/#error-replies)（そのサービスの失敗種別、すなわち Peppy の失敗種別またはスロットのコントラクトが宣言する失敗種別とメッセージ）を返します。ノード側の生成済み `poll` はそれをサービスの型付き `Failure` として受け取るため、実際のプロデューサーと同じ失敗種別でノードの異常系分岐をテストできます。
+
+`captured()` はスクリプト応答と手動応答の両方を含め、これまでに受信した全リクエストを到着順にデコードして返すため、どちらのモードでも完全な監査証跡が残ります。未応答のまま待機中のリクエストや、ノードが消費しなかったスクリプト応答が残った状態でモックを終了すると、ティアダウン時に明確に報告されるため、テストが応答し忘れた呼び出しが黙って通過することはありません。
+
+### 消費アクション [#consumed-actions]
+
+各消費アクションには本物のアクションエンジン上で動作するモックサーバーが用意されるため、ゴールライフサイクルは本番と完全に同一です。テストはプロデューサー側を演じ、ゴールを受け取り、受理し、フィードバックを送り、完了させます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_actions.brain import plan_motion
+
+pending = await h.mocks.deps.brain.plan_motion.next_goal(10.0)
+assert pending.request.arm_id == 7
+
+active = await pending.accept(plan_motion.GoalResponseData(planner="rrt"))
+# or: await pending.refuse(plan_motion.FailureKind.REJECTED, "busy")
+
+await active.publish_feedback(plan_motion.FeedbackMessage(progress=0.5))
+await active.complete(plan_motion.ResultResponseData(waypoint_count=12))
+# or: await active.fail(plan_motion.FailureKind.ATTEMPT_FAILED, "no plan")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::deps::brain::plan_motion;
+use std::time::Duration;
+
+let pending = mocks
+    .deps
+    .brain
+    .plan_motion
+    .next_goal(Duration::from_secs(10))
+    .await?;
+assert_eq!(pending.request.arm_id, 7);
+
+let active = pending
+    .accept(plan_motion::GoalResponseData::new("rrt".to_owned()))
+    .await?;
+// or: pending.refuse(plan_motion::FailureKind::Rejected, "busy").await?;
+
+active.publish_feedback(&plan_motion::FeedbackMessage { progress: 0.5 }).await?;
+active.complete(&plan_motion::ResultResponseData::new(12)).await?;
+// or: active.fail(plan_motion::FailureKind::AttemptFailed, "no plan").await?;
+```
+  </TabItem>
+</Tabs>
+
+`next_goal` はノードがゴールを発行するまで（タイムアウト付きで）待機し、デコード済みの `request` を持つハンドルを返します。`refuse(kind, message)` はアクションの[失敗種別](/ja/advanced_guides/actions/#how-a-goal-ends)でゴールを拒否し、`accept` はアクティブゴールのハンドルを返します。アクティブゴールからは `publish_feedback` で型付きフィードバックを送信し、`complete`、`fail(kind, message)`、`complete_cancelled(reason, ...)` でゴールを終了させます。ノードの生成済みクライアントは拒否や失敗をアクションの型付き `Failure` として、キャンセルを理由付きのキャンセル結果として受け取ります。ノードのキャンセル経路をテストするには、アクティブゴールの `cancel_signal()` を await し（ノードがキャンセルを要求したとき、またはノードが消滅したときに解決）、`cancel_cause()` で理由を読み取り（Python では `cancel_reason()` でその原因を文字列取得可能）、`complete_cancelled` で応答します。同じ状態を非ブロッキングで確認するには `is_cancelled()` を使います。
+
+### ペアリングのピア [#pairing-peers]
+
+[ペアリング](/ja/advanced_guides/pairing/)スロットのモックは相手ピアとして振る舞います。実際のペア相手とまったく同様にノードの識別子へピン留めされた状態で、ノードが消費するトピックをパブリッシュし、ノードが発行するトピックをサブスクライブします。ハーネスがピアピンを事前に注入するため、ノードから見ると起動時点でペアリングが確立済みであり、`paired()` / `wait_paired()` はモックモジュールの `peer_info()` で公開されるモックの ID へ即座に解決します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.mock.pairings import arm as mock_arm
+from peppygen.paired_topics.arm import joint_states
+
+# What the node's paired() resolves to under the harness.
+assert mock_arm.peer_info().peer_link_id == mock_arm.PEER_LINK_ID
+
+# The direction the node consumes: publish as the peer.
+await h.mocks.pairings.arm.joint_states.publish(
+    joint_states.Message(positions=[0.0, 0.5, 1.0])
+)
+
+# The direction the node emits: receive as the peer.
+command = await h.mocks.pairings.arm.joint_commands.next()
+assert command.max_velocity == 0.5
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::pairings::arm as mock_arm;
+use peppygen::paired_topics::arm::joint_states;
+
+// What the node's paired() resolves to under the harness.
+assert_eq!(mock_arm::peer_info().peer_link_id, mock_arm::PEER_LINK_ID);
+
+// The direction the node consumes: publish as the peer.
+mocks
+    .pairings
+    .arm
+    .joint_states
+    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
+    .await?;
+
+// The direction the node emits: receive as the peer.
+let command = mocks
+    .pairings
+    .arm
+    .joint_commands
+    .next()
+    .await?
+    .expect("pairing subscription should be open");
+assert!((command.max_velocity - 0.5).abs() < f64::EPSILON);
+```
+  </TabItem>
+</Tabs>
+
+両方向ともペアリングの決定的な配送保証を備えています。消費方向の初回パブリッシュはノードのピン留め済みサブスクリプションを待機し、発行方向のサブスクリプションはノード起動前に開かれています。モックのサブスクリプションは[発行トピックのサブスクリプション](#emitted-topics)と同様に未読の最新メッセージを保持するため、テストが未読のまま放置してもモックのセッションを停滞させません。
+
+[マルチスロット](/ja/advanced_guides/pairing/#pairing-with-several-peers-through-one-slot)では設定で指定した順序のリストとしてメンバーごとに 1 つのモックが起動され、それぞれ独自のインスタンス ID と設定されたコピー名を持ちます。`peer_info_for(instance_id)` がノードの `peers()` に載るそのメンバーの `info` に対応し、ノードの `publish_to` は指定したモック 1 つだけに届きます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async with harness.start(
+    setup, limbs_members={"left": "robot_a", "right": "robot_b"}
+) as h:
+    left, right = h.mocks.pairings.limbs
+    command = await left.joint_commands.next()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::{Config, Harness, PeerMemberSpec};
+
+let config = Config {
+    limbs_members: vec![
+        PeerMemberSpec { instance_id: "left".into(), copy: Some("robot_a".into()) },
+        PeerMemberSpec { instance_id: "right".into(), copy: Some("robot_b".into()) },
+    ],
+    ..Config::default()
+};
+let (mut harness, mut mocks) = Harness::start_with(config, my_node::setup).await?;
+let command = mocks.pairings.limbs[0].joint_commands.next().await?;
+```
+  </TabItem>
+</Tabs>
+
+### 監視対象ソース [#observed-sources]
+
+[オブザーバースロット](/ja/advanced_guides/pairing/#observing-several-pairings-through-one-slot)のモックはソースとして振る舞います。ハーネスがスロットに注入した ID のもとで監視対象トピックをパブリッシュするため、ノードの `source()` / `sources()` アクセサと監視サブスクリプションから稼働中メンバーとして認識されます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.mock.observed import observed_arm as mock_arm
+from peppygen.paired_topics.observed_arm import joint_states
+
+# The node's source() resolves to the mock's seeded identity:
+assert joint_states.source(h.node_runner) == mock_arm.source()
+
+await h.mocks.observed.observed_arm.joint_states.publish(
+    joint_states.Message(positions=[0.0, 0.5, 1.0])
+)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::mock::observed::observed_arm as mock_arm;
+use peppygen::paired_topics::observed_arm::joint_states;
+
+// The node's source() resolves to the mock's seeded identity:
+assert_eq!(
+    joint_states::source(harness.node_runner())?,
+    mock_arm::source()
+);
+
+mocks
+    .observed
+    .observed_arm
+    .joint_states
+    .publish(&joint_states::Message { positions: [0.0, 0.5, 1.0] })
+    .await?;
+```
+  </TabItem>
+</Tabs>
+
+マルチカーディナリティのオブザーバースロットは[設定](#configuration)で指定した数だけモックソースを起動します。それらはリスト（`h.mocks.observed.fleet_arms[0]` / `mocks.observed.fleet_arms[0]`）として渡され、それぞれ独自のインスタンス ID でパブリッシュし、ノードの `sources()` が返すのと同じ順序になります。
+
+### 発行トピック [#emitted-topics]
+
+ハーネスは**ノード起動前に**ノードが発行するすべてのトピックをサブスクライブし、それらが可視になるまでバリア待機するため、`setup` がパブリッシュする最初のメッセージも競合なく捕捉します。各発行トピックは `harness.emitted` 上の型付きサブスクリプションとして利用できます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+status = await h.emitted.status.next()
+assert status.outcome == "done"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let status = harness
+    .emitted
+    .status
+    .next()
+    .await?
+    .expect("status subscription should be open");
+assert_eq!(status.outcome, "done");
+```
+  </TabItem>
+</Tabs>
+
+`next` はそのトピック上の次のメッセージを順番に待機し、ハーネスのセッションが閉じると `None` を返します。
+
+各サブスクリプションはテストが未読の最新メッセージを最大 128 件（`sensor_data` トピックでは 1024 件、リテンション深度の方が大きければその件数）保持します。満杯時に新しいメッセージが届くと最古の未読メッセージが破棄されます。そのためテストが発行トピックを遅れて読んだりまったく読まなかったりしても、未読メッセージが別トピックのメッセージやテストが呼んだサービス・アクションの応答といったハーネスセッション上の他通信を詰まらせることはありません。あるトピックの全メッセージを必ず観測したいテストでは、保持上限を超えて未読を溜めないようにしてください。
+
+### 公開サービス [#exposed-services]
+
+`fixtures` の呼び出し関数は、独自のワイヤー ID を持つ外部コンシューマーとしてノードの公開サーフェスを駆動します（実際のコンシューマーノードと同じ経路を通ります）。すべての呼び出しはまず到達確認プローブを待機するため、テストがノード自身のサービス宣言と競合することはありません。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.exposed_services import ping
+
+# Poll the node's service once.
+response = await ping.poll(h, ping.RequestData(value=21), 10.0)
+assert response.doubled == 42
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::exposed_services::ping;
+use std::time::Duration;
+
+// Poll the node's service once.
+let response = ping::poll(
+    &harness,
+    &ping::RequestData { value: 21 },
+    Duration::from_secs(10),
+)
+.await?;
+assert_eq!(response.doubled, 42);
+```
+  </TabItem>
+</Tabs>
+
+`poll` は 1 回のリクエストを送信してノードの型付きレスポンスを待ちます。`timeout` は到達確認ゲートとサービス呼び出しそれぞれに個別に適用されます。ノードが返したエラー応答はサービスの `Failure` となり、Rust では `ping::Failure::of(&error)` で `poll` のエラーから取り出せ、Python では `poll` がそれを送出します。
+
+### 公開アクション [#exposed-actions]
+
+ノードの公開アクションもフィクスチャセッションから同様に駆動できます。`send_goal` は到達確認プローブを待機した上で、ゴールのライフサイクル全体を実行します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.fixtures.exposed_actions import move_arm
+
+goal = await move_arm.send_goal(h, move_arm.GoalRequestData(arm_id=7), 10.0)
+assert goal.accepted
+feedback = await goal.on_next_feedback()
+assert feedback.progress > 0.0
+result = await goal.get_result(10.0)
+assert result.status == move_arm.ResultStatus.COMPLETED
+assert result.data.distance_mm == 120
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::exposed_actions::move_arm;
+use std::assert_matches;
+use std::time::Duration;
+
+let mut goal = move_arm::send_goal(
+    &harness,
+    &move_arm::GoalRequestData { arm_id: 7 },
+    peppygen::DEFAULT_FEEDBACK_BOUND,
+    Duration::from_secs(10),
+)
+.await?;
+assert!(goal.accepted);
+let feedback = goal.on_next_feedback().await?;
+assert!(feedback.progress > 0.0);
+let result = goal.get_result(Duration::from_secs(10)).await?;
+assert_matches!(
+    result.outcome,
+    move_arm::ResultOutcome::Completed(move_arm::ResultData { distance_mm: 120 })
+);
+```
+  </TabItem>
+</Tabs>
+
+ゴールハンドルはデコード済みの受理応答（`accepted`、拒否時のアクション型付き `Failure` である `refusal`、型付きゴール応答 `data`）を保持し、`on_next_feedback` で型付きフィードバックを受信し、`get_result` で完了します（結果は completed、failed、cancelled、abandoned、expired のいずれかで、completed と cancelled には型付き結果ペイロード、failed には `Failure`、cancelled には理由が付きます）。`cancel_goal(timeout)` でキャンセルを要求すると、ノードのゴールハンドラー内の `cancel_signal` 経路を検証できます。
+
+## プロデューサー喪失を決定的にテストする [#producer-loss-deterministically]
+
+各モックは 1 つのメッセージングセッションを所有しているため、`stop()` はプロデューサー全体の喪失を再現します。すべての宣言とセッションがまとめてドロップされ、ノードのサブスクリプションや呼び出しが監視している生存状態（liveliness）が解除されます。進行中のアクションゴールは先に解除処理されるため、ティアダウン時に**正常クローズが送信されることはありません**。これにより、ノードはプロデューサープロセスがゴール実行中に突然死んだ場合と完全に同じ事象を、曖昧なタイムアウト待ちなしに決定的に観測します。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+pending = await h.mocks.deps.brain.plan_motion.next_goal(10.0)
+active = await pending.accept(plan_motion.GoalResponseData(planner="rrt"))
+
+# The producer dies with the goal still active. The node's
+# on_next_feedback_message raises ConnectionError: not a clean
+# end-of-stream, and not a hang.
+await h.mocks.deps.brain.stop()
+
+# The node's recovery branch ran and reported the loss on its status
+# topic, so the branch is an ordinary assertion:
+status = await h.emitted.status.next()
+assert status.outcome == "producer-gone"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let pending = mocks
+    .deps
+    .brain
+    .plan_motion
+    .next_goal(Duration::from_secs(10))
+    .await?;
+let _active = pending
+    .accept(plan_motion::GoalResponseData::new("rrt".to_owned()))
+    .await?;
+
+// The producer dies with the goal still active. The node's
+// on_next_feedback_message returns
+// Err(Error::ActionFeedbackProducerGone { .. }): not a clean close,
+// and not a hang.
+mocks.deps.brain.stop();
+
+// The node's recovery branch ran and reported the loss on its status
+// topic, so the branch is an ordinary assertion:
+let status = harness
+    .emitted
+    .status
+    .next()
+    .await?
+    .expect("status subscription should be open");
+assert_eq!(status.outcome, "producer-gone");
+```
+  </TabItem>
+</Tabs>
+
+ノード側ではこの喪失が型で区別されます。Rust のフィードバック受信ループでは `Error::ActionFeedbackChannelClosed`（プロデューサーが正常にストリームを閉じた）と `Error::ActionFeedbackProducerGone`（プロデューサーインスタンスが閉じずに消滅した）が分かれ、Python では正常クローズが `RuntimeError`、喪失が `ConnectionError` になります。通常はプロセスを殺さないと検証しにくい依存先クラッシュ時のリカバリ分岐を、通常のアサーションでテストできます。
+
+停止したモックはテスト終了まで停止したままとなり、バインド済み集合が再バインドされることはありません（[本番動作](/ja/advanced_guides/topics/#dependency-cardinality)と同じです）。
+
+## 設定 [#configuration]
+
+設定なしで `start` を呼ぶと、スキーマデフォルトのパラメータ、自動生成された一意なインスタンス ID、`one`・`zero_or_one`・`one_or_more` スロットごとに 1 つのモック、`zero_or_more` スロットにはモックなし、という構成で起動します。すべての項目を上書き可能です。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.parameters import Parameters
+
+async with harness.start(
+    setup,
+    parameters=Parameters(gain=2.5),  # typed override; None uses schema defaults
+    instance_id="my_test_node",       # explicit instead of generated
+    clock="consumer",                 # the test supplies time; see "The clock"
+    fleet_arms_instances=2,           # per multi-cardinality slot: mock count
+    # per zero_or_one dependency or observer slot: boot the slot
+    # empty, no mock started
+    # <link_id>_vacant=True,
+    node_dir="/path/to/node",         # see below
+) as h:
+    ...
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::fixtures::harness::{Config, Harness};
+
+let (mut harness, mut mocks) = Harness::start_with(
+    Config {
+        parameters: Some(peppygen::Parameters { gain: 2.5 }),
+        instance_id: Some("my_test_node".to_string()),
+        // The test supplies time; see "The clock"
+        clock: peppylib::testing::HarnessClock::Consumer,
+        fleet_arms_instances: 2,
+        // per zero_or_one dependency or observer slot: boot the
+        // slot empty, no mock started
+        // <link_id>_vacant: true,
+        ..Config::default()
+    },
+    my_node::setup,
+)
+.await?;
+```
+  </TabItem>
+</Tabs>
+
+- **`parameters`**：ノードの型付き `Parameters` です。未設定の場合はランチャー起動時と同様にスキーマのデフォルト値が適用されます（デフォルトのない必須パラメータがある場合は本番と同じく起動時エラーになります）。
+- **`instance_id`**：自動生成される一意な ID（`test-<pid>-<counter>`）を上書きします。ハーネス下のノードのワイヤー識別子は `("standalone-core", <instance_id>)` であり、`harness.node_producer_ref()` で取得できます。
+- **`clock`**：ノードが起動時に使用するクロックであり、デプロイメントの `framework.clock` やドメイン宣言のパブリッシャーに相当するテスト側設定です。`wall`（デフォルト）、テストが時刻を供給するシミュレーションドメインを読む `consumer`、ノード自身がドメインを供給する `publisher` のいずれかを指定します（[クロック](#the-clock)を参照）。
+- **`<link_id>_vacant`**（各 `zero_or_one` 依存・オブザーバースロット向け）：スロットを[空き指定](/ja/advanced_guides/topics/#dependency-cardinality)で起動します。モックは起動されず（モックフィールドは `None`）、ノードの `bound_producer()` / `source()` アクセサは `None` を返すため、このカーディナリティ特有の分岐をテストできます。
+- **`<link_id>_instances`**（各マルチカーディナリティ依存・オブザーバースロット向け）：起動するモックインスタンスの数を指定します。それぞれ独自のインスタンス ID を持ち、リストとして渡されます。デフォルトは `one_or_more` が 1、`zero_or_more` が 0 です。
+- **`<link_id>_instance_ids`**（同上）：各インスタンス ID を明示的に指定します（設定すると個数指定より優先されます）。`left_arm`/`right_gripper` のようにインスタンス名でプロデューサーを分類するノード（ヘルスモニターやソース名で四肢を命名するレコーダーなど）のテストで活用できます。
+- **`<link_id>_vacant`**（各 `zero_or_one` ペアリングスロット向け）：スロットを未ペアリング状態で起動します。ピアピンは注入されないため、ノードの `paired()` は `None`、`wait_paired()` は保留のままとなり、スロットへのパブリッシュはノーオペレーションになります。ピアモック自体は起動されますがそのサブスクリプションは沈黙し続ける（モックからのパブリッシュも届かない）ため、スロットの沈黙挙動を検証できます。`one` ペアリングスロットにはこの設定はありません。
+- **`<link_id>_instances`**（各マルチカーディナリティペアリングスロット向け）：スロットへペアリングするモックピアの数を指定します。それぞれ独自のインスタンス ID を持ち、コピー外としてリストで渡されます。デフォルトは `one_or_more` が 1、`zero_or_more` が 0 です。
+- **`<link_id>_members`**（同上）：各ピアのインスタンス ID と所属コピー名を明示的に指定します（設定すると個数指定より優先されます。Rust では `PeerMemberSpec` のリスト、Python ではインスタンス ID からコピー名または `None` への辞書）。コピー単位でペアをグループ化したりインスタンス名でピアを分類したりするノードのテストに使います。
+- **`node_dir`**（Python のみ）：自動探索でノードの `peppy.json5` が見つからない場合にそのディレクトリを指定します。ハーネスはまずカレント作業ディレクトリから上位へ辿って最も近い `peppy.json5` を探し、見つからなければ sync 時に埋め込まれた絶対ノードパスへフォールバックします。ノードディレクトリ内のどこから `pytest` を実行しても指定は不要ですが、移動済みのチェックアウトを別の作業ディレクトリから実行するテストランナーでは `node_dir` を明示してください。失敗時のエラーには 3 つの探索元すべてが表示されます（Rust では生成クレート自身のマニフェストディレクトリからコンパイル時に解決されるため不要です）。
+
+## クロック [#the-clock]
+
+ハーネスはデーモンが実行するのと同じリクエストハンドラーを使って `standalone-core` 上にデーモンのクロックサーフェスを提供するため、[システムクロック](/ja/advanced_guides/system_clock/)のすべての機能が動作します。`peppylib::clock::synchronize` / `peppylib.clock.synchronize` は NTP 方式の交換を完了でき（`setup` 前の準備完了バリアでゲートされるため `setup` 内の synchronize がディスカバリと競合しません）、`subscribe` はティックを受信し、`peppygen::clock::init` が返すインスタンスクロックは起動設定で選ばれたクロックを読み取ります。提供側は `harness.clock` であり、`clock` 設定で 3 つのモードから選びます。どのモードでもデーモン同様 `clock` サービスは OS クロックから応答するため、`synchronize` は全モードで動作します。
+
+**`wall`（デフォルト）**は自身のマシンのクロックを読むインスタンスを再現し、サービス時刻も 10 Hz ティックストリームも OS クロックから供給されます。`set_offset_ns` を使うとクロックが返す全タイムスタンプに符号付きオフセットを加算できるため、ホスト時計に触れることなく「デーモンの時計が自分とずれている」状況を作ってノードのオフセット処理を検証できます。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+harness.clock.set_offset_ns(3_600_000_000_000)  # daemon runs 1h ahead
+sync = await synchronize(h.node_runner)
+assert sync.offset_ns > 1_800_000_000_000
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+harness.clock.set_offset_ns(3_600_000_000_000); // daemon runs 1h ahead
+let sync = peppylib::clock::synchronize(harness.node_runner(), None).await?;
+assert!(sync.offset_ns > 1_800_000_000_000);
+```
+  </TabItem>
+</Tabs>
+
+**`consumer`** はテストがパブリッシャー役を担うシミュレーション[クロックドメイン](/ja/advanced_guides/system_clock/#clock-domains)にバインドされたインスタンスを再現します。ノードはハーネスのドメインを読み取り、テストが駆動するまで時間は進みません。各 `tick` はノードの `peppygen::clock` サブスクリプションに向けてドメインのストリーム上へパブリッシュされ、インスタンスのクロックがそれを読み取った時点で戻ります。最初のティック前は、パブリッシャーがまだ発行を始めていない実ドメインと同様にノードの `now_ns` は未準備エラーとなり `started()` は待機します。`setup` で `peppygen::clock::init` を呼ぶノードの例は次のとおりです。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen import clock
+
+async with harness.start(setup, clock="consumer") as h:
+    await h.clock.tick(1_000_000_000)  # the instance's clock starts at 1 s
+    assert clock.now_ns() == 1_000_000_000
+    await h.clock.tick(1_010_000_000)  # 10 ms pass: one step of a 100 Hz loop is due
+    ...
+    await h.clock.tick(2_500_000_000)  # time advances only when the test says so
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let (harness, mocks) = Harness::start_with(
+    Config { clock: peppylib::testing::HarnessClock::Consumer, ..Config::default() },
+    my_node::setup,
+)
+.await?;
+harness.clock.tick(1_000_000_000).await?; // the instance's clock starts at 1 s
+assert_eq!(peppygen::clock::now_ns()?, 1_000_000_000);
+harness.clock.tick(1_010_000_000).await?; // 10 ms pass: one step of a 100 Hz loop is due
+// ...
+harness.clock.tick(2_500_000_000).await?; // time advances only when the test says so
+```
+  </TabItem>
+</Tabs>
+
+`tick` はインスタンスのクロックがそのティックを読み取った後に戻るため、直後にそのままアサーションできます。ノードの `now_ns()` はそのティックを返し、`monotonic()` はティック分のシミュレーション時間だけ進み、到達した待機やループステップはすべて起床されます。起床されたタスクがその後に行う処理（ループステップからのパブリッシュなど）はノード自身のスケジュールで実行されるため、テストは通常のメッセージと同じようにそれを待ち受けます。時間はテストが `tick` を呼んだときだけ進むため、マシンクロックでのスリープを一切使わずにシミュレーション時間のウィンドウや上限を厳密にテストできます。
+
+ハーネスはノード起動時にドメインへのサブスクリプションを開き、初回の `tick` はそのサブスクリプションが可視になるのを待つため、ディスカバリで初回ティックが欠落することはありません。10 秒以内にインスタンスのクロックがティックを読み取らない場合、`tick` は明確に失敗します。`tick` はこのモード専用です。自前で進む `wall` クロックやノード自身が供給する `publisher` モードで呼ぶと、起動モード名を示すエラーになります。
+
+**`publisher`** は[ドメイン宣言](/ja/advanced_guides/system_clock/#declaring-a-domain)で指定されたインスタンスを再現します。`ClockPublisher::for_node` がノードにハーネスドメイン用のパブリッシャーを渡し、時刻はノードが供給するためテスト側で `tick` を呼ぶことはありません。ハーネス自身は何もパブリッシュしないため、ノードランナー上で開いたクロックサブスクリプションはノードが発行したティックをそのままの順序で観測でき、ノードが刻印したタイムスタンプと照合できます。サブスクリプションはノード自身のセッション上に作られるため、テストでは `KeepLatest` で開いてください。保持上限（デフォルト 1024 件）を超える未読ティックが溜まると最古のものから破棄されるため、テストの読み取りが遅れたり読まなかったりしてもノード自身のパブリッシュを含めノードの動作を詰まらせません。
+
+<Tabs>
+  <TabItem label="Python">
+```python
+async with harness.start(setup, clock="publisher") as h:
+    ticks = await peppylib.clock.subscribe(h.node_runner, peppylib.TopicBuffer.KeepLatest)
+    first = await ticks.on_next_tick()   # published by the node, not the test
+    assert first.time >= 1               # 0 is the wire's "no tick yet"
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let (harness, mocks) = Harness::start_with(
+    Config {
+        clock: peppylib::testing::HarnessClock::Publisher,
+        ..Config::default()
+    },
+    my_simulator::setup,
+)
+.await?;
+let mut ticks = peppylib::clock::subscribe(
+    harness.node_runner(),
+    peppylib::messaging::TopicBuffer::KeepLatest,
+)
+.await?;
+let first = ticks.on_next_tick().await?.expect("the node publishes its clock");
+assert!(first.time() >= 1); // 0 is the wire's "no tick yet"
+```
+  </TabItem>
+</Tabs>
+
+## 注意点 [#caveats]
+
+:::caution
+- **`cargo test` と `cargo build` は peppygen を異なる設定でコンパイルします。** `testing` フィーチャーはテストビルド（dev-dependency 経由）で有効、本番ビルドで無効となるため、`cargo build` と `cargo test` を交互に実行するとそのたびに peppygen が再コンパイルされます。これはテストサーフェスが本番バイナリへ到達しないことを保証するためのコストであり、動作の正しさには影響しません。
+:::
+
+`peppygen::mock` と `peppygen::fixtures` 配下のファイルは peppygen の他の部分と同様、`peppy node sync` のたびに再生成されます。`peppy.json5` にインターフェースを追加して再 sync すれば、そのモックとフィクスチャも自動的に現れます。生成ファイルは決して編集せず、テストはノードコードと同じく `.peppy/` の外に配置してください。

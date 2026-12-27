@@ -1,0 +1,818 @@
+---
+title: 容器
+description: 讓你的節點具備真正的可攜性
+sidebar:
+  order: 8
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+容器能將節點及其所有相依項目封裝成單一、自給自足的映像檔。容器化的節點無論主機安裝了什麼環境都能以完全相同的方式運作，徹底告別「在我的機器上可以跑」的問題。
+
+在需要以下特性時請使用容器：
+- **可攜性**：將節點部署到另一台機器，不必擔心系統相依套件。
+- **可重現性**：保證每次執行都具備完全一致的執行時期環境。
+- **隔離性**：避免需要同一函式庫不同版本的節點之間互相衝突。
+
+Peppy 採用 [Apptainer](https://apptainer.org/) 作為容器執行環境。在 macOS 上，Apptainer 會透明地執行於 [Lima](https://lima-vm.io/) 虛擬機器內，無需任何額外設定。
+
+## 安裝設定（Linux） [#setup-linux]
+
+在 Linux 上，容器節點需要三個發行版套件與非特權使用者命名空間（可能需要搭配 AppArmor 設定檔）。Peppy 安裝程式會在實體主機以及 Docker/Podman 容器內自動完成設定。如果你當初略過了此步驟或是手動安裝，請執行：
+
+```sh
+peppy container setup
+```
+
+執行設定（非 root 使用者透過 `sudo`，或直接以 root 身分執行）會完成兩項任務：
+
+1. **系統套件**：更新套件清單（`apt-get update`，因此在精簡容器映像檔中也能運作）並安裝下表所列任何缺少的套件。`fuse2fs` 會在最後獨立步驟中安裝；若該發行版沒有此套件，設定程式會記錄警告、完成其他修復項目並以 `0` 結束。
+2. **AppArmor 設定檔**（於限制非特權使用者命名空間的系統上）：安裝並載入一份設定檔，允許 Peppy 隨附的 `apptainer` 與 `starter` 執行檔建立使用者命名空間（或重新載入已存在但未載入的設定檔）。
+
+在互動式終端機中，設定程式在進行變更前會先提示確認。若回答 `n`，程式會改為印出對應命令；若仍有必要修復項目未完成則以 `1` 結束（若僅缺少 `fuse2fs` 則以 `0` 結束）。
+
+Peppy 本身隨附 Apptainer，它會呼叫這三個主機工具：
+
+| 程式 | 套件 | 使用情境 | 缺少時的影響 |
+|---------|---------|--------------|-------------------|
+| `newuidmap` | `uidmap` | 非 root 的 fakeroot 建置 | 非 root 容器建置會失敗（以 root 執行時不需要）。 |
+| `mksquashfs` | `squashfs-tools` | 打包容器映像檔 | 所有容器建置都會失敗。 |
+| `fuse2fs` | `fuse2fs` | 掛載 EXT3 映像檔 | 容器啟動時會印出一條無害警告（`fuse2fs not found, will not be able to mount EXT3 filesystems`）。由於 Peppy 建置的是 squashfs 映像檔，所有功能仍正常運作。 |
+
+精簡的 `ubuntu:24.04` 或 `debian:trixie` 映像檔皆未內建這三個套件。
+
+若要在不更動系統的情況下檢查前置條件：
+
+```sh
+peppy container status
+```
+
+當所有必要檢查皆通過時，`status` 會以 `0` 結束（缺少 `fuse2fs` 會印出 `WARNING` 但仍以 `0` 結束；root 使用者下 `newuidmap` 會顯示 `not required`）；若有必要前置條件未通過則以 `1` 結束。加上 `--packages`（`peppy container status --packages`）可僅檢查發行版套件，並為缺少的套件印出安裝命令。
+
+**守護程式啟動檢查：**
+
+- **缺少 AppArmor 設定檔**（於需要該設定檔的系統上）：守護程式會拒絕啟動並印出確切的修復命令。
+- **缺少 `newuidmap` 或 `mksquashfs`**：守護程式會印出警告並繼續啟動，讓程序節點與先前已建置好的映像檔仍可運作。容器建置會在啟動 Apptainer 前失敗並附上安裝命令，且安裝完套件後無需重啟守護程式即可生效。
+- **缺少 `fuse2fs`**：守護程式正常啟動。
+
+**使用者命名空間檢查：**`status` 會以建置使用者身分（若透過 `sudo` 呼叫，則為 `sudo` 的原呼叫者）測試 `unshare --user /bin/true` 並回報：
+
+| 輸出 | 意義 |
+|--------|---------|
+| `OK` | 核心允許非特權使用者命名空間。 |
+| `FAILED (<unshare error>)` | 核心封鎖了使用者命名空間（例如透過 sysctl 或 Docker seccomp 設定檔）。`setup` 無法修復此項；`status` 以 `1` 結束，而 `setup` 會修復其餘項目、印出警告並以 `0` 結束。 |
+| `not required` | 建置使用者為 root（建置時無需使用者命名空間）。 |
+| `not tested (<reason>)` | 無法透過 `unshare` 進行測試（例如沒有 `unshare`，或在 `apparmor.service` 停止時 AppArmor 封鎖了 `unshare`；Apptainer 會改用自身安裝的設定檔）。 |
+
+`status` 還會印出一行 `Node images`，顯示 `mounted` 或 `unpacked at each start`（這並非錯誤；見[位於 overlayfs 上的節點映像檔](#node-images-on-overlayfs)）。
+
+:::note
+在 macOS 上不需要任何設定；容器執行於 Lima VM 內部，由其透明處理權限問題。
+:::
+
+### 容器內的主機檔案 [#host-files-in-a-container]
+
+Peppy 的 `apptainer.conf` 會從主機繫結掛載 `/etc/localtime` 與 `/etc/hosts`，使容器與主機共用時區與主機名稱。若主機缺少其中任一檔案（例如未安裝 `tzdata` 的精簡 Ubuntu Docker 映像檔），Peppy 會略過該繫結並退回使用容器映像檔內的檔案。
+
+### 位於 overlayfs 上的節點映像檔 [#node-images-on-overlayfs]
+
+一般情況下，Apptainer 會直接透過 FUSE 掛載容器的 `.sif` 映像檔。但當以下**兩項條件同時成立**時，Peppy 會自動加上 `--unsquash`，先將映像檔解壓縮至磁碟再啟動節點：
+
+1. 守護程式以**非 root 使用者**執行。
+2. 節點可見的任何可寫入目錄位於 **overlayfs** 上（`/tmp`、`/var/tmp`、`$HOME`、資料根目錄，或 `mount_paths` 來源）。這是 Docker 或 Podman 容器內的預設情形。
+
+**原因**：非 root 的 FUSE 掛載執行於單一使用者命名空間內，而 overlayfs 會以掛載使用者的憑證執行檔案操作；從 FUSE 映像檔複製資料到 overlayfs 會觸發 `Bad address (os error 14)`。預先解壓縮映像檔即可完全避開 FUSE。
+
+**解壓縮的權衡取捨：**
+- 啟動時間會稍微拉長（400 MB 映像檔經 `unsquashfs` 解壓縮約需 1 秒）。
+- 會在 `<data_root>/tmp/container_scratch` 下暫時佔用等同於未壓縮映像檔大小的磁碟空間（節點結束時、重啟前及守護程式啟動時都會自動清理）。
+
+`peppy container status` 會回報 `Node images: mounted` 或 `unpacked at each start (<directories> are on overlayfs)`（在 `sudo` 下搭配自訂 `PEPPY_HOME` 時請執行 `sudo PEPPY_HOME=<dir> peppy container status`）。若想在 Docker 內啟用直接掛載，請在這些路徑掛載資料卷或 tmpfs（例如 `--tmpfs /tmp:exec --tmpfs /var/tmp:exec` 加上家目錄資料卷），或以 root 身分執行守護程式。
+
+### 以 root 身分執行守護程式 [#running-the-daemon-as-root]
+
+真正的 root 守護程式（而非無根容器內的 root）只要核心支援映像檔的壓縮格式，就能讓 Linux 核心直接掛載 `.sif` 映像檔而無需使用者命名空間。
+
+Peppy 使用 **zstd** 壓縮 `.sif` 映像檔，但部分核心（包括 WSL2 / Docker Desktop 與 NVIDIA Jetson）無法直接掛載它。以 root 啟動容器前，Peppy 會檢查 `/proc/config.gz` 或 `/boot/config-<release>` 中是否具備 `CONFIG_SQUASHFS_ZSTD=y`：
+
+- **支援**：不使用使用者命名空間直接執行（保留完整 root 權能，例如即時排程優先權）。
+- **不支援**：Peppy 自動加上 `--userns` 退回使用使用者命名空間的 FUSE 掛載。此退回模式下節點將失去真正的 root 權能，且 Peppy 安裝路徑、節點工作目錄與掛載來源必須可供命名空間內的 root 遍歷（不得藏在其他使用者的私有家目錄下）。若要在這類核心上保留完整 root 權能，請改用 `apptainer_build_extra_args: ["--mksquashfs-args", "-comp gzip"]` 以 gzip 壓縮建置（見[額外執行時期參數](#extra-runtime-arguments)）。
+
+:::note
+若無法讀取核心組態，且 root 守護程式失敗並回報 `kernel reported a bad superblock for squashfs image partition`，請在守護程式環境中設定 `APPTAINER_USERNS=1`。
+:::
+
+## 初始化容器節點 [#initializing-a-container-node]
+
+為 `peppy node init` 加上 `--container` 旗標：
+
+<Tabs>
+  <TabItem label="Python">
+    ```sh
+    peppy node init --toolchain uv --container my_node "A node that runs in an Apptainer container."
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    peppy node init --toolchain cargo --container my_node "A node that runs in an Apptainer container."
+    ```
+  </TabItem>
+</Tabs>
+
+這會產生與一般節點相同的專案骨架，外加一份描述容器映像檔建置方式的 `apptainer.def` 檔案。
+
+## `peppy.json5` 組態設定 [#the-peppyjson5-configuration]
+
+容器節點在 `execution` 區塊內使用 `container` 區塊，取代常見的 `build_cmd` 與 `run_cmd` 欄位。兩者互斥：一個節點要嘛是容器節點，要嘛是程序節點，絕不會同時兩者兼具。
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs in an Apptainer container."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        container: {
+          def_file: "apptainer.def",
+        },
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs in an Apptainer container."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        container: {
+          def_file: "apptainer.def",
+        },
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`def_file` 欄位指向相對於節點根目錄的 Apptainer 定義檔。只要 `def_file` 與實際路徑一致，你可以自由重新命名或移動該檔案。
+
+對照一下改用 `build_cmd` 與 `run_cmd` 的標準程序節點：
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5 (process node)"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs as a process on its machine."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync", "--no-editable"],
+        run_cmd: ["./.venv/bin/python", "-m", "my_node"]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5 (process node)"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs as a process on its machine."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/my_node"]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+容器節點不需要 `build_cmd` 或 `run_cmd`；建置與執行兩者皆由定義檔包辦。
+
+## `apptainer.def` 檔案 [#the-apptainerdef-file]
+
+產生的定義檔是標準的 [Apptainer 定義檔](https://apptainer.org/docs/user/latest/definition_files.html)。
+
+Peppy 的公開基礎映像檔可匿名從 `ghcr.io/peppy-bot` 拉取。若自訂定義檔中寫著 `peppybot/<image>` 或 `docker.io/peppybot/<image>`，請將其 `From:` 行改為使用相同標籤的 `ghcr.io/peppy-bot/<image>`。若要釘選摘要（digest），請執行 `docker buildx imagetools inspect ghcr.io/peppy-bot/<image>:<tag>` 查詢該標籤在 GHCR 上的摘要。Peppy 一律使用你指定的登錄庫，絕不會自動改寫參照位址，也不會在 GHCR 拉取失敗時改向 Docker Hub 重試。
+
+以下是 `peppy node init --container` 產生的內容：
+
+<Tabs>
+  <TabItem label="Python">
+    ```apptainer title="apptainer.def"
+    Bootstrap: docker
+    From: ghcr.io/peppy-bot/python-uv-base:latest
+
+    %labels
+        Name my_node
+        Version v1
+
+    %environment
+        export PATH="/opt/my_node/.venv/bin:$PATH"
+
+    %files
+        . /opt/my_node
+
+    %post
+        set -eux
+        export DEBIAN_FRONTEND=noninteractive
+
+        export UV_PYTHON_INSTALL_DIR=/opt/uv-python
+
+        cd /opt/my_node
+        uv python install
+        uv sync --no-editable
+
+    %runscript
+        cd /opt/my_node
+        exec ./.venv/bin/python -m my_node
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```apptainer title="apptainer.def"
+    Bootstrap: docker
+    From: ghcr.io/peppy-bot/rust-cargo-base:latest
+
+    %labels
+        Name my_node
+        Version v1
+
+    %files
+        . /opt/my_node
+
+    %post
+        set -eux
+
+        cd /opt/my_node
+        cargo build --release
+
+    %runscript
+        cd /opt/my_node
+        exec ./target/release/my_node
+    ```
+  </TabItem>
+</Tabs>
+
+各區段的功能如下：
+
+| 區段 | 用途 |
+|---------|---------|
+| `Bootstrap` / `From` | 建置所依據的基礎映像檔（預設為 Ubuntu 24.04） |
+| `%labels` | 嵌入映像檔的中繼資料 |
+| `%environment` | 容器執行時設定的環境變數 |
+| `%files` | 將節點原始碼複製至映像檔的 `/opt/<node_name>` |
+| `%post` | 建置步驟：安裝系統套件、工具鏈並編譯節點 |
+| `%runscript` | 容器啟動時執行的進入點 |
+
+:::note
+`%files` 區段會將整個節點目錄複製進容器內。Peppy 會自動複製（而非建立符號連結）如 `peppylib` 等內部函式庫，使其在映像檔內完整可用。
+:::
+
+:::caution
+請將建置產出物放在容器使用者的家目錄之外。執行時期 Apptainer 會將執行守護程式之使用者的家目錄掛載覆蓋在映像檔自身的家目錄之上，導致建置時放在該處的任何檔案遭到遮蔽。這正是上方設定 `UV_PYTHON_INSTALL_DIR` 的原因：uv 預設會將受管直譯器安裝於 `$HOME` 之下，若未設定此變數，直譯器會落在 `/root` 中，而以 root 執行的守護程式會將其覆蓋遮蔽，導致節點在啟動時失敗並報錯 `./.venv/bin/python: not found`。
+:::
+
+## 新增容器節點 [#adding-a-container-node]
+
+新增容器節點的步驟與一般節點完全相同：先暫存新增，再進行建置。
+
+```sh
+peppy node add ./my_node
+peppy node build my_node:v1
+```
+
+你也可以使用 `peppy node add ./my_node --build`（簡寫 `-b`）將兩步合併。若剛編輯過 `peppy.json5`，可一併加上 `--sync`/`-s`，例如 `peppy node add ./my_node -sb`，一次完成同步、新增與建置。
+
+在底層，Peppy 會在建置階段執行 `apptainer build` 產生一個 `.sif`（Singularity Image Format）檔案。這取代了程序節點的 `build_cmd` 步驟；整套建置流程皆依定義檔的 `%post` 區段在容器內部完成。
+
+產生的 `.sif` 檔案會儲存在 `~/.peppy/built_nodes/<name>_<tag>/` 下，以暫存原始碼的指紋命名（見[建置快取](#build-caching)），建置完成即可啟動。
+
+:::note
+容器建置通常比一般建置花費更長時間，因為它需要從頭安裝系統套件與工具鏈。
+:::
+
+## 啟動容器節點 [#starting-a-container-node]
+
+啟動容器節點也使用同一條命令：
+
+```sh
+peppy node run my_node:v1
+```
+
+Peppy 會以乾淨的環境透過 `apptainer run` 執行 `.sif` 映像檔：不會繼承守護程式自身的環境變數。系統會明確傳入執行個體的環境（[執行時期環境](/zh-hant/guides/launch_files/#the-runtime-environment)的代理伺服器變數、[`env_from_launch`](/zh-hant/guides/launch_files/#env_from_launch-optional) 的數值，以及宣告的 [`env_vars`](/zh-hant/guides/launch_files/#env_vars-optional)，但會捨棄 `HOME`）以及 `PEPPY_RUNTIME_CONFIG`，同時映像檔本身的 `%environment` 區段照常套用。守護程式自身環境中的 `APPTAINERENV_` 變數不會進入任何容器。所有變數都會以 `APPTAINERENV_` 環境變數的形式交給 Apptainer，絕不放在命令列參數中：在 Linux 上透過 apptainer 程序的環境傳遞，在 macOS 上則經由 Lima VM 命令的標準輸入傳遞，由客體 shell 匯出後再啟動 Apptainer。
+
+容器接著會執行 `%runscript` 區段，啟動編譯後的二進位檔（Rust）或 Python 模組進入點。
+
+## 容器節點所見的資料根目錄 [#what-a-container-node-sees-of-the-data-root]
+
+Peppy 的資料根目錄（`~/.peppy` 或 `PEPPY_HOME`）存放著守護程式用戶端用來簽署呼叫的金鑰以及機器憑證（參閱[送往守護程式之呼叫的發送端](/zh-hant/advanced_guides/call_senders/)）。容器節點無法看到它：守護程式會在資料根目錄上方掛載一個空目錄，再於其上僅露出該容器自身的工作目錄、自身的執行時期組態檔與自身的金鑰檔，資料根目錄的其餘部分皆不可見。Apptainer 仍會將使用者的家目錄繫結進容器，因此節點仍可在家目錄保存自己的快取與其他檔案。
+
+## 掛載主機目錄 [#mounting-host-directories]
+
+預設情況下，容器與主機檔案系統相互隔離。使用 `mount_paths` 可將主機目錄繫結掛載進執行中的容器，適用於共享資料集、持久化輸出或存取裝置檔案。
+
+在 `peppy.json5` 的 `execution.container` 區塊中加入 `mount_paths` 陣列：
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "my_node",
+    tag: "v1",
+    description: ["A node that runs in an Apptainer container."],
+  },
+  interfaces: {},
+  execution: {
+    language: "python",
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "/data/models:/opt/models:ro",
+        "/tmp/my_node_output:/output:rw"
+      ]
+    },
+  }
+}
+```
+
+每個項目的格式為 `host_path:container_path[:options]`：
+
+| 格式 | 範例 | 行為 |
+|--------|---------|-----------|
+| `host_path` | `"/data/models"` | 掛載於容器內相同路徑 |
+| `host_path:container_path` | `"/data/models:/opt/models"` | 掛載於容器內不同路徑 |
+| `host_path:container_path:options` | `"/data/models:/opt/models:ro"` | 加上明確選項掛載（`ro` 為唯讀，`rw` 為讀寫） |
+
+`host_path` 可以用 `~` 開頭，系統會將它展開為**該執行個體所在機器上**執行守護程式之使用者的家目錄。在聯邦啟動中，每台機器各自依照自己的家目錄展開 `~`，因此同一份資訊清單可以跨不同使用者名稱的機器運作（例如 `"~/.cache/my_node:/cache:rw"`）。不支援 `~user` 寫法，會在啟動驗證階段、取代任何堆疊前遭到拒絕。只有主機側路徑會展開：`container_path` 中的 `~` 會原樣傳給容器。
+
+位於 `/dev` 底下且未重新對應路徑的來源（沒有目的地路徑，或目的地與來源相同）會採直通方式傳遞而不另行繫結：主機裝置透過 Apptainer 的裝置掛載機制進入容器，只有重新對應目的地的裝置掛載才會產生明確的 `--bind`。
+
+若主機端掛載來源不存在，容器啟動前會在主機上自動建立成目錄，並針對每一個自動建立的路徑印出警告，方便你察覺原本想掛載檔案卻拼錯路徑而意外建出空目錄的情況。位於主機執行時期目錄樹（`/dev`、`/proc`、`/run`、`/sys`）下的來源一律原樣使用，絕不自動建立。
+
+:::note
+主機側或容器側的繫結路徑只要包含 `:` 或 `,` 就會遭到拒絕：Apptainer 的 `src:dest:opts` 規格將這兩個字元視為分隔符號且不支援跳脫，無法表達含這兩個字元的路徑。透過 `${parameters:...}` 代換產生的路徑在參數解析後也會經過相同檢查。
+:::
+
+:::note
+若掛載來源是 Peppy 資料根目錄本身、位於其內部的路徑，或是包含它的上層目錄（例如在預設資料根目錄 `~/.peppy` 下掛載 `~`），系統會在啟動準備該機器掛載與執行個體啟動時予以拒絕，並在訊息中指明該掛載項目：容器節點不得存取資料根目錄。
+:::
+
+:::note
+頂層系統目錄如 `/`、`/tmp`、`/var`、`/etc`、`/dev`、`/usr`、`/home`、`/opt`、`/bin` 與 `/sbin` 皆不可作為掛載來源，在 macOS 上其 `/private/*` 對應路徑（`/private/tmp`、`/private/var`、`/private/etc`）同樣禁止。這些路徑底下的子目錄則不受限制，例如允許 `/tmp/my_app_data`，但禁止 `/tmp`。
+:::
+
+:::note
+在 macOS 上，Peppy 會自動設定 Lima VM 讓掛載路徑在客體系統內可存取，包含家目錄以外的路徑。唯一例外是主機執行時期目錄樹（`/dev`、`/proc`、`/run`、`/sys`）底下的來源：插在 Mac 上的硬體裝置無法轉送進 Linux 客體系統，因此這類繫結會報錯拒絕並指出該路徑；請改在 Linux 守護程式上執行該節點。
+
+向 VM 註冊新路徑會觸發 VM 重新啟動，導致該機器上所有執行中的容器節點停止。`peppy stack launch` 會在啟動任何節點前先準備好該機器的所有掛載路徑，因此啟動作業不會白白中斷執行中的節點（即使需要重啟 VM，也是在尚未啟動任何節點之前進行）。相對地，若在已有容器節點執行時呼叫 `peppy node run` 並引入了新路徑，系統會直接拒絕並列出會受影響的執行個體名稱：請先停止它們，或改將它們一起啟動。
+:::
+
+### 在掛載路徑中使用參數 [#using-parameters-in-mount-paths]
+
+掛載路徑支援以 `${parameters:<path>}` 語法參照執行時期[參數](/zh-hant/guides/parameters/)，讓每個節點執行個體依其設定掛載不同的主機路徑。
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "uvc_camera",
+    tag: "v1",
+    description: ["The driver of a UVC camera, in an Apptainer container. It needs a UVC camera at the device path that its parameter gives."],
+  },
+  interfaces: {},
+  execution: {
+    language: "rust",
+    parameters: {
+      device_path: "string",
+    },
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "${parameters:device_path}:/dev/video0:rw"
+      ]
+    },
+  },
+}
+```
+
+節點執行時，`${parameters:device_path}` 會被替換成部署組態提供的實際值。例如，若執行個體傳入 `device_path: "/dev/video2"`，最終的繫結掛載就是 `/dev/video2:/dev/video0:rw`。
+
+巢狀參數請使用點號表示法：
+
+```json5 title="peppy.json5 (nested example)"
+{
+  // ...
+  execution: {
+    // ...
+    parameters: {
+      video: {
+        device_path: "string",
+        frame_rate: "u16",
+      },
+    },
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "${parameters:video.device_path}:/dev/video0:rw"
+      ]
+    },
+  },
+  // ...
+}
+```
+
+:::note
+掛載路徑只能參照型別為 `"string"` 的參數；數值或物件型別的參數在解析階段即會遭到拒絕。
+:::
+
+:::note
+字面寫死的禁止來源（例如 `/tmp`）會在解析階段即遭拒絕；包含 `${parameters:...}` 的來源則會在執行時期針對解析後的實際路徑進行檢查。
+:::
+
+## 建置快取 [#build-caching]
+
+### 建置產出物快取 [#build-artifact-cache]
+
+每次執行 `peppy node build`（包含 `peppy stack launch` 與 `peppy stack build` 為每個部署執行的建置）前，都會先對暫存節點目錄樹計算指紋：納入節點原始碼、`peppy.json5`、定義檔、自動產生的 `.peppy/` 程式碼與隨附的 peppylib，並混入 Peppy 版本、產出物平台與產出物類型。產出物會以該指紋儲存，容器節點檔案還會附上平台名稱（`linux-amd64` 或 `linux-arm64`）：
+
+```
+~/.peppy/built_nodes/<name>_<tag>/<fingerprint>.linux-<arch>.sif   container node
+~/.peppy/built_nodes/<name>_<tag>/<fingerprint>.tar.zst            process node
+```
+
+當磁碟上已存在相同指紋的產出物時，建置會直接重用它而不重新執行 `apptainer build`（或程序節點的 `build_cmd`），建置日誌中會顯示一行：
+
+```
+Reusing cached build of my_node:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/my_node_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
+```
+
+此快取是單純以內容為鍵值的目錄樹，因此能跨越守護程式重啟與主機重新開機留存；在一台機器上準備好的磁碟，只要其他機器使用相同的 Peppy 版本、作業系統與架構開機，即可直接沿用裡頭建置好的節點。由於程序節點的封存檔同時封裝了主機工具鏈產生的結果（指紋並未涵蓋工具鏈本身），這類機器還需要相容的建置環境。每個節點身分針對每個平台只保留一份產出物：若新指紋不同，新產出物會取代該平台先前的版本。由 [`oci` 版本庫](/zh-hant/advanced_guides/repositories/#oci-repositories)提供的節點採拉取而非建置：其映像檔會儲存為 `~/.peppy/built_nodes/<name>_<tag>/<sha256 of the image>.linux-<arch>.sif`。
+
+對 `peppy node build`、`peppy stack launch` 或 `peppy stack build` 加上 `--rebuild`，即可在已有符合產出物時仍強制從暫存原始碼重新建置，並以新結果取代舊檔。當指紋未涵蓋的外部條件發生變化時，請使用此旗標：
+
+- 浮動基礎映像檔標籤（`From: ghcr.io/peppy-bot/rust-cargo-base:latest`）如今指向了不同的映像檔。在定義檔中加上 `@sha256:<digest>` 釘選映像檔，即可將基礎映像檔的變更納入指紋。
+- 針對程序節點，主機工具鏈或 `build_cmd` 執行環境有所變動。
+
+`--rebuild` 與 `--force`（取消同一個節點進行中的建置）彼此獨立。
+
+### 容器建置內部的建置快取 [#build-caches-inside-container-builds]
+
+Rust 與 Python 容器建置無須任何逐節點設定，即可跨次建置共用快取。守護程式會將 `~/.peppy/cache/container_build` 繫結掛載進建置環境的 `/peppy-cache`，並讓 `%post` 中的工具鏈指向該處。
+
+Rust 容器建置會自動啟用：
+
+- 透過 `CARGO_HOME` 將 crates.io 登錄庫放在 `cargo-home/`，讓相依套件只需下載一次，不必每次重建都重新下載。
+- 透過 `RUSTC_WRAPPER` 與 `SCCACHE_DIR` 使用 [sccache](https://github.com/mozilla/sccache) 將 rustc 編譯結果快取在 `sccache-cache/<arch>/`，未變更的 crate 不會重複編譯。每個架構擁有獨立目錄，因為不同架構的編譯器輸出互不相容。該執行檔已內建於 `ghcr.io/peppy-bot/rust-cargo-base`，不論 Linux 或 macOS 皆無須在主機另外安裝；此包裝器僅對以該映像檔為基礎的定義檔自動啟用。
+
+Python 容器建置會自動啟用：
+
+- 透過 `UV_CACHE_DIR` 將 uv 下載與建置的套件存放在 `uv-cache/`，重建時直接從快取安裝已下載過的套件。
+- 透過 `UV_PYTHON_CACHE_DIR` 將 `uv python install` 下載的直譯器封存檔存放在 `uv-python/`，每個 Python 版本只需下載一次。
+- `UV_LINK_MODE=copy`：指示 uv 將套件檔案從快取複製進映像檔。由於快取是繫結掛載，uv 無法跨掛載建立硬連結進映像檔，採複製方式也能確保映像檔內的每個檔案都獨立於主機快取。
+
+兩種語言的建置都會收到指向 `/peppy-cache/downloads` 的 `PEPPY_DOWNLOAD_CACHE`，供 `%post` 存放自行下載的檔案。沒有工具會自動讀取它：若定義檔以 sha256 釘選下載檔案，可先依雜湊值在該目錄查找，未命中時才下載並在驗證雜湊後存入該處，如此重建時只需針對未見過的釘選檔案存取網路。
+
+定義檔應檢查 `PEPPY_DOWNLOAD_CACHE` 而非 `/peppy-cache`：該變數只在快取實際繫結掛載時才會設定，而基礎映像檔本身也有一個普通的 `/peppy-cache` 空目錄，若未掛載就寫入該處會把檔案打包進最終映像檔。由於此目錄為跨建置共用，定義檔在使用快取檔前應再次驗證其雜湊值，存入時則先寫入暫存檔再改名，確保並行建置絕不會讀到寫入一半的檔案：
+
+```bash
+# fetch_pinned URL SHA256 DEST
+fetch_pinned() {
+    local cached="${PEPPY_DOWNLOAD_CACHE:-}/$2" part
+    if [ -n "${PEPPY_DOWNLOAD_CACHE:-}" ] && [ -f "$cached" ] \
+        && echo "$2  $cached" | sha256sum -c --status; then
+        cp "$cached" "$3"
+        return
+    fi
+    curl -fsSL --retry 3 --retry-all-errors -o "$3" "$1"
+    echo "$2  $3" | sha256sum -c -
+    [ -n "${PEPPY_DOWNLOAD_CACHE:-}" ] || return 0
+    part=$(mktemp "$PEPPY_DOWNLOAD_CACHE/.$2.XXXXXX") \
+        && cp "$3" "$part" && mv -f "$part" "$cached" \
+        || { rm -f "$part"; echo "warning: $1 not stored in the download cache"; }
+}
+```
+
+兩者同時還會收到指向 `/peppy-cache/nodes/<arch>/<name>_<tag>` 的 `PEPPY_NODE_BUILD_CACHE`：這是專屬於當前建置節點與該架構的目錄，不會與其他節點或其他架構共用。Peppy 絕不會讀取它。定義檔可將可供下次建置沿用的中間產出存放在此（例如依輸入雜湊儲存、僅於輸入變動時才重新建置的映像檔組件）。由於同一個節點的新建置可能在前一次尚未完全收尾時啟動（例如使用 `--force`），定義檔寫入時也應如同下載快取一樣採先寫暫存檔再改名的方式。系統不會自動清理此目錄，定義檔存入新項目時應自行移除不再需要的舊項目。
+
+基於 Peppy 基礎映像檔的建置還會獲得指向 `/peppy-cache/apt-cache/<arch>/<name>_<tag>` 的 `PEPPY_APT_CACHE`，作為該節點的 apt 套件快取。基礎映像檔中的 `apt-get` 會把 apt 下載的套件檔保存在此（見[Peppy 基礎映像檔的 Ubuntu 快照](#the-ubuntu-snapshot-of-the-peppy-base-images)），因此建置失敗後重試只需下載缺少的套件檔；建置成功後系統會自動移除該目錄。若同一個節點的兩次建置同時使用此目錄，系統會自動排隊輪流執行：每條 `apt-get` 命令都會等到另一邊的命令結束才執行。
+
+:::caution
+啟用快取需要在基礎映像檔內預先存在 `/peppy-cache` 目錄：建置時期的繫結掛載無法自行建立目的地目錄。Peppy 官方基礎映像檔（`ghcr.io/peppy-bot/rust-cargo-base`、`ghcr.io/peppy-bot/python-uv-base`）皆已內建該目錄，只要定義檔從它們衍生，守護程式就會自動啟用快取。若改用其他基礎映像檔，必須自行在 Dockerfile 中建立該目錄（`RUN mkdir /peppy-cache`），並在定義檔中提及 `/peppy-cache` 以宣告啟用。這類自訂映像檔的 Rust 建置會啟用登錄庫與下載快取，但不含 sccache（守護程式僅對源自 `ghcr.io/peppy-bot/rust-cargo-base` 的定義檔啟用 sccache）；Python 建置則會啟用 uv 套件、直譯器與下載快取。
+:::
+
+快取屬於盡力而為（best effort）機制，絕不會導致建置失敗：若某次建置的主快取目錄（`cargo-home/` 或 `uv-cache/`）不可用，建置就會直接退回無快取模式執行；若只有其中部分目錄不可用，則僅略過該部分。在守護程式環境設定 `PEPPY_NO_CONTAINER_BUILD_CACHE=1` 可完全停用快取。此外，當定義檔或 `apptainer_build_extra_args` 中出現所屬語言的下列標記時，守護程式也會針對該次建置跳過快取：
+
+| 語言 | 標記 |
+|---|---|
+| Rust | `rustup`（在 `%post` 安裝 rustup 與 `CARGO_HOME` 覆寫不相容）、`CARGO_HOME`、`RUSTC_WRAPPER`、`SCCACHE_DIR`、`SCCACHE_SERVER_PORT` |
+| Python | `UV_CACHE_DIR`、`UV_PYTHON_CACHE_DIR`、`UV_LINK_MODE`、`--link-mode`（uv 的命令列旗標會覆寫 `UV_LINK_MODE`） |
+
+安裝 rustup 以編譯 Rust 擴充模組的 Python 定義檔仍會保留其 uv 快取，因為 Python 快取不會設定任何 Cargo 變數。
+
+每次使用快取且成功的 Python 容器建置結束後，守護程式會以剛建出之映像檔內的 uv 執行 `uv cache prune` 清理 `uv-cache/`。由於每次建置都會重新暫存節點的本機專案（節點本身以及含原生擴充的 `.peppy/libs/peppylib`），uv 會重新建置它們並留下後續不再使用的舊版建置產物，清理步驟會將這些多餘檔案移除，同時清除 `uv-cache/` 頂層不屬於 uv 快取的檔案或目錄，以及 `archive-v0/` 中無任何快取項目參照的封存檔；uv 快取目錄內的其他檔案則保留。建置輸出會顯示清理結果，例如 `Container build cache: uv cache pruned: Removed 15 files (6.8MiB)`。
+
+清理失敗不會造成建置失敗；失敗或被取消的建置也不會觸發清理。只有在沒有其他 Python 容器建置正在使用快取時才會執行清理，否則交由之後成功的建置負責清理。若新的 Python 建置在另一場建置正在清理時啟動，它會等待清理完成並在建置輸出印出提示：`Container build cache: waiting for another build to prune the uv cache`。
+
+清理程序會執行映像檔 `PATH` 上第一個不在 Python 虛擬環境內的 `uv`（因為 `%post` 看不到 `%environment` 加進 `PATH` 的虛擬環境）。若映像檔沒有這樣的 `uv` 則跳過清理；若清理執行超過 30 秒，守護程式會中止它。在需要 Apptainer 先解壓縮映像檔的環境下（見[位於 overlayfs 上的節點映像檔](#node-images-on-overlayfs)），清理作業會額外獲得 10 分鐘寬限以支應解壓縮耗時。另外，uv 會清除與自身快取格式不同的項目：若不同節點映像檔搭載的 uv 版本採用不同的快取版面配置，彼此將會互相清除對方的快取項目。
+
+:::note
+此快取位於 `~/.peppy/cache/container_build`，隨時都可安全刪除，下次建置時會自動重建。`sccache-cache/` 下的各目錄會自動修剪以維持在 sccache 的大小上限內（預設 10 GiB）。`cargo-home/` 會隨每次建置過的相依版本累積、`uv-python/` 隨安裝過的 Python 版本累積、`downloads/` 隨拉取過的釘選檔案累積、`nodes/` 則隨定義檔存入的資料累積，需手動刪除才能回收空間。`uv-cache/` 亦會隨安裝過的套件版本成長。由於該目錄為共用且可寫入，某次 `%post` 寫入的內容可能持續影響同一台機器上的後續建置，其信任邊界與建置程序本身相同。在 macOS 上，建置執行於 Lima VM 內，快取目錄透過 VM 繫結掛載且環境變數隨客體命令傳入，因此容器建置的快取行為與 Linux 完全一致。
+:::
+
+### Python 建置用 PyPI 鏡像 [#pypi-mirror-for-python-builds]
+
+Python 建置預設從 PyPI 下載套件。若主機連線至 PyPI 速度緩慢，可在[守護程式組態設定](/zh-hant/advanced_guides/daemon_config/#pypi_mirror-pypi-mirror-for-python-builds)中將 `pypi_mirror` 設為 PyPI 鏡像的套件基底 URL 並重新啟動守護程式：
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+在每次 Python 節點建置開始前（不論容器節點或程序節點），守護程式會讀取節點暫存副本中的每一份 `uv.lock`，收集其中以 sha256 釘選且源自 `https://files.pythonhosted.org/packages/` 底下之登錄庫套件的所有檔案。接著守護程式以 8 筆並行的方式向鏡像發送 `HEAD` 請求檢查每個檔案，凡是鏡像持有且檔案大小與鎖定檔記錄一致的檔案，就將其 URL 替換為鏡像位址；其餘檔案則維持原 PyPI URL，確保鏡像尚未同步的檔案仍可由 PyPI 取得。
+
+此改寫只影響暫存副本：節點原始碼絲毫不動，且[建置產出物快取](#build-artifact-cache)是依據改寫前的暫存目錄樹計算指紋，因此無論是否設定鏡像都能命中同一份產出物。建出的映像檔或封存檔內部則包含改寫後的 `uv.lock`。
+
+使用非自營的第三方鏡像依然安全：uv 會比對鎖定檔中的 sha256 驗證每個下載檔案，而鎖定檔源自節點自己的版本庫。鏡像頂多造成建置變慢或失敗，絕無法竄改實際安裝的內容。改寫後的鎖定檔完全相容於 `uv sync`、`uv sync --locked` 與 `uv sync --frozen`，更換或移除鏡像時 uv 快取亦維持有效。來自其他來源的套件（直接 URL、git、本機路徑）、位於其他主機的登錄庫檔案（例如由 `download.pytorch.org` 自行提供的檔案），以及未被鎖定檔釘選的檔案都不會走鏡像；未釘選檔案包含 uv 為了建置節點與 `.peppy/libs` 專案所安裝的建置需求（如 hatchling 與 setuptools）、Python 直譯器、GitHub 發佈資產、apt 套件以及基礎映像檔圖層。
+
+存在性檢查會如同 uv 一樣，套用守護程式環境中由 `ALL_PROXY`、`HTTPS_PROXY` 或 `HTTP_PROXY` 指定的代理伺服器（HTTP 或 SOCKS），並略過 `NO_PROXY` 中列出的主機。
+
+每次使用鏡像的建置都會針對每份 `uv.lock` 印出一行摘要並指明鎖定檔名稱（因為建置未必會讀取節點內的所有鎖定檔，例如測試專案的鎖定檔）：
+
+```
+PyPI mirror: pypi.tuna.tsinghua.edu.cn; uv.lock: 868 of 870 locked files from the mirror, 2 from files.pythonhosted.org
+```
+
+若檢查耗時超過數秒，也會顯示已檢查的檔案數量。當鏡像無回應、`uv.lock` 無法讀寫，或檢查無法執行時，建置會印出警告並改由 PyPI 下載相關檔案。若鏡像對某檔案的 `HEAD` 請求回覆存在，實際傳輸時卻失敗，uv 會使該次建置失敗：請重新建置，或將 `pypi_mirror` 設回 `null`。
+
+所謂套件基底 URL，是指鏡像依照 `https://files.pythonhosted.org/packages/` 相同路徑結構存放 PyPI 檔案的基底網址：檔案接在套件基底 URL 後方的相對路徑在兩端完全相同。這不是以 `/simple/` 結尾的鏡像索引 URL。以下列出部分常見鏡像及其套件基底 URL：
+
+| 鏡像 | 地區 | 套件基底 URL |
+|---|---|---|
+| OSSO | 荷蘭 | `https://pypi.osso.nl/packages/` |
+| Yandex | 俄羅斯 | `https://mirror.yandex.ru/pypi/web/packages/` |
+| 清華大學（TUNA） | 中國 | `https://pypi.tuna.tsinghua.edu.cn/packages/` |
+| 中國科學技術大學（USTC） | 中國 | `https://mirrors.ustc.edu.cn/pypi/packages/` |
+| 南京大學 | 中國 | `https://mirror.nju.edu.cn/pypi/web/packages/` |
+| 上海交通大學（SJTU） | 中國 | `https://mirror.sjtu.edu.cn/pypi-packages/` |
+| 華為雲 | CDN | `https://repo.huaweicloud.com/repository/pypi/packages/` |
+
+若要驗證某個鏡像是否真的持有檔案，請從 `uv.lock` 取出檔案 URL，將 `https://files.pythonhosted.org/packages/` 替換成該鏡像的套件基底 URL，並送出跟隨重新導向的 `HEAD` 請求。唯有當最終回應為 `200`、`Content-Length` 等於鎖定檔中的 `size`，且最終來源不是 `files.pythonhosted.org` 時，才算該鏡像持有此檔案（部分鏡像會把所有檔案都重導向回 PyPI，此時守護程式會直接保留 PyPI URL）：
+
+```sh
+curl -sIL https://pypi.tuna.tsinghua.edu.cn/packages/76/c6/c88e154df9c4e1a2a66ccf0005a88dfb2650c1dffb6f5ce603dfbd452ce3/idna-3.10-py3-none-any.whl
+```
+
+鏡像內容可能落後 PyPI 數小時，且多數地區直連 PyPI 的速度已經很快，因此僅建議在主機存取 PyPI 明顯緩慢時才設定鏡像。
+
+## 額外執行時期參數 [#extra-runtime-arguments]
+
+你可以在 `execution.container` 區塊中使用 `apptainer_build_extra_args`、`apptainer_run_extra_args` 與 `lima_shell_extra_args`，直接向 Apptainer 或 Lima 傳遞額外命令列參數。
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "my_node",
+    tag: "v1",
+    description: ["A node that runs in an Apptainer container."],
+  },
+  interfaces: {},
+  execution: {
+    language: "python",
+    container: {
+      def_file: "apptainer.def",
+      apptainer_build_extra_args: ["--no-setgroups"],
+      apptainer_run_extra_args: ["--no-setgroups"],
+    },
+  }
+}
+```
+
+| 欄位 | 用途 |
+|------------------------------|------------------------------------------------------------------------|
+| `apptainer_build_extra_args` | 附加至 `apptainer build` 的額外旗標（例如 `["--no-setgroups"]`） |
+| `apptainer_run_extra_args`   | 附加至 `apptainer run` 的額外旗標（例如 `["--no-setgroups"]`） |
+| `lima_shell_extra_args`      | 凡於 Lima VM 中進行建置時傳給 `limactl shell` 的額外旗標：涵蓋 macOS 上的所有容器建置，以及 Linux 上為其他架構進行的跨平台建置（`peppy node publish --platforms`、`peppy stack build --publish --platforms`，執行於模擬 VM 中）。本機平台的原生 Linux 建置會忽略此欄位 |
+
+所有欄位皆為選填，省略時預設為空清單。
+
+Peppy 預設以 zstd 等級 3 壓縮建置映像檔（`--mksquashfs-args "-comp zstd -Xcompression-level 3"`），相近壓縮率下速度約為 gzip 的 10 倍。由於 `apptainer_build_extra_args` 附加於該旗標之後，且 Apptainer 會採用最後一個 `--mksquashfs-args`，因此你可以藉此覆寫壓縮方式（例如 `["--mksquashfs-args", "-comp xz"]`）。
+
+**NVIDIA GPU（`--nv`）**：傳入 `apptainer_run_extra_args: ["--nv"]` 可將主機的 GPU 驅動程式函式庫（CUDA、EGL、GLX、NVML）繫結進容器。在 NVIDIA Jetson 開發板（L4T）上，Peppy 會在啟動節點前自動將 `/etc/nvidia-container-runtime/host-files-for-container.d/*.csv` 所列的額外共用函式庫併入 Apptainer 的函式庫清單，讓同一份資訊清單能同時適用於桌機 GPU 與 Jetson。
+
+**禁止使用的掛載旗標**：`apptainer_run_extra_args` 會拒絕任何暴露主機路徑或變更掛載的旗標：`--bind`（`-B`）、`--mount`、`--home`（`-H`）、`--workdir`（`-W`）、`--overlay`（`-o`）、`--fusemount`、`--env-file` 與 `--no-mount`（包含合併短旗標如 `-cB/data`）。容器節點一律必須透過 `mount_paths` 掛載主機路徑，由守護程式統一驗證，防止容器掛載 Peppy 的資料根目錄（存放用戶端金鑰與機器憑證之處）。若某旗標的數值以 `-` 開頭，請使用 `=` 連接（例如 `--hostname=-robot`）。
+
+其餘所有旗標皆原樣傳遞；無效旗標會在建置或啟動階段導致 Apptainer 或 Lima 失敗。
+
+## macOS 支援 [#macos-support]
+
+macOS 並不原生支援 Apptainer。Peppy 內建了一座 [Lima](https://lima-vm.io/) 虛擬機器，在輕量級 Linux 客體系統中執行 Apptainer。此流程全程透明，無須額外安裝或設定；`peppy node` 各項命令在 macOS 與 Linux 上操作方式一致，僅有一項例外：位於主機執行時期目錄樹（`/dev`、`/proc`、`/run`、`/sys`）下的掛載來源會遭到拒絕，因為插在 Mac 上的硬體裝置無法轉送進 Linux 客體系統。客體系統採用與 Mac 相同的架構，因此在 Apple silicon Mac 上節點會以 `linux/arm64` 容器執行。若要[為其他架構發佈映像檔](/zh-hant/advanced_guides/publishing/#build-for-another-architecture)，無論在 macOS 或 Linux 上皆會於第二座以 QEMU 模擬該架構的 VM 內進行建置。
+
+## 自訂定義檔 [#customizing-the-definition-file]
+
+自動產生的 `apptainer.def` 只是一個起點，你可以依需求自由修改。常見的自訂方式包括：
+
+### 新增系統相依套件 [#adding-system-dependencies]
+
+在 `%post` 區段加入要安裝的套件：
+
+```apptainer
+%post
+    apt-get update
+    apt-get install -y --no-install-recommends \
+    libopencv-dev libudev-dev
+    rm -rf /var/lib/apt/lists/*
+```
+
+#### Peppy 基礎映像檔的 Ubuntu 快照 [#the-ubuntu-snapshot-of-the-peppy-base-images]
+
+在 Peppy 官方基礎映像檔（`ghcr.io/peppy-bot/python-uv-base`、`ghcr.io/peppy-bot/rust-cargo-base`）中，`apt` 會從 [Ubuntu 快照服務](https://snapshot.ubuntu.com)的固定日期快照安裝 Ubuntu 套件（擷取於該基礎映像檔建置前一小時）。只要快照服務可連線：
+
+- 使用相同基礎映像檔重複建置時，每次安裝的 Ubuntu 套件版本皆完全一致。
+- 執行 `apt-get install` 期間，基礎映像檔既有的套件絕不會被意外升級。
+- 安全性更新對應至快照日期；若要推進快照版本，請拉取新版基礎映像檔並搭配 `--rebuild` 重新建置（見[建置產出物快取](#build-artifact-cache)）。
+
+建置過程中的每次 `apt-get update` 都會選出單一 Ubuntu 套件來源並印出選擇結果。只要快照服務能提供每個套件分支的發佈檔，就會選用快照；否則改選一般 Ubuntu 鏡像（`linux/amd64` 為 `archive.ubuntu.com`，`linux/arm64` 為 `ports.ubuntu.com`），提供即時封存版本。該次更新以及後續的每次 `apt-get install` 都只讀取所選來源的套件索引，確保索引與套件檔對應同一時間點的封存狀態。選用快照時，`apt` 會從快照讀取各索引，但優先從一般鏡像下載套件檔，僅在一般鏡像沒有該檔時才轉向快照索取：凡是自快照日期以來 Ubuntu 未曾更新過的套件，一般鏡像上都能取得對應檔案，因此只有在快照後被新版本取代的套件才需直接從快照下載。`apt` 會依快照索引給出的檔案大小與雜湊值驗證每個套件檔，因此無論由哪台主機下載，安裝的必然是快照版本，同時在快照服務較慢時享有一般鏡像的下載速度。若網路丟棄了連往一般鏡像的連線，每條 `apt-get` 命令只會等待一次 `apt` 連線逾時（約 30 秒），隨後便轉從快照讀取套件檔。如果某次更新選了與前一次不同的來源，則會重新下載所有索引。若定義檔自行撰寫 `/etc/apt/sources.list.d/ubuntu.sources`，就會直接使用其指定的來源而不受自動選擇影響。由於此機制是透過映像檔內留存的資訊判別索引來源，請務必將 `/var/lib/apt/lists` 留在映像檔中：若在基礎映像檔之上撰寫 Dockerfile 時將該目錄改作快取掛載，可能會讓 `apt` 讀到其他來源的索引。
+
+基礎映像檔中的 `apt-get`（`/usr/local/bin/apt-get`）包裝了 Ubuntu 原生的 `apt-get`。當下載因重試有機會修復的原因而失敗時（連線遭拒、逾時、HTTP 5xx／408／429 回應，或檔案內容與索引不符），它會暫停 5 至 30 秒後重試同一條命令，最多共執行 8 次。`apt` 會保留已下載完成的檔案，因此每次重試只需補抓缺少的檔案；在節點建置中它們也會保存在[建置快取](#build-caches-inside-container-builds)裡，因此建置失敗後再次執行同樣只需補抓缺漏檔案。若封存伺服器回傳其他 HTTP 4xx（例如 404）或失敗原因屬於其他錯誤（例如套件名稱不存在），則會立即失敗。在一般鏡像上也是如此（Ubuntu 發佈更新後的數小時內，尚未同步完成的鏡像主機可能會回傳 404）。而在選用快照的情況下，只要一般鏡像與快照兩端皆無法提供某套件檔，無論回應為何，基礎映像檔的 `apt-get` 都會重試，因為快照必然存有其索引列出的每個套件檔。每次執行的錯誤輸出會接在其標準輸出之後寫入建置日誌。請在 `apptainer.def` 中以指令名稱直接呼叫 `apt-get`：改用 `/usr/bin/apt-get` 或 `apt` 將不具備這套自動重試機制。
+
+在 `%post` 中請讓每條 `apt-get` 命令獨佔一行。在啟用 `set -e` 的腳本裡，若同一行中位於最後一個 `&&` 之前的命令失敗，shell 不會中止腳本，因此寫成 `apt-get update && apt-get install ...` 時若更新失敗會跳過安裝步驟，讓建置在缺少套件的情況下繼續往下跑。
+
+透過映像檔的 `bot.peppy.apt-snapshot` 標籤即可檢視快照時間戳記（`YYYYMMDDTHHMMSSZ` UTC）：
+
+```sh
+docker pull ghcr.io/peppy-bot/python-uv-base:latest
+docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' ghcr.io/peppy-bot/python-uv-base:latest
+```
+
+在建置環境中，`/etc/apt/peppy-ubuntu-mirrors.txt` 會記錄所選來源，建置日誌亦會印出選擇結果：
+
+```text
+apt_snapshot.sh: apt reads the Ubuntu snapshot https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/, and package files from the regular Ubuntu mirror http://archive.ubuntu.com/ubuntu/ first
+```
+
+在 `apptainer.def` 中額外加入的第三方版本庫（例如 PPA 或廠商版本庫）與非 Peppy 基礎映像檔，仍使用各自設定的鏡像，不走 Ubuntu 快照。
+
+### 更換基礎映像檔 [#changing-the-base-image]
+
+修改 `From` 行即可切換至不同的基礎映像檔：
+
+```apptainer
+Bootstrap: docker
+From: nvidia/cuda:12.4.0-devel-ubuntu24.04
+```
+
+### 使用預建基礎映像檔以加快建置 [#using-a-pre-built-base-image-for-faster-builds]
+
+每次 `peppy node add` 都會從頭執行完整的 `%post` 區段，重新安裝系統套件、工具鏈並編譯相依項目。對於相依項目龐大的節點，這會相當耗時。
+
+你可以把這些耗時步驟預先烘焙進自訂 Docker 映像檔中作為基礎映像檔。首次建置時一次性付出成本，之後每次 `node add` 都從已快取的映像檔出發，只需重新建置你的應用程式程式碼。
+
+1. **建立 `Dockerfile`**，放入節點所需的相依項目：
+
+   <Tabs>
+     <TabItem label="Python">
+       ```dockerfile title="Dockerfile"
+       FROM ubuntu:24.04
+
+       RUN set -eux \
+           && export DEBIAN_FRONTEND=noninteractive \
+           && apt-get update \
+           && apt-get install -y --no-install-recommends \
+               ca-certificates curl python3 python3-venv \
+           && rm -rf /var/lib/apt/lists/* \
+           && curl -LsSf https://astral.sh/uv/install.sh | sh
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```dockerfile title="Dockerfile"
+       FROM ubuntu:24.04
+
+       RUN set -eux \
+           && export DEBIAN_FRONTEND=noninteractive \
+           && apt-get update \
+           && apt-get install -y --no-install-recommends \
+               ca-certificates curl build-essential pkg-config \
+           && rm -rf /var/lib/apt/lists/* \
+           && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       ```
+     </TabItem>
+   </Tabs>
+
+2. **建置並推送映像檔**至建置機器可存取的登錄庫：
+
+    ```sh
+    docker build -t my-registry/my_node-base:latest .
+    docker push my-registry/my_node-base:latest
+    ```
+
+3. **將 `apptainer.def` 指向新映像檔**，並移除已經烘焙在內的步驟：
+
+   <Tabs>
+     <TabItem label="Python">
+       ```apptainer title="apptainer.def"
+       Bootstrap: docker
+       From: my-registry/my_node-base:latest
+
+       %labels
+           Name my_node
+           Version v1
+
+       %environment
+           export PATH="/root/.local/bin:/opt/my_node/.venv/bin:$PATH"
+
+       %files
+           . /opt/my_node
+
+       %post
+           set -eux
+           cd /opt/my_node
+           uv sync --no-editable
+
+       %runscript
+           cd /opt/my_node
+           exec ./.venv/bin/python -m my_node
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```apptainer title="apptainer.def"
+       Bootstrap: docker
+       From: my-registry/my_node-base:latest
+
+       %labels
+           Name my_node
+           Version v1
+
+       %environment
+           export PATH="/root/.cargo/bin:$PATH"
+
+       %files
+           . /opt/my_node
+
+       %post
+           set -eux
+           cd /opt/my_node
+           cargo build --release
+
+       %runscript
+           cd /opt/my_node
+           exec ./target/release/my_node
+       ```
+     </TabItem>
+   </Tabs>
+
+現在 `peppy node add` 只會執行應用程式專屬的建置步驟；套件安裝與工具鏈設定都已經備妥在基礎映像檔中。
+
+:::tip
+如果多個節點共用相同的系統相依套件，單一基礎映像檔即可同時服務所有節點。相依套件變動時再更新基礎映像檔並標上版本標籤，以維持建置可重現性。
+:::
+
+### 從私有登錄庫拉取映像檔 [#pulling-from-a-private-registry]
+
+在 Linux 上，建置程序會依與 Apptainer 相同的順序讀取登錄庫憑證檔：優先讀取已設定的 `$APPTAINER_AUTH_FILE`，其次讀取存在的 `~/.apptainer/docker-config.json`（由 `apptainer registry login` 寫入），最後讀取 `~/.docker/config.json`（由 `docker login` 寫入）。建置前請先使用上述任一工具登入存放基礎映像檔的登錄庫。
+
+Peppy 在將該檔案交給 Apptainer 前，會先產生一份去除 `https://index.docker.io/v1/access-token` 與 `https://index.docker.io/v1/refresh-token` 項目的副本（這兩個項目由 Docker 瀏覽器登入寫入，內含 Docker 自身工作階段權杖而非登錄庫密碼，若未移除，Apptainer 可能會隨機錯用它們取代你的 Docker Hub 憑證）。Peppy 會在每次建置前重新產生該副本，因此重新執行 `docker login` 後無需重啟守護程式即可套用到下一次建置。若 Peppy 無法讀取或解析該憑證檔，建置會直接失敗並指明檔案路徑。
+
+在 macOS 上，建置執行於 Lima 客體系統內，因此會使用客體使用者家目錄中的憑證檔。
+
+### 新增環境變數 [#adding-environment-variables]
+
+在 `%environment` 區段中加入變數，使其在執行時期可用：
+
+<Tabs>
+  <TabItem label="Python">
+    ```apptainer
+    %environment
+        export PATH="/opt/my_node/.venv/bin:$PATH"
+        export PYTHONUNBUFFERED=1
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```apptainer
+    %environment
+        export PATH="/root/.cargo/bin:$PATH"
+        export RUST_LOG=info
+    ```
+  </TabItem>
+</Tabs>

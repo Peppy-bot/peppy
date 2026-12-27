@@ -1,0 +1,125 @@
+---
+title: 栈基准测试
+description: 测量正在运行的栈中每个接口的消息传递延迟
+sidebar:
+  order: 16
+---
+
+`peppy stack benchmark` 针对**已在运行**的栈，测量将每个节点与其依赖相连的主题、服务和动作的**延迟**。它在一张表格中输出每个接口的 p50 / p90 / mean **合成探测**结果：不经过业务处理器的往返通信，其载荷大小根据消息模式（schema）确定。这反映了每条依赖边上主题、服务和动作在消息通道上的固定开销。
+
+主题的实时业务消息不包含在其中：[`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/) 随时展示实时消息的速率、丢包与完整载荷投递延迟。一个传输数 MB 帧数据的相机主题，其实际投递延迟完全可能比通道本身的固定开销高出 30 倍，而这部分差额来自载荷本身，而非通道开销。
+
+该测试覆盖节点依赖其他节点的**两种**方式：
+
+- **直接**依赖（`depends_on.nodes`），用细箭头 `→` 表示；以及
+- 通过**契约实现**解析的依赖（`depends_on.contracts` 匹配生产者的 `manifest.implements`），用粗箭头 `➔` 表示。参见[契约实现](/zh-hans/advanced_guides/contract_implementation/)。
+
+由[配对或观察者槽位](/zh-hans/advanced_guides/pairing/)（`depends_on.pairings` / `depends_on.pairing_observers`）支撑的主题不会纳入基准测试，这些边不会生成表格行。
+
+报告仅涵盖单个守护进程所承载的那部分栈：基准测试目标会发送给单个守护进程，并只枚举它自己的节点栈。在联邦式启动中，请通过全局 `--core-node <name>` 标志分别指定各参与节点来逐台测试。
+
+你可以用它回答诸如“这个服务往返是否达到预期速度”或“我最近的改动是否让热路径变慢了”之类的问题（每次运行都会与同一台机器的上一次运行结果进行对比）。
+
+## 运行基准测试 [#running-it]
+
+守护进程必须正在运行且已启动栈（参见[核心节点功能](/zh-hans/advanced_guides/core_node_functions/)）。
+
+```sh
+# Benchmark every dependency edge with the defaults (200 samples, 20 warmup).
+peppy stack benchmark
+
+# Tune the sample counts and per-sample timeout.
+peppy stack benchmark --samples 500 --warmup 50 --per-sample-timeout-ms 1000
+```
+
+| 标志 | 默认值 | 含义 |
+| --- | --- | --- |
+| `--samples` | `200` | 预热之后每个接口的计时采样次数。 |
+| `--warmup` | `20` | 每个接口的预热采样次数，测量前丢弃。 |
+| `--per-sample-timeout-ms` | `2000` | 单次探测采样的超时时间。 |
+
+报告开头会打印一行 `env:` 摘要说明宿主机 CPU 信息，用于辅助解读与上一次运行对比的 `Δp50`；当睿频或共享宿主机负载会导致绝对延迟在多次运行间波动时，还会附带一条警告。如果运行中的栈没有任何接口依赖边，命令会打印 `No interface edges found in the running stack; nothing to benchmark.`；若在上一次基准测试尚未结束时再次启动，命令会被拒绝并返回失败类型 `busy`。
+
+按下 Ctrl+C 会向守护进程发送取消请求：当前正在进行的测量停止、不再启动后续测量，命令打印 `Benchmark was cancelled by its caller.` 并以退出码 5（目标被取消的退出状态）退出。基准测试不会对栈做任何修改，因此可以立即开始下一次测试。取消请求到达守护进程后，第二次 Ctrl+C 会停止等待测试结束并以退出码 130 退出，第三次则会立即终止命令。
+
+## 解读表格 [#reading-the-table]
+
+表格**按每个消费的接口产物**输出一行（消费者连接到的每个主题、服务或动作），因此如果一个节点同时消费同一生产者的主题和服务，表格会分别展示一行。`edge` 与 `binding` 两列组合起来可以唯一区分各行，即使多条边共享同一个生产者也是如此。
+
+每一行都是一次不经过业务处理器的往返探测，在单一时钟上计时，并使用按消息模式确定大小的载荷，因此各行之间可直接横向比较：
+
+```
+Synthetic probes: handler-free round-trips, schema-sized payloads (200 samples/interface)
+┌──────────────────┬──────────┬────────────┬────────┬────────┬────────┬─────┬──────┬────────────────────┐
+│ edge             │ binding  │ measure    │ p50    │ p90    │ mean   │ n   │ Δp50 │ note               │
+├──────────────────┼──────────┼────────────┼────────┼────────┼────────┼─────┼──────┼────────────────────┤
+│ brain:v1         │ left_arm │ act-probe  │ 240µs  │ 310µs  │ 255µs  │ 200 │ -    │ payload 32B → 16B  │
+│ → arm:v1         │          │            │        │        │        │     │      │                    │
+│   /move_arm      │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ node-probe │ 195µs  │ 250µs  │ 207µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥56B          │
+│   /frames        │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ svc-probe  │ 180µs  │ 220µs  │ 191µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥32B          │
+│   /frame_info    │          │            │        │        │        │     │      │                    │
+└──────────────────┴──────────┴────────────┴────────┴────────┴────────┴─────┴──────┴────────────────────┘
+```
+
+- **edge**：依赖边，分三行显示：第一行为**消费者**，第二行为依赖类型箭头加**生产者**，第三行为所消费的 `/interface`（主题、服务或动作名称）。`→` 表示直接 `depends_on.nodes` 边，`➔` 表示通过契约实现解析的边（`note` 中会列出对应契约）。
+- **binding**：测量该边所经由的依赖绑定（`link_id`）。一个节点可能通过多个绑定消费同一生产者的同一个接口，该列用于区分这些行。
+- **measure**：该行的探测方式，在终端中以不同颜色区分以便快速浏览：**svc-probe**（服务往返，蓝色）、**act-probe**（动作往返，洋红色）以及 **node-probe**（主题边的生产者节点往返，青色）。各项具体含义见下文。
+- **p50 / p90 / mean**：延迟分布，单位为 ns / µs / ms。
+- **n**：实际采集到的样本数（不可达的边显示为 `0`）。
+- **Δp50**：中位数相对于**本机**上一次运行的变化量（基线保存在本机，因此绝不会跨机器比较数值）。
+- **note**：对于 `➔` 行显示该边解析所经由的契约，同时显示所测载荷大小（参见[载荷大小计算](#payload-sizing)）及任何诊断信息。
+
+表格下方还会打印一份重复上述说明的图例：
+
+```
+Legend:
+  edge       →  direct dependency (depends_on.nodes)
+             ➔  resolved through contract implementation (the note names the contract)
+  synthetic  round-trips on a single clock; the producer's framework replies and
+             handlers never run, with payloads sized from the message schema
+             svc-probe   round-trip to the service
+             act-probe   round-trip to the action's goal service (no goal is created)
+             node-probe  topic edge: round-trip to the producer node's framework,
+                         reply sized from the topic schema (the topic itself is
+                         never published; topic QoS does not apply)
+  binding    the dependency binding this edge was measured through; a node can
+             consume the same interface from one producer via several bindings
+  note       the contract (➔ edges) and, for probe rows, the measured payload
+             sizes (request → response; `≥` = schema lower bound)
+  Δp50       median vs the previous run on this machine
+
+Benchmarking never triggers a real handler, never publishes onto a real topic,
+and never creates a goal. `peppy stack topics` shows the rate, the losses and
+the delivery latency of the live messages of each topic.
+```
+
+## 各项指标的含义（以及不代表什么） [#what-each-metric-means-and-what-it-does-not]
+
+- **`svc-probe` / `act-probe`（服务与动作）**：向目标端点发送框架**探测**请求的往返时间：调用方 → 路由器 → 生产者 → 框架回复 → 返回调用方。探测请求携带**与真实载荷同尺寸**的请求体，并要求生产者返回与真实载荷同尺寸的响应体，因此往返时间反映了真实的序列化与传输开销。但框架会在你的处理器运行**之前**直接应答，所以结果**不包含业务处理器自身的执行耗时**（探测动作的目标服务也**不会创建目标**）。由于往返在单一时钟上计时，它与宿主机或跨机时钟同步无关，结果始终可靠。
+- **`node-probe`（主题边）**：主题在传输层上是即发即忘（fire-and-forget）的，无法在不发布真实流量的前提下在主题路径上响应探测。因此，主题边这一行改为沿主题使用的同一会话和链路，探测**生产者节点常驻的框架服务**（`node_health`），并要求按**主题消息模式**的大小返回响应。与其他探测一样，它不依赖时钟同步，也不会执行任何业务处理器。需要注意两点局限：它走的是查询路径，因此主题的 QoS（优先级 / 拥塞控制 / express）不会生效；此外，对于包含变长字段的模式，载荷大小只是下界，因此 `≥56B` 的探测并不能反映搬运真实 6MB 帧数据的耗时，那部分开销应通过 [`peppy stack topics`](/zh-hans/advanced_guides/stack_topics/#delivery-latency-and-clocks) 的投递延迟查看。
+
+合成探测衡量通道本身的开销，而 `peppy stack topics` 的投递延迟衡量实际载荷的开销：把同一主题的这两组数字放在一起对比，就能看清*时间究竟花在了哪里*（固定消息开销还是载荷传输）。
+
+服务和动作**按设计**仅通过探测进行测量：被动统计真实服务调用需要有真实调用方，而主动发起真实调用则会执行你的业务处理器（参见[安全性：基准测试绝不触发业务处理器](#safety-benchmarking-never-triggers-your-handlers)）。
+
+### 载荷大小计算 [#payload-sizing]
+
+探测行以 `payload request → response` 的形式标注所测载荷大小（例如 `payload 32B → 16B`），尺寸根据接口的消息模式计算得出。`node-probe` 行的响应端按**主题**消息模式计算大小（主题没有请求阶段，因此其请求端显示为 `0B`）：
+
+- `≥` 前缀（例如 `≥32B`）表示**模式尺寸下界**：该格式包含变长字段（字符串、字节流或无界数组），因此真实消息至少为该大小。
+- `payload 0B → …` 表示请求端不包含任何模式字段（探测仍会在传输层发送很小的帧头）。
+
+如果某一行附带 **`(rebuild producer for sized replies)`**，说明生产者节点没有返回请求指定的响应大小（其框架版本不支持按指定大小应答探测），因此响应端并未得到真实测量。请重新构建该生产者节点后再运行测试。（这与守护进程和 CLI 的版本无关，仅取决于*生产者节点自身*所编译的框架版本。）
+
+## 安全性：基准测试绝不触发业务处理器 [#safety-benchmarking-never-triggers-your-handlers]
+
+从架构设计上保证，基准测试消息**绝不会**执行任何主题、服务或动作的真实处理器：
+
+- 服务和动作仅通过框架**探测**查询进行测量，并由框架自动应答，因此你的服务处理器绝不会被调用，探测动作的目标服务也**不会创建目标**或启动动作引擎。探测携带与真实载荷同尺寸的消息体仅用于匹配传输体积，框架只读取其中的小型长度头来构造回复，绝不会将消息体解码为请求，也不会将其交给你的处理器。
+- 主题边的 **node-probe** 同样使用自动应答的探测查询访问生产者节点内置的 `node_health` 框架服务：**绝不会向主题发布消息**，因此不会有任何订阅者收到合成消息，生产者上也不会运行任何用户代码。
+
+因此，你可以放心地对正在运行的生产栈执行基准测试，不会产生任何副作用。

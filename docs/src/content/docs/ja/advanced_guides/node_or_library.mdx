@@ -1,0 +1,112 @@
+---
+title: ノードと共有ライブラリの使い分け
+description: ロボット用のコードを独立したノードとして実行するか、呼び出し元ノード内の共有ライブラリにするかを判断するための指針
+sidebar:
+  order: 0
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+ロボットの複数の部分で共有されるコードには、2つの配置先が考えられます。
+
+- [**ノード**](/ja/reference/concepts/#node) は、Peppyデーモンによって管理される独立したOSプロセスです。他のノードとは [トピック](/ja/advanced_guides/topics/)、[サービス](/ja/advanced_guides/services/)、[アクション](/ja/advanced_guides/actions/) を介して通信します。
+- **共有ライブラリ** は、呼び出し元の各ノードに直接コンパイルまたはインポートされる通常のRustクレートまたはPythonパッケージです。
+
+このページを使ってどちらが適しているかを判断してください。ノードにすることを決めたら、[通信パターンの選び方](/ja/advanced_guides/communication_patterns/) を参照してください。
+
+判断は次の2つの質問に集約されます。
+
+1. **そのコードには独自のライフサイクルが必要ですか？** ノードは独立して起動・停止・クラッシュ・再起動でき、Peppyが監視します。ライブラリは呼び出し元のライフサイクルとプロセスを共有します。
+2. **各呼び出しでメッセージングのオーバーヘッドを許容できますか？** ノードの呼び出しではトランスポート層を介してメッセージをシリアライズします。ライブラリの呼び出しはプロセス内の直接的な関数呼び出しです。
+
+## 比較表 [#side-by-side]
+
+| | ノード | 共有ライブラリ |
+|---|---|---|
+| 実行形態 | インスタンスごとに専用のOSプロセス | 各呼び出し元ノードのプロセス内で実行 |
+| インターフェース | `peppy.json5` で宣言（トピック、サービス、アクション） | 言語ネイティブの関数や型 |
+| 呼び出し元 | 任意のマシンのRust/Pythonノード、`peppy node call`、および [MCP](/ja/advanced_guides/mcp/) | 同じプログラミング言語のノード |
+| 受け渡すデータ | 宣言された [メッセージフォーマット](/ja/reference/message_format/)（通信経路上でコピー） | 任意の言語型（値渡しまたは参照渡し） |
+| 呼び出しコスト | シリアライズ + メッセージングホップ + デシリアライズ | 関数呼び出し |
+| 障害分離 | 分離されており、独自の [再起動ポリシー](/ja/guides/launch_files/#restart-policy) に従う | 呼び出し元ノードごとクラッシュする |
+| オブザーバビリティ | ステータス、ヘルス、再起動、実行ログ、OpenTelemetryエクスポート | 個別にはなし（呼び出し元のログに含まれる） |
+| 状態 | コンシューマー間で単一の状態を共有 | 呼び出し元ノードごとに独立したコピー |
+| バージョニング | 起動ごとに解決された1つのバージョン | ノードごとに独立したバージョンをピン留め |
+| 配布方法 | Peppy [リポジトリ](/ja/advanced_guides/repositories/) | 言語のパッケージマネージャー（`cargo`、`uv` など） |
+
+## ノードにする場合 [#make-it-a-node]
+
+次のいずれかに該当する場合は **ノード** を選択してください。
+
+- **独立したロボットサブシステム**：カメラドライバー、アームコントローラー、モーションプランナーなどは入出力が明確で独立して動作できます。`peppy.json5` で宣言するだけで、追加コードなしで検査（`peppy node describe`）や呼び出し（`peppy node call`）が可能になります。
+- **スタック間での再利用**：ランチャーは [パラメーター](/ja/guides/parameters/) とバインディングでインスタンスを設定でき、チームは [リポジトリ](/ja/advanced_guides/repositories/) から `name:tag` で取得できます（[ノードの共有](/ja/guides/sharing_nodes/)）。
+- **記録・監視・ベンチマークが必要**：レコーダーやダッシュボードは、Peppyインターフェース経由で流れるデータのみを取得できます（[コントラクト](/ja/advanced_guides/contract_implementation/)、[オブザーバー](/ja/advanced_guides/pairing/#observers-watching-a-pairing-without-joining-it)、[`peppy stack topics`](/ja/advanced_guides/stack_topics/)、[`peppy stack benchmark`](/ja/advanced_guides/stack_benchmark/)）。プロセス内のライブラリ関数の戻り値は他のノードから見えません。
+- **異言語からの呼び出し**：RustノードとPythonノードは、FFIブリッジを書くことなく、生成された `peppygen` バインディングを通じてシームレスにメッセージを交換できます。
+- **複数ロボット対応または差し替え可能**：1つの汎用ノードを、パラメーターと [コントラクト](/ja/advanced_guides/contract_implementation/) を使って複数のロボットに適用できます。
+- **障害分離や自動再起動が必要**：各インスタンスは独自の [再起動ポリシー](/ja/guides/launch_files/#restart-policy)（1秒〜60秒の指数バックオフ）とヘルスチェック（3回連続応答なしで `unhealthy`、60秒間無応答で `on_failure`/`always` の設定に従い強制終了・再起動。[インスタンスのヘルスとライフサイクル](/ja/guides/node_stack/#instance-health-and-lifecycle) を参照）を持ちます。コンシューマーは自動的に再接続します。
+- **コンポーネント単位のオブザーバビリティが必要**：[`peppy stack list`](/ja/guides/node_stack/#checking-node-status) に表示され、独自の実行ログを持ち、[OpenTelemetry](/ja/advanced_guides/opentelemetry/#filtering-by-node-and-by-machine) のログには `service.name`（ノード）と `service.namespace`（マシン）のタグが付きます。
+- **独自の実行環境やホストが必要**：システム依存関係を分離した [コンテナ](/ja/advanced_guides/containers/) 内で実行したり、[フェデレーション](/ja/advanced_guides/federation/) を使ってGPUホストに配置したりできます。
+- **排他的なリソースを所有する**：ハードウェアバス、共有マップ、GPU常駐モデルなどは、複数のコンシューマーに提供する1つの所有ノードにまとめるのが適切です。
+
+## 共有ライブラリにする場合 [#make-it-a-shared-library]
+
+次のいずれかに該当する場合は **共有ライブラリ** を選択してください。
+
+- **高速な制御ループの内側**：高周波ループ（1 kHzの逆運動学など）ではメッセージングのレイテンシを許容できません。実際のハードウェアでのメッセージングオーバーヘッドは [`peppy stack benchmark`](/ja/advanced_guides/stack_benchmark/) で計測して確認してください。
+- **トランスポート障害を一切許容できない**：モーターの安全制限チェックなどの重要な検証は、タイムアウトやリンク断のリスクなしにプロセス内で同期的に実行する必要があります。
+- **ライフサイクルを持たない純粋な計算**：数学ユーティリティ、パーサー、通信プロトコル処理、ロボットの運動学定義などは、独立した状態やストリームを持ちません。
+- **リッチなメモリ内データ型**：大規模なマップへの参照、クロージャー、ジェネリクスを受け渡す関数は、シリアライズされた [メッセージフォーマット](/ja/reference/message_format/) には向きません。
+
+ライブラリのトレードオフとして、呼び出し元と一緒にクラッシュする点、Peppyの監視から見えない点、単一言語に限定される点（FFIバインディングを保守する場合を除く）、および各ノードがそれぞれ独立した状態とピン留めバージョンをリンクする点が挙げられます。
+
+## ライブラリの上にノードを構築する [#a-node-built-on-a-library]
+
+両方を組み合わせることもできます。純粋なロジックをトランスポート非依存の共有ライブラリに置き、`peppy.json5` のインターフェースとパラメーターを扱う薄いノードでラップします。
+
+- 高周波で動作するノードはライブラリを直接リンクし、より低速なコンシューマーはラッパーノードを呼び出します。
+- ハードウェアドライバーとシミュレーター（デジタルツイン）が同じライブラリを共有し、同じ [コントラクト](/ja/advanced_guides/contract_implementation/) を実装します。
+- 単体テストでは `cargo test` や `pytest` でライブラリを直接テストし、ノードラッパーは [テストハーネス](/ja/advanced_guides/testing/) でテストします。
+
+Peppyのハブもこのパターンに従っています。[`public-peppy-libs`](https://github.com/Peppy-bot/public-peppy-libs) にはトランスポート非依存の運動学・衝突ジオメトリ・モーションプランニングライブラリがあり、[`nodes-hub`](https://github.com/Peppy-bot/nodes-hub) がそれらをアームノードや `motion_planner` にラップしています。
+
+## ノードが共有ライブラリを利用する方法 [#how-a-node-takes-a-shared-library]
+
+ノードは言語固有のパッケージマネージャー（`cargo` または `uv`）経由でライブラリを取り込みます。
+
+- **ノードディレクトリ内**：ローカルパス依存関係を使用します（そのノードだけで使う非公開コード向け）。
+- **複数ノード間での共有**：Gitリポジトリまたはパッケージレジストリから取得します。[`peppy node add`](/ja/guides/node_stack/#adding-hello_world-to-the-stack) はノードディレクトリのみをスナップショットし、シンボリックリンクをたどらないため、ノードディレクトリ外の相対パス（`../shared`）はビルドに失敗します。
+
+マシン間でビルドの再現性を保つため、ブランチではなく正確なGitコミット（`rev`）をピン留めしてください。
+
+<Tabs>
+  <TabItem label="Python">
+    ```toml title="pyproject.toml"
+    [project]
+    dependencies = ["arm_kinematics"]
+
+    [tool.uv.sources.arm_kinematics]
+    git = "https://github.com/acme/robot-libs"
+    subdirectory = "arm_kinematics"
+    rev = "<commit>"
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```toml title="Cargo.toml"
+    [dependencies]
+    arm_kinematics = { git = "https://github.com/acme/robot-libs", rev = "<commit>" }
+    ```
+  </TabItem>
+</Tabs>
+
+通信する2つのノードで共通の計算（単位変換など）を一致させる必要がある場合は、両方を同じコミットにピン留めしてください。
+
+## 実例：1本のアーム [#worked-example-one-arm]
+
+- **モータープロトコル（ライブラリ）**：ドライバー内の制御ティックごとに呼び出され、共有状態を持ちません。
+- **アームドライバー（ノード）**：モーターバスを所有し、独立して再起動でき、関節状態をコントローラー・ダッシュボード・レコーダーにパブリッシュします。
+- **運動学（ライブラリ）**：1 kHzのコントローラーループ内とモーションプランナー内の両方から呼び出されます。
+- **モーションプランナー（ノード）**：1リクエストあたり約1秒かかるためメッセージングコストは無視でき、コントラクトを実装するどのロボットでも動作し、リモートの計算マシン上で実行できます。
+- **ロボット定義（ライブラリ）**：ドライバー・シミュレーター・プランナーが一致するよう、関節リミットやメッシュを1つのコミットにピン留めします。
+- **レコーダー（ノード）**：ドライバーやカメラノードを一切変更せずに、それらの出力を記録します。
+
+**経験則：** 独自のライフサイクルまたは外部コンシューマーを持つコードは **ノード**、呼び出し元のために計算を行うだけのコードは **ライブラリ** にします。

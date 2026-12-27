@@ -1,0 +1,174 @@
+---
+title: パラメーター
+description: peppy.json5 で宣言するノードパラメータースキーマ構文のリファレンス
+sidebar:
+  order: 3
+---
+
+`execution` 内の `parameters` ブロックは、ノードが実行時に受け取る引数のスキーマを宣言します。各エントリは、パラメーター名と型付き宣言のマッピングです。
+
+```json5
+execution: {
+  language: "rust",
+  parameters: {
+    name: "string",
+    fps:  "u16"
+  }
+}
+```
+
+入門的な解説については[ノードパラメーターガイド](/ja/guides/parameters/)を参照してください。このページではスキーマ構文そのもののリファレンスを扱います。
+
+---
+
+## プリミティブ型 [#primitive-types]
+
+各リーフパラメーターはプリミティブ型を宣言します。省略形では型トークンをそのまま記述します。
+
+```json5
+parameters: {
+  fps: "u16"
+}
+```
+
+利用可能な型トークン（および各言語へのマッピング）は[メッセージ形式 → プリミティブ型](/ja/reference/message_format/#primitive-types)を参照してください。なお、`bytes` と `time` には `$default` を設定できません（下記の[デフォルト値](#default-values)を参照）。
+
+---
+
+## ロング形式のプリミティブ [#long-form-primitive]
+
+ロング形式は、`$type` と任意の `$default` を持つオブジェクトです。
+
+```json5
+parameters: {
+  fps: { $type: "u16", $default: 30 }
+}
+```
+
+| フィールド | 必須 | 説明 |
+|------------|----------|--------------------------------------------------------------|
+| `$type`    | はい     | プリミティブ型トークン（メッセージ形式と同じ型集合） |
+| `$default` | いいえ   | 実行時にこのパラメーターが省略された場合に使用される値 |
+
+省略形の `"u16"` は、デフォルト値なしの `{ $type: "u16" }` と同等です。
+
+---
+
+## デフォルト値 [#default-values]
+
+プリミティブパラメーターでは、ランチャーが値を省略したときにランタイムが使用する `$default` を宣言できます。
+
+```json5
+parameters: {
+  device: {
+    path: { $type: "string", $default: "/dev/video0" },
+    serial: "string"   // still required (varies per unit)
+  },
+  frame_rate: { $type: "u16", $default: 30 }
+}
+```
+
+### パース時の検証 [#parse-time-validation]
+
+`$default` は `peppy.json5` の読み込み時に型チェックと範囲チェックが行われるため、スペルミスや範囲外の値は実行時ではなく即座に検出されます。
+
+| 宣言 | 結果 |
+|----------------------------------------------|-----------------------------------------------------------------|
+| `{ $type: "u8", $default: 300 }`             | 拒否：`300` は `u8` の範囲 `[0, 255]` 外です |
+| `{ $type: "u16", $default: "thirty" }`       | 拒否：文字列は `u16` に代入できません |
+| `{ $type: "u32", $default: -1 }`             | 拒否：符号なし型に負の値は指定できません |
+| `{ width: "u16", $default: 5 }`              | 拒否：パラメーターグループには `$default` を指定できません |
+| `{ $type: "string", $optional: true }`       | 拒否：`$optional` はメッセージ形式用であり、パラメーターには使えません |
+| `{ $type: "bytes", $default: ... }`          | 拒否：`bytes` / `time` では `$default` はサポートされていません |
+
+### グループの自動補完 [#group-fill-in]
+
+`$default` はプリミティブにのみ指定できます。あるグループ配下のすべてのリーフにデフォルト値がある場合、実行時にそのグループ自体を省略でき、サブツリー全体がデフォルト値で補完されます。グループの一部のみが指定された場合も同様で、`$default` が宣言されている不足フィールドは補完されます。一方、デフォルト値が宣言されていない子フィールドが不足している場合は、具体的なリーフパス（例：`device.serial`）を示した `MissingParameters` エラーになります。
+
+たとえば、次のようなスキーマがあるとします。
+
+```json5
+parameters: {
+  device: {
+    path:   { $type: "string", $default: "/dev/video0" },
+    serial: "string"
+  },
+  video: {
+    frame_rate: { $type: "u16", $default: 30 },
+    encoding:   "string"
+  }
+}
+```
+
+ランチャーが必須フィールドのみを指定した場合：
+
+```json5
+arguments: {
+  device: { serial: "0001A2B3" },
+  video:  { encoding: "yuyv" }
+}
+```
+
+起動されるノードには、デフォルト値が補完された完全な引数セットが渡されます。
+
+```json5
+{
+  device: { path: "/dev/video0", serial: "0001A2B3" },
+  video:  { frame_rate: 30, encoding: "yuyv" }
+}
+```
+
+:::note
+`$default` は**ノードパラメーター**専用です。よく似た `$optional` 修飾子は[インターフェースのメッセージ形式](/ja/reference/message_format/#optional-modifier)用であり、パラメーターでは使用**できません**。両者は異なる概念です。
+:::
+
+---
+
+## グループ [#groups]
+
+裸のオブジェクトを記述することでパラメーターをネストできます。
+
+```json5
+parameters: {
+  video: {
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+明示的に `$type: "object"` を書いてグループを定義することもでき、意味は同じです。
+
+```json5
+parameters: {
+  video: {
+    $type: "object",
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+どちらの形式でも、Rust では同じネストされた構造体、Python では同じ dataclass が生成されます。グループは任意の深さにネストでき、内部のすべてのリーフはドット区切りパス（例：`video.width`）で参照できます。
+
+実行時には、`peppy node run` がこれらのドット区切りパスを末尾の引数として受け取り、ネスト構造を復元します。たとえば `peppy node run cam:v1 video.width=1280` は、`video` グループ内の `video.width` に値を設定します。文字列型のリーフは、コンテナの `mount_paths` から `${parameters:<path>}` の形式で参照することもできます。詳しくは[マウントパスでのパラメーターの使用](/ja/advanced_guides/containers/#using-parameters-in-mount-paths)を参照してください。
+
+---
+
+## 配列 [#arrays]
+
+パラメーターで要素の配列を宣言することも構文上は可能です。
+
+```json5
+parameters: {
+  flags: { $type: "array", $items: "string" }
+}
+```
+
+| フィールド | 必須 | 説明 |
+|------------|----------|------------------------------------------------------------|
+| `$type`    | はい     | `"array"` である必要があります |
+| `$items`   | はい     | 各要素のプリミティブ型またはネストされたスキーマ |
+| `$length`  | いいえ   | 固定の要素数。可変長配列の場合は省略します |
+
+配列に `$default` は設定できません。上記のスキーマ自体はパースされますが、インターフェース生成は Rust と Python の両方で配列パラメーターを拒否するため、配列パラメーターを宣言したノードでは `peppy node sync` および `peppy node add` が失敗します。実際に利用可能なパラメータースキーマはプリミティブとグループで構成します。

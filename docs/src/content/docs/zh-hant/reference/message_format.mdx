@@ -1,0 +1,364 @@
+---
+title: 訊息格式
+description: 主題、服務與動作中所有訊息格式欄位型別的參考文件
+sidebar:
+  order: 2
+---
+
+`message_format` 定義節點之間透過[主題](/zh-hant/advanced_guides/topics/)、[服務](/zh-hant/advanced_guides/services/)與[動作](/zh-hant/advanced_guides/actions/)交換的訊息結構。
+它是將欄位名稱對應至結構描述型別的對應表。原生介面項目會在 `peppy.json5` 中直接行內宣告；帶有 `link_id` 指向合約或配對文件的項目，則改以該文件中的相同語法定義其結構，若在這類項目上額外撰寫行內 `message_format`，將在解析時期遭到拒絕。這類項目可透過 `refine` 區塊固定文件中保留為泛用的陣列長度；詳情請參閱[細化合約中的泛用陣列](/zh-hant/advanced_guides/contract_implementation/#refining-the-contracts-generic-arrays)。
+
+```json5
+message_format: {
+  temperature: "f32",
+  label: "string",
+}
+```
+
+每個欄位的值皆為一種**結構描述型別（schema type）**：可以是單一型別記號，或是帶有修飾子的結構化定義。
+
+:::note
+宣告的 `message_format` 至少必須包含一個欄位。不攜帶酬載的端點應直接省略此鍵名；空的 `message_format: {}` 在解析設定時會遭到拒絕。
+:::
+
+---
+
+## 基本型別 [#primitive-types]
+
+單一型別字串是最精簡的寫法，會直接對應至各語言的原生型別。
+
+| 型別         | Rust 型別                 | Python 型別   |
+|--------------|---------------------------|---------------|
+| `"bool"`     | `bool`                    | `bool`        |
+| `"u8"`       | `u8`                      | `int`         |
+| `"u16"`      | `u16`                     | `int`         |
+| `"u32"`      | `u32`                     | `int`         |
+| `"u64"`      | `u64`                     | `int`         |
+| `"i8"`       | `i8`                      | `int`         |
+| `"i16"`      | `i16`                     | `int`         |
+| `"i32"`      | `i32`                     | `int`         |
+| `"i64"`      | `i64`                     | `int`         |
+| `"f32"`      | `f32`                     | `float`       |
+| `"f64"`      | `f64`                     | `float`       |
+| `"string"`   | `String`                  | `str`         |
+| `"bytes"`    | `Vec<u8>`                 | `bytes`       |
+| `"time"`     | `std::time::SystemTime`   | `float`       |
+
+欄位名稱中第一個出現的 ASCII 字母或數字必須是字母，因此 `pose`、`_pose` 與 `Pose2` 皆為合法欄位名稱，而 `1st`、`_1` 或不含任何 ASCII 字母的名稱會在解析設定時被拒絕。同一個物件中每個欄位名稱僅能出現一次，重複撰寫同一名稱在解析時會被拒絕。若同一物件中有兩個欄位在產生的程式碼中會對應為相同名稱（例如 `a_1` 與 `a1`，或 `A` 與 `a`），`peppy node sync` 產生節點程式碼時將會拒絕並列出這兩個欄位名稱。
+
+有一個欄位名稱為保留字：`instance_id` 在 `message_format` 的任何層級（無論根層級或巢狀物件內）皆會遭到拒絕，因為該名稱保留給 Peppy 的傳輸中繼資料使用。
+
+---
+
+## 選填修飾子 [#optional-modifier]
+
+任何型別的欄位皆可透過包含 `$optional` 的結構化形式宣告為選填：
+
+```json5
+note: {
+  $type: "string",
+  $optional: true
+}
+```
+
+| 欄位        | 必填 | 說明                                   |
+|-------------|------|----------------------------------------|
+| `$type`     | 是   | 任一[基本型別](#primitive-types)（陣列與物件可在各自的結構化形式中使用 `$optional`） |
+| `$optional` | 否   | 設為 `true` 時該欄位可以省略。預設為 `false` |
+
+選填的 `bool`、整數、`f32` 或 `f64` 會在傳輸格式中保留「是否存在」的資訊，因此缺席的欄位與值為 `0` 或 `false` 的欄位屬於不同的訊息，以下列欄位為例：
+
+```json5
+heading_rad: { $type: "f64", $optional: true }
+```
+
+希望維持目前航向的請求會省略 `heading_rad`，而要求將航向設為零的請求則會送出 `0`。在 [MCP 伺服器](/zh-hant/advanced_guides/mcp/#the-published-schemas)、[`peppy node call`](/zh-hant/advanced_guides/calling_instances/#the-message) 與[編解碼器 API](/zh-hant/advanced_guides/codec_api/#convert-a-message) 的 JSON 表示中，缺席的欄位不包含對應鍵名：`{}` 代表維持航向，`{ "heading_rad": 0 }` 則代表要求航向為零。在選填欄位位置傳入 `null` 會遭到拒絕。在傳輸格式上，存在值的選填純量會佔用 16 位元組，缺席時佔用 8 位元組；相較之下，必填的 `f64` 則佔用 8 位元組。
+
+`$optional` 適用於任何層級：可用於 `message_format` 的欄位、巢狀物件的欄位，以及陣列內物件元素的欄位。每個物件會各自記錄自身欄位的存在狀態，因此下列陣列中的每個元素皆可自行決定是否提供 `orientation`：
+
+```json5
+waypoints: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    position: { $type: "array", $items: "f64", $length: 3 },
+    orientation: { $type: "array", $items: "f64", $length: 4, $optional: true }
+  }
+}
+```
+
+此欄位在 Rust 物件結構中會對應為 `Option<T>`，在 Python dataclass 中則對應為 `Optional[T]`：上述的 `heading_rad` 會分別對應為 `Option<f64>` 與 `Optional[float]`。陣列的元素本身不接受 `$optional`：陣列內的每個元素一定存在，而選填陣列則是以整組陣列為單位缺席。
+
+:::note
+請僅針對真正選填的資料（例如選填的請求時間戳記或回應中的額外備註）使用 `$optional`。切勿使用選填欄位來回報失敗：服務錯誤以及失敗或遭拒的動作目標，皆已在酬載之外提供結構化的[失敗類型](/zh-hant/advanced_guides/actions/#how-a-goal-ends)與訊息，因此回傳的回應或結果永遠代表成功。
+:::
+
+:::caution
+`$optional` 僅屬於訊息格式。節點參數請改用 [`$default`](/zh-hant/reference/parameters/#default-values)，在啟動器省略參數時提供預設回退值。
+:::
+
+---
+
+## 列舉修飾子 [#enum-modifier]
+
+在 `string` 欄位上使用 `$enum`，可宣告允許的封閉字串集合：
+
+```json5
+mode: {
+  $type: "string",
+  $enum: ["idle", "moving", "holding"]
+}
+```
+
+| 欄位        | 必填 | 說明 |
+|-------------|------|------|
+| `$type`     | 是   | 必須為 `"string"`。用於任何其他型別皆會遭到拒絕。 |
+| `$enum`     | 是   | 非空的唯一非空字串清單，並保留宣告順序。 |
+| `$optional` | 否   | 行為與一般 `string` 欄位相同。 |
+
+`$enum` 僅為中繼資料：它不會改變傳輸編碼或產生的 Rust／Python 型別（該欄位仍維持為一般字串），Peppy 也不會在執行時期強制驗證。外部工具與驗證器可透過[編解碼器 API](/zh-hant/advanced_guides/codec_api/) 讀取允許的值。
+
+---
+
+## 標記修飾子 [#marks-modifier]
+
+在欄位的結構化形式中使用 `$marks`，可附加語意標籤（例如標示品項 ID 或姿態）供外部工具與用戶端辨識：
+
+```json5
+target: {
+  $type: "object",
+  item: { $type: "string", $marks: ["item_id"] },
+  pose: { $type: "array", $items: "f64", $length: 7, $marks: ["pose"] }
+}
+```
+
+| 欄位     | 必填 | 說明 |
+|----------|------|------|
+| `$marks` | 否   | 非空的唯一標記名稱清單。無標記時直接省略。支援於結構化形式的基本型別、陣列與物件。 |
+
+標記名稱長度須為 1 至 64 個字元的 `snake_case`（小寫 ASCII 字母與數字，每個單字以字母開頭並以單一 `_` 分隔，例如 `item_id` 或 `pose2d`）。
+
+`$marks` 僅為中繼資料：它不會改變傳輸格式或產生的程式碼，Peppy 也不會依據欄位標記採取動作。用戶端可透過[編解碼器 API](/zh-hant/advanced_guides/codec_api/) 定義與檢視這些標記。合約成員本身亦可附加[成員標記](/zh-hant/advanced_guides/contract_implementation/#marks)。
+
+---
+
+## 說明修飾子 [#description-modifier]
+
+在欄位的結構化形式中使用 `$description` 來說明該欄位所承載的內容。基本型別、陣列與物件皆支援此修飾子。
+
+- 在**陣列**上，請將 `$description` 置於 `$items` 旁。陣列元素本身不接受 `$description`（請以陣列的 `$description` 說明整個集合，並在物件元素的各欄位內各自加上 `$description`）。
+- 在**物件**上，請將 `$description` 置於欄位鍵名旁。
+
+```json5
+message_format: {
+  speed: { $type: "f64", $description: "The speed of the base, in meters per second." },
+  target: {
+    $type: "object",
+    $description: "The point to go to, in the frame of the map.",
+    x: "f64",
+    y: "f64"
+  },
+  path: {
+    $type: "array",
+    $description: "The points on the way to the target, in order.",
+    $items: { $type: "object", x: "f64", y: "f64" }
+  }
+}
+```
+
+| 欄位           | 必填 | 說明 |
+|----------------|------|------|
+| `$description` | 否   | 描述該欄位的非空白字串。未使用時請省略。 |
+
+`$description` 不會改變傳輸格式或產生的程式碼，Peppy 也不會從中解析任何規則。它會顯示於[編解碼器 API](/zh-hant/advanced_guides/codec_api/)、[`peppy node describe`](/zh-hant/advanced_guides/calling_instances/#peppy-node-describe) 與 [MCP 伺服器](/zh-hant/advanced_guides/mcp/#the-published-schemas)（作為 JSON Schema 的屬性 `description`）。文件層級與成員層級的說明則為必填；請參閱[說明欄位](/zh-hant/reference/concepts/#descriptions)。
+
+---
+
+## 物件 [#object]
+
+物件會將相關欄位組織為巢狀結構，並在 Rust 產生巢狀結構（struct），在 Python 產生 dataclass。
+
+```json5
+header: {
+  frame: "string",
+  timestamp: "time",
+  capture_index: "u32"
+}
+```
+
+| 欄位        | 必填 | 說明                                           |
+|-------------|------|------------------------------------------------|
+| `$type`     | 否   | 唯一合法值為 `"object"`。解析器可依結構推斷，故可省略 |
+| `$optional` | 否   | 設為 `true` 時整個物件可以省略                 |
+| *其他鍵名*  | 否   | 每個額外鍵名皆代表一個擁有自身結構描述型別的欄位 |
+
+物件的欄位可以是任何結構描述型別，包含陣列與巢狀物件：
+
+```json5
+sensor_reading: {
+  $type: "object",
+  header: {
+    $type: "object",
+    frame: "string",
+    timestamp: "time",
+    capture_index: "u32"
+  },
+  samples: {
+    $type: "array",
+    $items: "f32"
+  }
+}
+```
+
+---
+
+## 陣列 [#array]
+
+陣列代表由相同型別元素組成的清單。
+
+```json5
+distances: {
+  $type: "array",
+  $items: "f32"
+}
+```
+
+| 欄位        | 必填 | 說明                                                 |
+|-------------|------|------------------------------------------------------|
+| `$type`     | 是   | 必須為 `"array"`                                     |
+| `$items`    | 是   | 基本型別或物件結構描述。不支援巢狀陣列（陣列的陣列），且元素本身不接受 `$description`（應宣告在陣列本身） |
+| `$length`   | 否   | 固定元素數量。僅在 `$items` 為數值或布林基本型別時支援（不支援 `string`、`bytes`、`time` 或物件元素）。省略表示可變長度；實作或使用該文件的節點可透過該項目的 `refine` 區塊將其固定 |
+| `$optional` | 否   | 設為 `true` 時整個陣列可以省略                       |
+
+### 固定長度陣列 [#fixed-length-array]
+
+當提供 `$length` 時，陣列會具有精確的元素數量：
+
+```json5
+position: {
+  $type: "array",
+  $items: "f32",
+  $length: 3
+}
+```
+
+這在 Rust 會對應為 `[f32; 3]`，在 Python 則對應為 `list[float]`；若在 Python 編碼或解碼時遇到長度不符的清單，產生的程式碼會拋出 `ValueError`。
+
+### 可變長度陣列 [#variable-length-array]
+
+若未指定 `$length`，陣列可包含任意數量的元素：
+
+```json5
+frame: {
+  $type: "array",
+  $items: "u8"
+}
+```
+
+這在 Rust 會對應為 `Vec<u8>`，在 Python 則對應為 `bytes`（針對 `u8` 元素）或 `list[T]`（針對其他型別）。
+
+### 物件陣列 [#array-of-objects]
+
+`$items` 可以是物件，讓您建立由結構化記錄組成的陣列：
+
+```json5
+transforms: {
+  $type: "array",
+  $items: {
+    $type: "object",
+    frame: "string",
+    child_frame: "string",
+    position: {
+      $type: "array",
+      $items: "f64",
+      $length: 3
+    },
+    orientation: {
+      $type: "array",
+      $items: "f64",
+      $length: 4
+    }
+  }
+}
+```
+
+這類定義可接受如下的訊息：
+
+```json
+{
+  "transforms": [
+    { "frame": "base_link", "child_frame": "link1", "position": [0.0, 0.0, 1.0], "orientation": [0.0, 0.0, 0.0, 1.0] },
+    { "frame": "link1", "child_frame": "link2", "position": [0.0, 1.0, 0.0], "orientation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}
+```
+
+---
+
+## 巢狀規則 [#nesting-rules]
+
+結構描述型別可任意巢狀組合：
+
+- **物件欄位**可以是基本型別、陣列或其他物件
+- **陣列元素**可以是基本型別或物件（不支援巢狀陣列）
+
+這讓您能定義複雜的階層式訊息結構。例如，機器人座標轉換樹（transform tree）：
+
+```json5
+message_format: {
+  timestamp: "time",
+  transforms: {
+    $type: "array",
+    $items: {
+      $type: "object",
+      frame: "string",
+      child_frame: "string",
+      position: { $type: "array", $items: "f64", $length: 3 },
+      orientation: { $type: "array", $items: "f64", $length: 4 }
+    }
+  }
+}
+```
+
+---
+
+## 完整範例 [#complete-example]
+
+一個使用多種結構描述型別的完整 `peppy.json5` 主題設定：
+
+```json5
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "arm_controller",
+    tag: "v1",
+    description: ["The controller of a six-joint arm with a gripper: it publishes the state of the arm."]
+  },
+  execution: {
+    language: "rust",
+    run_cmd: ["./target/release/arm_controller"],
+  },
+  interfaces: {
+    topics: {
+      emits: [
+        {
+          name: "arm_state",
+          description: "The joints and the end effector of the arm, at each control step.",
+          qos_profile: "sensor_data",
+          message_format: {
+            timestamp: { $type: "time", $description: "The time of the measure." },
+            joint_positions: { $type: "array", $items: "f64", $length: 6 },
+            joint_velocities: { $type: "array", $items: "f64", $length: 6 },
+            end_effector: {
+              $type: "object",
+              position: { $type: "array", $items: "f64", $length: 3 },
+              orientation: { $type: "array", $items: "f64", $length: 4 },
+              gripper_open: "bool"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```

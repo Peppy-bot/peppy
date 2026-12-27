@@ -9,12 +9,15 @@
  */
 import config from 'virtual:starlight/user-config';
 import { Icon } from '@astrojs/starlight/components';
+import { getLocaleByCode, platformUrlForLocale } from '../lib/locale.ts';
 
-const platformUrl = 'https://peppy.bot/';
+const current = getLocaleByCode(Astro.locals.starlightRoute.lang);
+const platformUrl = platformUrlForLocale(current.lang);
+const tryPlatformLabel = Astro.locals.t('peppy.tryPlatform') || 'Try the platform';
 const links = config.social || [];
 ---
 
-<a class="try-platform" href={platformUrl}>Try the platform</a>
+<a class="try-platform" href={platformUrl}>{tryPlatformLabel}</a>
 {
 	links.map(({ label, href, icon }) => (
 		<a {href} rel="me" class="social-link sl-flex">

@@ -1,0 +1,108 @@
+---
+title: 节点参数
+description: 学习如何向节点传递启动参数
+sidebar:
+  order: 5
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldParamRust from '../../guides/snippets/rust/hello_world_param/src/main.rs?raw';
+import helloWorldParamRustConfig from '../../guides/snippets/rust/hello_world_param/peppy.json5?raw';
+
+import helloWorldParamPython from '../../guides/snippets/python/hello_world_param/src/hello_world_param/__main__.py?raw';
+import helloWorldParamPythonConfig from '../../guides/snippets/python/hello_world_param/peppy.json5?raw';
+
+有时你可能需要使用不同的输入参数运行同一个节点的多个实例。例如，一个相机节点指向系统上的 `/dev/video0`，另一个实例则指向 `/dev/video1`。
+借助参数，你可以用不同的输入配置启动同一个节点的多个实例。
+
+## 添加参数 [#adding-parameters]
+
+在一个新文件夹中初始化一个新节点：
+
+<Steps>
+1. 初始化节点：
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. 进入节点目录：
+   ```sh
+   cd hello_world_param
+   ```
+</Steps>
+
+然后将 `peppy.json5` 配置修改为如下内容：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+注意 `execution` 区块中新增的 `parameters` 字段，它声明了该节点在运行时接受的参数模式（schema）。
+
+## 同步接口 [#synchronizing-the-interfaces]
+
+现在，让我们尝试在节点栈中创建该节点的新快照：
+```sh
+peppy node add .
+```
+
+你会看到类似下面的错误：
+```text
+Error: Codegen fingerprint verification failed: Node config fingerprint mismatch: expected 9a58e1936c52c83d47d31621108e32bb78d2197c2d1989f0001e945a754e29a8, got ca1b1d51711a782db3152a723c6cdc255191c2a1721c7a19088e878fc9879c39. 
+The config may have been modified after code generation. Run `node sync` to update the peppygen lib on your node.
+```
+
+出现这个错误是因为对 `peppy.json5` 的任何修改都必须先与生成的接口同步。这项安全机制确保 `peppy.json5` **始终**与节点的实际行为保持一致。
+要更新生成的接口，请运行：
+```sh
+peppy node sync
+```
+
+这样下次运行 `peppy node add .` 时就能成功。你也可以直接向 `peppy node add` 传入 `--sync`（或 `-s`），在添加节点时一并执行同步：`peppy node add . --sync`。不过在此之前，我们先修改源代码。
+
+## 使用参数 [#using-the-parameter]
+
+完成项目同步后，就可以按下述方式修改主源文件来使用新参数：
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPython} lang="python" title="src/hello_world_param/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+接下来，将节点添加到节点栈：
+```sh
+peppy node add .
+```
+
+:::note
+如果节点栈中已存在相同名称和标签的节点，再次运行 `peppy node add` 会将其覆盖；仅当重新添加修改了节点接口且有其他节点依赖它时，覆盖操作才会被拒绝。这让开发过程中的迭代非常顺畅。
+:::
+
+要确认节点已成功添加，请检查节点栈：
+```sh
+peppy stack list
+```
+
+:::note
+在 IDE 中打开节点项目时，你应该能看到生成接口的代码自动补全。这是因为 Peppy 会将 `peppy.json5` 配置转换为目标编程语言的强类型绑定。
+:::
+
+关于完整的参数模式语法（完整表单声明、`$default` 默认值、参数组填充语义以及数组），请参阅[参数参考](/zh-hans/reference/parameters/)。

@@ -1,0 +1,225 @@
+---
+title: OpenTelemetry ログエクスポート
+description: デーモンの起動、追加、ビルド、実行、スタックの各ログを OTLP/HTTP 経由で OpenTelemetry ログレコードとしてエクスポートします
+sidebar:
+  order: 22
+---
+
+デーモンは自身のマシン上にログファイルを書き込みます。具体的には、各 `peppy stack launch`、`build`、`join`、`remove` ごとの起動ログ（launch ログ）、各ノードの追加ログ（add ログ）とビルドログ（build ログ）、各インスタンスの実行ログ（run ログ）、そしてスタックログ（stack ログ）です。`otlp_endpoint` を設定すると、デーモンはこれらのファイルに書き込む各行を標準の OTLP/HTTP 経由で [OpenTelemetry](https://opentelemetry.io/) ログレコードとしてもエクスポートします。これにより、すべてのマシンのログを 1 か所に集約し、ノード別やマシン別にフィルタリングできます。
+
+エクスポートはデフォルトで無効です。これを有効にする設定は `otlp_endpoint` のみであり、レコードはその URL 以外に送信されることはありません。デーモンは `OTEL_*` 環境変数を読み取らず、リダイレクトにも従わず、環境のプロキシ設定も使用しません。
+
+## 有効化する [#turning-it-on]
+
+[デーモン設定](/ja/advanced_guides/daemon_config/#otlp_endpoint-export-the-log-files)で `otlp_endpoint` に OpenTelemetry コレクターまたはインテイクエンドポイントの OTLP/HTTP URL を設定し、デーモンを再起動します。
+
+```json5
+otlp_endpoint: "http://localhost:4318",
+```
+
+この値はコレクターまたはインテイクのベース URL であり、デーモンは `<otlp_endpoint>/v1/logs` へ POST します。パスがすでに `/v1/logs` で終わっている URL の場合は、末尾のスラッシュなしでその URL へ直接 POST します。リクエストは protobuf ボディ（`Content-Type: application/x-protobuf`）で送信されます。
+
+エクスポートが有効な場合、`peppy service serve` は起動時に他の出力行と同じプレフィックス付きで次の 1 行を表示します。
+
+```
+Exporting the log files to localhost:4318 over OTLP/HTTP
+```
+
+### 同一マシン上の OpenTelemetry Collector [#an-opentelemetry-collector-on-the-same-machine]
+
+ロボット上に配置したコレクターを送信先とする構成が一般的です。コレクターはループバック経由でレコードを受け取り、ログの保管先へ転送します。次の設定は受信した各レコードを出力するもので、エクスポートの動作確認に十分です。
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+```sh
+docker run --rm --network host \
+  -v "$PWD/collector.yaml:/etc/otelcol-contrib/config.yaml" \
+  otel/opentelemetry-collector-contrib:latest
+```
+
+レコードを転送するには、コレクターにお使いのバックエンド向けエクスポーターを設定します。`file_storage` 拡張機能を使うと、未配信のレコードがディスク上に保持されるため、バックエンドの障害やコレクターの再起動が発生しても失われません。コンテナ内でコレクターを実行する場合は、そのディレクトリをホストからマウントする必要があります。
+
+```yaml
+# collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/storage
+    create_directory: true
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      x-api-key: ${env:OTLP_API_KEY}
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+```
+
+コレクターは、レコードの破棄やサンプリング、環境名などの属性の追加、マシン外へ出る前のノード出力のマスキング、プロキシ経由でのバックエンド接続を行う場としても適しています。
+
+## エクスポート対象 [#what-is-exported]
+
+ログファイルの各エントリが 1 件の OpenTelemetry ログレコードになります。通常、エントリは 1 行です。コマンドが失敗したとき、ファイルのエントリには `--- stderr (last lines) ---` の下に末尾の stderr 行も引用されますが、エクスポートされるレコードではこれらの引用行は省略されます。コマンド自身のログからすでに個別にエクスポートされているためです。
+
+| ログ | ファイル | レコードに記録される内容 |
+|---|---|---|
+| 起動（Launch） | `~/.peppy/logs/launch/` | `peppy stack launch`、`build`、`join`、`remove` の各ステップ、警告、エラー |
+| 追加（Add） | `~/.peppy/logs/add/` | `peppy node add` が出力するステップと失敗時のエラー |
+| ビルド（Build） | `~/.peppy/logs/build/` | ビルドコマンドとその出力 |
+| 実行（Run） | `~/.peppy/logs/run/` | 実行コマンドとインスタンスの出力 |
+| スタック（Stack） | `~/.peppy/stack_log.log` | インスタンスのライフサイクルイベント：予期しない終了（`finished` または `failed`）、`healthy`/`unhealthy` の遷移、[宣言レート](/ja/advanced_guides/stack_topics/#a-topic-below-its-declared-rate)を下回ったトピックやその回復、ヘルスチェックによる強制終了（およびメッセージング障害により保留された強制終了）、再起動イベント（予定、完了、起動失敗、拒否、`max_restarts` 到達）、エクスポート破棄レポート |
+
+`peppy node stop`、`peppy node add` による上書き、スタックの起動・削除・リセット、デーモンのシャットダウン、または（インスタンスの占有後に実行される）`peppy node remove` による意図的な終了は、スタックログに書き込まれません。`peppy node remove` がインスタンスを占有する前のシャットダウン要求中に発生した終了は引き続き記録されます。
+
+エクスポート設定にかかわらず、ローカルのログファイルのパス、形式、および全内容は変わりません。次の行はローカルファイルにのみ残り、エクスポート**されません**。
+
+- **起動ログ内で繰り返されるノード行：** 起動ログには、起動対象ノードの add/build/run の行が埋め込まれます。これらの行は各ノード自身のログから 1 度だけエクスポートされます。
+- **他のマシンから中継された行：** [フェデレーション起動](/ja/advanced_guides/federation/)では、コーディネーターの起動ログにリモートデーモンの行が含まれます。各デーモンは自身の `otlp_endpoint` が設定されていれば、自分のローカルログをエクスポートします。
+- **進捗の再描画と空行：** 上書きされたプログレスバーの断片や、端末エスケープシーケンスを取り除いた後に空白のみとなる行。
+- **`otlp_min_severity` 未満の行：** `otlp_min_severity` が設定されている場合にフィルタリングされます。
+
+繰り返される転送・ビルド進捗のサンプル（`received 120/480 objects` や `Build progress: 463.6 MB written` など）は端末にのみ表示され、ログファイルへの書き込みもエクスポートも行われません。デーモンの標準出力（`peppy service serve`）および Honez ルーターのログもエクスポート対象外です。
+
+## レコードのフィールド [#the-fields-of-a-record]
+
+各レコードは 1 つのリソースに属します。1 つのデーモンから出力されるすべてのレコードは、`service.name` を除き同じリソース属性を持ちます。
+
+| リソース属性 | 値 |
+|---|---|
+| `service.name` | その行が属するノードの名前。どのノードにも属さない行の場合は `peppy` |
+| `service.namespace` | デーモンのコアノード名 |
+| `host.name` | マシンのホスト名。デーモンが読み取れない場合は `unknown` |
+| `peppy.core_node.name` | デーモンのコアノード名 |
+| `peppy.version` | Peppy のバージョン |
+
+行がノードに属するのは、そのログ自体がノードに属するときです。すなわち、ビルドログと実行ログのすべての行、インスタンスに関するスタックログの各行、およびデーモンがノードを特定した後の追加ログの行が該当します。ディレクトリ、リポジトリエントリ、またはランチャーからの追加では最初の行からノードが判明しており、依存関係を持つノードの追加ログは依存関係に関する行を含めそのノードに属します。git または HTTP URL からの追加ではノードの設定を読み込んだ時点でノード名が判明するため、それより前のステップの `service.name` は `peppy` になります。
+
+| レコードフィールド | 値 |
+|---|---|
+| Body | タイムスタンプ、ファイルのマーカー、および端末エスケープシーケンスを取り除いた行テキスト。ボディは 16 KiB で切り詰められます |
+| Severity number、severity text | [重要度](#severity)を参照してください |
+| Observed time | デーモンがその行を書き込んだ、または読み取った時刻（デーモンのクロック、UTC） |
+| Time | デーモン自身が書き込んだ行では Observed time と同じ時刻。ノードおよびビルドの出力では、デーモンがそれらの独自クロックを知らないため未設定 |
+| `peppy.log` | `launch`、`add`、`build`、`run`、または `stack` |
+| `peppy.stack.action` | 起動ログのレコードにおいて `launch`、`build`、`join`、または `remove` |
+| `peppy.node.name`、`peppy.node.tag` | ログがノードに属する場合、そのノードの名前とタグ |
+| `peppy.instance.id` | 実行ログのレコード、およびインスタンスに関するスタックログのレコードにおけるインスタンス ID |
+| `peppy.launch.id` | ログが特定の起動に対して書き込まれた場合、その起動 ID |
+| `log.iostream` | ノードおよびビルドの出力における `stdout` または `stderr` |
+| `log.file.path` | ログファイルのパス |
+| `peppy.body.truncated` | ボディが切り詰められたレコードで `true` |
+
+### ノード別・マシン別のフィルタリング [#filtering-by-node-and-by-machine]
+
+あるノードに関するすべてのレコード（追加、ビルド、インスタンスの出力、その後の経過）で `service.name` はそのノード名になります。`service.namespace` はマシンを表します。すべての名前空間にわたって 1 つの `service.name` を検索するとフリート全体でそのノードを追跡でき、1 つの `service.namespace` で絞り込むと特定マシンが記録したすべてのログを確認できます。
+
+### 重要度 [#severity]
+
+デーモン自身が書き込む行には固定の重要度が割り当てられます。
+
+- **`ERROR`**：エラー、`failed` 終了、`start failed`、`restart refused`、および `` `max_restarts` reached ``。
+- **`WARN`**：警告、`unhealthy` なインスタンス、宣言レートを下回ったトピック、`restarting` イベント、ヘルスチェックによる強制終了、および障害により保留された強制終了。
+- **`INFO`**：その他のすべてのデーモン記述行。
+
+ノードおよびビルドの出力では、デーモンは任意のタイムスタンプの後に続く最初の単語を解析します。
+
+| 行 | 重要度 |
+|---|---|
+| `2026-09-21T23:33:54.318976Z  WARN node::control: scouting delay elapsed`（Rust `tracing`） | `WARN` |
+| `2026-09-21 16:33:46,774 - ERROR - the arm stopped`（Python `logging`） | `ERROR` |
+| `WARNING:root:battery low`（Python `logging`、デフォルト形式） | `WARN` |
+| `error[E0308]: mismatched types` および `warning: unused variable`（cargo） | `ERROR` および `WARN` |
+| `FATAL:   could not open image`（Apptainer） | `FATAL` |
+| `hello world count 3` | なし |
+
+`:` または `[` が続く単語は大文字・小文字を区別せずに一致します。空白または `]` が続く単語は大文字である必要があり、`Error handling is on` のような通常の文が誤分類されないようになっています。`WARNING` は `WARN` に、`CRITICAL` は `FATAL` にマッピングされます。元々の出力単語がそのまま `severity_text` として保持され、認識可能なレベルがない行では severity number は未設定のままになります。
+
+## `otlp_min_severity`：エクスポートする最小重要度 [#otlp_min_severity-the-lowest-severity-exported]
+
+[デーモン設定](/ja/advanced_guides/daemon_config/#otlp_min_severity-lowest-exported-severity)の `otlp_min_severity` は、デーモンがエクスポートする最小の重要度を指定します。`"trace"`、`"debug"`、`"info"`、`"warn"` のいずれか、またはすべての行をエクスポートする `null`（デフォルト）を設定します。
+
+```json5
+otlp_min_severity: "info",
+```
+
+ノードが出力した行かデーモンが書き込んだ行かにかかわらず、`otlp_min_severity` 未満の行はローカルのログファイルにのみ残ります。レベルを出力しない行は常にエクスポートされます。高速なループ内でデバッグレベルのログを大量に出力するノードがある場合に設定すると、エクスポートキューの空きを他のログのために確保できます。
+
+## リクエストヘッダー [#request-headers]
+
+API キーやテナント ID を必要とするインテイクは、それらをリクエストヘッダーとして受け取ります。ヘッダーは `~/.peppy/conf/otlp_headers.json5` に、ヘッダー名から値へのマップとなる JSON5 オブジェクトとして記述します。
+
+```json5
+{
+  "x-api-key": "<key>",
+}
+```
+
+このファイルは所有者のみが読み取れる権限で作成してください。デーモンは `credentials.json5` と同様に読み取りのたびに所有者のみ読み書き可能（`0600`）へ設定し、`otlp_endpoint` が設定されている場合にのみ読み込みます。ヘッダーの値は、いかなるログファイルにも、エラーにも、`peppy service serve` の出力にも現れません。パースできないファイルがあると、デーモンはファイル名と問題箇所（構文エラーの行と列、ヘッダー名として不正な名前、ヘッダーに載せられない値、同じヘッダー名の重複）を示して起動を停止します。
+
+エンドポイントが `401` または `403` を返すと、デーモンはファイルを再読み込みします。ヘッダーが変更されていれば新しいヘッダーでリクエストを再送するため、デーモンを再起動せずにキーをローテーションできます。新しいキーをファイルに書き込めば、古いキーが拒否された最初のリクエストで新しいキーが取り込まれます。
+
+ヘッダーは `https` 経由で送信してください。別マシン宛ての平文 `http` が `otlp_endpoint` に設定されており、かつヘッダーファイルにヘッダーが含まれている場合、`peppy service serve` は起動時に警告を表示します。同一マシン上のコレクターに対する平文 `http` はループバック内に留まります。
+
+## エンドポイントに到達できない場合 [#when-the-endpoint-is-unreachable]
+
+エンドポイントの状態にかかわらず、`peppy node add`、`build`、`run`、および `peppy stack launch` は通常どおり進行します。ログファイルが先に書き込まれ、エクスポートの完了を待つことはありません。
+
+- **リトライ：** 応答がないリクエスト、または `429`、`502`、`503`、`504` が返されたリクエストは、待機後に再送されます。初回の待機時間は 0.5 秒から 1 秒の間で、以降は最大 30 秒まで毎回最大 2 倍に延びます。秒数を指定する `Retry-After` ヘッダーがある場合は、最大 30 秒の範囲で待機時間を延長します。応答のないリクエストは再送されるため、ネットワーク障害後にコレクターやインテイクが同じレコードを重複受信する場合があります。
+- **キュー：** 未送信のレコードは最大 16 MiB までメモリ上で待機します。スタックログにはそれとは別枠の領域が確保されているため、ビルド出力やノード出力によってインスタンスの `failed` レコードが押し出されることはありません。
+- **破棄：** キューが満杯のときに到着したレコードは破棄されます。エンドポイントが恒久的に拒否したリクエストのレコードも同様です（ヘッダーファイルが変更されていないか再読み込みできない場合の `401` または `403`、および `400`、`404`、リダイレクトなど成功以外のあらゆる応答）。次にリクエストが配信または拒否されたとき、デーモンはスタックログに次の 1 行を書き込み、これもエクスポートします。
+
+  ```
+  [2026-10-02T14:03:11.209+00:00] Log export discarded 4096 records while the queue was full or the endpoint refused requests
+  ```
+
+  デーモンはこの行を最大で 1 分に 1 回、さらに停止時にもう 1 回、前回の記録以降に破棄されたすべてのレコードについて書き込みます（停止時の最後の 1 行はスタックログファイルにのみ出力されます）。この行の重要度は警告であり、`otlp_min_severity` の上限は `"warn"` であるため、どの設定でもエクスポートされます。
+- **デーモン停止時：** デーモンが停止または再起動するとき、キューに残っているレコードを最大 3 秒間、各リクエスト 1 回限りで送信し、残りを破棄します。
+
+破棄されたレコードや、エクスポートが無効な間に書き込まれた行が後からエクスポートされることはありません。それらはローカルのログファイルに保持されています。
+
+`peppy service serve` は、リクエストが再び配信されるまで、障害の種類ごとに 1 回ずつエクスポートの問題を出力します。
+
+```
+OTLP log export to collector.lan:4318: cannot connect (Connection refused (os error 111)); retrying
+OTLP log export to collector.lan:4318 recovered
+OTLP log export to otlp.example.com: the endpoint refused the request (401) and its records are discarded; check /home/ubuntu/.peppy/conf/otlp_headers.json5
+OTLP log export to otlp.example.com: the endpoint refused the request (404) and its records are discarded; set otlp_endpoint to the base URL of the collector, such as http://localhost:4318
+```
+
+## マシン外へ送信される内容 [#what-leaves-the-machine]
+
+ノードおよびビルドの出力は、出力されたそのままの形でエクスポートされます。シークレットを出力するノードはそれをエクスポートし、トークンを出力するビルドもそれをエクスポートします。機密情報が含まれる可能性がある場合は、マシン上のコレクターでマスキングしてください。
+
+デーモン自身が書き込む行には、git または HTTP ソースの認証情報は含まれません。デーモンはそのような URL を、パスワードとクエリ文字列を取り除き、（`ssh` URL でない限り）ユーザー名も取り除いた形で、ログファイルにもレコードにも記録します。ノードの `build_cmd` と `run_cmd` のコマンドは、ノード設定に記述されたとおりに書き込まれます。
+
+ビルドログは他のログと比べて圧倒的に大容量です。コンテナビルドは数秒で数万行を出力し、その大半にはログレベルが付いていません。ビルド出力をリモートに保存する必要がない場合は、コレクター側で `peppy.log` を使ってフィルタリングしてください。

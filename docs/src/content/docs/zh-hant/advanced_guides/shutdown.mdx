@@ -1,0 +1,142 @@
+---
+title: 關閉生命週期
+description: "節點如何停止：停止路徑、取消權杖、關閉鉤子、寬限視窗與強制終止防護機制。"
+sidebar:
+  order: 17
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+節點執行個體很少能自己決定何時停止，而沒有妥善收尾的機器人節點可能會讓馬達維持通電、鎖定資源未釋放、狀態也未寫回。本指南說明節點關閉的完整規範：哪些事件會觸發關閉、執行階段在關閉期間對你的程式碼提供哪些保證（以及不保證什麼），以及寬限視窗如何約束每個步驟。如需快速入門版本，請參閱第一個節點指南中的[優雅關閉](/zh-hant/guides/first_node/#graceful-shutdown)；如需常駐程式端的維運視角，請參閱[常駐程式關閉與孤兒程序防範](/zh-hant/guides/node_stack/#daemon-shutdown-and-orphan-prevention)。
+
+執行階段為節點提供兩種關閉原語，兩者在設計上刻意區分為不同用途：
+
+- **取消權杖（cancellation token）**（`node_runner.cancellation_token()`）是一種*訊號*：當關閉開始時便會觸發，讓進行中的工作能察覺並停止。執行階段不會等待接在它後面的程式碼。
+- **關閉鉤子（shutdown hooks）**（`node_runner.on_shutdown(...)`）是*受等待的清理責任*：已註冊的清理邏輯，由執行階段在 `run()` 返回前保證執行完畢（受限於寬限視窗）。
+
+使用取消權杖來停止工作；使用關閉鉤子來完成清理。
+
+## 停止路徑 [#the-stop-paths]
+
+所有要求節點停止的途徑，最終都會匯聚到同一個取消權杖，並進入下文所述的同一套關閉順序：
+
+- [`peppy node stop <instance>`](/zh-hant/guides/node_stack/#stopping-your-node)：常駐程式透過訊息層送出頻內（in-band）關閉請求，不涉及任何 Unix 訊號。
+- **常駐程式關閉**：正常關閉常駐程式（`Ctrl+C`、`systemctl stop`、關閉終端機）會對每個啟動中的節點送出相同的頻內請求；當 `peppy node add` 取代已有執行中執行個體的節點時也是如此。
+- **在就緒訊號後由常駐程式放棄的啟動流程**：超出[設定預算（setup budget）](/zh-hant/guides/node_stack/#how-an-instance-starts)的 setup、端點宣告步驟失敗、執行預算耗盡的 launch 或 join、啟動期間發生的 `peppy stack reset`，以及啟動該執行個體之目標遭取消（在 `peppy node run` 或 `peppy stack launch` 按下 Ctrl+C，或等待中的指令中斷連線），都會對啟動中的執行個體送出相同的頻內請求。執行階段在回報就緒之前就已開始監聽該請求，因此即使常駐程式中途停止 setup，先前已註冊的鉤子仍會執行。若常駐程式在收到就緒訊號之前就放棄啟動，則不會送出請求，而是直接終止該執行個體的整個程序群組，此時不會執行任何鉤子。
+- **傳送至節點程序的 `SIGINT` / `SIGTERM`**：執行階段會安裝自己的訊號處理常式，因此一般的 `kill`（或在獨立執行節點時按下 `Ctrl+C`）只是觸發同一個取消權杖的另一條路徑。訊號處理常式在呼叫你的 setup 函式之前就已生效，所以 setup 期間收到的訊號同樣會取消權杖：執行階段會在下一個 `await` 停止 setup 並執行已註冊的鉤子。你的節點不需要自行處理訊號。
+- **失去常駐程式存活心跳**：當節點的看門狗（watchdog）連續 `daemon_grace_secs` 未收到所屬常駐程式的心跳，或收到該核心節點新常駐程式的第一個心跳時，便會取消權杖，讓孤兒節點自行收尾。由於原本讀取節點 stdout 與 stderr 的常駐程式已不存在，執行階段會在關閉前將輸出重導至 `/dev/null`，避免關閉鉤子裡的日誌輸出因此失敗。
+- **setup 發生錯誤**：若你的 setup 函式回傳錯誤，執行階段仍會取消權杖並執行至此為止已註冊的鉤子（因此即使啟動中途失敗，在 setup 早期取得的鎖定仍會正確釋放）。
+- **程式主動取消**：你的程式碼可以自行取消權杖，從節點內部主動請求關閉。一次性節點就是這樣在工作完成後結束自己。自行結束的節點仍會列於堆疊清單中：若其[重啟政策](/zh-hant/guides/launch_files/#restart-policy)會重新啟動它則顯示為 `restarting`，否則進入終止狀態：取消後正常返回為 `finished`，以錯誤結束則為 `failed`。一次性節點會在 `peppy.json5` 中宣告 `framework: { restart: "never" }`，避免被啟動器根層級的 `always` 再次拉起。請參閱[執行個體健康狀態與生命週期](/zh-hant/guides/node_stack/#instance-health-and-lifecycle)。
+
+## 關閉順序 [#the-shutdown-sequence]
+
+只要上述任一路徑觸發，執行階段就會依序驅動以下流程：
+
+1. **取消權杖進入已取消狀態。**所有 `token.cancelled()` 都會解除阻塞；以此為條件的迴圈應停止繼續工作。背景任務此時仍繼續執行，服務（包含健康檢查與節點自身的端點）依然可存取。
+2. **執行關閉鉤子**，採循序執行，順序為**註冊順序的反向**（最後註冊的最先執行），所有鉤子共用**同一個寬限視窗**（`lifecycle.shutdown_grace_secs`）。此時訊息傳遞層仍保持連線，因此鉤子仍可使用[資料存放區（datastore）](/zh-hant/advanced_guides/datastore/)、服務與主題。
+3. **清理剩餘任務。**在 Python 中，執行階段此時會取消節點剩餘的 asyncio 任務並等待它們結束（盡力執行各自的 `try`/`finally` 區塊）。在 Rust 中，`run()` 返回並卸載 tokio 執行階段：已產生的任務會直接在其最後一次讓出執行權（yield）的位置被丟棄（drop），這正是為何清理邏輯絕不能寫在背景任務裡。
+4. **程序結束。**在由常駐程式驅動的停止路徑上，常駐程式自第 1 步起便同步等待。它不會在鉤子期限一到就強制終止，而是會預留節點完整協作退出的時間（鉤子寬限視窗，加上任務清理，以及 Python 的事件迴圈收尾與直譯器終止）；只有在更晚的強制終止期限到達時節點仍未結束，才會對其程序群組送出 `SIGKILL` 並回報為強制終止。
+
+反向註冊順序與資源取得順序彼此對應：setup 先取得鎖定、再啟動硬體，因此清理時就會先停用硬體、最後釋放鎖定，與解構子（destructor）的語意一致。
+
+## 註冊鉤子 [#registering-hooks]
+
+請在 setup 階段中、需要釋放的資源一建立好時就立即註冊鉤子。在關閉開始之後才註冊的鉤子可能永遠不會執行。
+
+<Tabs>
+  <TabItem label="Python">
+    回呼可以是普通函式或 `async def`；回傳的 awaitable 會在節點的事件迴圈中執行。若某個鉤子拋出例外，執行階段會印出錯誤並繼續執行其餘鉤子：
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            await remove(node_runner, LATEST_KEY, response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    鉤子可以是任何 `Future<Output = ()> + Send + 'static`。若清理過程需要收發訊息，請擷取一份 `Arc<NodeRunner>` 複本；若鉤子發生 panic，執行階段會加以隔離並記錄，然後繼續執行其餘鉤子：
+
+    ```rust
+    NodeBuilder::new().run(async |params: Parameters, node_runner| {
+        let runner = node_runner.clone();
+        node_runner.on_shutdown(async move {
+            if let Err(e) = datastore::remove(&runner, LATEST_KEY, TIMEOUT).await {
+                tracing::warn!("failed to clear the latest value: {e}");
+            }
+        });
+
+        Ok(())
+    })
+    ```
+  </TabItem>
+</Tabs>
+
+長時間執行的工作仍應放在會監看取消權杖的背景任務中：
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    token = node_runner.cancellation_token()
+    steps = (await clock.init(node_runner)).steps(period_s)
+    while not token.is_cancelled():
+        do_work()
+        await steps.next_step()
+    # stop working; cleanup happens in hooks
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let mut steps = peppygen::clock::init(&node_runner).await?.steps(period)?;
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => break, // stop working; cleanup happens in hooks
+            _ = steps.next_step() => { /* do work */ }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+進入鉤子時權杖早已處於取消狀態，因此 `token.is_cancelled()` 會回傳 true，而等待 `token.cancelled()` 則會立即返回。
+
+## 寬限視窗 [#grace-windows]
+
+`~/.peppy/conf/peppy_config.json5` 中有兩項設定約束整個關閉生命週期（請參閱[常駐程式設定](/zh-hant/advanced_guides/daemon_config/)）；常駐程式會統一解析並傳遞給所啟動的每一個節點：
+
+- **`lifecycle.shutdown_grace_secs`**（預設 **5**，最小 1）是節點的協作清理時間預算，同時界定兩個巢狀視窗。在節點端，執行階段用此值限制*整個鉤子階段*的總時間，使卡住的鉤子在期限一到即被放棄，節點仍能自行退出。在常駐程式端，停止路徑在強制終止前會等待此視窗**再加上**一段固定的執行階段收尾寬限（包含 asyncio 事件迴圈匯合，內部上限為 5 秒，以及直譯器終止），確保用滿整個鉤子預算再乾淨退出的節點不會被誤判為卡死。若你的節點確實需要更多時間將致動器安全歸位，可調高此值，常駐程式的強制終止期限也會隨之延後。
+- **`lifecycle.daemon_grace_secs`**（預設 **180**，最小 30）決定在常駐程式失聯路徑上*何時*開始關閉（節點能容忍常駐程式毫無回應多久才自行收尾）。若同核心節點的新常駐程式啟動，其第一個心跳就會立即觸發關閉，不必等到這段時間結束。此設定不會改變關閉啟動後留給清理作業的時間長度。
+
+:::caution
+在常駐程式失聯的路徑上，並沒有強制終止的防護機制：原本能送出 `SIGKILL` 的常駐程式已經不在了。節點端對鉤子階段的時間上限，是防止清理卡死演變成孤兒程序的唯一防線，因此所有鉤子必須共用同一個硬性時間視窗，而非各自獨立計時。
+:::
+
+寬限視窗只在 await 點生效。同步阻塞的鉤子（例如卡住的 CAN 讀取或 `while True: pass`）無法由節點自行中斷；在常駐程式驅動的停止路徑上尚有強制終止兜底，但在常駐程式失聯路徑上則無法介入。請務必讓鉤子內的同步工作保持簡短。
+
+## Python 專屬細節 [#python-specifics]
+
+Python 節點遵循相同的關閉順序，並有幾項專屬機制：
+
+- 鉤子協程（coroutine）會在節點自己的 asyncio 事件迴圈上執行，此時背景任務仍在運作。剩餘任務直到最後一個鉤子完成**之後**才會被取消，因此鉤子仍可等待節點其他部分產出的結果。
+- 鉤子執行完畢後，執行階段會取消並彙整（gather）剩餘任務：`try`/`finally` 區塊雖然會執行，但因屬於與程序結束競速的已取消程式碼，僅屬盡力而為。凡是必須完成（或需要發送訊息）的清理工作，都應放在 `on_shutdown`，而非 `finally`。
+- 若節點的 setup 函式為同步函式，則沒有常駐的事件迴圈；它的非同步鉤子會改在專屬的一次性迴圈（`asyncio.run`）中執行。同步鉤子在兩種情況下皆直接呼叫。
+- 在 `run()` 返回前會先等待事件迴圈執行緒結束（受內部 5 秒上限保護），確保直譯器終止時沒有任何 Python 堆疊框架仍在執行原生程式碼。
+- 若在**非同步 setup** 仍在執行時收到頻內停止、訊號、常駐程式看門狗觸發或權杖取消，系統會在下一個 `await` 取消該 setup。執行器會等待 setup 完成展開（執行其 `except` 與 `finally` 區塊），再執行停止前已註冊的鉤子，然後在 setup 未完成的情況下結束。節點的其他任務會繼續執行直到鉤子結束。等待 setup 展開屬於鉤子階段的一部分並共用同一個寬限視窗，因此若 setup 攔截取消後仍繼續 await，會拖住鉤子直到視窗耗盡。
+- 有一項限制：**同步 setup** 會獨佔執行器直到返回，因此其執行期間收到的停止請求要等 setup 返回後才會生效。若同步 setup 在強制終止期限內未能返回，將由常駐程式強制終止。
+
+## 強制終止防護機制 [#force-backstops]
+
+協作關閉在每一層都設有上限，確保行為異常的節點一定能被移除：
+
+- **常駐程式強制終止**：任何由常駐程式驅動的停止路徑，一旦超過強制終止期限（寬限視窗加上執行階段收尾寬限，請參閱[寬限視窗](#grace-windows)），就會對節點的整個程序群組送出 `SIGKILL`。`peppy node stop` 會回報該執行個體是優雅退出還是被迫強制終止。若常駐程式在就緒訊號之前就放棄啟動，則直接跳過請求與期限，立即對程序群組送出 `SIGKILL`。
+- **遭強制終止的節點會遺留什麼**：`SIGKILL` 不會執行任何鉤子，abort、OOM killer 或斷電亦然。作業系統只會關閉程序的檔案、socket 與檔案鎖定，其餘項目皆不會自動清理：致動器會維持通電，不屬於任何執行個體的資料存放區鍵值也會一直留存到常駐程式重新啟動（因為資料存放區位於常駐程式記憶體中）。透過 [`store_exclusive`](/zh-hant/advanced_guides/datastore/#store_exclusive) 持有的鍵值，會在程序結束時由常駐程式自動移除。因此請讓獨佔性隨程序結束而自動解除：針對硬體裝置使用檔案鎖定（同時能排除 Peppy 以外的程序），針對同一時間只允許一個 Peppy 執行個體操作的資源則使用 `store_exclusive`。把鉤子留給只有節點本身能做的工作，例如將致動器歸位。
+- **第二次訊號**：當由訊號觸發的關閉正在進行中時，再次送出 `SIGINT`/`SIGTERM` 會讓節點略過剩餘清理並立刻以慣例結束碼 `128 + signo`（130 或 143）結束。連按兩次 `Ctrl+C` 一律有效。
+
+## 節點絕不需要自行處理的項目 [#what-a-node-never-needs]
+
+整個生命週期皆由執行階段負責，因此節點程式碼不應包含以下任何一項；每一項不是與執行階段重複，就是會破壞其保證：
+
+- **訊號處理常式**：`SIGINT`/`SIGTERM` 已由系統轉導至取消權杖。
+- **在背景任務中做清理**：監看取消權杖的任務會與[關閉順序](#the-shutdown-sequence)第 3 步的任務清理發生競態，無法保證在權杖觸發後還會被排程執行；只有 `on_shutdown` 鉤子才會被確實等待。
+- **在清理後呼叫 `std::process::exit` / `sys.exit`**：鉤子結束後 `run()` 會自動返回並讓程序正常退出；明確呼叫 exit 會跳過剩餘的收尾步驟。若要從節點內部主動停止，請取消權杖並返回。以這種方式乾淨結束時，常駐程式會將執行個體標記為終止狀態 `finished`；非零退出或崩潰則為 `failed`，除非重啟政策再次將其啟動（請參閱[執行個體健康狀態與生命週期](/zh-hant/guides/node_stack/#instance-health-and-lifecycle)）。

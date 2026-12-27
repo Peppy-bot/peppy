@@ -1,0 +1,160 @@
+---
+title: ROS 2 からの移行
+description: ROS 2 の用語、ツール、手順が Peppy でどのように対応するかの解説
+sidebar:
+  order: 4
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+[ROS 2](https://docs.ros.org/en/lyrical/About-ROS.html) はロボットアプリケーション向けのオープンソースなツールおよびライブラリフレームワークです。すでに ROS 2 に慣れている方に向けて、このページではおなじみの ROS 2 の概念が Peppy のどの概念に対応するかを整理し、11 の主要なワークフローで両者を比較します。
+
+ROS 2 へのリンクはすべて Lyrical Luth ディストリビューションを参照しています。
+
+## ROS 2 の用語と Peppy の用語 [#ros-2-terms-and-peppy-terms]
+
+| ROS 2 | Peppy |
+| --- | --- |
+| [Node](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html) | [ノード](/ja/reference/concepts/#node)（単一の実行コピーは[ノードインスタンス](/ja/reference/concepts/#node-instance)） |
+| [Topic](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html) | [トピック](/ja/advanced_guides/topics/) |
+| [Service](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Services.html) | [サービス](/ja/advanced_guides/services/) |
+| [Action](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Actions.html) | [アクション](/ja/advanced_guides/actions/) |
+| [インターフェースファイル](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/Working-with-interfaces/Interface-specifications.html)（`.msg`、`.srv`、`.action`） | `peppy.json5` 内または[コントラクト](/ja/advanced_guides/contract_implementation/)内の[メッセージ形式](/ja/reference/message_format/) |
+| [Quality of Service 設定](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.html) | トピック上の [`qos_profile`](/ja/advanced_guides/topics/#emitting-a-topic) |
+| [Parameter](https://docs.ros.org/en/lyrical/ROS-Framework/About-Parameters.html) | [パラメーター](/ja/guides/parameters/) |
+| [Package](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-is-a-ros-2-package)（`package.xml`） | [ノードディレクトリ](/ja/guides/first_node/#project-structure)（`peppy.json5`） |
+| [Workspace](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.html#background) | [リポジトリ](/ja/advanced_guides/repositories/)：ノード、ランチャー、コントラクトをインデックス化するローカルディレクトリまたは Git リポジトリ |
+| [Launch ファイル](https://docs.ros.org/en/lyrical/Developer-Tools/About-Launch.html) | [ランチャー](/ja/guides/launch_files/) |
+| [ROS グラフ](https://docs.ros.org/en/lyrical/ROS-Framework/How-ROS-Works.html#the-ros-graph) | [ノードスタック](/ja/reference/concepts/#node-stack) |
+| [`ros2` コマンド](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html) | `peppy` コマンド |
+| `ros2 run` | [`peppy node run`](/ja/guides/node_stack/#starting-your-node) |
+| `ros2 launch` | [`peppy stack launch`](/ja/guides/launch_files/#launching-from-a-repository) |
+| `ros2 node list` | [`peppy stack list`](/ja/guides/node_stack/#checking-node-status) |
+| `ros2 node info` | [`peppy node info`](/ja/guides/node_stack/#inspecting-a-node-with-peppy-node-info) |
+| `ros2 topic echo` | [`peppy node echo`](/ja/guides/node_stack/#calling-a-running-instance) |
+| `ros2 topic hz`、`ros2 topic delay` | [`peppy stack topics`](/ja/advanced_guides/stack_topics/)：常時計測されるすべてのトピックのレート、欠損、配信遅延を一括表示 |
+| `colcon build` | [`peppy node build`](/ja/guides/node_stack/#building-hello_world) |
+
+## グラフ [#the-graph]
+
+**ROS 2：** ノードは実行時にコード内でパブリッシャーとサブスクリプションを作成します（例：[Writing a simple publisher and subscriber (Python)](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Writing-A-Simple-Py-Publisher-And-Subscriber.html#write-the-publisher-node) の `create_publisher`）。起動後、[Discovery](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#discovery) がノード同士を動的に接続します。稼働中のグラフは [ROS 2 Daemon](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html#ros-2-daemon-background-discovery-service) のキャッシュの補助を受けながら、`ros2 node list` や `rqt_graph` で確認します（[Understanding ROS 2 Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/topics/Understanding-ROS2-Topics/Understanding-ROS2-Topics.html) を参照）。
+
+**Peppy：** 各マシンのデーモンは[ノードスタック](/ja/reference/concepts/#node-stack)を管理します。これは実行時コードではなく `peppy.json5` の `depends_on.nodes` 宣言から構築される有向非巡回グラフ（DAG）です。辺はノードを追加した時点で、インスタンスを起動する前に検証されます。`peppy stack list` は各デーモンのノード、インスタンスバインディング、依存関係を表示します（`--json` を付けると JSON 出力）。[コントラクト](#contracts)依存関係は静的なグラフの辺を追加せず、`peppy stack list` では明示的なインスタンスバインディングとして表示されます。
+
+## インターフェースと起動前のエラー検出 [#interfaces-and-errors-before-the-start]
+
+**ROS 2：** `.msg`、`.srv`、`.action` ファイルはメッセージ型のみを定義し（[Interface specifications](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/Working-with-interfaces/Interface-specifications.html) を参照）、`CMakeLists.txt` と `package.xml` を通じてビルドします（[Custom ROS 2 interfaces](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html)）。トピック名はノードのコード内に文字列として記述されます。トピックにはパブリッシャーが 0 個でも存在できるため（[Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html#publish-subscribe)）、トピック名のスペルミスがあっても実行時にエラーにならず、メッセージが届かないまま静かに失敗します。
+
+**Peppy：** `peppy.json5` がノードの識別情報、インターフェース、パラメーター、ビルド／実行コマンドの唯一の信頼できる情報源です（[ノード](/ja/reference/concepts/#node)）。`peppy node sync` はすべてのインターフェースに対して型付きの Rust または Python モジュールを生成する（[メッセージのパブリッシュ](/ja/advanced_guides/topics/#publishing-messages)）ため、ノードのコードに生のトピック名文字列を記述する必要はありません。コンシューマーは `depends_on` で接続元を宣言し、Peppy はインスタンスを起動する前に、すべての依存先が存在し必要なインターフェースを公開していることを検証します（[依存関係の仕組み](/ja/reference/concepts/#how-dependencies-work)）。
+
+## 単一ノードの実行とテスト [#running-and-testing-one-node-alone]
+
+**ROS 2：** `ros2 run` は 1 つ以上のノードを含む実行ファイルを起動し（[Node management](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#node-management)）、`--prefix 'gdb -ex run --args'` を使ってデバッグできます（[Getting Backtraces in ROS 2](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Getting-Backtraces-in-ROS-2.html)）。統合テストには `launch_testing` を使用し（[Integration testing](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Testing/Integration.html)）、モック用のパブリッシャー／サブスクライバーノードを手書きして `WaitForTopics` のようなヘルパーで同期します。
+
+**Peppy：** スタンドアロンモードでは、稼働中のスタックと通信したまま、任意の IDE やデバッガーの下で `cargo run` や `uv run <node>` を使ってノードを直接実行できます（[ノードのデバッグ](/ja/guides/standalone_node/#debugging-a-node)）。
+
+自動テストでは、`peppy node sync` がすべての依存先に対する型付きモックとインプロセスのテストハーネスを生成します（[sync が生成するもの](/ja/advanced_guides/testing/#what-sync-generates)）。`-r` を指定すると、スタックへ追加せずにリポジトリから依存関係を解決できます（[リポジトリに対する同期](/ja/advanced_guides/repositories/#syncing-against-repositories)）。テストはデーモンも外部バイナリも sleep も使わずに実行でき、起動は決定的な準備完了バリアで同期されます（[最初のテスト](/ja/advanced_guides/testing/#a-first-test)）。
+
+## ビルドツール [#build-tools]
+
+**ROS 2：** CMake パッケージと setuptools パッケージをまたいで独自のビルドシステム（`ament`）とワークスペースツール（`colcon`）を使用します（[Creating a package](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-is-a-ros-2-package)、[Colcon tutorial](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Colcon-Tutorial.html#build-the-workspace)）。`colcon build` でワークスペースをビルドし、`source install/local_setup.bash` を実行してから `ros2 run` でノードを起動します。
+
+**Peppy：** 独自のビルドシステムはありません。ノードは各言語の標準プロジェクト（Rust なら `cargo`、Python なら `uv`、または生成された `.peppy/libs/peppygen` と `peppylib` のパスを追加すれば `pip`、`poetry`、`pixi` など任意のツール）として構成します。`peppy.json5` で `build_cmd` と `run_cmd` を指定します（[実行](/ja/reference/concepts/#execution)）。`peppy node build` が `build_cmd` を実行して成果物をキャッシュし、`peppy node run` が `run_cmd` を実行します。[コンテナノード](/ja/advanced_guides/containers/)では `build_cmd` の代わりに Apptainer 定義ファイルを使ってビルドします。
+
+## 複数マシンでの構成 [#several-machines]
+
+**ROS 2：** 同じネットワーク上で同じ `ROS_DOMAIN_ID` を持つノード同士は自動的に互いを検出します（[Discovery](https://docs.ros.org/en/lyrical/ROS-Framework/About-Nodes.html#discovery)）。ただし、ROS 2 の Launch ファイルは ROS 1 の `machine` タグに対応していない（[Migrating Launch Files](https://docs.ros.org/en/lyrical/Migration-and-Upgrades/Migrating-from-ROS1/Migrating-Launch-Files.html#machine)）ため、各マシンで個別に Launch ファイルを起動する必要があります（[Security on Two](https://docs.ros.org/en/lyrical/Developer-Tools/Launch/Security/Security-on-Two.html#launch-the-nodes)）。
+
+**Peppy：** ランチャーにはホスト名ではなく論理的なマシンプレースホルダー（`core_nodes`）を宣言します（[コアノードリンク](/ja/advanced_guides/federation/#core-node-links)）。各マシンで一度 `peppy platform login` を実行して同じプロジェクトに登録し（[サインイン](/ja/advanced_guides/platform/#signing-in)）、分散スタック全体を 1 つのコマンドで起動します。
+
+```sh
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+`--local` を指定すれば、ファイルを編集せずに同じマルチマシンランチャーを 1 台のワークステーション上で実行できます（[2 台目のマシンなしでの開発](/ja/advanced_guides/federation/#developing-without-a-second-machine)）。また、自前の Honez ルーターを使って Peppy プラットフォームなしでフェデレーションを構成することもできます（[Peppy プラットフォーム外でのフェデレーション](/ja/advanced_guides/platform/#federation-outside-the-peppy-platform)）。
+
+## コントラクト [#contracts]
+
+**ROS 2：** トピックは匿名であり、トピック名とメッセージ型が一致するパブリッシャーとサブスクライバーは自動的に接続されます（[Topics](https://docs.ros.org/en/lyrical/ROS-Framework/interfaces/About-Topics.html#anonymous)）。そのため、規約ベースでパブリッシャーを差し替えることができます。インターフェースファイルが定義するのはメッセージ型のみで、トピック名・サービス名・アクション名は定義しません。
+
+**Peppy：** [コントラクト](/ja/advanced_guides/contract_implementation/#1-the-contract-document)は、名前付きのトピック、サービス、アクションを `name:tag` の下にまとめた独立したドキュメントです。プロデューサーは `manifest.implements` を明示的に宣言してすべてのメンバーを実装し（[プロデューサー](/ja/advanced_guides/contract_implementation/#2-a-producer-that-implements-the-contract)）、コンシューマーは `depends_on.contracts` を宣言します（[コンシューマー](/ja/advanced_guides/contract_implementation/#3-a-consumer-that-depends-on-the-contract)）。ランチャーが特定の実装インスタンスをコンシューマーのスロットに接続し、コントラクトを実装していないインスタンスは起動前に Peppy が拒否します。抽象化が不要な場合は、直接のノード依存関係（`depends_on.nodes`）も引き続き使用できます。
+
+## 1 つのランチャーでシミュレーションと実機を切り替える [#simulation-and-real-hardware-with-one-launcher]
+
+**ROS 2：** Launch ファイルでは、Launch 引数（`DeclareLaunchArgument` / `<arg>`）と条件チェック（`IfCondition` / `if`）を組み合わせてシミュレーション（[Simulation](https://docs.ros.org/en/lyrical/Capabilities/About-Simulation.html)）と実機を切り替えます（[Using substitutions](https://docs.ros.org/en/lyrical/Developer-Tools/Launch/Using-Substitutions.html)）。
+
+**Peppy：** ランチャーでは**コンポーネント軸**（`mujoco`、`isaac_sim`、`real` のような差し替え可能な選択肢を持つ名前付きスロット）を宣言します（[起動時のパーツ切り替え](/ja/guides/launch_files/#swapping-parts-at-launch-time)）。各軸は `provides`（すべての選択肢が定義するインスタンス ID）を宣言するため、構成を切り替えてもリンクの整合性が保たれます。[クイックスタート](/ja/quickstart/#step-2-launch-the-simulated-robot)のように、起動時に `--with <option>` で選択肢を指定します：`peppy stack launch openarm_simulation --with mujoco`。
+
+## MCP [#mcp]
+
+**ROS 2：** 組み込みの [Model Context Protocol (MCP)](https://modelcontextprotocol.io) サーバーは付属していません（[CLI tools](https://docs.ros.org/en/lyrical/Developer-Tools/Introspection-and-analysis/About-Command-Line-Tools.html#usage)、[Related projects](https://docs.ros.org/en/lyrical/Integrations-and-related/Related-Projects.html)）。サードパーティ製のブリッジを別途組み込む必要があります。
+
+**Peppy：** `peppy` バイナリに MCP サーバーが内蔵されています。[エクスポージャードキュメント](/ja/advanced_guides/mcp/)が厳格な許可リストとして機能し、コントラクトメンバーを MCP のプリミティブ（トピックをリソース、サービスをツール、アクションをアクション連動ツールまたは MCP タスク）にマッピングします（[エクスポージャーが公開するもの](/ja/advanced_guides/mcp/#what-an-exposure-publishes)）。エクスポージャーをランチャーに追加すると、デーモンが自動的に公開します（[デプロイ](/ja/advanced_guides/mcp/#deploy-it)）。エクスポージャーに記載されていないものはすべて非公開のままです。
+
+## 別チームが作成したロボットスタックの初回実行 [#the-first-run-of-a-robot-stack-that-another-team-made]
+
+**ROS 2：4 つのツール（`git`、`rosdep`、`colcon`、`ros2`）を使った 7 ステップ。** 手順は [Creating a workspace](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.html#tasks) と [Launching multiple nodes](https://docs.ros.org/en/lyrical/ROS-Framework/nodes/Working-with-nodes/Launching-Multiple-Nodes/Launching-Multiple-Nodes.html) に沿ったものです。
+
+<Steps>
+1. ROS 2、`colcon`、`git`、`rosdep` をインストールします（[Installation](https://docs.ros.org/en/lyrical/Get-Started/Installation.html)）。
+2. ROS 2 環境を読み込みます：`source /opt/ros/<distro>/setup.bash`。
+3. ワークスペースを作成し、ソースをクローンします：`mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src && git clone <repository>`。
+4. パッケージの依存関係をインストールします：`rosdep install -i --from-path src --rosdistro <distro> -y`。
+5. ワークスペースをビルドします：`colcon build`。
+6. 新しいターミナルを開き、再度 ROS 2 環境を読み込んでから `source install/local_setup.bash` を実行します。
+7. スタックを起動します：`ros2 launch <package> <launch file>`。
+</Steps>
+
+**Peppy：1 つのツール（`peppy`）を使った 2 ステップ。** デフォルトリポジトリ内のランチャーの場合（[クイックスタート](/ja/quickstart/)）：
+
+<Steps>
+1. Peppy をインストールします：`curl -fsSL https://peppy.bot/install.sh | sh`。これにより CLI がインストールされ、デーモンが登録され、デフォルトリポジトリがインデックス化されます（[インストール](/ja/guides/installation/)）。
+2. 名前を指定して起動します：`peppy stack launch <launcher>`（[リポジトリからの起動](/ja/guides/launch_files/#launching-from-a-repository)）。Peppy がすべてのノードを取得・ビルドし、依存順に起動します。
+</Steps>
+
+サードパーティの Git リポジトリ（コミット済みの `peppy_repository.json5` を含むもの）を使う場合は、最初に一度だけ `peppy repo add <repository>` と `peppy repo refresh` で登録します（[リポジトリの追加](/ja/advanced_guides/repositories/#add-a-repository)）。非コンテナノードを実行する場合は、ホストにそれぞれのビルドツール（`uv`、`cargo` など）がインストールされている必要があります。
+
+## 2 つのノード間に新しいメッセージを追加する [#a-new-message-between-two-nodes]
+
+**ROS 2：5 ステップ**（[Creating custom msg and srv files](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html#tasks)）：
+
+<Steps>
+1. `ament_cmake` インターフェースパッケージの `msg/` ディレクトリ内に `.msg` ファイルを追加します。
+2. `CMakeLists.txt` に `find_package(rosidl_default_generators REQUIRED)` と `rosidl_generate_interfaces(...)` を追加します。
+3. `package.xml` に `rosidl_default_generators`、`rosidl_default_runtime`、`rosidl_interface_packages` のエントリを追加します。
+4. `colcon build --packages-select <interface_pkg>` でビルドします。
+5. 新しいターミナルで `source install/setup.bash` を実行します。
+</Steps>
+
+その後、各コンシューマーの `package.xml` にインターフェースパッケージを追加して再ビルドします（[Test the new interfaces](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Custom-ROS2-Interfaces.html#test-the-new-interfaces)）。
+
+**Peppy：2 ステップ**（[最初のノードを書く](/ja/guides/first_node/#writing-your-first-node)）：
+
+<Steps>
+1. プロデューサーの `peppy.json5` の `interfaces.topics.emits` にトピックとその `message_format` を宣言します。
+2. ノードディレクトリで `peppy node sync` を実行し、型付きコードを生成します。
+</Steps>
+
+コンシューマー側では、`depends_on.nodes` にプロデューサーを追加し、`interfaces.topics.consumes` にトピックを追加したうえで `peppy node sync`（リポジトリから読み込む場合は `peppy node sync -r`）を実行します（[トピックの利用](/ja/advanced_guides/topics/#consuming-a-topic)）。
+
+## Python ノードのビルド、実行、テストに使うツール [#the-tools-that-build-run-and-test-one-node-in-python]
+
+**ROS 2：`ament` と `colcon`。** ワークスペース内に `package.xml`、`setup.py`、`setup.cfg`、`resource/` マーカーファイル、およびパッケージディレクトリが必要です（[What makes up a ROS 2 package?](https://docs.ros.org/en/lyrical/ROS-Framework/client-libraries/Working-with-Client-Libraries/Creating-Your-First-ROS2-Package.html#what-makes-up-a-ros-2-package)）：
+
+<Steps>
+1. **ビルド**：ワークスペースルートから `colcon build` を実行します。
+2. **実行**：ROS 2 環境を読み込み、`source install/local_setup.bash` を実行してから `ros2 run <package> <node>` を実行します。
+3. **テスト**：`colcon test` を実行します（[Python testing](https://docs.ros.org/en/lyrical/Developer-Tools/Debugging/Testing/Python.html)）。
+</Steps>
+
+**Peppy：標準の Python ツール。** `peppy node init --toolchain uv` は `peppy.json5` 付きの通常の `uv` プロジェクトを作成し、`peppy node sync` がローカルバインディングを生成します（[プロジェクト構成](/ja/guides/first_node/#project-structure)）。すべての操作をノードディレクトリから実行します。
+
+<Steps>
+1. **ビルド**：`uv sync --no-editable`（`peppy.json5` に記述されたものと同じコマンド）。
+2. **スタンドアロン実行**：`uv run <node>`（[ノードのデバッグ](/ja/guides/standalone_node/#debugging-a-node)）。
+3. **テスト**：`uv run --group dev pytest`（[最初のテスト](/ja/advanced_guides/testing/#a-first-test)）。
+</Steps>
+
+Rust ノードも同じパターンで、`cargo build --release`、`cargo run`、`cargo test` を使用します。スタック内で実行する場合は、`peppy node build` と `peppy node run` が `peppy.json5` で宣言されたコマンドを呼び出します。

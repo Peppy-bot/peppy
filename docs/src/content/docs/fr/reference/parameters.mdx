@@ -1,0 +1,174 @@
+---
+title: Paramètres
+description: Référence de la syntaxe du schéma des paramètres de nœud déclarés dans peppy.json5
+sidebar:
+  order: 3
+---
+
+Le bloc `parameters` à l'intérieur de `execution` déclare le schéma des arguments qu'un nœud accepte à l'exécution. Chaque entrée associe un nom de paramètre à une déclaration typée.
+
+```json5
+execution: {
+  language: "rust",
+  parameters: {
+    name: "string",
+    fps:  "u16"
+  }
+}
+```
+
+Pour une présentation pas à pas, consultez le [guide des paramètres de nœud](/fr/guides/parameters/). Cette page constitue la référence de la syntaxe du schéma.
+
+---
+
+## Types primitifs [#primitive-types]
+
+Chaque paramètre feuille déclare un type primitif. La forme abrégée est un jeton de type nu :
+
+```json5
+parameters: {
+  fps: "u16"
+}
+```
+
+Les jetons de type disponibles (ainsi que leurs correspondances par langage) sont documentés dans [Format de message → Types primitifs](/fr/reference/message_format/#primitive-types). Notez que `bytes` et `time` ne peuvent pas avoir de `$default` (voir [Valeurs par défaut](#default-values) ci-dessous).
+
+---
+
+## Primitif sous forme longue [#long-form-primitive]
+
+La forme longue est un objet contenant `$type` et éventuellement `$default` :
+
+```json5
+parameters: {
+  fps: { $type: "u16", $default: 30 }
+}
+```
+
+| Champ      | Requis | Description                                                      |
+|------------|--------|------------------------------------------------------------------|
+| `$type`    | Oui    | Un jeton de type primitif (même ensemble que pour les formats de message) |
+| `$default` | Non    | Valeur utilisée lorsque le moteur d'exécution omet ce paramètre  |
+
+La forme abrégée `"u16"` est équivalente à `{ $type: "u16" }` sans valeur par défaut.
+
+---
+
+## Valeurs par défaut [#default-values]
+
+Un paramètre primitif peut déclarer un `$default` que le moteur d'exécution utilise lorsque le lanceur omet la valeur.
+
+```json5
+parameters: {
+  device: {
+    path: { $type: "string", $default: "/dev/video0" },
+    serial: "string"   // still required (varies per unit)
+  },
+  frame_rate: { $type: "u16", $default: 30 }
+}
+```
+
+### Validation à l'analyse [#parse-time-validation]
+
+`$default` est vérifié en type et en plage de valeurs dès le chargement de `peppy.json5`, de sorte que les fautes de frappe et les valeurs hors plage apparaissent immédiatement plutôt qu'à l'exécution :
+
+| Déclaration                                  | Résultat                                                             |
+|----------------------------------------------|----------------------------------------------------------------------|
+| `{ $type: "u8", $default: 300 }`             | Rejeté : `300` est hors de la plage `u8` `[0, 255]`                  |
+| `{ $type: "u16", $default: "thirty" }`       | Rejeté : une chaîne n'est pas assignable à `u16`                     |
+| `{ $type: "u32", $default: -1 }`             | Rejeté : valeur négative pour un type non signé                      |
+| `{ width: "u16", $default: 5 }`              | Rejeté : `$default` n'est pas autorisé sur un groupe de paramètres   |
+| `{ $type: "string", $optional: true }`       | Rejeté : `$optional` est réservé aux formats de message, pas aux paramètres |
+| `{ $type: "bytes", $default: ... }`          | Rejeté : `$default` n'est pas pris en charge pour `bytes`/`time`     |
+
+### Remplissage des groupes [#group-fill-in]
+
+`$default` n'est autorisé que sur les primitifs. Si chaque feuille accessible depuis un groupe dispose d'une valeur par défaut, le groupe lui-même peut être omis à l'exécution et l'ensemble du sous-arbre est rempli automatiquement. Il en va de même pour les groupes partiellement renseignés : tout enfant manquant dont la spécification déclare un `$default` est complété, tandis que les enfants sans valeur par défaut produisent toujours une erreur `MissingParameters` nommant le chemin exact de la feuille (par exemple `device.serial`).
+
+Par exemple, avec ce schéma :
+
+```json5
+parameters: {
+  device: {
+    path:   { $type: "string", $default: "/dev/video0" },
+    serial: "string"
+  },
+  video: {
+    frame_rate: { $type: "u16", $default: 30 },
+    encoding:   "string"
+  }
+}
+```
+
+Un lanceur qui ne fournit que les champs requis :
+
+```json5
+arguments: {
+  device: { serial: "0001A2B3" },
+  video:  { encoding: "yuyv" }
+}
+```
+
+Parvient au nœud démarré sous la forme d'un ensemble complet d'arguments avec les valeurs par défaut remplies :
+
+```json5
+{
+  device: { path: "/dev/video0", serial: "0001A2B3" },
+  video:  { frame_rate: 30, encoding: "yuyv" }
+}
+```
+
+:::note
+`$default` est réservé aux **paramètres de nœud**. Le modificateur `$optional`, d'apparence similaire, s'applique aux [formats de message d'interface](/fr/reference/message_format/#optional-modifier) et n'est **pas** valide sur les paramètres : ce sont deux concepts différents.
+:::
+
+---
+
+## Groupes [#groups]
+
+Imbriquez des paramètres en écrivant un objet nu :
+
+```json5
+parameters: {
+  video: {
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+Les groupes peuvent aussi s'écrire avec un `$type: "object"` explicite, ce qui est équivalent :
+
+```json5
+parameters: {
+  video: {
+    $type: "object",
+    width:  "u16",
+    height: "u16"
+  }
+}
+```
+
+Les deux formes génèrent la même structure imbriquée (`struct`) en Rust et la même `dataclass` en Python. Les groupes peuvent être imbriqués à une profondeur arbitraire, et chaque feuille qu'ils contiennent est accessible par un chemin séparé par des points (par exemple `video.width`).
+
+À l'exécution, `peppy node run` accepte ces chemins pointés comme arguments finaux et reconstruit la structure imbriquée : `peppy node run cam:v1 video.width=1280` renseigne `video.width` dans le groupe `video`. Une feuille de type chaîne peut également être référencée depuis le champ `mount_paths` d'un conteneur avec `${parameters:<path>}` ; voir [Utiliser des paramètres dans les chemins de montage](/fr/advanced_guides/containers/#using-parameters-in-mount-paths).
+
+---
+
+## Tableaux [#arrays]
+
+Un paramètre peut déclarer un tableau d'éléments :
+
+```json5
+parameters: {
+  flags: { $type: "array", $items: "string" }
+}
+```
+
+| Champ      | Requis | Description                                                     |
+|------------|--------|-----------------------------------------------------------------|
+| `$type`    | Oui    | Doit être `"array"`                                             |
+| `$items`   | Oui    | Un type primitif ou un schéma imbriqué pour chaque élément      |
+| `$length`  | Non    | Nombre fixe d'éléments ; à omettre pour un tableau de longueur variable |
+
+Les tableaux ne peuvent pas avoir de `$default`. Le schéma ci-dessus passe l'analyse syntaxique, mais la génération d'interfaces rejette les paramètres de type tableau aussi bien en Rust qu'en Python, de sorte que `peppy node sync` et `peppy node add` échouent sur un nœud qui en déclare un : un schéma de paramètres utilisable se construit à partir de primitifs et de groupes.

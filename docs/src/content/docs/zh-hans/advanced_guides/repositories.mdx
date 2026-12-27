@@ -1,0 +1,564 @@
+---
+title: 仓库管理
+description: 管理 Peppy 发现节点、启动器、契约、配对和 MCP 暴露配置的来源仓库
+sidebar:
+  order: 10
+---
+
+仓库告诉 Peppy 应从何处发现节点、启动器、契约、配对以及 MCP 暴露配置。每个仓库都通过根目录中已提交的 [`peppy_repository.json5`](#the-repository-index) 声明自身发布的内容；`peppy repo refresh` 会从每个已配置的仓库读取该索引并缓存结果。该索引文件由 [`peppy repo index`](#index-a-repository) 生成，它会遍历目录树并记录以下五类资源：
+
+- **节点（Nodes）**：按内容识别，任何正文声明了 `peppy_schema: "node/v1"` 的 `.json5` 文件均视为节点配置（不限文件名），以其清单中声明的 `name:tag` 作为键。
+- **启动器（Launchers）**：按内容识别，任何正文声明了 `peppy_schema: "launcher/v1"` 的 `.json5` 文件均视为启动器（不限文件名），以文件名主干作为键（例如 `openarm01_sim_teleop.json5` 对应名为 `openarm01_sim_teleop` 的启动器）。
+- **契约（Contracts）**：按内容识别，任何正文声明了 `peppy_schema: "contract/v1"` 的 `.json5` 文件均视为契约（不限文件名）。契约是可复用的主题、服务与动作声明，以其清单中声明的 `name:tag` 作为键；节点在 `manifest.implements` 中按 `name:tag` 声明实现对应契约。
+- **配对（Pairings）**：按内容识别，任何正文声明了 `peppy_schema: "pairing/v1"` 的 `.json5` 文件均视为配对（不限文件名）。配对是面向两个角色、仅包含主题的契约，供两个节点实例建立 1:1 配对，以其清单中声明的 `name:tag` 作为键；参见[配对](/zh-hans/advanced_guides/pairing/)。
+- **MCP 暴露（MCP exposures）**：按内容识别，任何正文声明了 `peppy_schema: "mcp_exposure/v1"` 的 `.json5` 文件均视为 MCP 暴露文档（不限文件名），以其清单中声明的 `name:tag` 作为键。暴露文档从契约中挑选成员，并赋予稳定的公开名称、面向 MCP 的描述与运行策略；启动器按 `name:tag` 列出暴露文档，由 `peppy` 内置的服务器对外提供服务，[`peppy repo index --check --validate-mcp-exposures`](#check-the-exposures-a-repository-publishes) 则会逐一对照其引用的契约和守护进程接口完成校验。参见[MCP 暴露](/zh-hans/advanced_guides/mcp/)。
+
+开箱即用时默认配置了五个仓库：
+
+- **`nodes-hub`**（`https://github.com/Peppy-bot/nodes-hub.git`，`ref: "@{peppy-release}"`，id `1000`）：精选的开箱即用节点集合。
+- **`launchers-hub`**（`https://github.com/Peppy-bot/launchers-hub.git`，`ref: "@{peppy-release}"`，id `1001`）：用于编排各个 hub 节点的社区启动文件。
+- **`contracts-hub`**（`https://github.com/Peppy-bot/contracts-hub.git`，`ref: "@{peppy-release}"`，id `1002`）：共享契约定义，供节点在 `manifest.implements` 中按 `name:tag` 声明实现。
+- **`mcp-hub`**（`https://github.com/Peppy-bot/mcp-hub.git`，`ref: "@{peppy-release}"`，id `1003`）：[MCP 暴露](/zh-hans/advanced_guides/mcp/)文档集合，供启动器按 `name:tag` 列出并由 `peppy` 内置服务器对外提供。
+- **`pairings-hub`**（`https://github.com/Peppy-bot/pairings-hub.git`，`ref: "@{peppy-release}"`，id `1004`）：共享配对定义，供节点在 `depends_on.pairings` 中按 `name:tag` 扮演角色；参见[配对](/zh-hans/advanced_guides/pairing/)。
+
+Peppy 的发行版构建在每个默认 hub 中都会读取 `peppy-release/<its version>` 标签：例如 Peppy `v0.32.0` 读取 `peppy-release/v0.32.0`。每次 Peppy 发布在打标签前都会将该版本与对应 hub 提交联合测试，且这些标签不可移动或删除。因此默认 hub 的内容只会在你安装其他 Peppy 版本时发生变化。不带发行版本号的 Peppy 构建则会读取各 hub 的 `main` 分支。
+
+Peppy 在首次创建 `repositories.json5` 时会写入上述条目。此后无论是守护进程启动还是运行 `peppy repo init`，都不会修改文件中已有的条目，因此若某个默认 hub 条目配置了其他 `ref`，就会继续读取该 ref。如需改回读取随当前 Peppy 版本发布的 hub 内容，请将其 `ref` 改为 `"@{peppy-release}"`，或者删除 `~/.peppy/conf/repositories.json5` 后运行 [`peppy repo init`](#initialize-the-defaults) 重新写入默认条目，再执行 `peppy repo refresh`。
+
+当多个仓库提供相同的 `name:tag` 时，`id` 决定优先级（数值越小优先级越高），因此默认仓库按上述 ID 顺序解析。
+
+如需让 Peppy 发现你在本地创建的节点，请先运行 `peppy repo add /path/to/my/nodes` 添加本地目录，再依次运行 `peppy repo index /path/to/my/nodes` 和 `peppy repo refresh`。仓库通过已提交的索引发布内容，因此必须完成这三步，本地节点才会被解析到。
+
+## 配置文件 [#configuration-files]
+
+仓库配置存放在 `~/.peppy/conf/`，由 `peppy repo refresh` 构建的索引缓存写入 `~/.peppy/cache/`：
+
+| 文件 | 用途 |
+|------|---------|
+| `conf/repositories.json5` | 需要扫描的仓库列表 |
+| `conf/excluded_repositories.json5` | 需要跳过的仓库（或子目录） |
+| `cache/nodes.json5` | 跨仓库发现的节点索引，包含各节点清单声明的契约与配对链接以及节点描述 |
+| `cache/launchers.json5` | 跨仓库发现的启动文件索引，包含各启动器的描述 |
+| `cache/contracts.json5` | 跨仓库发现的契约定义索引，包含契约、成员及字段的描述 |
+| `cache/pairings.json5` | 跨仓库发现的配对定义索引，包含配对、主题及字段的描述 |
+| `cache/mcp_exposures.json5` | 跨仓库发现的 MCP 暴露文档索引 |
+| `cache/repo_status.json5` | 各仓库的读取状态：最近一次成功读取的时间，以及最近一次读取失败的原因 |
+
+`conf/` 下的两个文件均为 JSON5 数组。每个条目包含 `id`（若省略则自动分配）、`type` 以及源类型专属字段：
+
+```json5
+// repositories.json5
+[
+  { id: 1, type: "fs",  path: "/home/user" },
+  { id: 2, type: "git", url: "https://github.com/Peppy-bot/nodes-hub.git", ref: "@{peppy-release}" },
+  { id: 3, type: "git", url: "https://github.com/org/robot-nodes.git", ref: "feature/gripper" },
+  { id: 4, type: "oci", url: "oci://ghcr.io/acme/peppy-nodes" },
+]
+```
+
+### 源类型 [#source-types]
+
+| 类型 | 字段 | 说明 |
+|------|--------|-------------|
+| `fs` | `path` | 本地目录，通过其已提交的 [`peppy_repository.json5`](#the-repository-index) 读取。 |
+| `git` | `url`、`ref`（可选） | Git 仓库。Peppy 只拉取 `ref` 指定的单个提交（不含历史）并读取其中已提交的索引。可用 `ref` 固定分支、标签或提交，或写为 `@{peppy-release}` 以读取随当前 Peppy 版本发布的 hub 内容（见下文）。`url` 支持 HTTPS 或 SSH URL（参见[通过 SSH 访问私有 Git 仓库](#private-git-repositories-over-ssh)）。 |
+| `oci` | `url` | 容器注册表中的 OCI 仓库（`oci://<registry host>/<repository path>`），存放容器节点的预构建 `.sif` 镜像。Peppy 会直接拉取镜像而不再从源码构建。它只保存节点，没有 `ref` 也没有索引（参见[OCI 仓库](#oci-repositories)）。 |
+
+仅支持以上三种源类型。任何其他 `type` 的条目都会在读取时以 `unreachable` 失败，并附带“unrecognized repository entry”详情。
+
+`ref: "@{peppy-release}"` 始终解析为标签，绝不解析为分支。在 Peppy 发行版构建中它读取对应版本的 `peppy-release/<version>` 标签；在不带发行版本号的构建中则读取 `main`。只有 Peppy-bot 的 hub 带有 `peppy-release/` 标签，因此对于其他组织的仓库，`ref` 应指定分支、标签或提交。Git 禁止任何分支或标签名包含 `@{`，因此不会有任何仓库引用与 `@{peppy-release}` 冲突；其他包含 `@{` 的 `ref` 值（例如 `main@{1}` 或 `@{upstream}`）会被拒绝，该条目读取失败并报告 `unreachable`。对于其他 `ref` 值，40 位十六进制字符串按提交哈希解析，其余值依次按原样引用名（例如 `refs/tags/v1`）、分支名、标签名查找，因此 `ref: "peppy-release/v0.31.2"` 可精确锁定该单个版本的 hub。若省略 `ref`，Peppy 会读取仓库 `HEAD` 指向的提交。
+
+`fs` 仓库是仅本机可读的本地路径，因此在联邦式启动中，从 `fs` 仓库解析出的部署必须将其全部实例放在本机守护进程上；如需把节点部署到其他机器，请改由 `git` 仓库提供（参见[联邦限制](/zh-hans/advanced_guides/federation/#limits)）。
+
+### 通过 SSH 访问私有 Git 仓库 [#private-git-repositories-over-ssh]
+
+`git` 仓库的 `url` 可以是 HTTPS 或 SSH，让你无需在 `repositories.json5` 中硬编码凭据即可访问私有仓库。传入 scp 风格的 `git@host:owner/repo.git` 或 `ssh://` URL 后，Peppy 会按 `ssh` 自身针对该主机的规则完成认证。它通过 `ssh -G` 读取 `~/.ssh/config` 为该 URL 的主机、用户和端口选定的配置，因此所有 `Host` 与 `Match` 块、`Include` 文件及系统默认配置都会像 `ssh` 一样生效：
+
+- 首先尝试使用该主机 `IdentityAgent` 所指定代理中的密钥，登录用户为 URL 中的用户（URL 未指定时为 `git`）。未配置 `IdentityAgent` 时使用 `SSH_AUTH_SOCK` 指向的代理；配置 `IdentityAgent none` 则不使用任何代理。
+- 接着按 `ssh` 的顺序依次尝试该主机的 `IdentityFile` 列表（仅当路径对应文件存在时提供）。若配置未指定，则使用 `ssh` 在 `~/.ssh` 下的默认密钥列表。
+- 在提供任何密钥前都会对照 `~/.ssh/known_hosts` 校验主机密钥，因此未录入该文件或密钥已变更的主机会被拒绝。
+
+认证被拒时，错误消息会列出已尝试的全部来源：代理套接字、存在的身份文件以及配置了但不存在的路径，方便一眼发现 `~/.ssh/config` 中的拼写错误。如果 `PATH` 中没有 `ssh`，Peppy 会使用 `SSH_AUTH_SOCK` 指向的代理以及 `~/.ssh` 下的默认身份文件 `id_ed25519`、`id_ecdsa` 和 `id_rsa`。
+
+守护进程在其整个生命周期内绑定单个 SSH 代理。启动时，它会将 `SSH_AUTH_SOCK` 指向 `~/.ssh/config` 为无特定主机配置的主机选定的代理（即 `Host *` 块，这也是 1Password、Secretive 和 gpg-agent 的标准接入方式），并在日志中记录所选代理。这样，即使守护进程是通过 `peppy service install` 在干净环境中启动，或者在 `SSH_AUTH_SOCK` 指向其他代理的 shell 中运行，也依然能够访问这些代理。如果某个主机的独立配置块指定了不同的代理，访问该主机时会被按名称拒绝；请为所有主机配置同一个 `IdentityAgent` 并重启守护进程。
+
+只要把远端接受的密钥加载到 `ssh` 使用的代理中，或在配置路径之一放置未加密的身份文件，[`peppy repo add`](#add-a-repository) 和 `peppy node add` 就都能通过 SSH 访问该仓库。
+
+### OCI 仓库 [#oci-repositories]
+
+`oci` 仓库存放由 [`peppy node publish`](/zh-hans/advanced_guides/publishing/) 推送的容器节点预构建 Apptainer `.sif` 镜像（每个节点、Peppy 版本和平台对应一份制品）。添加此类仓库后，其他机器可以直接下载立即可用的镜像，无需从源码构建：
+
+```sh
+peppy repo add oci://ghcr.io/acme/peppy-nodes --top
+peppy repo refresh
+```
+
+**URL 规则与认证：**
+
+- 格式：`oci://<registry host>/<repository path>`（小写主机名及可选端口；路径段仅允许小写字母、数字、`.`、`_`、`__` 或 `-`；不能包含凭据、查询参数或片段；不允许传 `--ref`）。
+- 凭据从 Apptainer 的认证文件读取（参见[注册表凭据](/zh-hans/advanced_guides/publishing/#registry-credentials)）；公开仓库无需凭据。
+- 本地注册表（`localhost`、`127.0.0.0/8`、`::1`）使用明文 HTTP，其余一律使用 HTTPS。
+- 只有 Peppy 发行版构建支持使用 `oci` 仓库。非发行版构建会拒绝使用 `oci://` URL 执行 `peppy repo add`，并在刷新时将已有的 `oci` 条目标记为 `unreachable`。
+
+**刷新机制：**
+
+`peppy repo refresh` 会列出仓库的所有标签，但只检查匹配当前 Peppy 发行版本的标签（例如 `.v0.32.0.linux-amd64` 和 `.v0.32.0.linux-arm64`）。如果存在匹配本机 Linux 架构（`linux/amd64` 或 `linux/arm64`，在 macOS 上同样按宿主机架构匹配）的制品，就会将该节点记录到索引中。
+
+出现以下情况时会跳过该节点（并输出一行说明）：
+- 不存在匹配本机平台的制品（从而允许 `id` 更高的源码仓库接替提供该节点）。
+- 该节点的某个标签不是有效的节点制品，或无法拉取其清单。
+- 两个标签声明了同一平台。
+- 其 `amd64` 与 `arm64` 制品构建自不同的源码摘要（防止跨架构栈混用不同版本代码）。
+
+如果注册表不可达或拒绝凭据，整个仓库的刷新会以 `unreachable` 失败。每个已记录节点的 `peppy.json5` 会按摘要缓存在 `~/.peppy/cache/oci_node_manifests/` 下，因此 `peppy repo search`、`peppy repo show`、`peppy stack resolve` 以及后续刷新都可直接读取本地缓存，无需再次查询注册表。
+
+**使用来自 OCI 的节点：**
+
+`peppy node add <name>:<tag>` 会按摘要拉取匹配本机平台的 `.sif` 镜像，在下载过程中校验字节完整性，并直接将节点标记为就绪状态，无需暂存或构建步骤。如果拉取失败，添加操作会立即失败（报告仓库、标签、摘要及原因），而不会静默回退到源码构建。在联邦式启动中，每台机器会各自拉取对应自身平台的制品。
+
+由于来自 OCI 的节点没有本地源码树：
+- `peppy node build` 和 `peppy node rebuild` 会拒绝它（如需从源码构建，请给 `git` 或 `fs` 仓库分配更低的 `id`）。
+- `peppy node publish` 会拒绝它，`peppy stack build --publish` 会将其报告为未发布。
+- 遵循标准的仓库优先级规则：为 `oci` 仓库分配更低 `id`（`--top`）以优先拉取预构建镜像，或为 `git`/`fs` 仓库分配更低 `id` 以优先从源码构建。
+
+## 命令 [#commands]
+
+### 初始化默认配置 [#initialize-the-defaults]
+
+```sh
+peppy repo init
+```
+
+将 `repositories.json5` 与内置默认模板同步。若文件尚不存在，则按模板原样创建；若已存在，则仅追加缺失的默认条目，不改动你现有的条目。升级 Peppy 后可使用此命令引入新增的默认仓库，且无需重启守护进程。该命令直接操作本地配置文件，不需要连接守护进程。
+
+### 列出仓库 [#list-repositories]
+
+```sh
+peppy repo list
+```
+
+按提供来源的仓库分组展示已索引的节点。每组标题显示仓库标签（`fs` 为路径，`git` 为 `url (ref: r)`），后跟节点数量与源类型，下面列出每个节点的名称、标签和路径。使用 `@{peppy-release}` 的 `git` 仓库还会标出当前 Peppy 实际读取的引用，例如 `https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)`。
+
+列表反映的是索引缓存而非文件系统，因此它展示的是启动时实际会被解析的内容。添加到本地仓库的新节点在运行 `peppy repo index <path>` 并随后运行 `peppy repo refresh` 之前不会出现，也只有在这之后才能启动。
+
+有一种常见标记：`(shadowed by <repository>)` 表示另一个 `id` 更低的仓库也提供了相同的 `name:tag`。解析结果会确定性地落到那个优先级更高的仓库；被遮蔽的条目仍会被记录并可供检查，但不会被选用。这是受支持的正常配置，并非错误。
+
+最近一次刷新失败的仓库会标记为 `[retained, last read <date>]`，并在下一行说明失败原因。它的条目保留自上一次成功发布的内容，因此引用它们的配置依然可以正常工作，日期则提示这些条目有多陈旧。
+
+### 搜索仓库 [#search-the-repositories]
+
+```sh
+peppy repo search [--text] <name-regex>[:<tag-regex>][@<sha256>]
+```
+
+检索所有已索引项目：节点、启动器、契约、配对和 MCP 暴露。查询的每个部分都是非锚定正则表达式，匹配方式与 `apt search` 类似：`camera` 可匹配 `rgb_camera`，`^rgb_camera$` 仅匹配精确名称，`cam(era)?:v[12]` 匹配任意组合。匹配默认区分大小写，在某段前加上 `(?i)` 可不区分大小写。省略标签部分时匹配所有标签。启动器没有标签，因此仅传名称可以搜到它们，而带标签模式时只有在标签正则能匹配空字符串时才命中启动器（`demo:.*` 会命中，`demo:v1` 不会）。由于 `:` 用作分隔符，不能写 `[[:digit:]]` 这类 POSIX 字符类，请改用 `[0-9]`。`@<sha256>` 会仅保留字节完全匹配该指纹的副本（无论位于哪个仓库），因此 `.*@<sha256>` 可以仅凭指纹反查文档。
+
+每个命中的标识都会列出其描述摘要及存放位置，按名称直接命中的结果排在前面，随后按名称排序：
+
+```text
+camera
+
+3 items match `camera`
+┌──────────────┬─────────────────────────┬────────────────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────┬──────────┐
+│ KIND         │ ITEM                    │ SUMMARY                                                                        │ REPOSITORY                                                                                          │ PATH                                 │ SHA256   │
+├──────────────┼─────────────────────────┼────────────────────────────────────────────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────┼──────────────────────────────────────┼──────────┤
+│ mcp exposure │ camera_and_recording:v1 │                                                                                │ https://github.com/Peppy-bot/mcp-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)       │ recording/camera_and_recording.json5 │ 583f9ac9 │
+│ contract     │ rgb_camera:v1           │ A color camera: its frames, the settings of its stream and its brightness.     │ https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) │ cameras/rgb_camera.json5             │ 4594da02 │
+│ node         │ sim_rgb_camera:v1       │ A color camera in the simulation. It needs a machine that runs the simulation. │ https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)     │ sim_rgb_camera/peppy.json5           │ 9f2c1a77 │
+└──────────────┴─────────────────────────┴────────────────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────┴──────────┘
+```
+
+`SUMMARY` 列展示每个文档[描述信息](/zh-hans/reference/concepts/#descriptions)的第一段。MCP 暴露文档没有描述，因此该单元格为空。`SHA256` 列展示每个文档指纹的前 8 位字符，与 [`peppy repo show`](#show-what-a-query-matches) 中的 `PIN` 列一致。`@<sha256>` 查询需要完整的 64 位指纹；`--json` 输出也会包含完整指纹。
+
+加上 `--text` 后，查询的名称部分还会不区分大小写地搜索描述文本：包括每个契约、配对、节点与启动器的描述段落，以及契约和配对中每个成员或主题及各个字段的描述。按名称命中的结果排在前面，仅按描述命中的排在后面。标签部分和 `@<sha256>` 依然照常过滤结果，MCP 暴露仅按名称匹配：
+
+```sh
+peppy repo search --text gripper   # `gripper` in a name, then in a description
+peppy repo search --text GPU       # the nodes and launchers whose descriptions name a GPU
+```
+
+搜索读取的是本机缓存，反映最近一次 `peppy repo refresh` 的结果，不需要守护进程（`--core-node` 无效）。查无结果属于正常返回而非报错：命令会明确说明，并在存在被排除仓库时提示所需项目可能位于被排除仓库中。`--json` 会以单个 JSON 文档输出相同信息，包含 `query`（解析后的 `raw`、`name`、`tag`、`sha256` 以及在使用 `--text` 时为 `true` 的 `text`）、`matches`（每项含 `kind`、`name`、`tag`、`by_name`、`exact`、`summary` 和 `published` 文档）以及 `excluded`。仅通过描述命中的条目 `by_name` 为 `false`，MCP 暴露的 `summary` 为 `null`。
+
+### 查看查询匹配详情 [#show-what-a-query-matches]
+
+```sh
+peppy repo show <name-regex>[:<tag-regex>][@<sha256>]
+```
+
+接受与 [`peppy repo search`](#search-the-repositories) 相同的查询语法，按搜索顺序输出每个命中标识的完整报告，类似 `apt show` 为每个指定软件包输出一条完整记录：例如 `peppy repo show '^rgb_camera$:^v1$'` 只报告这一份契约（锚点可排除 `sim_rgb_camera` 等名称，因为非锚定模式会匹配名称或标签的任意位置），而 `peppy repo show 'rgb_camera:v[12]'` 可以在一次运行中查清各版本仍有谁在使用。
+
+报告开头会列出该标识对应的每个文档的类型、仓库、路径和 sha256，其后紧跟文档的完整[描述信息](/zh-hans/reference/concepts/#descriptions)：先缩进展示各个段落，随后对于契约展示 `Members:`、对于配对展示 `Topics:`，每个成员占一行，格式为 `<kind> <name>: <description>`。契约与配对分属独立命名空间，因此同一标识若同时作为两者发布，会在同一份报告中分别展示。对于契约或配对，接下来按节点使用它的方式分节展示：实现它（`manifest.implements`）、消费它（`depends_on.contracts`）、在其中扮演角色（`depends_on.pairings`）或观察其某个角色（`depends_on.pairing_observers`）。各节像 `peppy repo list` 一样按仓库分组，每组为一张按槽位分行的表格，包含 `NODE`、`TAG`、`ROLE`（仅配对相关节）、`SLOT`（`link_id` 及其基数）、`PIN` 和 `PATH`（清单路径）。启动器和 MCP 暴露没有使用关系节：启动器只显示发布行与描述，MCP 暴露只显示发布行。当表格宽度超出终端宽度时，会优先压缩最宽的列（绝不小于表头宽度）并在边框内自动换行；通过管道输出时则永不折行。
+
+```text
+^rgb_camera$:^v1$
+  contract rgb_camera:v1 published by https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at cameras/rgb_camera.json5 (sha256 a4e66999c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8)
+
+    A color camera: its frames, the settings of its stream and its brightness.
+
+    Members:
+      topic video_stream: Each picture of the camera, with its size and its encoding.
+      service video_stream_info: The size, the frame rate and the encoding of the stream.
+      service set_brightness: Set the brightness of the camera, and give the brightness that it applied.
+
+Implemented by 2 indexed nodes
+  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
+    ┌──────────────────┬─────┬────────┬────────────────────────┬──────────────────────────────┐
+    │ NODE             │ TAG │ SLOT   │ PIN                    │ PATH                         │
+    ├──────────────────┼─────┼────────┼────────────────────────┼──────────────────────────────┤
+    │ uvc_camera_linux │ v1  │ camera │ pin a4e66999 (current) │ uvc_camera/linux/peppy.json5 │
+    │ realsense_d4xx   │ v1  │ camera │ unpinned               │ realsense_d4xx/peppy.json5   │
+    └──────────────────┴─────┴────────┴────────────────────────┴──────────────────────────────┘
+
+Consumed by 1 indexed node
+  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
+    ┌──────────────────┬─────┬──────────────────────┬──────────┬────────────────────────────────────────────┐
+    │ NODE             │ TAG │ SLOT                 │ PIN      │ PATH                                       │
+    ├──────────────────┼─────┼──────────────────────┼──────────┼────────────────────────────────────────────┤
+    │ episode_recorder │ v1  │ camera (one_or_more) │ unpinned │ example_robot/episode_recorder/peppy.json5 │
+    └──────────────────┴─────┴──────────────────────┴──────────┴────────────────────────────────────────────┘
+```
+
+对于**节点**，报告会反向解读同一份缓存：按清单顺序为该节点声明的每个配对槽位（`depends_on.pairings`）各展示一节，列出拥有配对另一角色槽位的全部节点。节标题给出槽位名、解析依据的配对、本节点扮演的角色及其基数；表格每一行对应对端节点自己的槽位，列结构与配对报告一致；统计数字按节点数计，因此提供两个互补槽位的节点占两行但只计为 1 个节点。出现在此列表中只代表配对与角色匹配（即配对本身的要求以及缓存记录的信息），至于这两个节点组成栈是否值得运行，则由启动器决定（参见[启动文件](/zh-hans/guides/launch_files/)）。
+
+```text
+^sim_rgb_camera$:^v1$
+  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at sim_rgb_camera/peppy.json5 (sha256 34d40c0140066c9055879c2d4bd022a7f665752ab834247a9ff69e4fd68a1899)
+
+    A color camera in the simulation. It needs a machine that runs the simulation.
+
+Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes
+  https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
+    ┌────────────┬─────┬────────┬────────────────────────────┬──────────┬────────────────────────┐
+    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN      │ PATH                   │
+    ├────────────┼─────┼────────┼────────────────────────────┼──────────┼────────────────────────┤
+    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_isaac/peppy.json5  │
+    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_mujoco/peppy.json5 │
+    └────────────┴─────┴────────┴────────────────────────────┴──────────┴────────────────────────┘
+```
+
+如果没有任何节点能与某个槽位互补，该槽位仍会保留一行提示；对于基数下限为 1 的槽位，这意味着已索引仓库中尚无节点能补全它的启动配置：
+
+```text
+Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the other role
+```
+
+节点的其他链接类型没有这类分节：契约槽位的候选者直接对应契约自身的实现者（执行一次 `peppy repo show` 即可查到），而观察者槽位旁观的是另外两个节点组成的配对，本身不充当角色。不声明任何配对槽位的节点没有分节，其发布行就是完整输出。
+
+`PIN` 列说明同步时如何处理引用声明的 `sha256`：
+
+| `PIN` 值 | 含义 |
+|------|---------|
+| `unpinned` | 未固定：引用解析到当前已发布的文档。 |
+| `pin <sha> (current)` | 固定值与当前已发布文档的指纹一致。 |
+| `pin <sha> (cached copy in <repository>)` | 另一个仓库的缓存副本带有该指纹，同步时会通过它解析。 |
+| `pin <sha> (not in cache)` | 缓存中没有任何副本匹配该指纹，同步将会失败。 |
+| `unusable pin (<reason>)` | 固定值不是合法指纹，同步会拒绝该清单。 |
+
+`(shadowed by <repository>)` 的含义与 `peppy repo list` 中相同：有 `id` 更低的仓库提供了同名 `name:tag`，因此启动时会解析到那个节点，而那个节点未必带有此声明。
+
+`show` 读取与 `search` 相同的缓存，不需要守护进程。未匹配到任何标识时命令会报错（因为无法打印请求的报告）；单个仓库将同一标识发布两次时同样报错（启动器无法接受这类结果）。`--json` 输出单个 JSON 文档，包含与 `search` 相同的 `query`、`matches`（每个匹配项附带 `descriptions`）和 `excluded`，外加 `reports`。对于 MCP 暴露，`descriptions` 为 `null`；其余类型则为 `{ description, members }`，其中 `description` 为段落列表，`members` 列出契约的每个成员或配对的每个主题（格式为 `{ kind, name, description, fields }`，其中 `fields` 列出带 `$description` 的字段 `{ side, path, description }`，空列表省略）。`reports` 按匹配顺序包含每个命中标识的使用报告，字段包括 `implementers`、`consumers`、`participants`、`observers` 以及 `pairing_slots`（对应命中节点声明的每个配对槽位，包含 `link_id`、`pairing`、`role`、`cardinality` 以及可配对的 `peers`）。
+
+### 刷新索引 [#refresh-the-index]
+
+```sh
+peppy repo refresh [--strict]
+```
+
+重新扫描所有已配置的仓库，并重建节点、启动器、契约、配对和 MCP 暴露的缓存索引。`peppy repo update` 可作为别名使用。刷新期间，Peppy 会执行以下操作：
+
+- 读取 `repositories.json5`（首次运行时使用默认配置自动创建）。
+- 将 `ref: "@{peppy-release}"` 解析为当前 Peppy 对应的引用：发行版构建读取 `peppy-release/<version>` 标签，其他构建读取 `main`。
+- 跳过 `excluded_repositories.json5` 中列出的任何仓库或路径。
+- 原地读取本地目录；对于每个 git 仓库，以 depth 1 只拉取 `ref` 指定的单个提交（不拉取历史、其他分支或其他标签）。
+- 对于每个 `oci` 仓库，列出标签、读取匹配当前 Peppy 版本的制品清单，并记录拥有本机平台制品的容器节点（参见[OCI 仓库](#oci-repositories)）。
+- 最多并发读取 8 个仓库，因此刷新耗时大致取决于最慢的那个仓库。
+- 记录每个 `fs` 和 `git` 仓库已提交的 [`peppy_repository.json5`](#the-repository-index) 所发布的内容：节点及其标签（以及节点清单声明的契约和配对链接）、启动器（每个名称一条、无标签），以及契约、配对和 MCP 暴露（按清单 `name:tag` 建索引）。缺少该索引文件的仓库会读取失败，并提示运行 `peppy repo index`。
+- 将每个节点、启动器、契约与配对的[描述信息](/zh-hans/reference/concepts/#descriptions)一并存入缓存，使 `peppy repo search` 和 `peppy repo show` 无需读取原文档。
+- 实时报告每个被排除的仓库及各仓库的读取进度，并在全部读取完成后按优先级顺序汇报发现的节点、启动器、契约、配对和 MCP 暴露。
+- 将结果分别缓存在 `~/.peppy/cache/nodes.json5`、`~/.peppy/cache/launchers.json5`、`~/.peppy/cache/contracts.json5`、`~/.peppy/cache/pairings.json5` 和 `~/.peppy/cache/mcp_exposures.json5`，并将各仓库的读取状态记入 `~/.peppy/cache/repo_status.json5`。
+
+完成后打印汇总信息，例如 `Repository refresh complete. 12 node(s), 3 launcher(s), 5 contract(s), 2 pairing(s), 1 MCP exposure(s) found.`
+
+如果某条命令读到无法解析的缓存文件（例如缺少描述字段的旧格式缓存），命令会拒绝该缓存并提示运行 `peppy repo update` 重新生成缓存。
+
+当你安装了新版本的 Peppy 后，守护进程在下次启动时会先按新版本标签重新读取所有使用 `@{peppy-release}` 的仓库，完成后再响应任何请求。这次启动的耗时取决于拉取这些仓库的时间。如果当时某个仓库无法读取，它会保留原有缓存条目，守护进程会在下次启动时再次尝试。
+
+当**多个仓库**提供相同的 `name:tag` 时，`id` 更小的仓库优先级更高。被遮蔽的条目仍会保留并在 `repo list` 中标出，但不会覆盖主来源。
+
+当**单个仓库**内部将同一个 `name:tag` 声明两次时，无法决定胜出者，该仓库刷新失败；参见下方的[仓库读取失败时的处理](#when-a-repository-fails)。
+
+### 仓库读取失败时的处理 [#when-a-repository-fails]
+
+故障会被隔离在出错的单个仓库内。读取正常的仓库照常更新索引，因此单个 hub 出问题绝不会阻塞从其他 hub 拉取更新。
+
+读取失败的仓库会**保留其上一次成功发布的条目**。引用它的启动器不会突然失去依赖，本机仍可正常启动此前能够启动的一切配置。`peppy repo list` 会把这些条目标记为已保留，并注明上次成功读取的日期。
+
+刷新命令本身依然会返回成功。某个仓库暂时无法读取是需要汇报的状态，而非中止理由：命令已经完成了所有能够完成的工作。它会在一条汇总消息中列出全部失败仓库，让你一次修复所有问题，而无需反复试错，并在末尾提示重试命令：
+
+```text
+Repository refresh complete. 26 node(s), 4 launcher(s), 8 contract(s), 2 pairing(s), 0 MCP exposure(s) found.
+2 of the configured repositories could not be updated. Every other repository was updated normally.
+  - repository 1000 (https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) contradicts itself [conflict]: duplicate key `v1`: already declared at uvc_camera_video_reconstruction/python/peppy.json5, declared again at uvc_camera_video_reconstruction/rust/peppy.json5. Kept 18 entries from its last successful read
+  - repository 1002 (https://github.com/Peppy-bot/contracts-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0)) could not be read [unreachable]: failed to connect to github.com. Kept 8 entries from its last successful read
+Run `peppy repo refresh` again to pick those repositories up.
+```
+
+这也是[安装程序](/zh-hans/guides/installation/)在网络不稳定机器上仍能顺利完成的原因。安装程序的最后一步是执行刷新，若某个 hub 恰好不可达，并不会令原本成功的安装失败：安装会正常完成，告知哪些仓库未能读取，并留下同样的重试提示。
+
+传入 `--strict` 后，同样的报告会使命令返回失败：`peppy repo refresh --strict` 会打印报告并以错误退出。读取正常的仓库仍会更新索引，失败的仓库仍会保留原有条目，仅退出码不同。适合在 CI 等场景中使用，防止不可达仓库被忽略而让后续步骤报出与仓库无关的错误。
+
+只有当刷新根本无法执行时，普通刷新才会直接失败：例如 `repositories.json5` 无法解析或包含重复 `id`，或者缓存文件无法写入。此时尚未读取任何仓库，不存在可隔离的部分。命令会打印失败类型与原因（`Repository refresh failed (attempt_failed): …`），并以退出码 4（目标失败的退出状态）退出。
+
+按下 Ctrl+C 会向守护进程发送刷新取消请求。正在读取中的仓库会先收尾，不再启动新的读取，且本次刷新像失败一样不发布任何更新（缓存保持原状）。命令打印 `Repository refresh was cancelled by its caller.` 并以退出码 5（目标被取消的退出状态）退出。取消到达守护进程后，第二次 Ctrl+C 会停止等待并以退出码 130 退出，第三次会立即终止命令。
+
+读取失败分为两类，区分它们有助于快速定位问题方向：
+
+| 失败类型 | 含义 | 常见原因 |
+| --- | --- | --- |
+| `unreachable` | 完全无法读取该仓库。 | 网络中断、无效的 git ref、hub 缺少对应 `peppy-release/<version>` 标签、本地路径未挂载、根目录缺少已提交的 `peppy_repository.json5`、`repositories.json5` 中存在无法识别的条目、注册表拒绝本机凭据，或在无发行版本号的 Peppy 构建中读取 `oci` 仓库。 |
+| `conflict` | 成功读取了仓库，但已提交的索引自相矛盾或与目录树不一致。 | 索引文件无法解析（重复键、未知字段、非法路径），或索引列出的路径不存在、类型不符或声明了其他标识。 |
+
+`unreachable` 通常是外部故障，等待恢复或排查连通性即可；`conflict` 则是仓库内容缺陷，报错会指出具体文件，需要在该仓库中修复。
+
+报告始终按仓库 `id` 排序，绝不依赖文件系统的目录顺序，因此遇到同一问题的两台机器会得到完全一致的输出。
+
+:::caution
+如果某台机器**从未**成功读取过某个仓库，它就没有可回退的缓存。故障隔离能让它照常使用其他所有仓库，但损坏的那个仓库不会提供任何内容，此时本地唯一的应对手段是排除该仓库（这会移除该仓库提供的全部标识，而非仅移除出错项）。彻底解决共享仓库损坏的方法是禁止发布损坏的索引。
+:::
+
+### 添加仓库 [#add-a-repository]
+
+```sh
+peppy repo add <source> [--ref <branch, tag, commit, or @{peppy-release}>] [--top | --id <id>]
+```
+
+向 `repositories.json5` 添加新仓库，命令会自动识别源格式：
+
+```sh
+# Local directory
+peppy repo add /path/to/my/nodes
+
+# Git repository
+peppy repo add https://github.com/org/repo.git
+
+# Private git repository over SSH (see "Private git repositories over SSH" above)
+peppy repo add git@github.com:org/private-repo.git
+
+# Git repository pinned to a branch or tag
+peppy repo add https://github.com/org/repo.git --ref v2.0
+
+# OCI repository of prebuilt container nodes (see "OCI repositories" above)
+peppy repo add oci://ghcr.io/acme/peppy-nodes
+
+# Give the new repo top priority (lower `id` than every existing entry)
+peppy repo add /path/to/my/nodes --top
+
+# Pin the repo under an exact id from the reserved band (>= 2000)
+peppy repo add /path/to/my/nodes --id 2000
+```
+
+`--ref` 标志仅对 git 源有效。默认情况下，新仓库会以 `id = max(existing ids) + 1` 追加到末尾，因此在所有已配置仓库中优先级最低；传入 `--top` 会为其分配比当前最小值更小的 `id`，赋予最高优先级。当多个仓库提供相同 `name:tag` 时，优先级 `id` 决定采用哪一个（参见[刷新索引](#refresh-the-index)）。
+
+传入 `--id <id>` 可将新仓库固定到指定的精确 ID，而非自动派生。请从保留区间 `>= 2000` 中取值：Peppy 内置默认仓库的 ID 均小于 2000，因此固定 ID 绝不会与默认值冲突。`--id` 与 `--top` 互斥，因为两者都决定条目所获 ID。若指定了已被其他条目占用的 ID，命令会拒绝并指明该 ID：`Failed to add repository (precondition_failed): repository id 2000 is already in use; …`。`peppy repo add`、`peppy repo remove` 和 `peppy repo exclude` 的每次拒绝都会给出[失败类型](/zh-hans/guides/launch_files/#how-a-stack-command-ends)：`rejected` 表示参数无效或列表中不存在该 ID，`precondition_failed` 表示该仓库已存在于列表中，`attempt_failed` 表示守护进程无法读取或写入列表文件。
+
+### 移除仓库 [#remove-a-repository]
+
+```sh
+peppy repo remove <id>
+```
+
+按数字 ID（可通过 `peppy repo list` 查看）移除仓库。移除后会自动刷新仓库索引。
+
+### 排除仓库 [#exclude-a-repository]
+
+```sh
+peppy repo exclude <source> [--ref <branch, tag, commit, or @{peppy-release}>]
+```
+
+将指定源加入 `excluded_repositories.json5`。被排除的仓库会在 `peppy repo refresh` 时跳过，且排除操作完成后会自动刷新仓库索引。你可以排除整个仓库，也可以排除本地仓库中的特定子目录：
+
+```sh
+# Exclude a whole git repository
+peppy repo exclude https://github.com/org/repo.git
+
+# Exclude a default hub
+peppy repo exclude https://github.com/Peppy-bot/mcp-hub.git --ref @{peppy-release}
+
+# Exclude a subdirectory of a local repository
+peppy repo exclude /home/user/projects/private-nodes
+```
+
+排除规则按 `repositories.json5` 中记录的 `url` 与 `ref` 匹配 git 仓库，因此排除默认 hub 时需带上 `--ref @{peppy-release}`。
+
+## 仓库索引 [#the-repository-index]
+
+仓库索引是位于 Peppy 扫描目录树根目录的 `peppy_repository.json5` 文件，用于声明该仓库发布的所有资源及其声明文件位置。[`peppy repo index`](#index-a-repository) 负责生成该文件，`--check` 负责对照目录树校验它；索引与所列项目一同提交到版本库中，从而在引入冲突标识的分支上就能第一时间捕获问题，而不必等到集群里每台机器次日刷新时才发现。
+
+索引的嵌套结构本身就是唯一性约束：先按名称，再按标签，最后指向声明文件。如果同一标识被声明两次，第二个声明只能落到已被占用的键上，因此单个仓库绝不可能对同一问题给出两个答案。
+
+```json5
+// peppy_repository.json5, at the root of the tree Peppy scans
+{
+  peppy_schema: "repository/v1",
+
+  nodes: {
+    uvc_camera: {
+      v1: { path: "uvc_camera/rust/peppy.json5" },
+      v2: { path: "uvc_camera/python/peppy.json5" },
+    },
+  },
+  contracts: { rgb_camera: { v1: { path: "cameras/rgb_camera.json5" } } },
+  pairings: { joint_link: { v1: { path: "robot/joint_link.json5" } } },
+  mcp_exposures: { camera_surface: { v1: { path: "exposures/camera_surface.json5" } } },
+
+  // One level deep: a launcher is identified by its file stem and carries no tag.
+  launchers: { openarm_v1_teleop: { path: "openarm/openarm_v1_teleop.json5" } },
+}
+```
+
+手动编辑索引前需要了解的规则：
+
+- **`path` 指向声明文件本身，而非目录。** 五类资源统一遵守此规则，因为只有节点以目录形式组织。
+- **重复键属于错误**，而非后来者覆盖前者。错误消息会列出该标识及两个冲突文件。
+- **路径必须保持在仓库内部。** 绝对路径、`..`、`.`、连续分隔符、反斜杠、末尾分隔符以及通过符号链接逃逸出目录树的路径一律被拒绝。
+- **只保存映射关系。** 不会复制项目清单中的任何内容，避免副本与源文件产生漂移。
+- **未知字段与未知版本一律拒绝**而非忽略，确保 Peppy 不会静默丢失它无法完全理解的索引内容。
+- **空索引合法，但缺失索引非法。** 不发布任何资源的仓库拥有不含任何分节的索引文件，而缺少索引文件的仓库在 `--check` 时会失败。“不发布任何内容”与“没有索引”是两种不同状态，对应不同处理结果。
+- **该文件由工具生成。** 注释可通过 `--check`，但下次运行 `peppy repo index` 时会被清除。
+
+启动器片段文件（`peppy_schema: "launcher_fragment/v1"`）不构成独立项目：它是组合启动器的组成部分，由选用它的选项引用（参见[启动文件：将启动器拆分为片段](/zh-hans/guides/launch_files/#fragments-splitting-a-launcher-across-files)），因此不会出现在索引中，不占用启动器名称，也不会作为可启动栈列出。索引器认识这种类型，且 `peppy repo index --check` 会校验启动器引用的每个片段并展平其组件轴的所有合法组合，让损坏的组合在引入它的分支上就被拦截，而不是等到首次选中它启动时才失败。
+
+### 生成与检查仓库索引 [#index-a-repository]
+
+```sh
+peppy repo index [PATH]                                     # write PATH/peppy_repository.json5 (PATH defaults to .)
+peppy repo index [PATH] --check                             # verify the committed index instead of writing it
+peppy repo index [PATH] --check --validate-mcp-exposures    # also validate every listed exposure against its contracts
+```
+
+这几种用法都不需要运行中的守护进程，因此可以直接在 CI 以及代码合并前的开发分支上运行。
+
+写入模式会遍历仓库并记录发现的全部内容。如果同一标识被声明两次，生成过程会拒绝写入并列出冲突文件：
+
+```
+2 node manifests claim `uvc_camera_video_reconstruction:v1`: uvc_camera_video_reconstruction/python/peppy.json5, uvc_camera_video_reconstruction/rust/peppy.json5
+```
+
+`--check` 会对照仓库检查四项内容，并一次性汇报所有问题：
+
+- 目录树中的每个项目都已列入索引（人们最常犯的错误是添加了项目却忘记更新索引，否则该项目会悄无声息地不可见）；
+- 每个列出的路径都是仓库内真实存在的文件；
+- 每个列出的路径声明的类型与标识与索引中的归类完全一致；
+- 每个列出的路径确实是该标识当前声明的位置：声明文件移动后会被报告为已移动，而非缺失。
+
+请在他人消费的仓库中对每个 Pull Request 运行该检查。把标识冲突拦截在引入者的分支上正是索引机制的全部意义，否则第二天整个车队的每台机器都会报同一个错，却没有一台能修复它。
+
+任何检查失败的修复方法都一样：重新运行 `peppy repo index` 并提交生成结果。
+
+### 校验仓库发布的 MCP 暴露 [#check-the-exposures-a-repository-publishes]
+
+```sh
+peppy repo index [PATH] --check --validate-mcp-exposures
+```
+
+上述结构检查不会读取仓库之外的内容。但 MCP 暴露文档（`peppy_schema: "mcp_exposure/v1"`）还必须与存放在其他仓库的契约保持一致：所选的每个成员必须在对应契约中存在且类型匹配，每项策略必须适配成员的消息格式，作者指定的 `sha256` 也必须匹配契约字节。加上 `--validate-mcp-exposures` 即可启用这项检查。完成结构检查后，索引中列出的每份暴露文档都会依据本机仓库缓存解析所引用的契约并接受校验，一次性汇总报告所有暴露文档的全部违规项。引用[守护进程接口](/zh-hans/advanced_guides/mcp/#daemon-targets)的目标则会对照当前运行的 `peppy` 所提供的接口进行校验；如果目标指定了当前 `peppy` 未提供的接口或标签，报错会指明当前支持的标签。报告按标识和路径列出每份暴露文档的问题，一次运行就能让作者获悉需要修复的全部内容。
+
+此项检查依赖本地缓存的完整性，因此缓存中无法解析的契约会被直接记为错误并指明该契约，绝不会放行：请先注册并刷新契约仓库（先 `peppy repo add`，再 `peppy repo refresh`）。各 hub 的 CI 正是这样做的：先启动一个临时守护进程完成刷新，随后在不依赖守护进程的情况下运行检查。如果某个文件声明了暴露文档模式却无法解析为合法暴露文档，它不会声明任何条目也不会出现在索引中，检查会直接按路径报告该文件，避免其逃过检查。
+
+编写与部署暴露文档的方法参见[MCP 暴露](/zh-hans/advanced_guides/mcp/)，而 `peppy mcp catalog <name:tag>` 可基于同一套缓存打印端点对外通告的完整目录。
+
+## 使用仓库索引中的节点 [#using-a-repository-indexed-node]
+
+只要节点出现在 `peppy repo list` 中，就可以直接按 `name:tag` 添加它，无需提供路径或 URL；Peppy 会通过 `~/.peppy/cache/nodes.json5` 中的缓存索引解析来源：
+
+```sh
+peppy node add uvc_camera:v1
+```
+
+这是 `peppy node add` 最简洁的用法，适用于 `repositories.json5` 中任何仓库提供的节点，包括默认的 [nodes-hub](https://github.com/Peppy-bot/nodes-hub.git) 社区仓库。当多个仓库提供相同 `name:tag` 时，适用[`repo refresh` 的解析规则](#refresh-the-index)：`id` 更低的仓库胜出。
+
+解析 `name:tag` 共有三种结果，而非两种：
+
+- **解析成功**：唯一仓库胜出（要么只有该仓库提供此标识，要么它的 `id` 最低）。
+- **未找到**：没有任何仓库提供该标识。报错会列出查询的缓存文件；若你排除了某些仓库也会特别提示，因为被排除的仓库不会被索引，目标节点很可能就在其中。
+- **存在歧义**：缓存记录显示胜出仓库对同一标识声明了多次。正常生成的索引不可能出现这种情况（每个标识的键只能出现一次），触发该错误通常意味着缓存文件被手动修改过。它会作为独立错误列出两个冲突文件，而不会误报“未找到”（否则会误导你去添加一个其实已重复存在两次的节点）：
+
+  ```text
+  2 node entries in repository 1000 claim `uvc_camera_video_reconstruction:v1`:
+  uvc_camera_video_reconstruction/python/peppy.json5,
+  uvc_camera_video_reconstruction/rust/peppy.json5;
+  fix the repository so one manifest claims it, then run `peppy repo refresh`
+  ```
+
+这种来源写法有一项限制：
+
+- 拒绝传入 `--ref`。git 引用（如有）已在注册仓库时统一固定在 `repositories.json5` 中，不能在单次添加时覆盖。
+
+如果要添加的节点位于**未**加入 `repositories.json5` 的仓库中，请继续使用[共享节点](/zh-hans/guides/sharing_nodes/)中介绍的完整 git URL 或 HTTP 归档形式。该 git URL 同样支持 HTTPS 或 SSH；使用 SSH URL（`git@host:owner/repo.git`）访问私有仓库时，认证方式与[通过 SSH 访问私有 Git 仓库](#private-git-repositories-over-ssh)完全一致。
+
+节点清单还可以通过 `sha256` 指纹精确固定所引用契约或配对文档的内容，与提供它的仓库无关；参见[锁文件与内容固定](/zh-hans/advanced_guides/lockfiles/)。
+
+## 结合仓库执行接口同步 [#syncing-against-repositories]
+
+`peppy node sync` 会根据 `peppy.json5` 重新生成节点的接口代码（peppygen）。默认情况下，节点声明的每个依赖都必须已经存在于[节点栈](/zh-hans/guides/node_stack/)中，否则同步会以“X does not exist in the stack”报错失败。
+
+传入 `-r`（或 `--include-repositories`）可让 Peppy 在节点栈中找不到依赖时回退查找仓库缓存：
+
+```sh
+peppy node sync -r
+```
+
+查找顺序如下：
+
+1. **节点栈**：只要依赖已在栈中即优先采用。从栈解析的依赖会列在输出的 `Synchronized from node stack:` 下。
+2. **仓库缓存**（`~/.peppy/cache/nodes.json5`）：仅在栈中不存在该依赖时查阅。从仓库解析的依赖会列在 `Synchronized from repositories:` 下，并标注其源类型（`fs` 或 `git`）。
+
+从仓库解析的 git 依赖会复用与 `peppy node add` 相同的持久化检出缓存，因此单次同步过程中同一个仓库绝不会被重复克隆。
+
+两层来源同时生效时的示例输出：
+
+```text
+Syncing node from /workspace/my_robot_brain via daemon 'cn-...'
+Synced node interfaces at /workspace/my_robot_brain
+Synchronized from node stack:
+  - already_added_dep:v1
+Synchronized from repositories:
+  - uvc_camera:v1 (git)
+  - lidar_sensor:v1 (fs)
+```
+
+如果某个依赖在节点栈和所有已配置仓库中**都**找不到，同步会直接失败：
+
+```text
+dep `gps_module:v2` not found in node stack or repository cache; run `peppy repo refresh`
+```
+
+`peppy node add` 会自动（无需任何标志）对可选直接依赖（`cardinality: "zero_or_one"` 或 `"zero_or_more"`）应用同样的“先查栈、再查缓存”机制，使代码生成即使在依赖未加入栈时也能读取它们的接口定义。每次缓存查找都会在添加输出中打印；若两处都找不到，添加仍会失败。必需依赖（`cardinality: "one"` 或 `"one_or_more"`）则必须在执行 `peppy node add` 前已存在于栈中。
+
+### 技巧：将本地工作区注册为仓库 [#tip-register-your-local-workspace-as-a-repository]
+
+当一个节点依赖你本地维护的其他节点时，将本地工作区目录注册为 `fs` 仓库后，就不再需要为了给下游节点重新生成 peppygen 而先把每个依赖都 `peppy node add` 一遍：
+
+```sh
+peppy repo add ~/code/my-nodes
+peppy repo index ~/code/my-nodes    # writes peppy_repository.json5, stating what the directory publishes
+peppy repo refresh
+peppy node sync -r       # picks up uvc_camera, lidar_sensor, ... from ~/code/my-nodes
+```
+
+在该目录中新增、移动或重命名节点后，请重新运行 `peppy repo index ~/code/my-nodes` 和 `peppy repo refresh`：刷新读取的是已提交的索引，而 `repo list` 和 `node sync -r` 读取的都是缓存而非文件系统。
+
+在多节点项目早期、依赖图仍在频繁调整且不想每次改完接口就重新添加节点时，这一技巧尤其高效。
+
+## 目录剪枝 [#directory-pruning]
+
+`peppy repo index` 遍历仓库生成索引时，会跳过所有隐藏文件和隐藏目录（名称以 `.` 开头）以及以下目录：
+
+- `.git`
+- `.peppy`
+- `target`
+- `node_modules`
+- `.venv`
+- `__pycache__`
+
+仓库自身的 `.gitignore` 和 `.ignore` 文件也会生效，但不会读取贡献者的全局 gitignore 或本地克隆的 `.git/info/exclude`。`peppy repo refresh` 则完全不遍历目录树，它只精确解析已提交索引中列出的路径。

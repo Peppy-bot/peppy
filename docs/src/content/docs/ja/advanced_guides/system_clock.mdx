@@ -1,0 +1,715 @@
+---
+title: システムクロック
+description: インスタンスにバインドされたクロックの読み取り、ランチャーでのシミュレーションクロックドメイン宣言、コアノードとのオフセット計測を解説します
+sidebar:
+  order: 13
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import simulatedRobotLauncher from '../../guides/snippets/launchers/simulated_robot.json5?raw';
+
+すべてのインスタンスは自身のライフタイムを通じて 1 つのクロックを参照し、どのクロックを使うかはデプロイメントが決めます。デフォルトではそのマシンの OS ウォールクロックですが、起動設定によって特定のインスタンスが時刻を供給する名前付きタイムラインである[クロックドメイン](#clock-domains)に割り当てることもできます。
+
+単一ホスト上であれば実時間（ウォールタイム）で十分です。問題が生じるのは、センサー読み取り値とそれを引き起こしたコントローラーのコマンドを突き合わせたり、複数マシンのログを 1 本のタイムラインに統合したりするなど、2 つのノード間でタイムスタンプを比較する必要がある場合です。各マシンのクロックは独立にドリフトするため、あるノードの「1.7 秒前」は別のノードの「1.7 秒前」と同じ瞬間を指さなくなります。
+
+`peppylib::clock` は、任意のノードからローカルクロックとコアノードのクロックのオフセットを計測するための 2 つのヘルパーを提供しています。
+
+- `synchronize`：NTP 方式の単発リクエスト・レスポンス。オフセットと観測された往復遅延（RTT）を返します。
+- `subscribe`：コアノードが周期的にパブリッシュする `clock` トピックへの長期サブスクリプション。各 `ClockTick` が発行時点のコアノードの時刻を運びます。
+
+これらは Rust では `peppylib::clock::synchronize` と `peppylib::clock::subscribe`、Python では `from peppylib.clock import synchronize, subscribe` として利用できます。
+
+:::note
+どちらのヘルパーもローカル OS のクロックを変更しません。計測と報告だけを行い、タイムスタンプの補正は呼び出し側で行います（`local_now() + sync.offset_ns`）。
+:::
+
+## 使い分け [#when-to-use-each]
+
+| | `synchronize` | `subscribe` |
+|---|---|---|
+| パターン | リクエスト・レスポンス | トピックサブスクリプション |
+| 結果 | オフセット**および**観測 RTT | このインスタンスのクロックのスナップショット |
+| 古さ（鮮度誤差） | 直前に計測した RTT 以内に抑えられる | 約 1 片道分のネットワーク遅延（未補正） |
+| 1 回あたりのコスト | 1 往復 | 受動的（10 Hz でティックが到着） |
+| 適した場面 | 記録アーティファクトへ刻印する前に正確なオフセットが必要なとき | ステータス表示の駆動など継続的な対応付けが欲しいとき |
+
+迷った場合は `synchronize` から始めてください。両方の数値が得られ、起動時に一度呼び出すだけで使えます。一定のリズムで時刻を受け取りたい場合は `subscribe` を選んでください。
+
+## `synchronize` [#synchronize]
+
+`synchronize` はコアノードの `clock` サービスに対して標準的な NTP 4 タイムスタンプ交換を実行します。ヘルパーが送信前に `t0` を刻印し、コアノードが受信時に `t1`・応答前に `t2` を刻印し、ヘルパーが受信時に `t3` を刻印します。結果は次の 3 フィールドを持つ `ClockSync` で返ります。
+
+- `offset_ns`（Rust では `i64`、Python では `int`）：符号付きナノ秒。`local + offset_ns ≈ core_node` となります。負の値はローカルクロックがコアノードより進んでいることを示します。
+- `round_trip_delay_ns`（Rust では `u64`、Python では `int`）：この交換で観測された往復遅延。
+- `raw`：`server_recv_time`（t1）、`server_send_time`（t2）、およびエコーされた `client_send_time`（t0）を含むワイヤー応答。独自の解析を行いたい呼び出し元向けに公開されています。
+
+この交換では両側とも OS のウォールタイムを読み取ります。呼び出し元は自身のマシンのクロックで `t0`/`t3` を刻印し、デーモンは自身のインスタンスがどのクロックを参照しているかに関係なくマシンのクロックから `clock` サービスを応答します。そのため計測されるのはどのドメインでも同じ、2 台のマシンのウォールクロック間のオフセットです。
+
+第 2 引数は応答タイムアウトです。Rust では `Option<Duration>`、Python では秒単位の `float | None` を受け取ります。`None` を渡す（または Python で省略する）とデフォルトの 10 秒になります。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import time
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib.clock import synchronize
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> None:
+        sync = await synchronize(node_runner, response_timeout_secs=3.0)
+
+        local_ns = time.time_ns()
+        aligned_ns = local_ns + sync.offset_ns
+        print(
+            f"offset {sync.offset_ns} ns, RTT {sync.round_trip_delay_ns} ns; "
+            f"local={local_ns}, aligned={aligned_ns}"
+        )
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::synchronize;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let sync = synchronize(&node_runner, Some(Duration::from_secs(3))).await?;
+
+            let local_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock before unix epoch")
+                .as_nanos() as i128;
+            let aligned_ns = local_ns + sync.offset_ns as i128;
+
+            println!(
+                "offset {} ns, RTT {} ns; local={}, aligned={}",
+                sync.offset_ns, sync.round_trip_delay_ns, local_ns, aligned_ns,
+            );
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## `subscribe` [#subscribe]
+
+`subscribe` はこのインスタンス自身のクロックのティックに対する長期サブスクリプションを開き、`ClockSubscription` を返します。ウォールタイムではバインドされたコアノードの `clock` トピック、シミュレーションドメインではパブリッシャーがどのマシンで動いているかにかかわらずそのドメインのストリームを購読します。
+ループ内で `on_next_tick` を呼ぶと各ティックを受け取れ、ノードのシャットダウンに伴ってノード自身のセッションが閉じると `None` を返します。パブリッシャーが停止・再起動してもサブスクリプション自体は開いたまま待機し、ティックが再開されると自動的に受信を再開します。
+
+`subscribe` はノードのセッション上の未読ティックを制御する `TopicBuffer` ポリシーも受け取ります。
+
+- **`KeepLatest`**（クロック読み取り側に推奨）：[高スループットバッファサイズ](/ja/advanced_guides/daemon_config/#honezmanagedsubscriber_buffers-subscriber-buffer-sizes)（デフォルト `1024` ティック）までバッファリングし、満杯になると最も古い未読ティックを破棄するため、遅い読み取り側でも他をブロックせずに古いティックをスキップできます。
+- **`Backpressure`**：破棄せずブロックします。ティックが接続経由で到着する場合（ウォールクロックやリモート・消費ドメイン）、バッファが満杯になると読み取り側が追いつくまでその接続に到着する全トラフィックが停滞します。ノード自身がそのドメインをパブリッシュしている場合は、ローカルのサブスクリプションが消化されるまで自身のパブリッシュ呼び出しがブロックされます。
+
+コアノードはデフォルトで **10 Hz**（100 ms ごと）の頻度でウォールティックをパブリッシュします。ノード間でログを対応づけるには十分高く、バスを圧迫しない頻度です。この周期はコアノード側の `CoreNodeArguments.clock_publish_interval` で設定します。シミュレーションドメインではパブリッシャーが発行するたびにティックが流れます。
+
+各 `ClockTick` は単一の時刻を保持し、Rust では `time()`、Python では `time` 属性で取得できます（送信元のクロックにおける発行時のナノ秒値）。ウォールタイムでは Unix エポック基準、シミュレーションドメインではパブリッシャーが数える任意の起点基準です。ワイヤー上で「まだティックを観測していない」ことを示す番兵値であるため、値が `0` になることはありません。ティックは一方向送信なので受信時にはおおよそ片道ネットワーク遅延分だけ古くなっており、RTT 補正はありません。鮮度誤差に上限を設けたい場合は `synchronize` を使用してください。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_node/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner
+    from peppygen.parameters import Parameters
+    from peppylib import TopicBuffer
+    from peppylib.clock import subscribe
+
+
+    async def follow_clock(node_runner: NodeRunner) -> None:
+        sub = await subscribe(node_runner, TopicBuffer.KeepLatest)
+        while True:
+            tick = await sub.on_next_tick()
+            if tick is None:
+                # The node's session closed: the node is shutting down.
+                return
+            print(f"clock: {tick.time} ns")
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        return [asyncio.create_task(follow_clock(node_runner))]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppygen::{NodeBuilder, Parameters, Result};
+    use peppylib::clock::subscribe;
+    use peppylib::messaging::TopicBuffer;
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            tokio::spawn(async move {
+                let mut sub = subscribe(&node_runner, TopicBuffer::KeepLatest)
+                    .await
+                    .expect("subscribe should succeed");
+
+                while let Some(tick) = sub
+                    .on_next_tick()
+                    .await
+                    .expect("on_next_tick should not error")
+                {
+                    println!("clock: {} ns", tick.time());
+                }
+                // The node's session closed: the node is shutting down.
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## 動作に関する注意点 [#behavior-notes]
+
+- **QoS プロファイルは `SensorData` です。** 輻輳したリンク上ではパブリッシャーを待たせる代わりにトランスポートがティックを破棄します。新鮮なうちに運べなかったクロック値を遅れて届ける意味はないためです。ノードに届いて未読のまま待つティックはサブスクリプションのバッファ規則に従います。`KeepLatest` サブスクリプションは満杯時に最古の未読ティックを破棄し、`Backpressure` サブスクリプションはすべてのティックを保持して到着元接続（またはノード自身がドメインを発行している場合は自身のパブリッシュ）を止めます。
+- **`synchronize` は異常なサーバーに対して堅牢です。** オフセットと遅延は広幅演算で計算してから `i64` / `u64` へ飽和縮小されるため、極端な `t1`/`t2` を返すピアがあっても結果がオーバーフローしたり符号が反転したりすることはありません。
+- **`on_next_tick` はシャットダウン時に一度だけ `None` を返します。** サブスクリプションはノード自身のセッションと一緒に閉じます。クロックのパブリッシャーが停止または再起動している間は開いたまま待機するため、読み取り側は再サブスクライブせずにパブリッシャーの次のティックから再開します。
+- **`synchronize` のデフォルトタイムアウトは 10 秒です。** レイテンシに敏感な経路では、遅いまたは到達不能なコアノードでノードが停滞しないよう明示的なタイムアウトを渡してください。
+
+## クロックドメイン [#clock-domains]
+
+**クロックドメイン**とは名前付きの 1 本のタイムラインです。`wall` は組み込みであり、各マシンがすでに維持している時刻を指します。シミュレーションドメインは 1 つのインスタンスから供給され、そのインスタンスがパブリッシュする時刻をドメインにバインドされた他の全インスタンスが読み取ります。これにより、物理ロボットを駆動するのとまったく同じノードバイナリをシミュレーターやバッグ再生でそのまま駆動できます。
+
+1 つのデーモン上でウォールタイムと任意の数のシミュレーションドメインを同時にホストでき、どれを使うかは起動設定が決めます。物理ロボットの隣でシミュレーションを走らせるのも起動設定ひとつで実現できます。
+
+### ドメインを宣言する [#declaring-a-domain]
+
+ランチャー、またはランチャーが選択するフラグメントは、ルートレベルの `framework` ブロックでドメインを宣言します。
+
+<Code code={simulatedRobotLauncher} lang="json5" title="simulated_robot.json5" />
+
+宣言は次の 2 形式のいずれかを取ります。
+
+- `{ publisher: "<instance_id>" }`：シミュレーションドメインを宣言します。インスタンス名を指定することでそのインスタンスにドメインとパブリッシャー役の両方を一度に割り当てるため、そのインスタンスのクロック定義箇所はここ 1 か所だけになり、1 インスタンスが供給できるドメインは最大 1 つです。パブリッシャーはその起動でデプロイされるインスタンスでなければなりません。
+- `"wall"`：各マシンが持つ時刻に対する別名です。この形式の 2 つの名前は同一タイムラインのエイリアスとなり、誰が参照する時刻なのかをランチャー上で意図が伝わる名前で表現できます。
+
+`wall` 自体は組み込みのため宣言できず、すべてのインスタンスが直接指定できます。
+
+### インスタンスをドメインにバインドする [#binding-an-instance-to-a-domain]
+
+`deployments` エントリ内の各インスタンスは、自身が読み取るドメインを指定します。
+
+```json5
+{ instance_id: "backbone_inst", framework: { clock: "simulation" } },
+```
+
+`framework.clock` を省略したインスタンスはウォールタイムを読み取ります。起動設定で宣言されていないドメインを指定すると、インスタンス名、指定されたクロック名、実在するドメイン一覧を示して拒否されます。
+
+```
+instance `backbone_inst` binds clock `sim`, which no `framework.clocks` entry declares. Declare it, or name one of `wall`, `operator_station`, `simulation`
+```
+
+フラグメントがデプロイするインスタンスにクロックをバインドするには、そのフラグメントを選ぶオプション配下の[アジャストメント](/ja/guides/launch_files/#adjustments)を使用します。これにより、1 つのコマンダーフラグメントを物理ロボットとシミュレーションロボットの両方で共有できます。
+
+```json5
+options: {
+  openarm_sim: {
+    fragments: ["openarm/fragments/openarm_sim.json5"],
+    adjustments: [
+      { target: "commander_inst", set_framework: { clock: "simulation" } },
+    ],
+  },
+},
+```
+
+フラグメント自身で完結するインスタンスは記述箇所で直接クロックを宣言すればよいため、アジャストメントが必要になるのは物理ロボットとシミュレーションで共有するインスタンスだけです。
+
+### 宣言を合成する [#composing-declarations]
+
+起動のドメイン一覧は、ルートランチャーと選択された全フラグメントの宣言をマージしたものです。2 つのドキュメントが同じドメインを宣言しても、内容が同一であれば一致として受理されます（ロボットフラグメントとそれが動くシミュレーションの双方が同じタイムラインを宣言できます）。同じ名前に異なる宣言がある場合は、両ドキュメント名を示して拒否されます。選択から外れたフラグメントは何も寄与しません。
+
+[コピー](/ja/guides/launch_files/#copies)はスタックが宣言するドメインをそのままの名前でバインドし、コピーのアジャストメントが生成インスタンスへそのバインディングを書き込みます。コピーがスタック側の既存インスタンスへも設定を書く場合は、クロックを含めすでに稼働している内容と一致していなければなりません。
+
+### ノード内でクロックを読み取る [#reading-the-clock-in-a-node]
+
+ノードは生成されたクロックモジュール（Rust では `peppygen::clock`、Python では `peppygen.clock`）を通じて、インスタンスにバインドされたクロックを読み取ります。`init(node_runner)` は非同期関数であり、インスタンスのクロックへのハンドル（Rust では `peppygen::clock::PeppyClock`、Python では `peppygen.clock.PeppyClock`）を返します。セットアップ関数の先頭で呼び出し、時刻を読む各タスクへハンドルを渡してください。呼び出しごとに（Rust では `clone()` ごとにも）インスタンスのクロックへの独立したハンドルが得られます。シミュレーションドメインでは最初の `init` 呼び出しでドメインのティックに対するノード唯一のサブスクリプションが開かれるため、ティック到着後の最初の読み取りにセットアップ遅延は生じません。別のノードを初期化するとモジュールが再バインドされるため、1 プロセス内でテストハーネスを連続起動しても各テストが自分のクロックを読み取れます。
+
+このモジュールはハンドルを持たないメッセージ刻印コード向けに、最新の `init` でバインドされたクロックを読む自由関数 `now()` と `now_ns()` も提供します。`init` を呼ぶ前にこれらを使うと、`init` を追加するよう案内するエラー（Rust）または `RuntimeError`（Python）になります。
+
+`init` が完了すると、ハンドルの読み取りや待機は次の例外を除いて常に成功します。シミュレーションドメインの最初のティックより前に `now()` や `now_ns()` を呼ぶと Rust では `PeppyError::ClockNotReady`、Python では `RuntimeError` になります。周期ゼロの `steps` は Rust で `ZeroPeriod`、Python では正の有限秒数でない周期に対し `ValueError` を送出します。Python では、有限でない期限での `sleep_until` が `ValueError`、1 つのハンドルの `next_tick` や 1 つのループの `next_step` を 2 つ目のタスクが待機すると `RuntimeError`、さらに 1 つのループの `next_step_blocking` を 2 つ目のスレッドが待機した場合やシミュレーションドメインのステップに対して `next_step_blocking` を呼んだ場合にも `RuntimeError` になります。
+
+#### ノードが読むべき時刻の種類 [#which-time-a-node-reads]
+
+| 時刻の種類 | ノードが読むもの | 例 |
+|---|---|---|
+| ワイヤー上のタイムスタンプ | `now()`、またはナノ秒単位の `now_ns()` | ノードが書き込むすべての `timestamp` フィールド、スタンプに基づくメッセージ経過時間 |
+| 振る舞い（Behavior） | `monotonic()`、およびそれに基づく `sleep_until` | 状態の鮮度判定、コマンドのデッドマンタイマー、軌道時刻、整定・静止ウィンドウ、動作時間の上限、レコーダーのフレーム格子、積分ステップ |
+| 振る舞いループの周期 | `steps(period)` | コントローラーのループ、ジョグ積分器、レコーダーのループ |
+| デバイスや UI ループの周期 | マシンクロックのステップ：Rust では `PeppyClock::wall().steps(period)`、Python では `PeppyClock.wall().steps(period_s)`（スレッドからは `next_step_blocking()`） | デバイス I/O ループ、カメラフレーム、UI 更新、進捗レポート |
+| トランスポートとマシン時間 | マシンのモノトニッククロック：Rust では `tokio::time`、Python では `asyncio` と `time.monotonic()`。インスタンスのハンドルと同じ全メソッドを備えたハンドルは Rust の `PeppyClock::wall()`、Python の `PeppyClock.wall()` から取得でき、トランスポートや計算の上限に使える | リクエスト応答の待機、リトライとバックオフ、ログの間引き |
+
+物理ロボット上では `monotonic()` はマシンのモノトニッククロックであり、シミュレーション内では経過したシミュレーション時間です。したがって振る舞いを `monotonic()` で計時するノードは、シミュレーションの実行速度が速くても遅くても、シミュレーション上の 1 秒あたりに物理ロボットの 1 秒あたりと同じ動作を行います。デバイス、UI、ネットワークはどちらの環境でもマシン時間で動くため、下 2 行はシミュレーション内でもマシンクロックを参照します。
+
+#### クロックが提供する機能 [#what-the-clock-gives]
+
+| メソッド | ウォールバインディング | シミュレーションドメイン |
+|---|---|---|
+| `now()` | マシンの OS ウォールクロック（メッセージの [`time` フィールド](/ja/reference/message_format/#primitive-types)と同じ型） | 最新のティック（同じ型）。初回ティック前は Rust で `Err(PeppyError::ClockNotReady)`、Python で `RuntimeError` |
+| `now_ns()` | マシンの OS ウォールクロック（Unix エポックからのナノ秒） | 最新のティック（ナノ秒）。初回ティック前は `now()` と同様に未準備エラー |
+| `monotonic()` | マシンのモノトニッククロック | 起点（origin）に初回ティックからのシミュレーション経過時間を足した値。初回ティック前は起点の値 |
+| `origin()` | `None` | 初回ティック前の `monotonic()` の値（Rust では `Some` の `Instant`、Python では `0.0`） |
+| `sleep_until(deadline)` | 期限に到達すると解決 | `monotonic()` が期限に達する最初のティックで解決（期限から 1 µs 以内は到達とみなす）。すでに到達済みなら即座に解決 |
+| `started()` | 即座に解決 | ドメインの初回ティックで解決、それ以降は即座に解決 |
+| `steps_back()` | `0` | これまでに直前のティックより古い時刻を運んだティックの回数 |
+| `next_tick()` | 解決しない | 最新のティック時刻（ナノ秒）で解決。前回このハンドルから戻った後にティックが届いていれば即座に、そうでなければ時刻が進んだかどうかにかかわらず次のティックで解決 |
+| `steps(period)` | `period` 間隔の期限で進むループステップ | `period` 間隔のシミュレーション時間格子で進むループステップ |
+
+Rust では `now()` が `std::time::SystemTime`、`monotonic()` が `std::time::Instant`（ウォールバインディング時は tokio 経由で読み取るため、一時停止した tokio 時刻のテストで制御可能）、`steps` の引数が `Duration` です。Python では `now()` が Unix エポックからの浮動小数点秒、`monotonic()` が浮動小数点秒（ウォールバインディング時は `time.monotonic()`、ドメイン起点時は `0.0`）、`sleep_until` と `steps` の引数が秒数で、ウォールバインディング時は asyncio のタイマーで待機します。
+
+`next_tick` はウォッチドッグのように各ティック自身を追跡するノード向けです。各ハンドルは tokio の `watch` レシーバーのようにティック上の自分の位置を個別に保持するため、ティックを追うタスクごとに独立したハンドルを持ちます。Python では 1 つのハンドルの `next_tick` と 1 つのループの `next_step` を同時に待機できるのは 1 タスクのみであり、2 つ目のタスクが待機すると `RuntimeError` になります（タスクごとに `init` から自分のハンドルを取得してください）。
+
+#### ループのステップ [#the-steps-of-a-loop]
+
+`steps(period)` は `monotonic()` 上で `period` ごとに実行するループのステップを返します。周期ゼロは拒否されます（Rust では `?` でノードの `Error` に変換される `ZeroPeriod`("a step period must be longer than zero, such as 10 ms")、Python では `ValueError`）。各 `next_step()` は次のステップを待ち、`at`（`monotonic()` スケール上でそのステップが表す時刻）と `late`（予定時刻からどれだけ遅れてステップを取得したか、定時ならゼロ）の 2 フィールドを持つ `Step` を返します。ステップ内の「現在時刻」として `step.at` を使えば、ステップ内の各種上限・フィルター・積分器が 1 ステップにつき厳密に 1 周期を数えるようになります。
+
+- **ウォールバインディングでは**、`steps` を呼んだ時点から 1 周期後を起点に `period` 間隔で期限が並びます。定時のステップは期限どおりに到着し、`at` はその期限になります。ループが問い合わせた時点で期限を過ぎていた場合、オーバーラン中でもノードの他タスクが動くようランタイムを 1 ターン譲ってから（Rust では tokio、Python では asyncio のイベントループ）ステップを返します。このとき `at` は問い合わせ時刻、`late` は超過時間となり、以降の期限はその時刻から再配置されます。
+- **シミュレーションドメインでは**、`steps` を呼んだ時点の読み取り値から `period` 間隔で格子が並び、クロックを格子上で進めるのはティックのみです。各呼び出しはクロックが到達した次の格子点を 1 つずつ順番に返し、`at` はその格子点、`late` はゼロとなるため、ティックより遅れ気味のループでもすべてのステップを取りこぼさず処理できます。格子点から 1 µs 以内の読み取り値は到達とみなされます。ここでも他タスクへの制御譲渡は行われます。連続して取り出すステップが覆うシミュレーション時間は最大 100 ms（それより長い周期なら 1 ステップ分）までです。それ以上多くの未処理格子点が溜まっている場合、クロックの現在読み取り値で 1 ステップを返し、スキップした時間幅を `late` に入れてそこから格子を再配置します。時間が巻き戻ったティックが届くと未取得の格子点は破棄され、その読み取り値から格子が再配置されます。最新時刻を繰り返すティックでは格子点は破棄されません。
+- **ティック間隔より短い周期**を指定すると、1 回のティックで複数ステップが発生し、同じ配信内容に対して順次ステップが実行されます。
+- **キャンセルされた `next_step` でもステップを失いません。** Rust ではステップを返す時点でだけ格子が進み、Python でもキャンセルされた呼び出しが取ったステップが次の呼び出しへ引き継がれるため、他イベントと select してもステップが欠落しません。
+- **遅延ステップは自動で報告されます。** `late` がゼロより大きいステップは、`steps` 呼び出しの 1 秒後を初回としてマシンクロックで最大 1 秒に 1 回の警告ログへ集計されます（前回の報告以降に遅れたステップ数、最大遅延、周期を含み、`3 late step(s) of a 10ms loop since the last report (worst 4ms late)` の形式で出力されます）。Rust では `tracing` イベント、Python では `peppylib.clock` ロガーから出力されます。各ステップ自身もループ内ロジック用に `late` を保持します。
+- **Python のスレッドはマシンクロックでステップできます。** デバイスのブロッキング I/O をペース調整するスレッドなどでは、`PeppyClock.wall()` のステップに対して `next_step_blocking()` を呼びます。ウォール規則に従って次のステップまでスレッドをブロックし、期限超過時は遅延値付きで即座に返します。同時に待機できるのは 1 スレッドのみです。シミュレーションドメインのステップはノードのイベントループ内でティックに合わせて発生するため、`next_step_blocking()` を呼ぶと `await steps.next_step()` を案内する `RuntimeError` になります。
+
+#### 時間が止まる・巻き戻る・終了するとき [#time-that-stands-still-steps-back-or-ends]
+
+- **ドメインのクロックが止まる場合**：シミュレーションが一時停止中、またはパブリッシャーが停止・再起動中の間、`monotonic()` は進まず、そのドメインを待つ `sleep_until`、`started`、`next_step` はすべて待機したままになります。ループがステップを進めないため、実行中の動作が誤って進んだりタイムアウト失敗したりすることはありません。リクエストの待機はマシンクロックで行われるため、ループのステップ外で処理しているリクエストにはクロック停止中でも応答できます。クロック自体はティックが止まったことを通知しないため、停止を検知したいノードはマシンクロック上のタイムアウト付きで `next_tick` を監視します。
+- **ドメインのクロックが巻き戻る場合**：シミュレーターが時刻をリセットしたときのように、パブリッシャーが最新時刻より前の時刻を供給すると、`now()` と `now_ns()` はそのティックへ戻り、`monotonic()` はそのティックでは時間を進めずにそこから再び加算を続け、`steps_back()` が 1 増えます。`monotonic()` で動作を計時するノードは各ステップで `steps_back()` を確認し、値が変わったら動作を終了します。
+- **クロックの配信（フィード）が終了する場合**：ノードのシャットダウン時にフィードが終了し、以降は待機が解決しなくなります。クロックを待つタスクはノードとともに終了させてください（Rust ではノードの[キャンセルトークン](/ja/advanced_guides/shutdown/)と select し、Python では `setup` が返したタスクをランタイムがキャンセルします）。ノードの稼働中にフィードが終了すると時間が永久に止まったままになるため、ランタイムはドメイン名を示すエラーをログ出力し、ノードを失敗終了させます（Rust では `PeppyError::ClockTicksEnded`、Python では `run` からの `RuntimeError`）。プロセスは非ゼロで終了し、[再起動ポリシー](/ja/guides/launch_files/#restart-policy)によって新しいフィード付きで再起動されます。
+
+#### 制御ループの例 [#a-control-loop]
+
+[ペアリングガイド](/ja/advanced_guides/pairing/#example-robot-arm-control-loop)の `arm_controller` は関節状態を受信するたびに 1 回コマンドを送っていました。下の例では同じペアリングを使い、100 Hz のステップループでアームへ指令を出します。クロック開始を待ち、各関節状態の到着時刻を `monotonic()` で記録し、100 ms より古い状態からは指令を出さないことで、状態配信が止まったときにアームを静止させます。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/arm_controller/__main__.py"
+    import asyncio
+
+    from peppygen import NodeBuilder, NodeRunner, clock
+    from peppygen.paired_topics.arm import joint_commands, joint_states
+    from peppygen.parameters import Parameters
+
+    # The period of the control loop: 100 steps per second of the clock.
+    CONTROL_PERIOD_S = 0.01
+    # How long a joint state stays fresh after it arrives.
+    STATE_FRESH_FOR_S = 0.1
+
+
+    def compute_next_target(current: list[float]) -> list[float]:
+        # Trajectory planning logic
+        return [current[0] + 0.1, current[1], current[2]]
+
+
+    class ArmController:
+        def __init__(self, node_runner: NodeRunner, instance_clock: clock.PeppyClock) -> None:
+            self.node_runner = node_runner
+            self.clock = instance_clock
+            # The newest joint positions, with the monotonic reading at their arrival.
+            self.newest: tuple[list[float], float] | None = None
+
+        async def follow_states(self) -> None:
+            subscription = await joint_states.subscribe(self.node_runner)
+            while (received := await subscription.next()) is not None:
+                _peer, state = received
+                self.newest = (state.positions, self.clock.monotonic())
+
+        def fresh_positions(self, now: float) -> list[float] | None:
+            if self.newest is None:
+                return None
+            positions, arrived_at = self.newest
+            return positions if now - arrived_at < STATE_FRESH_FOR_S else None
+
+        async def control_loop(self) -> None:
+            publisher = await joint_commands.declare_publisher(self.node_runner)
+            # At once on a wall binding; at the first tick on a simulated domain.
+            await self.clock.started()
+            steps = self.clock.steps(CONTROL_PERIOD_S)
+            while True:
+                step = await steps.next_step()
+                positions = self.fresh_positions(step.at)
+                # A stale state commands nothing, so the arm holds its last command.
+                if positions is None:
+                    continue
+                target = compute_next_target(positions)
+                await publisher.publish(joint_commands.build_message(target, 1.0))
+
+
+    async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+        controller = ArmController(node_runner, await clock.init(node_runner))
+        return [
+            asyncio.create_task(controller.follow_states()),
+            asyncio.create_task(controller.control_loop()),
+        ]
+
+
+    def main():
+        NodeBuilder().run(setup)
+
+
+    if __name__ == "__main__":
+        main()
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use peppygen::clock::PeppyClock;
+    use peppygen::paired_topics::arm::{joint_commands, joint_states};
+    use peppygen::{NodeBuilder, NodeRunner, Parameters, Result};
+
+    /// The period of the control loop: 100 steps per second of the clock.
+    const CONTROL_PERIOD: Duration = Duration::from_millis(10);
+    /// How long a joint state stays fresh after it arrives.
+    const STATE_FRESH_FOR: Duration = Duration::from_millis(100);
+
+    /// The newest joint positions, with the monotonic reading at their arrival.
+    type NewestState = Arc<Mutex<Option<([f64; 3], Instant)>>>;
+
+    fn compute_next_target(current: &[f64; 3]) -> [f64; 3] {
+        // Trajectory planning logic
+        [current[0] + 0.1, current[1], current[2]]
+    }
+
+    async fn follow_states(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let mut subscription = joint_states::subscribe(&node_runner).await?;
+        while let Some((_, state)) = subscription.next().await? {
+            let arrived_at = clock.monotonic();
+            *newest.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((state.positions, arrived_at));
+        }
+        Ok(())
+    }
+
+    fn fresh_positions(newest: &NewestState, now: Instant) -> Option<[f64; 3]> {
+        let (positions, arrived_at) = (*newest.lock().unwrap_or_else(PoisonError::into_inner))?;
+        (now.saturating_duration_since(arrived_at) < STATE_FRESH_FOR).then_some(positions)
+    }
+
+    async fn control_loop(
+        node_runner: Arc<NodeRunner>,
+        clock: PeppyClock,
+        newest: NewestState,
+    ) -> Result<()> {
+        let publisher = joint_commands::declare_publisher(&node_runner).await?;
+        let token = node_runner.cancellation_token();
+        // At once on a wall binding; at the first tick on a simulated domain.
+        tokio::select! {
+            () = token.cancelled() => return Ok(()),
+            () = clock.started() => {}
+        }
+        let mut steps = clock.steps(CONTROL_PERIOD)?;
+        loop {
+            let step = tokio::select! {
+                () = token.cancelled() => return Ok(()),
+                step = steps.next_step() => step,
+            };
+            // A stale state commands nothing, so the arm holds its last command.
+            let Some(positions) = fresh_positions(&newest, step.at) else {
+                continue;
+            };
+            let target = compute_next_target(&positions);
+            publisher
+                .publish(joint_commands::build_message(target, 1.0)?)
+                .await?;
+        }
+    }
+
+    fn main() -> Result<()> {
+        NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+            let clock = peppygen::clock::init(&node_runner).await?;
+            let newest = NewestState::default();
+
+            let states = follow_states(node_runner.clone(), clock.clone(), newest.clone());
+            tokio::spawn(async move {
+                if let Err(error) = states.await {
+                    eprintln!("joint states stopped: {error}");
+                }
+            });
+            let control = control_loop(node_runner.clone(), clock, newest);
+            tokio::spawn(async move {
+                if let Err(error) = control.await {
+                    eprintln!("control loop stopped: {error}");
+                }
+            });
+            Ok(())
+        })
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+#### 動作時間の上限を設ける [#a-bound-on-a-motion]
+
+動作に許容する最大時間は振る舞い時間であり、動作結果の待機はトランスポート待機です。呼び出し側は `monotonic()` に上限を足した期限を設定し、結果待機とその期限を競合させるループを回します。期限が先に来たら動作タイムアウトなのでゴールをキャンセルします。各回の結果待機はマシンクロック上の独自タイムアウト（応答しないサーバーを区切るトランスポート上限）を保ち、そちらが先に切れた場合はまだ動作期限に達していないため再度結果待機に入ります。シミュレーションが一時停止すれば動作上限も一緒に止まり、実時間より遅く動くシミュレーションでは動作が伸びるのと同じ倍率だけ上限も伸びます。
+
+Rust では `clock.timeout_at(deadline, future)` がこの競合を実行します。インスタンスクロック版の `tokio::time::timeout_at` に相当し、future が先に完了すればその出力を、`monotonic()` が `sleep_until` と同じ条件で期限に到達すれば `Err(Elapsed)` を返します。future を先にポーリングするため、期限到来と同時に準備完了した結果が優先されます。`Elapsed` は `peppygen::clock` からインポートします。Python では `await clock.timeout_at(deadline_s, awaitable)` が同じ競合を実行し、awaitable が先に完了すればその結果（期限到来と同時に完了した場合も含む）を返し、`monotonic()` が期限に達すると awaitable をキャンセルして `TimeoutError` を送出します。結果待機側のタイムアウトでも `TimeoutError` が出るため、`timeout_at` が待機をキャンセルしたかどうかで両者を区別します。下の例のゴールは[アクションガイド](/ja/advanced_guides/actions/#consuming-an-action)の `move_arm` です。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    import asyncio
+
+    from peppygen import NodeRunner
+    from peppygen.clock import PeppyClock
+    from peppygen.consumed_actions.brain import move_arm
+
+    # How long the move may take on the clock: simulated time in a simulation.
+    MOVE_BOUND_S = 10.0
+    # How long one wait for the result may take on the machine's clock.
+    RESULT_WAIT_S = 30.0
+    # How long a request to the action's server waits, on the machine's clock.
+    REQUEST_TIMEOUT_S = 5.0
+
+
+    async def move_within_bound(node_runner: NodeRunner, clock: PeppyClock) -> None:
+        arm = move_arm.bound_producer(node_runner)
+        request = move_arm.GoalRequest(arm_id=7, desired_position=[10, 20, 30])
+        action_handle = await move_arm.ActionHandle.fire_goal(
+            node_runner, arm, request, REQUEST_TIMEOUT_S, feedback_bound=None
+        )
+        if action_handle.refusal is not None:
+            print(f"goal refused: {action_handle.refusal.message}", flush=True)
+            return
+        motion_deadline_s = clock.monotonic() + MOVE_BOUND_S
+        while True:
+            result_wait = asyncio.ensure_future(action_handle.get_result(RESULT_WAIT_S))
+            try:
+                result = await clock.timeout_at(motion_deadline_s, result_wait)
+            except TimeoutError:
+                if not result_wait.cancelled():
+                    # The server has not answered yet, and the move is within its bound.
+                    continue
+                await action_handle.cancel_goal(REQUEST_TIMEOUT_S)
+                print("the move outlasted its bound and was cancelled", flush=True)
+                return
+            print(f"the move ended: {result.status}", flush=True)
+            return
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use std::time::Duration;
+
+    use peppygen::clock::{Elapsed, PeppyClock};
+    use peppygen::consumed_actions::brain::move_arm;
+    use peppygen::{DEFAULT_FEEDBACK_BOUND, Error, NodeRunner, Result};
+
+    /// How long the move may take on the clock: simulated time in a simulation.
+    const MOVE_BOUND: Duration = Duration::from_secs(10);
+    /// How long one wait for the result may take on the machine's clock.
+    const RESULT_WAIT: Duration = Duration::from_secs(30);
+    /// How long a request to the action's server waits, on the machine's clock.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn move_within_bound(node_runner: &NodeRunner, clock: &PeppyClock) -> Result<()> {
+        let arm = move_arm::bound_producer(node_runner);
+        let request = move_arm::GoalRequest {
+            arm_id: 7,
+            desired_position: [10, 20, 30],
+        };
+        let action_handle = move_arm::ActionHandle::fire_goal(
+            node_runner,
+            arm,
+            REQUEST_TIMEOUT,
+            request,
+            DEFAULT_FEEDBACK_BOUND,
+        )
+        .await?;
+        if let Some(refusal) = &action_handle.refusal {
+            println!("goal refused: {}", refusal.message);
+            return Ok(());
+        }
+        let motion_deadline = clock.monotonic() + MOVE_BOUND;
+        loop {
+            let result_wait = action_handle.get_result(RESULT_WAIT);
+            match clock.timeout_at(motion_deadline, result_wait).await {
+                Err(Elapsed) => {
+                    action_handle.cancel_goal(REQUEST_TIMEOUT).await?;
+                    println!("the move outlasted its bound and was cancelled");
+                    return Ok(());
+                }
+                Ok(Ok(result)) => {
+                    println!("the move ended: {:?}", result.outcome);
+                    return Ok(());
+                }
+                // The server has not answered yet, and the move is within its bound.
+                Ok(Err(Error::ActionResultTimeout { .. })) => {}
+                Ok(Err(error)) => return Err(error),
+            }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+鮮度誤差に上限のあるオフセットが必要な場合は、往復を観測して RTT を報告する `synchronize` を生成モジュールより優先して使ってください。すべての生ティックを受け取りたい場合は `subscribe` が適しています。
+
+### ドメインをパブリッシュする [#publishing-a-domain]
+
+宣言で `publisher` に指定されたインスタンスがそのドメインの時刻を供給します。`ClockPublisher::for_node` はまさにそのインスタンス上でのみ `Some`（Rust）またはパブリッシャー（Python）を返し、それ以外では `None` を返します。したがってパブリッシャーを保持していること自体が供給者であることと同値になり、供給者にもなり得るノードはこの 1 回の呼び出しだけで分岐できます。`domain` が供給先のドメイン名であり、各 `publish` が時刻をローカルに確定して 1 ティック送信します。
+
+<Tabs>
+  <TabItem label="Python">
+    ```python title="src/my_simulator/__main__.py"
+    import asyncio
+
+    from peppylib.clock import ClockPublisher
+
+
+    async def setup(_params, node_runner) -> None:
+        # None unless this deployment named the instance a domain's
+        # publisher. Build it once and keep the handle.
+        engine.clock_publisher = await ClockPublisher.for_node(node_runner)
+        if engine.clock_publisher is None:
+            return
+        print(f"supplying clock {engine.clock_publisher.domain}")
+
+
+    # Called from the engine's step callback. `publish` is async, so an engine
+    # running its physics on its own thread schedules it onto the node loop
+    # rather than awaiting it there.
+    def on_step(engine) -> None:
+        if engine.clock_publisher is None:
+            return
+        loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(
+                engine.clock_publisher.publish(engine.time_ns())
+            )
+        )
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust title="src/main.rs"
+    use peppylib::clock::ClockPublisher;
+
+    // None unless this deployment named the instance a domain's publisher.
+    // Build it once and keep the handle.
+    if let Some(publisher) = ClockPublisher::for_node(&node_runner).await? {
+        println!("supplying clock {}", publisher.domain());
+        // Then publish the engine's own clock from each step. Every instance
+        // bound to the domain reads this instant, wherever it runs.
+        loop {
+            engine.step();
+            publisher.publish(engine.time_ns()).await?;
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`publish` は送信前にローカルで時刻を確定するため、パブリッシャー自身の `now_ns()` がパブリッシュ中の時刻を返し、そのステップで出力するデータ自身にもその時刻を刻印できます。パブリッシャー自身の[クロック](#reading-the-clock-in-a-node)の他の機能も確定した値を参照するため、`monotonic()` は自身のティックのシミュレーション時間を数え、待機やステップも確定に合わせて解決されます。パブリッシャー自身のループは、ドメインが自身のパブリッシュでのみ進むためマシンクロックでペース調整します。
+
+パブリッシャーのパブリッシュ頻度が、そのままドメインの読み取り分解能になります。`now_ns` は最新ティックを返すため、100 Hz でティックを出すパブリッシャーはすべての読み取り側に 10 ms 刻みの格子を提供します。通常どのノードよりもずっと細かい物理演算ステップごとではなく、読み取り側が比較する周期に合わせてパブリッシュしてください。これは読み取り側ループのステップ粒度にも直結します。ティック間隔より短い周期のループは[1 ティックで複数ステップ](#the-steps-of-a-loop)を取ります。
+
+### 2 つのクロックが同一である条件 [#what-makes-two-clocks-the-same]
+
+ドメインは 3 つの要素で識別されます：名前、パブリッシャーをホストするマシン、そしてその名前のライフタイムごとに発行される**インカーネーション**です。文字列表記では `simulation@cn-sim` のようになります。2 つのドメインが同じタイムラインとみなされるのは 3 要素すべてが一致するときだけです。そのため、別マシン上の 2 つの `simulation` は別々のタイムラインであり、同じ名前で再起動したものも第 3 のタイムラインになります（以前のライフタイムを読み続けていたものは最後のティックで凍結したまま残ります）。インカーネーションを手入力する必要はなく、自動発行され `peppy clock list --json` で確認できます。
+
+### すべての接続は 1 つのクロックを共有する [#every-connection-reads-one-clock]
+
+プロデューサーバインディング、ペアリング、オブザーバー監視はすべて片側がタイムスタンプを刻印してもう片側が解釈する通信であるため、同じクロックを読む 2 つのインスタンス同士でのみ接続できます。ウォールタイムの 2 つのエイリアスは同一タイムラインなので自由に結べます。一方 2 つのシミュレーションドメインは、時刻の進み方がどれだけ近くても同一とはみなされません。
+
+起動処理は何かを動かす前にこれを検証し、両端のインスタンスと両方のクロック名を示します。
+
+```
+`viewer_inst` reads clock wall and `arm_inst` reads simulation@cn-sim, so their binding `camera` would carry timestamps neither side can read on its own clock. Bind both instances to one domain, or give each domain its own instance of the node
+```
+
+`peppy stack resolve` はデーモンなしで同じチェックを実行し、実行中インスタンスへ新しいインスタンスをリンクする `peppy node run` にも同じ規則が適用されます。
+
+### コマンドラインでの操作 [#on-the-command-line]
+
+ランチャーを使わずにドメインを駆動するには、`peppy node run` でインスタンスにクロックを割り当てます。
+
+```sh
+# Start the simulation as a new domain's publisher.
+peppy node run sim_mujoco:v1 -i simulation_inst --publish-clock simulation cameras_enabled=false state_rate_hz=100
+
+# Start a consumer on it. `peppy clock list` shows what is running.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation
+
+# Qualify the name when one name runs on several machines.
+peppy node run openarm_sim_arm:v1 -i arm_inst --clock simulation@cn-sim
+```
+
+`--clock` には `wall`、短縮名、または修飾名 `name@core_node` を指定でき、すでに稼働中のドメインを指します。未知の名前は `peppy clock list`、`--publish-clock`、および再起動中パブリッシャー確認用の `peppy stack list` を案内して拒否され、複数マシンにまたがって曖昧な短縮名は選択肢となる修飾名一覧を示して拒否されます。`--publish-clock` はコマンド対象のデーモン上でドメインを宣言し、新しいライフタイムを発行します。2 つのフラグは併用できず、どちらも `peppy node add --run` でも利用できます。
+
+`peppy clock list` はフェデレーション全体で稼働しているすべてのドメインを、ホストしている各デーモンから集約して表示します。
+
+```
+$ peppy clock list
+┌───────────────────┬───────────┬─────────────────┬────────────────────────────────────┬───────┬───────────┐
+│ CLOCK             │ SOURCE    │ PUBLISHER       │ OWNER                              │ READY │ CONSUMERS │
+├───────────────────┼───────────┼─────────────────┼────────────────────────────────────┼───────┼───────────┤
+│ wall              │ built-in  │ -               │ -                                  │ ready │ -         │
+│ simulation@cn-sim │ simulated │ simulation_inst │ launch launch-brave-otter (cn-sim) │ ready │ 3         │
+└───────────────────┴───────────┴─────────────────┴────────────────────────────────────┴───────┴───────────┘
+```
+
+`OWNER` にはパブリッシャーを起動した起動 ID、またはコマンドで宣言したドメインでは `peppy node run` が表示されます。`READY` はドメインの最初のティックがホストに届くまで `waiting`、届いた後は `ready` になるため、まだティックを出していないパブリッシャーも供給元インスタンスと並べて確認できます。`CONSUMERS` はフェデレーション内のどこかでそのドメインを読んでいるインスタンス数です。`--json` を付けると、各ドメインの `name`、`core_node`、`incarnation`、`last_tick_ns`、および全コンシューマーの `instance@core_node` を含む同じ一覧が JSON で出力されます。
+
+さらに 2 つのコマンドが各インスタンスのクロックを表示します。`peppy stack list` にはインスタンスごとの `CLOCK` 列（`wall` または `name@core_node`）があり、`peppy stack resolve` はこのマシンのノードキャッシュに計画のマニフェストが揃っていれば（`peppy repo refresh`）、起動前に計画内全インスタンスのクロックと再起動ポリシーを報告します。
+
+```
+simulation_inst: publishes clock `simulation`, restart on_failure (default)
+arm_inst: clock `simulation`, restart on_failure (default)
+viewer_inst: clock `wall`, restart on_failure (default)
+```
+
+起動時にはフィードバック内で各ドメインとパブリッシャーが表示されます。
+
+```
+instance `simulation_inst` publishes clock `simulation` (simulation@cn-sim)
+```
+
+### ライフタイム、置き換え、削除 [#lifetime-replacement-and-removal]
+
+`peppy stack launch` は宣言されたすべてのドメインに新しいライフタイムを発行するため、同じ名前でスタックを再起動すると、新しいインスタンスが作られるのと同様に新しいタイムラインが作られます。`peppy stack join` はスタックがすでにパブリッシュしているドメインに追従し、コピーが読み取るクロックを供給しているマシンもジョイン処理に参加します。
+
+`peppy stack remove` はドメインを供給しているインスタンスとともにそのドメインのライフタイムを終了させますが、まだそれを参照しているものが残っている場合は拒否します。
+
+```
+`alpha` supplies clock `simulation` to copies `bravo`; remove them first
+```
+
+```
+`alpha` supplies clock `simulation` to `backbone_inst` and to copies `bravo`; run peppy stack reset, then launch without `alpha`: drop its deployments entry from the launcher, or leave it out of the copies you join
+```
+
+**パブリッシャーが停止または再起動するとき：**
+
+- **パブリッシャーが恒久的に停止した場合**（`peppy node stop`、または再起動なしで `finished`/`failed` 終了）：ドメインは最後に確定した時刻で凍結し、読み取り側の待機やステップはすべて[停止](#time-that-stands-still-steps-back-or-ends)します。ドメインは `peppy clock list` から消え、名前が解放されるため代替パブリッシャーがその名前を取得できます。
+- **パブリッシャーが[再起動ポリシー](/ja/guides/launch_files/#restart-policy)のもと再起動中の場合**：パブリッシャーはドメインの所有権を保持し続けます。バックオフ待機中は `peppy clock list` から見えなくなりますが名前は予約されたまま（代替パブリッシャーは拒否される）となり、バインド済み読み取り側は最後の時刻で凍結します。パブリッシャーが再起動すると読み取り側は新しいティックの受信を再開します。時刻を 0 にリセットするシミュレーターの場合、読み取り側の `now()` と `now_ns()` もリセットされますが、`monotonic()` はその[巻き戻り](#time-that-stands-still-steps-back-or-ends)で時間を進めず、`steps_back()` がカウントを増やします。
+- **パブリッシャー再起動中の同一マシン上の読み取り側**：パブリッシャーが再起動待機中の間、同じマシン上の読み取り側は再起動できません。各失敗試行は読み取り側の `max_restarts` に計上され、パブリッシャーが再稼働した後の最初の試行で成功します。その待機中に新しい読み取り側（`peppy node run --clock` や `peppy stack join`）を起動すると、待つべき `restarting` 中のパブリッシャー名を示すメッセージで拒否されます。
+- **パブリッシャーが恒久終了した後の同一マシン上の読み取り側**：パブリッシャーが停止または再起動なしで終了した後に終了した読み取り側は再起動が拒否され、`failed` のまま留まります（スタックログに終了したドメイン名とその名前の現在の所有者が記録されます。[失敗したインスタンスを再起動する](/ja/guides/launch_files/#starting-a-failed-instance-again)を参照）。
+- **別マシン上の読み取り側**：別マシン上の読み取り側はパブリッシャーの状態に関係なく自身のスケジュールで再起動します。パブリッシャーが停止中（または恒久停止後）は何も受信せず、パブリッシャーが再開するかスタックが再起動されると自動的に復帰します。
+
+### マシンをまたぐドメイン [#domains-across-machines]
+
+パブリッシャーとそれを読み取るインスタンスは別々のマシンに配置できます。ドメインのティックは、ドメイン名とインカーネーションを含むキーのもとでパブリッシャーをホストするマシンの `clock` トピック上を流れ、コンシューマーはその完全な識別子を指定して購読するため、起動がどのマシンに配置しても同じタイムラインを読み取れます。配置によって決まるのはドメイン識別子に含まれるマシン名（パブリッシャーが配置されたマシン）だけです。[フェデレーション](/ja/advanced_guides/federation/)を参照してください。
