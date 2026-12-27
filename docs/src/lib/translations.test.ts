@@ -75,12 +75,14 @@ peppy stack launch openarm_simulation --with mujoco
 		assert.deepEqual(extractInlineCommands(english), ['cargo test --locked', 'peppy info']);
 	});
 
-	it('rejects altered code blocks, altered snippet imports, altered commands, unlocalized links, and em-dashes', () => {
+	it('rejects altered code blocks, altered snippet imports, altered commands, missing heading anchors, unlocalized links, and em-dashes', () => {
 		const english = `---
 title: Demo
 ---
 
 import demoPy from './snippets/demo.py?raw';
+
+## Getting started
 
 Run \`peppy info\` and read [Guide](/guides/first_node/).
 
@@ -96,6 +98,8 @@ title: Démo
 ---
 
 import demoPy from './snippets/other.py?raw';
+
+### Premiers pas
 
 Exécutez \`peppy status\` ${EM_DASH} lisez [Guide](/guides/first_node/).
 
@@ -119,6 +123,8 @@ peppy status
 		assert.match(combined, /<Code> snippet #1 mismatch/);
 		assert.match(combined, /inline command mismatch/);
 		assert.match(combined, /unlocalized internal links/);
+		assert.match(combined, /heading #1 level mismatch/);
+		assert.match(combined, /heading #1 anchor mismatch/);
 	});
 
 	it('does not fail CI when an author edits only an English page or adds a new English page', () => {

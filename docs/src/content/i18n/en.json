@@ -4,7 +4,6 @@
   "peppy.switchToDark": "Switch to dark theme",
   "peppy.switchToLight": "Switch to light theme",
   "peppy.languageLabel": "Language",
-  "peppy.languageMenuLabel": "Languages",
   "peppy.stackGraph.ariaLabel": "Node graph of the openarm_simulation launcher with the mujoco option, drawn as a bimanual robot. alpha_commander_inst, the browser control panel, sits at the top and streams commands down to alpha_backbone_inst, the coordinator. The backbone holds four limb pairs with simulation_inst, the MuJoCo simulation at the base: an arm pair and a gripper pair per side, drawn as the arms running out along the shoulders and down into the simulation. alpha_init_inst on the spine joins the robot into the simulation and reports it ready up to the backbone. Each pair streams measured state back the other way, and the panel observes the four pairs on the backbone.",
   "peppy.stackGraph.legendCommands": "commands",
   "peppy.stackGraph.legendReadiness": "readiness",

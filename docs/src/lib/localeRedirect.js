@@ -10,13 +10,13 @@ export function localeRedirectClient() {
 		/bot|crawl|spider|slurp|mediapartners|bingpreview|facebookexternalhit|twitterbot|linkedinbot|whatsapp|telegrambot|slackbot|discordbot|applebot|yandex|baiduspider|duckduckbot|sogou|exabot|ia_archiver/i;
 	if (botRe.test(navigator.userAgent || '')) return;
 
-	/** @type {Record<string, string>} */
-	const prefixes = {
-		en: '',
-		fr: '/fr',
-		'zh-hant': '/zh-hant',
-		'zh-hans': '/zh-hans',
-		ja: '/ja',
+	/** @type {Record<string, { prefix: string, canonical: string }>} */
+	const locales = {
+		en: { prefix: '', canonical: 'en' },
+		fr: { prefix: '/fr', canonical: 'fr' },
+		'zh-hant': { prefix: '/zh-hant', canonical: 'zh-Hant' },
+		'zh-hans': { prefix: '/zh-hans', canonical: 'zh-Hans' },
+		ja: { prefix: '/ja', canonical: 'ja' },
 	};
 
 	const path = location.pathname || '/';
@@ -60,11 +60,38 @@ export function localeRedirectClient() {
 		return null;
 	}
 
-	let target = null;
-	try {
-		const stored = (localStorage.getItem('peppy-locale') || '').trim().toLowerCase();
-		if (Object.hasOwn(prefixes, stored)) target = stored;
-	} catch {}
+	// Honour an explicit `?lang=<locale>` choice from the picker (handles new-tab
+	// opens and browsers with blocked localStorage) and clean the marker out of
+	// the address bar.
+	let explicit = null;
+	let cleanSearch = location.search || '';
+	if (cleanSearch) {
+		try {
+			const params = new URLSearchParams(cleanSearch);
+			const rawLang = (params.get('lang') || '').trim().toLowerCase();
+			if (Object.hasOwn(locales, rawLang)) {
+				explicit = rawLang;
+				params.delete('lang');
+				const rest = params.toString();
+				cleanSearch = rest ? `?${rest}` : '';
+				try {
+					localStorage.setItem('peppy-locale', locales[rawLang].canonical);
+				} catch {}
+				if (rawLang === 'en' && typeof history !== 'undefined' && history.replaceState) {
+					history.replaceState(null, '', path + cleanSearch + (location.hash || ''));
+					return;
+				}
+			}
+		} catch {}
+	}
+
+	let target = explicit;
+	if (target === null) {
+		try {
+			const stored = (localStorage.getItem('peppy-locale') || '').trim().toLowerCase();
+			if (Object.hasOwn(locales, stored)) target = stored;
+		} catch {}
+	}
 
 	if (target === null) {
 		const langs =
@@ -83,8 +110,8 @@ export function localeRedirectClient() {
 	}
 
 	if (!target || target === 'en') return;
-	const prefix = prefixes[target];
+	const prefix = locales[target].prefix;
 	if (!prefix) return;
 	const destPath = path === '/' ? `${prefix}/` : `${prefix}${path}`;
-	location.replace(destPath + location.search + location.hash);
+	location.replace(destPath + cleanSearch + (location.hash || ''));
 }

@@ -18,6 +18,66 @@ export interface SnippetCodeEmbed {
 	title: string;
 }
 
+export interface HeadingAnchor {
+	level: number;
+	slug: string | null;
+	raw: string;
+}
+
+function stripMarkdownInline(text: string): string {
+	return text
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+		.replace(/`([^`]+)`/g, '$1')
+		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/__([^_]+)__/g, '$1')
+		.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '$1')
+		.replace(/<[^>]+>/g, '')
+		.trim();
+}
+
+export function githubSlug(text: string, seen: Map<string, number>): string {
+	const cleaned = stripMarkdownInline(text)
+		.toLowerCase()
+		.replace(/[^\p{L}\p{M}\p{N} _-]/gu, '')
+		.replaceAll(' ', '-');
+	const count = seen.get(cleaned) ?? 0;
+	seen.set(cleaned, count + 1);
+	return count === 0 ? cleaned : `${cleaned}-${count}`;
+}
+
+export function extractEnglishHeadings(source: string): HeadingAnchor[] {
+	const prose = stripFencedCodeBlocks(source);
+	const seen = new Map<string, number>();
+	const headings: HeadingAnchor[] = [];
+	for (const line of prose.split(/\r?\n/)) {
+		const match = /^(#{2,6})\s+(.+?)\s*$/.exec(line);
+		if (!match) continue;
+		headings.push({
+			level: match[1].length,
+			slug: githubSlug(match[2], seen),
+			raw: match[2],
+		});
+	}
+	return headings;
+}
+
+export function extractTranslatedHeadings(source: string): HeadingAnchor[] {
+	const prose = stripFencedCodeBlocks(source);
+	const headings: HeadingAnchor[] = [];
+	for (const line of prose.split(/\r?\n/)) {
+		const match = /^(#{2,6})\s+(.+?)\s*$/.exec(line);
+		if (!match) continue;
+		const idMatch = /\s+\[#([A-Za-z0-9_-]+)\]\s*$/.exec(match[2]);
+		headings.push({
+			level: match[1].length,
+			slug: idMatch ? idMatch[1] : null,
+			raw: match[2],
+		});
+	}
+	return headings;
+}
+
 const NON_LOCALIZED_PREFIXES = ['/releases/', '/changelog.xml', '/llms.txt', '/llms-full.txt', '/llms-small.txt'];
 
 const COMMAND_PREFIX_RE =
@@ -278,6 +338,27 @@ export function checkTranslationParity(options: {
 		errors.push(
 			`${translatedRelativePath}: unlocalized internal links (${unlocalized.slice(0, 5).join(', ')})`
 		);
+	}
+
+	const enHeadings = extractEnglishHeadings(englishSource);
+	const trHeadings = extractTranslatedHeadings(translatedSource);
+	if (enHeadings.length !== trHeadings.length) {
+		errors.push(
+			`${translatedRelativePath}: heading count mismatch (expected ${enHeadings.length}, got ${trHeadings.length})`
+		);
+	} else {
+		for (let i = 0; i < enHeadings.length; i += 1) {
+			if (enHeadings[i].level !== trHeadings[i].level) {
+				errors.push(
+					`${translatedRelativePath}: heading #${i + 1} level mismatch (expected h${enHeadings[i].level}, got h${trHeadings[i].level})`
+				);
+			}
+			if (enHeadings[i].slug !== trHeadings[i].slug) {
+				errors.push(
+					`${translatedRelativePath}: heading #${i + 1} anchor mismatch (expected [#${enHeadings[i].slug}], got ${trHeadings[i].slug ? `[#${trHeadings[i].slug}]` : 'missing explicit ID'})`
+				);
+			}
+		}
 	}
 
 	return errors;

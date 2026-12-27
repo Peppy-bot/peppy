@@ -18,6 +18,7 @@ from functions.docs_translations import (
     LOCALE_SPECS,
     SOURCE_HASHES_FILE,
     OrphanTranslation,
+    TranslationFailure,
     TranslationPlan,
     TranslationTarget,
     check_translation_parity,
@@ -151,6 +152,7 @@ def test_check_translation_parity_accepts_valid_translation(tmp_path: Path) -> N
     en = (
         "---\ntitle: Demo\n---\n\n"
         "import hello from './snippets/hello.py?raw';\n\n"
+        "## Getting started\n\n"
         "Run `peppy info` and see [Quickstart](/quickstart/) and [feed](/changelog.xml).\n\n"
         "```sh title=\"run.sh\"\npeppy info\n```\n\n"
         "<Code code={hello} lang=\"python\" title=\"hello.py\" />\n"
@@ -158,6 +160,7 @@ def test_check_translation_parity_accepts_valid_translation(tmp_path: Path) -> N
     fr = (
         "---\ntitle: Démo\n---\n\n"
         "import hello from '../../guides/snippets/hello.py?raw';\n\n"
+        "## Premiers pas [#getting-started]\n\n"
         "Exécutez `peppy info` et consultez le [démarrage](/fr/quickstart/) et le [flux](/changelog.xml).\n\n"
         "```sh title=\"run.sh\"\npeppy info\n```\n\n"
         "<Code code={hello} lang=\"python\" title=\"hello.py\" />\n"
@@ -176,18 +179,20 @@ def test_check_translation_parity_accepts_valid_translation(tmp_path: Path) -> N
     assert errors == []
 
 
-def test_check_translation_parity_catches_code_command_link_import_and_em_dash_errors(
+def test_check_translation_parity_catches_code_command_heading_link_import_and_em_dash_errors(
     tmp_path: Path,
 ) -> None:
     docs = tmp_path / "docs/src/content/docs"
     en = (
         "---\ntitle: Demo\n---\n\n"
+        "## Getting started\n\n"
         "Run `peppy info` and check [Guide](/guides/first_node/).\n\n"
         "```sh\npeppy info\n```\n"
     )
     fr = (
         "---\ntitle: Démo\n---\n\n"
         "import missing from './nope.py?raw';\n\n"
+        "### Premiers pas\n\n"
         f"Exécutez `peppy status` {EM_DASH} voir [Guide](/guides/first_node/).\n\n"
         "```sh\npeppy status\n```\n"
     )
@@ -206,6 +211,8 @@ def test_check_translation_parity_catches_code_command_link_import_and_em_dash_e
     assert "em-dash" in joined
     assert "body differs" in joined
     assert "inline command mismatch" in joined
+    assert "heading #1 level mismatch" in joined
+    assert "heading #1 anchor mismatch" in joined
     assert "unlocalized internal links" in joined
     assert "broken relative imports" in joined
 
@@ -263,40 +270,71 @@ def test_sync_translations_updates_stale_removes_orphans_and_writes_hashes(
     assert saved == {"index.md": {"fr": _sha256(en_text)}}
 
 
-def test_sync_translations_repairs_a_parity_error_and_stops_when_repair_fails(
+def test_sync_translations_collects_failures_restores_failed_file_and_keeps_succeeded_ones(
     tmp_path: Path,
 ) -> None:
     docs = tmp_path / "docs/src/content/docs"
     en_text = "---\ntitle: Home\n---\n\n```sh\npeppy info\n```\n"
     _write(docs / "index.md", en_text)
-    fr_spec = LOCALE_SPECS[0]
-    plan = TranslationPlan(
-        stale=(
-            TranslationTarget(
-                page="index.md",
-                locale=fr_spec,
-                english_sha256=_sha256(en_text),
-                is_new=True,
-            ),
-        ),
+    prior_fr = "---\ntitle: Ancien\n---\n\n```sh\npeppy old\n```\n"
+    _write(docs / "fr/index.md", prior_fr)
+    _write(
+        tmp_path / SOURCE_HASHES_FILE,
+        json.dumps({"index.md": {"fr": "oldhash"}}, indent=2) + "\n",
     )
 
-    calls = 0
+    fr_spec = LOCALE_SPECS[0]
+    ja_spec = LOCALE_SPECS[3]
+    fr_target = TranslationTarget(
+        page="index.md",
+        locale=fr_spec,
+        english_sha256=_sha256(en_text),
+        is_new=False,
+    )
+    ja_target = TranslationTarget(
+        page="index.md",
+        locale=ja_spec,
+        english_sha256=_sha256(en_text),
+        is_new=True,
+    )
+    plan = TranslationPlan(stale=(fr_target, ja_target))
+
+    fr_calls = 0
 
     def fake_run(cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
-        nonlocal calls
+        nonlocal fr_calls
         if cmd[:2] == ["git", "grep"]:
             return _git_grep_no_match()
-        calls += 1
-        # Both initial pass and repair pass leave a broken code block.
-        _write(docs / "fr/index.md", "---\ntitle: Accueil\n---\n\n```sh\npeppy wrong\n```\n")
-        return claude_answer({"summary": "attempted"})
+        prompt = str(kwargs.get("input", ""))
+        if "fr/index.md" in prompt:
+            fr_calls += 1
+            # Both initial pass and repair pass leave a broken code block.
+            _write(
+                docs / "fr/index.md",
+                "---\ntitle: Accueil\n---\n\n```sh\npeppy wrong\n```\n",
+            )
+            return claude_answer({"summary": "attempted"})
+        _write(
+            docs / "ja/index.md",
+            "---\ntitle: ホーム\n---\n\n```sh\npeppy info\n```\n",
+        )
+        return claude_answer({"summary": "translated ja"})
 
     with (
         patch("functions.claude.subprocess.run", side_effect=fake_run),
         patch("functions.docs.subprocess.run", side_effect=fake_run),
-        pytest.raises(ReleaseError, match="still fails parity checks"),
     ):
-        sync_translations(tmp_path, plan)
+        result = sync_translations(tmp_path, plan)
 
-    assert calls == 2
+    assert fr_calls == 2
+    assert result.updated == (ja_target,)
+    assert len(result.failed) == 1
+    assert isinstance(result.failed[0], TranslationFailure)
+    assert result.failed[0].target == fr_target
+    assert "still fails parity checks" in result.failed[0].reason
+    # Failed target was restored to its previous contents and kept its old hash;
+    # succeeded target kept its new file and updated hash.
+    assert (docs / "fr/index.md").read_text(encoding="utf-8") == prior_fr
+    assert (docs / "ja/index.md").exists()
+    saved = json.loads((tmp_path / SOURCE_HASHES_FILE).read_text(encoding="utf-8"))
+    assert saved == {"index.md": {"fr": "oldhash", "ja": _sha256(en_text)}}

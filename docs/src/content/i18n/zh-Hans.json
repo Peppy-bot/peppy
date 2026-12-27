@@ -45,7 +45,6 @@
   "peppy.switchToDark": "切换至深色主题",
   "peppy.switchToLight": "切换至浅色主题",
   "peppy.languageLabel": "语言",
-  "peppy.languageMenuLabel": "语言菜单",
   "peppy.stackGraph.ariaLabel": "带 mujoco 选项的 openarm_simulation 启动器节点图，绘制为双臂机器人。浏览器控制面板 alpha_commander_inst 位于顶部，向下向协调器 alpha_backbone_inst 发送指令流。backbone 与底部的 MuJoCo 仿真 simulation_inst 之间维护四组肢体配对：每侧各有一组机械臂配对和一组夹爪配对，沿肩部向下接入仿真环境。脊柱上的 alpha_init_inst 将机器人加入仿真环境，并在所有肢体就绪后向 backbone 报告。每组配对沿反方向传回实测状态，控制面板则在 backbone 上观察这四组配对。",
   "peppy.stackGraph.legendCommands": "指令",
   "peppy.stackGraph.legendReadiness": "就绪状态",

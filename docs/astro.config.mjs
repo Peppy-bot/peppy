@@ -42,7 +42,7 @@ export default defineConfig({
 			provider: fontProviders.local(),
 			name: 'IBM Plex Sans',
 			cssVariable: '--font-plex-sans',
-			fallbacks: ['system-ui', 'sans-serif'],
+			fallbacks: [],
 			display: 'swap',
 			options: {
 				variants: [
@@ -57,7 +57,7 @@ export default defineConfig({
 			provider: fontProviders.local(),
 			name: 'IBM Plex Sans Condensed',
 			cssVariable: '--font-plex-condensed',
-			fallbacks: ['sans-serif'],
+			fallbacks: [],
 			display: 'swap',
 			options: {
 				variants: [plexFace('ibm-plex-sans-condensed', 700, 'normal')],

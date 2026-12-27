@@ -343,6 +343,15 @@ def _translations_pr_lines(translations: TranslationSyncResult) -> list[str]:
         lines.append(f"- Updated `{page}` ({', '.join(locales)})")
     for orphan in translations.removed:
         lines.append(f"- Removed `{orphan.translated_rel}` (English page removed)")
+    if translations.failed:
+        lines += [
+            "",
+            "Translations left for the next run (failed parity or translation):",
+            "",
+        ]
+        for failure in translations.failed:
+            summary_line = failure.reason.splitlines()[0]
+            lines.append(f"- `{failure.target.translated_rel}`: {summary_line}")
     return lines
 
 
@@ -387,7 +396,7 @@ def _docs_sync_pr_body(
         lines += [f"- `{c.file}`: {c.change}" for c in changes]
     if video is not None and remaining is not None:
         lines += ["", *_video_pr_lines(video, remaining)]
-    if translations is not None and translations.changed:
+    if translations is not None and (translations.changed or translations.failed):
         lines += ["", *_translations_pr_lines(translations)]
     lines += [
         "",
@@ -818,6 +827,17 @@ def _sync_translations(
         f"{len(plan.orphans)} orphan(s)..."
     )
     result = sync_translations(repo_root, plan)
+    if result.failed and not has_changes_in_paths([repo_root / DOCS_DIR]):
+        details = "\n".join(
+            f"- {failure.target.translated_rel}: {failure.reason}"
+            for failure in result.failed
+        )
+        raise ReleaseError(
+            f"translation sync failed for every target and left no changes under "
+            f"'{DOCS_DIR}/':\n{details}\nUpdate the translations by hand and push "
+            f"them to '{RELEASE_BRANCH}', or run the release again with "
+            f"--skip-translations-check."
+        )
     if result.changed and not has_changes_in_paths([repo_root / DOCS_DIR]):
         raise ReleaseError(
             f"translation sync reported changes, but nothing changed under "

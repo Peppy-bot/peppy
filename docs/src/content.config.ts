@@ -15,7 +15,6 @@ const i18n = defineCollection({
 			'peppy.switchToDark': z.string().optional(),
 			'peppy.switchToLight': z.string().optional(),
 			'peppy.languageLabel': z.string().optional(),
-			'peppy.languageMenuLabel': z.string().optional(),
 			'peppy.stackGraph.ariaLabel': z.string().optional(),
 			'peppy.stackGraph.legendCommands': z.string().optional(),
 			'peppy.stackGraph.legendReadiness': z.string().optional(),

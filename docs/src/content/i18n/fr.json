@@ -45,7 +45,6 @@
   "peppy.switchToDark": "Passer au thème sombre",
   "peppy.switchToLight": "Passer au thème clair",
   "peppy.languageLabel": "Langue",
-  "peppy.languageMenuLabel": "Langues",
   "peppy.stackGraph.ariaLabel": "Graphe de nœuds du lanceur openarm_simulation avec l’option mujoco, dessiné comme un robot bimanuel. alpha_commander_inst, le panneau de contrôle dans le navigateur, se trouve en haut et envoie les commandes vers alpha_backbone_inst, le coordinateur. Le backbone maintient quatre paires de membres avec simulation_inst, la simulation MuJoCo en bas : une paire de bras et une paire de pinces par côté, dessinées le long des épaules jusqu’à la simulation. alpha_init_inst sur la colonne vertébrale intègre le robot dans la simulation et signale au backbone qu’il est prêt. Chaque paire renvoie l’état mesuré en sens inverse, et le panneau observe les quatre paires sur le backbone.",
   "peppy.stackGraph.legendCommands": "commandes",
   "peppy.stackGraph.legendReadiness": "état prêt",

@@ -45,7 +45,6 @@
   "peppy.switchToDark": "ダークテーマに切り替え",
   "peppy.switchToLight": "ライトテーマに切り替え",
   "peppy.languageLabel": "言語",
-  "peppy.languageMenuLabel": "言語メニュー",
   "peppy.stackGraph.ariaLabel": "mujoco オプション付き openarm_simulation ランチャーのノードグラフ。双腕ロボットとして描かれています。上部のブラウザ操作パネル alpha_commander_inst がコーディネーター alpha_backbone_inst にコマンドを送信します。backbone は下部の MuJoCo シミュレーション simulation_inst と 4 組の四肢ペア (左右それぞれのアームペアとグリッパーペア) で接続されています。背骨部分の alpha_init_inst がロボットをシミュレーションへ参加させ、準備完了を backbone に通知します。各ペアは計測状態を逆方向にストリーミングし、パネルは backbone 上で 4 組のペアを観測します。",
   "peppy.stackGraph.legendCommands": "コマンド",
   "peppy.stackGraph.legendReadiness": "準備完了",

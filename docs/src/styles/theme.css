@@ -40,7 +40,7 @@
 	/* Boundary of interactive controls: at least 3:1 against page and panel. */
 	--peppy-control-border: light-dark(#8a9087, #7d837a);
 
-	--peppy-font-heading: var(--font-plex-condensed);
+	--peppy-font-heading: var(--font-plex-condensed), sans-serif;
 
 	/* Starlight's ramp, from the strongest text (white) to the page (black). */
 	--sl-color-white: var(--peppy-text);
@@ -91,7 +91,7 @@
 	--sl-shadow-md: none;
 	--sl-shadow-lg: none;
 
-	--sl-font: var(--font-plex-sans);
+	--sl-font: var(--font-plex-sans), system-ui, sans-serif;
 	--sl-font-mono: 'JetBrains Mono';
 }
 

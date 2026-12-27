@@ -9,9 +9,12 @@ or orphaned translation across the four non-default locales (``fr``,
 
 ``sync_translations`` removes orphaned translations, asks Claude to translate
 or update each stale target while preserving every code block, shared snippet
-import, command, flag, file name, schema identifier, and product name verbatim,
-verifies parity and em-dash absence on disk, and records the updated hashes in
-``source-hashes.json``.
+import, command, flag, file name, schema identifier, heading anchor, and
+product name verbatim, verifies parity and em-dash absence on disk, and records
+updated hashes in ``source-hashes.json`` only for targets that pass. Any target
+that fails is restored to its prior state and reported in
+``TranslationSyncResult.failed`` so finished translations, docs fixes, and
+video updates still reach the pull request.
 """
 
 from __future__ import annotations
@@ -20,9 +23,10 @@ import hashlib
 import json
 import posixpath
 import re
+import unicodedata
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 from .claude import run_claude
@@ -35,10 +39,11 @@ from .docs import (
     USER_DOCS_PREFIX,
     em_dash_lines,
     reword_added_em_dashes,
-    run_concurrently,
 )
 
 SOURCE_HASHES_FILE = f"{DOCS_DIR}/src/content/i18n/source-hashes.json"
+
+_TRANSLATION_CONCURRENCY = 4
 
 _NON_LOCALIZED_LINK_PREFIXES: tuple[str, ...] = (
     "/releases/",
@@ -101,8 +106,6 @@ LOCALE_SPECS: tuple[LocaleSpec, ...] = (
     ),
 )
 
-_LOCALE_BY_KEY: dict[str, LocaleSpec] = {spec.key: spec for spec in LOCALE_SPECS}
-
 
 @dataclass(frozen=True)
 class TranslationTarget:
@@ -149,17 +152,22 @@ class TranslationPlan:
     def is_empty(self) -> bool:
         return not self.stale and not self.orphans
 
-    @property
-    def stale_pages(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(target.page for target in self.stale))
+
+@dataclass(frozen=True)
+class TranslationFailure:
+    """A stale translation target that could not be synced cleanly."""
+
+    target: TranslationTarget
+    reason: str
 
 
 @dataclass(frozen=True)
 class TranslationSyncResult:
-    """What ``sync_translations`` updated and removed in the working tree."""
+    """What ``sync_translations`` updated, removed, and left for the next run."""
 
     updated: tuple[TranslationTarget, ...] = ()
     removed: tuple[OrphanTranslation, ...] = ()
+    failed: tuple[TranslationFailure, ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -195,9 +203,10 @@ rule below:
    API identifiers, `<Tabs syncKey="...">`, and product names (`Peppy`,
    `Peppy Platform`, `RoboCloud`, `Router`, `Stack`, `Simulator`, `Node`,
    `OpenArm`) verbatim. Never drop, alter, or add inline CLI commands.
-5. Keep stable English heading anchors by appending ` [#<english-slug>]` to
-   every Markdown heading (`##`, `###`, `####`, etc.) matching the English
-   heading's anchor slug.
+5. Keep stable English heading anchors by preserving exact heading levels and
+   appending ` [#<english-slug>]` to every Markdown heading (`##`, `###`, etc.)
+   in document order. Expected headings for this page:
+{headings}
 6. Prefix internal Markdown links (`](/...)`) with `/{locale_key}/...`, keeping
    `#fragment` anchors identical to English. Leave `/releases/...`,
    `/changelog.xml`, `/llms.txt`, `/llms-full.txt`, `/llms-small.txt`, and
@@ -255,7 +264,11 @@ def extract_fenced_code_blocks(source: str) -> list[tuple[str, str]]:
                 buf = []
             continue
         match = re.match(r"^\s*(`{3,}|~{3,})\s*$", line)
-        if match and match.group(1)[0] == fence_char and len(match.group(1)) >= fence_len:
+        if (
+            match
+            and match.group(1)[0] == fence_char
+            and len(match.group(1)) >= fence_len
+        ):
             blocks.append((info, _dedent(buf)))
             in_fence = False
             continue
@@ -280,9 +293,66 @@ def _strip_fenced_code_blocks(source: str) -> str:
             out.append(line)
             continue
         match = re.match(r"^\s*(`{3,}|~{3,})\s*$", line)
-        if match and match.group(1)[0] == fence_char and len(match.group(1)) >= fence_len:
+        if (
+            match
+            and match.group(1)[0] == fence_char
+            and len(match.group(1)) >= fence_len
+        ):
             in_fence = False
     return "\n".join(out)
+
+
+def _strip_markdown_inline(text: str) -> str:
+    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"__([^_]+)__", r"\1", text)
+    text = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    return text.strip()
+
+
+def github_slug(text: str, seen: dict[str, int]) -> str:
+    """Compute the GitHub/Starlight anchor slug for an English heading."""
+    cleaned: list[str] = []
+    for ch in _strip_markdown_inline(text).lower():
+        if ch in (" ", "-", "_"):
+            cleaned.append(ch)
+        else:
+            category = unicodedata.category(ch)
+            if category[0] in ("L", "M", "N"):
+                cleaned.append(ch)
+    base = "".join(cleaned).replace(" ", "-")
+    count = seen.get(base, 0)
+    seen[base] = count + 1
+    return base if count == 0 else f"{base}-{count}"
+
+
+def extract_english_headings(source: str) -> list[tuple[int, str]]:
+    """Return ``[(level, slug), ...]`` for all H2-H6 headings in an English page."""
+    prose = _strip_fenced_code_blocks(source)
+    seen: dict[str, int] = {}
+    headings: list[tuple[int, str]] = []
+    for line in prose.splitlines():
+        match = re.match(r"^(#{2,6})\s+(.+?)\s*$", line)
+        if not match:
+            continue
+        headings.append((len(match.group(1)), github_slug(match.group(2), seen)))
+    return headings
+
+
+def extract_translated_headings(source: str) -> list[tuple[int, str | None]]:
+    """Return ``[(level, explicit_slug_or_none), ...]`` for H2-H6 headings."""
+    prose = _strip_fenced_code_blocks(source)
+    headings: list[tuple[int, str | None]] = []
+    for line in prose.splitlines():
+        match = re.match(r"^(#{2,6})\s+(.+?)\s*$", line)
+        if not match:
+            continue
+        id_match = re.search(r"\s+\[#([A-Za-z0-9_-]+)\]\s*$", match.group(2))
+        headings.append((len(match.group(1)), id_match.group(1) if id_match else None))
+    return headings
 
 
 def extract_snippet_embeds(source: str, rel_path: str) -> list[tuple[str, str, str]]:
@@ -374,7 +444,7 @@ def check_translation_parity(
     locale_key: str,
     translated_path: Path,
 ) -> list[str]:
-    """Verify code blocks, snippet embeds, commands, links, imports, and em-dashes."""
+    """Verify code blocks, snippet embeds, commands, headings, links, imports, and em-dashes."""
     errors: list[str] = []
     if EM_DASH in translated_source:
         errors.append(f"{translated_rel}: contains forbidden em-dash (U+2014)")
@@ -423,6 +493,29 @@ def check_translation_parity(
         errors.append(
             f"{translated_rel}: inline command mismatch ({', '.join(parts)})"
         )
+
+    en_headings = extract_english_headings(english_source)
+    tr_headings = extract_translated_headings(translated_source)
+    if len(en_headings) != len(tr_headings):
+        errors.append(
+            f"{translated_rel}: heading count mismatch "
+            f"(expected {len(en_headings)}, got {len(tr_headings)})"
+        )
+    else:
+        for index, ((en_level, en_slug), (tr_level, tr_slug)) in enumerate(
+            zip(en_headings, tr_headings, strict=True), 1
+        ):
+            if en_level != tr_level:
+                errors.append(
+                    f"{translated_rel}: heading #{index} level mismatch "
+                    f"(expected h{en_level}, got h{tr_level})"
+                )
+            if en_slug != tr_slug:
+                got = f"[#{tr_slug}]" if tr_slug else "missing explicit ID"
+                errors.append(
+                    f"{translated_rel}: heading #{index} anchor mismatch "
+                    f"(expected [#{en_slug}], got {got})"
+                )
 
     unlocalized = find_unlocalized_internal_links(translated_source, locale_key)
     if unlocalized:
@@ -563,12 +656,39 @@ def _remove_orphan(repo_root: Path, orphan: OrphanTranslation) -> None:
         parent = parent.parent
 
 
+def _restore_file(path: Path, locale_root: Path, previous: bytes | None) -> None:
+    """Restore *path* to *previous* bytes, or remove it if it did not exist."""
+    if previous is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(previous)
+        return
+    if path.exists():
+        path.unlink()
+    parent = path.parent
+    while parent != locale_root and parent.exists():
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
+def _format_expected_headings(english_source: str) -> str:
+    headings = extract_english_headings(english_source)
+    if not headings:
+        return "   (none)"
+    return "\n".join(
+        f"   - {'#' * level} ... [#{slug}]" for level, slug in headings
+    )
+
+
 def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTarget:
     docs_root = repo_root / USER_DOCS_PREFIX
     english_path = docs_root / target.page
     target_path = docs_root / target.locale.key / target.page
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
+    english_source = english_path.read_text(encoding="utf-8")
     action = "create this new translation" if target.is_new else "update in place"
     read_existing = (
         "" if target.is_new else f" and the existing `{target.repo_path}`"
@@ -582,6 +702,7 @@ def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTar
         locale_bcp47=target.locale.bcp47,
         style_note=target.locale.style_note,
         read_existing=read_existing,
+        headings=_format_expected_headings(english_source),
     )
     console.print(
         f"Asking Claude to translate {target.page} into {target.locale.key}..."
@@ -602,7 +723,6 @@ def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTar
             f"but '{target.repo_path}' does not exist."
         )
 
-    english_source = english_path.read_text(encoding="utf-8")
     translated_source = target_path.read_text(encoding="utf-8")
     errors = check_translation_parity(
         english_source=english_source,
@@ -649,28 +769,73 @@ def _translate_one(repo_root: Path, target: TranslationTarget) -> TranslationTar
     return target
 
 
+def _translate_one_resilient(
+    repo_root: Path,
+    target: TranslationTarget,
+    previous: bytes | None,
+) -> TranslationTarget | TranslationFailure:
+    """Translate *target*, restoring its prior file state if it fails."""
+    docs_root = repo_root / USER_DOCS_PREFIX
+    locale_root = docs_root / target.locale.key
+    target_path = locale_root / target.page
+    try:
+        return _translate_one(repo_root, target)
+    except ReleaseError as err:
+        _restore_file(target_path, locale_root, previous)
+        console.print(
+            f"[yellow]Leaving {target.translated_rel} for the next run: {err}[/yellow]"
+        )
+        return TranslationFailure(target=target, reason=str(err))
+
+
 def sync_translations(
     repo_root: Path, plan: TranslationPlan
 ) -> TranslationSyncResult:
-    """Update every stale translation and remove every orphan in *plan*."""
+    """Update every stale translation and remove every orphan in *plan*.
+
+    Failures are collected per target: failed targets are restored to their
+    prior state on disk and left out of ``source-hashes.json``, while every
+    target that passes verification is kept and recorded so partial progress
+    and earlier docs or video updates reach the pull request.
+    """
     if plan.is_empty:
         return TranslationSyncResult()
 
+    docs_root = repo_root / USER_DOCS_PREFIX
     em_dashes_before = em_dash_lines(repo_root)
     for orphan in plan.orphans:
         _remove_orphan(repo_root, orphan)
 
-    updated: tuple[TranslationTarget, ...] = ()
+    snapshots: dict[TranslationTarget, bytes | None] = {}
+    for target in plan.stale:
+        target_path = docs_root / target.locale.key / target.page
+        snapshots[target] = target_path.read_bytes() if target_path.exists() else None
+
+    succeeded: list[TranslationTarget] = []
+    failed: list[TranslationFailure] = []
     if plan.stale:
-        updated = tuple(
-            run_concurrently(
-                [partial(_translate_one, repo_root, target) for target in plan.stale]
+        with ThreadPoolExecutor(max_workers=_TRANSLATION_CONCURRENCY) as pool:
+            futures = [
+                pool.submit(
+                    _translate_one_resilient, repo_root, target, snapshots[target]
+                )
+                for target in plan.stale
+            ]
+        for future in futures:
+            outcome = future.result()
+            if isinstance(outcome, TranslationFailure):
+                failed.append(outcome)
+            else:
+                succeeded.append(outcome)
+
+    if succeeded:
+        try:
+            reword_added_em_dashes(em_dashes_before, repo_root)
+        except ReleaseError as err:
+            console.print(
+                f"[yellow]Em-dash cleanup left unresolved lines: {err}[/yellow]"
             )
-        )
 
-    reword_added_em_dashes(em_dashes_before, repo_root)
-
-    docs_root = repo_root / USER_DOCS_PREFIX
     for locale_key in TRANSLATION_LOCALE_KEYS:
         duplicated = docs_root / locale_key / "guides" / "snippets"
         if duplicated.exists():
@@ -680,9 +845,11 @@ def sync_translations(
                 f"shared snippets instead"
             )
 
-    for target in updated:
+    verified: list[TranslationTarget] = []
+    for target in succeeded:
         english_source = (docs_root / target.page).read_text(encoding="utf-8")
-        target_path = docs_root / target.locale.key / target.page
+        locale_root = docs_root / target.locale.key
+        target_path = locale_root / target.page
         translated_source = target_path.read_text(encoding="utf-8")
         errors = check_translation_parity(
             english_source=english_source,
@@ -693,20 +860,30 @@ def sync_translations(
             translated_path=target_path,
         )
         if errors:
-            raise ReleaseError(
-                f"translation '{target.repo_path}' failed parity verification "
-                f"after em-dash cleanup:\n"
-                + "\n".join(f"- {error}" for error in errors)
+            _restore_file(target_path, locale_root, snapshots[target])
+            reason = "failed parity after em-dash cleanup: " + "; ".join(errors)
+            console.print(
+                f"[yellow]Leaving {target.translated_rel} for the next run: {reason}[/yellow]"
             )
+            failed.append(TranslationFailure(target=target, reason=reason))
+            continue
+        verified.append(target)
 
-    english_set = set(list_english_doc_pages(docs_root))
-    hashes = {
-        page: dict(locales)
-        for page, locales in load_source_hashes(repo_root).items()
-        if page in english_set
-    }
-    for target in updated:
-        hashes.setdefault(target.page, {})[target.locale.key] = target.english_sha256
-    write_source_hashes(repo_root, hashes)
+    if verified or plan.orphans:
+        english_set = set(list_english_doc_pages(docs_root))
+        hashes = {
+            page: dict(locales)
+            for page, locales in load_source_hashes(repo_root).items()
+            if page in english_set
+        }
+        for target in verified:
+            hashes.setdefault(target.page, {})[target.locale.key] = (
+                target.english_sha256
+            )
+        write_source_hashes(repo_root, hashes)
 
-    return TranslationSyncResult(updated=updated, removed=plan.orphans)
+    return TranslationSyncResult(
+        updated=tuple(verified),
+        removed=plan.orphans,
+        failed=tuple(failed),
+    )

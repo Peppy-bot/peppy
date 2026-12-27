@@ -30,6 +30,7 @@ from functions.docs import (
 from functions.docs_translations import (
     LOCALE_SPECS,
     OrphanTranslation,
+    TranslationFailure,
     TranslationPlan,
     TranslationSyncResult,
     TranslationTarget,
@@ -1400,4 +1401,39 @@ def test_docs_gate_raises_when_translation_sync_changed_nothing(
     )
 
     with pytest.raises(ReleaseError, match="nothing changed under 'docs/'"):
+        _docs_gate()
+
+
+def test_docs_gate_opens_pr_preserving_docs_fixes_when_some_translations_fail(
+    gate: GateCollaborators,
+) -> None:
+    gate.check.return_value = CheckResult(changes=(_BLOCKING_CHANGE,))
+    gate.update.side_effect = _editing(
+        gate.tree, DOCS_PAGE, _update_result("implemented", _BLOCKING_CHANGE)
+    )
+    plan = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.plan_translations.return_value = plan
+    gate.sync_translations.return_value = TranslationSyncResult(
+        failed=(TranslationFailure(target=_STALE_TARGET, reason="parity mismatch"),)
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        _docs_gate()
+
+    assert excinfo.value.code == 1
+    body = gate.open_pr.call_args.args[4]
+    assert "- `docs/x.mdx`: document --verbose" in body
+    assert "Translations left for the next run" in body
+    assert "- `fr/quickstart.mdx`: parity mismatch" in body
+
+
+def test_docs_gate_raises_when_all_translations_fail_and_nothing_else_changed(
+    gate: GateCollaborators,
+) -> None:
+    gate.plan_translations.return_value = TranslationPlan(stale=(_STALE_TARGET,))
+    gate.sync_translations.return_value = TranslationSyncResult(
+        failed=(TranslationFailure(target=_STALE_TARGET, reason="parity mismatch"),)
+    )
+
+    with pytest.raises(ReleaseError, match="translation sync failed for every target"):
         _docs_gate()

@@ -821,7 +821,7 @@ def _judge_part(
 _Result = TypeVar("_Result")
 
 
-def run_concurrently(jobs: Sequence[Callable[[], _Result]]) -> list[_Result]:
+def _run_at_once(jobs: Sequence[Callable[[], _Result]]) -> list[_Result]:
     """Run *jobs* `_CHECK_CONCURRENCY` at a time; the results in job order.
 
     A failing job stops every job not yet started. The jobs already under way
@@ -847,9 +847,6 @@ def run_concurrently(jobs: Sequence[Callable[[], _Result]]) -> list[_Result]:
         raise errors[0]
     # No job failed, so none was skipped.
     return [result for future in futures if (result := future.result()) is not None]
-
-
-_run_at_once = run_concurrently
 
 
 def _judge_parts(parts: tuple[DiffPart, ...], repo_root: Path) -> list[CheckResult]:

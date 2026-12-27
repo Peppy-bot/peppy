@@ -7,6 +7,16 @@ import { quickstart, searchReady, stubThirdParties } from './support';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(here, '../../dist');
+const contentDocsDir = resolve(here, '../../src/content/docs');
+
+function hasTranslatedSourceFile(route: string): boolean {
+	const trimmed = route.replace(/^\/+|\/+$/g, '');
+	if (!trimmed) return true;
+	const parts = trimmed.split('/');
+	if (!['fr', 'zh-hant', 'zh-hans', 'ja'].includes(parts[0])) return true;
+	const rel = parts.length === 1 ? `${parts[0]}/index` : trimmed;
+	return existsSync(join(contentDocsDir, `${rel}.md`)) || existsSync(join(contentDocsDir, `${rel}.mdx`));
+}
 
 const LOCALES = [
 	{ key: 'root', prefix: '', lang: 'en', label: 'English', shortCode: 'EN', platformUrl: 'https://peppy.bot/' },
@@ -159,8 +169,11 @@ test.describe('built site i18n audit', () => {
 				const activePrefix = NON_DEFAULT_PREFIXES.find(
 					(prefix) => route === `${prefix}/` || route.startsWith(`${prefix}/`)
 				);
+				// Only audit link localization on pages that have a translated source
+				// file; Starlight fallback pages render English source content directly.
 				if (
 					activePrefix &&
+					hasTranslatedSourceFile(route) &&
 					rawPath.startsWith('/') &&
 					!attrs.includes('data-lang-option') &&
 					!attrs.includes('class="site-title"') &&
@@ -314,6 +327,15 @@ test.describe('desktop language picker', () => {
 		await expect(panel).toBeHidden();
 		await expect(trigger).toHaveAttribute('aria-expanded', 'false');
 		await expect(trigger).toBeFocused();
+
+		// ArrowUp on the closed trigger opens the panel and keeps focus on the last language.
+		await page.keyboard.press('ArrowUp');
+		await expect(panel).toBeVisible();
+		// aria-expanded flips inside the async toggle handler, proving focus survived it.
+		await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+		await expect(panel.locator('[data-lang-option="ja"]')).toBeFocused();
+		await page.keyboard.press('Escape');
+		await expect(panel).toBeHidden();
 	});
 
 	test('try-the-platform link tracks the active locale', async ({ page }) => {
@@ -466,6 +488,38 @@ test.describe('automatic language matching and persistence', () => {
 		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 	});
 
+	test('opening English from a non-English page works even with blocked localStorage or in a new tab', async ({
+		page,
+	}) => {
+		await stubThirdParties(page);
+		await page.addInitScript(() => {
+			Object.defineProperty(navigator, 'languages', {
+				configurable: true,
+				get: () => ['fr-FR'],
+			});
+			Object.defineProperty(window, 'localStorage', {
+				configurable: true,
+				get: () => ({
+					getItem: () => {
+						throw new Error('blocked');
+					},
+					setItem: () => {
+						throw new Error('blocked');
+					},
+				}),
+			});
+		});
+
+		await page.goto('/fr/quickstart/');
+		await page.locator('header [data-lang-trigger]').click();
+		const enLink = page.locator('header [data-lang-panel] [data-lang-option="en"]');
+		await expect(enLink).toHaveAttribute('href', '/quickstart/?lang=en');
+		await enLink.click();
+
+		await expect(page).toHaveURL(/\/quickstart\/$/);
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+	});
+
 	test('prefixed routes never redirect regardless of browser language or stored preference', async ({
 		page,
 	}) => {
@@ -548,7 +602,7 @@ test.describe('active-language Pagefind search', () => {
 test.describe('per-language network font isolation', () => {
 	test.skip(({ browserName }) => browserName !== 'chromium', 'network font audit runs in Chromium');
 
-	test('English loads zero CJK or French-ext font payloads; each CJK locale loads only its own', async ({
+	test('English loads zero CJK or French-ext font payloads; each locale downloads only its own woff2 font', async ({
 		page,
 	}) => {
 		await stubThirdParties(page);
@@ -569,18 +623,28 @@ test.describe('per-language network font isolation', () => {
 		};
 
 		const enUrls = await collectFontUrls('/quickstart/');
-		expect(enUrls.some((u) => /noto-sans-(tc|sc|jp)|fonts-(fr|zh|ja)/i.test(u))).toBe(false);
+		expect(
+			enUrls.some((u) => /noto-sans-(tc|sc|jp)|latin-ext|fonts-(fr|zh|ja)/i.test(u))
+		).toBe(false);
+
+		const frUrls = await collectFontUrls('/fr/quickstart/');
+		expect(frUrls.some((u) => /fonts-fr/i.test(u))).toBe(true);
+		expect(frUrls.some((u) => /noto-sans-(tc|sc|jp)|fonts-(zh|ja)/i.test(u))).toBe(false);
 
 		const jaUrls = await collectFontUrls('/ja/quickstart/');
-		expect(jaUrls.some((u) => /noto-sans-jp|fonts-ja/i.test(u))).toBe(true);
-		expect(jaUrls.some((u) => /noto-sans-(tc|sc)|fonts-(fr|zh)/i.test(u))).toBe(false);
+		expect(jaUrls.some((u) => /noto-sans-jp.*\.woff2/i.test(u))).toBe(true);
+		expect(jaUrls.some((u) => /noto-sans-(tc|sc)|latin-ext|fonts-(fr|zh)/i.test(u))).toBe(false);
 
 		const zhHantUrls = await collectFontUrls('/zh-hant/quickstart/');
-		expect(zhHantUrls.some((u) => /noto-sans-tc|fonts-zh-hant/i.test(u))).toBe(true);
-		expect(zhHantUrls.some((u) => /noto-sans-(sc|jp)|fonts-(fr|zh-hans|ja)/i.test(u))).toBe(false);
+		expect(zhHantUrls.some((u) => /noto-sans-tc.*\.woff2/i.test(u))).toBe(true);
+		expect(zhHantUrls.some((u) => /noto-sans-(sc|jp)|latin-ext|fonts-(fr|zh-hans|ja)/i.test(u))).toBe(
+			false
+		);
 
 		const zhHansUrls = await collectFontUrls('/zh-hans/quickstart/');
-		expect(zhHansUrls.some((u) => /noto-sans-sc|fonts-zh-hans/i.test(u))).toBe(true);
-		expect(zhHansUrls.some((u) => /noto-sans-(tc|jp)|fonts-(fr|zh-hant|ja)/i.test(u))).toBe(false);
+		expect(zhHansUrls.some((u) => /noto-sans-sc.*\.woff2/i.test(u))).toBe(true);
+		expect(zhHansUrls.some((u) => /noto-sans-(tc|jp)|latin-ext|fonts-(fr|zh-hant|ja)/i.test(u))).toBe(
+			false
+		);
 	});
 });

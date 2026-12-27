@@ -11,6 +11,7 @@
  * Mobile drawer (`.mobile-preferences`): full-width trigger with globe, full
  * native language name and chevron, opening upward above the bottom bar.
  */
+import { getCollection } from 'astro:content';
 import { getLocaleByCode, LOCALES, localizedPath } from '../lib/locale.ts';
 
 const counterMap = ((globalThis as { __peppyLangCounter?: WeakMap<object, number> })
@@ -25,6 +26,41 @@ const current = getLocaleByCode(Astro.locals.starlightRoute.lang);
 const pathname = Astro.url.pathname;
 const t = Astro.locals.t;
 const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLabel');
+
+const docRoutesCache = ((globalThis as { __peppyDocRoutes?: Promise<Set<string>> })
+	.__peppyDocRoutes ??= getCollection('docs').then((entries) => {
+	const routes = new Set<string>();
+	for (const entry of entries) {
+		const id = entry.id === 'index' ? '' : entry.id;
+		routes.add(id === '' ? '/' : `/${id}/`);
+	}
+	return routes;
+}));
+const existingDocRoutes = await docRoutesCache;
+
+function pickerHref(targetLang: (typeof LOCALES)[number]['lang']): {
+	baseHref: string;
+	href: string;
+	markExplicitEnglish: boolean;
+} {
+	const targetLocale = getLocaleByCode(targetLang);
+	const candidate = localizedPath(pathname, targetLang);
+	// If this page is an orphan whose target locale route does not exist yet
+	// (e.g., an English page was removed and translations have not synced),
+	// link to the target locale home instead of a 404.
+	let baseHref = candidate;
+	if (!candidate.startsWith('/releases/')) {
+		const normalized = candidate === '/' ? '/' : candidate.endsWith('/') ? candidate : `${candidate}/`;
+		const englishEquivalent = localizedPath(normalized, 'en');
+		const exists = existingDocRoutes.has(normalized) || existingDocRoutes.has(englishEquivalent);
+		if (!exists) {
+			baseHref = targetLocale.routePrefix ? `${targetLocale.routePrefix}/` : '/';
+		}
+	}
+	const markExplicitEnglish = targetLang === 'en' && current.lang !== 'en' && !baseHref.startsWith('/releases/');
+	const href = markExplicitEnglish ? `${baseHref}?lang=en` : baseHref;
+	return { baseHref, href, markExplicitEnglish };
+}
 ---
 
 <div class="lang-picker" data-lang-picker>
@@ -32,6 +68,7 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 		type="button"
 		id={triggerId}
 		class="lang-picker__trigger"
+		popovertarget={panelId}
 		commandfor={panelId}
 		command="toggle-popover"
 		aria-expanded="false"
@@ -77,7 +114,7 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 			{
 				LOCALES.map((item) => {
 					const isCurrent = item.lang === current.lang;
-					const href = localizedPath(pathname, item.lang);
+					const { baseHref, href, markExplicitEnglish } = pickerHref(item.lang);
 					return (
 						<li>
 							<a
@@ -87,7 +124,8 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 								hreflang={item.lang}
 								aria-current={isCurrent ? 'true' : undefined}
 								data-lang-option={item.lang}
-								data-base-href={href}
+								data-base-href={baseHref}
+								data-mark-lang={markExplicitEnglish ? 'en' : undefined}
 							>
 								<span class="lang-picker__option-label">{item.label}</span>
 								{isCurrent ? (
@@ -390,7 +428,6 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 		void import('@oddbird/popover-polyfill');
 	}
 
-	const supportsInvokers = 'commandForElement' in HTMLButtonElement.prototype;
 	const supportsAnchorPosition =
 		typeof CSS !== 'undefined' &&
 		typeof CSS.supports === 'function' &&
@@ -443,10 +480,17 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 		}
 
 		function syncOptionUrls() {
-			const suffix = window.location.search + window.location.hash;
+			const hash = window.location.hash;
 			for (const link of links) {
 				const base = link.dataset.baseHref ?? link.getAttribute('href') ?? '/';
-				link.setAttribute('href', suffix ? `${base}${suffix}` : base);
+				const params = new URLSearchParams(window.location.search);
+				if (link.dataset.markLang) {
+					params.set('lang', link.dataset.markLang);
+				} else {
+					params.delete('lang');
+				}
+				const query = params.toString();
+				link.setAttribute('href', `${base}${query ? `?${query}` : ''}${hash}`);
 			}
 		}
 
@@ -458,9 +502,6 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 
 		trigger.addEventListener('click', (event) => {
 			openedByKeyboard = event.detail === 0;
-			if (!supportsInvokers) {
-				panel.togglePopover();
-			}
 		});
 
 		trigger.addEventListener('keydown', (event) => {
@@ -472,7 +513,7 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 			}
 			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 				event.preventDefault();
-				openedByKeyboard = true;
+				openedByKeyboard = false;
 				if (!isOpen()) {
 					panel.showPopover();
 				}
@@ -533,22 +574,23 @@ const languageLabel = t('peppy.languageLabel') || t('languageSelect.accessibleLa
 
 		for (const link of links) {
 			link.addEventListener('click', (event) => {
-				if (
-					event.button !== 0 ||
-					event.metaKey ||
-					event.ctrlKey ||
-					event.shiftKey ||
-					event.altKey
-				) {
-					return;
-				}
+				if (event.button !== 0) return;
 				const lang = link.dataset.langOption;
 				if (lang) storeLocale(lang);
+				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+					return;
+				}
 				if (link.getAttribute('aria-current') === 'true') {
 					event.preventDefault();
 					if (isOpen()) panel.hidePopover();
 					trigger.focus();
 				}
+			});
+
+			link.addEventListener('auxclick', (event) => {
+				if (event.button !== 1) return;
+				const lang = link.dataset.langOption;
+				if (lang) storeLocale(lang);
 			});
 		}
 	}
