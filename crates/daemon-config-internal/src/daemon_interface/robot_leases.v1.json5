@@ -185,9 +185,9 @@
       },
       {
         name: "check_move",
-        description: "Whether the sender may move a robot or change the state of a device, before a call of a member with the mark moves_robot: on the robot of the instance that it calls, or on a robot of the listing by its name. Exactly one of instance and robot is given. During a halt it refuses every call. On an instance outside any copy it allows every call. Otherwise it allows any client on a robot whose lease is open, a lease holder on the robots that it leases, and a client that is not a lease holder on a robot with no lease. A refusal gives the failure kind and the message that the client refuses its call with. While a goal on such a member runs, the client cancels it at a halt that `changes` gives under a later revision than the answer.",
+        description: "Whether the sender may move a robot or change the state of a device, before a call of a member with the mark moves_robot: on the robot of what it calls, or on a robot of the listing by its name. Exactly one of instance and robot is given. The robot of an endpoint that a device offers for a copy, such as `simulation_inst/arms/alpha.left`, is that copy; the robot of any other call is the copy of the instance. During a halt it refuses every call. On an instance outside any copy it allows every call of an endpoint that belongs to no copy. Otherwise it allows any client on a robot whose lease is open, a lease holder on the robots that it leases, and a client that is not a lease holder on a robot with no lease. A refusal gives the failure kind and the message that the client refuses its call with. While a goal on such a member runs, the client cancels it at a halt that `changes` gives under a later revision than the answer.",
         request_message_format: {
-          instance: { $type: "string", $optional: true },
+          instance: { $type: "string", $optional: true, $description: "The instance that the client calls, with the endpoint that it calls there, as a link names them: `<instance>`, `<instance>/<slot>`, or `<instance>/<slot>/<endpoint>` where the slot offers named endpoints." },
           robot: { $type: "string", $optional: true },
         },
         response_message_format: {

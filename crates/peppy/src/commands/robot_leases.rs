@@ -32,7 +32,7 @@ pub(crate) async fn fleet_daemon(conn: &DaemonConnection<'_>) -> Result<Producer
         Some(launch) if launch.coordinator_core_node != targeted.core_node => {
             launch.coordinator_core_node.clone()
         }
-        _ => return Ok(ProducerRef::new(targeted.core_node, targeted.instance_id)),
+        _ => return Ok(fleet_of(targeted)),
     };
     let coordinating = stack_listing(conn, &coordinator).await.map_err(|error| {
         Error::ExecutionFailed(format!(
@@ -41,10 +41,13 @@ pub(crate) async fn fleet_daemon(conn: &DaemonConnection<'_>) -> Result<Producer
             conn.target_core_node
         ))
     })?;
-    Ok(ProducerRef::new(
-        coordinating.core_node,
-        coordinating.instance_id,
-    ))
+    Ok(fleet_of(coordinating))
+}
+
+/// The endpoint at which the daemon that gave `listing` serves the fleet.
+fn fleet_of(listing: StackListResponse) -> ProducerRef {
+    ProducerRef::new(listing.core_node, listing.instance_id)
+        .at(DaemonInterface::RobotLeases.endpoint())
 }
 
 /// The stack listing of the daemon of `core_node`, which names the daemon

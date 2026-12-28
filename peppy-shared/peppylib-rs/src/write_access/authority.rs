@@ -559,6 +559,11 @@ impl<P: WritePorts> WriteAuthority<P> {
         self.book().endpoints_of(instance_id)
     }
 
+    /// The named endpoints that an instance offers, sorted.
+    pub fn offered_members_of(&self, instance_id: &str) -> Vec<EndpointRef> {
+        self.book().offered_members_of(instance_id)
+    }
+
     /// The named endpoints that an instance offers and that something is linked
     /// to.
     pub fn linked_members_of(&self, instance_id: &str) -> Vec<EndpointRef> {

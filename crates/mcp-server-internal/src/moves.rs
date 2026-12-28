@@ -202,18 +202,18 @@ impl MoveRules {
     }
 
     /// Asks the daemon whether the server may call a member that moves a
-    /// robot on `producer`.
+    /// robot on `producer`, at the endpoint that it names.
     pub async fn check(&self, producer: &ProducerRef) -> Result<MoveClearance, MoveRefused> {
         let inner = &self.inner;
         let request = serde_json::to_value(CheckMoveRequest {
-            instance: Some(producer.instance_id.clone()),
+            instance: Some(producer.link_target()),
             robot: None,
         })
         .expect("a check_move request serializes");
         let unanswered = |reason: String| {
             MoveRefused::Unanswered(format!(
                 "the daemon did not answer the move check of `{}`: {reason}",
-                producer.instance_id
+                producer.link_target()
             ))
         };
         let answer = inner

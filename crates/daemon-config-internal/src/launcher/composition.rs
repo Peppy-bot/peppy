@@ -20,7 +20,7 @@ use super::argument_variables::ArgumentVariables;
 use super::compose::COPY_PLACEMENT;
 use super::launch_variables::LaunchVariables;
 use super::types::{
-    CoreNodeLink, Deployment, EACH_TARGET_ONCE, FrameworkOverrides, LauncherFramework, LinkValue,
+    CoreNodeLink, Deployment, FrameworkOverrides, LauncherFramework, LinkTargets, LinkValue,
     validate_core_node_links,
 };
 use config::{
@@ -1009,7 +1009,7 @@ pub struct Adjustment<T = Name> {
     /// binding when the slot has no entry. Refused (at flatten time) when the
     /// slot holds a scalar or a vacancy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub add_links: Option<BTreeMap<String, Vec<String>>>,
+    pub add_links: Option<BTreeMap<String, LinkTargets>>,
     /// Drops each named slot's entry entirely, returning the slot to absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unset_links: Option<Vec<String>>,
@@ -1581,36 +1581,12 @@ fn validate_adjustment(adjustment: &Adjustment, origin: &str) -> Result<(), Stri
     if let Some(links) = &adjustment.add_links {
         check_non_empty_keys(links.keys(), "link", &adjustment.target, origin)?;
         for (slot, targets) in links {
-            if targets.is_empty() {
+            if targets.as_slice().is_empty() {
                 return Err(format!(
                     "adjustment on `{}` in {origin} adds no target to slot `{slot}`: an empty \
                      `add_links` entry appends nothing",
                     adjustment.target
                 ));
-            }
-            let mut seen = HashSet::with_capacity(targets.len());
-            for target in targets {
-                if target.trim().is_empty() {
-                    return Err(format!(
-                        "adjustment on `{}` in {origin} adds an empty target to slot `{slot}`",
-                        adjustment.target
-                    ));
-                }
-                if super::types::split_well_formed_link_target(target).is_none() {
-                    return Err(format!(
-                        "adjustment on `{}` in {origin} adds target `{target}` to slot \
-                         `{slot}`, which is malformed: expected `<instance>` or \
-                         `<instance>/<link_id>`",
-                        adjustment.target
-                    ));
-                }
-                if !seen.insert(target.as_str()) {
-                    return Err(format!(
-                        "adjustment on `{}` in {origin} adds target `{target}` to slot \
-                         `{slot}` more than once: {EACH_TARGET_ONCE}",
-                        adjustment.target
-                    ));
-                }
             }
         }
     }
@@ -2857,9 +2833,12 @@ mod tests {
 
         let error = parse_adjustment(r#"{ target: "c", add_links: { cameras: ["a", "a"] } }"#)
             .expect_err("a duplicate target is a mistake");
-        assert!(error.contains("more than once"), "got: {error}");
+        assert!(
+            error.contains("`a`") && error.contains("once"),
+            "got: {error}"
+        );
 
-        for target in ["a//b", "/b", "a/", "a/b/c"] {
+        for target in ["a//b", "/b", "a/", "a/b/c/d"] {
             let error = parse_adjustment(&format!(
                 r#"{{ target: "c", add_links: {{ cameras: ["{target}"] }} }}"#
             ))

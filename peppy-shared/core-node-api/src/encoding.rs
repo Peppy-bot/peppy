@@ -152,6 +152,13 @@ pub(crate) fn read_name(value: &str, field: &str) -> Result<config::runtime::Nam
     config::runtime::Name::new(value).map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
 }
 
+/// A text field that must be the target of a link.
+pub(crate) fn read_link_target(value: &str, field: &str) -> Result<config::runtime::LinkTarget> {
+    value
+        .parse()
+        .map_err(|e| crate::Error::Decoding(format!("`{field}`: {e}")))
+}
+
 /// The endpoint that a text field of an address names, or `None` for the address
 /// of an instance alone.
 pub(crate) fn read_optional_endpoint(

@@ -1,9 +1,10 @@
 use config::AnyType;
+use config::runtime::LinkTarget;
 use core_node_api::encoding::LaunchWord;
 use daemon_config::launcher::{
-    AppliedChange, ComponentAxis, CompositionError, CompositionReport, DeploymentSource, LinkValue,
-    OptionSpec, PeppyLauncher, PeppyLauncherParser, PreparedLauncher, Selection, SkipReason,
-    check_composition,
+    AppliedChange, ComponentAxis, CompositionError, CompositionReport, DeploymentSource,
+    LinkTargets, LinkValue, OptionSpec, PeppyLauncher, PeppyLauncherParser, PreparedLauncher,
+    Selection, SkipReason, check_composition,
 };
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -13,6 +14,15 @@ use tempfile::tempdir;
 
 mod common;
 use common::{BinaryAxes, COMBINATION_CEILING, binary_axes, fragment_file, words, write};
+
+/// The targets of an array binding, as a launcher file writes them.
+fn names(targets: &LinkTargets) -> Vec<String> {
+    targets
+        .as_slice()
+        .iter()
+        .map(LinkTarget::to_string)
+        .collect()
+}
 
 /// The node name a deployment names; every launcher these tests compose
 /// deploys nodes, so an exposure deployment here is a mistake.
@@ -546,14 +556,14 @@ fn add_links_appends_across_options_in_order() {
     let LinkValue::Bound(Selection::Array(targets)) = &panel.links["observers"] else {
         panic!("observers stays an array binding");
     };
-    assert_eq!(targets.as_slice(), ["seed_inst", "a_inst", "b_inst"]);
-    let added: Vec<&str> = report
+    assert_eq!(names(targets), ["seed_inst", "a_inst", "b_inst"]);
+    let added: Vec<String> = report
         .applied
         .iter()
         .filter(|a| a.change.field() == "links.observers")
         .map(|a| match &a.change {
-            AppliedChange::LinkAdded { target, .. } => target.as_str(),
-            _ => "",
+            AppliedChange::LinkAdded { target, .. } => target.to_string(),
+            _ => String::new(),
         })
         .collect();
     assert_eq!(added, ["a_inst", "b_inst"]);
@@ -670,7 +680,7 @@ fn add_links_names_the_addition_the_slot_already_lists() {
         else {
             panic!("expected AddLinksDuplicateTarget, got: {err}");
         };
-        assert_eq!(added, repeated);
+        assert_eq!(added.to_string(), repeated);
         assert_eq!(slot, "observers");
         assert_eq!(target, "panel");
         assert_eq!(origin, adding_origin);
@@ -707,7 +717,7 @@ fn a_later_entry_appends_to_the_slot_an_earlier_one_set() {
     else {
         panic!("observers is an array binding");
     };
-    assert_eq!(targets.as_slice(), ["seed_inst", "a_inst"]);
+    assert_eq!(names(targets), ["seed_inst", "a_inst"]);
 }
 
 /// Two options writing one key apply in axis order, the later winning, and
@@ -1108,7 +1118,7 @@ fn a_fragments_entries_apply_in_list_order_replace_then_append_included() {
     let LinkValue::Bound(Selection::Array(targets)) = &panel.links["observers"] else {
         panic!("observers is an array binding");
     };
-    assert_eq!(targets.as_slice(), ["seed_inst", "a_inst"]);
+    assert_eq!(names(targets), ["seed_inst", "a_inst"]);
     let fields: Vec<String> = report
         .applied
         .iter()

@@ -4,10 +4,10 @@ use crate::node_capnp;
 use crate::{Payload, Result};
 
 use crate::encoding::{
-    capnp_list_len, decode_message, encode_message, read_core_node_name, read_name, read_name_list,
-    required_text, write_text_list,
+    capnp_list_len, decode_message, encode_message, read_core_node_name, read_link_target,
+    read_name, read_name_list, required_text, write_text_list,
 };
-use config::runtime::{CopyName, CoreNodeName, Name};
+use config::runtime::{CopyName, CoreNodeName, LinkTarget, Name};
 use std::collections::BTreeSet;
 
 use super::words::{AxisSelection, read_axis_selection, read_copy_name, write_axis_selection};
@@ -45,13 +45,12 @@ impl CopyInfo {
 }
 
 /// One member a copy added to a stack instance's set slot: the stack instance,
-/// its slot, and the instance that joined the set (`instance` or
-/// `instance/link_id`), by the id the stack runs it under.
+/// its slot, and the target that joined the set, by the ids the stack runs.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SetMember {
     pub instance_id: Name,
     pub link_id: String,
-    pub target: String,
+    pub target: LinkTarget,
 }
 
 /// The change of one copy that holds a daemon's stack: the join of a copy,
@@ -84,13 +83,13 @@ impl CopyAction {
 /// `members` grouped by the slot they were added to, each slot once in the
 /// order the copy first added to it, with its targets in the order they were
 /// added. The order `stack list` prints and a join or removal delivers by.
-pub fn slots_in_first_added_order(members: &[SetMember]) -> Vec<((&Name, &str), Vec<&str>)> {
-    let mut by_slot: Vec<((&Name, &str), Vec<&str>)> = Vec::new();
+pub fn slots_in_first_added_order(members: &[SetMember]) -> Vec<((&Name, &str), Vec<&LinkTarget>)> {
+    let mut by_slot: Vec<((&Name, &str), Vec<&LinkTarget>)> = Vec::new();
     for member in members {
         let slot = (&member.instance_id, member.link_id.as_str());
         match by_slot.iter_mut().find(|(held, _)| *held == slot) {
-            Some((_, targets)) => targets.push(member.target.as_str()),
-            None => by_slot.push((slot, vec![member.target.as_str()])),
+            Some((_, targets)) => targets.push(&member.target),
+            None => by_slot.push((slot, vec![&member.target])),
         }
     }
     by_slot
@@ -349,7 +348,7 @@ fn write_copies(
             let mut entry = set_members.reborrow().get(entry_index);
             entry.set_instance_id(set_member.instance_id.as_str());
             entry.set_link_id(&set_member.link_id);
-            entry.set_target(&set_member.target);
+            entry.set_target(set_member.target.to_string());
         }
     }
     Ok(())
@@ -403,7 +402,7 @@ fn decode_set_member(entry: node_capnp::set_member::Reader<'_>, field: &str) -> 
             entry.get_link_id()?.to_str()?,
             &format!("{field}.set_members.link_id"),
         )?,
-        target: required_text(
+        target: read_link_target(
             entry.get_target()?.to_str()?,
             &format!("{field}.set_members.target"),
         )?,
@@ -467,16 +466,19 @@ mod tests {
         let member = |instance: &str, link_id: &str, target: &str| SetMember {
             instance_id: Name::new(instance).unwrap(),
             link_id: link_id.into(),
-            target: target.into(),
+            target: target.parse().unwrap(),
         };
         let members = [
-            member("panel_inst", "cameras", "alpha_wrist_left"),
+            member("panel_inst", "cameras", "sim/cams/alpha.wrist_left"),
             member("monitor_inst", "robots", "alpha_arm_inst"),
             member("panel_inst", "cameras", "alpha_chest"),
         ];
-        let grouped: Vec<(&str, &str, Vec<&str>)> = slots_in_first_added_order(&members)
+        let grouped: Vec<(&str, &str, Vec<String>)> = slots_in_first_added_order(&members)
             .into_iter()
-            .map(|((instance, link_id), targets)| (instance.as_str(), link_id, targets))
+            .map(|((instance, link_id), targets)| {
+                let targets = targets.into_iter().map(LinkTarget::to_string).collect();
+                (instance.as_str(), link_id, targets)
+            })
             .collect();
         assert_eq!(
             grouped,
@@ -484,9 +486,12 @@ mod tests {
                 (
                     "panel_inst",
                     "cameras",
-                    vec!["alpha_wrist_left", "alpha_chest"]
+                    vec![
+                        "sim/cams/alpha.wrist_left".to_owned(),
+                        "alpha_chest".to_owned()
+                    ]
                 ),
-                ("monitor_inst", "robots", vec!["alpha_arm_inst"]),
+                ("monitor_inst", "robots", vec!["alpha_arm_inst".to_owned()]),
             ]
         );
     }
@@ -565,7 +570,7 @@ mod tests {
             set_members: vec![SetMember {
                 instance_id: Name::new("monitor_inst").unwrap(),
                 link_id: "robots".into(),
-                target: "alpha_backbone_inst".into(),
+                target: "sim_inst/cams/alpha.mast".parse().unwrap(),
             }],
         });
         assert_eq!(
@@ -665,6 +670,11 @@ mod tests {
             (
                 ("commander", None),
                 ("monitor_inst", "robots", ""),
+                "copies.set_members.target",
+            ),
+            (
+                ("commander", None),
+                ("monitor_inst", "robots", "sim_inst/cams/"),
                 "copies.set_members.target",
             ),
             (

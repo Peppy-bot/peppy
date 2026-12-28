@@ -124,8 +124,8 @@ pub mod launcher {
         VariableNeed, VariableNeeds, VariablesGivenTwoValues, WALL_CLOCK, WrittenWord,
         check_composition, check_daemon_scopes, instance_restart, mint_incarnation,
         participant_vacancies, refuse_peer_placements, resolve_clocks, resolve_restart,
-        restart_request_of, split_link_target, validate_bindings, validate_clock_connections,
-        validate_link_plan, validate_pairings,
+        restart_request_of, validate_bindings, validate_clock_connections, validate_link_plan,
+        validate_pairings,
     };
 }
 

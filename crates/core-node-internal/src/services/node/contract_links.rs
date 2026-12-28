@@ -478,6 +478,11 @@ impl ContractLinkCoordinator {
             .is_some_and(|daemon| daemon.is_lost.load(Ordering::Relaxed))
     }
 
+    /// The named endpoints that `instance_id` offers, sorted.
+    pub(crate) fn offered_members_of(&self, instance_id: &str) -> Vec<EndpointRef> {
+        self.authority.offered_members_of(instance_id)
+    }
+
     /// The named endpoints of `instance_id` that something is linked to.
     pub(crate) fn linked_members_of(&self, instance_id: &str) -> Vec<EndpointRef> {
         self.authority.linked_members_of(instance_id)

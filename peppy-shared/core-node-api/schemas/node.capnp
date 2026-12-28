@@ -867,4 +867,7 @@ struct InstanceDocumentsResponse {
     # Each pairing document the manifest names, in `depends_on.pairings`
     # order, then `depends_on.pairing_observers` order.
     pairings @4 :List(PinnedDocument);
+    # The named endpoints that the instance offers at the time of the answer,
+    # each as `slot/endpoint`, sorted.
+    offeredEndpoints @5 :List(Text);
 }

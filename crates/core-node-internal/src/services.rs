@@ -860,6 +860,7 @@ impl CoreNode {
                 self.instance_id(),
                 self.node_name(),
                 Arc::clone(&self.node_stack),
+                Arc::clone(&self.contract_links),
             )
             .boxed(),
             ServiceId::NodeStop => node::listen_for_node_stop(

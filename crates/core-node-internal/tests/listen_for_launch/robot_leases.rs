@@ -85,7 +85,8 @@ impl<'a> InterfaceClient<'a> {
                 core_node: started.core_node_name.clone(),
                 instance_id: instance_id.to_owned(),
             },
-            daemon: ProducerRef::new(&listed.core_node, &listed.instance_id),
+            daemon: ProducerRef::new(&listed.core_node, &listed.instance_id)
+                .at(interface.endpoint()),
         }
     }
 
@@ -158,14 +159,11 @@ impl<'a> InterfaceClient<'a> {
         serde_json::from_value(answer).expect("the listing parses")
     }
 
-    /// The refusal that `check_move` gives for a call on `instance`, if
-    /// any: its failure kind and its message.
-    async fn check_move(&self, instance: &str) -> Option<(String, String)> {
+    /// The refusal that `check_move` gives for a call on `called`, an instance
+    /// or an endpoint of one, if any: its failure kind and its message.
+    async fn check_move(&self, called: &str) -> Option<(String, String)> {
         let answer = self
-            .call(
-                RobotLeasesMember::CheckMove,
-                json!({ "instance": instance }),
-            )
+            .call(RobotLeasesMember::CheckMove, json!({ "instance": called }))
             .await
             .expect("check_move answers every sender");
         answer.get("refusal").map(|refusal| {
@@ -579,6 +577,28 @@ async fn a_lease_holder_takes_a_robot_and_the_moves_follow_its_lease() {
         message.contains(DIRECTOR) && message.contains("tidy"),
         "{message}"
     );
+
+    let refused_at =
+        async |called: &str| command_line.check_move(called).await.map(|(kind, _)| kind);
+    let part_of_alpha = format!("{DIRECTOR}/arms/alpha.left");
+    assert_eq!(
+        refused_at(&part_of_alpha).await,
+        Some("leased".to_owned()),
+        "an endpoint that an instance outside every copy offers for alpha is part of alpha"
+    );
+    assert_eq!(director.check_move(&part_of_alpha).await, None);
+    for unleased in [
+        DIRECTOR.to_owned(),
+        format!("{DIRECTOR}/arms"),
+        format!("{DIRECTOR}/arms/left"),
+        format!("{DIRECTOR}/arms/bravo.left"),
+    ] {
+        assert_eq!(refused_at(&unleased).await, None, "{unleased}");
+    }
+    let malformed = command_line
+        .refusal(RobotLeasesMember::CheckMove, json!({ "instance": "a//b" }))
+        .await;
+    assert_eq!(malformed.kind().as_str(), "rejected");
 
     let refused = refused_removal(&started, "alpha").await;
     assert_eq!(refused.kind().as_str(), "leased", "{}", refused.message());

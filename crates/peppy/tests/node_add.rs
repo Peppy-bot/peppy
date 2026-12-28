@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::common::{
-    assert_daemon_failure, assert_instance_count, emulate_startup_services, node_add_command,
-    node_run_command, serve_app_context, setup, stack_graph, test_node_target,
+    assert_daemon_failure, assert_instance_count, emulate_startup_services, link_target,
+    node_add_command, node_run_command, serve_app_context, setup, stack_graph, test_node_target,
 };
 
 #[test]
@@ -938,7 +938,7 @@ fn node_add_with_run_rejects_unknown_binding_slot() {
             args: Vec::new(),
             instance_id: None,
             // A binding on an undeclared slot must be rejected.
-            links: vec![("stale_slot".to_string(), "ghost_producer".to_string())],
+            links: vec![("stale_slot".to_string(), link_target("ghost_producer"))],
             idle_timeout: 60,
             max_timeout: 3600,
             force: false,
@@ -1058,7 +1058,7 @@ fn node_add_with_run_and_bind_succeeds_for_pinned_dependency() {
             run: true,
             args: Vec::new(),
             instance_id: Some(consumer_instance_id.to_string()),
-            links: vec![("wrist_left".to_string(), producer_instance_id.to_string())],
+            links: vec![("wrist_left".to_string(), link_target(producer_instance_id))],
             vacant_links: Vec::new(),
             idle_timeout: 60,
             max_timeout: 3600,
@@ -1160,7 +1160,7 @@ fn node_add_with_run_rejects_dead_binding_key() {
             instance_id: Some(consumer_instance_id.to_string()),
             // `ghost` is not declared in the consumer's depends_on:
             // dead-binding.
-            links: vec![("ghost".to_string(), producer_instance_id.to_string())],
+            links: vec![("ghost".to_string(), link_target(producer_instance_id))],
             vacant_links: Vec::new(),
             idle_timeout: 60,
             max_timeout: 3600,
@@ -1283,8 +1283,8 @@ fn node_add_with_run_does_not_false_flag_existing_consumer_pinned_slots() {
             args: Vec::new(),
             instance_id: Some(bystander_instance_id.to_string()),
             links: vec![
-                ("wrist_left".to_string(), producer_left_id.to_string()),
-                ("wrist_right".to_string(), producer_right_id.to_string()),
+                ("wrist_left".to_string(), link_target(producer_left_id)),
+                ("wrist_right".to_string(), link_target(producer_right_id)),
             ],
             idle_timeout: 60,
             max_timeout: 3600,
@@ -1324,7 +1324,7 @@ fn node_add_with_run_does_not_false_flag_existing_consumer_pinned_slots() {
             run: true,
             args: Vec::new(),
             instance_id: Some(new_consumer_instance_id.to_string()),
-            links: vec![("only_pin".to_string(), producer_left_id.to_string())],
+            links: vec![("only_pin".to_string(), link_target(producer_left_id))],
             vacant_links: Vec::new(),
             idle_timeout: 60,
             max_timeout: 3600,

@@ -4,7 +4,7 @@
 //! talks to the devices and the consumers.
 
 use config::node::WriteAccess;
-use config::runtime::{EndpointRef, Name};
+use config::runtime::{EndpointMember, EndpointRef, Name};
 use config::write_access::{
     ConsumerRef, ContractEndpoint, EndpointState, LinkAccess, ProcessId, Standing, TurnId,
     WriteTurn, WriterRef,
@@ -167,6 +167,25 @@ impl WriteBook {
                 .and_then(|entry| entry.held.as_ref())
                 .map(|held| held.turn.clone()),
         }
+    }
+
+    /// The named endpoints that `instance_id` offers, sorted.
+    pub(super) fn offered_members_of(&self, instance_id: &str) -> Vec<EndpointRef> {
+        let mut offered: Vec<EndpointRef> = self
+            .offers
+            .iter()
+            .filter(|((device, _), _)| device == instance_id)
+            .flat_map(|(_, offer)| {
+                offer.slots.iter().flat_map(|(slot, parts)| {
+                    parts.iter().map(|part| {
+                        let member = EndpointMember::new(offer.copy.clone(), part.clone());
+                        EndpointRef::of_member(slot.clone(), member)
+                    })
+                })
+            })
+            .collect();
+        offered.sort();
+        offered
     }
 
     /// The offered group that a member endpoint belongs to.

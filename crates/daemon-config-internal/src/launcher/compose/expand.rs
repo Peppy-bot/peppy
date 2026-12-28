@@ -13,7 +13,7 @@ use super::error::{ClockDomainConflict, CompositionError};
 use super::load::LoadedFragment;
 use super::report::{AppliedAdjustment, AppliedChange, SkipReason, SkippedAdjustment};
 use super::select::UnitSelection;
-use config::runtime::Name;
+use config::runtime::{LinkTarget, Name};
 use std::collections::{BTreeMap, HashMap};
 
 /// One deployment with the label of the document it came from.
@@ -389,6 +389,7 @@ fn apply_adjustment(
     }
     if let Some(links) = &step.adjustment.add_links {
         for (slot, additions) in links {
+            let additions = additions.as_slice();
             let bound = append_links(instance, slot, additions, &target, &origin)?;
             for addition in additions {
                 record(AppliedChange::LinkAdded {
@@ -480,7 +481,7 @@ fn refuse_variables_given_two_values(
 pub(super) fn append_links(
     instance: &DeploymentInstance,
     slot: &str,
-    additions: &[String],
+    additions: &[LinkTarget],
     target: &str,
     origin: &str,
 ) -> Result<LinkTargets, CompositionError> {

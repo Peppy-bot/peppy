@@ -1,4 +1,7 @@
-use config::{AnyType, runtime::Name};
+use config::{
+    AnyType,
+    runtime::{LinkTarget, Name},
+};
 use core_node_api::encoding::{ArgumentOverride, CopyReference, SetMember};
 use daemon_config::launcher::{
     AppliedChange, ComposedJoin, ComposedLaunch, CompositionError, CopyRecord, JoinRequest,
@@ -93,6 +96,20 @@ fn ids(flat: &PeppyLauncher) -> Vec<String> {
         .collect()
 }
 
+fn target(raw: &str) -> LinkTarget {
+    raw.parse().expect("a valid link target")
+}
+
+/// The targets that `link` is bound to, as a launcher file writes them.
+fn targets_of(link: &LinkValue) -> Vec<String> {
+    let selection = link.selection().expect("the link is bound");
+    selection
+        .targets()
+        .iter()
+        .map(LinkTarget::to_string)
+        .collect()
+}
+
 fn instance<'a>(
     flat: &'a PeppyLauncher,
     id: &str,
@@ -166,18 +183,15 @@ fn one_two_and_six_robots_share_the_engine_and_keep_their_own_wiring() {
         assert_eq!(ids(&flat).len(), 1 + 2 * (index + 1));
         let arm = instance(&flat, &format!("{robot}_arm_inst"));
         assert_eq!(arm.arguments["speed"], AnyType::Float(0.5));
-        assert_eq!(
-            arm.links["engine"].selection().unwrap().targets(),
-            &["engine_inst"]
-        );
+        assert_eq!(targets_of(&arm.links["engine"]), &["engine_inst"]);
         assert_eq!(arm.core_node.as_deref(), Some(*robot));
         let commander = instance(&flat, &format!("{robot}_commander_inst"));
         assert_eq!(
-            commander.links["arm"].selection().unwrap().targets(),
+            targets_of(&commander.links["arm"]),
             &[format!("{robot}_arm_inst/control")]
         );
         assert_eq!(
-            commander.links["arms"].selection().unwrap().targets(),
+            targets_of(&commander.links["arms"]),
             &[format!("{robot}_arm_inst"), "engine_inst".to_owned()]
         );
         assert!(flat.core_nodes.iter().any(|link| link.name() == *robot));
@@ -1638,10 +1652,7 @@ fn every_link_follows_the_prefix_and_a_join_grows_a_stack_set() {
     );
     // The stack-owned observer's link to the camera follows it under the prefix.
     assert_eq!(
-        instance(&launch.launcher, "observer_inst").links["robots"]
-            .selection()
-            .unwrap()
-            .targets(),
+        targets_of(&instance(&launch.launcher, "observer_inst").links["robots"]),
         &["first", "eye_wrist"]
     );
     assert_eq!(launch.copies()[1].selection.echo(), "cameras=wrist");
@@ -1655,10 +1666,7 @@ fn every_link_follows_the_prefix_and_a_join_grows_a_stack_set() {
     )
     .unwrap();
     assert_eq!(
-        instance(&with_iris, "observer_inst").links["robots"]
-            .selection()
-            .unwrap()
-            .targets(),
+        targets_of(&instance(&with_iris, "observer_inst").links["robots"]),
         &["first", "eye_wrist", "iris_wrist"]
     );
     let joined = join(
@@ -1818,10 +1826,7 @@ fn joins_preserve_stack_fragments_additive_adjustments() {
     )
     .unwrap();
     assert_eq!(
-        instance(&joined, "observer_inst").links["sources"]
-            .selection()
-            .unwrap()
-            .targets(),
+        targets_of(&instance(&joined, "observer_inst").links["sources"]),
         &["first", "second"]
     );
 }
@@ -2080,7 +2085,7 @@ fn a_join_may_pair_into_a_slot_the_stack_declares_vacant() {
     );
     assert_eq!(
         instance(&joined, "alpha_arm_inst").links["engine"],
-        LinkValue::Bound(Selection::Scalar("simulation_inst/arm".into()))
+        LinkValue::Bound(Selection::Scalar(target("simulation_inst/arm")))
     );
     // With the vacancy gone, the next copy over the same stack writes
     // nothing to the simulation, and its report says nothing of it.
@@ -2309,9 +2314,9 @@ fn copies_appending_to_one_stack_slot_union_at_launch_and_at_join() {
         instance(&launch.launcher, "observer_inst").links["robots"],
         LinkValue::Bound(Selection::Array(
             daemon_config::launcher::LinkTargets::new(vec![
-                "first".into(),
-                "eye_wrist".into(),
-                "iris_wrist".into()
+                target("first"),
+                target("eye_wrist"),
+                target("iris_wrist"),
             ])
             .unwrap()
         ))
@@ -2325,10 +2330,7 @@ fn copies_appending_to_one_stack_slot_union_at_launch_and_at_join() {
     )
     .unwrap();
     assert_eq!(
-        instance(&joined, "observer_inst").links["robots"]
-            .selection()
-            .unwrap()
-            .targets(),
+        targets_of(&instance(&joined, "observer_inst").links["robots"]),
         &["first", "eye_wrist", "iris_wrist", "lens_wrist"]
     );
 }
@@ -2594,13 +2596,7 @@ fn removing_a_copy_takes_out_its_members_and_a_stack_link_keeps_it() {
         ids(&without_eye),
         ["observer_inst", "recorder_inst", "alpha_arm_inst"]
     );
-    assert!(
-        instance(&without_eye, "observer_inst").links["robots"]
-            .selection()
-            .unwrap()
-            .targets()
-            .is_empty()
-    );
+    assert!(targets_of(&instance(&without_eye, "observer_inst").links["robots"]).is_empty());
     let error = prepared
         .remove(&launch.launcher, record_of("alpha"), &launch.selection, &[])
         .unwrap_err();
@@ -3655,13 +3651,13 @@ fn a_join_cannot_add_a_stack_instance_to_a_running_set() {
     )
     .unwrap_err();
     assert_matches!(&error, CompositionError::JoinAddsStackMember { name, instance, slot, target }
-            if name == "lens" && instance == "observer_inst" && slot == "robots" && target == "first",
+            if name == "lens" && instance == "observer_inst" && slot == "robots" && target.to_string() == "first",
         "{error}"
     );
     assert_eq!(
         error.to_string(),
-        "joining `lens` would add `first` to `observer_inst.links.robots`, and `first` is not \
-         one of `lens`'s instances; a join adds only its own. In the option's `add_links` name \
+        "joining `lens` would add `first` to `observer_inst.links.robots`, and `first` is \
+         neither one of `lens`'s instances nor an endpoint offered for `lens`; a join adds only its own. In the option's `add_links` name \
          an id the option's fragments deploy (the join mints it as `lens_<id>`), or list `lens` \
          under the option's `instances` in the launcher, then `peppy stack reset` and `peppy \
          stack launch`"
@@ -3704,13 +3700,8 @@ fn a_running_set_follows_joins_and_removals_and_a_rejoin_appears_once() {
         )
         .unwrap()
     };
-    let robots = |flat: &PeppyLauncher| {
-        instance(flat, "observer_inst").links["robots"]
-            .selection()
-            .unwrap()
-            .targets()
-            .to_vec()
-    };
+    let robots =
+        |flat: &PeppyLauncher| targets_of(&instance(flat, "observer_inst").links["robots"]);
     let alpha = join_copy("alpha", &launch.launcher);
     let bravo = join_copy("bravo", &alpha.launcher);
     assert_eq!(
@@ -3734,7 +3725,7 @@ fn a_running_set_follows_joins_and_removals_and_a_rejoin_appears_once() {
         [SetMember {
             instance_id: Name::new("observer_inst").unwrap(),
             link_id: "robots".into(),
-            target: "bravo_wrist".into(),
+            target: target("bravo_wrist"),
         }]
     );
     let without_alpha = prepared
@@ -3754,6 +3745,112 @@ fn a_running_set_follows_joins_and_removals_and_a_rejoin_appears_once() {
     assert_eq!(
         robots(&rejoined.launcher),
         ["eye", "bravo_wrist", "alpha_wrist"]
+    );
+}
+
+/// A fragment writes the endpoint that a simulator offers for its robot as a
+/// part, and each copy links to its own: on its own instances and in a set of a
+/// stack instance, which a removal takes back. An endpoint name with a copy
+/// stays as it is written.
+#[test]
+fn a_copy_links_to_the_endpoints_that_a_stack_instance_offers_for_it() {
+    let prepared = load(
+        r#"{
+        peppy_schema: "launcher/v1",
+        description: ["A test launcher."],
+        components: [
+            { name: "robots", cardinality: "zero_or_more", options: {
+                rover: {
+                    deployments: [
+                        { source: { name: "backbone", tag: "v1" }, instances: [{ instance_id: "backbone" }] },
+                        { source: { name: "relay", tag: "v1" }, instances: [{
+                            instance_id: "relay",
+                            links: {
+                                simulation: "sim_inst/cams/mast",
+                                leader: "backbone/leader_arm",
+                                others: ["sim_inst/cams/mast", "sim_inst/cams/zed.mast"]
+                            }
+                        }] }
+                    ],
+                    adjustments: [{ target: "wall_inst", add_links: { cams: ["sim_inst/cams/mast"] } }]
+                }
+            } }
+        ],
+        deployments: [
+            { source: { name: "sim", tag: "v1" }, instances: [{ instance_id: "sim_inst" }] },
+            { source: { name: "wall", tag: "v1" },
+              instances: [{ instance_id: "wall_inst", links: {
+                  cams: ["sim_inst/cams/overview"], first: "sim_inst/cams/alpha.mast"
+              } }] }
+        ]
+    }"#,
+    );
+    let launch = prepared
+        .launch(&[], &[launch_join("rover", "alpha")])
+        .unwrap();
+    let bravo = join_with(
+        &prepared,
+        "rover",
+        "bravo",
+        &[],
+        &[],
+        &launch.selection,
+        &launch.launcher,
+    )
+    .unwrap();
+
+    let link = |id: &str, slot: &str| targets_of(&instance(&bravo.launcher, id).links[slot]);
+    for copy in ["alpha", "bravo"] {
+        let relay = format!("{copy}_relay");
+        assert_eq!(
+            link(&relay, "simulation"),
+            [format!("sim_inst/cams/{copy}.mast")]
+        );
+        assert_eq!(
+            link(&relay, "leader"),
+            [format!("{copy}_backbone/leader_arm")]
+        );
+        assert_eq!(
+            link(&relay, "others"),
+            [
+                format!("sim_inst/cams/{copy}.mast"),
+                "sim_inst/cams/zed.mast".to_owned()
+            ]
+        );
+    }
+    let wall = [
+        "sim_inst/cams/overview",
+        "sim_inst/cams/alpha.mast",
+        "sim_inst/cams/bravo.mast",
+    ];
+    assert_eq!(link("wall_inst", "cams"), wall);
+    assert_eq!(link("wall_inst", "first"), ["sim_inst/cams/alpha.mast"]);
+    assert_eq!(
+        bravo.copy.set_members,
+        [SetMember {
+            instance_id: Name::new("wall_inst").unwrap(),
+            link_id: "cams".into(),
+            target: target("sim_inst/cams/bravo.mast"),
+        }]
+    );
+
+    let without_alpha = prepared
+        .remove(
+            &bravo.launcher,
+            &launch.copies()[0],
+            &launch.selection,
+            std::slice::from_ref(&bravo.copy),
+        )
+        .unwrap();
+    let wall = instance(&without_alpha, "wall_inst");
+    assert_eq!(
+        targets_of(&wall.links["cams"]),
+        ["sim_inst/cams/overview", "sim_inst/cams/bravo.mast"]
+    );
+    assert_eq!(
+        targets_of(&wall.links["first"]),
+        ["sim_inst/cams/alpha.mast"],
+        "a link that the stack itself declares waits for the next `alpha`"
     );
 }
 
@@ -3958,13 +4055,10 @@ fn a_placed_commander_keeps_its_cross_axis_link() {
     );
     let commander = instance(&joined.launcher, "alpha_commander_inst");
     assert_eq!(
-        commander.links["camera"].selection().unwrap().targets(),
+        targets_of(&commander.links["camera"]),
         &["alpha_camera_inst"]
     );
-    assert_eq!(
-        commander.links["arm"].selection().unwrap().targets(),
-        &["alpha_arm_inst"]
-    );
+    assert_eq!(targets_of(&commander.links["arm"]), &["alpha_arm_inst"]);
     assert_eq!(
         own_axes(&joined.copy),
         [

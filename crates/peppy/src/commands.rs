@@ -497,17 +497,27 @@ mod tests {
     /// cannot drift apart.
     #[test]
     fn instance_health_label_is_the_word_of_the_health() {
-        let label = |state, healthy, flagged: &[FlaggedTopic]| {
-            instance_health_label(InstanceHealth::of(state, healthy, flagged))
+        let label = |state, healthy, unready: &[UnreadyLink], flagged: &[FlaggedTopic]| {
+            instance_health_label(InstanceHealth::of(state, healthy, unready, flagged))
         };
-        assert_eq!(label(InstanceState::Running, true, &[]), "healthy");
+        let unready = [UnreadyLink {
+            link_id: "simulation".to_string(),
+            reason: "`alpha` is not attached to `simulation_inst` yet".to_string(),
+        }];
+        let flagged = [flagged_joint_state()];
+        assert_eq!(label(InstanceState::Running, true, &[], &[]), "healthy");
         assert_eq!(
-            label(InstanceState::Running, true, &[flagged_joint_state()]),
+            label(InstanceState::Running, true, &[], &flagged),
             "degraded"
         );
-        assert_eq!(label(InstanceState::Starting, false, &[]), "unhealthy");
         assert_eq!(
-            label(InstanceState::Running, false, &[flagged_joint_state()]),
+            label(InstanceState::Running, true, &unready, &flagged),
+            "not_ready",
+            "a link comes before a topic"
+        );
+        assert_eq!(label(InstanceState::Starting, false, &[], &[]), "unhealthy");
+        assert_eq!(
+            label(InstanceState::Running, false, &unready, &flagged),
             "unhealthy",
             "liveness comes first"
         );
@@ -520,7 +530,7 @@ mod tests {
         for state in [InstanceState::Finished, InstanceState::Failed] {
             for healthy in [true, false] {
                 assert_eq!(
-                    instance_health_label(InstanceHealth::of(state, healthy, &[])),
+                    instance_health_label(InstanceHealth::of(state, healthy, &[], &[])),
                     "-"
                 );
             }

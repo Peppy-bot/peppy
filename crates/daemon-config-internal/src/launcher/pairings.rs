@@ -20,10 +20,11 @@ use crate::error::{
     PairingSlotUncovered, PairingTargetAmbiguous, PairingTargetNotComplementary, ParsingError,
 };
 use config::node::{PairingObserverDependency, PairingParticipantDependency};
+use config::runtime::LinkTarget;
 use std::collections::BTreeMap;
 
 use super::types::{
-    CardinalityShapeViolation, DeploymentInstance, check_cardinality_shape, split_link_target,
+    CardinalityShapeViolation, DeploymentInstance, check_cardinality_shape, slot_of_peer,
 };
 
 /// Minimal view of one node's planned (or already-running) instances needed
@@ -140,7 +141,7 @@ struct PairDeclaration<'a> {
     owner_id: &'a str,
     own_dep: &'a PairingParticipantDependency,
     key: &'a str,
-    target: &'a str,
+    target: &'a LinkTarget,
 }
 
 /// `instance_id` -> the item that deploys it, preexisting items included so
@@ -236,7 +237,7 @@ pub fn validate_pairings(
                         owner_id: instance.instance_id.as_str(),
                         own_dep,
                         key: key.as_str(),
-                        target: target.as_str(),
+                        target,
                     });
                 }
             }
@@ -305,12 +306,13 @@ fn resolve_pair_declaration(
     owner_id: &str,
     own_dep: &PairingParticipantDependency,
     key: &str,
-    target: &str,
+    target: &LinkTarget,
     lookup: &BTreeMap<&str, &PairingValidationItem<'_>>,
     claims: &Claims,
     already_paired: &AlreadyPairedSlots,
 ) -> Result<Option<PlannedPairing>, ParsingError> {
-    let (target_instance, requested_peer_link) = split_link_target(target);
+    let target_instance = target.instance_id.as_str();
+    let requested_peer_link = slot_of_peer(owner_id, key, target)?;
     let Some(target_item) = lookup.get(target_instance) else {
         return Err(ParsingError::UnknownInstanceId {
             owner_instance_id: owner_id.to_string(),

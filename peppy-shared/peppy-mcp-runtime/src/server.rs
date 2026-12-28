@@ -3328,6 +3328,7 @@ mod tests {
                 address: MemberAddress {
                     core_node: "cn".to_string(),
                     instance_id: format!("{robot}_{name}"),
+                    endpoint: None,
                 },
                 robot: Some(robot.to_string()),
                 name: name.to_string(),

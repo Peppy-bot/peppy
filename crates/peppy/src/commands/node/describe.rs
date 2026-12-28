@@ -13,6 +13,8 @@ use crate::context::AppContext;
 use crate::error::{Error, Result};
 use config::description::DocumentDescription;
 use config::node::MessageFormat;
+use config::runtime::EndpointMember;
+use daemon_config::format_quoted_list;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -70,10 +72,13 @@ pub(crate) fn render(interfaces: &InstanceInterfaces, max_width: Option<usize>) 
             identity.name, identity.tag, contract.link_id, identity.sha256
         );
         write_description(&mut out, &identity.description, max_width);
+        if let Some(endpoints) = &contract.endpoints {
+            write_endpoints(&mut out, endpoints);
+        }
         out.push('\n');
         write_members(
             &mut out,
-            Some(&contract.link_id),
+            Some(contract.link_id.as_str()),
             &contract.members,
             max_width,
         );
@@ -109,6 +114,17 @@ fn write_description(
     max_width: Option<usize>,
 ) {
     out.push_str(&prose::paragraphs(description, "  ", max_width));
+}
+
+/// The named endpoints that the instance offers at a slot. Each of them serves
+/// the members of the contract.
+fn write_endpoints(out: &mut String, endpoints: &[EndpointMember]) {
+    let offered = if endpoints.is_empty() {
+        "none now".to_owned()
+    } else {
+        format_quoted_list(endpoints)
+    };
+    let _ = writeln!(out, "  Endpoints: {offered}");
 }
 
 /// Each member under the full name that `peppy node call` and `echo` take
@@ -217,8 +233,29 @@ fn write_failure_kinds(out: &mut String, kinds: &config::failure_kind::MemberFai
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_fixtures::documents;
+    use super::super::test_fixtures::{documents, documents_offering};
     use super::*;
+
+    /// A slot of named endpoints lists the ones that the instance offers now,
+    /// which `peppy node call` and `echo` name one of.
+    #[test]
+    fn a_slot_of_named_endpoints_lists_the_offered_ones() {
+        let head = |offered: &[&str]| {
+            let interfaces = InstanceInterfaces::from_documents(&documents_offering(offered))
+                .expect("the interfaces");
+            let text = render(&interfaces, None);
+            let (_, slot) = text.split_once("Contract limb_motion:v1").expect("a slot");
+            slot.lines()
+                .find(|line| line.starts_with("  Endpoints:"))
+                .expect("a line of endpoints")
+                .to_owned()
+        };
+        assert_eq!(
+            head(&["motion/alpha.left", "motion/alpha.right"]),
+            "  Endpoints: `alpha.left`, `alpha.right`"
+        );
+        assert_eq!(head(&[]), "  Endpoints: none now");
+    }
 
     /// Each member under the name `peppy node call` and `echo` take, with
     /// the formats of the pinned manifest, the refined goal included, and

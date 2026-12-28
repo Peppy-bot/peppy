@@ -11,7 +11,7 @@ use core_node_api::encoding::{
 use core_node_api::{InstanceState, NodeStage};
 use daemon_config::launcher::{
     BindingValidationItem, CopyMembership, DeploymentInstance, LinkValue, PairingValidationItem,
-    Placements, SETS_READ_WHOLE, Selection, WALL_CLOCK, split_link_target, validate_link_plan,
+    Placements, SETS_READ_WHOLE, Selection, WALL_CLOCK, validate_link_plan,
 };
 use names_generator2::get_random;
 use peppylib::core_node::transport::{poll, send_goal};
@@ -308,10 +308,7 @@ fn link_refusal(
                 .selection()
                 .map_or(&[][..], Selection::targets)
                 .iter()
-                .map(move |target| {
-                    let (instance_id, _) = split_link_target(target);
-                    (link_id, instance_id)
-                })
+                .map(move |target| (link_id, target.instance_id.as_str()))
         })
         .find_map(|(link_id, target_id)| {
             let (node, tracked) = tracked_instance(graph, target_id)?;
@@ -913,11 +910,14 @@ async fn validate_links_against_stack(
         let targets = selection
             .targets()
             .iter()
-            .map(|target| match split_link_target(target) {
-                (peer_instance, Some(link)) => {
-                    PairTarget::pinned(peer_instance, link, core_node_name)
+            .map(|target| {
+                let peer_instance = target.instance_id.as_str();
+                match &target.endpoint {
+                    Some(endpoint) => {
+                        PairTarget::pinned(peer_instance, endpoint.slot().as_str(), core_node_name)
+                    }
+                    None => PairTarget::new(peer_instance, core_node_name),
                 }
-                (peer_instance, None) => PairTarget::new(peer_instance, core_node_name),
             })
             .collect();
         requested_pairs.insert(link_id.clone(), targets);
@@ -1291,7 +1291,7 @@ mod tests {
             BTreeMap::from([(
                 "arm".to_owned(),
                 LinkValue::Bound(Selection::Flags(
-                    daemon_config::launcher::LinkTargets::new(vec![target.to_owned()])
+                    daemon_config::launcher::LinkTargets::new(vec![target.parse().unwrap()])
                         .expect("one target"),
                 )),
             )])

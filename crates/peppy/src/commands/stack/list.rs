@@ -8,8 +8,7 @@ use crate::context::AppContext;
 use crate::error::{Error, Result};
 use core_node_api::encoding::{CopyAction, CopyChange, LaunchIdentity, StackListRequest};
 use core_node_api::{
-    FlaggedTopic, InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance,
-    SerializedNode,
+    InstanceHealth, InstanceState, NodeStage, SerializedEdge, SerializedInstance, SerializedNode,
 };
 use daemon_config::daemon_interface::robot_leases::FleetLease;
 use futures::future::join_all;
@@ -525,7 +524,11 @@ fn write_copies(body: &mut String, section: &StackSection) {
             let _ = writeln!(
                 body,
                 "    {instance_id}.links.{link_id} → {}",
-                targets.join(", ")
+                targets
+                    .into_iter()
+                    .map(config::runtime::LinkTarget::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
     }
@@ -1643,17 +1646,17 @@ mod tests {
                         "commander=web_commander".parse().unwrap(),
                         "brain=ai_brain_vla@cn-gpu-box".parse().unwrap(),
                     ],
-                    set_members: ["alpha_wrist_left", "alpha_chest"]
+                    set_members: ["sim_inst/cams/alpha.wrist_left", "alpha_chest"]
                         .into_iter()
                         .map(|target| core_node_api::encoding::SetMember {
                             instance_id: config::runtime::Name::new("panel_inst").unwrap(),
                             link_id: "cameras".to_string(),
-                            target: target.to_string(),
+                            target: target.parse().unwrap(),
                         })
                         .chain([core_node_api::encoding::SetMember {
                             instance_id: config::runtime::Name::new("monitor_inst").unwrap(),
                             link_id: "robots".to_string(),
-                            target: "alpha_arm_inst".to_string(),
+                            target: "alpha_arm_inst".parse().unwrap(),
                         }])
                         .collect(),
                 },
@@ -1716,7 +1719,9 @@ mod tests {
             "the copy lists the set members it added:\n{out}"
         );
         assert!(
-            out.contains("    panel_inst.links.cameras → alpha_wrist_left, alpha_chest"),
+            out.contains(
+                "    panel_inst.links.cameras → sim_inst/cams/alpha.wrist_left, alpha_chest"
+            ),
             "every member of one slot shares that slot's row:\n{out}"
         );
         assert!(
@@ -2468,8 +2473,8 @@ mod tests {
         );
     }
 
-    fn flagged(topic: &str, measured_hz: f64) -> FlaggedTopic {
-        FlaggedTopic {
+    fn flagged(topic: &str, measured_hz: f64) -> core_node_api::FlaggedTopic {
+        core_node_api::FlaggedTopic {
             topic: topic.to_string(),
             declared_hz: config::rate::RateHz::new(100.0).unwrap(),
             measured_hz: config::rate::MeasuredHz::new(measured_hz).unwrap(),
@@ -2576,7 +2581,8 @@ mod tests {
                 reason: "`simulation` offers no `wrist` at `cameras`: it offers `head`".to_string(),
             }];
         }
-        node.instances.retain(|instance| instance.instance_id != "steady-1");
+        node.instances
+            .retain(|instance| instance.instance_id != "steady-1");
         let out = format_stack_body(std::slice::from_ref(&node), &[], false, None);
         assert_eq!(health_cell(&out, "slow-1"), "not_ready");
         assert_eq!(health_cell(&out, "down-1"), "unhealthy");
@@ -2596,7 +2602,10 @@ mod tests {
         );
         let json = nodes_json(&[node]);
         assert_eq!(json[0]["instances"][0]["health"], "not_ready");
-        assert_eq!(json[0]["instances"][0]["unready_links"][0]["link_id"], "source");
+        assert_eq!(
+            json[0]["instances"][0]["unready_links"][0]["link_id"],
+            "source"
+        );
     }
 
     #[test]

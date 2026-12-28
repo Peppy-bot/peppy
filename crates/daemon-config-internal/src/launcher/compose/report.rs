@@ -10,7 +10,7 @@ use super::select::{PartMachines, UnitSelection};
 use config::AnyType;
 use config::node::RestartDeclaration;
 use config::rate::TopicRateOverrides;
-use config::runtime::{CopyName, Name};
+use config::runtime::{CopyName, LinkTarget, Name};
 use std::collections::BTreeMap;
 
 /// One field an adjustment wrote, with the value it replaced.
@@ -28,7 +28,7 @@ pub enum AppliedChange {
     },
     LinkAdded {
         slot: String,
-        target: String,
+        target: LinkTarget,
     },
     LinkRemoved {
         slot: String,

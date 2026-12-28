@@ -33,7 +33,7 @@ use tokio::sync::watch;
 
 use super::common::{
     add_built_node, assert_daemon_failure, emulate_cooperative_shutdown, emulate_pairing_instance,
-    emulate_startup_services, install_node_manifest, launcher_args, node_add_command,
+    emulate_startup_services, install_node_manifest, launcher_args, link_target, node_add_command,
     node_run_command, pairing_node_config, pairing_node_config_writing_pid_to,
     read_daemon_git_hash, register_repo_caches, seed_pairing_repo, stack_graph, test_node_target,
     timeouts, write_node_config_for_helper,
@@ -1271,7 +1271,7 @@ fn controller_link_run(instance_id: &str) -> NodeCommand {
         None,
     );
     if let NodeCommands::Run { links, .. } = &mut run.command {
-        links.push(("arm".to_string(), "arm_1".to_string()));
+        links.push(("arm".to_string(), link_target("arm_1")));
     }
     run
 }
@@ -1674,7 +1674,7 @@ async fn an_observer_sees_the_new_generation_after_a_restart() {
     .expect("observation_update mock");
     let mut run = run_with_restart("rec_1", "recorder", Some(RestartPolicy::OnFailure), None);
     if let NodeCommands::Run { links, .. } = &mut run.command {
-        links.push(("watch".to_string(), "arm_1".to_string()));
+        links.push(("watch".to_string(), link_target("arm_1")));
     }
     run.execute(&h.ctx).expect("the observer runs");
     let first = member(&obs_rx);

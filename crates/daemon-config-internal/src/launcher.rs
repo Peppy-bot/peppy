@@ -51,5 +51,5 @@ pub use restart::{instance_restart, resolve_restart, restart_request_of};
 pub use types::{
     CoreNodeLink, Deployment, DeploymentInstance, DeploymentSource, FrameworkOverrides,
     LinkTargets, LinkValue, PeppyLauncher, Placements, Selection, VacantReason, WALL_CLOCK,
-    participant_vacancies, split_link_target,
+    participant_vacancies,
 };

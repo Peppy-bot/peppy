@@ -541,7 +541,7 @@ mod tests {
                 .map(|(slot, target)| SetMember {
                     instance_id: Name::new("monitor_inst").unwrap(),
                     link_id: (*slot).into(),
-                    target: (*target).into(),
+                    target: target.parse().expect("a link target"),
                 })
                 .collect(),
         }

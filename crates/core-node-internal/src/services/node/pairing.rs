@@ -18,7 +18,7 @@
 //! restart rejects stale re-deliveries from the old daemon's queue.
 
 use config::failure_kind::PeppyFailureKind;
-use config::runtime::Name;
+use config::runtime::{LinkTarget, Name};
 use core_node_api::ServiceRequest;
 use core_node_api::encoding::{PairCommitRequest, PairTarget};
 use daemon_config::launcher::{
@@ -1083,13 +1083,20 @@ pub(crate) fn plan_requested_pairs(
     // the flag set the CLI writes for that slot, so the validator sizes it
     // against the slot's cardinality exactly as it sizes a launcher's. A
     // vacancy carries the reason the goal declared, unchanged.
-    let mut targets_by_slot: std::collections::BTreeMap<String, Vec<String>> =
+    let mut targets_by_slot: std::collections::BTreeMap<String, Vec<LinkTarget>> =
         std::collections::BTreeMap::new();
     for (link_id, target) in &local_requested {
+        let target = target.to_string();
+        let parsed = target.parse().map_err(|error| {
+            format!(
+                "pairing slot `{link_id}` on instance '{instance_id}' names the malformed peer \
+                 `{target}`: {error}"
+            )
+        })?;
         targets_by_slot
             .entry((*link_id).clone())
             .or_default()
-            .push(target.to_string());
+            .push(parsed);
     }
     let mut own_links: std::collections::BTreeMap<String, LinkValue> =
         std::collections::BTreeMap::new();

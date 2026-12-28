@@ -16,8 +16,10 @@ use config::node::{
     InterfaceKind, LinkedMember, NativeEmittedTopic, NativeExposedAction, NativeExposedService,
     NodeConfig, NodeConfigParser, refined,
 };
+use config::runtime::{EndpointMember, EndpointRef, Name};
 use core_node_api::encoding::InstanceDocumentsRequest;
 use core_node_api::encoding::{InstanceDocuments, PinnedDocument};
+use daemon_config::format_quoted_list;
 use daemon_config::pairing::{PeppyPairing, PeppyPairingParser};
 use peppy_codec::CodecError;
 use peppy_codec::contract::{PeppyContract, PeppyContractParser, RefinedMember};
@@ -95,7 +97,11 @@ impl DocumentIdentity {
 pub(crate) struct ContractInterfaces {
     #[serde(flatten)]
     pub contract: DocumentIdentity,
-    pub link_id: String,
+    pub link_id: Name,
+    /// The named endpoints that the instance offers at the slot, each with the
+    /// members of the contract. `None` for a slot that is one endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoints: Option<Vec<EndpointMember>>,
     pub members: Vec<Member>,
 }
 
@@ -206,6 +212,46 @@ impl Member {
     }
 }
 
+impl ContractInterfaces {
+    /// The endpoint of the slot that serves the members of `requested`, or of
+    /// the slot itself when nothing is requested. `instance` offers the slot.
+    fn endpoint(
+        &self,
+        instance: &str,
+        requested: Option<&EndpointRef>,
+    ) -> Result<EndpointRef, String> {
+        let slot = &self.link_id;
+        let member = requested.and_then(EndpointRef::member);
+        let Some(offered) = &self.endpoints else {
+            return match member {
+                None => Ok(EndpointRef::of_slot(slot.clone())),
+                Some(member) => Err(format!(
+                    "slot `{slot}` of instance `{instance}` is one endpoint, so `{member}` names \
+                     nothing there; name it as `{instance}/{slot}`"
+                )),
+            };
+        };
+        let offers = || match offered.as_slice() {
+            [] => "it offers none now".to_owned(),
+            offered => format!("it offers {}", format_quoted_list(offered)),
+        };
+        match member {
+            Some(member) if offered.contains(member) => {
+                Ok(EndpointRef::of_member(slot.clone(), member.clone()))
+            }
+            Some(member) => Err(format!(
+                "instance `{instance}` offers no endpoint `{member}` at slot `{slot}`; {}",
+                offers()
+            )),
+            None => Err(format!(
+                "slot `{slot}` of instance `{instance}` offers named endpoints; name one, as in \
+                 `{instance}/{slot}/<endpoint>`: {}",
+                offers()
+            )),
+        }
+    }
+}
+
 /// How the wire addresses a member of the instance, besides its name: the
 /// target it is served under, and for a pairing topic the slot it is
 /// emitted through.
@@ -218,6 +264,42 @@ pub(crate) enum MemberAddress {
         target: SenderTarget,
         link_id: String,
     },
+}
+
+/// A member of the instance, with where it comes from.
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    source: Source<'a>,
+    member: &'a Member,
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Contract(&'a ContractInterfaces),
+    Own,
+    Pairing(&'a PairingInterfaces),
+}
+
+impl<'a> Candidate<'a> {
+    fn each(source: Source<'a>, members: &'a [Member]) -> impl Iterator<Item = Self> {
+        members
+            .iter()
+            .map(move |member| Candidate { source, member })
+    }
+
+    /// The slot of the manifest that serves the member, none for a member of
+    /// the node's own.
+    fn slot(&self) -> Option<&str> {
+        match self.source {
+            Source::Contract(contract) => Some(contract.link_id.as_str()),
+            Source::Own => None,
+            Source::Pairing(pairing) => Some(&pairing.link_id),
+        }
+    }
+
+    fn full_name(&self) -> String {
+        full_name(self.slot(), self.member.name())
+    }
 }
 
 /// A member of the instance that a name selected, with how to reach it.
@@ -329,6 +411,7 @@ impl InstanceInterfaces {
             config: &config,
             contracts: &contracts,
             pairings: &pairings,
+            offered: &documents.offered_endpoints,
         };
         Ok(Self {
             instance_id: documents.instance_id.clone(),
@@ -345,20 +428,23 @@ impl InstanceInterfaces {
     /// the one member that the node serves through a slot and whose name
     /// alone it is. A name that selects no member, or several, is refused
     /// with the full names that it could mean. A service and an action can
-    /// have one full name: `kinds` then tells them apart.
+    /// have one full name: `kinds` then tells them apart. `at` keeps the
+    /// members of one slot, and names one endpoint of a slot that offers
+    /// several.
     pub(super) fn select(
         &self,
+        at: Option<&EndpointRef>,
         name: &str,
         kinds: &[InterfaceKind],
     ) -> Result<SelectedMember<'_>, String> {
-        let candidates: Vec<SelectedMember<'_>> = self
-            .members()?
-            .into_iter()
+        let candidates: Vec<Candidate<'_>> = self
+            .members()
             .filter(|candidate| kinds.contains(&candidate.member.kind()))
+            .filter(|candidate| at.is_none_or(|at| candidate.slot() == Some(at.slot().as_str())))
             .collect();
-        let by_full_name: Vec<&SelectedMember<'_>> = candidates
+        let by_full_name: Vec<&Candidate<'_>> = candidates
             .iter()
-            .filter(|candidate| candidate.full_name == name)
+            .filter(|candidate| candidate.full_name() == name)
             .collect();
         let matches = if by_full_name.is_empty() {
             candidates
@@ -370,13 +456,16 @@ impl InstanceInterfaces {
         };
         let what = kind_list(kinds);
         match matches.as_slice() {
-            [selected] => Ok((*selected).clone()),
-            [] => Err(format!(
-                "instance `{}` has no {what} `{name}`; its {}: {}",
-                self.instance_id,
-                kinds_plural(kinds),
-                name_list(candidates.iter(), kinds)
-            )),
+            [selected] => self.reach(**selected, at),
+            [] => {
+                let slot = at.map_or_else(String::new, |at| format!("slot `{}` of ", at.slot()));
+                Err(format!(
+                    "{slot}instance `{}` has no {what} `{name}`; its {}: {}",
+                    self.instance_id,
+                    kinds_plural(kinds),
+                    name_list(candidates.iter(), kinds)
+                ))
+            }
             several if differ_only_by_kind(several) => Err(format!(
                 "`{name}` names more than one {what} of instance `{}`: {}; choose one with {}",
                 self.instance_id,
@@ -395,48 +484,63 @@ impl InstanceInterfaces {
         }
     }
 
-    /// Every member of the instance, with its full name and how the wire
-    /// reaches it: the contract members, then the own members, then the
-    /// pairing topics.
-    fn members<'s>(&'s self) -> Result<Vec<SelectedMember<'s>>, String> {
-        let producer = ProducerRef::new(self.core_node.clone(), self.instance_id.clone());
-        let selected = |slot: Option<&str>, member: &'s Member, address| SelectedMember {
-            full_name: full_name(slot, member.name()),
-            member,
-            address,
-            producer: producer.clone(),
-        };
+    /// Every member of the instance: the contract members, then the own members,
+    /// then the pairing topics.
+    fn members(&self) -> impl Iterator<Item = Candidate<'_>> {
+        let contracts = self.contracts.iter().flat_map(move |contract| {
+            Candidate::each(Source::Contract(contract), &contract.members)
+        });
+        let pairings = self
+            .pairings
+            .iter()
+            .flat_map(move |pairing| Candidate::each(Source::Pairing(pairing), &pairing.topics));
+        contracts
+            .chain(Candidate::each(Source::Own, &self.own_members))
+            .chain(pairings)
+    }
+
+    /// `candidate` with how the wire reaches it, at the endpoint that `at` names
+    /// for a member of a contract.
+    fn reach<'s>(
+        &'s self,
+        candidate: Candidate<'s>,
+        at: Option<&EndpointRef>,
+    ) -> Result<SelectedMember<'s>, String> {
         let invalid = |e: peppylib::messaging::SenderTargetError| e.to_string();
-        let mut members = Vec::new();
-        for contract in &self.contracts {
-            let target = SenderTarget::contract(&contract.contract.name, &contract.contract.tag)
-                .map_err(invalid)?;
-            for member in &contract.members {
-                let address = MemberAddress::Interface {
-                    target: target.clone(),
-                };
-                members.push(selected(Some(&contract.link_id), member, address));
+        let instance = ProducerRef::new(self.core_node.clone(), self.instance_id.clone());
+        let (address, producer) = match candidate.source {
+            Source::Contract(contract) => {
+                let endpoint = contract.endpoint(&self.instance_id, at)?;
+                let target =
+                    SenderTarget::contract(&contract.contract.name, &contract.contract.tag)
+                        .map_err(invalid)?;
+                (MemberAddress::Interface { target }, instance.at(endpoint))
             }
-        }
-        let target = SenderTarget::node(&self.node.name, &self.node.tag).map_err(invalid)?;
-        for member in &self.own_members {
-            let address = MemberAddress::Interface {
-                target: target.clone(),
-            };
-            members.push(selected(None, member, address));
-        }
-        for pairing in &self.pairings {
-            let target = SenderTarget::pairing(&pairing.pairing.name, &pairing.pairing.tag)
-                .map_err(invalid)?;
-            for topic in &pairing.topics {
-                let address = MemberAddress::Pairing {
-                    target: target.clone(),
-                    link_id: pairing.link_id.clone(),
-                };
-                members.push(selected(Some(&pairing.link_id), topic, address));
+            Source::Own => {
+                let target =
+                    SenderTarget::node(&self.node.name, &self.node.tag).map_err(invalid)?;
+                (MemberAddress::Interface { target }, instance)
             }
-        }
-        Ok(members)
+            Source::Pairing(pairing) => {
+                if let Some(member) = at.and_then(EndpointRef::member) {
+                    return Err(format!(
+                        "slot `{}` of instance `{}` is a pairing slot, so `{member}` names \
+                         nothing there",
+                        pairing.link_id, self.instance_id
+                    ));
+                }
+                let target = SenderTarget::pairing(&pairing.pairing.name, &pairing.pairing.tag)
+                    .map_err(invalid)?;
+                let link_id = pairing.link_id.clone();
+                (MemberAddress::Pairing { target, link_id }, instance)
+            }
+        };
+        Ok(SelectedMember {
+            full_name: candidate.full_name(),
+            member: candidate.member,
+            address,
+            producer,
+        })
     }
 }
 
@@ -462,21 +566,22 @@ fn kinds_plural(kinds: &[InterfaceKind]) -> String {
 /// Whether `members` share one full name and each is of a kind of its own,
 /// such as a service and an action of one name: only their kind tells them
 /// apart.
-fn differ_only_by_kind(members: &[&SelectedMember<'_>]) -> bool {
+fn differ_only_by_kind(members: &[&Candidate<'_>]) -> bool {
     let kinds: HashSet<InterfaceKind> = members.iter().map(|m| m.member.kind()).collect();
-    kinds.len() == members.len() && members.iter().all(|m| m.full_name == members[0].full_name)
+    let first = members[0].full_name();
+    kinds.len() == members.len() && members.iter().all(|m| m.full_name() == first)
 }
 
 /// The full names of `members`, or "none". Among several `kinds`, each
 /// name comes after its kind.
 fn name_list<'a, 'b: 'a>(
-    members: impl Iterator<Item = &'a SelectedMember<'b>>,
+    members: impl Iterator<Item = &'a Candidate<'b>>,
     kinds: &[InterfaceKind],
 ) -> String {
     let names: Vec<String> = members
         .map(|m| match kinds {
-            [_] => m.full_name.clone(),
-            _ => format!("{} {}", m.member.kind(), m.full_name),
+            [_] => m.full_name(),
+            _ => format!("{} {}", m.member.kind(), m.full_name()),
         })
         .collect();
     if names.is_empty() {
@@ -516,6 +621,8 @@ struct Builder<'a> {
     config: &'a NodeConfig,
     contracts: &'a [(DocumentIdentity, PeppyContract)],
     pairings: &'a [(DocumentIdentity, PeppyPairing)],
+    /// The named endpoints that the instance offers.
+    offered: &'a [EndpointRef],
 }
 
 impl Builder<'_> {
@@ -531,11 +638,21 @@ impl Builder<'_> {
                 if entry.link_id() != slot.link_id {
                     continue;
                 }
-                members.push(self.contract_member((identity, contract), &slot.link_id, entry)?);
+                let link_id = slot.link_id.as_str();
+                members.push(self.contract_member((identity, contract), link_id, entry)?);
             }
+            let offered = || {
+                self.offered
+                    .iter()
+                    .filter(|endpoint| *endpoint.slot() == slot.link_id)
+                    .filter_map(EndpointRef::member)
+                    .cloned()
+                    .collect()
+            };
             groups.push(ContractInterfaces {
                 contract: identity.clone(),
                 link_id: slot.link_id.clone(),
+                endpoints: slot.has_members().then(offered),
                 members,
             });
         }
@@ -686,7 +803,9 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_fixtures::{CORE_NODE, INSTANCE, documents};
+    use super::super::test_fixtures::{
+        CORE_NODE, INSTANCE, documents, documents_offering, endpoint,
+    };
     use super::*;
     use serde_json::json;
 
@@ -776,10 +895,10 @@ mod tests {
     #[test]
     fn a_name_selects_one_member_with_its_address() {
         let interfaces = interfaces();
-        let producer = ProducerRef::new(CORE_NODE.to_owned(), INSTANCE.to_owned());
+        let instance = ProducerRef::new(CORE_NODE, INSTANCE);
         let calls = [InterfaceKind::Service, InterfaceKind::Action];
 
-        let move_to = interfaces.select("move_to", &calls).expect("unique");
+        let move_to = interfaces.select(None, "move_to", &calls).expect("unique");
         assert_eq!(move_to.full_name, "motion.move_to");
         assert_eq!(
             move_to.address,
@@ -787,16 +906,18 @@ mod tests {
                 target: SenderTarget::contract("limb_motion", "v1").unwrap()
             }
         );
-        assert_eq!(move_to.producer, producer);
+        assert_eq!(move_to.producer, instance.clone().at(endpoint("motion")));
         assert_eq!(
             interfaces
-                .select("motion.move_to", &calls)
+                .select(None, "motion.move_to", &calls)
                 .expect("the full name")
                 .full_name,
             "motion.move_to"
         );
 
-        let set_gain = interfaces.select("set_gain", &calls).expect("own member");
+        let set_gain = interfaces
+            .select(None, "set_gain", &calls)
+            .expect("own member");
         assert_eq!(set_gain.full_name, "set_gain");
         assert_eq!(
             set_gain.address,
@@ -804,9 +925,10 @@ mod tests {
                 target: SenderTarget::node("arm", "v1").unwrap()
             }
         );
+        assert_eq!(set_gain.producer, instance);
 
         let joint_states = interfaces
-            .select("joint_states", &[InterfaceKind::Topic])
+            .select(None, "joint_states", &[InterfaceKind::Topic])
             .expect("unique");
         assert_eq!(joint_states.full_name, "controller.joint_states");
         assert_eq!(
@@ -816,12 +938,94 @@ mod tests {
                 link_id: "controller".to_owned(),
             }
         );
+        assert_eq!(joint_states.producer, instance);
+    }
+
+    /// A slot keeps its members only, and a slot that is one endpoint takes no
+    /// name of one.
+    #[test]
+    fn a_named_slot_selects_among_its_members() {
+        let interfaces = interfaces();
+        let calls = [InterfaceKind::Service, InterfaceKind::Action];
+        let selected = interfaces
+            .select(Some(&endpoint("motion")), "move_to", &calls)
+            .expect("a member of the slot");
+        assert_eq!(selected.full_name, "motion.move_to");
+        assert_eq!(
+            selected.producer,
+            ProducerRef::new(CORE_NODE, INSTANCE).at(endpoint("motion"))
+        );
+
+        let refusal = |at: &str, name: &str, kinds: &[InterfaceKind]| {
+            interfaces
+                .select(Some(&endpoint(at)), name, kinds)
+                .expect_err("the endpoint serves no such member")
+        };
+        assert_eq!(
+            refusal("motion", "set_gain", &calls),
+            "slot `motion` of instance `arm_inst` has no service or action `set_gain`; its \
+             services and actions: service motion.check_move, action motion.move_to"
+        );
+        assert_eq!(
+            refusal("motion/alpha.left", "move_to", &calls),
+            "slot `motion` of instance `arm_inst` is one endpoint, so `alpha.left` names nothing \
+             there; name it as `arm_inst/motion`"
+        );
+        assert_eq!(
+            refusal(
+                "controller/alpha.left",
+                "joint_states",
+                &[InterfaceKind::Topic]
+            ),
+            "slot `controller` of instance `arm_inst` is a pairing slot, so `alpha.left` names \
+             nothing there"
+        );
+    }
+
+    /// A slot that offers named endpoints serves its members at each of them:
+    /// the endpoint is named, and one that the device offers now.
+    #[test]
+    fn a_slot_of_named_endpoints_needs_one_that_the_instance_offers() {
+        let offering = |offered: &[&str]| {
+            InstanceInterfaces::from_documents(&documents_offering(offered))
+                .expect("the documents give the interfaces")
+        };
+        let interfaces = offering(&["motion/alpha.left", "motion/alpha.right"]);
+        let actions = [InterfaceKind::Action];
+        let right = endpoint("motion/alpha.right");
+        assert_eq!(
+            interfaces
+                .select(Some(&right), "move_to", &actions)
+                .expect("an offered endpoint")
+                .producer,
+            ProducerRef::new(CORE_NODE, INSTANCE).at(right)
+        );
+
+        let refusal = |interfaces: &InstanceInterfaces, at: Option<&str>| {
+            interfaces
+                .select(at.map(endpoint).as_ref(), "move_to", &actions)
+                .expect_err("no endpoint is selected")
+        };
+        let unnamed = "slot `motion` of instance `arm_inst` offers named endpoints; name one, as \
+                       in `arm_inst/motion/<endpoint>`: it offers `alpha.left`, `alpha.right`";
+        assert_eq!(refusal(&interfaces, None), unnamed);
+        assert_eq!(refusal(&interfaces, Some("motion")), unnamed);
+        assert_eq!(
+            refusal(&interfaces, Some("motion/alpha.base")),
+            "instance `arm_inst` offers no endpoint `alpha.base` at slot `motion`; it offers \
+             `alpha.left`, `alpha.right`"
+        );
+        assert_eq!(
+            refusal(&offering(&[]), Some("motion/alpha.left")),
+            "instance `arm_inst` offers no endpoint `alpha.left` at slot `motion`; it offers none \
+             now"
+        );
     }
 
     #[test]
     fn a_name_that_selects_no_member_of_the_kinds_lists_the_members_it_could_mean() {
         let error = interfaces()
-            .select("move_to", &[InterfaceKind::Topic])
+            .select(None, "move_to", &[InterfaceKind::Topic])
             .expect_err("move_to is an action");
         assert_eq!(
             error,
@@ -830,6 +1034,7 @@ mod tests {
         );
         let error = interfaces()
             .select(
+                None,
                 "limb_motion.move_to",
                 &[InterfaceKind::Service, InterfaceKind::Action],
             )
@@ -851,7 +1056,9 @@ mod tests {
         interfaces.own_members.push(contract_service);
         let services = [InterfaceKind::Service];
 
-        let own = interfaces.select("check_move", &services).expect("own");
+        let own = interfaces
+            .select(None, "check_move", &services)
+            .expect("own");
         assert_eq!(
             own.address,
             MemberAddress::Interface {
@@ -859,7 +1066,7 @@ mod tests {
             }
         );
         let contract = interfaces
-            .select("motion.check_move", &services)
+            .select(None, "motion.check_move", &services)
             .expect("contract");
         assert_eq!(
             contract.address,
@@ -904,7 +1111,7 @@ mod tests {
         let topics = [InterfaceKind::Topic];
 
         let error = interfaces
-            .select("joint_states", &topics)
+            .select(None, "joint_states", &topics)
             .expect_err("both slots emit joint_states");
         assert_eq!(
             error,
@@ -912,7 +1119,7 @@ mod tests {
              left.joint_states, right.joint_states; name one of them"
         );
         let right = interfaces
-            .select("right.joint_states", &topics)
+            .select(None, "right.joint_states", &topics)
             .expect("the full name");
         assert_eq!(
             right.address,
@@ -935,7 +1142,11 @@ mod tests {
         interfaces.own_members.push(Member::Action(action));
 
         let error = interfaces
-            .select("set_gain", &[InterfaceKind::Service, InterfaceKind::Action])
+            .select(
+                None,
+                "set_gain",
+                &[InterfaceKind::Service, InterfaceKind::Action],
+            )
             .expect_err("a service and an action are called set_gain");
         assert_eq!(
             error,
@@ -943,7 +1154,7 @@ mod tests {
              set_gain, action set_gain; choose one with `--kind service` or `--kind action`"
         );
         let action = interfaces
-            .select("set_gain", &[InterfaceKind::Action])
+            .select(None, "set_gain", &[InterfaceKind::Action])
             .expect("the action");
         assert_eq!(action.member.kind(), InterfaceKind::Action);
     }

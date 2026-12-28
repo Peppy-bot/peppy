@@ -17,6 +17,7 @@ use crate::commands::action_poll::{CtrlC, Interrupts};
 use crate::context::AppContext;
 use crate::error::{Error, Result};
 use config::node::{InterfaceKind, NativeEmittedTopic};
+use config::runtime::LinkTarget;
 use peppy_codec::MessageCodec;
 use peppy_codec::consumer::{ConsumerIdentity, MemberBinding, TopicConsumer};
 use peppylib::messaging::{MessengerHandle, ProducerRef};
@@ -27,7 +28,9 @@ use tracing::warn;
 /// What `peppy node echo` prints.
 #[derive(Debug)]
 pub struct EchoParams {
-    pub instance_id: String,
+    /// The instance, one of its slots, and one endpoint of a slot that offers
+    /// several.
+    pub target: LinkTarget,
     pub topic: String,
 }
 
@@ -47,9 +50,13 @@ async fn subscribed_echo(
     params: &EchoParams,
 ) -> Result<(TopicEcho, TopicConsumer)> {
     let conn = ctx.connect_to_daemon().await?;
-    let interfaces = super::interfaces::fetch(&conn, &params.instance_id).await?;
+    let interfaces = super::interfaces::fetch(&conn, params.target.instance_id.as_str()).await?;
     let selected = interfaces
-        .select(&params.topic, &[InterfaceKind::Topic])
+        .select(
+            params.target.endpoint.as_ref(),
+            &params.topic,
+            &[InterfaceKind::Topic],
+        )
         .map_err(Error::ExecutionFailed)?;
     let echo = TopicEcho::new(&selected)?;
     let caller = crate::commands::command_line_caller(&conn);
@@ -244,7 +251,7 @@ mod tests {
     fn echo_of(topic: &str) -> TopicEcho {
         let interfaces = InstanceInterfaces::from_documents(&documents()).expect("the interfaces");
         let selected = interfaces
-            .select(topic, &[InterfaceKind::Topic])
+            .select(None, topic, &[InterfaceKind::Topic])
             .expect("the topic");
         TopicEcho::new(&selected).expect("the echo builds")
     }
@@ -295,7 +302,7 @@ mod tests {
             CORE_NODE,
             INSTANCE,
             SenderTarget::contract("limb_motion", "v1").expect("a target"),
-            None,
+            Some("motion"),
             "limb_states",
             QoSProfile::SensorData,
             TopicRetention::LiveOnly,
@@ -391,7 +398,7 @@ mod tests {
     fn a_service_is_not_echoed() {
         let interfaces = InstanceInterfaces::from_documents(&documents()).expect("the interfaces");
         let selected = interfaces
-            .select("check_move", &[InterfaceKind::Service])
+            .select(None, "check_move", &[InterfaceKind::Service])
             .expect("the service");
         let Err(error) = TopicEcho::new(&selected) else {
             panic!("a service has no echo");

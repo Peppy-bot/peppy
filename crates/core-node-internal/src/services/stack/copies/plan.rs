@@ -195,11 +195,7 @@ pub(super) fn join_dependencies(
         .flat_map(|instance| instance.links.values())
         .filter_map(|link| link.selection())
         .flat_map(Selection::targets)
-        .map(|target| {
-            daemon_config::launcher::split_link_target(target)
-                .0
-                .to_owned()
-        });
+        .map(|target| target.instance_id.to_string());
     new_ids
         .iter()
         .cloned()
@@ -248,7 +244,9 @@ mod tests {
         let mut arm = planned_deployment("arm", &[("alpha_arm_inst", None)]);
         arm.deployment.instances[0].links.insert(
             "controller".to_owned(),
-            LinkValue::Bound(Selection::Scalar("shared_inst/controller".to_owned())),
+            LinkValue::Bound(Selection::Scalar(
+                "shared_inst/controller".parse().expect("a link target"),
+            )),
         );
         let planned = vec![
             planned_deployment("shared", &[("shared_inst", None), ("idle_inst", None)]),

@@ -66,6 +66,7 @@ fn member(target: &str, robot: &str, name: &str) -> FleetMember {
         address: MemberAddress {
             core_node: CORE_NODE.to_owned(),
             instance_id: format!("{robot}_{name}"),
+            endpoint: Some("main".parse().expect("an endpoint")),
         },
         robot: Some(robot.to_owned()),
         name: name.to_owned(),

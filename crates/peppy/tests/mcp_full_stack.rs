@@ -32,6 +32,7 @@ use std::assert_matches;
 use std::fmt::Write as _;
 
 use config::consts::{NODE_CONFIG_FILE, PEPPYGEN_OUTPUT_PATH};
+use config::node::Cardinality;
 use config::runtime::CopyName;
 use core_node_api::encoding::CopyReference;
 use daemon_config::consts::PeppyDirs;
@@ -2221,7 +2222,7 @@ async fn node_call(
     let ended = call_writing(
         &stack.ctx,
         CallParams {
-            instance_id: "the_camera".to_owned(),
+            target: super::common::link_target("the_camera"),
             member: member.to_owned(),
             kind: None,
             message: MessageArguments {
@@ -2354,7 +2355,7 @@ async fn the_command_line_reaches_an_instance_as_the_mcp_server_does() {
     let messages = echo_messages(
         &stack.ctx,
         EchoParams {
-            instance_id: "the_camera".to_owned(),
+            target: super::common::link_target("the_camera"),
             topic: "camera_status".to_owned(),
         },
         2,

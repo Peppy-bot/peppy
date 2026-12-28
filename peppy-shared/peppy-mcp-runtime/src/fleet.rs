@@ -10,6 +10,7 @@
 use crate::representation::listed_mime_type;
 use crate::state::ResourceState;
 use indexmap::IndexMap;
+use peppy_config_model::runtime::EndpointRef;
 use peppy_mcp_catalog::{
     ExposureBundle, ROBOT_ARGUMENT, ResourceEntry, RobotCatalog, RobotContractPin,
 };
@@ -23,6 +24,19 @@ use std::sync::{Arc, RwLock};
 pub struct MemberAddress {
     pub core_node: String,
     pub instance_id: String,
+    /// The endpoint of the instance that serves the contract of the target,
+    /// none for a member that is a whole node.
+    pub endpoint: Option<EndpointRef>,
+}
+
+/// The member as a link of its machine names it.
+impl std::fmt::Display for MemberAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.endpoint {
+            Some(endpoint) => write!(f, "{}/{endpoint}", self.instance_id),
+            None => f.write_str(&self.instance_id),
+        }
+    }
 }
 
 /// One member of a target, as the host reads it from the stack.
@@ -125,7 +139,7 @@ pub(crate) enum RouteRefusal {
     Conflict {
         robot: String,
         target: String,
-        instances: Vec<String>,
+        members: Vec<String>,
     },
 }
 
@@ -175,14 +189,13 @@ impl std::fmt::Display for RouteRefusal {
             Self::Conflict {
                 robot,
                 target,
-                instances,
+                members,
             } => write!(
                 f,
-                "robot `{robot}` fills `{target}` with {} instances ({}), and a target filled \
-                 once per robot cannot serve two; stop one of them with `peppy node stop \
-                 <instance_id>`",
-                instances.len(),
-                quoted(instances)
+                "robot `{robot}` fills `{target}` with {} members ({}), and a target filled \
+                 once per robot cannot serve two; link only one of them",
+                members.len(),
+                quoted(members)
             ),
         }
     }
@@ -248,14 +261,14 @@ impl Fleet {
             let Some(robot) = member.robot else {
                 problems.push(format!(
                     "`{}` fills `{}` outside any copy, and only a robot's copy serves it",
-                    member.address.instance_id, member.target
+                    member.address, member.target
                 ));
                 continue;
             };
             let Some(argument) = argument_of.get(&member.target) else {
                 problems.push(format!(
                     "`{}` fills `{}`, which the surface does not declare",
-                    member.address.instance_id, member.target
+                    member.address, member.target
                 ));
                 continue;
             };
@@ -282,25 +295,25 @@ impl Fleet {
                     fills.insert(member.target, Fill::Once(member.address));
                 }
                 (None, Some(fill)) => {
-                    let mut instances = match fill {
-                        Fill::Once(first) => vec![first.instance_id.clone()],
-                        Fill::Conflict(instances) => std::mem::take(instances),
+                    let mut members = match fill {
+                        Fill::Once(first) => vec![first.to_string()],
+                        Fill::Conflict(members) => std::mem::take(members),
                         Fill::Many { .. } => unreachable!("a target has one argument or none"),
                     };
-                    instances.push(member.address.instance_id);
-                    *fill = Fill::Conflict(instances);
+                    members.push(member.address.to_string());
+                    *fill = Fill::Conflict(members);
                 }
                 (Some(_), Some(_)) => unreachable!("a target has one argument or none"),
             }
         }
         for (robot, entry) in &robots {
             for (target, fill) in &entry.fills {
-                if let Fill::Conflict(instances) = fill {
+                if let Fill::Conflict(members) = fill {
                     problems.push(
                         RouteRefusal::Conflict {
                             robot: robot.clone(),
                             target: target.clone(),
-                            instances: instances.clone(),
+                            members: members.clone(),
                         }
                         .to_string(),
                     );
@@ -370,10 +383,10 @@ impl Fleet {
                 argument: argument.clone(),
                 names: named.keys().cloned().collect(),
             }),
-            (Fill::Conflict(instances), _) => Err(RouteRefusal::Conflict {
+            (Fill::Conflict(members), _) => Err(RouteRefusal::Conflict {
                 robot: robot.to_string(),
                 target: target.to_string(),
-                instances: instances.clone(),
+                members: members.clone(),
             }),
         }
     }
@@ -421,12 +434,12 @@ impl Fleet {
                     );
                     named.keys().map(|name| Some(name.as_str())).collect()
                 }
-                Fill::Conflict(instances) => {
+                Fill::Conflict(members) => {
                     notes.push(json!(
                         RouteRefusal::Conflict {
                             robot: robot.to_string(),
                             target: target.clone(),
-                            instances: instances.clone(),
+                            members: members.clone(),
                         }
                         .to_string()
                     ));
@@ -688,6 +701,7 @@ mod tests {
             address: MemberAddress {
                 core_node: "cn".to_string(),
                 instance_id: instance_id.to_string(),
+                endpoint: None,
             },
             robot: robot.map(str::to_string),
             name: name.to_string(),
@@ -765,6 +779,42 @@ mod tests {
                 .unwrap()
                 .instance_id,
             "alpha_wrist_right"
+        );
+    }
+
+    /// A device can offer the endpoints of several robots: a call goes to the
+    /// endpoint of its robot, and a problem names the endpoint.
+    #[test]
+    fn a_member_is_the_endpoint_that_its_device_offers() {
+        let offered = |target: &str, robot: &str, part: &str| {
+            let mut member = member(target, "simulation_inst", Some(robot), part);
+            let endpoint = format!("cameras/{robot}.{part}");
+            member.address.endpoint = Some(endpoint.parse().expect("an endpoint"));
+            member
+        };
+        let fleet = Fleet::group(
+            vec![
+                offered("camera", "alpha", "chest"),
+                offered("camera", "bravo", "chest"),
+                offered("postures", "alpha", "chest"),
+                offered("postures", "alpha", "mast"),
+            ],
+            &arguments(),
+        );
+        for robot in ["alpha", "bravo"] {
+            assert_eq!(
+                fleet
+                    .route(robot, "camera", Some("chest"))
+                    .expect("the camera of the robot")
+                    .to_string(),
+                format!("simulation_inst/cameras/{robot}.chest")
+            );
+        }
+        assert_eq!(
+            fleet.problems(),
+            ["robot `alpha` fills `postures` with 2 members \
+                 (`simulation_inst/cameras/alpha.chest`, `simulation_inst/cameras/alpha.mast`), \
+                 and a target filled once per robot cannot serve two; link only one of them"]
         );
     }
 
@@ -890,18 +940,18 @@ mod tests {
                 .route("alpha", "postures", None)
                 .unwrap_err()
                 .to_string(),
-            "robot `alpha` fills `postures` with 2 instances (`alpha_backbone`, \
-             `alpha_other`), and a target filled once per robot cannot serve two; stop one of \
-             them with `peppy node stop <instance_id>`"
+            "robot `alpha` fills `postures` with 2 members (`alpha_backbone`, \
+             `alpha_other`), and a target filled once per robot cannot serve two; link only one \
+             of them"
         );
         assert_eq!(
             fleet.problems(),
             [
                 "`stray_inst` fills `postures` outside any copy, and only a robot's copy serves it",
                 "`alpha_brain` fills `brain`, which the surface does not declare",
-                "robot `alpha` fills `postures` with 2 instances (`alpha_backbone`, \
-                 `alpha_other`), and a target filled once per robot cannot serve two; stop one \
-                 of them with `peppy node stop <instance_id>`",
+                "robot `alpha` fills `postures` with 2 members (`alpha_backbone`, \
+                 `alpha_other`), and a target filled once per robot cannot serve two; link only \
+                 one of them",
             ]
         );
         let entry = fleet.listing_entry("alpha", &names()).unwrap();
