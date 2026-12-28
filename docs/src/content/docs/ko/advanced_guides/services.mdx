@@ -1,0 +1,652 @@
+---
+title: 서비스
+description: Peppy에서 서비스를 사용하는 방법
+sidebar:
+  order: 3
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+서비스는 노드 간의 **요청-응답(request-response)** 통신 패턴을 구현합니다.
+노드는 들어오는 요청을 처리하기 위해 서비스를 *노출(expose)*하고, 다른 노드들은 요청을 보내고 응답을 받기 위해 그 서비스를 *소비(consume)*합니다.
+
+노드 상태 조회, 기능 전환, 일회성 연산 트리거처럼 결과가 필요한 작업에 서비스를 사용하세요.
+진행 피드백이나 취소가 필요한 장시간 작업에는 대신 [액션](/ko/advanced_guides/actions/)을 사용하며, 전체 통신 방식 비교는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+
+## 서비스 노출 [#exposing-a-service]
+
+서비스 요청을 처리하는 노드는 `peppy.json5`의 `interfaces.services.exposes` 아래에 서비스를 선언합니다.
+각 서비스는 `name`, [`description`](/ko/reference/concepts/#descriptions), 선택적 `request_message_format`, 선택적 `response_message_format`을 정의합니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it turns the camera on and off, and gives its settings. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            {
+              name: "enable_camera",
+              description: "Turn the camera on or off, and give its state after the change.",
+              request_message_format: {
+                enable: "bool",
+              },
+              response_message_format: {
+                enabled: "bool",
+              },
+            },
+            {
+              // A service without a request body; the caller just needs the response.
+              name: "get_camera_info",
+              description: "The type of the camera card, the size of its frames and the interval between two frames.",
+              response_message_format: {
+                card_type: "string",
+                size: "string",
+                interval: "string"
+              },
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "uvc_camera",
+        tag: "v1",
+        description: ["The driver of a UVC camera: it turns the camera on and off, and gives its settings. It needs a UVC camera on its machine."],
+      },
+      interfaces: {
+        services: {
+          exposes: [
+            {
+              name: "enable_camera",
+              description: "Turn the camera on or off, and give its state after the change.",
+              request_message_format: {
+                enable: "bool",
+              },
+              response_message_format: {
+                enabled: "bool",
+              },
+            },
+            {
+              // A service without a request body; the caller just needs the response.
+              name: "get_camera_info",
+              description: "The type of the camera card, the size of its frames and the interval between two frames.",
+              response_message_format: {
+                card_type: "string",
+                size: "string",
+                interval: "string"
+              },
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/uvc_camera"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+`request_message_format`과 `response_message_format`은 모두 선택 사항입니다.
+요청 본문이 없는 서비스는 단순 조회기(getter)처럼 동작하며, 응답 본문이 없는 서비스는 실행 후 확인만 받는 트리거처럼 동작합니다.
+
+### 요청 처리 [#handling-requests]
+
+`peppy node sync`를 실행하면 코드 생성기가 노출된 각 서비스에 대해 `peppygen.exposed_services`(Python) / `peppygen::exposed_services`(Rust) 아래에 모듈을 생성합니다.
+서비스를 제공하려면 `handle_requests`를 사용하세요. 한 번 수신 대기를 시작해 각 요청을 핸들러로 응답하므로 두 요청 사이에도 서비스가 계속 도달 가능한 상태로 유지됩니다.
+메인 비동기 블록이 차단되지 않도록 별도의 태스크에서 실행하세요.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.exposed_services import enable_camera
+
+
+async def serve_requests(node_runner: NodeRunner):
+    def handler(request):
+        print(
+            f"enable_camera request from {request.instance_id}: "
+            f"enable = {request.data.enable}"
+        )
+        return enable_camera.Response(enabled=request.data.enable)
+
+    await enable_camera.handle_requests(node_runner, handler)
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(serve_requests(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+    핸들러는 일반 함수이거나 `async def`일 수 있으며, 비동기 핸들러는 응답을 보내기 전에 `await`됩니다.
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_services::enable_camera;
+use peppygen::{NodeBuilder, Parameters, Result};
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        tokio::spawn(async move {
+            enable_camera::handle_requests(
+                &node_runner,
+                |request| -> std::result::Result<enable_camera::Response, enable_camera::Failure> {
+                    println!(
+                        "enable_camera request from {}: enable = {}",
+                        request.instance_id, request.data.enable
+                    );
+                    Ok(enable_camera::Response::new(request.data.enable))
+                },
+            )
+            .await
+        });
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`request` 인자에는 다음 필드가 포함됩니다.
+- `instance_id`: 요청을 보낸 컨슈머 인스턴스로, 요청 컨텍스트에서 직접 읽습니다. 프로듀서는 바인딩에 무관하므로 이 호출이 컨슈머의 어느 슬롯에서 왔는지는 알지 못합니다.
+- `core_node`: 해당 컨슈머 인스턴스를 호스팅하는 코어 노드로, 요청 컨텍스트에서 읽습니다.
+- `data`: 역직렬화된 요청 페이로드(`request_message_format`이 정의된 경우에만 존재).
+
+핸들러는 성공 응답 또는 실패를 반환합니다. 실패는 호출자에게 **오류 응답(error reply)**, 즉 실패 유형과 사람이 읽을 수 있는 메시지를 전달합니다([오류 응답](#error-replies) 참고).
+
+`handle_requests`는 한 번에 하나의 요청만 처리합니다. 핸들러가 실행되는 동안 도착한 요청은 이전 요청 처리가 끝날 때까지 대기합니다.
+이미 사라진 호출자에게 보내는 응답처럼 호출자에게 도달하지 못한 응답은 로그에 기록되며, 서비스는 다음 요청을 계속 처리합니다.
+서비스의 요청 스트림이 종료되면 반환하며, 서비스가 수신 대기를 시작할 수 없는 경우 Rust에서는 오류를 반환하고 Python에서는 예외를 발생시킵니다.
+
+요청 본문이 없는 서비스에서는 핸들러가 요청 컨텍스트(`instance_id`와 `core_node`)만 담긴 `Request`를 받습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.exposed_services import get_camera_info
+
+
+async def serve_info_requests(node_runner: NodeRunner):
+    def handler(request):
+        print(f"get_camera_info request from {request.instance_id}")
+        return get_camera_info.Response(
+            card_type="UVC Webcam",
+            size="1920x1080",
+            interval="30fps",
+        )
+
+    await get_camera_info.handle_requests(node_runner, handler)
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::exposed_services::get_camera_info;
+
+tokio::spawn(async move {
+    get_camera_info::handle_requests(
+        &node_runner,
+        |request| -> std::result::Result<get_camera_info::Response, get_camera_info::Failure> {
+            println!("get_camera_info request from {}", request.instance_id);
+            Ok(get_camera_info::Response::new(
+                "UVC Webcam".to_owned(),
+                "1920x1080".to_owned(),
+                "30fps".to_owned(),
+            ))
+        },
+    )
+    .await
+});
+```
+  </TabItem>
+</Tabs>
+
+프로듀서는 서비스를 한 번만 노출하고 호출하는 모든 컨슈머에게 응답합니다. 프로듀서를 컨슈머보다 먼저 시작하든 나중에 시작하든 동일하게 동작합니다.
+
+### 오류 응답 [#error-replies]
+
+서비스는 모든 요청에 대해 정상 `Response`(성공) 또는 타입이 지정된 **실패 유형**과 사람이 읽을 수 있는 메시지가 담긴 **오류 응답**으로 답합니다. 응답 스키마 안에 `success: false` 같은 오류 플래그를 넣지 말고, 응답에는 실제 데이터 필드(예: 포즈 도달 가능 여부)만 두세요.
+
+허용되는 실패 유형은 닫힌 집합을 이룹니다. Peppy의 5가지 내장 유형(`attempt_failed`, `timeout`, `precondition_failed`, `resource_unavailable`, `rejected`, [목표 종료 방식](/ko/advanced_guides/actions/#how-a-goal-ends) 참고)에 더해 해당 서비스의 [컨트랙트](/ko/advanced_guides/contract_implementation/#failure-kinds)에 나열된 사용자 정의 유형을 사용할 수 있습니다. 고유 서비스는 Peppy의 내장 유형만 사용합니다. 코드 생성기가 타입이 지정된 `FailureKind` 열거형과 `Failure(kind, message)` 타입을 생성하므로, 선언되지 않은 유형은 Rust에서는 컴파일 타임 오류로, Python에서는 `ValueError`로 차단됩니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+def handler(request):
+    if not camera_is_connected():
+        # Raise or return this service's Failure.
+        raise enable_camera.Failure(
+            enable_camera.FailureKind.RESOURCE_UNAVAILABLE, "the camera is unplugged"
+        )
+    return enable_camera.Response(enabled=request.data.enable)
+```
+
+    다른 `peppylib.FailureError`를 발생시키거나 반환하면 해당 유형이 이 서비스에 선언된 경우 그대로 유지하고, 그렇지 않으면 메시지를 유지한 채 `attempt_failed`로 하향 변환합니다. 그 밖의 처리되지 않은 예외는 예외 텍스트와 함께 `attempt_failed`가 됩니다. `Failure`는 `str`이 아닌 메시지에 대해 `TypeError`를 발생시키므로 메시지에는 `str(error)`를 전달하세요.
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+|request| -> std::result::Result<enable_camera::Response, enable_camera::Failure> {
+    if !camera_is_connected() {
+        return Err(enable_camera::Failure::new(
+            enable_camera::FailureKind::ResourceUnavailable,
+            "the camera is unplugged",
+        ));
+    }
+    Ok(enable_camera::Response::new(request.data.enable))
+}
+```
+  </TabItem>
+</Tabs>
+
+디코딩에 실패한 요청은 핸들러에 도달하지 않고 디코딩 오류 메시지와 함께 자동으로 `rejected`를 응답합니다. 직렬화에 실패한 응답은 `attempt_failed`로 응답합니다.
+
+## 서비스 소비 [#consuming-a-service]
+
+서비스를 호출하는 노드는 소비할 서비스를 `interfaces.services.consumes` 아래에 선언합니다.
+의존성은 `manifest.depends_on`에 선언하고 인터페이스에서 `link_id`로 참조합니다.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "robot_brain",
+        tag: "v1",
+        description: ["The brain of a robot: it turns its UVC camera on and off. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "enable_camera",        // Service name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync"],
+        run_cmd: ["uv", "run", "robot_brain"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "robot_brain",
+        tag: "v1",
+        description: ["The brain of a robot: it turns its UVC camera on and off. It needs no device."],
+        depends_on: {
+          nodes: [
+            { name: "uvc_camera", tag: "v1", link_id: "uvc_camera" },
+          ]
+        },
+      },
+      interfaces: {
+        services: {
+          consumes: [
+            {
+              link_id: "uvc_camera",  // References depends_on.nodes[].link_id
+              name: "enable_camera",        // Service name on that node
+            },
+          ],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/robot_brain"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+:::note
+기본적으로 `node add`와 `node sync` 명령은 올바른 인터페이스를 생성할 수 있도록 대상 노드가 이미 노드 스택에 존재할 것을 요구합니다.
+대상 노드가 없으면 다음과 같은 오류가 표시됩니다.
+```
+Error: `robot_brain:v1` depends on `uvc_camera:v1`, but it does not exist in the stack
+```
+스택에 없는 의존성을 [리포지토리 캐시](/ko/advanced_guides/repositories/#syncing-against-repositories)에서 찾도록 하려면 `peppy node sync --include-repositories`(`-r`)를 전달하세요.
+:::
+
+### 서비스 호출 [#calling-a-service]
+
+코드 생성기는 소비하는 각 서비스에 대해 `peppygen.consumed_services`(Python) / `peppygen::consumed_services`(Rust) 아래에 모듈을 생성합니다.
+요청을 보내고 응답을 기다리려면 `poll`을 사용합니다. 호출자는 슬롯의 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)에 맞는 접근자에서 얻은 명시적인 `target` 하나를 전달해 호출을 처리할 바인딩 프로듀서를 선택합니다. `one` 슬롯에서는 `bound_producer()`가 유일한 프로듀서를 직접 반환하고, `zero_or_one` 슬롯에서는 호출자가 먼저 분기할 수 있도록 `Option`을 반환하며(비어 있는 슬롯에는 타겟이 없으므로 `poll`할 대상도 없음), `one_or_more` 슬롯에서는 `bound_producers()`가 비어 있지 않은 집합을 반환해 `first()`를 언래핑 없이 호출할 수 있고, `zero_or_more` 슬롯에서는 비어 있을 수 있는 리스트를 반환해 호출자가 빈 경우를 처리하게 합니다. 명시적 `target` 매개변수 자체의 형태는 모든 카디널리티에서 동일합니다. 후보 집합은 호출 시점의 슬롯 바인딩 집합이며, 그 모든 멤버는 바인딩 계획 단계에서 검증되었으므로 `poll`이 실행될 때는 라우트 집합이 이미 검증된 상태입니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+import asyncio
+
+from peppygen import NodeBuilder, NodeRunner
+from peppygen.parameters import Parameters
+from peppygen.consumed_services.uvc_camera import enable_camera
+
+
+async def call_service(node_runner: NodeRunner):
+    # `one`: launch resolved the slot to exactly one producer, so the
+    # accessor is singular and infallible; no emptiness handling exists.
+    # The target is still passed explicitly, same discipline as the
+    # multi cardinalities.
+    camera = enable_camera.bound_producer(node_runner)
+    request = enable_camera.Request(enable=True)
+    response = await enable_camera.poll(
+        node_runner,
+        camera,  # the slot's sole producer
+        request,
+        5.0,  # timeout (seconds)
+    )
+
+    print(
+        f"enable_camera result: instance={response.instance_id} "
+        f"enabled={response.data.enabled}"
+    )
+
+
+async def setup(_params: Parameters, node_runner: NodeRunner) -> list[asyncio.Task]:
+    return [asyncio.create_task(call_service(node_runner))]
+
+
+def main():
+    NodeBuilder().run(setup)
+
+
+if __name__ == "__main__":
+    main()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_services::uvc_camera::enable_camera;
+use peppygen::{NodeBuilder, Parameters, Result};
+use std::time::Duration;
+
+fn main() -> Result<()> {
+    NodeBuilder::new().run(async |_args: Parameters, node_runner| {
+        // `one`: launch resolved the slot to exactly one producer, so the
+        // accessor is singular and infallible; no emptiness handling exists.
+        // The target is still passed explicitly, same discipline as the
+        // multi cardinalities.
+        let camera = enable_camera::bound_producer(&node_runner);
+        let request = enable_camera::Request::new(true);
+        let response = enable_camera::poll(
+            &node_runner,
+            camera,                 // the slot's sole producer
+            Duration::from_secs(5), // timeout
+            request,
+        )
+        .await?;
+
+        println!(
+            "enable_camera result: instance={} enabled={}",
+            response.instance_id, response.data.enabled,
+        );
+
+        Ok(())
+    })
+}
+```
+  </TabItem>
+</Tabs>
+
+`target`은 해당 슬롯 자신의 바인딩 프로듀서 접근자가 반환하는 바인딩 집합의 멤버여야 합니다. 집합 밖의 타겟(같은 컨슈머의 다른 슬롯에 바인딩된 프로듀서 포함)은 네트워크로 전송되기 전에 `TargetNotBound`(Python에서는 `ValueError`) 오류로 실패합니다. 같은 슬롯의 토픽 구독이 반환한 `ProducerRef`는 구조상 그 집합의 멤버이므로, 프레임을 받은 뒤 바로 해당 카메라 서비스를 호출하는 자연스러운 흐름에는 방어 코드가 필요 없습니다.
+
+응답에는 다음 필드가 포함됩니다.
+- `instance_id`: 요청을 처리한 프로듀서 인스턴스(응답 컨텍스트에서 읽음).
+- `core_node`: 해당 프로듀서 인스턴스를 호스팅하는 코어 노드(응답 컨텍스트에서 읽음).
+- `data`: 역직렬화된 응답 페이로드.
+
+요청 본문이 없는 서비스에서는 `poll`에 요청 인자를 전달하지 않습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+from peppygen.consumed_services.uvc_camera import get_camera_info
+
+camera = get_camera_info.bound_producer(node_runner)
+response = await get_camera_info.poll(node_runner, camera, 5.0)
+
+print(f"Camera: {response.data.card_type} {response.data.size}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use peppygen::consumed_services::uvc_camera::get_camera_info;
+
+let camera = get_camera_info::bound_producer(&node_runner);
+let response = get_camera_info::poll(
+    &node_runner,
+    camera,
+    Duration::from_secs(5),
+).await?;
+
+println!("Camera: {} {}", response.data.card_type, response.data.size);
+```
+  </TabItem>
+</Tabs>
+
+### 바인딩된 모든 프로듀서 호출 [#calling-every-bound-producer]
+
+코드 생성기는 단일 타겟 연산만 제공합니다. 다중 카디널리티 슬롯의 모든 멤버를 호출할 때는 호출 위치에서 일반 반복문을 작성하세요(`one` 슬롯에는 순회할 집합이 없으며 단일 `bound_producer()`가 유일한 타겟입니다). 순차 실행할지 동시 실행할지, 부분 결과를 수집할지, 하나의 실패로 나머지 호출을 취소할지는 애플리케이션이 결정할 사항이며 원자적 브로드캐스트는 제공하지 않습니다. 아래 예시에서는 `camera` 슬롯이 `cardinality: "one_or_more"`를 선언하고 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+# Runs once per bound producer, in plan order.
+# `one_or_more`: the list is never empty, so the body runs at least once.
+# `zero_or_more`: an empty list makes the loop a no-op; no request is sent.
+for camera in enable_camera.bound_producers(node_runner):
+    request = enable_camera.Request(enable=True)
+    response = await enable_camera.poll(node_runner, camera, request, 5.0)
+    print(f"{response.instance_id}@{response.core_node}: enabled={response.data.enabled}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+// Runs once per bound producer, in plan order.
+// `one_or_more`: the set is never empty, so the body runs at least once.
+// `zero_or_more`: an empty list makes the loop a no-op; no request is sent.
+let cameras = enable_camera::bound_producers(&node_runner);
+for camera in cameras {
+    let request = enable_camera::Request::new(true);
+    let response = enable_camera::poll(
+        &node_runner,
+        &camera,
+        Duration::from_secs(5),
+        request,
+    )
+    .await?;
+    println!(
+        "{}@{}: enabled={}",
+        response.instance_id, response.core_node, response.data.enabled,
+    );
+}
+```
+  </TabItem>
+</Tabs>
+
+다중 슬롯의 모든 멤버가 아니라 하나만 지정하려면 같은 집합에서 선택하세요. `one_or_more` 슬롯은 집합이 절대 비어 있지 않으므로 첫 번째 멤버를 언래핑 없이 꺼낼 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+camera = enable_camera.bound_producers(node_runner)[0]
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+let cameras = enable_camera::bound_producers(&node_runner);
+let camera = cameras.first();
+```
+  </TabItem>
+</Tabs>
+
+## 바인딩과 라우팅 [#bindings-and-routing]
+
+서비스 라우팅은 토픽과 동일한 컨슈머 측 모델을 따릅니다. 바인딩 `KEY: VALUE`는 프로듀서 인스턴스 `VALUE`에서 컨슈머에 선언된 슬롯 하나로 향하는 전용 채널을 만들며, 프로듀서 자체는 바인딩을 알지도 신경 쓰지도 않습니다.
+
+서비스 슬롯은 바인딩을 통해 해석됩니다. 생성된 `poll`은 호출자가 선택한 타겟이 슬롯의 바인딩 집합에 속하는지 확인한 뒤, 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소를 담아 해당 프로듀서에 직접 요청을 보냅니다. 별도의 탐색(discovery) 과정은 없습니다. 슬롯에 바인딩할 수 있는 프로듀서 수는 선언된 [카디널리티](/ko/advanced_guides/topics/#dependency-cardinality)(생략 시 `one`)로 결정됩니다. 다중 카디널리티 슬롯은 인스턴스 ID 배열을 받으며, 바인딩이 없는 `one` / `one_or_more` 슬롯은 노드 프로세스가 시작되기 전 실행 검증 단계에서 거부됩니다. 요청/응답 호출에는 응답자가 정확히 하나 필요하므로 모든 호출은 바인딩 집합에서 정확히 한 멤버를 선택합니다.
+
+런처 / 스택 설정에서는 다음과 같이 작성합니다.
+
+```json5
+{
+  source: { name: "consumer:v1" },
+  instances: [{
+    instance_id: "my_consumer",
+    links: { uvc_camera: "my-camera-instance" },
+  }],
+}
+```
+
+또는 개발 중 단일 노드를 실행할 때는 다음과 같이 전달합니다.
+
+```sh
+peppy node run --link uvc_camera@my-camera-instance consumer:v1
+```
+
+### 실전 예제: `openarm01_backbone` [#worked-example-openarm01_backbone]
+
+두 대의 깊이 카메라를 두 개의 전용 슬롯에 연결하는 컨슈머 예시입니다.
+
+```json5
+// openarm01_backbone/peppy.json5
+{
+  manifest: {
+    name: "openarm01_backbone",
+    tag: "v1",
+    description: ["The backbone of an OpenArm with a depth camera on each wrist."],
+    depends_on: {
+      contracts: [
+        { name: "depth_camera", tag: "v1", link_id: "wrist_left_camera" },
+        { name: "depth_camera", tag: "v1", link_id: "wrist_right_camera" },
+      ],
+    },
+  },
+  // ...
+}
+```
+
+```json5
+// peppy_launcher.json5
+{
+  description: ["An OpenArm backbone with a depth camera on each wrist. It needs the arm and the two cameras."],
+  deployments: [
+    { source: { name: "depth_camera:v1" }, instances: [
+      { instance_id: "left_cam" },
+      { instance_id: "right_cam" },
+    ]},
+    { source: { name: "openarm01_backbone:v1" }, instances: [
+      { instance_id: "backbone_inst_1", links: {
+        wrist_left_camera: "left_cam",
+        wrist_right_camera: "right_cam",
+      }},
+    ]},
+  ],
+}
+```
+
+이 매니페스트로부터 세 가지 계약이 보장됩니다.
+
+1. 중첩된 `wrist_left_camera.<service>`(Python) / `wrist_left_camera::<service>`(Rust) 모듈의 `poll`은 `left_cam`에 도달합니다.
+2. 중첩된 `wrist_right_camera.<service>`(Python) / `wrist_right_camera::<service>`(Rust) 모듈의 `poll`은 `right_cam`에 도달합니다.
+3. `wrist_right_camera` 바인딩 줄을 제거하면 검증 단계에서 실행이 거부됩니다(선언된 슬롯은 반드시 바인딩되거나, 카디널리티가 `zero_or_one`인 경우 명시적으로 비어 있음이 선언되어야 합니다). 서비스 호출에는 와일드카드 폴백이 없습니다.
+
+### 명시적 단일 타겟이 필요한 이유 [#why-an-explicit-single-target]
+
+하위 Honez 전송 계층은 타겟이 지정되지 않은 서비스 쿼리를 일치하는 모든 프로듀서로 브로드캐스트하며(`QueryTarget::All`), 컨슈머가 첫 번째 응답만 소비하더라도 모든 프로듀서의 사용자 핸들러가 실행됩니다. 멱등적 읽기에서는 불필요한 연산을 낭비하고, 상태를 변경하는 서비스에서는 컨슈머가 의도하지 않은 프로듀서에 실제 부작용을 일으킬 수 있습니다. 모든 호출에서 검증된 슬롯 바인딩 집합의 멤버 하나를 명시적으로 지정하도록 요구하면 이런 위험이 구조적으로 사라집니다. 선택된 타겟이 프로듀서의 전체 `(core_node, instance_id)` 와이어 주소를 담고 있으므로 탐색 왕복이나 경합 없이 정확히 한 프로듀서로 호출이 전달되고, 요청과 응답이 모두 그 프로듀서에 고정되며, 계획 시점의 바인딩 검증이 확인할 수 없는 집합 외 타겟도 와이어에 나가기 전에 차단됩니다.
+
+선택한 프로듀서가 종료되면 호출은 `ServiceUnreachable`(Python에서는 `ConnectionError`)을 반환하며, 호출자는 프로듀서가 복구된 뒤 재시도할 수 있습니다. 프로듀서가 죽어도 바인딩 집합 자체는 변하지 않습니다. `one_or_more`나 `zero_or_more` 슬롯에서는 [복사본의 합류나 제거](/ko/guides/launch_files/#copies) 시 집합이 변하므로, 사용 시점에 `bound_producers()`를 다시 읽으세요.
+
+### 검증기 규칙 [#validator-rules]
+
+런처 검증기는 스택이 시작되기 전에 다음 규칙을 검사합니다.
+
+1. **모든 `KEY`는 선언된 슬롯을 가리켜야 하며, 선언된 모든 슬롯이 해석되어야 합니다.** 어떤 `depends_on` `link_id`와도 일치하지 않는 `KEY` 바인딩은 거부되며, 임의 키는 허용되지 않습니다. `links` 항목이 없는 `one` / `zero_or_one` / `one_or_more` 슬롯은 프로세스가 뜨기 전에 실행이 실패합니다. `zero_or_more` 슬롯은 항목이 없으면 빈 집합으로 해석되며, 배포에서 명시적으로 비어 있다고 선언한 `zero_or_one` 슬롯도 마찬가지입니다.
+2. **값의 형태가 슬롯의 카디널리티와 일치해야 합니다.** 스칼라 슬롯(`one` 또는 `zero_or_one`)은 스칼라만 받고, 다중 슬롯은 배열만 받으며, 빈 배열은 `zero_or_more`에서만 허용됩니다. 한 슬롯 내 중복 타겟은 거부됩니다. 반복된 `--link KEY@…` 플래그는 다중 슬롯에서는 누적되지만 스칼라 슬롯에서는 오류입니다.
+3. **모든 타겟은 슬롯 조건을 충족해야 하며, 바인딩된 각 인스턴스별로 검사합니다.** 슬롯이 기대하는 것과 다른 노드를 배포하는 `instance_id`(또는 요구된 컨트랙트를 구현하지 않은 인스턴스)는 거부됩니다.
+4. **스택 전체의 `instance_id` 고유성.** 모든 `instance_id`는 `(node_name, node_tag)` 그룹 내부뿐만 아니라 스택 전체에서 고유해야 합니다. `--link` 문법이 `instance_id`로 프로듀서를 지칭하므로 중복되면 바인딩이 모호해지기 때문입니다.
+5. **바인딩에 프로듀서의 `core_node`가 각인됩니다.** 와이어 상에서는 전체 `(core_node, instance_id)` 쌍으로 프로듀서를 지정합니다. 검증기가 각 타겟 프로듀서 인스턴스의 해석된 `core_node`(단일 머신인 경우에만 실행 데몬과 동일)를 계획 순서 그대로 바인딩에 각인하므로, 생성된 호출은 `instance_id`만으로 일치시키지 않고 정확히 선택된 프로듀서에 도달합니다. 계획 순서는 런처의 배열 순서 뒤에 합류한 복사본들이 추가한 멤버가 복사본 합류 순서대로 이어지는 순서입니다([검증기 규칙 5](/ko/advanced_guides/topics/#validator-rules) 참고).
+
+## 오류 처리 [#error-handling]
+
+서비스 호출은 네 가지 오류 타입으로 실패할 수 있습니다.
+- **TargetNotBound**(Python에서는 `ValueError`): 선택한 타겟이 슬롯의 바인딩 집합 멤버가 아닙니다. 와이어에 전송되기 전에 발생합니다.
+- **ServiceUnreachable**(Python에서는 `ConnectionError`): 해당 서비스를 수신 대기하는 인스턴스가 없습니다.
+- **ServiceTimeout**(Python에서는 `TimeoutError`): 제한 시간 내에 응답을 받지 못했습니다.
+- **ServiceFailed**(Python에서는 해당 서비스의 `Failure`): 프로바이더가 실패 유형과 메시지가 담긴 [오류 응답](#error-replies)을 반환했습니다.
+
+핸들러의 오류 응답은 타임아웃을 기다리지 않고 일반 응답과 같은 속도로 호출자에게 도달하며, 서비스는 계속 새 요청을 수락합니다.
+
+생성된 `poll`은 오류 응답을 해당 서비스의 `Failure`로 파싱합니다. Rust에서는 호출의 `Error::ServiceFailed`에서 `Failure::of(&error)`로 이를 읽으며, Python에서는 `poll`이 `peppylib.FailureError`인 해당 서비스의 `Failure`를 발생시킵니다.
+
+<Tabs>
+  <TabItem label="Python">
+```python
+try:
+    response = await enable_camera.poll(node_runner, camera, request, 5.0)
+except enable_camera.Failure as failure:
+    if failure.kind is enable_camera.FailureKind.RESOURCE_UNAVAILABLE:
+        print(f"the camera is gone: {failure.message}")
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+match enable_camera::poll(&node_runner, camera, Duration::from_secs(5), request).await {
+    Ok(response) => println!("enabled={}", response.data.enabled),
+    Err(error) => match enable_camera::Failure::of(&error) {
+        Some(failure) if failure.kind == enable_camera::FailureKind::ResourceUnavailable => {
+            println!("the camera is gone: {}", failure.message)
+        }
+        _ => return Err(error),
+    },
+}
+```
+  </TabItem>
+</Tabs>
+
+서비스에 선언되지 않은 실패 유형을 담은 오류 응답은 서비스 컨트랙트를 위반한 것입니다. 이 경우 생성된 `poll`은 알 수 없는 유형의 실패 대신 역직렬화 오류(Python에서는 `ValueError`)를 반환하며, 오류 텍스트에는 프로바이더의 메시지가 그대로 유지됩니다.

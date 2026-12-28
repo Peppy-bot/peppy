@@ -1,0 +1,108 @@
+---
+title: 노드 파라미터
+description: 노드에 시작 파라미터를 전달하는 방법을 알아봅니다
+sidebar:
+  order: 5
+---
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloWorldParamRust from '../../guides/snippets/rust/hello_world_param/src/main.rs?raw';
+import helloWorldParamRustConfig from '../../guides/snippets/rust/hello_world_param/peppy.json5?raw';
+
+import helloWorldParamPython from '../../guides/snippets/python/hello_world_param/src/hello_world_param/__main__.py?raw';
+import helloWorldParamPythonConfig from '../../guides/snippets/python/hello_world_param/peppy.json5?raw';
+
+같은 노드의 여러 인스턴스를 서로 다른 입력 파라미터로 실행해야 할 때가 있습니다. 예를 들어 한 카메라 노드는 시스템의 `/dev/video0`을 가리키고, 다른 카메라 노드는 `/dev/video1`을 가리키도록 구성할 수 있습니다.
+파라미터를 사용하면 동일한 노드의 여러 인스턴스를 각각 다른 입력 설정으로 실행할 수 있습니다.
+
+## 파라미터 추가 [#adding-parameters]
+
+새 폴더에서 새 노드를 초기화합니다.
+
+<Steps>
+1. 노드를 초기화합니다.
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_world_param "A node that publishes a greeting to the name that its parameter gives, with a count, every 3 seconds."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. 해당 디렉터리로 이동합니다.
+   ```sh
+   cd hello_world_param
+   ```
+</Steps>
+
+그런 다음 `peppy.json5` 설정을 다음과 같이 수정합니다.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRustConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+`execution` 섹션에 새로 추가된 `parameters` 키는 노드가 런타임에 받을 파라미터 스키마를 선언합니다.
+
+## 인터페이스 동기화 [#synchronizing-the-interfaces]
+
+이제 노드 스택에 노드의 새 스냅샷을 추가해 보겠습니다.
+```sh
+peppy node add .
+```
+
+그러면 다음과 유사한 오류가 발생합니다.
+```text
+Error: Codegen fingerprint verification failed: Node config fingerprint mismatch: expected 9a58e1936c52c83d47d31621108e32bb78d2197c2d1989f0001e945a754e29a8, got ca1b1d51711a782db3152a723c6cdc255191c2a1721c7a19088e878fc9879c39. 
+The config may have been modified after code generation. Run `node sync` to update the peppygen lib on your node.
+```
+
+이 오류는 `peppy.json5`를 수정한 경우 먼저 생성된 인터페이스와 동기화해야 하기 때문에 발생합니다. 이 안전장치는 `peppy.json5`가 노드의 실제 동작과 **항상** 일치하도록 보장합니다.
+인터페이스를 업데이트하려면 다음 명령을 실행합니다.
+```sh
+peppy node sync
+```
+
+이제 다음 실행에서 `peppy node add .`가 성공합니다. 또는 `peppy node add`에 `--sync`(또는 `-s`)를 직접 전달하여 추가와 동시에 동기화할 수도 있습니다(`peppy node add . --sync`). 그전에 먼저 소스 코드를 수정하겠습니다.
+
+## 파라미터 사용 [#using-the-parameter]
+
+프로젝트를 동기화했으므로 이제 메인 파일을 다음과 같이 수정하여 새 파라미터를 사용할 수 있습니다.
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloWorldParamPython} lang="python" title="src/hello_world_param/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloWorldParamRust} lang="rust" title="src/main.rs" />
+  </TabItem>
+</Tabs>
+
+다음으로 노드를 스택에 추가합니다.
+```sh
+peppy node add .
+```
+
+:::note
+스택에 같은 이름과 태그를 가진 노드가 이미 있는 경우 `peppy node add`를 다시 실행하면 기존 노드를 덮어씁니다. 덮어쓰기는 다른 노드가 해당 노드에 의존하고 있는 상태에서 인터페이스가 변경될 때만 거부됩니다. 덕분에 개발 중 빠르게 반복 작업할 수 있습니다.
+:::
+
+노드가 정상적으로 추가되었는지 확인하려면 스택을 조회합니다.
+```sh
+peppy stack list
+```
+
+:::note
+IDE에서 노드 프로젝트를 열면 생성된 인터페이스에 대한 자동 완성이 동작하는 것을 확인할 수 있습니다. Peppy가 `peppy.json5` 설정을 대상 프로그래밍 언어의 바인딩으로 변환해 주기 때문입니다.
+:::
+
+전체 파라미터 스키마 문법(전체 형식 선언, `$default` 값, 그룹 자동 채움 동작, 배열 등)은 [파라미터 레퍼런스](/ko/reference/parameters/)를 참고하세요.

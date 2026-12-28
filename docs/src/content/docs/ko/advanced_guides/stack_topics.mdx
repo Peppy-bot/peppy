@@ -1,0 +1,242 @@
+---
+title: 스택 토픽
+description: 실행 중인 스택의 각 토픽에 대한 발행률, 손실, 전달 지연 시간을 확인하고 토픽이 유지해야 할 발행률을 선언합니다
+sidebar:
+  order: 15
+---
+
+`peppy stack topics`는 **실행 중인** 스택의 각 토픽이 어떻게 동작하는지 보여줍니다. 프로듀서의 발행률, 각 서브스크라이버의 수신률, 전달 중 손실된 메시지 수, 메시지 도착까지 걸린 시간을 한눈에 확인할 수 있습니다. 발행률을 선언한 토픽이 그보다 낮게 발행되면 플래그가 표시되며, 해당 인스턴스는 `peppy stack list`에서 `degraded`로 표시됩니다.
+
+"이 로봇 팔이 약속한 100 Hz로 관절 상태를 발행하고 있는가?", "플래너가 카메라의 모든 프레임을 수신하고 있는가?", "서브스크라이버가 메시지를 읽을 때 메시지가 얼마나 오래되었는가?" 같은 질문에 답할 때 사용하세요. 각 노드는 시작 시점부터 자신의 토픽을 상시 측정하므로, 별도의 테스트를 실행하거나 스택에 추가 메시지를 주입하지 않고도 토픽이 느려지는 순간 바로 상태를 확인할 수 있습니다.
+
+## 실행 방법 [#running-it]
+
+데몬이 스택과 함께 실행 중이어야 합니다([노드 스택](/ko/guides/node_stack/) 참고).
+
+```sh
+# Each topic of the stack, with one row for each of its subscribers.
+peppy stack topics
+
+# The same picture as one line of JSON.
+peppy stack topics --json
+```
+
+이 명령은 페더레이션의 살아 있는 모든 코어 노드에 질의해 결과를 합칩니다. 한 머신에서 발행되고 다른 머신에서 구독되는 토픽도 퍼블리셔와 서브스크라이버가 한 행에 표시됩니다. `--core-node <name>`을 지정하면 해당 코어 노드에만 질의합니다.
+
+## 테이블 읽기 [#reading-the-table]
+
+```
+┌───────────────────────┬──────────┬───────────┬──────────┬────────────┬──────────┬──────┬─────────┬────────┬────────┬────────┬───────────┐
+│ TOPIC                 │ FROM     │ TO        │ DECLARED │ PUBLISHED  │ RECEIVED │ LOST │ DROPPED │ P50    │ P90    │ MEAN   │ CLOCK     │
+├───────────────────────┼──────────┼───────────┼──────────┼────────────┼──────────┼──────┼─────────┼────────┼────────┼────────┼───────────┤
+│ frames                │ camera_1 │ arm_1     │ -        │ 30 Hz      │ 29.5 Hz  │ 7    │ 3       │ 1.50ms │ 3.00ms │ 1.55ms │ corrected │
+│                       │ @core_b  │ @core_a   │          │            │          │      │         │        │        │        │ ±40µs     │
+│ joint_state           │ arm_1    │ planner_1 │ 100 Hz   │ 31.2 Hz    │ 31.2 Hz  │ 0    │ 0       │ 210µs  │ 420µs  │ 260µs  │ same-host │
+│ (contract arm:v1)     │ @core_a  │ @core_a   │          │ below rate │          │      │         │        │        │        │           │
+│ joint_state           │ arm_1    │ viewer_1  │ 100 Hz   │ 31.2 Hz    │ 31.1 Hz  │ 2    │ 0       │ -      │ -      │ -      │ flagged   │
+│ (contract arm:v1)     │ @core_a  │ @core_b   │          │ below rate │          │      │         │        │        │        │           │
+│ state                 │ arm_1    │ -         │ 250 Hz   │ -          │ -        │ -    │ -       │ -      │ -      │ -      │ -         │
+│ (pairing arm_link:v1) │ @core_a  │           │          │            │          │      │         │        │        │        │           │
+│ to leader_1@core_b    │          │           │          │            │          │      │         │        │        │        │           │
+└───────────────────────┴──────────┴───────────┴──────────┴────────────┴──────────┴──────┴─────────┴────────┴────────┴────────┴───────────┘
+
+flagged: joint_state (contract arm:v1) from arm_1@core_a to viewer_1@core_b: some delivery times are below zero or above 5 s after the correction: the clocks of the producer and of the subscriber are too far apart; synchronize them with PTP or NTP
+```
+
+토픽은 이를 수신하는 인스턴스마다 한 행씩 표시되며, 수신하는 인스턴스가 없으면 `TO`가 `-`인 행 하나가 표시됩니다. 행은 토픽 이름순으로 정렬됩니다. 서브스크라이버는 중지되었거나 머신과 함께 페더레이션을 떠난 프로듀서의 카운터도 보관하지만, 테이블에는 코어 노드의 데몬에서 여전히 실행 중인 프로듀서가 있는 행만 표시됩니다.
+
+- **`TOPIC`**: 토픽 이름입니다. [컨트랙트](/ko/advanced_guides/contract_implementation/)나 [페어링](/ko/advanced_guides/pairing/)의 토픽은 둘째 줄에 해당 문서를 표시하고, 페어링 토픽은 셋째 줄에 대상 피어를 표시합니다. 토픽이 선언된 발행률 미만인 동안에는 이름이 노란색으로 표시됩니다.
+- **`FROM`** / **`TO`**: 토픽을 발행하는 인스턴스와 수신하는 인스턴스를 각각의 코어 노드와 함께 표시합니다.
+- **`DECLARED`**: 토픽이 유지해야 하는 발행률입니다([토픽 발행률 선언](#declaring-the-rate-of-a-topic) 참고). 선언이 없으면 `-`입니다.
+- **`PUBLISHED`**: 프로듀서가 발행 중인 속도입니다. 선언된 발행률 미만인 토픽은 아래에 `below rate`가 표시됩니다.
+- **`RECEIVED`**: 최근 5초 동안 이 서브스크라이버가 수신한 속도입니다. 초당 1개 이상 메시지를 발행하는 토픽에서 이 값이 `PUBLISHED`보다 낮으면 두 인스턴스 사이에서 메시지가 손실되고 있음을 뜻합니다.
+- **`LOST`**: 서브스크라이버가 시작된 이후 프로듀서가 발행했지만 이 서브스크라이버가 수신하지 못한 메시지 수입니다([두 가지 손실 유형](#the-two-losses) 참고).
+- **`DROPPED`**: 이 서브스크라이버가 수신했지만 노드 코드가 읽기 전에 자체 큐에서 버려진 메시지 수입니다. 구독 전체에 대한 카운트이므로, 하나의 구독으로 여러 프로듀서를 읽는 서브스크라이버의 행에는 같은 숫자가 표시됩니다.
+- **`P50`** / **`P90`** / **`MEAN`**: 최근 128개 메시지의 전달 지연 시간입니다. 프로듀서가 메시지를 발행한 시점부터 서브스크라이버가 수신한 시점까지의 시간입니다.
+- **`CLOCK`**: 전달 지연 시간을 어느 정도 신뢰할 수 있는지 나타냅니다([전달 지연 시간과 클럭](#delivery-latency-and-clocks) 참고).
+
+`PUBLISHED`는 토픽의 측정 윈도우 동안 집계된 메시지 수로 계산됩니다. 이 윈도우는 최근 5초이거나, 선언된 발행률 기준 5개 메시지에 해당하는 시간이 더 긴 경우 그 시간입니다. `RECEIVED`는 항상 최근 5초 기준이므로 1 Hz 미만으로 선언된 토픽에서는 0과 발행률 이상 사이를 오갈 수 있으며, 이 경우 손실 여부는 `LOST` 열로 확인합니다. 데몬이 토픽을 해당 윈도우 길이만큼 관찰하기 전까지 발행률은 `-`로 표시됩니다. 발행률은 유효숫자 3자리로 표시됩니다(`31.2 Hz`, `0.051 Hz`).
+
+테이블 아래에는 각 `flagged` 지연 시간의 이유, 측정을 제공하지 않은 각 인스턴스, 응답하지 않은 각 코어 노드와 그 이유가 한 줄씩 표시됩니다. 응답하지 않은 코어 노드가 있으면 나머지 노드의 결과는 출력하되 명령은 0이 아닌 종료 코드로 종료합니다.
+
+## 토픽 발행률 선언 [#declaring-the-rate-of-a-topic]
+
+토픽이 유지해야 하는 발행률은 `rate_hz`로 선언하며, `1e-9`부터 `1e9`까지 0보다 큰 헤르츠(Hz) 수치입니다. `rate_hz`가 없으면 토픽은 측정만 되고 플래그가 지정되지 않습니다.
+
+노드는 `interfaces.topics.emits`의 토픽 항목에 이를 선언합니다.
+
+```json5
+interfaces: {
+  topics: {
+    emits: [
+      {
+        name: "joint_state",
+        description: "The position and the speed of each joint.",
+        qos_profile: "sensor_data",
+        rate_hz: 100,
+        message_format: { positions: { $type: "array", $items: "f64" } },
+      },
+    ],
+  },
+},
+```
+
+[컨트랙트](/ko/advanced_guides/contract_implementation/#1-the-contract-document)와 [페어링](/ko/advanced_guides/pairing/#define-the-pairing)도 동일한 방식으로 `topics` 목록의 각 토픽에 `rate_hz`를 선언할 수 있으며, 그러면 해당 토픽을 발행하는 모든 노드가 그 발행률을 따릅니다.
+
+발행률이 장치나 배포 환경에 따라 달라지는 경우, 다음 세 위치가 약한 우선순위부터 강한 우선순위 순으로 문서의 발행률을 덮어쓸 수 있습니다.
+
+1. **컨트랙트 또는 페어링 문서**: 토픽의 `rate_hz`.
+2. **노드**: `topics.emits` 항목의 `rate_hz`. 컨트랙트나 페어링 항목에서는 `link_id`와 `name` 옆에 적습니다(`{ link_id: "arm", name: "joint_state", rate_hz: 250 }`).
+3. **런처**: 인스턴스의 [`framework.topic_rates`](/ko/guides/launch_files/#framework-optional).
+
+발행률을 [파라미터](/ko/reference/parameters/)로 받는 노드의 경우 `topics.emits` 항목의 `rate_hz`에 숫자 대신 노드 파라미터 참조 `"${parameters:<path>}"`를 쓸 수 있습니다.
+
+```json5
+interfaces: {
+  topics: {
+    emits: [{ link_id: "cam", name: "video_stream", rate_hz: "${parameters:video.frame_rate}" }],
+  },
+},
+execution: {
+  parameters: { video: { frame_rate: "u16" } },
+},
+```
+
+해당 파라미터는 노드의 숫자형 파라미터여야 하며 `peppy node add`가 이를 검사합니다. 그러면 각 인스턴스는 자신의 파라미터 값이 지정하는 발행률을 사용합니다. "가능한 한 빠르게"를 뜻하는 `0`처럼 유효한 발행률이 아닌 값을 가진 인스턴스의 경우 노드 항목은 발행률을 지정하지 않은 것으로 처리됩니다. 이 경우 런처가 지정한 발행률을 따르고, 그것도 없으면 컨트랙트나 페어링의 발행률을 따르며, 어느 곳에도 지정이 없으면 선언된 발행률이 없는 상태가 됩니다.
+
+런처는 인스턴스의 `framework` 안에 토픽별 발행률을 지정합니다. 각 항목에는 토픽 `name`, 해당 `topics.emits` 항목에 `link_id`가 있다면 그 `link_id`, 그리고 숫자로 된 `rate_hz`를 적습니다.
+
+```json5
+instances: [
+  {
+    instance_id: "arm_inst",
+    framework: {
+      topic_rates: [
+        { name: "wrench", rate_hz: 500 },
+        { link_id: "arm", name: "joint_state", rate_hz: 250 },
+      ],
+    },
+  },
+],
+```
+
+인스턴스의 노드가 발행하지 않는 토픽에 발행률을 지정하거나 한 토픽에 두 개의 발행률을 지정하면 런치가 거부됩니다.
+
+## 선언된 발행률 미만인 토픽 [#a-topic-below-its-declared-rate]
+
+데몬은 1초마다 각 인스턴스에 카운터를 조회해 발행률이 선언된 각 토픽의 실제 발행률과 비교합니다.
+
+- 선언된 발행률의 **75 % 미만**이면 토픽에 플래그가 설정됩니다.
+- **85 % 이상**으로 회복되면 플래그가 해제됩니다. 두 임계값 사이의 간격은 경계 부근에서 머무는 토픽이 매 측정마다 상태를 반복 전환하지 않도록 막아줍니다.
+- **시작 시점**에는 데몬이 한 윈도우(5초 또는 선언된 발행률 기준 5개 메시지 시간 중 더 긴 값) 동안 토픽을 관찰하기 전까지 판정하지 않습니다. 아무 메시지도 발행하지 않는 토픽은 그 이후 0 Hz로 판정되어 플래그가 설정됩니다.
+- **페어링 토픽**은 슬롯에 피어가 연결되어 있는 동안에만 각 피어별로 따로 판정합니다. 피어가 없으면 발행할 대상이 없기 때문입니다. 플래그가 설정된 토픽의 피어가 떠나면 더 이상 판정하지 않으며 인스턴스의 플래그 토픽 목록에서도 제거됩니다.
+- **중지 중인 인스턴스**는 중지가 시작되는 순간부터 더 이상 판정하지 않습니다. 종료 중인 노드는 더 이상 발행하지 않기 때문입니다. 실행 중인 프로세스가 없는 인스턴스에는 플래그된 토픽이 없습니다.
+
+플래그된 토픽은 다음 세 곳에 표시됩니다.
+
+- `peppy stack topics`는 토픽 이름을 노란색으로 표시하고 발행률 아래에 `below rate`를 출력합니다.
+- `peppy stack list`는 [`HEALTH`](/ko/guides/node_stack/#instance-health-and-lifecycle) 열에 해당 인스턴스를 `degraded`로 표시하고 `Flagged topics` 아래에 토픽을 나열합니다. `peppy node info`도 동일합니다. 헬스 체크에 응답하지 않는 인스턴스는 플래그된 토픽 없이 `unhealthy`로 표시됩니다.
+- 스택 로그에는 토픽이 발행률 아래로 떨어질 때 경고([OpenTelemetry 로그 내보내기](/ko/advanced_guides/opentelemetry/)에서는 warning으로 전송됨)가 한 줄 기록되고, 회복되거나 플래그된 페어링 토픽의 피어가 떠날 때 정보 로그가 한 줄 기록됩니다.
+
+  ```
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 31.2 Hz, below 75 % of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `joint_state (contract arm:v1)` at 98.7 Hz, back at 85 % or more of its declared rate of 100 Hz
+  Instance 'arm_1' of node 'arm_driver:v1' publishes topic `state (pairing arm_link:v1) to leader_1@core_b` no more: its peer left while the topic was below its declared rate of 250 Hz
+  ```
+
+느린 토픽은 다른 동작을 바꾸지 않습니다. 인스턴스의 헬스 체크는 별개로 유지됩니다. `degraded` 상태의 인스턴스는 살아 있으며 헬스 체크에 응답하고, 데몬은 토픽 발행률 때문에 인스턴스를 종료하거나 재시작하지 않습니다.
+
+## 두 가지 손실 유형 [#the-two-losses]
+
+메시지는 두 지점에서 손실될 수 있으며 원인이 서로 다르므로 테이블은 이를 구분해 집계합니다.
+
+- **`LOST`**: 전송 계층이 전달하지 못한 메시지 수를 셉니다. 각 프로듀서는 토픽에 발행하는 메시지에 번호를 매기며, 서브스크라이버는 번호 사이의 공백을 발견하면 그 차이를 카운트에 더합니다. 더 최신 메시지가 도착한 뒤에 늦게 도착한 메시지가 최신 메시지 기준 직전 64개 번호 안에 속하면 공백을 메우고 카운트에서 제외됩니다(손실이 아니라 지연 도착임). `sensor_data` 또는 `standard` [QoS 프로필](/ko/advanced_guides/topics/#emitting-a-topic)을 사용하는 토픽은 네트워크나 서브스크라이버가 따라가지 못할 때 메시지를 버리므로, 이 수치가 증가한다면 두 인스턴스 사이의 경로가 메시지 발행률과 크기를 감당하기에 너무 느리다는 뜻입니다.
+- **`DROPPED`**: 도착은 했지만 노드 코드가 읽기 전에 더 새로운 메시지가 자리를 차지하면서 구독 큐에서 버려진 메시지 수를 셉니다. 이는 최신 메시지만 유지하는 구독의 정상적인 동작입니다. 이 수치가 증가한다면 서브스크라이버가 프로듀서의 발행 속도보다 느리게 읽고 있다는 뜻입니다.
+
+서브스크라이버는 각 프로듀서로부터 첫 메시지를 받은 시점부터 집계하므로, 시작 전에 발행된 메시지는 손실로 치지 않습니다. 프로듀서가 다시 시작되면 번호도 새로 시작되며 서브스크라이버는 손실 없이 새 번호를 이어서 추적합니다.
+
+## 전달 지연 시간과 클럭 [#delivery-latency-and-clocks]
+
+각 메시지는 발행 시점의 프로듀서 월 클럭 시각을 함께 싣습니다. 서브스크라이버는 메시지 도착 시점에 자신의 월 클럭을 읽어 각 프로듀서별 최근 128개 메시지의 차이를 유지합니다. `CLOCK` 열은 두 클럭의 비교 방식을 나타냅니다.
+
+- **`same-host`**: 두 시각을 하나의 클럭에서 읽었으므로 지연 시간이 정확합니다. 프로듀서와 서브스크라이버가 같은 코어 노드에서 실행되며 동일한 클럭을 읽는 경우입니다(둘 다 머신의 클럭을 읽거나, 둘 다 데몬이 컨테이너를 실행하는 VM 안에서 동작함).
+- **`corrected`**: 서로 다른 두 클럭에서 시각을 읽었고, 서브스크라이버의 데몬이 두 클럭 사이의 오프셋으로 각 전달 시간을 보정했습니다. `±` 뒤의 값은 보정 오차의 상한으로, 오프셋을 측정한 각 교환의 왕복 시간 절반을 합산한 값입니다.
+- **`flagged`**: 전달 시간을 신뢰할 수 없어 해당 행에 지연 시간이 표시되지 않습니다. 보정에 필요한 오프셋이 측정되지 않았거나, 보정된 시간이 `-±` 값보다 작거나 5초보다 큰 경우입니다. 이는 두 클럭 차이가 너무 크다는 뜻이므로 PTP나 NTP로 머신 클럭을 동기화하세요. 단일 클럭에서 0 미만 또는 5초 초과 값이 나오면 메시지가 전달되는 동안 해당 클럭이 변경되었음을 뜻합니다. 테이블 아래의 한 줄에 구체적인 이유가 표시됩니다.
+- **`-`**: 서브스크라이버가 이 프로듀서에 대한 전달 시간 샘플을 갖고 있지 않습니다.
+
+서브스크라이버의 데몬은 자신의 코어 노드에서 두 가지 클럭을 인식합니다.
+
+- **머신의 클럭**: 노드가 머신의 일반 프로세스로 실행되거나, Linux 컨테이너처럼 머신의 커널을 공유하는 컨테이너에서 실행될 때 읽는 클럭입니다.
+- **VM의 클럭**: macOS에서 데몬이 컨테이너를 실행하는 VM의 클럭입니다. 데몬이 노드에 카운터를 요청할 때마다 클럭 교환도 함께 수행되므로, 데몬은 VM 안의 각 노드로부터 1초마다 VM 클럭을 측정하고 최근 30초 중 왕복 시간이 가장 짧은 교환 값을 유지합니다.
+
+다른 코어 노드에 있는 프로듀서의 경우, 서브스크라이버의 데몬은 5회의 교환 중 가장 빠른 값을 선택해 프로듀서 데몬과의 클럭 오프셋을 측정하고 30초간 유지합니다. 또한 프로듀서 데몬에게 프로듀서의 클럭이 자신의 클럭과 어떻게 다른지(머신 클럭인지, 해당 데몬이 측정한 VM 클럭인지) 물어 두 오프셋을 더해 보정합니다.
+
+[값을 유지하는 토픽](/ko/advanced_guides/topics/#retaining-the-latest-value)은 늦게 시작한 서브스크라이버에게 최신 메시지를 재생(replay)해 줍니다. 이런 메시지는 프로듀서 안에서 대기한 시간이 포함되므로 수신 건수에는 포함되지만 전달 시간은 계산하지 않습니다. 서브스크라이버는 위치로 재생 메시지를 구분해 클럭을 읽지 않으므로, 프로듀서로부터 처음 수신하는 메시지(토픽이 유지하는 개수만큼)와 더 최신 메시지 뒤에 도착한 메시지는 전달 시간을 기록하지 않습니다.
+
+## 측정 오버헤드 [#what-the-measurement-costs]
+
+측정은 항상 활성화되어 있으며 메시지 전송을 방해하지 않도록 설계되었습니다.
+
+- 각 메시지는 프로듀서 스트림, 메시지 번호, 발행 시각을 담은 26바이트 첨부 데이터를 싣습니다. 다른 Peppy 릴리스로 빌드된 노드처럼 첨부 데이터 레이아웃이 다른 메시지는 측정만 생략하고 다른 메시지와 똑같이 전달됩니다.
+- 프로듀서는 토픽마다 카운터 하나를 유지하고, 서브스크라이버는 수신하는 프로듀서마다 고정된 크기의 메모리(카운터와 최근 128개 전달 시간)를 유지합니다. 하나의 구독은 최대 64개의 프로듀서를 측정하며, 그 이상이면 가장 최근에 수신한 프로듀서를 유지합니다. 메시지 전달 자체는 모든 프로듀서에 대해 항상 이루어집니다.
+- 메시지가 지나갈 때는 카운터를 증가시키고 전달 시간 하나를 기록할 뿐입니다. 백분위수와 발행률은 명령이나 데몬이 요청할 때 계산됩니다.
+
+실제 메시지를 싣지 않는 프로브로 각 인터페이스의 합성 지연 시간을 측정하려면 [`peppy stack benchmark`](/ko/advanced_guides/stack_benchmark/)를 사용하세요.
+
+## 기계 판독용 출력 [#machine-readable-output]
+
+`peppy stack topics --json`은 표준 출력에 다른 내용 없이 JSON 한 줄을 출력합니다.
+
+```json
+{
+  "topics": [
+    {
+      "topic": "joint_state",
+      "owner": { "kind": "contract", "name": "arm", "tag": "v1" },
+      "key_expr": "*/core_a/*/arm_1/topic/contract/arm/v1/_/joint_state",
+      "from": { "core_node": "core_a", "instance_id": "arm_1" },
+      "publisher": {
+        "core_node": "core_a",
+        "instance_id": "arm_1",
+        "node": "arm_driver:v1",
+        "to_peer": null,
+        "published": 4200,
+        "rate_hz": 31.24,
+        "declared_hz": 100.0,
+        "state": "below-rate",
+        "flagged": true
+      },
+      "subscribers": [
+        {
+          "core_node": "core_a",
+          "instance_id": "planner_1",
+          "node": "planner:v1",
+          "received": 4200,
+          "rate_hz": 31.24,
+          "transport_lost": 0,
+          "queue_dropped": 0,
+          "delivery": {
+            "clock": "same-host",
+            "p50_ns": 210000,
+            "p90_ns": 420000,
+            "mean_ns": 260000,
+            "count": 128,
+            "uncertainty_ns": null,
+            "note": null
+          }
+        }
+      ]
+    }
+  ],
+  "unmeasured": [],
+  "unreachable": []
+}
+```
+
+- **`topics`**: 토픽이 발행되는 각 키당 항목 하나로, `publisher`와 `subscribers` 목록을 담습니다. `owner.kind`는 `node`, `contract`, `pairing` 중 하나입니다. 프로듀서가 응답하지 않은 코어 노드에서 실행 중이거나 `--core-node` 등으로 질의하지 않은 코어 노드에 있다면 `publisher`는 `null`입니다.
+- **`publisher.state`**: 선언된 발행률이 없으면 `unchecked`, 데몬이 아직 한 윈도우 동안 관찰하지 못했으면 `pending`, 그 이후에는 `on-rate` 또는 `below-rate`입니다. `below-rate`일 때 `flagged`가 `true`입니다. `published`와 `received`는 메시지 개수이며, 테이블에 `-`로 표시되는 동안 `rate_hz`는 `null`입니다.
+- **`delivery.clock`**: `CLOCK` 열에 대응하는 `no-sample`, `same-host`, `corrected`, `flagged` 중 하나입니다. 시간 값은 나노초 단위이며 지연 시간이 없으면 `null`입니다. `corrected`에는 `uncertainty_ns`가, `flagged`에는 `note`가 설정됩니다.
+- **`unmeasured`**: 측정을 제공하지 않은 인스턴스 목록으로, 각각 `reason`을 포함합니다.
+- **`unreachable`**: 응답하지 않은 코어 노드 목록으로, 각각 `core_node`와 `reason`을 포함합니다.
+
+`peppy stack list --json`에서는 각 인스턴스의 `health`와 `flagged_topics`를 확인할 수 있습니다([노드 상태 확인](/ko/guides/node_stack/#checking-node-status) 참고).

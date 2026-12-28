@@ -1,0 +1,150 @@
+---
+title: 빠른 시작
+description: peppy를 설치하고 세 단계 만에 브라우저에서 시뮬레이션 양팔 OpenArm을 조작해 보세요
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import OpenArmStackGraph from '../../../components/OpenArmStackGraph.astro';
+import YouTubeEmbed from '../../../components/YouTubeEmbed.astro';
+import conceptsVideo from '../../../../concepts_video/upload.json';
+
+아무것도 설치되지 않은 상태에서 단 세 단계 만에 브라우저로 조작할 수 있는 양팔 [OpenArm](https://openarm.dev/)을 실행해 볼 수 있습니다. 리포지토리를 복제하거나 실제 로봇 하드웨어를 연결할 필요가 없습니다. 양팔과 그리퍼, 물리 엔진까지 모두 사용자의 머신 위 MuJoCo 시뮬레이션에서 실행됩니다.
+
+이 페이지는 튜토리얼이 아니라 데모입니다. 스택이 어떻게 구성되는지 배우기 전에 Peppy 스택이 처음부터 끝까지 동작하는 모습을 먼저 체험하기 위한 페이지입니다. 스택을 직접 구성하는 방법을 배우려면 [설치](/ko/guides/installation/)에서 시작해 빈 디렉터리부터 노드를 하나씩 쌓아 올리는 [가이드](/ko/guides/first_node/)를 순서대로 따라가세요.
+
+Peppy는 Ubuntu 24.04 이상 및 이를 기반으로 한 Linux 배포판, Debian 13 이상(x86_64/aarch64, Ubuntu 24.04에서 테스트됨), Raspberry Pi OS(64비트, Debian 13 이상 기반), 그리고 macOS(Apple Silicon)에서 동작합니다. Raspberry Pi 보드 중에서는 Raspberry Pi 5, Pi 500, Compute Module 5를 지원합니다. Fedora나 Arch Linux 등 다른 Linux 배포판과 Ubuntu 22.04, Debian 12, 32비트 시스템, 구형 Raspberry Pi 보드는 지원하지 않으며, 설치 스크립트는 시스템을 변경하기 전에 실행을 중단합니다.
+
+## 1단계: peppy 설치하기 [#step-1-install-peppy]
+
+<Steps>
+1. 설치 스크립트를 실행합니다:
+
+   ```sh
+   curl -fsSL https://peppy.bot/install.sh | sh
+   ```
+
+   이 스크립트는 `peppy` CLI를 `PATH`에 설치하고, 노드를 빌드하고 관리하는 백그라운드 서비스를 등록하며, 시뮬레이션 노드가 사용하는 [Apptainer](https://apptainer.org/) 컨테이너 런타임을 설정합니다.
+
+2. CLI와 서비스가 모두 정상 동작하는지 확인합니다:
+
+   ```sh
+   peppy info
+   ```
+
+   CLI 버전과 컨테이너 설정에 이어 `Daemon Info` 블록이 출력됩니다. 이 블록은 백그라운드 서비스의 응답이므로, 정상 출력된다면 모든 준비가 완료된 것입니다.
+
+   데몬에 연결하지 않고 CLI 버전만 확인하려면 `peppy --version`(또는 `-V`)을 실행하세요. 바이너리 자체에서 버전 정보만 출력합니다.
+
+   셸에서 `peppy: command not found`가 표시되면 설치 스크립트가 안내한 `PATH` 갱신 명령(`source ~/.bashrc` 또는 안내된 파일)을 적용한 뒤 다시 실행하세요. 이후 새로 여는 셸에서는 자동으로 인식됩니다.
+</Steps>
+
+버전 고정, 서비스 등록 건너뛰기, 설치 후 서비스 관리 방법은 [설치](/ko/guides/installation/)에서 다룹니다.
+
+## 2단계: 시뮬레이션 로봇 실행하기 [#step-2-launch-the-simulated-robot]
+
+런처는 로봇 스택에 포함되는 모든 노드를 나열한 단일 파일입니다. 시뮬레이터나 제어 인터페이스처럼 달라질 수 있는 구성 요소는 실행 시 `--with`로 선택합니다.
+
+설치 스크립트가 기본 `launchers-hub` 리포지토리를 인덱싱하므로 [`openarm_simulation`](https://github.com/Peppy-bot/launchers-hub/blob/main/openarm/openarm_simulation.json5)을 이름으로 바로 실행하고 시뮬레이터로 MuJoCo를 선택할 수 있습니다. 기본적으로 이 런처는 `alpha`라는 이름의 시뮬레이션 OpenArm v2 1대와 브라우저 제어 패널을 배포합니다:
+
+```sh
+peppy stack launch openarm_simulation --with mujoco
+```
+
+이 명령 하나로 네 개의 노드 인스턴스가 의존성 순서에 따라 추가, 빌드, 시작됩니다:
+
+- **MuJoCo 시뮬레이션**: 물리 연산을 수행하고 시뮬레이션 월드를 렌더링합니다.
+- **로봇 초기화 노드**: 시뮬레이션 안에 OpenArm v2 모델을 생성하고 모든 부위가 로드되면 준비 완료를 알립니다.
+- **백본**: 양팔을 조율하고 각 암과 그리퍼를 시뮬레이션과 페어링합니다.
+- **브라우저 제어 패널**: 로봇을 조작하는 웹 UI를 제공합니다.
+
+`alpha`는 이 로봇 복사본(copy)의 이름이며 인스턴스 ID의 접두사로 붙습니다(예: `alpha_backbone_inst`). 스택 준비가 끝나면 `Launch complete`가 출력되고 명령이 종료됩니다. 기존 스택을 교체하는 것이 `launch`의 기본 동작이며, 실행 중인 스택에 [복사본](/ko/guides/launch_files/#copies)을 더 추가하려면 나중에 `peppy stack join`을 사용합니다.
+
+노드는 Peppy 백그라운드 서비스 아래에서 계속 실행되므로 이 터미널을 닫아도 중단되지 않습니다.
+
+:::note[방금 실행한 노드 스택]
+각 원은 실행 중인 인스턴스를, 화살표는 두 인스턴스 사이의 연결을 나타냅니다. 이 전체가 백그라운드 서비스가 관리하는 노드 집합인 [노드 스택](/ko/reference/concepts/#node-stack)을 이룹니다. 같은 그래프를 표 형식으로 보려면 `peppy stack list`를 실행하세요.
+
+<OpenArmStackGraph />
+:::
+
+:::note
+처음 실행할 때는 수백 메가바이트 크기의 MuJoCo 컨테이너 이미지를 내려받아 로컬 Apptainer 이미지로 변환하므로 몇 분 정도 걸립니다. 이후 실행에서는 캐시된 이미지를 재사용합니다.
+
+다운로드 진행 상황, 디스크 쓰기, CPU 사용량, Cargo 진행 상황이 모두 빌드 유휴 타이머를 초기화하므로 네트워크가 느리거나 컴파일이 길어져도 저절로 타임아웃되지 않습니다. 사용자 정의 빌드가 출력, 디스크 쓰기, CPU 사용 없이 몇 분간 정상적으로 대기하는 경우라면 `--node-build-idle-timeout-secs`로 제한 시간을 늘리세요.
+:::
+
+## 3단계: 암 조작하기 [#step-3-drive-the-arms]
+
+실행이 끝나면 스택이 제공하는 웹 페이지가 `Web pages:` 아래에 머신의 각 주소별로 출력됩니다:
+
+```
+Web pages:
+  alpha_commander_inst (openarm_web_commander:v1) @cn-sweet-edison
+    panel   http://127.0.0.1:8765
+            http://100.123.58.116:8765
+  simulation_inst (sim_mujoco:v1) @cn-sweet-edison
+    viewer  http://127.0.0.1:23818
+            http://100.123.58.116:23818
+```
+
+두 페이지를 브라우저의 별도 탭에서 각각 엽니다:
+
+| 페이지 | 주소 | 설명 |
+|---|---|---|
+| `viewer` | **http://localhost:23818** | 시뮬레이션 월드 속 양팔을 보여 주는 MuJoCo 뷰어 |
+| `panel` | **http://localhost:8765** | `openarm_web_commander` 제어 패널 |
+
+두 탭을 나란히 배치하세요. 패널은 **Streaming** 모드로 열리며 암마다 카드가 하나씩 표시됩니다. 한쪽 카드에서 **Enable**을 누르고 관절 슬라이더나 그리퍼 슬라이더를 드래그하면 뷰어에서 해당 쪽 암이 입력을 실시간으로 따라 움직입니다. 암이 움직이는 것을 확인했다면 모드 전환 메뉴에서 나머지 세 가지 모드도 사용해 보세요. 지정한 목표로 제어 이동을 수행하는 **Actions**, 미리 구성된 동작을 재생하는 **Gestures**, 모든 모터의 상태를 읽기 전용으로 확인하는 **Motors**가 있습니다.
+
+제스처는 **Enable**을 누르지 않아도 실행할 수 있습니다. **Gestures**를 열고 **Wave**를 클릭하세요. 로봇이 오른팔을 들어 손을 흔들며, 제스처 라이브러리가 대기 상태로 돌아갈 때까지 진행 상황을 표시합니다.
+
+![MuJoCo 뷰어와 웹 커맨더 패널을 나란히 띄운 화면: Gestures 탭에서 Wave를 클릭하면 시뮬레이션 OpenArm v2가 오른팔을 들어 손을 흔듭니다](../../../assets/openarm_wave.webp)
+
+종료할 때는 인스턴스를 하나씩 중지할 수 있습니다:
+
+```sh
+peppy node stop alpha_commander_inst
+```
+
+또는 스택 전체를 한 번에 내려 모든 인스턴스를 중지하고 스택을 비울 수 있습니다:
+
+```sh
+peppy stack reset
+```
+
+<details>
+<summary>**정상적으로 뜨지 않을 때**</summary>
+
+**뷰어나 패널이 로드되지 않을 때:** `Launch complete`가 출력된 직후에도 시뮬레이션이 잠시 초기화를 이어 갈 수 있습니다. 몇 초 기다린 뒤 `peppy stack list`를 실행해 모든 인스턴스의 `STATUS`가 `running`, `HEALTH`가 `healthy`인지 확인하세요. 특정 노드를 자세히 살펴보려면 다음을 실행합니다:
+
+```sh
+peppy node info sim_mujoco:v1
+```
+
+인스턴스의 상태와 헬스 정보, 그리고 상태만으로 원인이 드러나지 않을 때 확인해야 할 실행 로그 경로를 출력합니다.
+
+**패널이 로드되지 않고 `alpha_commander_inst`가 실행 중이 아닐 때:** 포트 8765가 이미 사용 중이며, 대개 이전에 띄워 둔 인스턴스가 남아 있는 경우입니다. `peppy stack list`로 해당 인스턴스를 찾아 `peppy node stop <instance_id>`로 중지한 뒤 다시 실행하세요.
+
+**뷰어가 23818 포트에 없을 때:** 다른 프로세스가 해당 포트를 점유하고 있어 시뮬레이션이 운영체제가 고른 포트를 사용한 것입니다. `Web pages:` 아래의 `viewer` 줄에 실제 주소가 표시되며 `peppy node info sim_mujoco:v1`로도 다시 확인할 수 있습니다. 포트를 고정하려면 시뮬레이션 인스턴스의 `arguments`에 `viewer_port`를 설정하세요(`peppy stack resolve openarm_simulation --with mujoco`로 런처를 파일로 펼친 뒤 수정하여 실행할 수 있습니다).
+
+**Linux에서 빌드가 실패할 때:** Apptainer에는 배포판 패키지와 비특권 사용자 네임스페이스가 필요하며 일반적으로 설치 스크립트가 이를 구성합니다. `peppy container status`로 상태를 확인하고 `peppy container setup`으로 복구하세요([컨테이너](/ko/advanced_guides/containers/) 참고).
+
+**`Dependencies missing from nodes cache` 또는 `nodes.json5 not found or empty` 오류로 실행이 실패할 때:** 로컬 인덱스가 오래되었거나 아직 채워지지 않은 상태입니다. `peppy repo refresh`를 실행한 뒤 다시 시작하세요.
+
+</details>
+
+## Peppy의 핵심 개념 [#the-concepts-of-peppy]
+
+아래 10분짜리 영상은 방금 실행한 스택을 설명합니다. 노드가 무엇이고 단일 파일로 어떻게 선언하는지, 노드들이 어떻게 스택을 이루는지, 컨트랙트와 런처가 어떤 역할을 하는지, 그리고 같은 스택을 시뮬레이션에서 실제 로봇으로, 단일 머신에서 다중 머신으로 어떻게 옮기는지 다룹니다. [개념](/ko/reference/concepts/) 문서에서는 같은 용어를 글로 정리합니다.
+
+<YouTubeEmbed id={conceptsVideo.youtube_id} title="Peppy의 핵심 개념" />
+
+## 다음 단계 [#where-to-go-next]
+
+방금은 다른 사람이 조립해 둔 스택을 실행해 보았습니다. 직접 구축하려면 다음 문서를 살펴보세요:
+
+- [설치](/ko/guides/installation/): 서비스 관리를 포함한 전체 설치 레퍼런스
+- [첫 번째 노드 만들기](/ko/guides/first_node/): Rust 또는 Python으로 노드를 처음부터 작성하고 실행하기
+- [런치 파일](/ko/guides/launch_files/): 방금 실행한 명령 뒤에 있는 런처 형식 살펴보기
+- [리포지토리](/ko/advanced_guides/repositories/): peppy가 노드와 런처 이름을 해석하는 위치 및 직접 추가하는 방법
+- [개념](/ko/reference/concepts/): 노드, 인스턴스, 컨트랙트, 스택의 정의

@@ -1,0 +1,105 @@
+---
+title: Preguntas frecuentes
+description: Preguntas frecuentes sobre Peppy
+---
+
+<details>
+<summary>¿Qué lenguajes admite Peppy?</summary>
+
+Peppy admite Rust y Python. El daemon y las herramientas están desarrollados en Rust; los nodos en cualquiera de los dos lenguajes usan las mismas interfaces `peppy.json5` mediante el código generado `peppygen` y el entorno de ejecución `peppylib`.
+
+</details>
+
+<details>
+<summary>¿Qué tecnologías utiliza Peppy internamente?</summary>
+
+Peppy está escrito en [Rust](https://rust-lang.org/). Los nodos se comunican mediante [honez](https://github.com/Peppy-bot/honez) (el fork de [Zenoh](https://zenoh.io/) mantenido por Peppy), los mensajes se codifican con [Cap'n Proto](https://capnproto.org/) y los nodos contenedor se ejecutan sobre [Apptainer](https://apptainer.org/) (con Lima proporcionando la máquina virtual Linux en macOS).
+
+</details>
+
+<details>
+<summary>¿Pueden comunicarse entre sí instancias de Peppy en distintas máquinas?</summary>
+
+Sí. Los core nodes se conectan en una red unificada mediante [federación](/es/advanced_guides/federation/): cada core node gestiona su propia máquina y un solo lanzamiento puede distribuir nodos entre varias máquinas, de modo que el coordinador resuelve cada despliegue una sola vez y las demás máquinas ejecutan exactamente lo que resolvió. Las máquinas se unen a la misma red inscribiéndose en el mismo proyecto con [`peppy platform enroll`](/es/advanced_guides/platform/).
+</details>
+
+<details>
+<summary>¿Mantendrá Peppy la compatibilidad hacia atrás?</summary>
+
+No hasta la versión 1.0. Como Peppy todavía está en fase alfa/beta, mantener compatibilidad hacia atrás añadiría complejidad adicional y restaría esfuerzo al desarrollo principal.
+
+</details>
+
+<details>
+<summary>¿Hay planes para hacer que Peppy sea compatible con Windows?</summary>
+
+No. El soporte oficial se limita a Linux (x86_64 y ARM64) y macOS (Apple Silicon).
+</details>
+
+<details>
+<summary>¿Es Peppy gratuito?</summary>
+
+Sí. Peppy es software de código abierto bajo la [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0), la misma licencia que ROS 2. Puedes usarlo, modificarlo y distribuirlo gratuitamente, incluso en un producto o servicio comercial.
+Junto con el código abierto, la [Peppy Platform](/es/advanced_guides/platform/) te permite iniciar sesión e inscribir una máquina en un proyecto con `peppy platform login`, y supervisar tus máquinas con `peppy platform peers` (los pares del router en la nube de un proyecto) y `peppy platform status` (la inscripción de esta máquina y el estado de su enlace con el router).
+
+</details>
+
+<details>
+<summary>Mi lanzamiento falló con un error que no parece relacionado con lo que cambié. ¿Por dónde empiezo?</summary>
+
+Ejecuta primero `peppy repo list` en la máquina desde la que enviaste el lanzamiento.
+
+- Los **repositorios predeterminados** están fijados a tu versión instalada de Peppy (`peppy-release/<version>`), por lo que su contenido solo cambia cuando actualizas o degradas Peppy.
+- Los **repositorios que siguen una rama** se mueven cada vez que ejecutas `peppy repo refresh`, así que fusiones en el repositorio remoto pueden cambiar tu lanzamiento sin actualizar Peppy.
+- Los **lanzamientos federados** siempre se resuelven desde las cachés de la máquina que los envía y transfieren los bytes fijados a las demás máquinas. Las cachés desactualizadas o distintas en máquinas remotas nunca afectan a lo que se ejecuta.
+- Las **identidades duplicadas** dentro de un mismo repositorio se detectan al publicar: `peppy repo index` rechaza entradas `name:tag` duplicadas e indica ambos manifiestos.
+
+Consulta [Cuando falla un repositorio](/es/advanced_guides/repositories/#when-a-repository-fails) para más detalles.
+
+</details>
+
+<details>
+<summary>¿Por qué <code>peppy repo refresh</code> informa de repositorios que no pudo actualizar y puedo seguir trabajando?</summary>
+
+Sí, en la mayoría de los casos puedes seguir trabajando. Los fallos de actualización quedan aislados al repositorio afectado:
+
+- Todos los demás repositorios se actualizan con normalidad.
+- El repositorio que falló **conserva sus últimas entradas válidas**, por lo que los lanzamientos existentes siguen funcionando.
+- El comando termina con éxito de todos modos, muestra todos los repositorios fallidos en un solo resumen y te indica volver a intentar `peppy repo refresh`.
+
+Comprueba el motivo del fallo en la salida:
+
+- **`unreachable`**: Peppy no pudo leer el repositorio (caída de red, referencia inválida, ruta no montada o ausencia de un `peppy_repository.json5` confirmado en Git). Si falta el índice, ejecuta `peppy repo index` en ese repositorio y confirma el archivo.
+- **`conflict`**: Peppy leyó el repositorio, pero su índice confirmado no es válido o contradice los archivos del árbol. El mensaje de error indica qué archivos corregir.
+
+`peppy repo list` marca las entradas retenidas con `[retained, last read <date>]`. Revisa esa fecha para no ejecutar sin darte cuenta contenido de hace semanas.
+
+Si una máquina nunca ha leído ese repositorio con éxito, no hay entradas en caché a las que recurrir. Excluir el repositorio elimina todos los elementos que proporciona hasta que se corrija.
+
+</details>
+
+<details>
+<summary>¿Qué hace Ctrl+C mientras un comando <code>peppy</code> espera al daemon?</summary>
+
+Los comandos CLI de larga duración (`peppy stack launch`, `build`, `join`, `remove`, `benchmark`; `peppy node add`, `build`, `run`; `peppy repo refresh`) siguen cada uno un objetivo en el daemon.
+
+| Pulsación | Qué ocurre | Código de salida |
+| --- | --- | --- |
+| **1.er Ctrl+C** | Envía una solicitud de cancelación al daemon. El daemon se detiene en el paso actual y realiza la limpieza (un lanzamiento cancelado vacía el stack; un `join` cancelado revierte los cambios). La CLI espera a que termine la limpieza (limitada solo por su tiempo máximo de espera) e informa del resultado. | `5` (cancelado), `0` (ya completado) o `4` (fallido). Los comandos encadenados como `peppy node add --run` siempre salen con `130` y omiten los pasos restantes. |
+| **2.º Ctrl+C** | Deja de esperar la limpieza una vez que la cancelación llega al daemon (la limpieza continúa en segundo plano). | `130` |
+| **3.er Ctrl+C** | Termina la CLI inmediatamente. | `130` |
+
+Cerrar la terminal o finalizar el proceso de la CLI también activa la cancelación en el daemon.
+
+**Tiempos de espera:** Cada comando ejecuta un monitor de vigilancia (`watchdog`) del lado del cliente. Si el daemon no envía salida durante esa ventana, la CLI sale con el código `1`, lo que hace que el daemon cancele el objetivo. Los comandos de stack también pasan al daemon presupuestos de inactividad por fase (como `--node-add-idle-timeout-secs`); superar uno hace que el objetivo falle con el tipo de fallo `timeout`.
+
+Consulta [Detener un comando de stack con Ctrl+C](/es/guides/launch_files/#stopping-a-stack-command-with-ctrlc), [Cuando un comando de nodo termina antes de tiempo](/es/guides/node_stack/#when-a-node-command-ends-early) y [Códigos de salida de los demás comandos](/es/advanced_guides/calling_instances/#exit-statuses-of-the-other-commands).
+
+</details>
+
+<details>
+<summary>¿Existe una versión de la documentación adaptada para LLM?</summary>
+
+¡Sí! Hay versiones optimizadas para LLM disponibles en [`/llms.txt`](/llms.txt) (índice con enlaces) y [`/llms-full.txt`](/llms-full.txt) (contenido completo). Siempre se mantienen sincronizadas con la última versión de la documentación.
+
+</details>

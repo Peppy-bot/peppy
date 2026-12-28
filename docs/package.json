@@ -24,6 +24,7 @@
     "@fontsource/ibm-plex-sans": "^5.3.1",
     "@fontsource/ibm-plex-sans-condensed": "^5.3.1",
     "@fontsource/noto-sans-jp": "^6.0.0",
+    "@fontsource/noto-sans-kr": "^6.0.0",
     "@fontsource/noto-sans-sc": "^6.0.0",
     "@fontsource/noto-sans-tc": "^6.0.0",
     "@oddbird/popover-polyfill": "^0.7.3",

@@ -28,9 +28,11 @@ function textOf(node) {
 const TABLE_LABELS = {
 	en: { named: (cols) => `Table: ${cols}`, generic: 'Table' },
 	fr: { named: (cols) => `Tableau : ${cols}`, generic: 'Tableau' },
+	es: { named: (cols) => `Tabla: ${cols}`, generic: 'Tabla' },
 	'zh-hant': { named: (cols) => `表格：${cols}`, generic: '表格' },
 	'zh-hans': { named: (cols) => `表格：${cols}`, generic: '表格' },
 	ja: { named: (cols) => `表: ${cols}`, generic: '表' },
+	ko: { named: (cols) => `표: ${cols}`, generic: '표' },
 };
 
 /**
@@ -41,7 +43,7 @@ const TABLE_LABELS = {
 function localeFromFilePath(filePath) {
 	if (!filePath) return 'en';
 	const normalized = filePath.replaceAll('\\', '/');
-	const match = /\/content\/docs\/(fr|zh-hant|zh-hans|ja)\//i.exec(normalized);
+	const match = /\/content\/docs\/(fr|es|zh-hant|zh-hans|ja|ko)\//i.exec(normalized);
 	return match ? match[1].toLowerCase() : 'en';
 }
 

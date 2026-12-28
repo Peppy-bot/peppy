@@ -1,0 +1,142 @@
+---
+title: Ciclo de vida de apagado
+description: "Cómo se detiene un nodo: las vías de detención, el token de cancelación, los hooks de apagado, las ventanas de gracia y los respaldos de terminación forzada."
+sidebar:
+  order: 17
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Una instancia de nodo rara vez decide cuándo detenerse, y un nodo de robot que se detiene de forma descuidada deja motores energizados, bloqueos de instancia retenidos y estado sin volcar. Esta guía es el contrato completo de cómo se apaga un nodo: qué eventos lo desencadenan, qué garantiza (y qué no garantiza) el entorno de ejecución sobre su código durante el proceso y cómo las ventanas de gracia acotan cada paso. Para la versión de inicio rápido, consulte [Apagado controlado](/es/guides/first_node/#graceful-shutdown) en la guía del primer nodo; para la vista operativa desde el daemon, consulte [Apagado del daemon y prevención de procesos huérfanos](/es/guides/node_stack/#daemon-shutdown-and-orphan-prevention).
+
+El entorno de ejecución proporciona a su nodo dos primitivas de apagado, que deliberadamente no son lo mismo:
+
+- El **token de cancelación** (`node_runner.cancellation_token()`) es una *señal*: se resuelve cuando comienza el apagado, de modo que el trabajo en curso puede detectarlo y detenerse. Nada espera al código que se ejecute después.
+- Los **hooks de apagado** (`node_runner.on_shutdown(...)`) son *obligaciones esperadas*: tareas de limpieza registradas que el propio entorno de ejecución ejecuta hasta completarse (acotadas por una ventana de gracia) antes de que `run()` retorne.
+
+Use el token para dejar de trabajar; use un hook para terminar la limpieza.
+
+## Las vías de detención [#the-stop-paths]
+
+Todas las formas en que se puede solicitar la detención de un nodo convergen en el mismo token de cancelación y, por tanto, en la misma secuencia descrita más abajo:
+
+- [`peppy node stop <instance>`](/es/guides/node_stack/#stopping-your-node): el daemon envía una solicitud de apagado en banda a través de la mensajería. No interviene ninguna señal de Unix.
+- **Cierre del daemon**: un apagado limpio del daemon (`Ctrl+C`, `systemctl stop`, una terminal cerrada) envía la misma solicitud en banda a cada nodo iniciado, al igual que `peppy node add` cuando reemplaza un nodo que tiene instancias en ejecución.
+- **Un inicio que el daemon abandona después de la señal de disponibilidad**: una función de configuración (`setup`) que supera su [presupuesto de configuración](/es/guides/node_stack/#how-an-instance-starts), un paso de endpoints que falla, un lanzamiento o una incorporación (`join`) cuyo presupuesto de ejecución se agota, un `peppy stack reset` durante el inicio y la cancelación del objetivo que inicia la instancia (un Ctrl+C en `peppy node run` o `peppy stack launch`, o un comando que desaparece mientras espera) envían la misma solicitud en banda a la instancia que se está iniciando. El entorno de ejecución escucha esta solicitud antes de responder que está listo, por lo que una configuración detenida por el daemon sigue ejecutando los hooks que haya registrado. Un inicio que el daemon abandona antes de la señal de disponibilidad no recibe ninguna solicitud: el daemon termina inmediatamente el grupo de procesos de la instancia y no se ejecuta ningún hook.
+- **`SIGINT` / `SIGTERM` entregadas al proceso del nodo**: el entorno de ejecución instala sus propios manejadores de señales, de modo que un simple `kill` (o `Ctrl+C` en un nodo independiente) es simplemente otra vía hacia el token. Los manejadores existen antes de que el entorno de ejecución llame a su función de configuración, por lo que una señal recibida durante la configuración también cancela el token: el entorno de ejecución detiene la configuración en su siguiente `await` y ejecuta los hooks que esta haya registrado. Su nodo no necesita ningún manejo propio de señales.
+- **Pérdida de disponibilidad del daemon**: el watchdog del nodo cancela el token tras `daemon_grace_secs` sin recibir un latido de su propio daemon, o ante el primer latido de un nuevo daemon de su nodo central, para que un nodo huérfano se cierre por sí mismo. El daemon caído era el lector de stdout y stderr del nodo, por lo que el entorno de ejecución redirige esa salida a `/dev/null` antes del apagado: una línea de registro de sus hooks no puede fallar por ello.
+- **Un error en la configuración**: si su función `setup` devuelve un error, el entorno de ejecución igualmente cancela el token y ejecuta los hooks registrados hasta ese punto (de modo que un bloqueo adquirido al inicio de la configuración se libera incluso si el arranque falla a mitad de camino).
+- **Cancelación programática**: su propio código puede cancelar el token para solicitar el apagado desde dentro del nodo. Así es como un nodo de una sola ejecución termina cuando concluye su tarea. Un nodo que sale por sí mismo permanece listado: `restarting` cuando su [política de reinicio](/es/guides/launch_files/#restart-policy) vuelve a iniciarlo, o en un estado terminal, `finished` para la salida limpia que sigue a cancelar y retornar, o `failed` si sale con un error. Un nodo de una sola ejecución declara `framework: { restart: "never" }` en su `peppy.json5`, de modo que el `always` de la raíz de un lanzador no lo vuelve a iniciar. Consulte [Salud y ciclo de vida de la instancia](/es/guides/node_stack/#instance-health-and-lifecycle).
+
+## La secuencia de apagado [#the-shutdown-sequence]
+
+Una vez que cualquiera de esas vías se activa, el entorno de ejecución conduce una única secuencia ordenada:
+
+1. **Se cancela el token de cancelación.** Cada `token.cancelled()` se resuelve; los bucles que seleccionan sobre él deben dejar de trabajar. Las tareas en segundo plano siguen ejecutándose por ahora; los servicios (salud, sus propios endpoints) siguen siendo accesibles.
+2. **Se ejecutan los hooks de apagado**, secuencialmente, en **orden inverso al de registro** (el último registrado se ejecuta primero), todos dentro de **una única ventana de gracia compartida** (`lifecycle.shutdown_grace_secs`). La mensajería sigue conectada, por lo que los hooks pueden usar el [almacén de datos](/es/advanced_guides/datastore/), servicios y tópicos.
+3. **Desmontaje de tareas.** En Python, el entorno de ejecución cancela ahora las tareas asyncio restantes del nodo y espera a que finalicen (sus bloques `try`/`finally` se ejecutan con el mejor esfuerzo posible). En Rust, `run()` retorna y el runtime de tokio se descarta: las tareas lanzadas simplemente se descartan en el punto donde cedieron el control por última vez, razón por la cual la limpieza no debe vivir en ellas.
+4. **El proceso termina.** En las vías de detención dirigidas por el daemon, este ha estado esperando en paralelo desde el paso 1. No fuerza la terminación al vencer el plazo de los hooks: concede margen para toda la salida cooperativa del nodo (la ventana de gracia de hooks, luego el desmontaje de tareas y, en Python, la unión del bucle de eventos y la finalización del intérprete) y solo envía `SIGKILL` al grupo de procesos si el nodo sigue vivo al alcanzar ese plazo posterior de terminación forzada, informando que fue terminado a la fuerza.
+
+El orden inverso de registro refleja la forma en que se adquieren los recursos: la configuración adquiere primero el bloqueo y luego activa el hardware, por lo que el cierre desactiva primero el hardware y libera el bloqueo al final, como los destructores.
+
+## Registro de hooks [#registering-hooks]
+
+Registre los hooks durante la configuración, tan pronto como exista el recurso que liberan. Es posible que un hook registrado después de que haya comenzado el apagado nunca se ejecute.
+
+<Tabs>
+  <TabItem label="Python">
+    La función callback puede ser una función normal o un `async def`; un objeto awaitable devuelto se ejecuta en el bucle de eventos del nodo. Las excepciones lanzadas por un hook se imprimen y los hooks restantes siguen ejecutándose:
+
+    ```python
+    async def setup(params, node_runner: NodeRunner):
+        async def clear_latest():
+            await remove(node_runner, LATEST_KEY, response_timeout_secs=2.0)
+
+        node_runner.on_shutdown(clear_latest)
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    El hook es cualquier `Future<Output = ()> + Send + 'static`. Capture un clon `Arc<NodeRunner>` si la limpieza necesita mensajería; un hook que entre en pánico queda contenido y registrado, y los hooks restantes siguen ejecutándose:
+
+    ```rust
+    NodeBuilder::new().run(async |params: Parameters, node_runner| {
+        let runner = node_runner.clone();
+        node_runner.on_shutdown(async move {
+            if let Err(e) = datastore::remove(&runner, LATEST_KEY, TIMEOUT).await {
+                tracing::warn!("failed to clear the latest value: {e}");
+            }
+        });
+
+        Ok(())
+    })
+    ```
+  </TabItem>
+</Tabs>
+
+El trabajo de larga duración sigue perteneciendo a tareas lanzadas que vigilan el token:
+
+<Tabs>
+  <TabItem label="Python">
+    ```python
+    token = node_runner.cancellation_token()
+    steps = (await clock.init(node_runner)).steps(period_s)
+    while not token.is_cancelled():
+        do_work()
+        await steps.next_step()
+    # stop working; cleanup happens in hooks
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    let mut steps = peppygen::clock::init(&node_runner).await?.steps(period)?;
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => break, // stop working; cleanup happens in hooks
+            _ = steps.next_step() => { /* do work */ }
+        }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Dentro de un hook el token ya está cancelado, por lo que `token.is_cancelled()` devuelve verdadero y esperar `token.cancelled()` retorna de inmediato.
+
+## Ventanas de gracia [#grace-windows]
+
+Dos ajustes en `~/.peppy/conf/peppy_config.json5` acotan el ciclo de vida (consulte [Configuración del daemon](/es/advanced_guides/daemon_config/)); el daemon resuelve ambos una sola vez y los envía a cada nodo que inicia:
+
+- **`lifecycle.shutdown_grace_secs`** (predeterminado **5**, mínimo 1) es el presupuesto de limpieza cooperativa del nodo y acota dos ventanas anidadas. Del lado del nodo, el entorno de ejecución acota *toda la fase de hooks* a este valor, de modo que un hook bloqueado se abandona al vencer el plazo y el nodo aun así termina por sí mismo. Del lado del daemon, una vía de detención espera esta ventana **más** un margen fijo para el desmontaje del entorno de ejecución (la unión del bucle de eventos de asyncio, acotada por un respaldo interno de 5 s, más la finalización del intérprete) antes de forzar la terminación, de modo que un nodo que consuma todo su presupuesto de hooks y luego se cierre limpiamente nunca sea confundido con uno bloqueado. Auméntelo si su nodo necesita legítimamente más tiempo para estacionar actuadores; el plazo de terminación forzada del daemon aumenta con él.
+- **`lifecycle.daemon_grace_secs`** (predeterminado **180**, mínimo 30) decide *cuándo* comienza el apagado en la vía de caída del daemon (cuánto tiempo tolera un nodo un daemon silencioso antes de cerrarse por sí mismo). Un nuevo daemon del nodo central inicia el apagado en su primer latido, antes de que termine este período. No cambia cuánto tiempo tiene la limpieza una vez comenzado el apagado.
+
+:::caution
+En la vía de caída del daemon no existe un respaldo de terminación forzada: el daemon que habría enviado el `SIGKILL` ya no está. El límite en el lado del nodo sobre la fase de hooks es lo único que se interpone entre una limpieza colgada y un proceso huérfano, razón por la cual todos los hooks comparten una única ventana estricta en lugar de recibir una cada uno.
+:::
+
+La ventana se aplica en los puntos de `await`. Un hook que se bloquea de forma síncrona (una lectura CAN atascada, un `while True: pass`) no puede ser interrumpido por el propio nodo; en las vías dirigidas por el daemon lo cubre la terminación forzada, pero en la vía de caída del daemon no es posible. Mantenga breve el trabajo síncrono dentro de los hooks.
+
+## Particularidades de Python [#python-specifics]
+
+Los nodos en Python siguen la misma secuencia con algunos detalles mecánicos adicionales:
+
+- Las corrutinas de hook se ejecutan en el propio bucle de eventos asyncio del nodo, que en ese momento sigue atendiendo las tareas en segundo plano. Las tareas se cancelan únicamente **después** de que termine el último hook, de modo que un hook todavía puede esperar resultados producidos por el resto del nodo.
+- Después de los hooks, el entorno de ejecución cancela las tareas restantes y las reúne: los bloques `try`/`finally` se ejecutan, pero como código cancelado en carrera con la salida del proceso, son de mejor esfuerzo. La limpieza obligatoria (o la que necesita mensajería) pertenece a `on_shutdown`, no a `finally`.
+- Un nodo cuya función `setup` es síncrona no tiene un bucle de eventos persistente; sus hooks asíncronos se ejecutan en su lugar en un bucle puntual dedicado (`asyncio.run`). Los hooks síncronos se llaman directamente en ambos casos.
+- El hilo del bucle de eventos se une (acotado por un respaldo interno de 5 segundos) antes de que `run()` retorne, de modo que ningún marco de Python esté ejecutando código nativo cuando el intérprete finaliza.
+- Una detención en banda, una señal, el watchdog del daemon o una cancelación del token que llegue mientras una **configuración asíncrona** aún está en marcha cancela la configuración en su siguiente `await`. El ejecutor espera a que la configuración se desenrolle (que se ejecuten sus bloques `except` y `finally`), luego ejecuta los hooks registrados antes de la detención y sale sin que la configuración se complete. Las demás tareas del nodo siguen ejecutándose hasta que terminen los hooks. La espera por la configuración forma parte de la fase de hooks y comparte su ventana de gracia, por lo que una configuración que capture la cancelación y continúe esperando retiene a los hooks hasta que la ventana expira.
+- Una limitación: una **configuración síncrona** retiene al ejecutor hasta que retorna, por lo que una detención que llegue mientras se ejecuta solo surte efecto cuando `setup` retorna. Una configuración síncrona que no retorne dentro del plazo de terminación forzada es finalizada por la terminación forzada del daemon.
+
+## Respaldos forzados [#force-backstops]
+
+El apagado cooperativo está acotado en todos los niveles, de modo que un nodo que se comporta mal siempre puede eliminarse:
+
+- **Terminación forzada del daemon**: cualquier vía de detención dirigida por el daemon envía `SIGKILL` a todo el grupo de procesos del nodo una vez transcurrido el plazo de terminación forzada (la ventana de gracia más el margen de desmontaje del entorno de ejecución; consulte [Ventanas de gracia](#grace-windows)). `peppy node stop` informa si la instancia salió de forma controlada o tuvo que ser terminada a la fuerza. Un inicio que el daemon abandona antes de la señal de disponibilidad omite la solicitud y el plazo: el daemon envía `SIGKILL` al grupo de procesos de inmediato.
+- **Qué deja un nodo terminado a la fuerza**: un `SIGKILL` no ejecuta ningún hook. Tampoco lo hacen un aborto, el OOM killer ni un corte de energía. El sistema operativo cierra los archivos, sockets y bloqueos de archivos del proceso. Nada más se limpia: los actuadores permanecen energizados, y una clave del almacén de datos que no pertenezca a ninguna instancia permanece hasta que el daemon se reinicie, porque el almacén de datos vive en la memoria del daemon. El daemon elimina cualquier clave que el nodo posea mediante [`store_exclusive`](/es/advanced_guides/datastore/#store_exclusive) cuando el proceso termina. Por ello, haga que la exclusividad termine con el proceso: un bloqueo de archivo para un dispositivo, que también excluye procesos fuera de peppy, o una clave adquirida mediante `store_exclusive` para algo que solo una instancia de peppy puede controlar a la vez. Reserve un hook para el trabajo que solo el nodo puede realizar, como estacionar un actuador.
+- **Segunda señal**: mientras un apagado iniciado por señal está en curso, un segundo `SIGINT`/`SIGTERM` hace que el nodo salga de inmediato con el código convencional `128 + signo` (130 o 143), omitiendo el resto de la limpieza. Pulsar `Ctrl+C` dos veces siempre funciona.
+
+## Lo que un nodo nunca necesita [#what-a-node-never-needs]
+
+El entorno de ejecución controla todo el ciclo de vida, por lo que un nodo no debe contener ninguno de los siguientes elementos; cada uno duplica el entorno de ejecución o anula sus garantías:
+
+- **Manejadores de señales.** `SIGINT`/`SIGTERM` se encaminan automáticamente al token de cancelación.
+- **Limpieza en una tarea lanzada.** Una tarea que observa el token compite con el desmontaje en el paso 3 de [la secuencia](#the-shutdown-sequence) y no tiene garantía de volver a ejecutarse después de que el token se active; solo se esperan los hooks de `on_shutdown`.
+- **`std::process::exit` / `sys.exit` después de la limpieza.** `run()` retorna una vez terminados los hooks y el proceso sale normalmente; una salida explícita omite el resto del desmontaje. Para detener el nodo desde dentro, cancele el token y retorne. Salir limpiamente de este modo hace que el daemon registre la instancia en el estado terminal `finished`, y una salida con código distinto de cero o un fallo inesperado como `failed`, salvo que su política de reinicio vuelva a iniciarla ([Salud y ciclo de vida de la instancia](/es/guides/node_stack/#instance-health-and-lifecycle)).

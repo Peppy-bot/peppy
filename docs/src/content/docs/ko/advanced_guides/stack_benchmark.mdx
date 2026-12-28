@@ -1,0 +1,125 @@
+---
+title: 스택 벤치마크
+description: 실행 중인 스택의 모든 인터페이스에 대한 메시징 지연 시간을 측정합니다
+sidebar:
+  order: 16
+---
+
+`peppy stack benchmark`는 **이미 실행 중인** 스택을 대상으로 각 노드를 의존성에 연결하는 토픽, 서비스, 액션의 **지연 시간(latency)**을 측정해 보고합니다. 메시지 스키마에 맞춰 크기를 조절한 페이로드로 핸들러를 거치지 않는 왕복 측정인 **합성 프로브(synthetic probes)**를 수행하고, 인터페이스별 p50 / p90 / mean을 하나의 표로 출력합니다. 이 값은 모든 토픽, 서비스, 액션에 대해 각 연결(edge)이 부담하는 고정 메시징 배관 비용입니다.
+
+토픽의 실제 실시간 메시지는 여기에 포함되지 않습니다. 전체 페이로드를 포함한 실시간 메시지의 발행률, 손실, 전달 지연 시간은 [`peppy stack topics`](/ko/advanced_guides/stack_topics/)가 상시 보여 줍니다. 수 메가바이트 프레임을 스트리밍하는 카메라 토픽은 자체 배관 비용보다 30배 큰 전달 시간을 보일 수 있으며, 그 차이는 오버헤드가 아니라 페이로드 크기 때문입니다.
+
+벤치마크는 노드가 다른 노드에 의존하는 **두 가지** 방식을 모두 다룹니다:
+
+- 얇은 화살표 `→`로 표시되는 **직접** 의존성(`depends_on.nodes`)
+- 굵은 화살표 `➔`로 표시되는 **컨트랙트 구현**을 통해 해석된 의존성(`depends_on.contracts`가 프로듀서의 `manifest.implements`와 매칭됨). [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)을 참고하세요.
+
+[페어링 또는 옵저버 슬롯](/ko/advanced_guides/pairing/)(`depends_on.pairings` / `depends_on.pairing_observers`)으로 연결된 토픽은 벤치마크 대상이 아니므로 해당 엣지에 대한 행은 생성되지 않습니다.
+
+보고서는 단일 데몬이 담당하는 스택 구간만 다룹니다. 벤치마크 목표는 하나의 데몬으로 전송되며 그 데몬 자신의 노드 스택만 열거합니다. 페더레이션 환경에서 실행한 경우에는 전역 `--core-node <name>` 플래그로 참여 머신을 지정해 각 머신을 개별적으로 벤치마크하세요.
+
+"이 서비스 왕복 시간이 기대만큼 빠른가?" 또는 "최근 변경이 핫 패스(hot path)를 느리게 만들었는가?"(매 실행 결과는 같은 머신의 이전 실행과 비교됩니다) 같은 질문에 답하는 데 활용하세요.
+
+## 실행 방법 [#running-it]
+
+데몬이 실행 중이며 스택이 올라와 있어야 합니다([코어 노드 기능](/ko/advanced_guides/core_node_functions/) 참고).
+
+```sh
+# Benchmark every dependency edge with the defaults (200 samples, 20 warmup).
+peppy stack benchmark
+
+# Tune the sample counts and per-sample timeout.
+peppy stack benchmark --samples 500 --warmup 50 --per-sample-timeout-ms 1000
+```
+
+| 플래그 | 기본값 | 의미 |
+| --- | --- | --- |
+| `--samples` | `200` | 웜업 이후 인터페이스당 측정할 샘플 수 |
+| `--warmup` | `20` | 측정 전 버려지는 인터페이스당 웜업 샘플 수 |
+| `--per-sample-timeout-ms` | `2000` | 샘플당 프로브 타임아웃 |
+
+보고서는 호스트 CPU를 요약한 `env:` 줄로 시작하며, 이를 통해 이전 실행과의 `Δp50` 비교 결과를 해석할 수 있습니다. 터보 부스트나 공유 호스트 부하 때문에 실행 간 절대 지연 시간이 흔들릴 수 있을 때는 경고도 함께 출력됩니다. 실행 중인 스택에 인터페이스 엣지가 없으면 `No interface edges found in the running stack; nothing to benchmark.`를 출력하며, 벤치마크가 이미 진행 중일 때 두 번째 벤치마크를 시작하면 실패 유형 `busy`로 거부됩니다.
+
+Ctrl+C를 누르면 데몬에 취소 요청을 보냅니다. 진행 중이던 측정이 멈추고 다음 측정은 시작되지 않으며, 명령은 `Benchmark was cancelled by its caller.`를 출력하고 취소된 목표의 종료 상태인 코드 5로 종료합니다. 벤치마크는 스택에 아무 변경도 가하지 않으므로 다음 벤치마크를 즉시 실행할 수 있습니다. 취소가 데몬에 도달한 뒤 Ctrl+C를 두 번째 누르면 벤치마크 종료 대기를 중단하고 코드 130으로 종료하며, 세 번째 누르면 명령을 즉시 종료합니다.
+
+## 표 읽는 방법 [#reading-the-table]
+
+**소비되는 아티팩트당**(컨슈머에 연결된 각 토픽, 서비스, 액션당) 한 행이 출력되므로, 한 노드가 같은 프로듀서의 토픽과 서비스를 모두 소비하면 각각 한 행씩 표시됩니다. 여러 행이 같은 프로듀서를 공유하더라도 `edge` 열과 `binding` 열을 함께 보면 행을 구분할 수 있습니다.
+
+모든 행은 단일 클록에서 측정되고 메시지 스키마에 맞춰 페이로드 크기를 설정한 핸들러 없는 왕복 프로브이므로 행끼리 직접 비교할 수 있습니다:
+
+```
+Synthetic probes: handler-free round-trips, schema-sized payloads (200 samples/interface)
+┌──────────────────┬──────────┬────────────┬────────┬────────┬────────┬─────┬──────┬────────────────────┐
+│ edge             │ binding  │ measure    │ p50    │ p90    │ mean   │ n   │ Δp50 │ note               │
+├──────────────────┼──────────┼────────────┼────────┼────────┼────────┼─────┼──────┼────────────────────┤
+│ brain:v1         │ left_arm │ act-probe  │ 240µs  │ 310µs  │ 255µs  │ 200 │ -    │ payload 32B → 16B  │
+│ → arm:v1         │          │            │        │        │        │     │      │                    │
+│   /move_arm      │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ node-probe │ 195µs  │ 250µs  │ 207µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥56B          │
+│   /frames        │          │            │        │        │        │     │      │                    │
+│ brain:v1         │ camera   │ svc-probe  │ 180µs  │ 220µs  │ 191µs  │ 200 │ -    │ camera:v1; payload │
+│ ➔ camera_mock:v1 │          │            │        │        │        │     │      │ 0B → ≥32B          │
+│   /frame_info    │          │            │        │        │        │     │      │                    │
+└──────────────────┴──────────┴────────────┴────────┴────────┴────────┴─────┴──────┴────────────────────┘
+```
+
+- **edge**: 세 줄에 걸쳐 표시되는 의존성 정보입니다. 첫 줄은 **컨슈머**, 둘째 줄은 종류 화살표와 **프로듀서**, 셋째 줄은 소비하는 `/interface`(토픽, 서비스 또는 액션 이름)입니다. `→`는 직접 `depends_on.nodes` 엣지이고, `➔`는 컨트랙트 구현으로 해석된 엣지입니다(`note`에 컨트랙트 이름이 표시됩니다).
+- **binding**: 이 엣지를 측정한 의존성 바인딩(`link_id`)입니다. 하나의 노드가 여러 바인딩을 통해 같은 프로듀서의 동일한 인터페이스를 소비할 수 있으며, 이 열로 각 행을 구분합니다.
+- **measure**: 해당 행을 프로빙한 방식으로, 터미널에서 한눈에 볼 수 있게 색상으로 구분됩니다: **svc-probe**(서비스 왕복, 파란색), **act-probe**(액션 왕복, 마젠타), **node-probe**(토픽 엣지의 프로듀서 노드 왕복, 청록색). 각 방식이 측정하는 내용은 아래에서 자세히 설명합니다.
+- **p50 / p90 / mean**: ns / µs / ms 단위의 지연 시간 분포입니다.
+- **n**: 수집된 샘플 수입니다(도달할 수 없는 엣지는 `0`으로 표시됩니다).
+- **Δp50**: **이 머신에서의** 이전 실행 대비 중앙값 변화량입니다(기준선은 머신 로컬에 저장되므로 서로 다른 머신 간 수치를 비교하지 않습니다).
+- **note**: `➔` 행의 경우 해석에 사용된 컨트랙트 이름, 측정된 페이로드 크기([페이로드 크기 산정](#payload-sizing) 참고), 그리고 추가 진단 정보가 표시됩니다.
+
+표 아래에는 이 내용을 다시 요약한 범례가 출력됩니다:
+
+```
+Legend:
+  edge       →  direct dependency (depends_on.nodes)
+             ➔  resolved through contract implementation (the note names the contract)
+  synthetic  round-trips on a single clock; the producer's framework replies and
+             handlers never run, with payloads sized from the message schema
+             svc-probe   round-trip to the service
+             act-probe   round-trip to the action's goal service (no goal is created)
+             node-probe  topic edge: round-trip to the producer node's framework,
+                         reply sized from the topic schema (the topic itself is
+                         never published; topic QoS does not apply)
+  binding    the dependency binding this edge was measured through; a node can
+             consume the same interface from one producer via several bindings
+  note       the contract (➔ edges) and, for probe rows, the measured payload
+             sizes (request → response; `≥` = schema lower bound)
+  Δp50       median vs the previous run on this machine
+
+Benchmarking never triggers a real handler, never publishes onto a real topic,
+and never creates a goal. `peppy stack topics` shows the rate, the losses and
+the delivery latency of the live messages of each topic.
+```
+
+## 각 지표가 의미하는 것과 의미하지 않는 것 [#what-each-metric-means-and-what-it-does-not]
+
+- **`svc-probe` / `act-probe`(서비스 및 액션)**: 엔드포인트로 보내는 프레임워크 **프로브**의 왕복 시간입니다(호출자 → 라우터 → 프로듀서 → 프레임워크 응답 → 복귀). 프로브는 **실제 페이로드 크기의** 요청을 실어 보내고 프로듀서에게도 실제 페이로드 크기의 본문으로 응답하도록 요청하므로, 왕복 시간에는 실제 직렬화와 전송 비용이 반영됩니다. 다만 사용자 핸들러가 실행되기 **전에** 프레임워크가 응답하므로 **핸들러 자체의 실행 시간은 제외**됩니다(또한 액션의 목표 서비스를 프로빙해도 **목표는 생성되지 않습니다**). 단일 클록에서 측정하는 왕복 시간이므로 호스트나 클록 동기화 상태와 무관하게 신뢰할 수 있습니다.
+- **`node-probe`(토픽 엣지)**: 토픽은 와이어상에서 단방향 전송(fire-and-forget)이므로 실제 트래픽을 발행하지 않고 토픽 경로에서 프로브에 응답할 수 있는 대상이 없습니다. 대신 토픽 엣지 행은 토픽이 사용하는 것과 동일한 세션 및 링크 위에서 **프로듀서 노드의 상시 프레임워크 서비스**(`node_health`)를 프로빙하며, **토픽의 메시지 스키마**에 맞춘 크기의 응답을 요청합니다. 다른 프로브와 마찬가지로 클록에 독립적이며 사용자 핸들러도 실행되지 않습니다. 두 가지 유의점이 있습니다. 쿼리 경로를 타기 때문에 토픽의 QoS(우선순위 / 혼잡 제어 / express)는 적용되지 않으며, 가변 길이 필드가 있는 스키마에서는 페이로드가 하한값이므로 `≥56B` 프로브만으로 실제 6MB 프레임 전송 비용을 알 수는 없습니다. 실제 프레임 전송 비용은 [`peppy stack topics`](/ko/advanced_guides/stack_topics/#delivery-latency-and-clocks)의 전달 지연 시간에서 확인할 수 있습니다.
+
+프로브는 배관 비용을 측정하고 `peppy stack topics`의 전달 지연 시간은 페이로드 비용을 측정합니다. 하나의 토픽에 대해 두 값을 비교하면 *어디서 시간이 쓰이는지*(고정 메시징 비용 대 페이로드 전송 비용) 파악할 수 있습니다.
+
+서비스와 액션은 **설계상** 프로브로만 측정합니다. 실제 서비스 호출을 수동적으로 계측하려면 실제 호출자가 필요하고, 벤치마크가 직접 호출을 보내면 사용자 핸들러가 실행되어 버리기 때문입니다([안전성](#safety-benchmarking-never-triggers-your-handlers) 참고).
+
+### 페이로드 크기 산정 [#payload-sizing]
+
+프로브 행은 측정한 페이로드 크기를 `payload request → response` 형식(예: `payload 32B → 16B`)으로 표기하며, 인터페이스 메시지 스키마를 기준으로 크기를 산정합니다. `node-probe` 행의 응답 쪽 크기는 **토픽의** 메시지 스키마를 따릅니다(토픽에는 요청 구간이 없으므로 요청 쪽은 `0B`로 표시됩니다):
+
+- `≥` 접두사(예: `≥32B`)는 **스키마 하한값**을 뜻합니다. 문자열, 바이트, 길이 제한 없는 배열 등 가변 길이 필드가 포함되어 있어 실제 메시지가 최소 그 크기 이상임을 나타냅니다.
+- `payload 0B → …`는 요청 쪽에 스키마 필드가 없음을 뜻합니다(프로브는 와이어상에서 여전히 아주 작은 프레이밍 헤더를 전송합니다).
+
+행에 **`(rebuild producer for sized replies)`**가 붙어 있다면 프로듀서 노드의 프레임워크가 크기 지정 프로브 응답을 지원하지 않아 요청된 크기의 응답을 돌려주지 못했음을 뜻하며, 이 경우 응답 쪽 크기는 실제로 측정되지 않았습니다. 해당 프로듀서 노드를 다시 빌드한 뒤 재실행하세요(이 동작은 데몬이나 CLI 버전이 아니라 *프로듀서 노드의* 프레임워크 버전에 따라 결정됩니다).
+
+## 안전성: 벤치마크는 핸들러를 절대 실행하지 않습니다 [#safety-benchmarking-never-triggers-your-handlers]
+
+벤치마크 메시지는 구조상 어떤 토픽, 서비스, 액션의 실제 핸들러도 **절대** 실행하지 않습니다:
+
+- 서비스와 액션은 프레임워크가 자동으로 응답하는 프레임워크 **프로브** 쿼리로만 측정되므로 서비스 핸들러가 호출되지 않으며, 액션의 목표 서비스를 프로빙해도 **목표가 생성되거나 액션 엔진이 시작되지 않습니다**. 프로브는 전송 크기를 맞추기 위해서만 실제 페이로드 크기의 본문을 실어 보내며, 프레임워크는 응답 크기를 정하기 위한 작은 크기 헤더만 읽고 본문을 요청으로 디코딩하거나 핸들러에 넘기지 않습니다.
+- 토픽 엣지의 **node-probe**는 동일한 자동 응답 프로브 쿼리로 프로듀서 노드의 내장 `node_health` 프레임워크 서비스를 호출합니다. **토픽에 메시지를 발행하지 않으므로** 어떤 구독자도 합성 메시지를 받지 않으며 프로듀서 쪽 사용자 코드도 실행되지 않습니다.
+
+따라서 운영 중인 실제 프로덕션 스택에서도 부작용 없이 안전하게 벤치마크를 실행할 수 있습니다.

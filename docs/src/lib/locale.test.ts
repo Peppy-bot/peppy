@@ -3,8 +3,10 @@ import { test } from 'node:test';
 import {
 	getLocaleByCode,
 	isNonLocalizedPathname,
+	LOCALES,
 	localeFromPathname,
 	localizedPath,
+	NON_DEFAULT_LOCALE_KEYS,
 	platformUrlForLocale,
 } from './locale.ts';
 import { localeRedirectClient } from './localeRedirect.js';
@@ -68,7 +70,23 @@ function runClient(options: {
 	return { redirected, replacedUrl, stored };
 }
 
-test('localeRedirectClient maps en, fr, ja, and their region subtags', () => {
+test('LOCALES defines all seven locales in exact picker order', () => {
+	assert.deepEqual(
+		LOCALES.map((locale) => [locale.key, locale.lang, locale.label, locale.shortCode]),
+		[
+			['root', 'en', 'English', 'EN'],
+			['fr', 'fr', 'Français', 'FR'],
+			['es', 'es', 'Español', 'ES'],
+			['zh-hant', 'zh-Hant', '繁體中文', '繁中'],
+			['zh-hans', 'zh-Hans', '简体中文', '简中'],
+			['ja', 'ja', '日本語', 'JA'],
+			['ko', 'ko', '한국어', 'KO'],
+		]
+	);
+	assert.deepEqual(NON_DEFAULT_LOCALE_KEYS, ['fr', 'es', 'zh-hant', 'zh-hans', 'ja', 'ko']);
+});
+
+test('localeRedirectClient maps en, fr, es, ja, ko, and their region subtags', () => {
 	for (const [tag, expected] of [
 		['en', null],
 		['en-US', null],
@@ -78,8 +96,16 @@ test('localeRedirectClient maps en, fr, ja, and their region subtags', () => {
 		['fr-FR', '/fr/quickstart/'],
 		['fr-CA', '/fr/quickstart/'],
 		['fr-CH', '/fr/quickstart/'],
+		['es', '/es/quickstart/'],
+		['es-ES', '/es/quickstart/'],
+		['es-MX', '/es/quickstart/'],
+		['es-419', '/es/quickstart/'],
+		['ES_ar', '/es/quickstart/'],
 		['ja', '/ja/quickstart/'],
 		['ja-JP', '/ja/quickstart/'],
+		['ko', '/ko/quickstart/'],
+		['ko-KR', '/ko/quickstart/'],
+		['KO_kr', '/ko/quickstart/'],
 	] as const) {
 		const res = runClient({ pathname: '/quickstart/', languages: [tag] });
 		assert.equal(res.redirected, expected, tag);
@@ -119,15 +145,23 @@ test('localeRedirectClient picks first supported language or falls back to Engli
 		'/fr/'
 	);
 	assert.equal(
-		runClient({ pathname: '/', languages: ['ko', 'zh-HK', 'en'] }).redirected,
+		runClient({ pathname: '/', languages: ['pt-BR', 'es-MX', 'en'] }).redirected,
+		'/es/'
+	);
+	assert.equal(
+		runClient({ pathname: '/', languages: ['it', 'zh-HK', 'en'] }).redirected,
 		'/zh-hant/'
 	);
 	assert.equal(
-		runClient({ pathname: '/', languages: ['es', 'zh', 'en'] }).redirected,
+		runClient({ pathname: '/', languages: ['de', 'zh', 'en'] }).redirected,
 		'/zh-hans/'
 	);
 	assert.equal(
-		runClient({ pathname: '/', languages: ['de', 'es', 'ko-KR', ''] }).redirected,
+		runClient({ pathname: '/', languages: ['nl', 'ko-KR', 'en'] }).redirected,
+		'/ko/'
+	);
+	assert.equal(
+		runClient({ pathname: '/', languages: ['de', 'pt-BR', 'it', ''] }).redirected,
 		null
 	);
 	assert.equal(runClient({ pathname: '/', languages: [] }).redirected, null);
@@ -147,11 +181,27 @@ test('localeRedirectClient honours stored picker choice, prefixed URLs, bots, an
 		'/zh-hant/quickstart/'
 	);
 	assert.equal(
+		runClient({ pathname: '/quickstart/', stored: 'es', languages: ['en-US'] }).redirected,
+		'/es/quickstart/'
+	);
+	assert.equal(
+		runClient({ pathname: '/quickstart/', stored: 'ko', languages: ['en-US'] }).redirected,
+		'/ko/quickstart/'
+	);
+	assert.equal(
 		runClient({ pathname: '/quickstart/', stored: 'invalid', languages: ['fr-FR'] }).redirected,
 		'/fr/quickstart/'
 	);
 	assert.equal(
 		runClient({ pathname: '/fr/quickstart/', languages: ['ja-JP'] }).redirected,
+		null
+	);
+	assert.equal(
+		runClient({ pathname: '/es/quickstart/', languages: ['ko-KR'] }).redirected,
+		null
+	);
+	assert.equal(
+		runClient({ pathname: '/ko/quickstart/', languages: ['es-MX'] }).redirected,
 		null
 	);
 	assert.equal(
@@ -194,18 +244,29 @@ test('localeRedirectClient honours stored picker choice, prefixed URLs, bots, an
 	assert.equal(persisted.replacedUrl, '/quickstart/');
 });
 
-test('localizedPath translates paths across all five locales and handles /releases/ and /404', () => {
+test('localizedPath translates paths across all seven locales and handles /releases/ and /404', () => {
 	assert.equal(localizedPath('/', 'fr'), '/fr/');
+	assert.equal(localizedPath('/', 'es'), '/es/');
 	assert.equal(localizedPath('/quickstart/', 'ja'), '/ja/quickstart/');
+	assert.equal(localizedPath('/quickstart/', 'ko'), '/ko/quickstart/');
 	assert.equal(localizedPath('/fr/quickstart/', 'en'), '/quickstart/');
+	assert.equal(localizedPath('/es/quickstart/', 'ko'), '/ko/quickstart/');
+	assert.equal(localizedPath('/ko/quickstart/', 'es'), '/es/quickstart/');
 	assert.equal(localizedPath('/fr/quickstart/', 'zh-Hant'), '/zh-hant/quickstart/');
 	assert.equal(localizedPath('/zh-hant/guides/first_node/', 'zh-Hans'), '/zh-hans/guides/first_node/');
 	assert.equal(localizedPath('/ja/', 'en'), '/');
+	assert.equal(localizedPath('/ko/', 'en'), '/');
 	assert.equal(localizedPath('/releases/v0-13-0/', 'en'), '/releases/v0-13-0/');
 	assert.equal(localizedPath('/releases/v0-13-0/', 'fr'), '/fr/reference/changelog/');
+	assert.equal(localizedPath('/releases/v0-13-0/', 'es'), '/es/reference/changelog/');
+	assert.equal(localizedPath('/releases/v0-13-0/', 'ko'), '/ko/reference/changelog/');
 	assert.equal(localizedPath('/404.html', 'en'), '/');
+	assert.equal(localizedPath('/404.html', 'es'), '/es/');
 	assert.equal(localizedPath('/404.html', 'ja'), '/ja/');
+	assert.equal(localizedPath('/404.html', 'ko'), '/ko/');
 	assert.equal(localizedPath('/fr/404/', 'en'), '/');
+	assert.equal(localizedPath('/es/404/', 'en'), '/');
+	assert.equal(localizedPath('/ko/404/', 'zh-Hant'), '/zh-hant/');
 	assert.equal(localizedPath('/fr/404/', 'zh-Hant'), '/zh-hant/');
 });
 
@@ -214,11 +275,17 @@ test('localeFromPathname, getLocaleByCode, isNonLocalizedPathname, and platformU
 	assert.equal(localeFromPathname('/quickstart/'), null);
 	assert.equal(localeFromPathname('/fr/'), 'fr');
 	assert.equal(localeFromPathname('/fr/quickstart/'), 'fr');
+	assert.equal(localeFromPathname('/es/'), 'es');
+	assert.equal(localeFromPathname('/es/quickstart/'), 'es');
 	assert.equal(localeFromPathname('/zh-hant/quickstart/'), 'zh-Hant');
 	assert.equal(localeFromPathname('/zh-hans/quickstart/'), 'zh-Hans');
 	assert.equal(localeFromPathname('/ja/quickstart/'), 'ja');
+	assert.equal(localeFromPathname('/ko/'), 'ko');
+	assert.equal(localeFromPathname('/ko/quickstart/'), 'ko');
 
+	assert.equal(getLocaleByCode('es').lang, 'es');
 	assert.equal(getLocaleByCode('zh-hant').lang, 'zh-Hant');
+	assert.equal(getLocaleByCode('ko').lang, 'ko');
 	assert.equal(getLocaleByCode('unknown').lang, 'en');
 	assert.equal(isNonLocalizedPathname('/releases/v0-13-0/'), true);
 	assert.equal(isNonLocalizedPathname('/404.html'), true);
@@ -226,7 +293,9 @@ test('localeFromPathname, getLocaleByCode, isNonLocalizedPathname, and platformU
 
 	assert.equal(platformUrlForLocale('en'), 'https://peppy.bot/');
 	assert.equal(platformUrlForLocale('fr'), 'https://peppy.bot/fr/');
+	assert.equal(platformUrlForLocale('es'), 'https://peppy.bot/es/');
 	assert.equal(platformUrlForLocale('zh-Hant'), 'https://peppy.bot/zh-hant/');
 	assert.equal(platformUrlForLocale('zh-Hans'), 'https://peppy.bot/zh-hans/');
 	assert.equal(platformUrlForLocale('ja'), 'https://peppy.bot/ja/');
+	assert.equal(platformUrlForLocale('ko'), 'https://peppy.bot/ko/');
 });

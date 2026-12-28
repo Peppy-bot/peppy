@@ -1,0 +1,318 @@
+---
+title: 노드 통신
+description: 노드 간에 메시지를 주고받는 방법을 배웁니다
+sidebar:
+  order: 6
+---
+
+import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+import helloReceiverRust from '../../guides/snippets/rust/hello_receiver/src/lib.rs?raw';
+import helloReceiverRustNodeConfig from '../../guides/snippets/rust/hello_receiver/peppy.json5?raw';
+
+import helloReceiverPython from '../../guides/snippets/python/hello_receiver/src/hello_receiver/__main__.py?raw';
+import helloReceiverPythonConfig from '../../guides/snippets/python/hello_receiver/peppy.json5?raw';
+
+노드는 노드 스택 안의 다른 노드들과 통신하지 못하면 단독으로 쓰임새가 크지 않습니다.
+각 노드는 자신의 `peppy.json5` 설정에 정의된 대로 자신이 공개하는 인터페이스와 소비하는 인터페이스만 인식합니다. 예를 들면 다음과 같습니다:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that declares no topic, service or action yet."],
+      },
+      interfaces: {
+        topics: {
+          emits: [],
+          consumes: [],
+        },
+        services: {
+          exposes: [],
+          consumes: [],
+        },
+        actions: {
+          exposes: [],
+          consumes: [],
+        },
+      },
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync", "--no-editable"],
+        run_cmd: ["uv", "run", "controller"]
+      },
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "controller",
+        tag: "v1",
+        description: ["A controller that declares no topic, service or action yet."],
+      },
+      interfaces: {
+        topics: {
+          emits: [],
+          consumes: [],
+        },
+        services: {
+          exposes: [],
+          consumes: [],
+        },
+        actions: {
+          exposes: [],
+          consumes: [],
+        },
+      },
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/controller"]
+      },
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+여기서는 `interfaces`가 종류별(`topics`, `services`, `actions`)로 나뉘어 있습니다. 토픽은 `emits`와 `consumes` 목록을 사용하고, 서비스와 액션은 `exposes`와 `consumes` 목록을 사용합니다. 노드가 직접 선언하는 `emits`와 `exposes`의 각 항목에는 해당 멤버의 [`description`](/ko/reference/concepts/#descriptions)을 작성합니다. `interfaces`는 노드가 생산하고 소비하는 항목을 선언하며, `manifest.depends_on` 블록은 이러한 `consumes` 항목이 `link_id`를 통해 바인딩할 의존성 슬롯을 선언합니다.
+
+## 토픽, 서비스, 액션 [#topics-services-and-actions]
+
+Peppy는 노드가 데이터를 교환하기 위한 세 가지 기본 통신 패턴을 제공합니다:
+
+- **토픽(Topics)**은 연속적인 단방향 데이터 스트림에 사용됩니다.
+  노드가 토픽에 메시지를 *발행(publish)*하면, 원하는 수의 노드가 이를 *구독(subscribe)*해 수신할 수 있습니다.
+  카메라 이미지나 오도메트리처럼 센서 데이터, 상태 업데이트 등 지속적으로 흐르는 정보에 적합합니다.
+
+- **서비스(Services)**는 요청-응답 패턴을 구현합니다. 노드가 다른 노드에 연결해 응답을 기다립니다.
+  노드 상태 조회나 일회성 계산 트리거처럼 결과가 필요한 빠른 작업에 사용하세요.
+
+- **액션(Actions)**은 피드백과 취소 지원이 필요한 장시간 실행 작업을 위한 패턴입니다.
+  클라이언트가 액션 노드에 목표(goal)를 전송하면, 액션 노드는 실행 중 주기적으로 피드백을 보내고 완료 시 최종 결과를 반환합니다.
+  액션은 내부적으로 토픽과 서비스 위에 구축되어 있습니다.
+  내비게이션이나 암 이동 같은 작업에 사용하세요.
+  하나의 노드는 같은 액션에 대해 여러 목표를 동시에 처리할 수 있으며, 예를 들어 대상 암이 이미 움직이고 있을 때 새 목표를 수락할지 거부할지는 목표 핸들러가 결정합니다.
+
+이 세 가지가 전부는 아닙니다. 두 인스턴스 간의 배타적인 양방향 교환은 [페어링](/ko/advanced_guides/pairing/)이 담당하며, [컨트랙트 구현](/ko/advanced_guides/contract_implementation/)을 사용하면 해당 컨트랙트를 구현한 어떤 프로듀서든 컨슈머의 슬롯을 채울 수 있습니다. 패턴별 비교 가이드는 [통신 패턴 선택하기](/ko/advanced_guides/communication_patterns/)를 참고하세요.
+
+## 소비하는 인터페이스 [#consumed-interfaces]
+
+앞서 `hello_world_param` 노드에서 이미 토픽 하나를 송출했습니다. 이제 이 토픽으로 다른 노드와 통신해 보겠습니다.
+
+먼저 새 폴더에서 `hello_receiver` 노드를 초기화해야 합니다:
+
+<Steps>
+1. 노드를 초기화합니다:
+   <Tabs>
+     <TabItem label="Python">
+       ```sh
+       peppy node init --toolchain uv hello_receiver "A node that receives the greetings of one hello_world_param instance and prints them."
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```sh
+       peppy node init --toolchain cargo hello_receiver "A node that receives the greetings of one hello_world_param instance and prints them."
+       ```
+     </TabItem>
+   </Tabs>
+
+2. 디렉터리로 이동합니다:
+   ```sh
+   cd hello_receiver
+   ```
+</Steps>
+
+`peppy.json5`는 다음과 같이 작성합니다:
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPythonConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRustNodeConfig} lang="json5" title="peppy.json5" />
+  </TabItem>
+</Tabs>
+
+소스 파일은 다음과 같습니다:
+
+<Tabs>
+  <TabItem label="Python">
+    <Code code={helloReceiverPython} lang="python" title="src/hello_receiver/__main__.py" />
+  </TabItem>
+  <TabItem label="Rust">
+    <Code code={helloReceiverRust} lang="rust" title="src/lib.rs" />
+  </TabItem>
+</Tabs>
+
+Rust에서는 `peppy node init`이 노드 로직을 `src/lib.rs`에 생성하고, `src/main.rs`는 이를 위임하기만 하도록(`peppygen::NodeBuilder::new().run(hello_receiver::setup)`) 구성합니다. 이렇게 분리하면 `setup`을 임포트할 수 있어 [생성된 테스트 하네스](/ko/advanced_guides/testing/)가 같은 노드를 프로세스 내부에서 직접 실행할 수 있습니다.
+
+마지막으로 이 새 노드를 스택에 추가합니다:
+
+<Steps>
+1. 노드 인터페이스를 동기화합니다:
+   ```sh
+   peppy node sync
+   ```
+
+2. 노드를 스택에 추가합니다:
+   ```sh
+   peppy node add .
+   ```
+</Steps>
+
+:::tip
+`peppy node add . --sync`(또는 `-s`)를 사용하면 두 단계를 한 명령으로 합칠 수 있습니다. `-b`/`-r`을 덧붙이면 같은 호출에서 빌드나 실행까지 함께 수행합니다(예: `peppy node add . -sb`).
+:::
+
+:::note
+`hello_world_param`이 이미 노드 스택에 들어 있는지 확인하세요. 그렇지 않으면 다음과 같은 오류가 발생할 수 있습니다:
+```text
+Error: `hello_receiver:v1` depends on `hello_world_param:v1`, but it does not exist in the stack
+```
+`node add`와 `node sync` 명령은 해당 프로그래밍 언어에 맞는 인터페이스를 생성하기 위해 소비 대상 노드가 노드 스택에 존재해야 합니다. (대신 `peppy node sync -r`을 사용하면 누락된 의존성을 구성된 리포지토리에서 해석할 수 있습니다. [리포지토리 기준으로 동기화하기](/ko/advanced_guides/repositories/#syncing-against-repositories)를 참고하세요.)
+:::
+
+## 노드 시작하기 [#starting-the-nodes]
+
+이제 노드들이 시작되어 있는지 확인해야 합니다. 노드 스택을 살펴보겠습니다:
+```
+$ peppy stack list
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-sweet-buffalo (host: robot-host)                                                                                    │
+├───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                        │
+│                                                                                                                                   │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────┐ │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                               │ │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────┤ │
+│ │ cn-sweet-buffalo:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                  │ │
+│ │ hello_receiver:v1                    │ Ready │ 0         │ ~/.peppy/built_nodes/hello_receiver_v1/a0c3e8f51b72d946.tar.zst    │ │
+│ │ hello_world_param:v1                 │ Ready │ 0         │ ~/.peppy/built_nodes/hello_world_param_v1/4e7b2d19c6a8f053.tar.zst │ │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────┘ │
+│                                                                                                                                   │
+│ Instance bindings                                                                                                                 │
+│                                                                                                                                   │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬──────────┐         │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS │         │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼──────────┤         │
+│ │ cn-sweet-buffalo:v0.10.0             │ cn-sweet-buffalo             │ running │ healthy │ 0        │ wall  │ (none)   │         │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴──────────┘         │
+│                                                                                                                                   │
+│ Dependencies                                                                                                                      │
+│   hello_receiver:v1 ➔ hello_world_param:v1                                                                                        │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`hello_receiver:v1`과 `hello_world_param:v1`에 대해 각각 최소 하나의 인스턴스가 실행되고 있어야 합니다.
+시작 순서는 메시지 전달에 영향을 주지 않습니다. 나중에 시작한 구독자도 바인딩 이후 발행되는 모든 메시지와 [보존 기능](/ko/advanced_guides/topics/#retaining-the-latest-value)이 켜진 토픽의 보존 메시지를 그대로 받습니다. 다만 `--link` 플래그에는 제약이 있습니다. 플래그에 지정할 프로듀서 인스턴스가 이미 존재해야 하므로 프로듀서를 먼저 시작합니다.
+먼저 `hello_world_param:v1` 인스턴스를 시작합니다:
+```
+$ peppy node run hello_world_param:v1 name=planet
+Running node hello_world_param:v1...
+Starting node hello_world_param:v1 with instance_id 'gifted-moser-9365' and 1 argument(s)...
+Calling node_run for hello_world_param:v1 (instance_id=gifted-moser-9365)...
+Log file: /home/ubuntu/.peppy/logs/run/gifted-moser-9365_20260124_100215_412Z.log
+Started node instance 'gifted-moser-9365' (pid: 76981)
+```
+
+이 노드는 `name` 파라미터가 필수이므로 시작 시 해당 인자를 넘깁니다. 출력에 나타난 프로듀서의 인스턴스 ID(여기서는 `gifted-moser-9365`)를 확인해 두세요. 컨슈머는 슬롯에 명시적으로 바인딩된 프로듀서로부터만 메시지를 받으므로 수신 노드를 시작할 때 이 ID가 필요합니다.
+이제 `--link LINK_ID@INSTANCE_ID`로 `hello_world_param` 슬롯을 프로듀서 인스턴스에 바인딩하여 `hello_receiver` 노드를 시작합니다:
+```
+$ peppy node run hello_receiver:v1 --link hello_world_param@gifted-moser-9365
+Running node hello_receiver:v1...
+Starting node hello_receiver:v1 with instance_id 'vigorous-buck-8117' and 0 argument(s)...
+Calling node_run for hello_receiver:v1 (instance_id=vigorous-buck-8117)...
+Log file: /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log
+Started node instance 'vigorous-buck-8117' (pid: 77190)
+```
+
+`--link` 없이 프로듀서 슬롯을 비워 두면 오류가 발생합니다. 선언된 모든 프로듀서 슬롯은(카디널리티가 `zero_or_more`가 아닌 한) 반드시 바인딩해야 하며, 그렇지 않으면 노드가 생성되기 전에 실행이 거부됩니다. 매니페스트에 `cardinality: "zero_or_one"`이 선언된 슬롯은 대신 `--vacant-link 'SLOT=<why>'`로 비어 있는 이유를 명시해 미바인딩 상태로 시작할 수 있습니다. (페어링 슬롯과 옵저버 슬롯도 같은 규칙을 따릅니다. `zero_or_one` 참여자 슬롯이나 옵저버 슬롯은 같은 플래그를 받으며, 두 종류 모두 `zero_or_more` 슬롯은 링크가 전혀 필요 없습니다.)
+
+노드를 시작하면 로그 파일 경로가 출력됩니다. 여기서는 `/home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100243_907Z.log`입니다. 인스턴스의 각 프로세스는 인스턴스 이름과 시작된 UTC 시각을 붙인 자체 로그 파일에 기록합니다.
+로그 파일을 열어 보겠습니다:
+```
+[2026-01-24T10:02:47.630+00:00] [stderr]     Finished `release` profile [optimized] target(s) in 0.21s
+[2026-01-24T10:02:47.635+00:00] [stderr]      Running `target/release/hello_receiver`
+[2026-01-24T10:02:51.243+00:00] [stdout] Received from gifted-moser-9365: hello planet count 7
+[2026-01-24T10:02:54.243+00:00] [stdout] Received from gifted-moser-9365: hello planet count 8
+[2026-01-24T10:02:57.244+00:00] [stdout] Received from gifted-moser-9365: hello planet count 9
+```
+
+`hello_world_param:v1` 인스턴스에서 보낸 메시지를 수신하고 있는 것을 확인할 수 있습니다.
+
+## 다른 파라미터로 두 번째 인스턴스 시작하기 [#starting-a-second-instance-with-different-parameters]
+
+이제 한 단계 더 나아가 보겠습니다. 다른 파라미터를 가진 두 번째 인스턴스가 필요하다면 다음과 같이 시작할 수 있습니다:
+```
+$ peppy node run hello_world_param:v1 name=you
+Running node hello_world_param:v1...
+Starting node hello_world_param:v1 with instance_id 'admiring-black-0614' and 1 argument(s)...
+Calling node_run for hello_world_param:v1 (instance_id=admiring-black-0614)...
+Log file: /home/ubuntu/.peppy/logs/run/admiring-black-0614_20260124_100412_118Z.log
+Started node instance 'admiring-black-0614' (pid: 78063)
+```
+
+실행 중인 수신 노드는 여전히 `gifted-moser-9365`에만 바인딩되어 있으므로 새 프로듀서의 메시지는 보이지 않습니다. 이 슬롯은 기본 카디널리티 `one`을 가지므로 정확히 하나의 프로듀서만 바인딩되며, 바인딩된 프로듀서의 메시지만 도달합니다. 대신 새 인스턴스의 메시지를 읽으려면 해당 인스턴스에 바인딩해 수신 노드를 다시 시작합니다:
+```
+$ peppy node stop vigorous-buck-8117
+$ peppy node run hello_receiver:v1 -i vigorous-buck-8117 \
+    --link hello_world_param@admiring-black-0614
+Running node hello_receiver:v1...
+Starting node hello_receiver:v1 with instance_id 'vigorous-buck-8117' and 0 argument(s)...
+```
+새로 실행된 프로세스의 로그를 확인해 보겠습니다:
+```
+$ tail /home/ubuntu/.peppy/logs/run/vigorous-buck-8117_20260124_100441_052Z.log
+[2026-01-24T10:04:47.085+00:00] [stdout] Received from admiring-black-0614: hello you count 1
+[2026-01-24T10:04:50.085+00:00] [stdout] Received from admiring-black-0614: hello you count 2
+[2026-01-24T10:04:53.086+00:00] [stdout] Received from admiring-black-0614: hello you count 3
+[2026-01-24T10:04:56.085+00:00] [stdout] Received from admiring-black-0614: hello you count 4
+```
+이제 수신 노드는 오직 `admiring-black-0614`만 따릅니다. `gifted-moser-9365`도 계속 발행하고 있지만 더 이상 어떤 바인딩도 이 인스턴스를 가리키지 않으므로 메시지가 어떤 슬롯에도 도달하지 않습니다. (두 프로듀서를 동시에 소비하려면 슬롯을 `one_or_more` 카디널리티로 선언하고 프로듀서마다 `--link`를 반복 지정하거나, 프로듀서별 `link_id`를 가진 `one` 슬롯 두 개를 선언하세요. 자세한 내용은 [바인딩과 라우팅](/ko/advanced_guides/topics/#bindings-and-routing)을 참고하세요.)
+
+```
+$ peppy stack list
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-sweet-buffalo (host: robot-host)                                                                                             │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Node stack                                                                                                                                 │
+│                                                                                                                                            │
+│ ┌──────────────────────────────────────┬───────┬───────────┬────────────────────────────────────────────────────────────────────┐          │
+│ │ NODE                                 │ STAGE │ INSTANCES │ PATH                                                               │          │
+│ ├──────────────────────────────────────┼───────┼───────────┼────────────────────────────────────────────────────────────────────┤          │
+│ │ cn-sweet-buffalo:v0.10.0             │ Root  │ 1 running │ ~/workspace/peppy                                                  │          │
+│ │ hello_receiver:v1                    │ Ready │ 1 running │ ~/.peppy/built_nodes/hello_receiver_v1/a0c3e8f51b72d946.tar.zst    │          │
+│ │ hello_world_param:v1                 │ Ready │ 2 running │ ~/.peppy/built_nodes/hello_world_param_v1/4e7b2d19c6a8f053.tar.zst │          │
+│ └──────────────────────────────────────┴───────┴───────────┴────────────────────────────────────────────────────────────────────┘          │
+│                                                                                                                                            │
+│ Instance bindings                                                                                                                          │
+│                                                                                                                                            │
+│ ┌──────────────────────────────────────┬──────────────────────────────┬─────────┬─────────┬──────────┬───────┬───────────────────────────┐ │
+│ │ NODE                                 │ INSTANCE                     │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ BINDINGS                  │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ cn-sweet-buffalo:v0.10.0             │ cn-sweet-buffalo             │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ hello_receiver:v1                    │ vigorous-buck-8117           │ running │ healthy │ 0        │ wall  │ hello_world_param →       │ │
+│ │                                      │                              │         │         │          │       │ admiring-black-0614@cn-sw │ │
+│ │                                      │                              │         │         │          │       │ eet-buffalo               │ │
+│ ├──────────────────────────────────────┼──────────────────────────────┼─────────┼─────────┼──────────┼───────┼───────────────────────────┤ │
+│ │ hello_world_param:v1                 │ gifted-moser-9365            │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ │                                      │ admiring-black-0614          │ running │ healthy │ 0        │ wall  │ (none)                    │ │
+│ └──────────────────────────────────────┴──────────────────────────────┴─────────┴─────────┴──────────┴───────┴───────────────────────────┘ │
+│                                                                                                                                            │
+│ Dependencies                                                                                                                               │
+│   hello_receiver:v1 ➔ hello_world_param:v1                                                                                                 │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`Instance bindings` 표는 라우팅 관계를 명확하게 보여 줍니다. `hello_receiver` 인스턴스의 `hello_world_param` 슬롯이 우리가 바인딩한 단일 프로듀서로 해석되어 `instance_id@core_node`(전체 와이어 주소) 형식으로 표시됩니다. 슬롯은 오직 자신에게 바인딩된 프로듀서로부터만 수신하므로, 위 로그에서 `vigorous-buck-8117`이 `admiring-black-0614`의 메시지만 출력하고 `gifted-moser-9365`의 메시지는 출력하지 않는 것입니다.
+
+---
+고급 가이드에서는 [서비스](/ko/advanced_guides/services/)와 [액션](/ko/advanced_guides/actions/)을 살펴보겠지만, 근본적인 동작 방식은 같습니다.
+토픽/서비스/액션 사용 예제가 더 필요하다면 [이 리포지토리](https://github.com/Peppy-bot/nodes-hub.git)의 노드들을 참고하세요.

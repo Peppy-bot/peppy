@@ -1,0 +1,297 @@
+---
+title: Federación
+description: Ejecute un único stack de Peppy en varias máquinas. Declare enlaces de nodo central en un lanzador, conéctelos con stack launch --place y permita que los enlaces de productor, los emparejamientos y las observaciones crucen los límites de cada daemon.
+sidebar:
+  order: 19
+---
+
+import { Code } from '@astrojs/starlight/components';
+import splitComputeLauncher from '../../guides/snippets/launchers/split_compute_manipulation.json5?raw';
+
+Dos máquinas inscritas en el mismo proyecto comparten un único espacio de nombres y pueden dirigirse entre sí. Un nodo central corresponde a una máquina, y habitualmente a un robot, por lo que una federación es una red de robots y las máquinas que les dan soporte. La federación permite que un único stack abarque esa red: un solo archivo lanzador, un solo comando y un único grafo cuyas instancias se distribuyen entre varios nodos centrales.
+
+## El problema que resuelve [#the-problem-it-solves]
+
+Considere un sistema de manipulación con dos piezas muy diferentes.
+
+Un **gran modelo de visión-lenguaje-acción** planifica en horizontes de decenas de segundos. Sus pesos son propietarios y no se envían al hardware del cliente, requiere un acelerador de centro de datos que ninguna plataforma móvil lleva a bordo y razona aproximadamente a 1 Hz, por lo que un viaje de ida y vuelta por WAN representa una pequeña fracción de su propio ciclo. La latencia le resulta prácticamente gratuita.
+
+Una **pequeña política reactiva** cierra un bucle a 200 Hz contra hardware al que debe llegar en microsegundos. Un corte de enlace debe degradarla, no detenerla.
+
+Esas dos piezas exigen máquinas opuestas. Sin federación, tiene que elegir una y asumir el compromiso, o construir manualmente un puente entre dos stacks independientes renunciando a las garantías de cableado, ordenación y ciclo de vida de Peppy en la unión.
+
+**Lo que ofrece Peppy:** un único lanzador describe ambas mitades, un solo comando las inicia, los enlaces de productor, los emparejamientos y las observaciones funcionan a través del límite entre máquinas, y los consumidores siguen iniciándose después de sus productores sin importar en qué máquina esté cada uno.
+
+**Lo que deliberadamente no hace:** no hace invisible una partición de red. Consulte [Ordenación, degradación y fallos](#ordering-degradation-and-failure).
+
+## Requisitos previos [#prerequisites]
+
+Ambas máquinas deben estar inscritas en el mismo proyecto y ser visibles entre sí:
+
+```bash
+peppy platform peers
+```
+
+```
+Project 550e8400-e29b-41d4-a716-446655440000
+
+PEER           STATUS     CERT EXPIRES  ID
+cn-robot-7     connected  2027-01-01    9d2c…  (this machine)
+cn-atlas-h100  connected  2027-01-01    41f0…
+```
+
+Ambas filas deben indicar `connected`: el router de la máquina mantiene un enlace activo con el router en la nube del proyecto. Una máquina que no figure como `connected` tiene el daemon detenido (`peppy service serve`) o no ha completado [`peppy platform
+enroll`](/es/advanced_guides/platform/); `peppy platform status` en esa máquina indica cuál es el caso.
+
+`peppy platform peers` es la vista orientada a personas. Un lanzamiento no depende de ella: la disponibilidad se comprueba contra la federación activa en el momento del lanzamiento, porque lo que importa es si el coordinador puede *comunicarse con* una máquina en ese instante.
+
+Todos los daemons de una federación ejecutan la misma versión de Peppy. Una federación con versiones mixtas se rechaza durante la verificación previa, con un mensaje que indica ambas versiones y la máquina que debe actualizarse; las versiones nunca se negocian.
+
+Cada llamada al daemon de otra máquina lleva la prueba de su remitente: el daemon la verifica contra la CA de los certificados de máquina, que es la CA del proyecto para máquinas inscritas (consulte [Máquinas de una federación](/es/advanced_guides/call_senders/#machines-of-a-federation)). Una federación formada por el operador necesita un certificado de una CA del operador en cada máquina ([`machine_certificate`](/es/advanced_guides/daemon_config/#machine_certificate-the-certificate-of-the-machine)). Las máquinas deben mantener sus relojes de pared con una diferencia máxima de 30 segundos entre sí: un daemon rechaza cualquier llamada cuya marca de tiempo se aleje más de su propio reloj.
+
+Solo importan los repositorios del coordinador para un lanzamiento. El daemon al que envía el comando resuelve cada despliegue desde sus propias cachés y envía el resultado a los demás como contenido fijado, por lo que `peppy repo refresh` es responsabilidad de la máquina remitente y las cachés de las demás máquinas pueden estar desactualizadas, tener prioridades distintas o estar vacías.
+
+## Enlaces de nodo central [#core-node-links]
+
+Un lanzador no nombra máquinas. Declara **enlaces de nodo central**, que actúan como marcadores de posición:
+
+```json5
+core_nodes: ["robot_onboard", "cloud_inference"],
+```
+
+y cada instancia indica en cuál se ejecuta:
+
+```json5
+{ instance_id: "planner_inst", core_node: "cloud_inference", /* ... */ }
+```
+
+El archivo describe una *topología*; el comando la vincula al hardware actual:
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+Esa separación es justamente el objetivo. El mismo archivo funciona hoy con una H100 alquilada y mañana con su propio rack, y nadie tiene que editar el lanzador para volver a desplegarlo.
+
+Reglas, todas verificadas antes de iniciar nada:
+
+- Conecte cada enlace obligatorio exactamente una vez. Un enlace declarado como `{ optional: "recorder" }` ejecuta sus instancias en el coordinador si omite `--place recorder@<core-node>`.
+- `--place` solo puede nombrar enlaces que declare el lanzador y las [copias](#adding-copies) que enumera el archivo lanzador, por su nombre. Una copia listada que no nombre ningún `--place` se ejecuta en el coordinador. Una copia añadida mediante `--join` se ejecuta donde indique su `--join OPTION:NAME@CORE_NODE`, y usar `--place` con su nombre se rechaza.
+- Dos enlaces pueden compartir una misma máquina. Una topología de dos máquinas debe seguir pudiendo ejecutarse en un solo equipo.
+- `self` significa el daemon al que se envía el lanzamiento, tanto en `--place` y `--join` como en una palabra de `--with`. Está reservado: ningún nodo central puede llamarse `self`.
+- `core_node` es **opcional** en una instancia. Si lo omite, se ejecuta en el coordinador.
+
+### Desarrollar sin una segunda máquina [#developing-without-a-second-machine]
+
+```bash
+peppy stack launch --local split_compute_manipulation
+```
+
+`--local` conecta cada enlace declarado a este daemon, de modo que toda la topología se ejecuta en su estación de trabajo sin cuenta en la nube ni enlace ascendente. El lanzador no se modifica.
+
+Es una opción del comando y no una clave en el archivo porque el autor del lanzador declara una topología y no puede saber de qué máquinas dispone quien lo ejecuta. Combinar `--local` con `--place` es un error: elija una sola forma de indicar dónde va cada elemento. Por el mismo motivo, con `--local` se rechaza cualquier palabra de `--with` que nombre una máquina, incluido `@self`, así como cualquier copia de `--join` que nombre una máquina distinta de `self`.
+
+## El ejemplo práctico [#the-worked-example]
+
+<Code code={splitComputeLauncher} lang="json5" title="split_compute_manipulation.json5" />
+
+Ejecútelo desde cualquiera de las dos máquinas. El daemon al que se envía coordina el lanzamiento, y lo único que cambia es a qué se vincula `self`: desde el robot es `--place robot_onboard@self`, y desde la instancia en la nube el mismo lanzamiento se escribe `--place robot_onboard@cn-robot-7 --place cloud_inference@self`. Coordinar es un rol de planificación, no un privilegio, así que la topología no depende de dónde se tecleó el comando.
+
+Solo una cosa sigue al coordinador, y aquí juega a favor del robot: una instancia que omite `core_node` se ejecuta en el daemon coordinador.
+
+```bash
+peppy stack launch --place robot_onboard@self \
+                   --place cloud_inference@cn-atlas-h100 \
+                   split_compute_manipulation
+```
+
+```
+This launch will REPLACE the node stack on 1 remote daemon(s): cn-atlas-h100
+Parsing launcher configuration
+Resolving 5 deployment(s)
+Retrieving node config for deliberative_planner:v1
+Validating dependencies
+Adding uvc_camera_python_mock:v1 on `cn-robot-7`
+Adding deliberative_planner:v1 on `cn-atlas-h100`
+[cn-atlas-h100] Materializing 1 pinned node(s) for node `deliberative_planner:v1`
+...
+Starting uvc_camera_python_mock:v1 instance wrist_cam_inst on `cn-robot-7`
+Starting my_python_robot_arm:v1 instance arm_inst on `cn-robot-7`
+Starting reactive_policy:v1 instance reflex_inst on `cn-robot-7`
+Starting deliberative_planner:v1 instance planner_inst on `cn-atlas-h100`
+Starting episode_recorder:v1 instance recorder_inst on `cn-atlas-h100`
+Node log files:
+...
+Launch configuration applied successfully
+```
+
+(El listado `Node log files:`, abreviado aquí, enumera los registros de añadido, compilación y ejecución de cada nodo en cada máquina, con una línea `node:tag@core-node: path` por archivo. Cada daemon [exporta](/es/advanced_guides/opentelemetry/) los archivos de registro que escribe cuando tiene configurado su propio `otlp_endpoint`.)
+
+Conviene destacar dos cosas de esa salida. La primera línea: un lanzamiento es destructivo en cada máquina que toca y usted tecleó un solo comando, así que Peppy nombra los daemons remotos cuyos stacks están a punto de ser reemplazados antes de hacerlo. Y el prefijo `[cn-atlas-h100]`: la salida propia del par se retransmite en este único flujo y queda atribuida, porque un lanzamiento que realiza la mitad de su trabajo donde usted no puede verlo no se puede depurar.
+
+Cada máquina compila y ejecuta su porción con el [entorno de ejecución](/es/guides/launch_files/#the-runtime-environment) de su propio daemon. Nada de la máquina donde se escribió el lanzamiento cruza hacia las demás: ni su `PATH`, ni su entorno de shell. El `build_cmd` de un nodo indica su cadena de herramientas (`uv` en la plantilla predeterminada de Python, o la que declare el nodo), y toda máquina en la que el lanzamiento coloque ese nodo debe tener instalada esa cadena de herramientas donde su daemon pueda encontrarla; una máquina que carezca de ella hace fallar el lanzamiento con un error que indica el programa faltante. La única forma de entregar un valor a una instancia remota son las `env_vars` de esa instancia en el archivo lanzador, que se aplican allí donde se ubique la instancia.
+
+Un valor del shell desde el que se lanza permanece en la máquina donde se escribió, por lo que una instancia en un par no recibe ningún valor de [`env_from_launch`](/es/guides/launch_files/#env_from_launch-optional). Una instancia que exige una variable de lanzamiento solo se ejecuta en la máquina del coordinador: un lanzamiento o una incorporación que la ubique en un par se rechaza, indicando la instancia y el par. Una instancia cuyas variables de lanzamiento son todas opcionales se inicia en un par con aquellas que el daemon del par mantenga en [`launch_variables_from_environment`](/es/advanced_guides/daemon_config/#launch_variables_from_environment-launch-variables-this-daemon-holds), y sin las demás. Tanto el coordinador como el par necesitan una versión de Peppy que lea ese ajuste: un par más antiguo inicia la instancia sin ellas.
+
+## Verificar la ubicación [#verifying-placement]
+
+`peppy stack list` desde cualquiera de las máquinas muestra ambas porciones, cada una atribuida al daemon que la sirve:
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-robot-7 (host: robot-7)                                                    │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ uvc_camera_python_mock:v1  │ wrist_cam_inst   │ running │ healthy │ 0        │ wall  │ │
+│ │ my_python_robot_arm:v1     │ arm_inst         │ running │ healthy │ 0        │ wall  │ │
+│ │ reactive_policy:v1         │ reflex_inst      │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ Core node: cn-atlas-h100 (host: atlas)                                                   │
+├──────────────────────────────────────────────────────────────────────────────────────────┤
+│ Instance bindings                                                                        │
+│                                                                                          │
+│ ┌────────────────────────────┬──────────────────┬─────────┬─────────┬──────────┬───────┐ │
+│ │ NODE                       │ INSTANCE         │ STATUS  │ HEALTH  │ RESTARTS │ CLOCK │ │
+│ ├────────────────────────────┼──────────────────┼─────────┼─────────┼──────────┼───────┤ │
+│ │ deliberative_planner:v1    │ planner_inst     │ running │ healthy │ 0        │ wall  │ │
+│ │ episode_recorder:v1        │ recorder_inst    │ running │ healthy │ 0        │ wall  │ │
+│ └────────────────────────────┴──────────────────┴─────────┴─────────┴──────────┴───────┘ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+(Abreviado: la salida real encabeza cada sección con una línea de pertenencia `Slice of launch ...`, e incluye además una tabla `Node stack`, secciones `Instance pairings` y `Dependencies`, y una columna `BINDINGS`, omitidas aquí para mantener visible la ubicación.)
+
+Ambas porciones informan el mismo ID de lanzamiento y el mismo coordinador. Eso es lo que las vincula, y queda registrado en cada porción en lugar de en la memoria del coordinador, razón por la cual un reinicio del coordinador no pierde el lanzamiento.
+
+[`peppy stack topics`](/es/advanced_guides/stack_topics/) desde cualquiera de las máquinas combina lo que midieron ambos daemons: un tópico publicado en una máquina y leído en la otra aparece en una única fila, con la tasa en cada lado, los mensajes perdidos entre ambos y la latencia de entrega corregida con el desfase entre los relojes del productor y del suscriptor.
+
+## Qué cruza el límite de un daemon [#what-crosses-a-daemon-boundary]
+
+Cada tipo aparece exactamente una vez en el ejemplo.
+
+**Enlace de productor.** `wrist_cam_inst`, la cámara en el robot, alimenta a dos consumidores. La política reactiva la lee localmente a través de la ranura que su manifiesto llama `camera`; el planificador la lee desde la nube a través de la ranura que su manifiesto llama `scene`. Los nombres de ranura difieren porque cada uno pertenece a su propio nodo, pero ambos lados nombran al productor de la misma forma y ninguno indica dónde está:
+
+```json5 title="reflex_inst (on the robot)"
+links: { camera: "wrist_cam_inst" }
+```
+
+```json5 title="planner_inst (in the cloud)"
+links: { scene: "wrist_cam_inst" }
+```
+
+Nada en el punto de uso registra en qué máquina se encuentra el productor. La ubicación se declara una sola vez, en la instancia. Consulte [Stack de nodos](/es/guides/node_stack/).
+
+**Emparejamiento.** `deliberation` conecta la política y el planificador. Es un emparejamiento en lugar de dos enlaces de productor porque la relación es genuinamente bidireccional y exclusiva: la política envía su situación hacia arriba y escala lo que no puede resolver, el planificador envía subobjetivos hacia abajo, y cada lado mantiene una vista fijada del otro. Declarar el par en uno de los lados cubre las ranuras de ambos extremos. Consulte [Emparejamiento](/es/advanced_guides/pairing/).
+
+Un par se registra en ambas máquinas, porque solo el daemon que aloja un nodo puede entregarle a ese nodo su par. El lado que arranca más tarde establece el par y solicita al otro daemon que registre su mitad; si esa solicitud es rechazada, el primer lado deshace la suya, de modo que un par nunca queda establecido en una máquina y ausente en la otra.
+
+**Observación.** El grabador escucha el lado ejecutor de ese emparejamiento sin unirse a él. Un observador no reclama ninguna ranura ni mantiene ningún par, por lo que no puede perturbar el control sin importar cómo se comporte.
+
+Como a la fuente no se le comunica que existen observadores, no puede informarles por sí misma. El lanzamiento determina qué máquinas están observando cada instancia y se lo comunica al daemon de esa instancia, lo que hace que el reinicio de una fuente cancele y vuelva a declarar la suscripción de un observador remoto exactamente igual que lo hace con uno local.
+
+**Los propios bytes.** El coordinador resuelve todos los nodos del lanzamiento, incluidos los ubicados en otras máquinas: el nodo nombrado, toda dependencia transitiva y todo documento de contrato y emparejamiento referenciado por cualquiera de sus manifiestos. Lo que cruza el límite es esa decisión, fijada: el contenido exacto que leyó, identificado por huella digital, además del repositorio, el commit y la ruta publicada de donde procedía. Una máquina que ya posea contenido con la misma huella digital reutiliza su propia copia, sin importar de qué repositorio llegó; una que no lo posea descarga el commit fijado. Ninguna máquina salvo el coordinador resuelve nombres, por lo que la antigüedad de la caché de un par, sus prioridades de repositorios o sus exclusiones nunca deciden qué ejecuta un lanzamiento. Aquí `cn-atlas-h100` ejecuta el planificador que describen las cachés del robot, aunque las suyas se hubieran actualizado con una semana de diferencia. Un [despliegue de `exposures`](/es/advanced_guides/mcp/#placement) cruza del mismo modo: los documentos de exposición fijados y los contratos que referencian, a partir de los cuales la máquina que aloja la instancia deriva el mismo servidor MCP que planificó el coordinador.
+
+**Un dominio de reloj.** Un [dominio de reloj](/es/advanced_guides/system_clock/#clock-domains) lo suministra una instancia y lo lee cualquier número de instancias, que pueden estar en distintas máquinas. Los ticks del dominio viajan por el tópico `clock` de la máquina que aloja a su publicador, bajo una clave que lleva el nombre y la encarnación del dominio, y cada consumidor se dirige a esa identidad completa dondequiera que se ejecute. Un daemon aloja el reloj de pared y cualquier número de dominios simulados a la vez, de modo que un lanzamiento extiende un dominio por sus máquinas igual que extiende cualquier otra cosa. Lo que decide la ubicación es la identidad del dominio, que nombra la máquina en la que se ejecuta su publicador.
+
+**Fuentes de montaje bind de contenedores.** Un [nodo en contenedor](/es/advanced_guides/containers/) declara las rutas del host que monta, y una ruta de montaje puede nombrar un parámetro de instancia, por lo que lo que enlaza una instancia dada solo lo conoce el coordinador que resolvió todo el plan. Cada máquina prepara las rutas que enlazan sus propias instancias, y lo hace mientras no está ejecutando nada: cada participante recibe su parte y la prepara en el momento en que se le indica reemplazar su porción, y el coordinador prepara la suya una vez que los nodos de todas las máquinas se han añadido y compilado, antes de que se inicie la primera instancia en cualquier lugar. La preparación crea una ruta faltante como directorio y la hace visible para el entorno de contenedores de esa máquina; una ruta faltante en `/dev`, `/proc`, `/run` o `/sys` corresponde al host suministrarla y se deja intacta. Toda ruta que una máquina haya tenido que crear se informa de vuelta y aparece en la salida del lanzamiento asociada a esa máquina, la misma advertencia que recibiría si la instancia se hubiera ejecutado en su propia máquina, y conviene leerla por el mismo motivo, ya que un montaje destinado a un archivo se comporta exactamente así cuando el nombre está mal escrito.
+
+Lo destacable es que nada de esto se ve distinto al caso de una sola máquina. La federación cambia dónde se ejecutan las instancias, no cómo se conectan, y todas las máquinas ejecutan los mismos bytes que resolvió la máquina remitente.
+
+## Ordenación, degradación y fallos [#ordering-degradation-and-failure]
+
+**Los consumidores siguen iniciándose después de los productores, entre máquinas.** `wrist_cam_inst` está en ejecución en el robot antes de que `planner_inst` se inicie en la nube, porque la ranura `scene` del planificador está vinculada a ella. El coordinador calcula un único orden global e inicia las instancias estrictamente de una en una siguiendo ese orden, sin importar en qué máquina esté cada una, por lo que la garantía es la misma que ofrece un lanzamiento en una sola máquina.
+
+La descarga y la compilación sí se ejecutan en paralelo entre máquinas, ya que nada ordena la compilación de una máquina respecto a la de otra. Ahí es donde un lanzamiento pasa su tiempo, de modo que un lanzamiento en dos máquinas no dura el doble que uno.
+
+**Peppy garantiza que el bucle de control nunca cruza la WAN.** La ubicación coloca la cámara, el brazo y la política en un mismo daemon, por lo que el bucle de 200 Hz es completamente local por construcción.
+
+**Peppy no garantiza la notificación instantánea de una partición.** Una instancia par detenida limpiamente o caída produce una notificación de disolución entre daemons, pero un daemon inalcanzable no puede enviar ninguna. Por lo tanto, todo nodo cuya corrección dependa de la frescura de los datos posee un watchdog de caducidad. En el ejemplo ese parámetro es `subgoal_ttl_ms`: un subobjetivo es válido durante dos segundos después de que la política lo adopte, y después la política vuelve a su comportamiento local. El enlace ascendente es una *vía de mejora*, no una dependencia.
+
+**Un lanzamiento reserva todos los participantes antes de tocar nada.** La verificación previa reserva cada máquina del lanzamiento, todo o nada: si cualquier máquina rechaza la reserva, se liberan todas las reservas recién tomadas y no se desmonta ningún stack en ningún sitio. Una reserva abarca toda la máquina mientras dura. Un daemon reservado rechaza también los comandos locales `peppy node add`, `peppy node run`, `peppy node remove` y `peppy node stop`, indicando el lanzamiento y el coordinador que la mantienen, y `peppy stack list` muestra una línea `Reserved for launch ...` con el comando exacto de reinicio que la libera. Estos rechazos, así como el rechazo de una reserva mientras otro trabajo ocupa el stack de la máquina, tienen el tipo de fallo `busy`: el mismo comando puede tener éxito una vez que termine ese lanzamiento o ese trabajo. Un lanzamiento también falla con `busy` cuando cada máquina que rechaza su reserva la rechaza como `busy`.
+
+Una reserva dura mientras su coordinador esté presente en la federación, y termina cuando su coordinador desaparece: un coordinador que desaparece libera las máquinas que mantenía en lugar de dejarlas bloqueadas. El siguiente lanzamiento de un coordinador también asume su propia reserva obsoleta, de modo que una liberación perdida nunca bloquea a la máquina que la creó.
+
+Un participante reinicia sus propias instancias según su [política de reinicio](/es/guides/launch_files/#restart-policy) mientras el coordinador sea inalcanzable; un reinicio espera a que concluyan las notificaciones de su última salida a otros daemons y a que termine cualquier lanzamiento, compilación, incorporación o eliminación de stack o un `peppy node remove` en curso en ese daemon.
+
+**Una fijación que no puede cumplirse produce un rechazo, nunca una alternativa.** Un par que no tiene un contenido fijado y no puede alcanzar el repositorio fijado rechaza su parte del lanzamiento e indica la ubicación que no pudo alcanzar. Uno que descarga el commit fijado y lee bytes distintos a la huella digital de la fijación rechaza la operación indicando ambas huellas digitales, porque eso significa que el remoto cambió bajo la fijación o la ubicación resolvió hacia otra cosa. En ningún caso el par recurre a resolver el nombre contra su propia caché: eso reintroduciría la resolución por máquina precisamente cuando nadie está mirando.
+
+**En caso de fallo, el lanzamiento detiene y limpia todas las porciones que inició.** No existe reversión, porque un lanzamiento REEMPLAZA el stack anterior: para cuando algo puede fallar ya no queda nada a lo que revertir. Lo que hace Peppy en su lugar es dejar una porción vacía en cada máquina que tocó e indicar cada una. Si no se puede contactar con una máquina para limpiarla, esa máquina también se nombra junto con la solución: límpiela con `peppy stack reset` desde esa máquina, o apunte a ella de forma remota con `peppy stack reset --core-node <name>`.
+
+```bash
+peppy stack reset --federated
+```
+
+desmonta todas las porciones y reservas del lanzamiento. Funciona desde cualquier máquina de la federación y también tras un reinicio del coordinador, porque *redescubre* los objetivos consultando a la federación en lugar de leer una lista recordada: cualquier máquina que mantenga una porción **o una reserva** es barrida, emparejada por el ID de lanzamiento cuando el daemon al que apunta el comando mantiene una porción, y por el propio nombre de coordinador de ese daemon en caso contrario. Un participante bloqueado que solo mantiene una reserva, porque su lanzamiento murió antes de poblar una porción, sigue siendo por tanto accesible, y un daemon cuyo propio lanzamiento anterior quedó obsoleto se barre por ambas claves.
+
+Ambas formas aceptan la opción global `--core-node <name>` para apuntar a un daemon concreto: `peppy stack reset --core-node <name>` limpia únicamente esa máquina (la vía de escape que nombran los rechazos de reserva), y añadir `--federated` barre el lanzamiento al que pertenece ese daemon.
+
+Sin `--federated`, `peppy stack reset` limpia la porción de un solo daemon y le informa de lo que ha dejado en ejecución:
+
+```
+Note: `cn-atlas-h100` holds one slice of launch `launch-brave-otter`,
+coordinated by `cn-robot-7`. This clears only this daemon's slice; the other
+participants keep running. Use `peppy stack reset --federated` to tear down
+the whole launch.
+```
+
+## Límites [#limits]
+
+- **La misma versión de Peppy en todos los participantes.** Una federación con versiones mixtas se rechaza durante la verificación previa, antes de tocar ningún stack.
+- **Un repositorio del sistema de archivos no puede respaldar un despliegue ubicado en otra máquina.** Un despliegue se fija al lugar donde lo resolvió la caché del coordinador, y una entrada de repositorio del sistema de archivos (un directorio registrado con `peppy repo add <path>`) es una ruta que solo el coordinador puede leer. Siguen funcionando dos opciones: mantener las instancias de ese despliegue en un único nodo central, o servir el nodo desde un repositorio git que todas las máquinas puedan descargar. Lo mismo rige para un despliegue `exposures`, cuyos documentos de exposición y contratos son lo que se fija.
+- **La unidad de coherencia de bytes es un único lanzamiento.** Dos lanzamientos enviados mientras un repositorio avanza entre ambos pueden ejecutar revisiones distintas de él; cada lanzamiento es internamente coherente, y nada sincroniza un lanzamiento con el siguiente.
+- **Una ruta a un archivo lanzador no puede apuntar a un daemon remoto.** `peppy stack launch
+  ./my_launcher.json5 --core-node cn-atlas-h100` se rechaza por el mismo motivo. Use un lanzador de repositorio o ejecute el comando desde la máquina que tiene el archivo.
+- **No es posible reubicar una instancia en ejecución.** Mover una instancia a otra máquina implica volver a lanzar.
+
+## Añadir copias [#adding-copies]
+
+Cuando un lanzador incluye un eje de componentes `zero_or_more` o `one_or_more`, puede añadir y eliminar dinámicamente copias de ese eje mientras el resto del stack federado sigue ejecutándose. El coordinador guarda una instantánea del lanzador en el momento del lanzamiento y compone cada `join` sobre esa instantánea:
+
+```sh
+peppy stack launch physical
+peppy stack join openarm:alpha@jetson-1 --with openarm_v2
+peppy stack join openarm:bravo@jetson-2 --with openarm_v1,lerobot_recorder@cn-storage-box
+peppy stack list
+peppy stack remove bravo
+peppy stack reset --federated
+```
+
+**Ubicación y selección de destino:**
+
+- El nombre de una copia actúa tanto como su enlace de ubicación como prefijo de todas las instancias que crea.
+- Ubique la máquina base de una copia con `OPTION:NAME@CORE_NODE` (en `peppy stack join` o `--join`), con `--place NAME@CORE_NODE` (para copias listadas en el archivo lanzador), u omita `@CORE_NODE` para ejecutarla en el coordinador.
+- Ubique partes aportadas por los subejes propios de la copia con `option@CORE_NODE` o `axis=option@CORE_NODE` al hacer join (o `NAME.option@CORE_NODE` en el lanzamiento). En el ejemplo anterior, `bravo` se ejecuta en `jetson-2` mientras su `lerobot_recorder` se ejecuta en `cn-storage-box`.
+- Ejecute `join` y `remove` contra el coordinador (pase `--core-node <coordinator>` desde otra máquina).
+
+**Reservas y máquinas desconectadas:**
+
+- La verificación previa comprueba cada máquina objetivo de la copia y rechaza la incorporación antes de modificar nada si alguna máquina necesaria está desconectada (enumerando las máquinas activas en el error).
+- Un `join` reserva todas las máquinas que toca: las máquinas propias de la copia, las máquinas que alojan proveedores a los que se enlaza, las máquinas que suministran relojes que lee y las máquinas que alojan instancias cuyos conjuntos de dependencias hace crecer.
+- Si una máquina que aloja una instancia cuyo conjunto crecería está desconectada, `join` se rechaza; `remove` continúa igualmente e informa de qué conjuntos no pudieron actualizarse en la máquina desconectada. Las máquinas desconectadas sin relación no bloquean ni `join` ni `remove`.
+
+**Ciclo de vida de `join`, `remove` y `reset`:**
+
+- `launch` reemplaza cada porción participante; `join` añade las instancias de la copia a la porción de cada máquina; `remove` detiene únicamente esa copia (y se rechaza mientras otra instancia esté enlazada a ella).
+- Tanto `remove` como la limpieza tras un `join` fallido detienen las instancias de la copia una por una en las distintas máquinas en orden inverso al de inicio, imprimiendo una línea antes de detener cada instancia.
+- Durante `remove`, las máquinas desconectadas se omiten con una advertencia que indica las instancias que deberá limpiar con `peppy stack reset` cuando esa máquina vuelva. Las máquinas activas que ya no mantienen una porción (porque alguien ya las reinició) también se omiten con una nota.
+- `reset` cancela cualquier incorporación o eliminación en curso, espera a que termine la limpieza y despeja las porciones objetivo (pase `--federated` para limpiar todas las máquinas, incluidas las tocadas por un `join` cancelado).
+
+Consulte [Copias](/es/guides/launch_files/#copies) para sobrescrituras de argumentos, sintaxis de ubicación de subejes y listados de copias que se pueden pegar directamente en `peppy stack join`.
+
+## La flota de un lanzamiento federado [#the-fleet-of-a-federated-launch]
+
+En un stack federado, el **daemon coordinador** es propietario de la flota: sirve `robot_leases:v1` (listado de flota, concesiones y detención) y `robot_membership:v1` (copias). Consulte [Concesiones de robots y la detención](/es/advanced_guides/fleet/#federation).
+
+- **Verificación de identidad:** El coordinador acepta una llamada de una instancia remota como perteneciente a esa instancia únicamente si el lanzamiento realmente la ubicó en esa máquina llamante.
+- **Notificación de procesos:** Cada daemon participante informa al coordinador de cada inicio y salida de procesos de instancias locales, de modo que el listado de la flota muestra el software de cada robot en todas las máquinas.
+- **Enrutamiento:** Cualquier destino de daemon en cualquier participante (como la ranura `fleet` de un servidor MCP en un robot) se encamina automáticamente al coordinador. Llamar directamente a las interfaces de flota en un participante que no es el coordinador se rechaza con un error que indica el coordinador.
+- **Detener o levantar la detención de todo el stack** desde cualquier máquina con `peppy stack halt` o `peppy stack clear-halt`. Tanto estos comandos como las comprobaciones de movimiento en `peppy node call` llegan al coordinador incluso cuando `--core-node` nombra a un participante.
+- **Inspeccionar la federación** con `peppy stack list` para consultar todos los nodos centrales activos. La sección del coordinador muestra las copias, las concesiones y el estado de detención. Con `--core-node`, el comando muestra únicamente la sección del daemon nombrado.

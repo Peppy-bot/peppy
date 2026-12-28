@@ -1,0 +1,62 @@
+---
+title: Los remitentes de las llamadas a un daemon
+description: Cómo sabe un daemon cuál es el verdadero remitente de cada llamada que recibe, qué demuestra y qué no demuestra la firma de una llamada, y cómo las máquinas de una federación autentican sus llamadas entre sí
+sidebar:
+  order: 25
+---
+
+Toda llamada a un daemon de Peppy (servicios sin procesar, acciones sin procesar e interfaces del daemon como `robot_leases:v1` y `robot_membership:v1`) se firma criptográficamente. El daemon aplica los [alcances del daemon](/es/advanced_guides/fleet/#scopes-and-raw-calls), las restricciones de llamadas sin procesar y los privilegios de la CLI contra la **firma verificada**, sin confiar nunca en un ID de remitente no verificado. Un nodo no puede suplantar a `peppy-cli` ni a otro titular de una concesión.
+
+## Claves [#keys]
+
+Cada llamante firma las solicitudes al daemon con un par de claves Ed25519:
+
+| Llamante | Ciclo de vida de la clave |
+| --- | --- |
+| **Instancia de nodo** | Par de claves efímero nuevo en cada arranque, escrito en un archivo de clave por inicio especificado en la configuración de ejecución de la instancia y eliminado cuando ese proceso termina (los reinicios obtienen una nueva clave). |
+| **CLI (`peppy`)** | Par de claves persistente en `<data_root>/credentials/command_line.key`, creado en el primer arranque del daemon. |
+| **Daemon** | Par de claves efímero en memoria en cada arranque del daemon. |
+
+`credentials/` y sus archivos de clave son accesibles únicamente para el propietario (`0700` / `0600`).
+
+La firma se realiza automáticamente dentro de `peppylib` (Rust y Python), el código generado, la API de códec, los servidores MCP integrados y la CLI `peppy`. Los tópicos, las llamadas de nodo a nodo y las llamadas del daemon a los nodos **no** se firman.
+
+Cada firma viaja en el adjunto de la consulta de Honez y cubre: el espacio de nombres de la sesión, la expresión de clave (remitente + receptor), el tipo de llamada, la carga útil, la marca de tiempo y un nonce de un solo uso.
+
+## Qué rechaza el daemon [#what-the-daemon-refuses]
+
+El daemon verifica la firma antes de atender cualquier llamada (salvo las sondas de disponibilidad de servicios) y devuelve `rejected` si:
+
+- La llamada no está firmada (por ejemplo, un nodo compilado con una versión anterior de Peppy: vuelva a compilarlo).
+- La firma no coincide con la clave del remitente declarado (suplantación de `peppy-cli` o de otra instancia).
+- El remitente declarado no tiene ninguna clave activa registrada en el daemon (proceso detenido).
+- La marca de tiempo difiere del reloj del sistema del daemon en más de **30 segundos**.
+- El nonce ya se vio en los últimos 30 segundos (ataque de repetición).
+- Una llamada entre máquinas carece de una cadena de certificados de máquina válida (consulte [Máquinas de una federación](#machines-of-a-federation)).
+
+En el caso de los objetivos de acción en el daemon, solo el **remitente original del objetivo** puede cancelar un objetivo, lo que impide que otro proceso que observe un `goal_id` en la red cancele el objetivo `lease` de otra entidad.
+
+## Límites [#limits]
+
+- **Nodos de proceso del mismo usuario**: Los nodos nativos (no contenerizados) se ejecutan como el mismo usuario Unix que el daemon y la CLI, por lo que los permisos del sistema operativo por sí solos no impiden que un nodo nativo lea otros archivos de clave locales. Los [nodos en contenedor](/es/advanced_guides/containers/#what-a-container-node-sees-of-the-data-root) no pueden ver el directorio raíz de datos de Peppy y solo ven su propio archivo de clave.
+- **Las respuestas no están firmadas**: Las respuestas del daemon no se firman; un atacante en la red podría falsificar respuestas.
+- **Las concesiones siguen siendo cooperativas**: Los nodos controladores de robots no verifican las concesiones por sí mismos; las firmas controlan quién puede hablar con el daemon, no quién puede hablar directamente con un nodo de robot.
+
+## Máquinas de una federación [#machines-of-a-federation]
+
+Entre máquinas de una [federación](/es/advanced_guides/federation/), cada daemon demuestra su identidad mediante un **certificado de máquina** X.509:
+
+- **Máquinas inscritas en la plataforma**: usan automáticamente `conf/peer/peer.crt` + `chain.crt` + `peer.key`, verificados contra la CA del proyecto (`ca.crt`).
+- **Federaciones autogestionadas** (router operado por el operador): configure [`machine_certificate`](/es/advanced_guides/daemon_config/#machine_certificate-the-certificate-of-the-machine) con un certificado cuyo Common Name coincida con el nombre del nodo central.
+
+**Cómo funciona la cadena de confianza:**
+
+1. Al arrancar, cada daemon firma una **declaración de arranque** (espacio de nombres, nodo central, ID de arranque, clave pública de arranque efímera) usando la clave de su certificado de máquina.
+2. Con esa clave de arranque, el daemon firma un **respaldo** para su clave de CLI y para cada clave de instancia que inicia.
+3. Las llamadas entre máquinas adjuntan la cadena de certificados, la declaración de arranque y el respaldo. El daemon receptor valida la cadena contra su CA y comprueba que el espacio de nombres, el nodo central y el ID de instancia coincidan con la llamada.
+
+Reglas importantes:
+- Los daemons sin certificado de máquina rechazan todas las llamadas entre máquinas (y sus llamadas son rechazadas por los pares).
+- Un coordinador de lanzamiento solo acepta la llamada de una instancia remota como perteneciente a esa instancia si el lanzamiento realmente la ubicó en esa máquina.
+- Los certificados de la plataforma identifican a un par de proyecto y no a un nombre de nodo central específico, y los pares eliminados siguen siendo de confianza hasta que caduque su certificado.
+- Las máquinas federadas deben mantener sus relojes de pared sincronizados con una diferencia máxima de **30 segundos**.

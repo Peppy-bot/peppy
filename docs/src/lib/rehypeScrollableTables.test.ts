@@ -61,8 +61,15 @@ test('a table inside an MDX component is wrapped too', () => {
 });
 
 test('table region labels localize based on file path locale', () => {
-	const tree: Root = { type: 'root', children: [table('Page', 'Adresse')] };
-	rehypeScrollableTables()(tree, { path: '/docs/src/content/docs/fr/quickstart.mdx' });
-	const wrapper = tree.children[0] as Element;
-	assert.equal(wrapper.properties.ariaLabel, 'Tableau : Page, Adresse');
+	const frTree: Root = { type: 'root', children: [table('Page', 'Adresse')] };
+	rehypeScrollableTables()(frTree, { path: '/docs/src/content/docs/fr/quickstart.mdx' });
+	assert.equal((frTree.children[0] as Element).properties.ariaLabel, 'Tableau : Page, Adresse');
+
+	const esTree: Root = { type: 'root', children: [table('Página', 'Dirección')] };
+	rehypeScrollableTables()(esTree, { path: '/docs/src/content/docs/es/quickstart.mdx' });
+	assert.equal((esTree.children[0] as Element).properties.ariaLabel, 'Tabla: Página, Dirección');
+
+	const koTree: Root = { type: 'root', children: [table('페이지', '주소')] };
+	rehypeScrollableTables()(koTree, { path: '/docs/src/content/docs/ko/quickstart.mdx' });
+	assert.equal((koTree.children[0] as Element).properties.ariaLabel, '표: 페이지, 주소');
 });

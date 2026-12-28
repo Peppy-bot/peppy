@@ -1,0 +1,826 @@
+---
+title: Contenedores
+description: Haga que sus nodos sean verdaderamente portables
+sidebar:
+  order: 8
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Los contenedores empaquetan un nodo y todas sus dependencias en una única imagen autocontenida.
+Un nodo contenerizado se ejecuta de manera idéntica independientemente de lo que esté instalado en el host: se acabaron los problemas de «en mi máquina funciona».
+
+Use contenedores cuando necesite:
+- **Portabilidad**: enviar un nodo a otra máquina sin preocuparse por las dependencias del sistema.
+- **Reproducibilidad**: garantizar exactamente el mismo entorno de ejecución cada vez.
+- **Aislamiento**: evitar conflictos entre nodos que necesitan distintas versiones de la misma biblioteca.
+
+Peppy utiliza [Apptainer](https://apptainer.org/) como su entorno de ejecución de contenedores.
+En macOS, Apptainer se ejecuta de forma transparente dentro de una máquina virtual [Lima](https://lima-vm.io/); no se necesita ninguna configuración adicional.
+
+## Configuración inicial (Linux) [#setup-linux]
+
+En Linux, los nodos en contenedor requieren tres paquetes de la distribución y espacios de nombres de usuario sin privilegios (que pueden necesitar un perfil de AppArmor). El instalador de Peppy configura esto automáticamente en hosts y dentro de contenedores Docker/Podman. Si lo omitió o instaló manualmente, ejecute:
+
+```sh
+peppy container setup
+```
+
+Ejecutar `setup` (mediante `sudo` para usuarios no root, o directamente como root) realiza dos tareas:
+
+1. **Paquetes del sistema:** Actualiza las listas de paquetes (`apt-get update`, por lo que funciona incluso en imágenes mínimas de contenedor) e instala los paquetes que falten de la tabla siguiente. `fuse2fs` se instala en último lugar en su propio paso; si la distribución no dispone de él, `setup` registra una advertencia, completa el resto de correcciones y sale con código `0`.
+2. **Perfil de AppArmor** (en sistemas que restringen los espacios de nombres de usuario sin privilegios): Instala y carga un perfil que permite a los binarios `apptainer` y `starter` incluidos con Peppy crear espacios de nombres de usuario (o recarga un perfil existente descargado).
+
+En una terminal interactiva, `setup` pregunta antes de realizar cambios. Responder `n` imprime los comandos en su lugar y sale con `1` si quedan correcciones obligatorias pendientes (o `0` si solo falta `fuse2fs`).
+
+Peppy incluye el propio Apptainer, que invoca estas tres herramientas del host:
+
+| Programa | Paquete | Qué lo usa | Impacto si falta |
+|---------|---------|--------------|-------------------|
+| `newuidmap` | `uidmap` | Compilaciones fakeroot sin root | Las compilaciones de contenedor sin root fallan (no es necesario cuando se ejecuta como root). |
+| `mksquashfs` | `squashfs-tools` | Empaquetado de imágenes de contenedor | Todas las compilaciones de contenedor fallan. |
+| `fuse2fs` | `fuse2fs` | Montaje de imágenes EXT3 | Imprime una advertencia inofensiva al iniciar el contenedor (`fuse2fs not found, will not be able to mount EXT3 filesystems`). Peppy compila imágenes squashfs, por lo que todo sigue funcionando. |
+
+Una imagen mínima `ubuntu:24.04` o `debian:trixie` no incluye ninguno de estos tres paquetes.
+
+Para comprobar los requisitos previos sin modificar el sistema:
+
+```sh
+peppy container status
+```
+
+`status` sale con `0` cuando pasan todas las comprobaciones obligatorias (la ausencia de `fuse2fs` imprime `WARNING` y aun así sale con `0`; `newuidmap` muestra `not required` para root) y con `1` si falla un requisito obligatorio. Pase `--packages` (`peppy container status --packages`) para comprobar únicamente los paquetes de la distribución e imprimir el comando de instalación de los que falten.
+
+**Comprobaciones al arrancar el daemon:**
+
+- **Perfil de AppArmor ausente** (donde sea obligatorio): El daemon rehúsa arrancar e imprime los comandos exactos de reparación.
+- **Ausencia de `newuidmap` o `mksquashfs`**: El daemon arranca con una advertencia para que los nodos de proceso y las imágenes ya compiladas sigan ejecutándose. Las compilaciones de contenedor fallan antes de lanzar Apptainer mostrando el comando de instalación, y detectan los paquetes recién instalados sin necesidad de reiniciar el daemon.
+- **Ausencia de `fuse2fs`**: El daemon arranca con normalidad.
+
+**Comprobación de espacios de nombres de usuario:** `status` prueba `unshare --user /bin/true` como el usuario de compilación (el llamante de `sudo` si se invocó mediante `sudo`) e informa:
+
+| Salida | Significado |
+|--------|---------|
+| `OK` | El kernel permite espacios de nombres de usuario sin privilegios. |
+| `FAILED (<unshare error>)` | El kernel bloquea los espacios de nombres de usuario (p. ej., mediante sysctl o un perfil seccomp de Docker). `setup` no puede solucionar esto; `status` sale con `1`, mientras que `setup` corrige los demás puntos, emite una advertencia y sale con `0`. |
+| `not required` | El usuario de compilación es root (no se necesita espacio de nombres de usuario para compilar). |
+| `not tested (<reason>)` | No se pudo probar mediante `unshare` (p. ej., `unshare` no disponible o AppArmor bloquea `unshare` cuando `apparmor.service` está detenido; Apptainer usa su propio perfil instalado en su lugar). |
+
+`status` también imprime una línea `Node images` indicando `mounted` o `unpacked at each start` (no es un fallo; consulte [Imágenes de nodos en overlayfs](#node-images-on-overlayfs)).
+
+:::note
+En macOS no se necesita configuración alguna; los contenedores se ejecutan dentro de una máquina virtual Lima que gestiona los permisos de forma transparente.
+:::
+
+### Archivos del host en un contenedor [#host-files-in-a-container]
+
+El archivo `apptainer.conf` de Peppy enlaza `/etc/localtime` y `/etc/hosts` desde el host para que los contenedores compartan la zona horaria y los nombres de host del equipo anfitrión. Si un host carece de alguno de esos archivos (por ejemplo, una imagen Docker mínima de Ubuntu sin `tzdata`), Peppy omite ese enlace y recurre a lo que haya dentro de la imagen del contenedor.
+
+### Imágenes de nodos en overlayfs [#node-images-on-overlayfs]
+
+Normalmente Apptainer monta la imagen `.sif` de un contenedor directamente mediante FUSE. Sin embargo, cuando se cumplen **ambas** condiciones siguientes, Peppy pasa automáticamente `--unsquash` para descomprimir la imagen en disco antes de iniciar el nodo:
+
+1. El daemon se ejecuta como un **usuario sin privilegios de root**.
+2. Cualquier directorio escribible visible para el nodo reside sobre **overlayfs** (`/tmp`, `/var/tmp`, `$HOME`, el directorio raíz de datos o un origen de `mount_paths`). Este es el comportamiento predeterminado dentro de contenedores Docker o Podman.
+
+**Por qué:** Un montaje FUSE sin privilegios de root se ejecuta dentro de un espacio de nombres de un solo usuario, mientras que overlayfs realiza operaciones de archivo con las credenciales del usuario montador; copiar datos desde la imagen FUSE hacia overlayfs provoca `Bad address (os error 14)`. Descomprimir la imagen evita FUSE por completo.
+
+**Contrapartidas de la descompresión:**
+- El arranque tarda ligeramente más (~1 s para una imagen de 400 MB mediante `unsquashfs`).
+- Utiliza temporalmente espacio en disco bajo `<data_root>/tmp/container_scratch` equivalente al tamaño descomprimido de la imagen (se limpia al salir el nodo, antes de los reinicios y al arrancar el daemon).
+
+`peppy container status` informa `Node images: mounted` o `unpacked at each start (<directories> are on overlayfs)` (pase `sudo PEPPY_HOME=<dir> peppy container status` si usa un `PEPPY_HOME` personalizado con `sudo`). Para habilitar montajes directos dentro de Docker, monte volúmenes o tmpfs sobre esas rutas (por ejemplo, `--tmpfs /tmp:exec --tmpfs /var/tmp:exec` más un volumen para el directorio personal) o ejecute el daemon como root.
+
+### Ejecutar el daemon como root [#running-the-daemon-as-root]
+
+Un daemon ejecutado realmente como root (no root dentro de un contenedor rootless) permite al kernel de Linux montar imágenes `.sif` directamente sin espacio de nombres de usuario, siempre que el kernel admita la compresión de la imagen.
+
+Peppy comprime las imágenes `.sif` con **zstd**, que algunos kernels (incluidos WSL2 / Docker Desktop y NVIDIA Jetson) no pueden montar directamente. Antes de iniciar un contenedor como root, Peppy inspecciona `/proc/config.gz` o `/boot/config-<release>` en busca de `CONFIG_SQUASHFS_ZSTD=y`:
+
+- **Compatible**: Se ejecuta sin espacio de nombres de usuario (conservando todas las capacidades de root, como prioridad en tiempo real).
+- **Incompatible**: Peppy pasa automáticamente `--userns` para recurrir al montaje FUSE con espacio de nombres de usuario. En esta alternativa, el nodo pierde las capacidades reales de root, y la instalación de Peppy, el directorio de trabajo del nodo y las fuentes de montaje deben ser transitables para root dentro del espacio de nombres (no ocultas bajo el directorio personal privado de otro usuario). Para conservar las capacidades reales de root en esos kernels, compile con gzip en su lugar mediante `apptainer_build_extra_args: ["--mksquashfs-args", "-comp gzip"]` ([Argumentos adicionales de ejecución](#extra-runtime-arguments)).
+
+:::note
+Si no se puede leer la configuración del kernel y un daemon como root falla con `kernel reported a bad superblock for squashfs image partition`, establezca `APPTAINER_USERNS=1` en el entorno del daemon.
+:::
+
+## Inicializar un nodo en contenedor [#initializing-a-container-node]
+
+Pase la opción `--container` a `peppy node init`:
+
+<Tabs>
+  <TabItem label="Python">
+    ```sh
+    peppy node init --toolchain uv --container my_node "A node that runs in an Apptainer container."
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```sh
+    peppy node init --toolchain cargo --container my_node "A node that runs in an Apptainer container."
+    ```
+  </TabItem>
+</Tabs>
+
+Esto genera la misma estructura de proyecto que un nodo convencional, además de un archivo `apptainer.def` que describe cómo se construye la imagen del contenedor.
+
+## La configuración de `peppy.json5` [#the-peppyjson5-configuration]
+
+Un nodo en contenedor incluye un bloque `container` dentro de su sección `execution` en lugar de los campos habituales `build_cmd` y `run_cmd`. Ambos son mutuamente excluyentes: un nodo es o bien un nodo en contenedor o bien un nodo de proceso, nunca ambos.
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs in an Apptainer container."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        container: {
+          def_file: "apptainer.def",
+        },
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs in an Apptainer container."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        container: {
+          def_file: "apptainer.def",
+        },
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+El campo `def_file` apunta al archivo de definición de Apptainer de forma relativa a la raíz del nodo. Puede renombrarlo o reubicarlo siempre que `def_file` coincida.
+
+Compare esto con un nodo de proceso estándar, que define `build_cmd` y `run_cmd` en su lugar:
+
+<Tabs>
+  <TabItem label="Python">
+    ```json5 title="peppy.json5 (process node)"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs as a process on its machine."],
+      },
+      interfaces: {},
+      execution: {
+        language: "python",
+        build_cmd: ["uv", "sync", "--no-editable"],
+        run_cmd: ["./.venv/bin/python", "-m", "my_node"]
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```json5 title="peppy.json5 (process node)"
+    {
+      peppy_schema: "node/v1",
+      manifest: {
+        name: "my_node",
+        tag: "v1",
+        description: ["A node that runs as a process on its machine."],
+      },
+      interfaces: {},
+      execution: {
+        language: "rust",
+        build_cmd: ["cargo", "build", "--release"],
+        run_cmd: ["./target/release/my_node"]
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+Los nodos en contenedor no necesitan `build_cmd` ni `run_cmd`; el archivo de definición se encarga tanto de compilar como de ejecutar el nodo.
+
+## El archivo `apptainer.def` [#the-apptainerdef-file]
+
+El archivo de definición generado es un [archivo de definición de Apptainer](https://apptainer.org/docs/user/latest/definition_files.html) estándar.
+
+Las imágenes base públicas de Peppy se descargan de forma anónima desde `ghcr.io/peppy-bot`.
+Si una definición personalizada nombra `peppybot/<image>` o `docker.io/peppybot/<image>`, edite su línea `From:` para usar `ghcr.io/peppy-bot/<image>` con la misma etiqueta.
+Para fijar un resumen (digest), consulte el digest de esa etiqueta en GHCR con `docker buildx imagetools inspect ghcr.io/peppy-bot/<image>:<tag>`.
+Peppy utiliza el registro que usted especifique y nunca reescribe una referencia ni reintenta una descarga fallida de GHCR contra Docker Hub.
+
+Esto es lo que genera `peppy node init --container`:
+
+<Tabs>
+  <TabItem label="Python">
+    ```apptainer title="apptainer.def"
+    Bootstrap: docker
+    From: ghcr.io/peppy-bot/python-uv-base:latest
+
+    %labels
+        Name my_node
+        Version v1
+
+    %environment
+        export PATH="/opt/my_node/.venv/bin:$PATH"
+
+    %files
+        . /opt/my_node
+
+    %post
+        set -eux
+        export DEBIAN_FRONTEND=noninteractive
+
+        export UV_PYTHON_INSTALL_DIR=/opt/uv-python
+
+        cd /opt/my_node
+        uv python install
+        uv sync --no-editable
+
+    %runscript
+        cd /opt/my_node
+        exec ./.venv/bin/python -m my_node
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```apptainer title="apptainer.def"
+    Bootstrap: docker
+    From: ghcr.io/peppy-bot/rust-cargo-base:latest
+
+    %labels
+        Name my_node
+        Version v1
+
+    %files
+        . /opt/my_node
+
+    %post
+        set -eux
+
+        cd /opt/my_node
+        cargo build --release
+
+    %runscript
+        cd /opt/my_node
+        exec ./target/release/my_node
+    ```
+  </TabItem>
+</Tabs>
+
+Cada sección cumple una función específica:
+
+| Sección | Propósito |
+|---------|---------|
+| `Bootstrap` / `From` | Imagen base desde la que se construye (Ubuntu 24.04 de forma predeterminada) |
+| `%labels` | Metadatos incrustados en la imagen |
+| `%environment` | Variables de entorno definidas al ejecutarse el contenedor |
+| `%files` | Copia el código fuente del nodo en la imagen bajo `/opt/<node_name>` |
+| `%post` | Pasos de compilación: instalar paquetes del sistema, cadenas de herramientas y compilar el nodo |
+| `%runscript` | Punto de entrada ejecutado al arrancar el contenedor |
+
+:::note
+La sección `%files` copia todo el directorio del nodo dentro del contenedor. Peppy copia automáticamente (en lugar de enlazar simbólicamente) las bibliotecas internas como `peppylib` para que estén completamente disponibles dentro de la imagen.
+:::
+
+:::caution
+Mantenga todo lo que produzca la compilación fuera del directorio personal del usuario del contenedor. En tiempo de ejecución, Apptainer monta el directorio personal del usuario que ejecuta el daemon sobre el propio directorio personal de la imagen, de modo que cualquier archivo dejado ahí durante la compilación queda oculto. Para eso sirve `UV_PYTHON_INSTALL_DIR` más arriba: uv instala los intérpretes gestionados bajo `$HOME`, así que sin esa variable el intérprete cae en `/root` y un daemon ejecutado como root lo oculta, provocando que el nodo falle al arrancar con `./.venv/bin/python: not found`.
+:::
+
+## Añadir un nodo en contenedor [#adding-a-container-node]
+
+Añadir un nodo en contenedor funciona igual que con un nodo normal: primero se prepara y luego se compila.
+
+```sh
+peppy node add ./my_node
+peppy node build my_node:v1
+```
+
+También puede combinar ambos pasos con `peppy node add ./my_node --build` (abreviatura `-b`). Si acaba de editar `peppy.json5`, añada también `--sync`/`-s`, por ejemplo `peppy node add ./my_node -sb` para sincronizar, añadir y compilar de una sola vez.
+
+Internamente, Peppy ejecuta `apptainer build` durante la fase de compilación para producir un archivo `.sif` (Singularity Image Format).
+Esto sustituye al paso `build_cmd` que usan los nodos de proceso; toda la compilación ocurre dentro del contenedor según la sección `%post` del archivo de definición.
+
+El archivo `.sif` resultante se guarda en `~/.peppy/built_nodes/<name>_<tag>/`, nombrado con la huella digital de las fuentes preparadas (consulte [Caché de compilación](#build-caching)), y queda listo para iniciarse.
+
+:::note
+Las compilaciones de contenedores pueden tardar más que las compilaciones normales porque instalan paquetes del sistema y cadenas de herramientas desde cero.
+:::
+
+## Iniciar un nodo en contenedor [#starting-a-container-node]
+
+Iniciar un nodo en contenedor también usa el mismo comando:
+
+```sh
+peppy node run my_node:v1
+```
+
+Peppy ejecuta la imagen `.sif` con `apptainer run` y un entorno limpio: el entorno propio del daemon no se hereda. El entorno de la instancia (las variables de proxy del [entorno de ejecución](/es/guides/launch_files/#the-runtime-environment), los valores de su [`env_from_launch`](/es/guides/launch_files/#env_from_launch-optional) y sus [`env_vars`](/es/guides/launch_files/#env_vars-optional) declaradas, salvo `HOME`, que se descarta) y `PEPPY_RUNTIME_CONFIG` se pasan explícitamente, y la sección `%environment` de la imagen se aplica con normalidad. Ninguna variable `APPTAINERENV_` del entorno propio del daemon llega a ningún contenedor. Cada variable llega a Apptainer como una variable `APPTAINERENV_`, nunca en una línea de comandos: en Linux en el entorno del proceso de Apptainer, y en macOS a través de la entrada estándar del comando dentro de la máquina virtual Lima, cuyo shell exporta cada una antes de iniciar Apptainer.
+
+El contenedor ejecuta la sección `%runscript`, que lanza el binario compilado (Rust) o el punto de entrada del módulo de Python.
+
+## Qué ve un nodo en contenedor del directorio raíz de datos [#what-a-container-node-sees-of-the-data-root]
+
+El directorio raíz de datos de Peppy (`~/.peppy`, o `PEPPY_HOME`) guarda las claves con las que los clientes del daemon firman sus llamadas hacia él y el certificado de máquina (consulte [Los remitentes de las llamadas a un daemon](/es/advanced_guides/call_senders/)). Un nodo en contenedor no lo ve: el daemon monta un directorio vacío sobre el directorio raíz de datos, y sobre ese directorio el contenedor ve su propio directorio de trabajo, su propia configuración de ejecución y su propio archivo de clave, y nada más del directorio raíz de datos. Apptainer enlaza el directorio personal del usuario dentro del contenedor, por lo que un nodo conserva allí sus cachés y demás archivos.
+
+## Montar directorios del host [#mounting-host-directories]
+
+De forma predeterminada, un contenedor está aislado del sistema de archivos del host. Use `mount_paths` para montar directorios del host mediante montaje bind dentro del contenedor en ejecución, lo que resulta útil para compartir conjuntos de datos, conservar salidas o exponer archivos de dispositivos.
+
+Añada una matriz `mount_paths` al bloque `container` dentro de `execution` en `peppy.json5`:
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "my_node",
+    tag: "v1",
+    description: ["A node that runs in an Apptainer container."],
+  },
+  interfaces: {},
+  execution: {
+    language: "python",
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "/data/models:/opt/models:ro",
+        "/tmp/my_node_output:/output:rw"
+      ]
+    },
+  }
+}
+```
+
+Cada entrada sigue el formato `host_path:container_path[:options]`:
+
+| Formato | Ejemplo | Comportamiento |
+|--------|---------|-----------|
+| `host_path` | `"/data/models"` | Se monta en la misma ruta dentro del contenedor |
+| `host_path:container_path` | `"/data/models:/opt/models"` | Se monta en una ruta diferente dentro del contenedor |
+| `host_path:container_path:options` | `"/data/models:/opt/models:ro"` | Se monta con opciones explícitas (`ro` para solo lectura, `rw` para lectura y escritura) |
+
+`host_path` puede empezar con `~`, que se expande al directorio personal del usuario que ejecuta el daemon **en la máquina donde se ejecuta la instancia**. En un lanzamiento federado, cada máquina expande `~` según su propio directorio personal, de modo que un único manifiesto funciona en máquinas con nombres de usuario distintos (`"~/.cache/my_node:/cache:rw"`). La forma `~user` no está admitida y se rechaza mientras se valida el lanzamiento, antes de reemplazar ningún stack. Solo se expande el lado del host: un `~` en `container_path` se pasa al contenedor literalmente.
+
+Un origen bajo `/dev` sin reasignación (sin destino, o con destino igual al origen) se deja pasar tal cual en lugar de enlazarse: los dispositivos del host llegan al contenedor a través del montaje de dispositivos de Apptainer, y solo un enlace de dispositivo reasignado emite un `--bind` explícito.
+
+Un origen de montaje inexistente se crea en el host como directorio antes de que el contenedor arranque, y una advertencia nombra cada ruta creada automáticamente, de modo que un error tipográfico en el montaje de un archivo aparece como un directorio vacío creado inesperadamente. Los orígenes bajo los árboles de ejecución del host (`/dev`, `/proc`, `/run`, `/sys`) se utilizan tal cual y nunca se crean.
+
+:::note
+Una ruta de montaje que contenga `:` o `,`, ya sea en el lado del host o en el del contenedor, se rechaza: la especificación `src:dest:opts` de Apptainer interpreta ambos caracteres como separadores y no ofrece ninguna forma de escaparlos, por lo que una ruta así no puede expresarse. Una ruta producida mediante sustitución `${parameters:...}` se comprueba del mismo modo una vez resuelto el parámetro.
+:::
+
+:::note
+Un montaje cuyo origen sea el directorio raíz de datos de Peppy, una ruta dentro de él o un directorio que lo contenga, como `~` con el directorio raíz de datos predeterminado `~/.peppy`, se rechaza cuando el lanzamiento prepara los montajes de la máquina y cuando la instancia arranca, con un mensaje que nombra el montaje: un nodo en contenedor no ve el directorio raíz de datos.
+:::
+
+:::note
+Los directorios del sistema de nivel superior como `/`, `/tmp`, `/var`, `/etc`, `/dev`, `/usr`, `/home`, `/opt`, `/bin` y `/sbin` no pueden usarse como orígenes de montaje, y en macOS tampoco sus equivalentes `/private/*` (`/private/tmp`, `/private/var`, `/private/etc`). Los subdirectorios de estas rutas sí están permitidos; por ejemplo, `/tmp/my_app_data` está permitido, pero `/tmp` no.
+:::
+
+:::note
+En macOS, Peppy configura automáticamente la máquina virtual Lima para hacer accesibles las rutas montadas dentro del sistema invitado, incluidas rutas fuera de su directorio personal. Los orígenes bajo los árboles de ejecución del host (`/dev`, `/proc`, `/run`, `/sys`) son la excepción: un dispositivo conectado al Mac no puede reenviarse al sistema Linux invitado, por lo que ese montaje se rechaza con un error que nombra la ruta; ejecute ese nodo en un daemon de Linux en su lugar.
+
+Registrar una ruta nueva en la máquina virtual la reinicia, lo que detiene todos los nodos en contenedor que estén ejecutándose en esa máquina. `peppy stack launch` prepara las rutas de montaje de una máquina antes de iniciar nada, de modo que un lanzamiento nunca paga ese coste en nodos detenidos: el reinicio, cuando es necesario, ocurre antes de que haya nada en ejecución. En cambio, un `peppy node run` que introduzca una ruta nueva mientras ya haya nodos en contenedor en ejecución se rechaza, nombrando las instancias que habría detenido: deténgalas primero o láncelas juntas.
+:::
+
+### Usar parámetros en rutas de montaje [#using-parameters-in-mount-paths]
+
+Las rutas de montaje pueden hacer referencia a [parámetros](/es/guides/parameters/) en tiempo de ejecución mediante la sintaxis `${parameters:<path>}`. Esto permite que cada instancia del nodo monte una ruta del host diferente según su configuración.
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "uvc_camera",
+    tag: "v1",
+    description: ["The driver of a UVC camera, in an Apptainer container. It needs a UVC camera at the device path that its parameter gives."],
+  },
+  interfaces: {},
+  execution: {
+    language: "rust",
+    parameters: {
+      device_path: "string",
+    },
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "${parameters:device_path}:/dev/video0:rw"
+      ]
+    },
+  },
+}
+```
+
+Cuando el nodo se ejecuta, `${parameters:device_path}` se sustituye por el valor real suministrado en la configuración de despliegue. Por ejemplo, si la instancia proporciona `device_path: "/dev/video2"`, el montaje bind resultante es `/dev/video2:/dev/video0:rw`.
+
+Para parámetros anidados, use notación de puntos:
+
+```json5 title="peppy.json5 (nested example)"
+{
+  // ...
+  execution: {
+    // ...
+    parameters: {
+      video: {
+        device_path: "string",
+        frame_rate: "u16",
+      },
+    },
+    container: {
+      def_file: "apptainer.def",
+      mount_paths: [
+        "${parameters:video.device_path}:/dev/video0:rw"
+      ]
+    },
+  },
+  // ...
+}
+```
+
+:::note
+Solo se pueden referenciar parámetros de tipo `"string"` en las rutas de montaje. Los parámetros numéricos o de tipo objeto se rechazan durante el análisis.
+:::
+
+:::note
+Un origen literal bloqueado (p. ej., `/tmp`) se rechaza durante el análisis. Un origen que contenga `${parameters:...}` se comprueba en tiempo de ejecución contra la ruta resuelta.
+:::
+
+## Caché de compilación [#build-caching]
+
+### Caché de artefactos de compilación [#build-artifact-cache]
+
+Cada `peppy node build`, incluidos los que ejecutan `peppy stack launch` y `peppy stack build` para cada despliegue, calcula la huella digital del árbol preparado del nodo antes de compilar: las fuentes del nodo, `peppy.json5`, el archivo de definición, el código generado de `.peppy/` y la copia interna de peppylib, combinados con la versión de peppy, la plataforma del artefacto y el tipo de artefacto. El artefacto se guarda bajo esa huella digital, y el archivo de un nodo en contenedor también nombra su plataforma (`linux-amd64` o `linux-arm64`):
+
+```
+~/.peppy/built_nodes/<name>_<tag>/<fingerprint>.linux-<arch>.sif   container node
+~/.peppy/built_nodes/<name>_<tag>/<fingerprint>.tar.zst            process node
+```
+
+Cuando la huella digital ya tiene un artefacto en disco, la compilación lo reutiliza en lugar de ejecutar `apptainer build` (o `build_cmd` en un nodo de proceso), y el registro de compilación incluye una única línea:
+
+```
+Reusing cached build of my_node:v1 (fingerprint 3f9a1c2e5d7b8a4f) at ~/.peppy/built_nodes/my_node_v1/3f9a1c2e5d7b8a4f.linux-amd64.sif
+```
+
+La caché es un árbol de directorios simple indexado por contenido, por lo que sobrevive a reinicios del daemon y del sistema, y un disco preparado en una máquina transporta sus nodos compilados a cualquier máquina que arranque desde él con la misma versión de peppy, sistema operativo y arquitectura. El archivo de un nodo de proceso también incrusta lo producido por la cadena de herramientas del host, que la huella digital no cubre, de modo que esas máquinas necesitan igualmente un entorno de compilación compatible. Cada identidad de nodo conserva un artefacto por plataforma: una compilación con huella digital diferente reemplaza la anterior de su plataforma. Un nodo suministrado por un [repositorio `oci`](/es/advanced_guides/repositories/#oci-repositories) se descarga en lugar de compilarse: su imagen se almacena como `~/.peppy/built_nodes/<name>_<tag>/<sha256 of the image>.linux-<arch>.sif`.
+
+Pase `--rebuild` a `peppy node build`, `peppy stack launch` o `peppy stack build` para compilar desde las fuentes preparadas incluso cuando exista un artefacto coincidente; el resultado lo reemplaza. Úselo cuando haya cambiado algo externo a la huella digital:
+
+- Una etiqueta flotante de imagen base (`From: ghcr.io/peppy-bot/rust-cargo-base:latest`) que ahora apunta a una imagen distinta. Fije la imagen con `@sha256:<digest>` en el archivo de definición para que los cambios en la imagen base formen parte de la huella digital.
+- Para un nodo de proceso, la cadena de herramientas del host o el entorno con el que se ejecuta `build_cmd`.
+
+`--rebuild` es independiente de `--force`, que cancela una compilación en curso del mismo nodo.
+
+### Cachés de compilación dentro de compilaciones de contenedores [#build-caches-inside-container-builds]
+
+Las compilaciones de contenedores Rust y Python reutilizan una caché compartida entre compilaciones, sin ninguna configuración por nodo. El daemon monta mediante bind `~/.peppy/cache/container_build` dentro de la compilación en `/peppy-cache` y apunta hacia allí la cadena de herramientas en `%post`.
+
+Una compilación de contenedor Rust obtiene:
+
+- El registro de crates.io en `cargo-home/`, mediante `CARGO_HOME`, de modo que las dependencias se descargan una sola vez en lugar de en cada compilación.
+- [sccache](https://github.com/mozilla/sccache) guarda en caché las invocaciones de rustc en `sccache-cache/<arch>/`, mediante `RUSTC_WRAPPER` y `SCCACHE_DIR`, para no recompilar los crates sin cambios. Cada arquitectura tiene su propio directorio, ya que la salida del compilador de una arquitectura no sirve para una compilación de otra. El ejecutable viene incluido dentro de `ghcr.io/peppy-bot/rust-cargo-base`, así que no es necesario instalar nada en el host ni en Linux ni en macOS; el envoltorio solo se activa para definiciones que parten de esa imagen.
+
+Una compilación de contenedor Python obtiene:
+
+- Los paquetes que uv descarga y compila en `uv-cache/`, mediante `UV_CACHE_DIR`, de modo que una recompilación instala desde la caché cada paquete ya descargado.
+- Los archivos de intérpretes que descarga `uv python install` en `uv-python/`, mediante `UV_PYTHON_CACHE_DIR`, de modo que cada versión de Python se descarga una sola vez.
+- `UV_LINK_MODE=copy`: uv copia los archivos de los paquetes que instala desde su caché hacia la imagen. La caché es un montaje bind donde uv no puede crear enlaces duros hacia la imagen, y copiar mantiene cada archivo de la imagen independiente de la caché del host.
+
+Ambos obtienen `PEPPY_DOWNLOAD_CACHE`, que apunta a `/peppy-cache/downloads`, un directorio para los archivos que descarga un bloque `%post`. Ninguna herramienta lo lee por sí sola: una definición que fije una descarga por su sha256 busca primero el archivo ahí bajo esa suma de verificación antes de descargarlo, y guarda allí lo descargado una vez que la suma de verificación coincide. Una recompilación accede entonces a la red solo para las fijaciones que aún no ha visto.
+
+Una definición comprueba `PEPPY_DOWNLOAD_CACHE`, no `/peppy-cache`: la variable solo se establece cuando la caché está montada por bind, mientras que `/peppy-cache` también existe como un directorio normal de la imagen base donde todo lo que se escriba acaba dentro de la imagen construida. Como el directorio es compartido, una definición verifica un archivo en caché contra su fijación antes de usarlo y guarda un archivo bajo un nombre temporal antes de renombrarlo, de modo que las compilaciones concurrentes nunca lean un archivo incompleto:
+
+```bash
+# fetch_pinned URL SHA256 DEST
+fetch_pinned() {
+    local cached="${PEPPY_DOWNLOAD_CACHE:-}/$2" part
+    if [ -n "${PEPPY_DOWNLOAD_CACHE:-}" ] && [ -f "$cached" ] \
+        && echo "$2  $cached" | sha256sum -c --status; then
+        cp "$cached" "$3"
+        return
+    fi
+    curl -fsSL --retry 3 --retry-all-errors -o "$3" "$1"
+    echo "$2  $3" | sha256sum -c -
+    [ -n "${PEPPY_DOWNLOAD_CACHE:-}" ] || return 0
+    part=$(mktemp "$PEPPY_DOWNLOAD_CACHE/.$2.XXXXXX") \
+        && cp "$3" "$part" && mv -f "$part" "$cached" \
+        || { rm -f "$part"; echo "warning: $1 not stored in the download cache"; }
+}
+```
+
+Ambos obtienen también `PEPPY_NODE_BUILD_CACHE`, que apunta a `/peppy-cache/nodes/<arch>/<name>_<tag>`: un directorio propio del nodo en compilación para la arquitectura de la compilación, que no utiliza la compilación de ningún otro nodo ni de otra arquitectura. Peppy nunca lo lee. Una definición guarda allí lo que pueda aprovechar en su siguiente compilación, como una parte de la imagen que solo reconstruye cuando cambian sus entradas, almacenada bajo un hash de dichas entradas. Una compilación del nodo puede comenzar mientras otra anterior todavía termina (por ejemplo, tras una compilación con `--force`), por lo que una definición guarda los archivos allí bajo un nombre temporal y luego los renombra, igual que con las descargas. Nada poda el directorio: una definición que guarda una entrada nueva elimina las entradas que ya no necesita.
+
+Una compilación sobre una imagen base de peppy también obtiene `PEPPY_APT_CACHE`, que apunta a `/peppy-cache/apt-cache/<arch>/<name>_<tag>`, la caché de paquetes apt del nodo. El `apt-get` de las imágenes base guarda allí los archivos de paquetes que descarga apt (consulte [La instantánea de Ubuntu de las imágenes base de peppy](#the-ubuntu-snapshot-of-the-peppy-base-images)), de modo que una compilación tras una fallida descarga únicamente los archivos de paquete que faltan. Una compilación exitosa elimina el directorio. Dos compilaciones del mismo nodo que usen el directorio simultáneamente se turnan: cada comando `apt-get` espera a que termine el comando de la otra compilación.
+
+:::caution
+El uso de caché requiere un directorio `/peppy-cache` en la imagen base: los montajes bind en tiempo de compilación no pueden crear su destino. Las imágenes base de peppy (`ghcr.io/peppy-bot/rust-cargo-base`, `ghcr.io/peppy-bot/python-uv-base`) lo incluyen, y el daemon activa la caché automáticamente cuando un archivo de definición parte de una de ellas. Cualquier otra imagen base debe crear el directorio por sí misma (`RUN mkdir
+/peppy-cache` en su Dockerfile) y el archivo de definición debe mencionar `/peppy-cache` para acogerse a ella. Una compilación Rust en esa situación obtiene caché de registro y descargas pero no sccache, que el daemon activa solo para definiciones que parten de `ghcr.io/peppy-bot/rust-cargo-base`. Una compilación Python obtiene las cachés de paquetes, intérpretes y descargas de uv.
+:::
+
+El almacenamiento en caché es de mejor esfuerzo y nunca hace fallar una compilación: cuando el directorio principal de la caché de una compilación (`cargo-home/` o `uv-cache/`) no está disponible, la compilación se ejecuta exactamente como lo haría sin caché, y cuando falta otra parte, la compilación se ejecuta sin esa parte solamente. Establezca `PEPPY_NO_CONTAINER_BUILD_CACHE=1` en el entorno del daemon para desactivar la caché por completo. El daemon también omite la caché en una compilación cuando el archivo de definición o `apptainer_build_extra_args` mencionan alguno de los marcadores del lenguaje de la compilación:
+
+| Lenguaje | Marcadores |
+|---|---|
+| Rust | `rustup` (instalarlo en `%post` es incompatible con la sobrescritura de `CARGO_HOME`), `CARGO_HOME`, `RUSTC_WRAPPER`, `SCCACHE_DIR`, `SCCACHE_SERVER_PORT` |
+| Python | `UV_CACHE_DIR`, `UV_PYTHON_CACHE_DIR`, `UV_LINK_MODE`, `--link-mode` (la opción de uv sobrescribe `UV_LINK_MODE`) |
+
+Una definición Python que instale rustup, por ejemplo para compilar una extensión Rust, conserva su caché de uv: la caché de Python no define ninguna variable de cargo.
+
+Después de cada compilación de contenedor Python que utilice la caché y termine con éxito, el daemon poda `uv-cache/` con `uv cache prune`, ejecutado con el uv de la imagen que acaba de construir. Cada compilación prepara de nuevo los proyectos locales del nodo (el propio nodo y `.peppy/libs/peppylib` con su extensión nativa), de modo que uv los compila de nuevo y conserva todas sus compilaciones anteriores, que ninguna compilación posterior usa. La poda elimina esas copias. También elimina todo archivo o directorio en la raíz de `uv-cache/` que no sea un directorio de caché de uv, y todo archivo en `archive-v0/` que ninguna entrada de caché referencie; los demás archivos dentro de los directorios de caché de uv permanecen. Una línea de la salida de compilación indica el resultado, por ejemplo `Container build cache: uv cache pruned: Removed 15 files (6.8MiB)`.
+
+Una poda fallida no hace fallar la compilación. Una compilación que falla o se cancela no realiza poda. Una compilación poda únicamente cuando ninguna otra compilación de contenedor Python está usando la caché; de lo contrario, una compilación posterior exitosa la podará. Una compilación Python que arranca mientras otra poda espera a que termine la poda, y una línea en la salida de compilación lo indica: `Container build cache: waiting for another build to prune the uv cache`.
+
+La poda ejecuta el primer `uv` del `PATH` de la imagen que no esté dentro de un entorno virtual de Python, ya que `%post` no ve el entorno virtual que un `%environment` coloca en `PATH`. No hay poda si la imagen no contiene un `uv` así, y el daemon detiene cualquier poda que supere los 30 segundos. Cuando Apptainer descomprime la imagen antes de la poda (consulte [Imágenes de nodos en overlayfs](#node-images-on-overlayfs)), la poda dispone de 10 minutos adicionales para el tiempo que toma la extracción. Además, uv elimina las entradas de un formato de caché distinto del suyo: los nodos cuyas imágenes tengan versiones de uv con formatos de caché distintos eliminan las entradas unos de otros.
+
+:::note
+La caché reside en `~/.peppy/cache/container_build` y puede eliminarse con seguridad en cualquier momento; la siguiente compilación la vuelve a crear. Cada directorio de `sccache-cache/` se poda a sí mismo hasta el límite de tamaño de sccache (10 GiB de forma predeterminada). `cargo-home/` crece con cada versión de dependencia compilada alguna vez, `uv-python/` con cada versión de Python instalada alguna vez, `downloads/` con cada fijación descargada alguna vez y `nodes/` con lo que guarden allí las definiciones; solo se recuperan eliminándolos. `uv-cache/` crece con cada versión de paquete instalada alguna vez. Al ser un directorio compartido y escribible, lo que escriba un `%post` ahí puede persistir en compilaciones posteriores en la misma máquina, con el mismo nivel de confianza con el que ya corre la propia compilación. En macOS, las compilaciones se ejecutan dentro de la máquina virtual Lima: el directorio de caché se monta por bind a través de ella y el entorno viaja con el comando del invitado, de modo que las compilaciones en contenedor se almacenan en caché igual que en Linux.
+:::
+
+### Espejo de PyPI para compilaciones de Python [#pypi-mirror-for-python-builds]
+
+Las compilaciones de Python descargan sus paquetes desde PyPI. Cuando PyPI resulte lento desde el host, configure `pypi_mirror` en la [configuración del daemon](/es/advanced_guides/daemon_config/#pypi_mirror-pypi-mirror-for-python-builds) con la URL base de paquetes de un espejo de PyPI y reinicie el daemon:
+
+```json5
+pypi_mirror: "https://pypi.tuna.tsinghua.edu.cn/packages/",
+```
+
+Antes de compilar un nodo Python, ya sea nodo en contenedor o nodo de proceso, el daemon lee cada `uv.lock` en la copia preparada del nodo. Recopila los archivos que el archivo de bloqueo fija por sha256 para paquetes procedentes de un registro, bajo una URL descendiente de `https://files.pythonhosted.org/packages/`. Consulta al espejo por cada uno de esos archivos mediante una solicitud `HEAD`, de 8 en 8, y sustituye la URL por la del espejo para cada archivo que el espejo tenga con el tamaño registrado en el archivo de bloqueo. Todos los demás archivos conservan su URL de PyPI, de modo que un archivo que el espejo aún no tenga sigue descargándose desde PyPI.
+
+Solo cambia la copia preparada: las fuentes del nodo permanecen intactas y la [caché de artefactos de compilación](#build-artifact-cache) indexa la compilación según el árbol preparado tal como estaba antes del cambio, por lo que una compilación encuentra el mismo artefacto con y sin espejo. La imagen o el archivo comprimido del nodo contiene el `uv.lock` reescrito.
+
+Un espejo que usted no controle sigue siendo seguro: uv verifica cada archivo que descarga contra el sha256 del archivo de bloqueo, y este proviene del repositorio del nodo. Un espejo puede ralentizar o hacer fallar una compilación, pero no puede alterar lo que esta instala. uv acepta el archivo de bloqueo reescrito con `uv sync`, `uv sync --locked` y `uv sync --frozen`, y la caché de uv sigue siendo válida cuando cambia o elimina el espejo. Los paquetes procedentes de otras fuentes (una URL directa, git, una ruta), los archivos de registro alojados en otro host (como los que sirve `download.pytorch.org`) y los archivos que no fija ningún archivo de bloqueo no usan el espejo. Entre los archivos no fijados en ningún archivo de bloqueo se encuentran los requisitos de compilación que instala uv para compilar el nodo y sus proyectos de `.peppy/libs` (como hatchling y setuptools), el intérprete de Python, los artefactos de lanzamientos de GitHub, los paquetes apt y las capas de imágenes base.
+
+La comprobación de presencia utiliza el proxy que nombren `ALL_PROXY`, `HTTPS_PROXY` o `HTTP_PROXY` en el entorno del daemon (HTTP o SOCKS), y omite los hosts de `NO_PROXY`, igual que uv.
+
+Cada compilación que usa el espejo muestra una línea por cada `uv.lock`, nombrando el archivo de bloqueo, ya que es posible que la compilación no lea todos los archivos de bloqueo del nodo (por ejemplo, el de un proyecto de pruebas):
+
+```
+PyPI mirror: pypi.tuna.tsinghua.edu.cn; uv.lock: 868 of 870 locked files from the mirror, 2 from files.pythonhosted.org
+```
+
+Una comprobación que tarde más de unos segundos también muestra cuántos archivos ha verificado. Cuando el espejo no responde, cuando no se puede leer o escribir un `uv.lock` o cuando no puede ejecutarse la comprobación, la compilación muestra una advertencia y descarga los archivos afectados desde PyPI. Un espejo que responde a la solicitud `HEAD` de un archivo pero luego falla al enviarlo hace que uv falle la compilación: vuelva a compilar o devuelva `pypi_mirror` a `null`.
+
+Una URL base de paquetes es la URL bajo la cual un espejo aloja los archivos de PyPI con la misma estructura de rutas que `https://files.pythonhosted.org/packages/`: la ruta de un archivo después de la URL base de paquetes es idéntica en ambos. No es la URL de índice del espejo, que termina en `/simple/`. Algunos espejos y sus URL base de paquetes:
+
+| Espejo | Ubicación | URL base de paquetes |
+|---|---|---|
+| OSSO | Países Bajos | `https://pypi.osso.nl/packages/` |
+| Yandex | Rusia | `https://mirror.yandex.ru/pypi/web/packages/` |
+| Tsinghua University (TUNA) | China | `https://pypi.tuna.tsinghua.edu.cn/packages/` |
+| USTC | China | `https://mirrors.ustc.edu.cn/pypi/packages/` |
+| Nanjing University | China | `https://mirror.nju.edu.cn/pypi/web/packages/` |
+| SJTU | China | `https://mirror.sjtu.edu.cn/pypi-packages/` |
+| Huawei Cloud | CDN | `https://repo.huaweicloud.com/repository/pypi/packages/` |
+
+Para comprobar que un espejo tiene un archivo, tome la URL del archivo de su `uv.lock`, sustituya `https://files.pythonhosted.org/packages/` por la URL base de paquetes del espejo y envíe una solicitud `HEAD` que siga redirecciones. El espejo dispone del archivo cuando la última respuesta es `200` con un `Content-Length` igual al `size` del archivo de bloqueo y no proviene de `files.pythonhosted.org`: algunos espejos redirigen todos los archivos hacia PyPI, en cuyo caso el daemon conserva la URL de PyPI:
+
+```sh
+curl -sIL https://pypi.tuna.tsinghua.edu.cn/packages/76/c6/c88e154df9c4e1a2a66ccf0005a88dfb2650c1dffb6f5ce603dfbd452ce3/idna-3.10-py3-none-any.whl
+```
+
+Un espejo puede llevar horas de retraso respecto a PyPI, y PyPI es rápido desde la mayoría de lugares, por lo que configure un espejo solo cuando PyPI sea lento desde el host.
+
+## Argumentos adicionales de ejecución [#extra-runtime-arguments]
+
+Puede pasar argumentos de línea de comandos adicionales directamente a Apptainer o Lima usando `apptainer_build_extra_args`, `apptainer_run_extra_args` y `lima_shell_extra_args` en el bloque `container` dentro de `execution`.
+
+```json5 title="peppy.json5"
+{
+  peppy_schema: "node/v1",
+  manifest: {
+    name: "my_node",
+    tag: "v1",
+    description: ["A node that runs in an Apptainer container."],
+  },
+  interfaces: {},
+  execution: {
+    language: "python",
+    container: {
+      def_file: "apptainer.def",
+      apptainer_build_extra_args: ["--no-setgroups"],
+      apptainer_run_extra_args: ["--no-setgroups"],
+    },
+  }
+}
+```
+
+| Campo                        | Propósito                                                              |
+|------------------------------|------------------------------------------------------------------------|
+| `apptainer_build_extra_args` | Opciones adicionales añadidas a `apptainer build` (p. ej., `["--no-setgroups"]`) |
+| `apptainer_run_extra_args`   | Opciones adicionales añadidas a `apptainer run` (p. ej., `["--no-setgroups"]`)   |
+| `lima_shell_extra_args`      | Opciones adicionales pasadas a `limactl shell` siempre que una compilación se ejecute en una máquina virtual Lima: toda compilación de contenedor en macOS y, en Linux, una compilación para otra arquitectura (`peppy node publish --platforms`, `peppy stack build --publish --platforms`), que corre en una máquina virtual emulada. Se ignora en una compilación nativa en Linux para la propia plataforma de esta máquina |
+
+Todos los campos son opcionales y adoptan de forma predeterminada una lista vacía si se omiten.
+
+Peppy comprime las imágenes compiladas con zstd nivel 3 (`--mksquashfs-args "-comp zstd -Xcompression-level 3"`), que es aproximadamente 10 veces más rápido que gzip con un tamaño similar. Como `apptainer_build_extra_args` se añade después de esa opción y Apptainer usa el último `--mksquashfs-args`, puede sobrescribir la compresión (por ejemplo, `["--mksquashfs-args", "-comp xz"]`).
+
+**GPU NVIDIA (`--nv`):** Pase `apptainer_run_extra_args: ["--nv"]` para enlazar las bibliotecas del controlador de GPU del host (CUDA, EGL, GLX, NVML) dentro del contenedor. En placas NVIDIA Jetson (L4T), Peppy combina automáticamente las bibliotecas compartidas adicionales listadas en `/etc/nvidia-container-runtime/host-files-for-container.d/*.csv` en la lista de bibliotecas de Apptainer antes de iniciar el nodo, de modo que el mismo manifiesto funciona tanto en GPU de escritorio como en Jetson.
+
+**Opciones de montaje no permitidas:** `apptainer_run_extra_args` rechaza opciones que exponen rutas del host o alteran montajes: `--bind` (`-B`), `--mount`, `--home` (`-H`), `--workdir` (`-W`), `--overlay` (`-o`), `--fusemount`, `--env-file` y `--no-mount` (incluso dentro de opciones cortas agrupadas como `-cB/data`). Los nodos en contenedor deben exponer rutas del host exclusivamente mediante `mount_paths`, que el daemon valida para que los contenedores no puedan montar el directorio raíz de datos de Peppy (donde viven las claves de cliente y los certificados de máquina). Si el valor de una opción empieza por `-`, adjúntelo con `=` (p. ej., `--hostname=-robot`).
+
+Todas las demás opciones se pasan literalmente; las opciones no válidas hacen fallar Apptainer o Lima en tiempo de compilación o de arranque.
+
+## Compatibilidad con macOS [#macos-support]
+
+En macOS, Apptainer no está disponible de forma nativa. Peppy incluye una máquina virtual [Lima](https://lima-vm.io/) que ejecuta Apptainer dentro de un sistema invitado Linux ligero.
+Esto se gestiona de forma transparente y no requiere instalación ni configuración adicional; los comandos `peppy node` funcionan igual en macOS y en Linux, con una excepción: se rechazan los orígenes de montaje bajo los árboles de ejecución del host (`/dev`, `/proc`, `/run`, `/sys`), ya que un dispositivo conectado al Mac no puede reenviarse al sistema Linux invitado. El invitado tiene la arquitectura del Mac, por lo que un nodo se ejecuta como un contenedor `linux/arm64` en un Mac con Apple Silicon. Una [publicación para otra arquitectura](/es/advanced_guides/publishing/#build-for-another-architecture) compila en una segunda máquina virtual que emula esa arquitectura con QEMU, tanto en macOS como en Linux.
+
+## Personalizar el archivo de definición [#customizing-the-definition-file]
+
+El archivo `apptainer.def` generado es un punto de partida. Puede modificarlo libremente para adaptarlo a sus necesidades. Entre las personalizaciones habituales se incluyen:
+
+### Añadir dependencias del sistema [#adding-system-dependencies]
+
+Añada paquetes a la sección `%post`:
+
+```apptainer
+%post
+    apt-get update
+    apt-get install -y --no-install-recommends \
+    libopencv-dev libudev-dev
+    rm -rf /var/lib/apt/lists/*
+```
+
+#### La instantánea de Ubuntu de las imágenes base de peppy [#the-ubuntu-snapshot-of-the-peppy-base-images]
+
+En las imágenes base oficiales de Peppy (`ghcr.io/peppy-bot/python-uv-base`, `ghcr.io/peppy-bot/rust-cargo-base`), `apt` instala paquetes de Ubuntu desde una instantánea con fecha fija en el [servicio de instantáneas de Ubuntu](https://snapshot.ubuntu.com) (capturada una hora antes de compilar la imagen base). Mientras el servicio de instantáneas sea accesible:
+
+- Las compilaciones repetidas sobre la misma imagen base instalan exactamente las mismas versiones de paquetes de Ubuntu.
+- Los paquetes de la imagen base nunca se actualizan de forma inesperada durante `apt-get install`.
+- Las actualizaciones de seguridad coinciden con la fecha de la instantánea; descargue una imagen base más reciente y pase `--rebuild` para avanzar la instantánea (consulte [Caché de artefactos de compilación](#build-artifact-cache)).
+
+Cada `apt-get update` de una compilación selecciona el único origen de los paquetes de Ubuntu y lo imprime. El origen es la instantánea cuando el servicio de instantáneas sirve el archivo release de cada suite. Si no, es el espejo habitual de Ubuntu (`archive.ubuntu.com` en `linux/amd64`, `ports.ubuntu.com` en `linux/arm64`), que contiene las versiones actuales del archivo. Esa actualización y cada `apt-get install` posterior leen únicamente el índice de paquetes del origen seleccionado, por lo que el índice de paquetes y los archivos de paquetes provienen de un mismo estado del archivo. Con la instantánea seleccionada, `apt` lee cada índice desde la instantánea y cada archivo de paquete primero desde el espejo habitual. Solo pide a la instantánea un archivo de paquete que el espejo habitual no sirva: el espejo habitual sirve los archivos de paquete de una instantánea para los paquetes que Ubuntu no ha actualizado desde entonces, de modo que únicamente los archivos de versiones reemplazadas por Ubuntu después de la instantánea provienen de ella. `apt` verifica cada archivo de paquete contra el tamaño y el hash que da el índice de la instantánea, por lo que la compilación instala las versiones de la instantánea sin importar qué host sirva cada archivo, a la velocidad del espejo habitual aunque el servicio de instantáneas sea lento. Cuando la red descarta las conexiones al espejo habitual, cada comando `apt-get` espera una vez el tiempo límite de conexión de `apt`, unos 30 segundos, y luego lee los archivos de paquete desde la instantánea. Una actualización que selecciona un origen distinto al de la actualización anterior descarga de nuevo todos los índices. Una receta que escriba su propio `/etc/apt/sources.list.d/ubuntu.sources` lee el origen que indique y la selección no cambia nada. La selección conoce el origen de los índices a partir de la imagen, por lo que debe conservar `/var/lib/apt/lists` en la imagen: un Dockerfile construido sobre una imagen base que coloque ese directorio en un montaje de caché puede entregar a `apt` los índices de otro origen.
+
+El `apt-get` de las imágenes base, `/usr/local/bin/apt-get`, ejecuta el `apt-get` de Ubuntu. Cuando una descarga de un comando falla por una causa que una nueva solicitud puede corregir (una conexión rechazada, un tiempo límite agotado, una respuesta HTTP 5xx, 408 o 429, un archivo que no coincide con el índice), vuelve a ejecutar el mismo comando tras una pausa de 5 a 30 segundos, hasta 8 ejecuciones. `apt` conserva los archivos que ya obtuvo, de modo que cada ejecución descarga solo los archivos faltantes. En una compilación de nodo los conserva en la [caché de compilación](#build-caches-inside-container-builds), por lo que una compilación posterior a una fallida también descarga solo los archivos faltantes. Una descarga que el archivo rechace con otra respuesta HTTP 4xx, como 404, y un comando que falle por otra causa, como un nombre de paquete inexistente, fallan de inmediato. Esto también se aplica al espejo habitual, donde un 404 puede deberse a un host que aún no ha alcanzado el estado del índice durante algunas horas después de que Ubuntu publique una actualización. Con la instantánea seleccionada, el `apt-get` de las imágenes base vuelve a ejecutar el comando cuando ni el espejo habitual ni la instantánea sirven un archivo de paquete, sea cual sea la respuesta: la instantánea contiene todos los archivos de paquete que nombra su índice. La salida de error de cada ejecución aparece después de su salida estándar en el registro de compilación. Llame a `apt-get` por su nombre en `apptainer.def`: `/usr/bin/apt-get` y `apt` se ejecutan sin reintentos.
+
+Escriba cada comando `apt-get` en su propia línea en `%post`. En un script con `set -e`, el shell no se detiene por un comando que falle antes del último `&&` de una línea, por lo que `apt-get update && apt-get install ...` omite la instalación si falla la actualización y la compilación continúa sin los paquetes.
+
+Inspeccione la marca de tiempo de la instantánea (`YYYYMMDDTHHMMSSZ` UTC) mediante la etiqueta `bot.peppy.apt-snapshot` de la imagen:
+
+```sh
+docker pull ghcr.io/peppy-bot/python-uv-base:latest
+docker inspect --format '{{ index .Config.Labels "bot.peppy.apt-snapshot" }}' ghcr.io/peppy-bot/python-uv-base:latest
+```
+
+Dentro de una compilación, `/etc/apt/peppy-ubuntu-mirrors.txt` indica el origen seleccionado, y el registro de compilación muestra la selección:
+
+```text
+apt_snapshot.sh: apt reads the Ubuntu snapshot https://snapshot.ubuntu.com/ubuntu/20261110T073833Z/, and package files from the regular Ubuntu mirror http://archive.ubuntu.com/ubuntu/ first
+```
+
+Los repositorios de terceros añadidos en `apptainer.def` (como PPA o repositorios de fabricantes) y las imágenes base ajenas a Peppy utilizan sus propios espejos configurados en lugar de la instantánea de Ubuntu.
+
+### Cambiar la imagen base [#changing-the-base-image]
+
+Cambie la línea `From` para usar una base diferente:
+
+```apptainer
+Bootstrap: docker
+From: nvidia/cuda:12.4.0-devel-ubuntu24.04
+```
+
+### Usar una imagen base precompilada para acelerar las compilaciones [#using-a-pre-built-base-image-for-faster-builds]
+
+Cada `peppy node add` ejecuta toda la sección `%post` desde cero, instalando paquetes del sistema, cadenas de herramientas y compilando dependencias cada vez. En nodos con dependencias pesadas esto puede resultar lento.
+
+Puede acelerarlo integrando esos pasos lentos en una imagen Docker personalizada y usándola como base. La primera compilación asume el coste una sola vez; cada `node add` posterior parte de la imagen en caché y solo vuelve a compilar el código de su aplicación.
+
+1. **Cree un `Dockerfile`** con las dependencias que necesita su nodo:
+
+   <Tabs>
+     <TabItem label="Python">
+       ```dockerfile title="Dockerfile"
+       FROM ubuntu:24.04
+
+       RUN set -eux \
+           && export DEBIAN_FRONTEND=noninteractive \
+           && apt-get update \
+           && apt-get install -y --no-install-recommends \
+               ca-certificates curl python3 python3-venv \
+           && rm -rf /var/lib/apt/lists/* \
+           && curl -LsSf https://astral.sh/uv/install.sh | sh
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```dockerfile title="Dockerfile"
+       FROM ubuntu:24.04
+
+       RUN set -eux \
+           && export DEBIAN_FRONTEND=noninteractive \
+           && apt-get update \
+           && apt-get install -y --no-install-recommends \
+               ca-certificates curl build-essential pkg-config \
+           && rm -rf /var/lib/apt/lists/* \
+           && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       ```
+     </TabItem>
+   </Tabs>
+
+2. **Compile y suba la imagen** a un registro al que pueda acceder su máquina de compilación:
+
+    ```sh
+    docker build -t my-registry/my_node-base:latest .
+    docker push my-registry/my_node-base:latest
+    ```
+
+3. **Apunte su `apptainer.def`** a la nueva imagen y elimine los pasos que ya están integrados:
+
+   <Tabs>
+     <TabItem label="Python">
+       ```apptainer title="apptainer.def"
+       Bootstrap: docker
+       From: my-registry/my_node-base:latest
+
+       %labels
+           Name my_node
+           Version v1
+
+       %environment
+           export PATH="/root/.local/bin:/opt/my_node/.venv/bin:$PATH"
+
+       %files
+           . /opt/my_node
+
+       %post
+           set -eux
+           cd /opt/my_node
+           uv sync --no-editable
+
+       %runscript
+           cd /opt/my_node
+           exec ./.venv/bin/python -m my_node
+       ```
+     </TabItem>
+     <TabItem label="Rust">
+       ```apptainer title="apptainer.def"
+       Bootstrap: docker
+       From: my-registry/my_node-base:latest
+
+       %labels
+           Name my_node
+           Version v1
+
+       %environment
+           export PATH="/root/.cargo/bin:$PATH"
+
+       %files
+           . /opt/my_node
+
+       %post
+           set -eux
+           cd /opt/my_node
+           cargo build --release
+
+       %runscript
+           cd /opt/my_node
+           exec ./target/release/my_node
+       ```
+     </TabItem>
+   </Tabs>
+
+Ahora `peppy node add` solo ejecuta los pasos de compilación propios de la aplicación; la instalación de paquetes y la configuración de la cadena de herramientas ya están en la imagen base.
+
+:::tip
+Si varios nodos comparten las mismas dependencias del sistema, una única imagen base puede servir para todos ellos. Actualice la imagen base cuando cambien las dependencias y etiquétela con una versión para que las compilaciones sigan siendo reproducibles.
+:::
+
+### Descargar desde un registro privado [#pulling-from-a-private-registry]
+
+En Linux, una compilación lee las credenciales del registro desde el mismo archivo que lee Apptainer: `$APPTAINER_AUTH_FILE` si está definido, de lo contrario `~/.apptainer/docker-config.json` (escrito por `apptainer registry login`) si existe, y si no `~/.docker/config.json` (escrito por `docker login`). Inicie sesión en el registro que aloja su imagen base con cualquiera de las dos herramientas antes de compilar.
+
+Peppy entrega a Apptainer una copia de ese archivo sin las entradas `https://index.docker.io/v1/access-token` y `https://index.docker.io/v1/refresh-token` que añade el inicio de sesión por navegador de Docker. Esas entradas contienen tokens de sesión propios de Docker, no contraseñas de registro, y de lo contrario Apptainer usaría una de ellas al azar en lugar de su credencial de Docker Hub. Peppy escribe la copia antes de cada compilación, de modo que un nuevo `docker login` se aplica en la siguiente compilación sin reiniciar el daemon. Si Peppy no puede leer o analizar el archivo, la compilación falla nombrando el archivo.
+
+En macOS, las compilaciones se ejecutan dentro del invitado Lima, por lo que utilizan los archivos de credenciales del directorio personal del usuario invitado.
+
+### Añadir variables de entorno [#adding-environment-variables]
+
+Añada variables a la sección `%environment` para que estén disponibles en tiempo de ejecución:
+
+<Tabs>
+  <TabItem label="Python">
+    ```apptainer
+    %environment
+        export PATH="/opt/my_node/.venv/bin:$PATH"
+        export PYTHONUNBUFFERED=1
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```apptainer
+    %environment
+        export PATH="/root/.cargo/bin:$PATH"
+        export RUST_LOG=info
+    ```
+  </TabItem>
+</Tabs>

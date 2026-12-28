@@ -9,9 +9,9 @@ import { rehypeScrollableTables } from './src/lib/rehypeScrollableTables.mjs';
 
 /**
  * One Latin face of IBM Plex, served from this site out of its Fontsource
- * package. Per-language extended Latin (French) and CJK faces are loaded only
- * on pages of those locales by Head.astro so English pages carry zero extra
- * font payload.
+ * package. Per-language extended Latin (French, Spanish) and CJK faces are
+ * loaded only on pages of those locales by Head.astro so English pages carry
+ * zero extra font payload.
  * @param {string} family the Fontsource package name, such as `ibm-plex-sans`
  * @param {400 | 600 | 700} weight
  * @param {'normal' | 'italic'} style
@@ -78,9 +78,11 @@ export default defineConfig({
 			locales: {
 				root: { label: 'English', lang: 'en' },
 				fr: { label: 'Français', lang: 'fr' },
+				es: { label: 'Español', lang: 'es' },
 				'zh-hant': { label: '繁體中文', lang: 'zh-Hant' },
 				'zh-hans': { label: '简体中文', lang: 'zh-Hans' },
 				ja: { label: '日本語', lang: 'ja' },
+				ko: { label: '한국어', lang: 'ko' },
 			},
 			// Order: fonts and tokens first, then the chrome and content layers
 			// that use them.
@@ -110,9 +112,11 @@ export default defineConfig({
 					label: 'Guides',
 					translations: {
 						fr: 'Guides',
+						es: 'Guías',
 						'zh-Hant': '指南',
 						'zh-Hans': '指南',
 						ja: 'ガイド',
+						ko: '가이드',
 					},
 					items: [{ autogenerate: { directory: 'guides' } }],
 				},
@@ -120,9 +124,11 @@ export default defineConfig({
 					label: 'Advanced Guides',
 					translations: {
 						fr: 'Guides avancés',
+						es: 'Guías avanzadas',
 						'zh-Hant': '進階指南',
 						'zh-Hans': '进阶指南',
 						ja: '応用ガイド',
+						ko: '심화 가이드',
 					},
 					items: [{ autogenerate: { directory: 'advanced_guides' } }],
 				},
@@ -130,9 +136,11 @@ export default defineConfig({
 					label: 'Reference',
 					translations: {
 						fr: 'Référence',
+						es: 'Referencia',
 						'zh-Hant': '參考',
 						'zh-Hans': '参考',
 						ja: 'リファレンス',
+						ko: '레퍼런스',
 					},
 					items: [{ autogenerate: { directory: 'reference' } }],
 				},

@@ -1,0 +1,25 @@
+---
+title: 변경 로그
+description: Peppy의 릴리스 노트 및 버전 기록
+---
+
+import { getCollection } from 'astro:content';
+import { releaseSlugFromVersion } from '../../../../lib/releaseEntry.js';
+import HtmlContent from '../../../../components/HtmlContent.astro';
+
+export const releases = (await getCollection('releases')).sort(
+  (a, b) => b.data.date.valueOf() - a.data.date.valueOf()
+);
+
+Peppy의 주요 변경 사항은 모두 이 페이지에 기록됩니다.
+
+최신 소식을 받아보려면 [Atom 피드](/changelog.xml)를 구독하세요.
+
+{releases.map((release, index) => (
+  <details open={index === 0}>
+    <summary>
+      <strong><a href={`/releases/${releaseSlugFromVersion(release.data.version)}/`}>v{release.data.version} (Alpha)</a></strong>: <em>{release.data.description}</em>
+    </summary>
+    <HtmlContent html={release.body ?? ''} />
+  </details>
+))}

@@ -4,8 +4,9 @@
  * 1. Add self-hosted IBM Plex faces from the Astro Fonts API (Latin only on
  *    English pages).
  * 2. Load per-language font stylesheets ONLY on pages of those languages
- *    (French extended Latin, Traditional Chinese, Simplified Chinese, Japanese)
- *    so English pages never download CJK or French-ext font payload.
+ *    (French and Spanish extended Latin, Traditional Chinese, Simplified
+ *    Chinese, Japanese, Korean) so English pages never download CJK or
+ *    extended Latin font payload.
  * 3. Omit nonexistent localized hreflang links on English-only routes
  *    (`/releases/...` and `404`).
  * 4. Run the inline language-matching redirect script ONLY on unprefixed
@@ -14,8 +15,9 @@
 import { Font } from 'astro:assets';
 import { isNonLocalizedPathname } from '../lib/locale.ts';
 import { localeRedirectClient } from '../lib/localeRedirect.js';
-import fontsFrHref from '../styles/fonts-fr.css?url&no-inline';
+import fontsLatinExtHref from '../styles/fonts-latin-ext.css?url&no-inline';
 import fontsJaHref from '../styles/fonts-ja.css?url&no-inline';
+import fontsKoHref from '../styles/fonts-ko.css?url&no-inline';
 import fontsZhHansHref from '../styles/fonts-zh-hans.css?url&no-inline';
 import fontsZhHantHref from '../styles/fonts-zh-hant.css?url&no-inline';
 
@@ -28,10 +30,12 @@ const filteredHead = nonLocalized
 	: head;
 
 const localeFontHrefByLang: Record<string, string> = {
-	fr: fontsFrHref,
+	fr: fontsLatinExtHref,
+	es: fontsLatinExtHref,
 	'zh-Hant': fontsZhHantHref,
 	'zh-Hans': fontsZhHansHref,
 	ja: fontsJaHref,
+	ko: fontsKoHref,
 };
 const localeFontHref = localeFontHrefByLang[lang];
 

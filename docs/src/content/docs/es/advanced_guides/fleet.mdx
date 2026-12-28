@@ -1,0 +1,119 @@
+---
+title: Concesiones de robots y detención
+description: "La flota de una pila, las concesiones que dan a un cliente el derecho a mover un robot, la verificación de movimiento, la detención y los cambios, que el daemon sirve en robot_leases:v1"
+sidebar:
+  order: 24
+---
+
+La **flota** es el conjunto de robots gestionados por el daemon coordinador de una pila. Cada [copia](/es/guides/launch_files/#copies) del lanzamiento cuenta como un robot (incluidos dispositivos controlables como un electrodoméstico inteligente o un banco de pruebas); las instancias independientes fuera de copias no forman parte de la flota.
+
+El daemon coordinador ofrece la gestión de la flota a través de la interfaz de daemon integrada `robot_leases:v1`, que proporciona:
+- **Listado de la flota** (`list`, `contract`): descubre los robots en ejecución, sus instancias y sus contratos fijados.
+- **Concesiones** (`lease`, `take`, `release`, `offer`, `open`, `close`): otorga a un cliente permiso exclusivo para mover un robot.
+- **Verificaciones de movimiento** (`check_move`): comprueba si un invocador tiene permiso para ejecutar una orden de movimiento.
+- **Detención** (`halt`, `clear_halt`): revoca inmediatamente todas las concesiones y bloquea las llamadas de movimiento en toda la pila.
+- **Flujo de cambios** (`changes`): flujo ordenado en tiempo real de las transiciones de estado de la flota.
+
+| Cliente | Cómo utiliza `robot_leases:v1` |
+| --- | --- |
+| Servidor MCP integrado | Llama a `check_move` antes de invocar cualquier herramienta `moves_robot` y observa `changes` para cancelar objetivos activos en caso de detención ([Miembros que mueven un robot](/es/advanced_guides/mcp/#members-that-move-a-robot)). |
+| `peppy node call` | Misma verificación y seguimiento de detención que MCP, actuando directamente para el operador ([Llamar a una instancia en ejecución](/es/advanced_guides/calling_instances/)). |
+| Nodo titular de concesión (`depends_on.daemon`) | Ejecuta `lease`, `take`/`release`/`offer`/`open`/`close` dentro del alcance de su lanzador, además de `changes` y `check_move` ([Destinos de daemon](/es/advanced_guides/core_node_functions/#daemon-targets)). |
+| Un nodo propio del robot (`depends_on.daemon` en un nodo dentro de una copia, como su backbone) | Sigue `changes` sin alcance, en la máquina del robot, y lee cada `halt_start` y `halt_end` ([`daemon_scopes`](/es/guides/launch_files/#daemon_scopes-optional)). Peppy no impone nada al robot: el nodo decide qué hace su robot durante una detención. En una máquina distinta al coordinador, el nodo sigue al daemon coordinador del arranque que lo inició: tras reiniciar ese daemon, el nodo vuelve a seguirlo en cuanto `peppy stack launch LAUNCHER --join OPTION:NAME@CORE_NODE` (o `--place NAME@CORE_NODE` para una copia listada por el lanzador) reemplaza la pila de su máquina. |
+| CLI `peppy stack` | Lista copias y concesiones, detiene la pila y levanta una detención ([La línea de comandos](#the-command-line)). |
+
+:::caution
+Las concesiones y la detención son **herramientas de coordinación cooperativa** para evitar que distintos clientes de software compitan por el mismo robot. **No** son un sistema de seguridad; los paros de emergencia físicos y las capas de seguridad certificadas siguen siendo los responsables de la seguridad.
+:::
+
+Cada llamada al daemon está firmada criptográficamente por su invocador; el daemon hace cumplir los alcances y la propiedad de las concesiones contra esa identidad de remitente verificada ([Los remitentes de las llamadas a un daemon](/es/advanced_guides/call_senders/)).
+
+## Miembros que mueven un robot [#members-that-move-a-robot]
+
+Los contratos etiquetan cualquier miembro que mueva un robot o cambie el estado físico de un dispositivo con `marks: ["moves_robot"]` ([Marcas](/es/advanced_guides/contract_implementation/#marks)). Cada servidor MCP, `peppy node call` y titular de concesión llama a `check_move` antes de invocar un miembro marcado. Los nodos de habilidades o controladores aguas abajo no vuelven a comprobar concesiones por sí mismos porque quien los invoca ya lo hizo. Un nodo de un robot lee cada detención desde `changes`.
+
+`check_move` acepta `instance` (el ID de instancia destino) o `robot` (nombre del robot, para clientes que transmiten directamente), puede invocarlo cualquier remitente sin alcance, como ocurre con todos los miembros que leen la flota, y devuelve la `revision` actual de la flota más un campo `refusal` opcional:
+
+| Estado de la flota | Resultado de `check_move` |
+| --- | --- |
+| La pila está detenida | Rechazado con `halted` (incluso para instancias fuera de copias). |
+| Instancia fuera de cualquier copia | Permitido. |
+| La concesión del robot está `open` | Permitido para cualquier cliente. |
+| Robot en concesión del invocador | Permitido. |
+| Robot en concesión de otro cliente | Rechazado con `leased` (nombra al titular y el nombre de la concesión). |
+| El robot no tiene concesión | Permitido para clientes que no son titulares de concesión (MCP, CLI); rechazado para titulares activos de concesión con `not_leased` (deben llamar primero a `take`). |
+
+## El listado de la flota [#the-fleet-listing]
+
+Usa el servicio `list` de `robot_leases:v1` o la herramienta MCP `fleet.list` para obtener el listado completo de la flota. Ambos devuelven los siguientes campos.
+
+- **Metadatos de la pila**: `version` (etiqueta de lanzamiento de Peppy o `unknown`), `core_node` (coordinador), `launcher`, `halted`, `halted_by`.
+- **`robots`** (ordenados por nombre): `name`, `option`, `core_node`, `kind` (`simulated` si todas las instancias leen un reloj de simulación; de lo contrario `physical`), `clock`, `software` (`running` cuando todos los procesos de instancia en todas las máquinas están en ejecución; de lo contrario `stopped`), `robot_commander` (la opción de la copia en el eje del lanzador marcado con `role: "robot_commander"`, que controla su robot fuera de las concesiones; el backbone del robot mantiene quieto el robot mientras la pila está detenida), `instances` (nombre de fragmento `name`, ID de instancia en ejecución `instance`, `core_node`, `node`, `node_tag`) y `contracts` (`name`, `tag`, `sha256`, `instances`).
+- **`leases`** (ordenados por robot): `robot`, `holder` + `holder_core_node`, `name`, `open`, opcionalmente `giver` + `giver_core_node` (si se transfirió mediante `offer`), y opcionalmente `receiver` + `receiver_core_node` (oferta pendiente).
+- **`options`, `documents`, `nodes`**: opciones y características incorporables de `robot_membership`, documentos de contrato fijados y todos los nodos y commits del lanzamiento en todas las máquinas.
+
+`contract(name, tag, sha256)` devuelve el documento JSON5 de contrato fijado en bruto (rechazado con `rejected` si es desconocido), lo que permite a los clientes analizar esquemas y descripciones mediante la [API de códec](/es/advanced_guides/codec_api/#parse-a-contract).
+
+## Concesiones [#leases]
+
+Solo los nodos a los que se les haya otorgado `lease` en su alcance de `robot_leases` pueden mantener concesiones (los servidores MCP y la CLI nunca mantienen concesiones):
+
+- **`lease` (acción de larga duración)**: establecer un objetivo `lease` convierte un proceso en titular activo de concesiones (como máximo uno por proceso; el nuevo objetivo de un proceso reiniciado reemplaza al anterior). Su retroalimentación transmite eventos `offer`, `offer_end`, `lease_end` y `lease_back` con `robot`, `giver` y `cause`.
+- **`take(robot, name)`**: reclama una concesión exclusiva sobre `robot` con un nombre visible `name`. Se rechaza con `leased` (salvo que se te haya ofrecido), `precondition_failed` (sin objetivo `lease` activo o el robot se está eliminando), `rejected` (robot desconocido) o `halted`.
+- **`release(robot)`**: libera tu concesión. Si recibiste la concesión mediante `offer`, la propiedad regresa automáticamente al `giver` original.
+- **`offer(robots, receiver)`**: ofrece concesiones que tomaste tú mismo a otra instancia del lanzamiento (las concesiones transferidas no pueden volver a ofrecerse). El `receiver` asume la propiedad de forma atómica al llamar a `take`. Las ofertas terminan automáticamente al aceptar con `take`, liberar, volver a ofrecer a otro receptor o si cualquiera de los dos lados se desconecta.
+- **`open(robot)` / `close(robot)`**: permite temporalmente que cualquier cliente mueva tu robot en concesión mientras conservas la concesión (`close` restablece la exclusividad).
+
+**Duración de la concesión:** las concesiones finalizan con `release`, `halt`, salida del proceso, fin del objetivo `lease`, un nuevo lanzamiento o `peppy stack reset` (las concesiones transferidas regresan a su `giver` si sigue activo). Los reinicios nunca conservan concesiones. Una concesión *sí* sobrevive si su robot se elimina de la pila hasta que se libere.
+
+**Efecto en `join` y `remove`:** incorporar bajo el nombre de un robot con concesión o eliminar un robot en concesión de otro cliente se rechaza con `leased` (solo el titular, o el `giver` original de una concesión transferida, puede eliminarlo). Un titular de concesión que incorpora un robot mediante `robot_membership:v1` adquiere automáticamente su concesión (y no puede incorporarlo durante una detención).
+
+## La detención [#the-halt]
+
+`halt` (o `peppy stack halt`) detiene de inmediato el movimiento coordinado en toda la pila:
+
+1. Revoca todas las concesiones (sin devolver las transferidas a quienes las cedieron) y cancela todas las ofertas.
+2. Persiste el marcador de detención en la raíz de datos del daemon para que **sobreviva a los reinicios del daemon** (si falla la escritura, por ejemplo por disco lleno, la detención en memoria sigue aplicándose hasta el reinicio y la llamada devuelve `attempt_failed`).
+3. Bloquea todas las nuevas concesiones y hace que `check_move` rechace toda llamada `moves_robot` con `halted`.
+4. Todos los servidores MCP, `peppy node call` y los titulares de concesiones cancelan de inmediato los objetivos `moves_robot` activos y dejan de enviar comandos de movimiento (los emisores de teleoperación pueden enviar una breve ráfaga de parada con la pose medida para mantener la posición, dejando que la capa de seguridad del robot tome el relevo). Los objetivos sin movimiento y los flujos `lease`/`changes` permanecen abiertos.
+
+Ejecuta `clear_halt` (o `peppy stack clear-halt`) para levantar la detención. Después, los clientes deben volver a adquirir las concesiones.
+
+## Cambios [#changes]
+
+`changes` es una acción de larga duración que primero emite el listado completo de la flota (`change: "listing"`) y luego emite una actualización ordenada por cada evento de la flota (`join`, `removal`, `software_stop`, `software_start`, `lease_start`, `lease_end`, `lease_open`, `lease_close`, `offer_start`, `offer_end`, `holder_change`, `halt_start`, `halt_end`) junto con un número de **`revision`** estrictamente creciente.
+
+Los clientes comparan los números de `revision` entre `check_move` y `changes` para que solo una detención con una revisión *más reciente* que la verificación de movimiento de un objetivo cancele dicho objetivo.
+
+Cualquier remitente puede seguir `changes`, con o sin alcance. Un proceso sigue la flota una sola vez: un nuevo objetivo `changes` del mismo proceso finaliza el anterior como cancelado, del mismo modo que un nuevo objetivo `lease` reemplaza al anterior (consulta [Concesiones](#leases)). Cada objetivo se ejecuta hasta que su cliente lo cancela o desaparece.
+
+## Alcances y llamadas directas [#scopes-and-raw-calls]
+
+El daemon aplica el control de acceso según el remitente verificado de cada llamada:
+
+- **CLI**: acceso sin restricciones de alcance a todos los miembros de `robot_leases:v1` y a todos los servicios directos del daemon.
+- **Lecturas abiertas a todo remitente**: `list`, `contract`, `check_move` y `changes` responden a cualquier invocador, con o sin alcance: incluidos un nodo de una copia, un servidor MCP y un nodo iniciado con `peppy node run`. Así, todo remitente lee el listado completo, con los `documents` de contrato fijados de las opciones y características que ofrece un alcance del lanzamiento, y, a través de `contract`, cada documento de contrato que fija un nodo de la pila del daemon.
+- **Escrituras con alcance**: una instancia de lanzamiento llama a `lease` (con `take`, `release`, `offer`, `open` y `close`), `halt` y `clear_halt` solo según lo que otorgue su [`daemon_scopes`](/es/advanced_guides/core_node_functions/#scoping-a-daemon-target) (en instancias remotas solo cuando el lanzamiento las ubica allí). Dicho alcance se rechaza en una instancia de una copia.
+- **Sin llamadas directas de mutación desde nodos**: las instancias no pueden llamar a acciones o servicios directos del daemon que muten estado (launch, join, remove, build, run, reset, stop, edición de repositorios); se rechazan con `rejected`. Los nodos conservan acceso a los servicios de solo lectura y de tiempo de ejecución (clock, datastore, health, info, stack list, node info, instance documents, repo list).
+
+## Federación [#federation]
+
+En un lanzamiento [federado](/es/advanced_guides/federation/), el **coordinador** sirve `robot_leases:v1` y `robot_membership:v1` para toda la flota:
+
+- Cada daemon participante informa al coordinador de los inicios y detenciones de instancias, y rechaza las llamadas directas a `robot_leases:v1`/`robot_membership:v1` con `precondition_failed` (indicando el nombre del coordinador).
+- Los destinos de daemon de las instancias que se ejecutan en cualquier máquina se vinculan automáticamente al coordinador.
+- `peppy stack halt` y `peppy stack clear-halt` llegan al coordinador incluso si apuntas a un participante con `--core-node`. Las verificaciones de movimiento en `peppy node call` utilizan el mismo coordinador.
+
+## La línea de comandos [#the-command-line]
+
+| Comando | Acción |
+| --- | --- |
+| `peppy stack list [--json]` | Muestra nodos, copias, concesiones activas y el estado de detención en cada nodo principal. |
+| `peppy stack halt` | Detiene la pila. |
+| `peppy stack clear-halt` | Levanta la detención. Nada se reinicia automáticamente. |
+
+Ejecuta `peppy stack list` en cualquier máquina para inspeccionar todos los nodos principales activos. Un coordinador o daemon independiente detenido muestra **HALTED** sobre su pila, con un recordatorio al final del informe. Cada concesión activa aparece bajo su copia. Las concesiones sobre copias eliminadas aparecen por separado.
+
+En `peppy stack list --json`, cada entrada de `core_nodes` incluye `halted`, `halted_by` y `leases`. El coordinador proporciona estos campos para toda la pila. Un daemon independiente los informa incluso cuando no hay ningún lanzamiento en ejecución. Cada concesión tiene los campos descritos en [el listado de la flota](#the-fleet-listing). Un participante informa `null` en los tres campos. Apuntar a un participante con `--core-node` muestra únicamente ese segmento. Si la consulta de concesiones falla, los tres campos son `null` y `lease_error` indica el motivo. El grafo de la pila o su propio `error` permanece visible. El comando termina con un código de salida distinto de cero si falla cualquiera de las consultas.
+
+`peppy node call`, `peppy stack join` y `peppy stack remove` salen con código `3` siempre que una concesión o una detención rechace la operación.
