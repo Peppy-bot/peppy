@@ -3134,10 +3134,10 @@ async fn a_camera_outside_every_copy_cannot_fill_a_per_robot_target() {
     ));
     assert!(
         error.contains(
-            "`the_camera` fills `mcp_server.links.front_camera` from outside any copy, and every \
-             member of `front_camera` belongs to a copy. Add the instance from the launcher's \
-             `adjustments` under the copy's option, with `add_links: { front_camera: [\"<id>\"] }` \
-             on `mcp_server`, and drop it from `mcp_server`'s `links`"
+            "`the_camera/camera` fills `mcp_server.links.front_camera` from outside any copy, and \
+             every member of `front_camera` belongs to a copy. Add it from the launcher's \
+             `adjustments` under the copy's option, with `add_links: { front_camera: \
+             [\"<target>\"] }` on `mcp_server`, and drop it from `mcp_server`'s `links`"
         ),
         "{error}"
     );

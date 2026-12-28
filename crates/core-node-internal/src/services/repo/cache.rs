@@ -74,13 +74,16 @@ pub struct DeclaredLinks {
 }
 
 /// One `manifest.implements` entry: the node provides the contract through
-/// the slot named `link_id`.
+/// the slot named `link_id`, at `cardinality` endpoints. As in a manifest, an
+/// entry that states no cardinality offers one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImplementsClaim {
     pub name: config::runtime::Name,
     pub tag: String,
     pub link_id: String,
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub cardinality: Cardinality,
 }
 
 /// One `depends_on.contracts` entry: the node consumes the contract through
@@ -133,6 +136,7 @@ impl From<&config::node::Manifest> for DeclaredLinks {
                     tag: claim.tag.clone(),
                     link_id: claim.link_id.to_string(),
                     sha256: claim.sha256.clone(),
+                    cardinality: claim.cardinality,
                 })
                 .collect(),
             contracts: depends_on.map_or_default(|deps| {
@@ -1261,6 +1265,7 @@ pub(crate) mod test_support {
             tag: tag.to_owned(),
             link_id: link_id.to_owned(),
             sha256: sha256.map(ToOwned::to_owned),
+            cardinality: Cardinality::One,
         }
     }
 

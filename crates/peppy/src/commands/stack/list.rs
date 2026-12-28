@@ -12,7 +12,6 @@ use core_node_api::{
 };
 use daemon_config::daemon_interface::robot_leases::FleetLease;
 use futures::future::join_all;
-use peppylib::messaging::ProducerRef;
 
 use peppylib::{CoreNodePresenceMessenger, core_node::transport::poll};
 
@@ -202,7 +201,7 @@ async fn collect_sections(ctx: &Arc<AppContext>) -> Result<Vec<StackSection>> {
                     Some(id) => {
                         robot_leases::list(
                             conn,
-                            &ProducerRef::new(&section.core_node, id),
+                            &robot_leases::fleet_of(&section.core_node, id),
                             REQUEST_TIMEOUT,
                         )
                         .await
@@ -1228,6 +1227,7 @@ mod tests {
     use crate::commands::serialized_node;
     use crate::commands::table::strip_ansi;
     use config::runtime::ClockBinding;
+    use peppylib::messaging::ProducerRef;
     use unicode_width::UnicodeWidthStr;
 
     /// A publisher that stopped leaves its consumers reading the instant it

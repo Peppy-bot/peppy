@@ -129,7 +129,11 @@ fn report_block(
         |hit| &hit.node,
         |hit| {
             vec![
-                slot_cell(&hit.link_id, None, colorize),
+                slot_cell(
+                    &hit.link_id,
+                    (!hit.cardinality.is_scalar()).then(|| hit.cardinality.as_str()),
+                    colorize,
+                ),
                 pin_cell(hit.sha256.as_deref(), &hit.pin, colorize),
             ]
         },
@@ -421,6 +425,7 @@ fn report_json(report: &SearchReport) -> serde_json::Value {
             serde_json::json!({
                 "node": node_json(&hit.node),
                 "link_id": hit.link_id,
+                "cardinality": hit.cardinality,
                 "sha256": hit.sha256,
                 "pin": pin_json(&hit.pin),
             })
@@ -546,12 +551,14 @@ mod tests {
                 Implementer {
                     node: node("uvc_camera_linux", "uvc_camera/linux/peppy.json5"),
                     link_id: "camera".to_owned(),
+                    cardinality: Cardinality::One,
                     sha256: Some(sha('a')),
                     pin: PinStatus::Current,
                 },
                 Implementer {
                     node: node("realsense_d4xx", "realsense_d4xx/peppy.json5"),
                     link_id: "camera".to_owned(),
+                    cardinality: Cardinality::One,
                     sha256: None,
                     pin: PinStatus::Unpinned,
                 },
@@ -781,6 +788,7 @@ mod tests {
         let implementer = |node: IndexedNode| Implementer {
             node,
             link_id: "camera".to_owned(),
+            cardinality: Cardinality::One,
             sha256: None,
             pin: PinStatus::Unpinned,
         };
@@ -943,6 +951,41 @@ mod tests {
         );
     }
 
+    /// An implementer with several named endpoints states how many it can
+    /// offer beside its slot, in the table and in the JSON document.
+    #[test]
+    fn an_implementer_with_named_endpoints_shows_its_cardinality() {
+        let report = SearchReport {
+            implementers: vec![Implementer {
+                node: node("sim_mujoco", "sim_mujoco/peppy.json5"),
+                link_id: "rgb_cameras".to_owned(),
+                cardinality: Cardinality::ZeroOrMore,
+                sha256: None,
+                pin: PinStatus::Unpinned,
+            }],
+            ..empty_report()
+        };
+        let outcome = shown(
+            vec![report],
+            vec![matched(
+                RepoItemKind::Contract,
+                "rgb_camera",
+                "v1",
+                contract(),
+            )],
+        );
+
+        let text = render_human(&query("rgb_camera:v1"), &outcome, false, None);
+        assert!(
+            text.contains("│ sim_mujoco │ v1  │ rgb_cameras (zero_or_more) │ unpinned │"),
+            "{text}"
+        );
+        assert_eq!(
+            report_json(&outcome.reports[0])["implementers"][0]["cardinality"],
+            "zero_or_more"
+        );
+    }
+
     /// The two pin states a sync refuses are red: the column is padded on
     /// the plain text so colour never skews it.
     #[test]
@@ -952,12 +995,14 @@ mod tests {
                 Implementer {
                     node: node("stale", "stale/peppy.json5"),
                     link_id: "camera".to_owned(),
+                    cardinality: Cardinality::One,
                     sha256: Some(sha('b')),
                     pin: PinStatus::Unresolvable,
                 },
                 Implementer {
                     node: node("typo", "typo/peppy.json5"),
                     link_id: "camera".to_owned(),
+                    cardinality: Cardinality::One,
                     sha256: Some("abc".to_owned()),
                     pin: PinStatus::Unusable {
                         reason: "fingerprint is not 64 hexadecimal characters: abc".to_owned(),
