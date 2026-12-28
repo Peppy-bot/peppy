@@ -667,9 +667,10 @@ fn check_daemon_scope_rules(
 /// backticks. This command reads no environment, so it reports the names and
 /// their recipients and never the absence of a value.
 /// Then one line for each instance with launch variables that a core node
-/// link or a word places off the coordinator, where no launch variable
+/// link or a word places off the coordinator, where no value of the launch
 /// reaches it: the launch refuses an instance that requires variables, and
-/// starts one that takes optional variables alone without them. This
+/// starts one that takes optional variables alone with those that the daemon
+/// of its machine holds under `launch_variables_from_environment`. This
 /// command reads no daemon and no `--place` wiring, so the line names the
 /// link or the machine as the file or the word writes it, and the condition
 /// under which the launch runs the instance on the coordinator.
@@ -720,8 +721,9 @@ fn report_launch_variables(
         } else {
             format!(
                 "launch variables: `{id}` takes {} from the launch as optional and {place}, so \
-                 it gets no launch variable {condition}; a launch variable reaches an instance \
-                 on the coordinator only",
+                 it gets no value of the launch {condition}; off the coordinator it gets only \
+                 the variables that the daemon of its machine holds under \
+                 `launch_variables_from_environment`",
                 variables.describe_optional(),
             )
         });

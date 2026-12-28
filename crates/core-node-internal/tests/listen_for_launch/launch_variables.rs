@@ -683,8 +683,8 @@ async fn a_launch_names_an_optional_variable_that_its_shell_holds_unusable() {
         [
             "launch variables: the shell that launches holds `OTHER_KEY` empty or with \
              characters that a node cannot receive, so the launch keeps no value of it and no \
-             instance gets it. A value must not be empty, and must hold letters, digits and \
-             `_ - . / : , = @ + %` only"
+             instance gets it from the launch. A value must not be empty, and must hold letters, \
+             digits and `_ - . / : , = @ + %` only"
         ]
     );
     assert_eq!(

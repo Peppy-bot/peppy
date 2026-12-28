@@ -62,9 +62,9 @@ pub(crate) struct ActiveLaunch {
     /// the launch was told them. A failed join puts these back.
     pub(super) watchers: LifecycleWatchers,
     /// The values of the launch variables of the launcher that the
-    /// environment of the launch held. They are the one source of the launch
-    /// variables of every instance that the stack starts, in the launch and
-    /// in each later join. They live as long as this record, in memory only.
+    /// environment of the launch held. Every instance that the stack starts,
+    /// in the launch and in each later join, takes the values of the launch
+    /// from them. They live as long as this record, in memory only.
     pub(super) launch_values: LaunchValues,
 }
 

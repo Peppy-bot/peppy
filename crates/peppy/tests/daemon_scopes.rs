@@ -690,9 +690,10 @@ fn resolve_reports_the_launch_variables_and_where_their_instances_run() {
         "launch variables: the launch needs `RECORDER_KEY` from the shell that launches: \
          `recorder_inst` requires it, and the launch starts it",
         "launch variables: `relay_inst` takes `RELAY_KEY` from the launch as optional and runs \
-         on core node link `robot_pc`, so it gets no launch variable unless `--place \
-         robot_pc@self` or `--local` puts that link on the coordinator; a launch variable \
-         reaches an instance on the coordinator only",
+         on core node link `robot_pc`, so it gets no value of the launch unless `--place \
+         robot_pc@self` or `--local` puts that link on the coordinator; off the coordinator it \
+         gets only the variables that the daemon of its machine holds under \
+         `launch_variables_from_environment`",
         "launch variables: `recorder_inst` requires `RECORDER_KEY` from the launch and runs on \
          optional core node link `recorder`, which defaults to the coordinator, so the launch \
          refuses it if `--place recorder@<core-node>` places that link off the coordinator; an \
