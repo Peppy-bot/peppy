@@ -241,25 +241,24 @@ Consumed by 1 indexed node
 For a **node**, the report reads the same cache the other way: one section per pairing slot the node declares (`depends_on.pairings`), in manifest order, listing the nodes whose own slot plays the pairing's other role. The title names the slot, the pairing it resolves through, the role this node plays, and its cardinality; the rows are the peers' own slots, in the columns a pairing's own report uses, and the count is of nodes, so a node offering two complementary slots takes two rows and counts once. Being listed here is a match of pairing and role, which is what pairing requires and what the caches record; whether a stack of the two is one worth running is a launcher's business (see [Launch files](/guides/launch_files/)).
 
 ```text
-^sim_rgb_camera$:^v1$
-  node sim_rgb_camera:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at sim_rgb_camera/peppy.json5 (sha256 34d40c0140066c9055879c2d4bd022a7f665752ab834247a9ff69e4fd68a1899)
+^reactive_policy$:^v1$
+  node reactive_policy:v1 published by https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0) at example_robot/reactive_policy/peppy.json5 (sha256 4fc7a301e53821991cdba8c04bd7ae24d4867bbcfebe1dec2292b146ddf7b579)
 
-    A color camera in the simulation. It needs a machine that runs the simulation.
+    The fast half of an example manipulation stack that runs on two machines.
 
-Slot engine (sim_rgb_camera_link:v1 as viewer, one) can pair with 2 indexed nodes
+Slot deliberation (deliberation:v1 as executor, one) can pair with 1 indexed node
   https://github.com/Peppy-bot/nodes-hub.git (ref: @{peppy-release}, reads peppy-release/v0.32.0):
-    ┌────────────┬─────┬────────┬────────────────────────────┬──────────┬────────────────────────┐
-    │ NODE       │ TAG │ ROLE   │ SLOT                       │ PIN      │ PATH                   │
-    ├────────────┼─────┼────────┼────────────────────────────┼──────────┼────────────────────────┤
-    │ sim_isaac  │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_isaac/peppy.json5  │
-    │ sim_mujoco │ v1  │ camera │ rgb_cameras (zero_or_more) │ unpinned │ sim_mujoco/peppy.json5 │
-    └────────────┴─────┴────────┴────────────────────────────┴──────────┴────────────────────────┘
+    ┌──────────────────────┬─────┬─────────┬────────────────────┬──────────┬────────────────────────────────────────────────┐
+    │ NODE                 │ TAG │ ROLE    │ SLOT               │ PIN      │ PATH                                           │
+    ├──────────────────────┼─────┼─────────┼────────────────────┼──────────┼────────────────────────────────────────────────┤
+    │ deliberative_planner │ v1  │ planner │ deliberation (one) │ unpinned │ example_robot/deliberative_planner/peppy.json5 │
+    └──────────────────────┴─────┴─────────┴────────────────────┴──────────┴────────────────────────────────────────────────┘
 ```
 
 A slot nothing complements keeps its line and says so, which on a slot whose cardinality has a floor of one means no indexed node completes a launch of this one:
 
 ```text
-Slot engine (sim_rgb_camera_link:v1 as viewer, one): no indexed node plays the other role
+Slot deliberation (deliberation:v1 as executor, one): no indexed node plays the other role
 ```
 
 A node's other links have no such section: a contract slot's candidates are that contract's own implementers, one `peppy repo show` away, and an observer slot watches a pair two other nodes form rather than filling a role itself. A node that declares no pairing slot has no section at all, so its published line is the whole answer.
